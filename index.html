@@ -1514,12 +1514,13 @@ input,select,textarea{min-width:0;max-width:100%}
     <div class="field" style="margin-top:9px"><label>State</label><input id="bizState" value="Karnataka"></div>
    </div>
    <div class="settings-card" style="grid-column:1/-1" id="thermalPrinterSettings">
-    <h3>Bluetooth thermal printer · 58mm</h3>
+    <h3>Thermal printer · 58mm</h3>
     <div class="row" style="align-items:center;gap:10px;flex-wrap:wrap">
      <span id="thermalPrinterStatus" class="status">Not connected</span>
      <span class="small muted" id="thermalPrinterName">No printer selected</span>
     </div>
     <p class="small muted" style="margin:8px 0">Pair the Everycom EC58B in Windows Bluetooth settings first. Use discovery to check ports already authorized in Chrome, or choose a port manually the first time.</p>
+    <div id="thermalPrinterWindowsControls">
     <div class="toolbar-actions" style="display:flex;gap:8px;flex-wrap:wrap">
      <button class="btn" id="thermalPrinterDiscover" type="button">Find available ports</button>
      <button class="btn primary" id="thermalPrinterConnect" type="button">Choose printer / port</button>
@@ -1530,14 +1531,21 @@ input,select,textarea{min-width:0;max-width:100%}
     <div class="fields three" style="margin-top:12px">
      <div class="field"><label>Authorized ports in Chrome</label><select id="thermalPrinterPortList"><option value="">Not checked yet</option></select></div>
      <div class="field"><label>Serial speed</label><select id="thermalPrinterBaud"><option value="9600">9600 baud</option><option value="19200">19200 baud</option><option value="38400">38400 baud</option><option value="57600">57600 baud</option><option value="115200">115200 baud</option></select></div>
-     <div class="field"><label>Auto-print after shop billing</label><select id="thermalAutoPrint"><option value="yes">Enabled</option><option value="no">Disabled</option></select><div class="small muted">Automatically sends completed Shop invoices to the connected ESC/POS printer. B2B and Online sales are not auto-printed.</div></div>
+     <div class="field" id="thermalAutoPrintField"><label>Auto-print after shop billing</label><select id="thermalAutoPrint"><option value="yes">Enabled</option><option value="no">Disabled</option></select><div class="small muted">Automatically sends completed Shop invoices to the connected ESC/POS printer. B2B and Online sales are not auto-printed.</div></div>
     </div>
     <div class="fields three" style="margin-top:8px">
      <div class="field"><label>Paper width</label><input value="58mm (2 inch)" disabled></div>
      <div class="field"><label>Print language</label><input value="ESC/POS" disabled></div>
      <div class="field"><label>Printer model</label><input value="Everycom EC58B" disabled></div>
     </div>
-    <div class="small muted" id="thermalPrinterHelp" style="margin-top:8px">Browser limitation: Chrome can list ports previously granted to this site, but it cannot scan every Windows COM port or reliably read COM numbers/device names. If no authorized port appears, use “Choose printer / port”. BLE-only printers need a separate integration.</div>
+    <div class="small muted" id="thermalPrinterHelp" style="margin-top:8px">Windows: Chrome Web Serial connects to an authorized serial/COM port. Android Chrome uses the Android system print dialog through a compatible ESC/POS print service.</div>
+    </div>
+    <div id="thermalPrinterAndroidHelp" class="info hidden" style="margin-top:12px">
+     <strong>Android Chrome printing</strong>
+     <p style="margin:6px 0">Chrome cannot send Bluetooth Classic data directly to the Everycom EC58B. Install and enable a compatible Android ESC/POS Bluetooth Print Service, connect the already-paired printer in that service, then use <b>Print receipt</b> in WELLWITH OS. Android will open its print dialog; select the thermal printer service and print.</p>
+     <div class="toolbar-actions" style="margin-top:10px"><button class="btn primary" id="thermalPrinterAndroidTest" type="button">Test print</button></div>
+     <p class="small" style="margin:6px 0 0">Printing requires confirmation in Android. Automatic silent printing is not available from Chrome, so shop auto-print is disabled on Android. Windows serial controls remain available on desktop.</p>
+    </div>
    </div>
    <div class="settings-card"><h3>Invoice controls</h3>
     <div class="fields three">
@@ -2021,6 +2029,8 @@ $("thermalPrinterConnectSelected")?.addEventListener("click",thermalPrinterConne
 $("thermalPrinterPortList")?.addEventListener("change",thermalPrinterPortSelectionChanged);
 $("thermalPrinterDisconnect")?.addEventListener("click",thermalPrinterDisconnect);
 $("thermalPrinterTest")?.addEventListener("click",thermalPrinterTestPrint);
+$("thermalPrinterAndroidTest")?.addEventListener("click",thermalPrinterTestPrint);
+thermalPrinterConfigurePlatform();
 const moduleInfo={
  dashboard:{title:"Business Dashboard",desc:"Business overview and module launchpad.",tiles:[["Business snapshot","Key business KPIs and alerts"],["Recent activity","Latest approved transactions"],["Tasks & reminders","Pending actions and follow-ups"]]},
  crm:{title:"CRM",desc:"Lead capture and customer conversion workflow.",tiles:[["Customer master","Profiles, contact details and GST information"],["Purchase history","Customer-wise sales history"],["Follow-ups","Calls, notes and customer tasks"]]},
@@ -3108,6 +3118,16 @@ function exportPosReportCsv(reportKey,reportTitle){
  toast('Report CSV exported.');
 }
 let wellwithThermalPort=null,wellwithThermalPorts=[];
+function thermalPrinterIsAndroidChrome(){return /Android/i.test(navigator.userAgent)&&("Chrome".test(navigator.userAgent)||"CriOS".test(navigator.userAgent));}
+function thermalPrinterConfigurePlatform(){
+ const android=thermalPrinterIsAndroidChrome();
+ const windowsControls=$("thermalPrinterWindowsControls"),androidHelp=$("thermalPrinterAndroidHelp"),autoPrintField=$("thermalAutoPrintField");
+ if(windowsControls)windowsControls.style.display=android?"none":"block";
+ if(androidHelp)androidHelp.classList.toggle("hidden",!android);
+ if(autoPrintField)autoPrintField.style.display=android?"none":"block";
+ const status=$("thermalPrinterStatus"),name=$("thermalPrinterName");
+ if(android){if(status){status.textContent="Android print dialog";status.className="status success";}if(name)name.textContent="Everycom EC58B · Bluetooth via Android Print Service";}
+}
 function thermalPrinterUi(connected,name){
  const status=$("thermalPrinterStatus"),nameEl=$("thermalPrinterName");
  if(status){status.textContent=connected?"Connected":"Not connected";status.className=connected?"status success":"status";}
@@ -3303,12 +3323,41 @@ function buildThermalReceipt(s){
  for(const part of parts){all.set(part,offset);offset+=part.length;}
  return all;
 }
+function thermalReceiptPrintHtml(s){
+ const esc=escapeHtml,fmt=v=>(Math.round((Number(v)||0)*100)/100).toFixed(2);
+ const storeName=String(settings?.bizName||"DURGA VENTURES").trim(),storeAddress=String(settings?.bizAddress||"").trim(),storeGstin=String(settings?.bizGstin||"").trim(),storePhone=String(settings?.bizPhone||"").trim(),storeEmail=String(settings?.bizEmail||"").trim();
+ const created=new Date(s.created||Date.now()),dateText=Number.isNaN(created.getTime())?new Date().toLocaleString("en-IN"):created.toLocaleString("en-IN");
+ const channel=String(s.channelLabel||({shop:"Shop",b2b:"B2B",online:"Online"}[s.salesChannel]||"Shop"));
+ const items=(s.items||[]).map(item=>`<section class="item"><div class="item-name">${esc(item.name||"Item")}</div><div class="pair"><span>${Number(item.qty||0)} × ${fmt(item.price)}</span><b>₹${fmt(Number(item.qty||0)*Number(item.price||0))}</b></div>${item.hsn?`<div class="muted">HSN: ${esc(item.hsn)}</div>`:""}${item.gst!==null&&item.gst!==undefined?`<div class="muted">GST: ${fmt(item.gst)}%</div>`:""}${item.batchNumber?`<div class="muted">Batch: ${esc(item.batchNumber)}</div>`:""}${item.manufacturingDate?`<div class="muted">Mfg: ${esc(item.manufacturingDate)}</div>`:""}${item.expiryDate?`<div class="muted">Exp: ${esc(item.expiryDate)}</div>`:""}</section>`).join("");
+ let taxable=0,tax=0;const isLocal=s.type==="retail"||String(s.supply||"29")==="29";
+ for(const item of(s.items||[])){const gross=Number(item.price||0)*Number(item.qty||0),rate=item.gst===null||item.gst===undefined?0:Number(item.gst),base=item.gst===null||item.gst===undefined?gross:gross/(1+rate/100);taxable+=base;tax+=gross-base;}
+ const itemsGross=(s.items||[]).reduce((n,item)=>n+Number(item.price||0)*Number(item.qty||0),0),discount=Math.max(0,Number(s.discount||0)),taxableAfter=Math.max(0,taxable-discount),taxAfter=taxable>0?tax*(taxableAfter/taxable):0,taxPaise=Math.max(0,Math.round(taxAfter*100)),cgstPaise=Math.floor(taxPaise/2),sgstPaise=taxPaise-cgstPaise,grandPaise=Math.round(Number(s.total||0)*100);
+ const pair=(label,value,strong=false)=>`<div class="pair${strong?" total":""}"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+ const payment=String(s.payment||s.onlinePaymentMode||"—"),paid=Number(s.paidAmount??((payment==="Credit"||payment==="COD")?0:(payment==="Partial payment"?Number(s.partialPaidAmount||0):grandPaise/100))),balance=Math.max(0,grandPaise/100-paid);
+ let totals=pair("Items subtotal","₹"+fmt(itemsGross))+pair("Taxable value","₹"+fmt(Math.round(taxableAfter*100)/100));
+ if(isLocal&&taxPaise)totals+=pair("CGST","₹"+fmt(cgstPaise/100))+pair("SGST","₹"+fmt(sgstPaise/100));else if(taxPaise)totals+=pair("IGST","₹"+fmt(taxPaise/100));else totals+=pair("GST","₹0.00");
+ if(discount>0)totals+=pair("Discount","-₹"+fmt(discount));if(Number(s.deliveryCharge||0)>0)totals+=pair("Delivery","₹"+fmt(s.deliveryCharge));if(Number(s.packagingCost||0)>0)totals+=pair("Packaging","₹"+fmt(s.packagingCost));
+ totals+=pair("GRAND TOTAL","₹"+fmt(grandPaise/100),true)+pair("Payment",payment);
+ if(payment==="Split payment"){if(Number(s.splitUpi||0)>0)totals+=pair("UPI","₹"+fmt(s.splitUpi));if(Number(s.splitCash||0)>0)totals+=pair("Cash","₹"+fmt(s.splitCash));}
+ if(s.paymentReference)totals+=pair("Reference",s.paymentReference);if(s.cashTendered>0){totals+=pair("Cash received","₹"+fmt(s.cashTendered));if(s.changeDue>0)totals+=pair("Change","₹"+fmt(s.changeDue));}if(payment==="Credit"||balance>0.005)totals+=pair("Paid","₹"+fmt(paid))+pair("Balance due","₹"+fmt(balance));
+ return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(s.invoiceNo||"WELLWITH receipt")}</title><style>*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff;color:#111;font:11px/1.35 Arial,sans-serif}body{width:58mm;padding:2mm 2mm 4mm;margin:0 auto}.center{text-align:center}.brand{font-size:17px;font-weight:700;letter-spacing:.3px}.store{font-size:12px;font-weight:700;margin-top:2px}.muted{font-size:9px;color:#444}.heading{font-weight:700;margin:5px 0}.rule{border-top:1px dashed #222;margin:5px 0}.pair{display:flex;justify-content:space-between;gap:4px;margin:2px 0}.pair span:first-child{min-width:0;overflow-wrap:anywhere}.pair b{text-align:right;white-space:nowrap}.total{font-size:12px;font-weight:700;border-top:1px dashed #222;border-bottom:1px dashed #222;padding:4px 0;margin:5px 0}.item{margin:5px 0;break-inside:avoid}.item-name{font-weight:700;overflow-wrap:anywhere}.foot{margin-top:8px;text-align:center}@page{size:58mm auto;margin:0}@media print{html,body{width:58mm;margin:0;padding:0}body{padding:2mm 2mm 4mm}}</style></head><body><header class="center"><div class="brand">WELLWITH</div><div class="store">${esc(storeName)}</div>${storeAddress?`<div class="muted">${esc(storeAddress)}</div>`:""}${storePhone?`<div class="muted">Ph: ${esc(storePhone)}</div>`:""}${storeEmail?`<div class="muted">${esc(storeEmail)}</div>`:""}${storeGstin?`<div class="muted">GSTIN: ${esc(storeGstin)}</div>`:""}<div class="heading">TAX RECEIPT</div><div class="muted">${esc(channel)} SALE</div></header><div class="rule"></div>${pair("Invoice",s.invoiceNo||"—")}${pair("Date",dateText)}<div class="rule"></div><div class="heading">BILL TO</div><div>${esc(s.customer||"Walk-in customer")}</div>${s.mobile?`<div>Mobile: ${esc(s.mobile)}</div>`:""}${s.gstin?`<div>Customer GSTIN: ${esc(s.gstin)}</div>`:""}<div class="rule"></div><div class="heading">ITEM DETAILS</div>${items}<div class="rule"></div>${totals}<div class="rule"></div><footer class="foot">Thank you for shopping with us!<br><b>WELLWITH · DURGA VENTURES</b><br><span class="muted">Computer-generated tax receipt</span></footer></body></html>`;
+}
+function thermalPrinterPrintAndroid(s){
+ const w=window.open("","_blank");
+ if(!w)throw new Error("Chrome blocked the print window. Allow pop-ups for WELLWITH OS and tap Print receipt again.");
+ w.document.open();w.document.write(thermalReceiptPrintHtml(s));w.document.close();
+ const invoke=()=>{try{w.focus();w.print();}catch(e){console.error("Android print dialog failed",e);toast("Could not open Android print dialog. Check the installed print service.");}};
+ setTimeout(invoke,350);
+ return true;
+}
 async function thermalPrinterPrintSale(s){
+ if(thermalPrinterIsAndroidChrome()){thermalPrinterPrintAndroid(s);return;}
  if(!wellwithThermalPort?.writable)throw new Error("Thermal printer is not connected. Reconnect it in POS Settings.");
  await thermalPrinterWrite(buildThermalReceipt(s));
 }
 async function thermalPrinterTestPrint(){
  try{
+  if(thermalPrinterIsAndroidChrome()){thermalPrinterPrintAndroid({invoiceNo:"TEST-PRINT",created:new Date().toISOString(),customer:"Printer test",salesChannel:"shop",type:"retail",items:[{name:"WELLWITH thermal printer test",qty:1,price:1,hsn:"",gst:0}],total:1,payment:"Test",paidAmount:1});return;}
   const enc=new TextEncoder();
   const init=new Uint8Array([0x1b,0x40]);
   const body=enc.encode("\n       WELLWITH\n     DURGA VENTURES\n\n  THERMAL PRINTER TEST\n  Paper: 58mm | ESC/POS\n  Model: Everycom EC58B\n  Connection: Serial\n\n  If this text is clear, test passed.\n\n\n");
@@ -4105,9 +4154,9 @@ async function savePaymentCollection(){
 async function printRecordedSale(s){
  if(!s)return;
  try{
-  if(!wellwithThermalPort?.writable)throw new Error("Thermal printer is not connected. Reconnect the Everycom EC58B in POS Settings, then try printing again.");
+  if(!thermalPrinterIsAndroidChrome()&&!wellwithThermalPort?.writable)throw new Error("Thermal printer is not connected. Reconnect the Everycom EC58B in POS Settings, then try printing again.");
   await thermalPrinterPrintSale(s);
-  toast(`Tax receipt ${s.invoiceNo||""} sent to the thermal printer.`);
+  if(!thermalPrinterIsAndroidChrome())toast(`Tax receipt ${s.invoiceNo||""} sent to the thermal printer.`);
  }catch(e){
   console.error("Sales Register thermal print failed",e);
   toast(e?.message||"Could not print this receipt. Check the thermal printer connection.");
@@ -4856,9 +4905,9 @@ let lastCompletedPosSale=null;
 function ensurePosSuccessModal(){
  if($("posSaleSuccessModal"))return;
  const modal=document.createElement("div");modal.id="posSaleSuccessModal";modal.className="modal-backdrop hidden";modal.style.zIndex="11000";
- modal.innerHTML=`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="posSuccessTitle" style="max-width:480px;text-align:center;padding:28px"><div style="font-size:48px;color:#16834a;line-height:1">✓</div><h2 id="posSuccessTitle" style="margin:12px 0 5px">Sale completed successfully</h2><p class="muted" style="margin:0 0 18px">The sale has been saved to Firestore and stock movements have been recorded.</p><div style="background:#f1f7f3;border:1px solid #d7e8dc;border-radius:10px;padding:16px;margin-bottom:18px"><div class="small muted">Invoice number</div><div id="posSuccessInvoice" style="font-size:22px;font-weight:800;color:#174b37"></div><div class="small muted" style="margin-top:10px">Amount</div><div id="posSuccessTotal" style="font-size:25px;font-weight:800"></div><div id="posSuccessCustomer" class="small muted" style="margin-top:7px"></div></div><div style="display:flex;gap:9px;justify-content:center;flex-wrap:wrap"><button type="button" class="btn primary" id="posSuccessPrint">Print receipt</button><button type="button" class="btn" id="posSuccessNew">New sale</button></div><p class="small muted" style="margin:16px 0 0">Print receipt sends directly to the connected 58mm thermal printer. If disconnected, reconnect it in POS Settings. The receipt remains an invoice preview until statutory GST requirements are verified.</p></div>`;
+ modal.innerHTML=`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="posSuccessTitle" style="max-width:480px;text-align:center;padding:28px"><div style="font-size:48px;color:#16834a;line-height:1">✓</div><h2 id="posSuccessTitle" style="margin:12px 0 5px">Sale completed successfully</h2><p class="muted" style="margin:0 0 18px">The sale has been saved to Firestore and stock movements have been recorded.</p><div style="background:#f1f7f3;border:1px solid #d7e8dc;border-radius:10px;padding:16px;margin-bottom:18px"><div class="small muted">Invoice number</div><div id="posSuccessInvoice" style="font-size:22px;font-weight:800;color:#174b37"></div><div class="small muted" style="margin-top:10px">Amount</div><div id="posSuccessTotal" style="font-size:25px;font-weight:800"></div><div id="posSuccessCustomer" class="small muted" style="margin-top:7px"></div></div><div style="display:flex;gap:9px;justify-content:center;flex-wrap:wrap"><button type="button" class="btn primary" id="posSuccessPrint">Print receipt</button><button type="button" class="btn" id="posSuccessNew">New sale</button></div><p class="small muted" style="margin:16px 0 0">Windows: sends directly to the connected 58mm printer. Android Chrome: opens the Android print dialog; select your enabled ESC/POS Bluetooth print service and Everycom EC58B. The receipt remains an invoice preview until statutory GST requirements are verified.</p></div>`;
  document.body.appendChild(modal);
- $("posSuccessPrint").onclick=async()=>{if(!lastCompletedPosSale)return;const sale={...lastCompletedPosSale};try{if(!wellwithThermalPort?.writable){if(!thermalPrinterSupported())throw new Error("Web Serial is unavailable in this browser context. Reopen Wellwith OS in Chrome and connect the printer in POS Settings.");const ports=await navigator.serial.getPorts();wellwithThermalPorts=ports;if(!ports.length)throw new Error("No authorized thermal printer port is available. Reconnect the Everycom EC58B in POS Settings.");const selectedIndex=Number($("thermalPrinterPortList")?.value);const port=Number.isInteger(selectedIndex)&&ports[selectedIndex]?ports[selectedIndex]:ports[0];await thermalPrinterOpenPort(port);}await thermalPrinterPrintSale(sale);modal.classList.add("hidden");toast("Thermal receipt sent to Everycom EC58B.");}catch(e){console.error("Thermal receipt print failed",e);toast("Thermal printing unavailable: "+(e?.message||"Reconnect the printer in POS Settings."));}};
+ $("posSuccessPrint").onclick=async()=>{if(!lastCompletedPosSale)return;const sale={...lastCompletedPosSale};try{if(thermalPrinterIsAndroidChrome()){thermalPrinterPrintAndroid(sale);modal.classList.add("hidden");return;}if(!wellwithThermalPort?.writable){if(!thermalPrinterSupported())throw new Error("Web Serial is unavailable in this browser context. Reopen Wellwith OS in Chrome and connect the printer in POS Settings.");const ports=await navigator.serial.getPorts();wellwithThermalPorts=ports;if(!ports.length)throw new Error("No authorized thermal printer port is available. Reconnect the Everycom EC58B in POS Settings.");const selectedIndex=Number($("thermalPrinterPortList")?.value);const port=Number.isInteger(selectedIndex)&&ports[selectedIndex]?ports[selectedIndex]:ports[0];await thermalPrinterOpenPort(port);}await thermalPrinterPrintSale(sale);modal.classList.add("hidden");toast("Thermal receipt sent to Everycom EC58B.");}catch(e){console.error("Thermal receipt print failed",e);toast("Thermal printing unavailable: "+(e?.message||"Reconnect the printer in POS Settings."));}};
  $("posSuccessNew").onclick=()=>{modal.classList.add("hidden");resetCurrentBill();setTimeout(()=>{const scanner=$("posBarcodeInput");if(scanner){scanner.focus();scanner.select();}},80);};
 }
 function showPosSaleSuccess(sale){lastCompletedPosSale={...sale,items:(sale.items||[]).map(x=>({...x}))};ensurePosSuccessModal();$("posSuccessInvoice").textContent=sale.invoiceNo||"—";$("posSuccessTotal").textContent=money(sale.total);$("posSuccessCustomer").textContent=sale.customer||sale.mobile||"Walk-in customer";$("posSaleSuccessModal").classList.remove("hidden");}
@@ -5110,7 +5159,7 @@ async function finalizeSale(options={}){
    renderCrm();
   }else{
    showPosSaleSuccess(s);
-   if(channel==="shop"&&$("thermalAutoPrint")?.value==="yes"){
+   if(channel==="shop"&&!thermalPrinterIsAndroidChrome()&&$("thermalAutoPrint")?.value==="yes"){
     if(wellwithThermalPort?.writable){
      thermalPrinterPrintSale(s).then(()=>toast(`Thermal receipt printed: ${s.invoiceNo}`)).catch(e=>{console.error("Automatic thermal receipt failed",e);toast(`Sale saved, but receipt printing failed: ${e?.message||"Printer error"}`);});
     }else{toast("Sale saved. Thermal auto-print is enabled, but the printer is disconnected. Reconnect it in POS Settings.");}
