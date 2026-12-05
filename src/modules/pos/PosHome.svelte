@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string };
-  let { prefill = null, onPrefillConsumed = () => {}, onNavigate = () => {} }: { prefill?: CrmBillPrefill | null; onPrefillConsumed?: () => void; onNavigate?: (key: 'dashboard' | 'pos' | 'sales' | 'customers' | 'inventory' | 'reports') => void } = $props();
+  let { prefill = null, invoiceEdit = null, onPrefillConsumed = () => {}, onInvoiceEditConsumed = () => {}, onInvoiceEditSaved = () => {}, onNavigate = () => {} }: { prefill?: CrmBillPrefill | null; invoiceEdit?: Record<string, any> | null; onPrefillConsumed?: () => void; onInvoiceEditConsumed?: () => void; onInvoiceEditSaved?: () => void; onNavigate?: (key: 'dashboard' | 'pos' | 'sales' | 'customers' | 'inventory' | 'reports') => void } = $props();
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
@@ -83,6 +83,7 @@
   let checkoutOpen = $state(false);
   let paymentConfirmed = $state(false);
   let authorized = $state(false);
+  let currentRole = $state('');
   let isTelecaller = $state(false);
   let error = $state('');
   let notice = $state('');
@@ -91,6 +92,19 @@
   type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
   let activeExhibition = $state<ActiveExhibition | null>(null);
   let exhibitionSelectionError = $state('');
+  let editingExistingInvoice = $state(false);
+  let invoiceEditSale = $state<Record<string, any> | null>(null);
+  let invoiceEditChannel = $state<Channel>('store');
+  let invoiceEditCustomerName = $state('');
+  let invoiceEditCustomerMobile = $state('');
+  let invoiceEditCustomerAddress = $state('');
+  let invoiceEditCustomerState = $state('');
+  let invoiceEditCustomerStateCode = $state('');
+  let invoiceEditCustomerGstin = $state('');
+  let invoiceEditItems = $state<Array<Record<string, any>>>([]);
+  let invoiceEditReason = $state('');
+  let invoiceEditSaving = $state(false);
+  let invoiceEditError = $state('');
 
   const today = new Date().toISOString().slice(0, 10);
   const INDIA_STATE_CODES: Record<string, string> = {
@@ -201,6 +215,67 @@
     onPrefillConsumed();
   });
 
+  $effect(() => {
+    const incoming = invoiceEdit;
+    if (!incoming || loading || invoiceEditSale?.id === incoming.id) return;
+    if (!authorized || !['super_admin','owner','manager'].includes(currentRole)) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
+    invoiceEditSale = incoming; editingExistingInvoice = true;
+    invoiceEditChannel = (['store','b2b','online','exhibition'].includes(incoming.channel) ? incoming.channel : 'store') as Channel;
+    invoiceEditCustomerName = String(incoming.customerName ?? '');
+    invoiceEditCustomerMobile = String(incoming.customerMobile ?? '');
+    invoiceEditCustomerAddress = String(incoming.customerAddress ?? '');
+    invoiceEditCustomerState = String(incoming.customerState ?? '');
+    invoiceEditCustomerStateCode = String(incoming.customerStateCode ?? '');
+    invoiceEditCustomerGstin = String(incoming.customerGstin ?? '');
+    invoiceEditItems = (Array.isArray(incoming.items) ? incoming.items : []).map((item: Record<string, any>) => ({ ...item, quantity: Number(item.quantity ?? 0), unitPrice: Number(item.unitPrice ?? 0), gstRate: Number(item.gstRate ?? 0) }));
+    invoiceEditReason = ''; invoiceEditError = ''; onInvoiceEditConsumed();
+  });
+  function cancelExistingInvoiceEdit() {
+    editingExistingInvoice = false; invoiceEditSale = null; invoiceEditItems = []; invoiceEditError = ''; onInvoiceEditSaved();
+  }
+  async function saveExistingInvoiceEdit() {
+    const sale = invoiceEditSale;
+    if (!sale || !db || !auth?.currentUser || invoiceEditSaving) return;
+    if (!['store','b2b','online','exhibition'].includes(invoiceEditChannel)) { invoiceEditError = 'Select a valid sales channel.'; return; }
+    if (invoiceEditReason.trim().length < 8) { invoiceEditError = 'Enter a correction reason of at least 8 characters.'; return; }
+    if (!invoiceEditCustomerName.trim()) { invoiceEditError = 'Customer name is required.'; return; }
+    if (invoiceEditCustomerMobile.trim() && !/^[0-9+() -]{8,18}$/.test(invoiceEditCustomerMobile.trim())) { invoiceEditError = 'Enter a valid customer mobile number.'; return; }
+    if (!invoiceEditItems.length || invoiceEditItems.some(item => !item.productId || !(Number(item.quantity) > 0) || !(Number(item.unitPrice) >= 0) || !(Number(item.gstRate) >= 0 && Number(item.gstRate) <= 100))) { invoiceEditError = 'Check invoice lines. Product and quantity are locked; price and GST must be valid.'; return; }
+    const newTotal = Math.round(invoiceEditItems.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unitPrice),0)*100)/100;
+    const oldTotal = Number(sale.total ?? sale.subtotal ?? 0);
+    const hasFinancialChange = Math.abs(newTotal-oldTotal)>0.009 || invoiceEditItems.some((item,index)=>Math.abs(Number(item.unitPrice)-Number(sale.items[index]?.unitPrice ?? 0))>0.0001 || Math.abs(Number(item.gstRate)-Number(sale.items[index]?.gstRate ?? 0))>0.0001);
+    invoiceEditSaving = true; invoiceEditError = '';
+    try {
+      const saleRef=doc(db,'sales',String(sale.id)), auditRef=doc(collection(db,'salesEditHistory'));
+      await runTransaction(db,async tx=>{
+        const fresh=await tx.get(saleRef); if(!fresh.exists()) throw new Error('Invoice no longer exists. Refresh the register.');
+        const current=fresh.data();
+        if(String(current.invoiceNo??'')!==String(sale.invoiceNo)||String(current.status??'')!=='completed') throw new Error('Only the original completed invoice can be edited.');
+        if(Number(current.creditNoteAmount??0)>0||current.lastCreditNoteId||current.lastSalesReturnId) throw new Error('This invoice has a return or credit-note adjustment. Use the formal adjustment workflow instead.');
+        const paid=Number(current.paidAmount??(['credit','cod'].includes(String(current.paymentMode??'').toLowerCase())?0:current.total??0));
+        if(hasFinancialChange&&paid>0) throw new Error('This invoice has a recorded payment. Its value cannot be changed here; use a formal credit/debit adjustment.');
+        const placeCode=String(invoiceEditCustomerStateCode||current.customerStateCode||'29');
+        if(paid>0&&placeCode!==String(current.customerStateCode||'29')) throw new Error('GST place-of-supply cannot be changed after payment. Use a formal tax adjustment.');
+        const intra=placeCode==='29';
+        const revised=invoiceEditItems.map(item=>{
+          const gross=Math.round(Number(item.quantity)*Number(item.unitPrice)*100)/100, rate=Number(item.gstRate);
+          const taxable=Math.round((rate>0?gross/(1+rate/100):gross)*100)/100, tax=Math.round((gross-taxable)*100)/100;
+          const cgst=rate>0&&intra?Math.round(tax/2*100)/100:0, sgst=rate>0&&intra?Math.round((tax-cgst)*100)/100:0, igst=rate>0&&!intra?tax:0;
+          return {...item,quantity:Number(item.quantity),unitPrice:Number(item.unitPrice),lineTotal:gross,gstRate:rate,gstSnapshot:{calculation:'inclusive',placeOfSupplyStateCode:placeCode,taxType:rate<=0?'none':intra?'cgst_sgst':'igst',taxableValue:taxable,cgst,sgst,igst,totalTax:tax,grossValue:gross}};
+        });
+        const gst=revised.reduce((v,item)=>{const g=item.gstSnapshot as Record<string,number>;v.taxableValue+=g.taxableValue;v.cgst+=g.cgst;v.sgst+=g.sgst;v.igst+=g.igst;v.totalTax+=g.totalTax;return v;},{taxableValue:0,cgst:0,sgst:0,igst:0,totalTax:0});
+        const calculated=Math.round(revised.reduce((sum,item)=>sum+Number(item.lineTotal??0),0)*100)/100, total=paid>0?oldTotal:calculated, items=paid>0?current.items:revised;
+        const before={channel:current.channel??'store',customerName:current.customerName??'',customerMobile:current.customerMobile??'',customerAddress:current.customerAddress??'',customerState:current.customerState??'',customerStateCode:current.customerStateCode??'',customerGstin:current.customerGstin??'',items:current.items??[],subtotal:current.subtotal??0,total:current.total??0,gstSnapshot:current.gstSnapshot??null};
+        const after={channel:invoiceEditChannel,customerName:invoiceEditCustomerName.trim(),customerMobile:invoiceEditCustomerMobile.trim(),customerAddress:invoiceEditCustomerAddress.trim(),customerState:invoiceEditCustomerState.trim(),customerStateCode:placeCode,customerGstin:invoiceEditCustomerGstin.trim(),items,subtotal:total,total,gstSnapshot:paid>0?(current.gstSnapshot??null):{version:1,calculation:'inclusive',sellerStateCode:'29',placeOfSupplyStateCode:placeCode,taxType:gst.igst>0?'igst':gst.cgst>0||gst.sgst>0?'cgst_sgst':'none',...gst,grossValue:total,capturedAt:serverTimestamp()}};
+        tx.set(auditRef,{saleId:String(sale.id),invoiceNo:String(sale.invoiceNo),reason:invoiceEditReason.trim(),before,after,createdAt:serverTimestamp(),createdBy:auth!.currentUser!.uid});
+        tx.update(saleRef,{...after,...(hasFinancialChange?{balanceDue:Math.max(0,total-paid),netBalanceDue:Math.max(0,total-paid),paymentStatus:total<=paid?'paid':paid>0?'partial':'unpaid'}:{}),lastEditHistoryId:auditRef.id,updatedAt:serverTimestamp(),updatedBy:auth!.currentUser!.uid});
+      });
+      notice=`Invoice ${sale.invoiceNo} corrected. Stock and payment records were not changed.`;
+      editingExistingInvoice=false; invoiceEditSale=null; invoiceEditItems=[]; onInvoiceEditSaved();
+    } catch(e) { invoiceEditError=e instanceof Error?e.message:'Unable to save invoice correction.'; }
+    finally { invoiceEditSaving=false; }
+  }
+
   function availableFor(productId: string) {
     return batches.filter(b => b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
       .reduce((sum, b) => sum + b.remainingQty, 0);
@@ -229,6 +304,7 @@
         isTelecaller = false;
         throw new Error('An active WELLWITH OS staff profile is required to use POS.');
       }
+      currentRole = String(profile.data().role ?? '');
       isTelecaller = profile.data().role === 'telecaller';
 if (isTelecaller) channel = 'online';
 authorized = true;
@@ -1355,6 +1431,31 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       </div>
     </section>
   </div>
+{/if}
+{#if editingExistingInvoice && invoiceEditSale}
+<section class="pos-panel">
+  <div class="pos-panel-heading"><div><p class="eyebrow">POINT OF SALE · INVOICE CORRECTION</p><h1>Edit {invoiceEditSale.invoiceNo}</h1><p class="muted">Correct the original invoice. This will not create a new sale or deduct stock again.</p></div><button type="button" class="checkout-close" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Close</button></div>
+  {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
+  <div class="checkout-payment-card"><strong>Payment: {invoiceEditSale.paymentMode}</strong><p>Invoice number, payment records, product quantities and stock movements are locked. Paid invoices cannot have price/GST or place-of-supply changes.</p></div>
+  <div class="cart-adjustments">
+    <label>Sales channel<select bind:value={invoiceEditChannel}><option value="store">Store</option><option value="online">Online / D2C</option><option value="b2b">B2B</option><option value="exhibition">Exhibition</option></select></label>
+    <label>Customer name<input bind:value={invoiceEditCustomerName}/></label><label>Mobile<input bind:value={invoiceEditCustomerMobile} inputmode="tel"/></label>
+    <label>Address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
+    <div class="invoice-edit-grid"><label>State<input bind:value={invoiceEditCustomerState}/></label><label>State code<input bind:value={invoiceEditCustomerStateCode}/></label></div>
+    <label>GSTIN<input bind:value={invoiceEditCustomerGstin}/></label>
+  </div>
+  <h2>Invoice items</h2>
+  {#each invoiceEditItems as item}
+    <div class="cart-row"><div class="cart-line-info"><strong>{item.productName ?? item.sku ?? item.productId}</strong><small>Quantity locked: {item.quantity}</small>
+      <div class="invoice-edit-grid"><label>Unit price (₹)<input type="number" min="0" step="0.01" bind:value={item.unitPrice} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label><label>GST %<input type="number" min="0" max="100" step="0.01" bind:value={item.gstRate} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label></div>
+      <small>Line total: {money(Number(item.quantity)*Number(item.unitPrice))}</small></div></div>
+  {/each}
+  <div class="cart-total"><span>Revised total</span><strong>{money(invoiceEditItems.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unitPrice),0))}</strong></div>
+  <label>Reason for correction<textarea bind:value={invoiceEditReason} rows="3" placeholder="Minimum 8 characters"/></label>
+  <div class="checkout-actions"><button type="button" class="checkout-cancel" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Cancel</button><button type="button" class="checkout-confirm" onclick={saveExistingInvoiceEdit} disabled={invoiceEditSaving}>{invoiceEditSaving?'Saving…':'Save invoice correction'}</button></div>
+</section>
+{:else}
+</div>
 {/if}
 </div>
 </div>
