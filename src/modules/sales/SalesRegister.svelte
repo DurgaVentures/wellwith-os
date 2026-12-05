@@ -6,7 +6,7 @@
 
   type SaleItem = {
     productId?: string; sku?: string; productName?: string; unit?: string;
-    quantity?: number; unitPrice?: number; lineTotal?: number; gstRate?: number; gstSnapshot?: Record<string, unknown>;
+    quantity?: number; unitPrice?: number; masterUnitPrice?: number; lineTotal?: number; gstRate?: number; gstSnapshot?: Record<string, unknown>; isFree?: boolean; lineType?: string; saleUnit?: string; stockQuantity?: number; piecesPerPack?: number;
   };
   type Sale = {
     id: string; invoiceNo: string; channel: string; status: string; paymentMode: string;
@@ -34,6 +34,7 @@
   let savingInvoice = $state(false);
   let editError = $state('');
   let editReason = $state('');
+  let editChannel = $state<'store' | 'b2b' | 'online' | 'exhibition'>('store');
   let editCustomerName = $state('');
   let editCustomerMobile = $state('');
   let editCustomerAddress = $state('');
@@ -96,7 +97,12 @@
           productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
           productName: String(item.productName ?? ''), unit: String(item.unit ?? 'pcs'),
           quantity: Number(item.quantity ?? 0), unitPrice: Number(item.unitPrice ?? 0),
-          lineTotal: Number(item.lineTotal ?? 0), gstRate: Number(item.gstRate ?? 0)
+          lineTotal: Number(item.lineTotal ?? 0), gstRate: Number(item.gstRate ?? 0),
+          masterUnitPrice: Number(item.masterUnitPrice ?? item.unitPrice ?? 0),
+          gstSnapshot: item.gstSnapshot && typeof item.gstSnapshot === 'object' ? item.gstSnapshot as Record<string, unknown> : undefined,
+          isFree: item.isFree === true, lineType: String(item.lineType ?? ''),
+          saleUnit: String(item.saleUnit ?? ''), stockQuantity: Number(item.stockQuantity ?? item.quantity ?? 0),
+          piecesPerPack: Number(item.piecesPerPack ?? 0)
         })) : [];
         return {
           id: d.id, invoiceNo: String(v.invoiceNo ?? d.id), channel: String(v.channel ?? 'store'),
@@ -123,6 +129,7 @@
   function beginEditInvoice() {
     if (!selectedSale || !canEditInvoices) return;
     editError = ''; editReason = '';
+    editChannel = (['store','b2b','online','exhibition'].includes(selectedSale.channel) ? selectedSale.channel : 'store') as 'store' | 'b2b' | 'online' | 'exhibition';
     editCustomerName = selectedSale.customerName;
     editCustomerMobile = selectedSale.customerMobile;
     editCustomerAddress = selectedSale.customerAddress ?? '';
@@ -135,6 +142,7 @@
   function cancelEditInvoice() { editingInvoice = false; editError = ''; }
   async function saveInvoiceEdits() {
     if (!selectedSale || !db || !auth?.currentUser || !canEditInvoices || savingInvoice) return;
+    if (!['store','b2b','online','exhibition'].includes(editChannel)) { editError = 'Select a valid sales channel.'; return; }
     if (editReason.trim().length < 8) { editError = 'Enter an edit reason of at least 8 characters.'; return; }
     if (!editCustomerName.trim()) { editError = 'Customer name is required.'; return; }
     if (editCustomerMobile.trim() && !/^[0-9+() -]{8,18}$/.test(editCustomerMobile.trim())) { editError = 'Enter a valid customer mobile number.'; return; }
@@ -172,8 +180,8 @@
         if (paid > 0 && hasFinancialChange) throw new Error('This invoice has a recorded payment. Its value cannot be changed here; use a formal credit/debit adjustment.');
         const updatedTotal = paid > 0 ? oldTotal : calculatedTotal;
         const finalItems = paid > 0 ? current.items : revisedItems;
-        const before = { customerName: current.customerName ?? '', customerMobile: current.customerMobile ?? '', customerAddress: current.customerAddress ?? '', customerState: current.customerState ?? '', customerStateCode: current.customerStateCode ?? '', customerGstin: current.customerGstin ?? '', items: current.items ?? [], subtotal: current.subtotal ?? 0, total: current.total ?? 0, gstSnapshot: current.gstSnapshot ?? null };
-        const after = { customerName: editCustomerName.trim(), customerMobile: editCustomerMobile.trim(), customerAddress: editCustomerAddress.trim(), customerState: editCustomerState.trim(), customerStateCode: placeCode, customerGstin: editCustomerGstin.trim(), items: finalItems, subtotal: updatedTotal, total: updatedTotal, gstSnapshot: paid > 0 ? (current.gstSnapshot ?? null) : { version: 1, calculation: 'inclusive', sellerStateCode: '29', placeOfSupplyStateCode: placeCode, taxType: gst.igst > 0 ? 'igst' : gst.cgst > 0 || gst.sgst > 0 ? 'cgst_sgst' : 'none', ...gst, grossValue: updatedTotal, capturedAt: serverTimestamp() } };
+        const before = { channel: current.channel ?? 'store', customerName: current.customerName ?? '', customerMobile: current.customerMobile ?? '', customerAddress: current.customerAddress ?? '', customerState: current.customerState ?? '', customerStateCode: current.customerStateCode ?? '', customerGstin: current.customerGstin ?? '', items: current.items ?? [], subtotal: current.subtotal ?? 0, total: current.total ?? 0, gstSnapshot: current.gstSnapshot ?? null };
+        const after = { channel: editChannel, customerName: editCustomerName.trim(), customerMobile: editCustomerMobile.trim(), customerAddress: editCustomerAddress.trim(), customerState: editCustomerState.trim(), customerStateCode: placeCode, customerGstin: editCustomerGstin.trim(), items: finalItems, subtotal: updatedTotal, total: updatedTotal, gstSnapshot: paid > 0 ? (current.gstSnapshot ?? null) : { version: 1, calculation: 'inclusive', sellerStateCode: '29', placeOfSupplyStateCode: placeCode, taxType: gst.igst > 0 ? 'igst' : gst.cgst > 0 || gst.sgst > 0 ? 'cgst_sgst' : 'none', ...gst, grossValue: updatedTotal, capturedAt: serverTimestamp() } };
         tx.set(auditRef, { saleId: selectedSale!.id, invoiceNo: selectedSale!.invoiceNo, reason: editReason.trim(), before, after, createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid });
         tx.update(saleRef, { ...after, ...(hasFinancialChange ? { balanceDue: Math.max(0, updatedTotal - paid), netBalanceDue: Math.max(0, updatedTotal - paid), paymentStatus: updatedTotal <= paid ? 'paid' : paid > 0 ? 'partial' : 'unpaid' } : {}), lastEditHistoryId: auditRef.id, updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid });
       });
@@ -294,8 +302,11 @@
       {/if}
       {#if editingInvoice}
         <section class="invoice-edit-form">
-          <div class="invoice-edit-warning"><strong>Controlled invoice correction</strong><span>Product and quantity changes, payment changes and invoice-number changes are locked in this release. Price/GST changes are blocked when payment has already been recorded. Stock remains unchanged.</span></div>
+          <div class="invoice-edit-warning"><strong>Controlled invoice correction</strong><span>Product and quantity changes, payment changes and invoice-number changes are locked. Channel corrections preserve the original invoice number, payment and stock movements. Price/GST changes are blocked when payment has already been recorded.</span></div>
           {#if editError}<p class="sr-message error">{editError}</p>{/if}
+          <h3>Sales channel correction</h3>
+          <label>Correct sales channel<select bind:value={editChannel}><option value="store">Store</option><option value="online">Online / D2C</option><option value="b2b">B2B</option><option value="exhibition">Exhibition</option></select></label>
+          <p class="invoice-edit-hint">This corrects the channel used for reporting. The original invoice number, billed prices, payment records and stock movements remain unchanged.</p>
           <h3>Customer details</h3>
           <label>Customer name<input bind:value={editCustomerName} /></label>
           <label>Mobile<input bind:value={editCustomerMobile} inputmode="tel" /></label>
