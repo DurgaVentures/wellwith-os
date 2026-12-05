@@ -306,25 +306,25 @@ service cloud.firestore {
       // Reuse document lookups in the inventory transaction validation.
       // This keeps every existing linkage and authorization check intact.
       function initialMovementAfter() {
-        return initialMovementAfter();
+        return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)).data;
       }
       function movementAfter() {
-        return movementAfter();
+        return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data;
       }
       function posStockAfter() {
-        return posStockAfter();
+        return getAfter(/databases/$(database)/documents/posStockBatches/$(batchId)).data;
       }
       function saleAfter() {
-        return saleAfter();
+        return getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data;
       }
       function purchaseReturnAfter() {
-        return purchaseReturnAfter();
+        return getAfter(/databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)).data;
       }
       function salesReturnAfter() {
-        return salesReturnAfter();
+        return getAfter(/databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)).data;
       }
       function rtoReceiptAfter() {
-        return rtoReceiptAfter();
+        return getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastRtoReceiptId)).data;
       }
 
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
