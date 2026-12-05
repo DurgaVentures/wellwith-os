@@ -211,7 +211,7 @@
     return row ? row.qty / (row.saleUnit === 'piece' ? Math.max(1, row.product.piecesPerPack) : 1) : 0;
   }
 
-  function stockFactor(row: CartLine) { return row.saleUnit === 'piece' ? 1 / row.product.piecesPerPack : 1; }
+  function stockFactor(row: CartLine) { return row.saleUnit === 'piece' ? Math.round((1 / row.product.piecesPerPack) * 100000000) / 100000000 : 1; }
   function displayUnit(row: CartLine) { return row.saleUnit === 'piece' ? 'piece' : row.product.unit; }
 
   async function loadData() {
@@ -597,7 +597,7 @@ try {
     channel = next;
     if (next !== 'online' && paymentMode.toLowerCase() === 'cod') paymentMode = 'UPI';
     paymentConfirmed = false;
-    cart = cart.map(row => { const price = priceFor(row.product); return { ...row, masterPrice: price, unitPrice: price }; });
+    cart = cart.map(row => { const price = row.saleUnit === 'piece' ? row.product.piecePrice : priceFor(row.product); return { ...row, masterPrice: price, unitPrice: row.isFree ? 0 : price }; });
     error = '';
   }
 
@@ -835,7 +835,7 @@ try {
         for (const allocation of allocations) {
           billingStep = `deducting stock for ${allocation.row.product.name}`;
           const current = Number(allocation.batch.data.remainingQty ?? 0);
-          const next = current - allocation.take;
+          const next = Math.max(0, Math.round((current - allocation.take) * 100000000) / 100000000);
           billingStep = `updating inventory batch ${allocation.batch.id}`;
           tx.update(doc(db!, 'inventoryBatches', allocation.batch.id), {
             remainingQty: next, status: next <= 0 ? 'depleted' : 'active',
