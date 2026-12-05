@@ -146,7 +146,6 @@
   const matchingCustomers = $derived(customers.filter(c => c.status === 'active' && customerSearch.trim() && !crmLeads.some(l => l.customerId === c.id) && `${c.name} ${c.mobile} ${c.gstin}`.toLowerCase().includes(customerSearch.trim().toLowerCase())).slice(0, 7));
   const matchingCrmLeads = $derived(crmLeads.filter(l => customerSearch.trim() && `${l.name} ${l.mobile} ${l.leadNo}`.toLowerCase().includes(customerSearch.trim().toLowerCase())).slice(0,7));
   const invoicePrefix = $derived(channel === 'store' ? invoicePrefixes.store : channel === 'b2b' ? invoicePrefixes.b2b : channel === 'exhibition' ? invoicePrefixes.exhibition : invoicePrefixes.online);
-  const invoicePrefix = $derived(channel === 'store' ? invoicePrefixes.store : channel === 'b2b' ? invoicePrefixes.b2b : channel === 'exhibition' ? invoicePrefixes.exhibition : invoicePrefixes.online);
   function currentInvoiceFinancialYear() {
     const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
     const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
