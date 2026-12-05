@@ -1128,7 +1128,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     {#if editingExistingInvoice}
       <div class="channel-switch" role="group" aria-label="Corrected sales channel">
         {#each [{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'b2b',label:'B2B'},{value:'exhibition',label:'Exhibition'}] as option}
-          <button type="button" class:active={invoiceEditChannel===option.value} onclick={()=>invoiceEditChannel=option.value}>{option.label}</button>
+          <button type="button" class:active={invoiceEditChannel===option.value} onclick={()=>invoiceEditChannel=option.value as Channel}>{option.label}</button>
         {/each}
       </div>
     {:else}
@@ -1140,7 +1140,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       </div>
     {/if}
   </div>
-  {#if paymentMode === 'Credit'}
+  {#if !editingExistingInvoice && paymentMode === 'Credit'}
     <label>Credit due date<input type="date" bind:value={creditDueDate} min={today} /></label>
   {/if}
   <section class="customer-card">
@@ -1156,7 +1156,6 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     </div>
   {:else}
 
-  <div class="customer-card-heading"><span>♙</span><div><strong>Customer</strong><small>Search an existing customer or add walk-in details</small></div></div>
   <label class="customer-search-label">Find existing customer
     <input bind:value={customerSearch} placeholder="Search name or mobile…" disabled={!!selectedCustomerId || !!selectedCrmLeadId} />
   </label>
@@ -1186,7 +1185,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </section>
 </div>
 
-{#if channel === 'online'}
+{#if !editingExistingInvoice && channel === 'online'}
   <section class="panel shipping-panel">
     <div class="shipping-heading"><div><h2>Online delivery details</h2><p>Required for India Post Speed Post dispatch. These details will be saved with the sale and carried into Dispatch & Fulfilment.</p></div><span class="shipping-tag">Shipping address</span></div>
     <div class="shipping-grid">
@@ -1224,11 +1223,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </section>
 {/if}
 
-{#if channel === 'exhibition'}
+{#if !editingExistingInvoice && channel === 'exhibition'}
   {#if exhibitionSelectionError}<div class="pos-message error">{exhibitionSelectionError}</div>{:else}<div class="pos-message success">Active exhibition: <strong>{activeExhibition?.name}</strong>{#if activeExhibition?.venue} · {activeExhibition.venue}{/if}{#if activeExhibition?.city} · {activeExhibition.city}{/if} · Invoice prefix {invoicePrefixes.exhibition}</div>{/if}
 {/if}
 
-<div class="pos-layout">
+<div class="pos-layout" class:invoice-edit-layout={editingExistingInvoice}>
   {#if !editingExistingInvoice}
   <section class="panel product-panel">
     <div class="panel-title"><div><h2>Select products</h2><p>Only active products with saleable batch stock are shown.</p></div></div>
@@ -1271,7 +1270,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   <section class="panel cart-panel">
     {#if editingExistingInvoice && invoiceEditSale}
       <div class="panel-title"><div><h2>Invoice items</h2><p>Original products and quantities · edit prices and GST where permitted</p></div><span class="tag">{invoiceEditItems.length} lines</span></div>
-      {#each invoiceEditItems as item,index}
+      {#each invoiceEditItems as item}
         <div class="cart-row invoice-edit-line">
           <div class="cart-line-info"><strong>{item.productName ?? item.sku ?? item.productId}</strong><small>Quantity locked: {item.quantity} · Original unit: {item.unit ?? item.saleUnit ?? 'unit'}</small>
             <div class="invoice-edit-line-fields">
