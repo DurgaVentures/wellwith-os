@@ -740,3 +740,91 @@
 .pos-home-module .free-item-actions{margin:6px 0 2px}.pos-home-module .free-item-actions button{border:1px solid #b9cdbc;background:#f4f8f4;color:#315d45;border-radius:7px;padding:6px 9px;font-size:10px;font-weight:700}.pos-home-module .free-item-actions button.active{background:#e8f4eb;border-color:#77a786;color:#245a36}.pos-home-module .line-selling-price input:disabled{background:#f0f3f0;color:#758078}
 
 .pos-home-module .piece-add-button{grid-column:1/-1;justify-self:end;border:1px solid #c8d9ca;background:#f4f8f4;color:#315d45;border-radius:7px;padding:6px 9px;font-size:10px;font-weight:700}.pos-home-module .piece-add-button:disabled{opacity:.45;cursor:not-allowed}
+
+
+/* Invoice correction workspace — full-width, structured form layout. */
+.pos-home-module .invoice-correction-panel{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:16px;
+  width:100%;max-width:none;min-width:0;box-sizing:border-box;
+  padding:clamp(16px,2.2vw,28px);overflow:visible;
+}
+.pos-home-module .invoice-correction-panel,
+.pos-home-module .invoice-correction-panel *{box-sizing:border-box}
+.pos-home-module .invoice-correction-panel .pos-panel-heading{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:18px;
+  width:100%;min-width:0;margin:0;padding-bottom:14px;border-bottom:1px solid #e7ece7;
+}
+.pos-home-module .invoice-correction-panel .pos-panel-heading>div{min-width:0;flex:1}
+.pos-home-module .invoice-correction-panel .pos-panel-heading h1{
+  margin:3px 0 5px;font-size:clamp(21px,2.3vw,29px);line-height:1.2;
+  white-space:normal;overflow-wrap:anywhere;letter-spacing:-.025em;color:#20372a;
+}
+.pos-home-module .invoice-correction-panel .pos-panel-heading .muted{margin:0;font-size:12px;line-height:1.5}
+.pos-home-module .invoice-correction-panel .checkout-payment-card{
+  width:100%;padding:15px 17px;border:1px solid #dce8de;border-radius:12px;
+  background:#f5f9f5;color:#294a35;line-height:1.5;
+}
+.pos-home-module .invoice-correction-panel .checkout-payment-card p{margin:5px 0 0;font-size:12px;color:#65766a}
+.pos-home-module .invoice-correction-panel .cart-adjustments{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px;
+  width:100%;min-width:0;padding:17px;border:1px solid #e2e9e2;border-radius:12px;background:#fff;
+}
+.pos-home-module .invoice-correction-panel label{
+  display:grid;align-content:start;gap:6px;min-width:0;
+  color:#53665a;font-size:11px;font-weight:700;
+}
+.pos-home-module .invoice-correction-panel input,
+.pos-home-module .invoice-correction-panel select,
+.pos-home-module .invoice-correction-panel textarea{
+  display:block;width:100%;min-width:0;max-width:100%;min-height:42px;
+  padding:10px 11px;border:1px solid #d5dfd6;border-radius:8px;
+  background:#fff;color:#203027;font:inherit;font-size:13px;font-weight:400;
+}
+.pos-home-module .invoice-correction-panel textarea{min-height:76px;resize:vertical;line-height:1.45}
+.pos-home-module .invoice-correction-panel .cart-adjustments>label:nth-child(4){grid-column:span 2}
+.pos-home-module .invoice-correction-panel .invoice-edit-grid{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;min-width:0;
+}
+.pos-home-module .invoice-correction-panel h2{
+  margin:2px 0 -5px;font-size:18px;line-height:1.3;color:#20372a;
+}
+.pos-home-module .invoice-correction-panel .cart-row{
+  display:block;width:100%;min-width:0;margin:0;padding:16px;
+  border:1px solid #e2e9e2;border-radius:11px;background:#fff;
+}
+.pos-home-module .invoice-correction-panel .cart-line-info{display:grid;gap:10px;width:100%;min-width:0}
+.pos-home-module .invoice-correction-panel .cart-line-info>strong{font-size:13px;color:#294333}
+.pos-home-module .invoice-correction-panel .cart-line-info>small{margin:0;font-size:10px}
+.pos-home-module .invoice-correction-panel .cart-line-info .invoice-edit-grid{max-width:520px}
+.pos-home-module .invoice-correction-panel .cart-line-info>small:last-child{font-size:11px;color:#315d45;font-weight:700}
+.pos-home-module .invoice-correction-panel .cart-total{
+  margin-top:0;padding:16px 4px;border-top:1px solid #e1e9e1;
+  border-bottom:1px solid #e1e9e1;font-size:14px;font-weight:700;
+}
+.pos-home-module .invoice-correction-panel .cart-total strong{font-size:24px;color:#24543a}
+.pos-home-module .invoice-correction-panel>label{max-width:720px}
+.pos-home-module .invoice-correction-panel .checkout-actions{
+  display:flex;justify-content:flex-end;gap:10px;width:100%;margin-top:0;
+}
+.pos-home-module .invoice-correction-panel .checkout-actions button{
+  min-height:44px;padding:11px 18px;border-radius:8px;font-size:12px;font-weight:750;
+}
+.pos-home-module .invoice-correction-panel .checkout-cancel{border:1px solid #d5dfd6;background:#fff;color:#435447}
+.pos-home-module .invoice-correction-panel .checkout-confirm{border:0;background:#315d45;color:#fff}
+.pos-home-module .invoice-correction-panel button:disabled{opacity:.55;cursor:not-allowed}
+@media(max-width:850px){
+  .pos-home-module .invoice-correction-panel .cart-adjustments{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pos-home-module .invoice-correction-panel .cart-adjustments>label:nth-child(4){grid-column:span 2}
+}
+@media(max-width:560px){
+  .pos-home-module .invoice-correction-panel{gap:12px;padding:13px}
+  .pos-home-module .invoice-correction-panel .pos-panel-heading{gap:8px}
+  .pos-home-module .invoice-correction-panel .pos-panel-heading h1{font-size:21px}
+  .pos-home-module .invoice-correction-panel .checkout-payment-card{padding:12px;font-size:12px}
+  .pos-home-module .invoice-correction-panel .cart-adjustments{grid-template-columns:minmax(0,1fr);gap:11px;padding:12px}
+  .pos-home-module .invoice-correction-panel .cart-adjustments>label:nth-child(4){grid-column:auto}
+  .pos-home-module .invoice-correction-panel .invoice-edit-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .pos-home-module .invoice-correction-panel .cart-row{padding:12px}
+  .pos-home-module .invoice-correction-panel .checkout-actions{display:grid;grid-template-columns:1fr 1.5fr}
+  .pos-home-module .invoice-correction-panel .checkout-actions button{padding:10px 8px}
+}
