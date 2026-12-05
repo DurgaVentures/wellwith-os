@@ -246,7 +246,6 @@
       </tbody></table></div>
       <div class="drawer-total"><span>Total</span><strong>{money(selectedSale.total)}</strong></div>
       <p class="drawer-note">This screen is read-only. Cancellations, refunds and stock reversals will be handled through controlled workflows in a later release.</p>
-      {/if}
     </dialog>
   </div>
 {/if}
