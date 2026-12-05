@@ -15,13 +15,14 @@
   type Product = {
     id: string; sku: string; name: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
     retailPrice: number; b2bPrice: number; onlinePrice: number;
+    piecesPerPack: number; piecePrice: number;
     barcode: string; status: string;
   };
   type Batch = {
     id: string; productId: string; batchNo: string; remainingQty: number;
     expiryDate: string; receivedDate: string; status: string;
   };
-  type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean };
+  type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' };
   type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; status: string };
   type CrmLeadOption = { id:string; leadNo:string; assignedToUid:string; assignedToName:string; campaignId:string; campaignCode:string; campaignName:string; customerId:string; name:string; mobile:string; alternateMobile:string; email:string; customerType:string; source:string; interest:string; address:string; city:string; state:string; pincode:string; postOffice:string; stage:string };
   type Channel = 'store' | 'b2b' | 'online' | 'exhibition';
@@ -206,8 +207,12 @@
   }
 
   function lineQty(productId: string) {
-    return cart.find(row => row.product.id === productId)?.qty ?? 0;
+    const row = cart.find(item => item.product.id === productId);
+    return row ? row.qty / (row.saleUnit === 'piece' ? Math.max(1, row.product.piecesPerPack) : 1) : 0;
   }
+
+  function stockFactor(row: CartLine) { return row.saleUnit === 'piece' ? 1 / row.product.piecesPerPack : 1; }
+  function displayUnit(row: CartLine) { return row.saleUnit === 'piece' ? 'piece' : row.product.unit; }
 
   async function loadData() {
     loading = true; error = '';
@@ -326,7 +331,7 @@ try {
           id: d.id, sku: String(v.sku ?? ''), name: String(v.name ?? ''), imageUrl: String(v.imageUrl ?? ''),
           unit: String(v.unit ?? 'pcs'), gstRate: Number(v.gstRate ?? 0), hsn: String(v.hsnCode ?? v.hsn ?? ''),
           retailPrice: Number(v.retailPrice ?? 0), b2bPrice: Number(v.b2bPrice ?? 0),
-          onlinePrice: Number(v.onlinePrice ?? 0), barcode: String(v.barcode ?? ''),
+          onlinePrice: Number(v.onlinePrice ?? 0), piecesPerPack: Number(v.piecesPerPack ?? 0), piecePrice: Number(v.piecePrice ?? 0), barcode: String(v.barcode ?? ''),
           status: String(v.status ?? 'active')
         };
       }).filter(p => p.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
@@ -547,16 +552,20 @@ try {
     }
   }
 
-  function addProduct(product: Product) {
+  function addProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
     error = ''; notice = '';
-    const price = priceFor(product);
+    const piecesPerPack = Number(product.piecesPerPack) || 0;
+    if (saleUnit === 'piece' && (!Number.isInteger(piecesPerPack) || piecesPerPack < 2 || Number(product.piecePrice) <= 0)) { error = `Individual piece selling is not configured for ${product.name}. Set pieces per pack and piece price in Product Master.`; return; }
+    const price = saleUnit === 'piece' ? Number(product.piecePrice) : priceFor(product);
     if (price <= 0) { error = `A ${channel} price is not configured for ${product.name}. Update Product Master first.`; return; }
     const available = availableFor(product.id);
-    const current = lineQty(product.id);
-    if (current >= available) { error = `Only ${available} ${product.unit} available for ${product.name}.`; return; }
     const existing = cart.find(row => row.product.id === product.id);
+    if (existing && existing.saleUnit !== saleUnit) { error = `Remove the existing ${existing.saleUnit} line for ${product.name} before adding it in ${saleUnit} units.`; return; }
+    const currentStock = existing ? existing.qty * stockFactor(existing) : 0;
+    const requestedStock = saleUnit === 'piece' ? 1 / piecesPerPack : 1;
+    if (currentStock + requestedStock > available + 0.0000001) { error = `Insufficient stock for ${product.name}. Available: ${saleUnit === 'piece' ? Math.floor(available * piecesPerPack) + ' pieces' : available + ' ' + product.unit}.`; return; }
     if (existing) cart = cart.map(row => row.product.id === product.id ? { ...row, qty: row.qty + 1 } : row);
-    else cart = [...cart, { product, qty: 1, masterPrice: price, unitPrice: price }];
+    else cart = [...cart, { product, qty: 1, masterPrice: price, unitPrice: price, saleUnit }];
   }
 
   function changeSellingPrice(productId: string, rawValue: string) {
@@ -577,7 +586,7 @@ try {
     const row = cart.find(item => item.product.id === productId);
     if (!row) return;
     if (next <= 0) { cart = cart.filter(item => item.product.id !== productId); return; }
-    if (next > availableFor(productId)) { error = `Only ${availableFor(productId)} units are available.`; return; }
+    if (next * stockFactor(row) > availableFor(productId) + 0.0000001) { const available = row.saleUnit === 'piece' ? Math.floor(availableFor(productId) * row.product.piecesPerPack) + ' pieces' : availableFor(productId) + ' ' + row.product.unit; error = `Only ${available} available.`; return; }
     cart = cart.map(item => item.product.id === productId ? { ...item, qty: next } : item);
     error = '';
   }
@@ -771,7 +780,7 @@ try {
 
         const allocations: Array<{ row: CartLine; batch: { id: string; ref: DocumentReference; data: Record<string, unknown> }; take: number; movementRef: DocumentReference }> = [];
         for (const row of cart) {
-          let needed = row.qty;
+          let needed = row.qty * stockFactor(row);
           const candidates = candidatesByProduct.get(row.product.id) ?? [];
           const available = candidates.reduce((sum,b) => sum + Number(b.data.remainingQty ?? 0), 0);
           if (available < needed) throw new Error(`${row.product.name}: only ${available} saleable units remain. Refresh POS and retry.`);
@@ -857,7 +866,7 @@ try {
           const taxAmount = Math.round((lineGross - taxableValue) * 100) / 100;
           saleLines.push({
             productId: row.product.id, sku: row.product.sku, productName: row.product.name, hsn: row.product.hsn,
-            unit: row.product.unit, quantity: row.qty, masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
+            unit: row.saleUnit === 'piece' ? 'piece' : row.product.unit, quantity: row.qty, stockQuantity: row.qty * stockFactor(row), saleUnit: row.saleUnit, piecesPerPack: row.saleUnit === 'piece' ? row.product.piecesPerPack : null, masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
             isFree: row.isFree === true, lineType: row.isFree === true ? 'free_item' : 'sale',
             lineTotal: lineGross, gstRate,
             gstSnapshot: {
@@ -1144,9 +1153,10 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             {:else}
               <div class="product-thumb product-placeholder">W</div>
             {/if}
-            <div class="product-info"><strong>{product.name}</strong><small>{product.sku} · {availableFor(product.id)} {product.unit} available</small></div>
+            <div class="product-info"><strong>{product.name}</strong><small>{product.sku} · {product.piecesPerPack > 1 ? Math.floor(availableFor(product.id) * product.piecesPerPack) + ' pieces / ' + availableFor(product.id) + ' packs' : availableFor(product.id) + ' ' + product.unit} available</small></div>
             <div class="product-price">{money(priceFor(product))}</div>
             <button class="add-symbol" onclick={() => addProduct(product)} disabled={availableFor(product.id) <= lineQty(product.id) || priceFor(product) <= 0}>+</button>
+            {#if product.piecesPerPack > 1 && product.piecePrice > 0}<button class="piece-add-button" onclick={() => addProduct(product, 'piece')} disabled={availableFor(product.id) <= 0}>+ 1 pc · {money(product.piecePrice)}</button>{/if}
           </div>
         {/each}
       </div>
@@ -1161,7 +1171,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     {:else}
       {#each cart as row (row.product.id)}
         <div class="cart-row">
-          <div class="cart-line-info"><strong>{row.product.name}</strong><small>Master price: {money(row.masterPrice)} · Line total: {money(row.qty * row.unitPrice)}</small>
+          <div class="cart-line-info"><strong>{row.product.name}</strong><small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)} · Line total: {money(row.qty * row.unitPrice)}</small>
             <label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
             <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : '＋ Add as free item'}</button></div>
             <div class="qty-controls"><button onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button><span>{row.qty}</span><button onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button><button class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
@@ -1213,7 +1223,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div class="mobile-cart-lines">
         {#each cart as row (row.product.id)}
           <div class="mobile-cart-line">
-            <div class="mobile-cart-line-main"><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>Master price: {money(row.masterPrice)}</small><label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
+            <div class="mobile-cart-line-main"><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)}</small><label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
             <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : '＋ Add as free item'}</button></div></div>
             <strong class="mobile-line-total">{money(row.qty * row.unitPrice)}</strong>
             <div class="qty-controls"><button type="button" onclick={() => changeQty(row.product.id, row.qty - 1)} aria-label="Decrease quantity">−</button><span>{row.qty}</span><button type="button" onclick={() => changeQty(row.product.id, row.qty + 1)} aria-label="Increase quantity">+</button><button type="button" class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
@@ -1312,7 +1322,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div class="checkout-meta"><span>{channel === 'store' ? 'Store sale' : channel === 'b2b' ? 'B2B sale' : channel === 'online' ? 'Online / D2C sale' : 'Exhibition sale'}</span><span>{cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span></div>
       <div class="checkout-lines">
         {#each cart as row (row.product.id)}
-          <div class="checkout-line"><div><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>{row.qty} × {money(row.unitPrice)}</small></div><strong>{money(row.qty * row.unitPrice)}</strong></div>
+          <div class="checkout-line"><div><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>{row.qty} {displayUnit(row)} × {money(row.unitPrice)}</small></div><strong>{money(row.qty * row.unitPrice)}</strong></div>
         {/each}
       </div>
       <div class="checkout-total"><span>Amount payable</span><strong>{money(subtotal)}</strong></div>
