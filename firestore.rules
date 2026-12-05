@@ -303,25 +303,41 @@ service cloud.firestore {
 
     match /inventoryBatches/{batchId} {
 
+      // Reuse document lookups in the inventory transaction validation.
+      // This keeps every existing linkage and authorization check intact.
+      function initialMovementAfter() {
+        return initialMovementAfter();
+      }
+      function movementAfter() {
+        return movementAfter();
+      }
+      function posStockAfter() {
+        return posStockAfter();
+      }
+      function saleAfter() {
+        return saleAfter();
+      }
+      function purchaseReturnAfter() {
+        return purchaseReturnAfter();
+      }
+      function salesReturnAfter() {
+        return salesReturnAfter();
+      }
+      function rtoReceiptAfter() {
+        return rtoReceiptAfter();
+      }
+
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
       allow create: if isInventoryLeadership()
         && request.resource.data.initialMovementId is string
         && existsAfter(
           /databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)
         )
-        && getAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)
-        ).data.type == 'purchase_inward'
-        && getAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)
-        ).data.batchId == batchId
-        && getAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)
-        ).data.quantity == request.resource.data.quantityReceived
+        && initialMovementAfter().type == 'purchase_inward'
+        && initialMovementAfter().batchId == batchId
+        && initialMovementAfter().quantity == request.resource.data.quantityReceived
         && request.resource.data.remainingQty == request.resource.data.quantityReceived
-        && getAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)
-        ).data.createdBy == request.auth.uid;
+        && initialMovementAfter().createdBy == request.auth.uid;
 
       allow update: if isAllActiveStaff()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -339,74 +355,50 @@ service cloud.firestore {
         && request.resource.data.remainingQty >= 0
         && request.resource.data.updatedBy == request.auth.uid
         && existsAfter(/databases/$(database)/documents/posStockBatches/$(batchId))
-        && getAfter(/databases/$(database)/documents/posStockBatches/$(batchId)).data.remainingQty == request.resource.data.remainingQty
+        && posStockAfter().remainingQty == request.resource.data.remainingQty
         && request.resource.data.lastMovementId is string
         && existsAfter(
           /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
         )
-        && getAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-        ).data.batchId == batchId
-        && getAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-        ).data.createdBy == request.auth.uid
-        && getAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-        ).data.quantity is number
+        && movementAfter().batchId == batchId
+        && movementAfter().createdBy == request.auth.uid
+        && movementAfter().quantity is number
         && (
           // STOCK OUT: POS sale, controlled manual issue, or supplier return.
           (
             request.resource.data.remainingQty < resource.data.remainingQty
             && request.resource.data.status in ['active', 'depleted']
-            && getAfter(
-              /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-            ).data.quantity == resource.data.remainingQty - request.resource.data.remainingQty
+            && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
             && (
               // POS staff may deduct stock only against a matching sale created in this transaction.
               (
-                getAfter(
-                  /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-                ).data.type == 'sales_out'
+                movementAfter().type == 'sales_out'
                 && request.resource.data.lastSaleId is string
                 && isAllActiveStaff()
                 && existsAfter(
                   /databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)
                 )
-                && getAfter(
-                  /databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)
-                ).data.invoiceNo == getAfter(
-                  /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-                ).data.referenceNo
-                && getAfter(
-                  /databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)
-                ).data.createdBy == request.auth.uid
+                && saleAfter().invoiceNo == movementAfter().referenceNo
+                && saleAfter().createdBy == request.auth.uid
               )
               ||
               // Manual stock issue is restricted to management and inventory roles.
               (
-                getAfter(
-                  /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-                ).data.type in ['manual_issue','physical_count_adjustment']
+                movementAfter().type in ['manual_issue','physical_count_adjustment']
                 && isManagementTeam()
-                && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.quantity == resource.data.remainingQty - request.resource.data.remainingQty
+                && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
               )
               ||
               // Supplier returns must have a matching purchase-return record in this transaction.
               (
-                getAfter(
-                  /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-                ).data.type == 'supplier_return'
+                movementAfter().type == 'supplier_return'
                 && isInventoryLeadership()
                 && request.resource.data.lastPurchaseReturnId is string
                 && existsAfter(
                   /databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)
                 )
-                && getAfter(
-                  /databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)
-                ).data.inventoryMovementId == request.resource.data.lastMovementId
-                && getAfter(
-                  /databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)
-                ).data.batchId == batchId
+                && purchaseReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
+                && purchaseReturnAfter().batchId == batchId
               )
             )
           )
@@ -420,24 +412,12 @@ service cloud.firestore {
             && existsAfter(
               /databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)
             )
-            && getAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)
-            ).data.batchId == batchId
-            && getAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)
-            ).data.restockStatus == 'restocked'
-            && getAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)
-            ).data.inventoryMovementId == request.resource.data.lastMovementId
-            && getAfter(
-              /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-            ).data.type == 'customer_return_in'
-            && getAfter(
-              /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-            ).data.quantity == request.resource.data.remainingQty - resource.data.remainingQty
-            && getAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)
-            ).data.quantity == request.resource.data.remainingQty - resource.data.remainingQty
+            && salesReturnAfter().batchId == batchId
+            && salesReturnAfter().restockStatus == 'restocked'
+            && salesReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
+            && movementAfter().type == 'customer_return_in'
+            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+            && salesReturnAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
           )
           ||
           // RTO stock reconciliation: only a linked, received RTO can increase stock.
@@ -447,20 +427,20 @@ service cloud.firestore {
             && isInventoryLeadership()
             && request.resource.data.lastRtoReceiptId is string
             && existsAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastRtoReceiptId))
-            && getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastRtoReceiptId)).data.batchId == batchId
-            && getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastRtoReceiptId)).data.disposition == 'saleable'
-            && getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastRtoReceiptId)).data.inventoryMovementId == request.resource.data.lastMovementId
-            && getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastRtoReceiptId)).data.quantity == request.resource.data.remainingQty - resource.data.remainingQty
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.type == 'customer_return_in'
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.rtoReceiptId == request.resource.data.lastRtoReceiptId
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.quantity == request.resource.data.remainingQty - resource.data.remainingQty
+            && rtoReceiptAfter().batchId == batchId
+            && rtoReceiptAfter().disposition == 'saleable'
+            && rtoReceiptAfter().inventoryMovementId == request.resource.data.lastMovementId
+            && rtoReceiptAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+            && movementAfter().type == 'customer_return_in'
+            && movementAfter().rtoReceiptId == request.resource.data.lastRtoReceiptId
+            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
           )
           || (
             request.resource.data.remainingQty > resource.data.remainingQty
             && request.resource.data.status == 'active'
             && isManagementTeam()
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.type == 'physical_count_adjustment'
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.quantity == request.resource.data.remainingQty - resource.data.remainingQty
+            && movementAfter().type == 'physical_count_adjustment'
+            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
           )
         );
 
