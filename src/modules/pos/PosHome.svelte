@@ -1111,7 +1111,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 </script>
 <div class="pos-home-module">
 {#if editingExistingInvoice && invoiceEditSale}
-<section class="pos-panel">
+<section class="pos-panel invoice-correction-panel">
   <div class="pos-panel-heading"><div><p class="eyebrow">POINT OF SALE · INVOICE CORRECTION</p><h1>Edit {invoiceEditSale.invoiceNo}</h1><p class="muted">Correct the original invoice. This will not create a new sale or deduct stock again.</p></div><button type="button" class="checkout-close" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Close</button></div>
   {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
   <div class="checkout-payment-card"><strong>Payment: {invoiceEditSale.paymentMode}</strong><p>Invoice number, payment records, product quantities and stock movements are locked. Paid invoices cannot have price/GST or place-of-supply changes.</p></div>
