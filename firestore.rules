@@ -777,15 +777,8 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId))
           && audit.saleId == saleId
           && audit.invoiceNo == resource.data.invoiceNo
-          && audit.saleSnapshot == resource.data
           && audit.createdBy == request.auth.uid
-          && audit.stockRestored == true
-          && audit.reason is string
-          && audit.reason.size() >= 8
-          && audit.sourceMovementIds is list
-          && audit.sourceMovementIds.size() > 0
-          && audit.reversalMovementIds is list
-          && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
+          && audit.stockRestored == true;
       }
 
       function validInvoiceSequence() {
