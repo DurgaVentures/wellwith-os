@@ -68,6 +68,7 @@
   async function loadSales() {
     loading = true; error = '';
     canEditInvoices = false;
+    canDeleteInvoices = false;
     if (!db || !auth?.currentUser) {
       authorized = false; loading = false; error = 'Sign in with an active WELLWITH OS account assigned to the Sales Register.'; return;
     }
@@ -204,8 +205,8 @@
           const next = Math.round((inventoryQty + qty) * 100000000) / 100000000;
           const expired = Boolean(inventory.expiryDate && String(inventory.expiryDate) < new Date().toISOString().slice(0, 10));
           const status = expired ? 'expired' : 'active';
-          tx.update(refs.inventoryRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, updatedAt: serverTimestamp(), updatedBy: uid });
-          tx.update(refs.posRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, updatedAt: serverTimestamp() });
+          tx.update(refs.inventoryRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, lastSaleId: inventory.lastSaleId === selected.id ? '' : String(inventory.lastSaleId ?? ''), updatedAt: serverTimestamp(), updatedBy: uid });
+          tx.update(refs.posRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, lastSaleId: pos.lastSaleId === selected.id ? '' : String(pos.lastSaleId ?? ''), updatedAt: serverTimestamp() });
           tx.set(refs.reversalRef, { type: 'invoice_delete_reversal', batchId: String(refs.movement.data.batchId), productId: String(refs.movement.data.productId), quantity: qty, movementDate: new Date().toISOString().slice(0, 10), referenceNo: String(current.invoiceNo), sourceType: 'invoice_delete', sourceId: selected.id, reversalOfMovementId: refs.movement.id, deletionAuditId: auditRef.id, note: `Stock restored after permanent deletion of ${current.invoiceNo}`, createdAt: serverTimestamp(), createdBy: uid });
         }
         tx.delete(saleRef);
