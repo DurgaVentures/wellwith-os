@@ -21,7 +21,7 @@
     id: string; productId: string; batchNo: string; remainingQty: number;
     expiryDate: string; receivedDate: string; status: string;
   };
-  type CartLine = { product: Product; qty: number; unitPrice: number };
+  type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number };
   type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; status: string };
   type CrmLeadOption = { id:string; leadNo:string; assignedToUid:string; assignedToName:string; campaignId:string; campaignCode:string; campaignName:string; customerId:string; name:string; mobile:string; alternateMobile:string; email:string; customerType:string; source:string; interest:string; address:string; city:string; state:string; pincode:string; postOffice:string; stage:string };
   type Channel = 'store' | 'b2b' | 'online' | 'exhibition';
@@ -555,8 +555,15 @@ try {
     const current = lineQty(product.id);
     if (current >= available) { error = `Only ${available} ${product.unit} available for ${product.name}.`; return; }
     const existing = cart.find(row => row.product.id === product.id);
-    if (existing) cart = cart.map(row => row.product.id === product.id ? { ...row, qty: row.qty + 1, unitPrice: price } : row);
-    else cart = [...cart, { product, qty: 1, unitPrice: price }];
+    if (existing) cart = cart.map(row => row.product.id === product.id ? { ...row, qty: row.qty + 1 } : row);
+    else cart = [...cart, { product, qty: 1, masterPrice: price, unitPrice: price }];
+  }
+
+  function changeSellingPrice(productId: string, rawValue: string) {
+    const value = Number(rawValue);
+    if (!Number.isFinite(value) || value <= 0 || value > 10000000) { error = 'Enter a valid selling price greater than zero.'; return; }
+    cart = cart.map(row => row.product.id === productId ? { ...row, unitPrice: Math.round(value * 100) / 100 } : row);
+    error = '';
   }
 
   function changeQty(productId: string, next: number) {
@@ -574,7 +581,7 @@ try {
     channel = next;
     if (next !== 'online' && paymentMode.toLowerCase() === 'cod') paymentMode = 'UPI';
     paymentConfirmed = false;
-    cart = cart.map(row => ({ ...row, unitPrice: priceFor(row.product) }));
+    cart = cart.map(row => { const price = priceFor(row.product); return { ...row, masterPrice: price, unitPrice: price }; });
     error = '';
   }
 
@@ -843,7 +850,7 @@ try {
           const taxAmount = Math.round((lineGross - taxableValue) * 100) / 100;
           saleLines.push({
             productId: row.product.id, sku: row.product.sku, productName: row.product.name, hsn: row.product.hsn,
-            unit: row.product.unit, quantity: row.qty, unitPrice: row.unitPrice,
+            unit: row.product.unit, quantity: row.qty, masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
             lineTotal: lineGross, gstRate,
             gstSnapshot: {
               calculation: 'inclusive',
@@ -1146,7 +1153,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     {:else}
       {#each cart as row (row.product.id)}
         <div class="cart-row">
-          <div class="cart-line-info"><strong>{row.product.name}</strong><small>{money(row.unitPrice)} each · {money(row.qty * row.unitPrice)}</small>
+          <div class="cart-line-info"><strong>{row.product.name}</strong><small>Master price: {money(row.masterPrice)} · Line total: {money(row.qty * row.unitPrice)}</small>
+            <label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
             <div class="qty-controls"><button onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button><span>{row.qty}</span><button onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button><button class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
           </div>
           <strong>{money(row.qty * row.unitPrice)}</strong>
@@ -1196,7 +1204,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div class="mobile-cart-lines">
         {#each cart as row (row.product.id)}
           <div class="mobile-cart-line">
-            <div class="mobile-cart-line-main"><strong>{row.product.name}</strong><small>{money(row.unitPrice)} each</small></div>
+            <div class="mobile-cart-line-main"><strong>{row.product.name}</strong><small>Master price: {money(row.masterPrice)}</small><label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label></div>
             <strong class="mobile-line-total">{money(row.qty * row.unitPrice)}</strong>
             <div class="qty-controls"><button type="button" onclick={() => changeQty(row.product.id, row.qty - 1)} aria-label="Decrease quantity">−</button><span>{row.qty}</span><button type="button" onclick={() => changeQty(row.product.id, row.qty + 1)} aria-label="Increase quantity">+</button><button type="button" class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
           </div>
