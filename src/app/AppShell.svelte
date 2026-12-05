@@ -45,6 +45,7 @@
   type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string; exhibitionId?:string; exhibitionName?:string };
   let active: ModuleKey = $state('dashboard');
   let posPrefill: CrmBillPrefill | null = $state(null);
+  let posInvoiceEdit: Record<string, any> | null = $state(null);
   let sessionState = $state<'loading' | 'ready' | 'signed_out' | 'inactive' | 'error' | 'unconfigured'>('loading');
   let currentRole = $state<AppRole | null>(null);
   let currentName = $state('');
@@ -462,9 +463,11 @@
           }}
         />
       {:else if active === 'pos'}
-        <ActiveComponent prefill={posPrefill} onPrefillConsumed={() => posPrefill = null} onNavigate={(key: HomeAction) => {
+        <ActiveComponent prefill={posPrefill} invoiceEdit={posInvoiceEdit} onPrefillConsumed={() => posPrefill = null} onInvoiceEditConsumed={() => posInvoiceEdit = null} onInvoiceEditSaved={() => { posInvoiceEdit = null; selectModule('sales'); }} onNavigate={(key: HomeAction) => {
           if (key === 'dashboard' || key === 'pos' || key === 'sales' || key === 'customers' || key === 'inventory' || key === 'reports') selectModule(key);
         }} />
+      {:else if active === 'sales' && moduleLoaders[active]}
+        <ActiveComponent onEditInvoiceInPos={(sale: Record<string, any>) => { posInvoiceEdit = sale; selectModule('pos'); }} />
       {:else if moduleLoaders[active]}
         <ActiveComponent />
       {:else}
