@@ -7,3 +7,18 @@
   .settings-module .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}.settings-module .form-grid label{display:grid;gap:6px;font-size:11px;color:#627066;font-weight:600}.settings-module .form-grid label.wide{grid-column:1/-1}.settings-module .form-grid input, .settings-module .form-grid select, .settings-module .form-grid textarea{width:100%;border:1px solid #e1e8e1;background:#fff;border-radius:8px;padding:10px 11px;font:12px "DM Sans",sans-serif;color:#202a24;outline:none}.settings-module .form-grid input:focus, .settings-module .form-grid select:focus, .settings-module .form-grid textarea:focus{border-color:#8ba891}.settings-module .form-grid input:disabled, .settings-module .form-grid select:disabled{background:#f4f6f3;color:#8a958c}.settings-module .form-grid small{font-size:9px;color:#89948b;font-weight:400}.settings-module .info-note{margin-top:18px;padding:12px 13px;background:#f2f6f1;border:1px solid #e4ece3;border-radius:8px;color:#64756a;font-size:10px;line-height:1.55}.settings-module .field-block{margin:6px 0 20px}.settings-module .field-block>b{display:block;font-size:11px;margin-bottom:10px}.settings-module .payment-options{display:flex;flex-wrap:wrap;gap:9px}.settings-module .payment-option{display:flex;align-items:center;gap:7px;border:1px solid #e7ece6;border-radius:8px;padding:9px 11px;font-size:11px}.settings-module .payment-option input{accent-color:#315d45}.settings-module .panel-footer{display:flex;justify-content:flex-end;gap:8px;border-top:1px solid #edf0ec;margin-top:22px;padding-top:16px}
   @media(max-width:850px){.settings-module .settings-layout{grid-template-columns:1fr}.settings-module .settings-nav{grid-template-columns:repeat(2,minmax(0,1fr))}}
   @media(max-width:600px){.settings-module .page-heading{align-items:flex-start;flex-direction:column}.settings-module .head-actions{width:100%}.settings-module .settings-nav{grid-template-columns:1fr 1fr}.settings-module .form-grid{grid-template-columns:1fr}.settings-module .form-grid label.wide{grid-column:auto}.settings-module .saved-label{width:100%}}
+
+
+/* Invoice sequence management cards. */
+.settings-module .invoice-numbering-section{margin-top:24px;padding-top:20px;border-top:1px solid #e8eee8}
+.settings-module .invoice-sequence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.settings-module .invoice-sequence-card{display:grid;gap:11px;min-width:0;padding:14px;border:1px solid #e2e9e2;border-radius:11px;background:#fbfcfb}
+.settings-module .invoice-sequence-card>div:first-child{display:grid;gap:4px}
+.settings-module .invoice-sequence-card>div:first-child strong{font-size:13px;color:#294333}
+.settings-module .invoice-sequence-card>div:first-child small{font-size:10px;color:#7a857d}
+.settings-module .invoice-sequence-card label{display:grid;gap:5px;font-size:10px;font-weight:700;color:#627066}
+.settings-module .invoice-sequence-card input{width:100%;min-width:0;border:1px solid #e1e8e1;background:#fff;border-radius:8px;padding:9px 10px;font:12px "DM Sans",sans-serif;color:#202a24}
+.settings-module .invoice-sequence-card input:disabled{background:#f1f4f1;color:#748078}
+.settings-module .invoice-sequence-card button{justify-self:end}
+.settings-module .invoice-sequence-card .message{margin:0}
+@media(max-width:600px){.settings-module .invoice-sequence-grid{grid-template-columns:1fr}}

@@ -79,6 +79,9 @@
   let leadNumberMigrationActive = $state(false);
   let leadNumberMigrationStatus = $state('');
   let numericLeadCount = $state(0);
+  type InvoiceSeries = 'store' | 'b2b' | 'online' | 'exhibition';
+  type InvoiceSequenceRow = { channel: InvoiceSeries; label: string; financialYear: string; sequenceId: string; prefix: string; initialized: boolean; currentNext: number; inputNext: string; loading: boolean; saving: boolean; error: string; notice: string };
+  let invoiceSequenceRows = $state<InvoiceSequenceRow[]>([]);
 
   function toConfig(raw: Record<string, unknown>): Config {
     return {
@@ -130,7 +133,7 @@
       const existing = snapshot.exists() ? snapshot.data() : {};
       form = snapshot.exists() ? toConfig(existing) : { ...defaults };
       authorized = true;
-      if (isSuperAdmin) await loadLeadSequence();
+      if (isSuperAdmin) { await Promise.all([loadLeadSequence(), loadInvoiceSequences()]); }
       loadedAt = new Date().toLocaleString('en-IN');
       const configKeys = ['registrationType', 'storeInvoicePrefix', 'b2bInvoicePrefix', 'onlineInvoicePrefix', 'exhibitionInvoicePrefix', 'activeExhibition', 'invoiceFooter', 'printerBaudRate', 'printerPaperWidthMm', 'printerPortLabel', 'paymentMethods', 'defaultPaymentMode', 'timeZone', 'financialYearStart'];
       dirty = !snapshot.exists() || configKeys.some(key => existing[key] === undefined);
@@ -139,6 +142,97 @@
       error = e instanceof Error ? e.message : 'Unable to load business settings.';
     } finally {
       loading = false;
+    }
+  }
+
+  function currentInvoiceFinancialYear(): string {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    const year = Number(values.year), month = Number(values.month);
+    return month >= 4 ? `${year}-${String(year + 1).slice(-2)}` : `${year - 1}-${String(year).slice(-2)}`;
+  }
+
+  async function loadInvoiceSequences() {
+    if (!db || !isSuperAdmin) return;
+    const financialYear = currentInvoiceFinancialYear();
+    const series: Array<{channel: InvoiceSeries; label: string; prefix: string}> = [
+      { channel: 'store', label: 'Store', prefix: form.storeInvoicePrefix },
+      { channel: 'b2b', label: 'B2B', prefix: form.b2bInvoicePrefix },
+      { channel: 'online', label: 'Online / D2C', prefix: form.onlineInvoicePrefix },
+      { channel: 'exhibition', label: 'Exhibition', prefix: form.exhibitionInvoicePrefix }
+    ];
+    const rows = await Promise.all(series.map(async item => {
+      const sequenceId = `${item.channel}_${financialYear.replace('-', '_')}`;
+      const snap = await getDoc(doc(db!, 'invoiceSequences', sequenceId));
+      const lastNumber = snap.exists() ? Number(snap.data().lastNumber ?? 0) : 0;
+      if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error(`The ${item.label} invoice sequence is invalid. Do not change it until reviewed.`);
+      const currentNext = lastNumber + 1;
+      return { ...item, financialYear, sequenceId, initialized: snap.exists(), currentNext, inputNext: String(currentNext), loading: false, saving: false, error: '', notice: '' } satisfies InvoiceSequenceRow;
+    }));
+    invoiceSequenceRows = rows;
+  }
+
+  function updateInvoiceSequenceInput(channel: InvoiceSeries, value: string) {
+    invoiceSequenceRows = invoiceSequenceRows.map(row => row.channel === channel ? { ...row, inputNext: value, error: '', notice: '' } : row);
+  }
+
+  async function saveNextInvoiceNumber(channel: InvoiceSeries) {
+    if (!db || !auth?.currentUser || !isSuperAdmin) return;
+    const row = invoiceSequenceRows.find(item => item.channel === channel);
+    if (!row || row.saving) return;
+    const requested = Number(row.inputNext);
+    if (!Number.isSafeInteger(requested) || requested < 1 || requested > 999999) {
+      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: 'Enter a whole number between 1 and 999999.' } : item);
+      return;
+    }
+    if (requested < row.currentNext) {
+      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: `Cannot move backwards or reuse a number. Minimum next number: ${row.currentNext}.` } : item);
+      return;
+    }
+    invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, saving: true, error: '', notice: '' } : item);
+    const sequenceRef = doc(db, 'invoiceSequences', row.sequenceId);
+    const uid = auth.currentUser.uid;
+    try {
+      if (!row.initialized) {
+        await runTransaction(db, async tx => {
+          const snap = await tx.get(sequenceRef);
+          if (!snap.exists()) {
+            tx.set(sequenceRef, {
+              series: row.channel, financialYear: row.financialYear, lastNumber: 0,
+              lastInvoiceNo: '', lastSaleId: '',
+              createdAt: serverTimestamp(), createdBy: uid,
+              updatedAt: serverTimestamp(), updatedBy: uid
+            });
+          }
+        });
+      }
+      await runTransaction(db, async tx => {
+        const snap = await tx.get(sequenceRef);
+        if (!snap.exists()) throw new Error('Invoice sequence could not be initialized. Refresh and retry.');
+        const data = snap.data();
+        if (data.series !== row.channel || data.financialYear !== row.financialYear) throw new Error('The invoice sequence belongs to a different channel or financial year.');
+        const currentLast = Number(data.lastNumber ?? 0);
+        if (!Number.isSafeInteger(currentLast) || currentLast < 0) throw new Error('Stored invoice sequence is invalid.');
+        const minimumNext = currentLast + 1;
+        if (requested < minimumNext) throw new Error(`Another invoice was numbered while this page was open. Refresh; the next available number is ${minimumNext}.`);
+        if (requested === minimumNext) return;
+        tx.update(sequenceRef, {
+          lastNumber: requested - 1,
+          updatedAt: serverTimestamp(),
+          updatedBy: uid,
+          lastManualAdjustmentAt: serverTimestamp(),
+          lastManualAdjustmentBy: uid,
+          lastManualAdjustmentFrom: minimumNext,
+          lastManualAdjustmentTo: requested
+        });
+      });
+      await loadInvoiceSequences();
+      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, notice: `Next bill number set to ${item.prefix}${item.financialYear}/${String(requested).padStart(6, '0')}.` } : item);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Unable to update invoice sequence.';
+      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: message } : item);
+    } finally {
+      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, saving: false } : item);
     }
   }
 
@@ -503,6 +597,29 @@
           <label class="wide">Invoice footer / thank-you message<textarea rows="2" bind:value={form.invoiceFooter} oninput={()=>dirty=true} placeholder="Printed at the bottom of invoices where supported"></textarea></label>
         </div>
         <div class="info-note">Changing a prefix affects newly generated POS invoices after the POS page reloads. It does not change historical invoice numbers or GST records.</div>
+        {#if isSuperAdmin}
+          <div class="invoice-numbering-section">
+            <div class="section-head"><div><h2>Next bill number</h2><p>Set the next number separately for each channel in financial year {currentInvoiceFinancialYear()}.</p></div><span class="status-chip">Super Admin only</span></div>
+            {#if invoiceSequenceRows.length === 0}
+              <p class="muted">Loading invoice sequences…</p>
+            {:else}
+              <div class="invoice-sequence-grid">
+                {#each invoiceSequenceRows as row (row.channel)}
+                  <article class="invoice-sequence-card">
+                    <div><strong>{row.label}</strong><small>{row.financialYear} · {row.initialized ? 'Sequence initialized' : 'Not initialized yet'}</small></div>
+                    <label>Current next bill number<input value={`${row.prefix}${row.financialYear}/${String(row.currentNext).padStart(6, '0')}`} disabled/></label>
+                    <label>Set next sequence number<input type="number" min={row.currentNext} max="999999" step="1" value={row.inputNext} oninput={(event)=>updateInvoiceSequenceInput(row.channel, (event.currentTarget as HTMLInputElement).value)} /></label>
+                    {#if row.error}<p class="message error">{row.error}</p>{/if}
+                    {#if row.notice}<p class="message success">{row.notice}</p>{/if}
+                    <button class="primary" onclick={()=>saveNextInvoiceNumber(row.channel)} disabled={row.saving || Number(row.inputNext) < row.currentNext}>{row.saving ? 'Saving…' : 'Save next number'}</button>
+                  </article>
+                {/each}
+              </div>
+            {/if}
+            <div class="info-note">Numbers can only move forward. Existing invoices are never renumbered and an already-used number cannot be reused. If a series has not been used in this financial year, saving initializes its counter safely. POS always allocates the final number inside the checkout transaction.</div>
+            <div class="panel-footer"><button class="secondary" onclick={loadInvoiceSequences}>Refresh invoice sequences</button></div>
+          </div>
+        {/if}
       {:else if activeTab==='exhibition'}
         <div class="section-head"><div><h2>Exhibition setup</h2><p>Configure the event once before staff start billing. POS will show Exhibition only while this event is enabled and within its dates.</p></div><span class="status-chip">{form.activeExhibition.enabled ? 'Enabled' : 'Not active'}</span></div>
         <div class="field-block"><label class="payment-option"><input type="checkbox" bind:checked={form.activeExhibition.enabled} onchange={()=>dirty=true}/><span>Enable this exhibition for POS billing</span></label></div>
