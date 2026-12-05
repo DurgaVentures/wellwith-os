@@ -509,7 +509,7 @@ service cloud.firestore {
 
     match /inventoryMovements/{movementId} {
       allow read: if isInventoryAccountsLeadership();
-      allow create: if (isInventoryLeadership()
+      allow create: if ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
           || (isAllActiveStaff() && request.resource.data.type == 'sales_out')
           || (isAccounts() && request.resource.data.type == 'customer_return_quarantine')
           || (isSuperAdmin()
