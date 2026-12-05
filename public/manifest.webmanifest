@@ -1,0 +1,17 @@
+{
+  "id": "./",
+  "name": "WELLWITH OS",
+  "short_name": "WELLWITH",
+  "description": "WELLWITH Store and Operations",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f7f8f6",
+  "theme_color": "#f7f8f6",
+  "categories": ["business", "productivity"],
+  "icons": [
+    { "src": "./icons/wellwith-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "./icons/wellwith-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
