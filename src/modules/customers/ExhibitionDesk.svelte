@@ -1,0 +1,150 @@
+<script lang="ts">
+  import { observeComponentAuth } from '../../services/firebase/componentAuth';
+  import { collection, doc, getDoc, getDocs, query, where, setDoc, addDoc, updateDoc, serverTimestamp, orderBy, limit } from 'firebase/firestore';
+  import { auth, db } from '../../services/firebase/client';
+  import { canAccessModule } from '../../permissions/rbac';
+
+  type Product = { id: string; name: string; sku: string; status: string };
+  type ExhibitionEvent = { id: string; eventName: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string; status: string };
+  type Capture = { name: string; mobile: string; interestedProducts: string[]; notes: string; whatsappConsent: boolean };
+  const blank = (): Capture => ({ name: '', mobile: '', interestedProducts: [], notes: '', whatsappConsent: false });
+
+  let form = $state<Capture>(blank());
+  let products = $state<Product[]>([]);
+  let exhibitions = $state<ExhibitionEvent[]>([]);
+  let selectedEventId = $state('');
+  let profileRole = $state('');
+  let eventForm = $state({ eventName: '', venue: '', city: '', state: 'Karnataka', pincode: '', startDate: '', endDate: '' });
+  let recent = $state<Record<string, unknown>[]>([]);
+  let loading = $state(true);
+  let saving = $state(false);
+  let eventSaving = $state(false);
+  let authorized = $state(false);
+  let error = $state('');
+  let notice = $state('');
+  let savedCount = $state(0);
+
+  const activeExhibitions = $derived(exhibitions.filter(e => e.status === 'active'));
+  const selectedExhibition = $derived(activeExhibitions.find(e => e.id === selectedEventId) ?? (activeExhibitions.length === 1 ? activeExhibitions[0] : null));
+  const canManageExhibitions = $derived(['super_admin', 'owner', 'manager'].includes(profileRole));
+  const digits = (value: string) => value.replace(/\D/g, '');
+  const normalizedMobile = (value: string) => {
+    let mobile = digits(value);
+    if (mobile.length === 12 && mobile.startsWith('91')) mobile = mobile.slice(2);
+    if (mobile.length === 11 && mobile.startsWith('0')) mobile = mobile.slice(1);
+    return mobile;
+  };
+
+  async function load() {
+    loading = true; error = '';
+    if (!db || !auth?.currentUser) { authorized = false; loading = false; error = 'Sign in with an active WELLWITH OS account to use Exhibition Desk.'; return; }
+    try {
+      const profile = await getDoc(doc(db!, 'users', auth!.currentUser!.uid));
+      if (!profile.exists() || profile.data().status !== 'active' || !canAccessModule(profile.data().role, 'exhibition')) throw new Error('Your role does not have access to Exhibition Desk.');
+      profileRole = String(profile.data().role ?? ''); authorized = true;
+      // Load core desk data independently from the recent-activity query. The latter
+      // requires a composite index and must not block staff from using the capture form
+      // while Firebase is still building that index.
+      const [productSnap, eventSnap] = await Promise.all([
+        getDocs(collection(db!, 'products')),
+        getDocs(collection(db!, 'exhibitionEvents'))
+      ]);
+      products = productSnap.docs.map(d => { const v = d.data(); return { id: d.id, name: String(v.name ?? ''), sku: String(v.sku ?? ''), status: String(v.status ?? 'active') }; }).filter(p => p.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
+      exhibitions = eventSnap.docs.map(d => ({ id: d.id, ...d.data() } as ExhibitionEvent)).sort((a,b) => a.startDate.localeCompare(b.startDate));
+      try {
+        const captureSnap = await getDocs(query(collection(db!, 'exhibitionCaptures'), where('createdBy', '==', auth!.currentUser!.uid), orderBy('createdAt', 'desc'), limit(20)));
+        recent = captureSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      } catch { recent = []; /* Activity list waits for its index; core capture and billing remain available. */ }
+      const active = exhibitions.filter(e => e.status === 'active');
+      if (!active.some(e => e.id === selectedEventId)) selectedEventId = active.length === 1 ? active[0].id : '';
+    } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load Exhibition Desk.'; }
+    finally { loading = false; }
+  }
+
+  async function createExhibition() {
+    error = ''; notice = '';
+    if (!db || !auth?.currentUser || !canManageExhibitions || eventSaving) return;
+    const eventName = eventForm.eventName.trim();
+    if (!eventName || !eventForm.venue.trim() || !eventForm.city.trim() || !eventForm.startDate || !eventForm.endDate) { error = 'Complete exhibition name, venue, city and dates before saving.'; return; }
+    if (eventForm.endDate < eventForm.startDate) { error = 'Exhibition end date cannot be before its start date.'; return; }
+    if (eventForm.pincode && !/^\d{6}$/.test(eventForm.pincode)) { error = 'Exhibition PIN code must contain six digits.'; return; }
+    eventSaving = true;
+    try {
+      const ref = doc(collection(db!, 'exhibitionEvents')); const now = serverTimestamp();
+      await setDoc(ref, { eventName, venue: eventForm.venue.trim(), city: eventForm.city.trim(), state: eventForm.state.trim(), pincode: eventForm.pincode.trim(), startDate: eventForm.startDate, endDate: eventForm.endDate, status: 'active', createdAt: now, createdBy: auth!.currentUser!.uid, updatedAt: now, updatedBy: auth!.currentUser!.uid });
+      eventForm = { eventName: '', venue: '', city: '', state: 'Karnataka', pincode: '', startDate: '', endDate: '' };
+      await load(); selectedEventId = ref.id; notice = 'Exhibition created and activated. Staff can now capture visitors without entering event details.';
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to create exhibition.'; }
+    finally { eventSaving = false; }
+  }
+
+  async function setExhibitionStatus(event: ExhibitionEvent, status: 'active' | 'closed') {
+    if (!db || !auth?.currentUser || !canManageExhibitions) return;
+    try { await updateDoc(doc(db!, 'exhibitionEvents', event.id), { status, updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid }); await load(); if (status === 'closed' && selectedEventId === event.id) selectedEventId = ''; notice = status === 'active' ? 'Exhibition activated.' : 'Exhibition closed.'; }
+    catch (e) { error = e instanceof Error ? e.message : 'Unable to update exhibition.'; }
+  }
+
+  function toggleProduct(id: string) { form.interestedProducts = form.interestedProducts.includes(id) ? form.interestedProducts.filter(x => x !== id) : [...form.interestedProducts, id]; }
+
+  async function saveCapture(startBilling = false) {
+    error = ''; notice = '';
+    if (!db || !auth?.currentUser || !authorized || saving) return;
+    const name = form.name.trim(); const mobile = normalizedMobile(form.mobile); const exhibition = selectedExhibition;
+    if (!name) { error = 'Enter the customer name.'; return; }
+    if (mobile.length !== 10) { error = 'Enter a valid 10-digit mobile number.'; return; }
+    if (!exhibition) { error = 'No active exhibition is selected. Ask the manager to set up and activate the exhibition first.'; return; }
+    saving = true;
+    try {
+      const uid = auth!.currentUser!.uid;
+      const mobileVariants = [...new Set([mobile, form.mobile.trim(), `91${mobile}`, `+91${mobile}`, `+91 ${mobile}`, `0${mobile}`])].filter(Boolean);
+      const [normalizedSnap, mobileVariantsSnap] = await Promise.all([
+        getDocs(query(collection(db!, 'customers'), where('mobileNormalized', '==', mobile), limit(2))),
+        getDocs(query(collection(db!, 'customers'), where('mobile', 'in', mobileVariants), limit(2)))
+      ]);
+      let customerId = normalizedSnap.docs[0]?.id ?? mobileVariantsSnap.docs[0]?.id ?? '';
+      const now = serverTimestamp();
+      if (!customerId) {
+        customerId = `mobile_${mobile}`; const customerRef = doc(db!, 'customers', customerId); const existing = await getDoc(customerRef);
+        if (!existing.exists()) await setDoc(customerRef, { name, mobile, mobileNormalized: mobile, type: 'retail', acquisitionChannel: 'exhibition', acquisitionSource: 'exhibition', acquisitionEventId: exhibition.id, acquisitionEventName: exhibition.eventName, acquisitionEventCity: exhibition.city, email: '', gstin: '', billingAddress: '', shippingAddress: '', city: '', state: '', stateCode: '', pincode: '', notes: 'Created from Exhibition Desk.', status: 'active', source: 'exhibition', createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid });
+      else if (!String(existing.data().acquisitionChannel ?? existing.data().acquisitionSource ?? '').trim() && String(existing.data().source ?? '').toLowerCase().includes('exhibition')) await updateDoc(customerRef, { acquisitionChannel: 'exhibition', acquisitionSource: 'exhibition', updatedAt: now, updatedBy: uid });
+      }
+      const leadId = `exhibition_${uid}_${mobile}`; const leadRef = doc(db!, 'leads', leadId); const existingLead = await getDoc(leadRef);
+      if (!existingLead.exists()) {
+        const leadNo = `EXH-${mobile.slice(-4)}-${Date.now().toString(36).toUpperCase()}`;
+        await setDoc(leadRef, { leadNo, name, mobile, alternateMobile: '', email: '', address: '', city: '', state: '', pincode: '', postOffice: '', customerType: 'retail', interest: form.interestedProducts.map(id => products.find(p => p.id === id)?.name).filter(Boolean).join(', '), source: 'Exhibition', stage: 'new', priority: 'normal', assignedTo: auth!.currentUser!.displayName || '', assignedToUid: uid, followUpDate: '', estimatedValue: 0, notes: [exhibition.eventName, exhibition.venue, exhibition.city, form.notes.trim()].filter(Boolean).join(' · '), customerId, lostReason: '', campaignId: '', campaignCode: '', campaignName: '', utmSource: '', utmMedium: '', utmCampaign: '', utmContent: '', utmTerm: '', createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid });
+      }
+      const productNames = form.interestedProducts.map(id => products.find(p => p.id === id)?.name).filter(Boolean);
+      await addDoc(collection(db!, 'exhibitionCaptures'), { customerId, customerName: name, mobile, mobileNormalized: mobile, crmLeadId: leadId, exhibitionId: exhibition.id, exhibitionName: exhibition.eventName, exhibitionLocation: `${exhibition.venue}, ${exhibition.city}`, exhibitionStartDate: exhibition.startDate, exhibitionEndDate: exhibition.endDate, interestedProductIds: form.interestedProducts, interestedProducts: productNames, notes: form.notes.trim(), whatsappConsent: form.whatsappConsent, whatsappConsentCapturedAt: form.whatsappConsent ? now : null, createdAt: now, createdBy: uid });
+      savedCount += 1; notice = `Customer saved to Customer Master and CRM under ${exhibition.eventName}. ${form.whatsappConsent ? 'WhatsApp consent recorded.' : 'No WhatsApp consent recorded.'}`;
+      if (startBilling) window.dispatchEvent(new CustomEvent('wellwith:crm-immediate-bill', { detail: { customerId, name, mobile, source: 'Exhibition', customerType: 'retail', exhibitionId: exhibition.id, exhibitionName: exhibition.eventName } }));
+      form = blank(); await loadRecent();
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to save customer capture.'; }
+    finally { saving = false; }
+  }
+
+  async function loadRecent() { if (!db || !auth?.currentUser) return; try { const snap = await getDocs(query(collection(db!, 'exhibitionCaptures'), where('createdBy', '==', auth!.currentUser!.uid), orderBy('createdAt', 'desc'), limit(20))); recent = snap.docs.map(d => ({ id: d.id, ...d.data() })); } catch { /* Keep the saved capture even if activity refresh fails. */ } }
+  if (auth) observeComponentAuth(auth, () => void load()); else { loading = false; error = 'Firebase Authentication is not configured.'; }
+</script>
+
+<svelte:head><title>Exhibition Desk · WELLWITH OS</title></svelte:head>
+<div class="page-heading"><div><p class="eyebrow">FIELD SALES & CUSTOMER ACQUISITION</p><h1>Exhibition Desk</h1><p class="muted">Events are configured once by management. Staff only capture visitors and bill.</p></div><div class="event-count"><strong>{savedCount}</strong><span>captured this session</span></div></div>
+{#if error}<div class="message error" role="alert">{error}</div>{/if}{#if notice}<div class="message success" role="status">{notice}</div>{/if}
+{#if loading}<section class="panel empty">Loading Exhibition Desk…</section>{:else if !authorized}<section class="panel empty">Exhibition Desk access is unavailable. Check your role and Firestore rules.</section>{:else}
+  {#if canManageExhibitions}
+    <section class="panel setup-panel"><div class="section-head"><div><p class="eyebrow">MANAGER / SUPER ADMIN</p><h2>Exhibition Setup</h2><p class="muted">Configure event details before the exhibition begins.</p></div></div>
+      <div class="form-grid setup-grid"><label class="wide">Exhibition name *<input bind:value={eventForm.eventName} placeholder="e.g. Bengaluru Cake Show 2026"/></label><label>Venue *<input bind:value={eventForm.venue} placeholder="e.g. Palace Grounds"/></label><label>City *<input bind:value={eventForm.city} placeholder="Bengaluru"/></label><label>State<input bind:value={eventForm.state} placeholder="Karnataka"/></label><label>Venue PIN code<input bind:value={eventForm.pincode} maxlength="6" inputmode="numeric" placeholder="6-digit PIN"/></label><label>Start date *<input type="date" bind:value={eventForm.startDate}/></label><label>End date *<input type="date" bind:value={eventForm.endDate}/></label></div>
+      <div class="actions setup-actions"><button class="primary" onclick={createExhibition} disabled={eventSaving}>{eventSaving ? 'Saving…' : 'Create & activate exhibition'}</button></div>
+      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={event.status === 'active'} class:closed-status={event.status !== 'active'}>{event.status}</span>{#if event.status === 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'closed')}>Close</button>{:else}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
+    </section>
+  {/if}
+  <div class="active-event-bar"><div><p class="eyebrow">CURRENT EVENT</p><strong>{selectedExhibition ? selectedExhibition.eventName : 'No active exhibition selected'}</strong><small>{selectedExhibition ? `${selectedExhibition.venue}, ${selectedExhibition.city} · ${selectedExhibition.startDate} to ${selectedExhibition.endDate}` : 'Ask Super Admin or Manager to configure and activate an exhibition.'}</small></div>{#if activeExhibitions.length > 1}<label>Select exhibition<select bind:value={selectedEventId}><option value="">Choose active exhibition</option>{#each activeExhibitions as event (event.id)}<option value={event.id}>{event.eventName} — {event.city}</option>{/each}</select></label>{/if}</div>
+  <div class="desk-grid"><section class="panel capture-panel"><div class="section-head"><div><p class="eyebrow">NEW VISITOR</p><h2>Quick customer capture</h2></div><span class="required">* Required</span></div>
+    <div class="form-grid"><label class="wide">Customer name *<input bind:value={form.name} placeholder="Full name" autocomplete="name"/></label><label class="wide">Mobile number *<input bind:value={form.mobile} placeholder="10-digit mobile" inputmode="tel" autocomplete="tel" maxlength="13"/></label><details class="optional-details wide"><summary>Optional CRM details (interests, notes & consent)</summary><div class="optional-content"><div class="field-label">Products interested in</div><div class="product-picker">{#if products.length === 0}<span class="muted">No active products found.</span>{:else}{#each products as product (product.id)}<label class="product-option"><input type="checkbox" checked={form.interestedProducts.includes(product.id)} onchange={() => toggleProduct(product.id)}/><span>{product.name}<small>{product.sku}</small></span></label>{/each}{/if}</div><label class="wide">Notes<textarea bind:value={form.notes} rows="2" placeholder="Customer questions or follow-up details"></textarea></label>
+    <label class="consent"><input type="checkbox" bind:checked={form.whatsappConsent}/><span>Customer explicitly agreed to receive WhatsApp messages from Wellwith.</span></label><p class="consent-note">Leave unchecked unless the customer has clearly agreed. Consent is recorded with this capture.</p></div></details></div>
+    <div class="actions"><button class="secondary" onclick={() => form = blank()} disabled={saving}>Clear form</button><button class="secondary" onclick={() => saveCapture(false)} disabled={saving || !selectedExhibition}>{saving ? 'Saving…' : 'Save customer'}</button><button class="primary" onclick={() => saveCapture(true)} disabled={saving || !selectedExhibition}>{saving ? 'Saving…' : 'Save & create bill'}</button></div>
+  </section><aside class="side-column"><section class="panel tips"><p class="eyebrow">FAST WORKFLOW</p><h2>At the exhibition</h2><ol><li>Manager configures the event before opening.</li><li>Staff enter only customer name and mobile.</li><li>Optionally record product interests and notes.</li><li>Record WhatsApp consent only after explicit agreement.</li><li>Save to CRM or open POS with customer prefilled for billing.</li></ol></section><section class="panel recent-panel"><div class="section-head"><div><p class="eyebrow">ACTIVITY</p><h2>Recent captures</h2></div><span>{recent.length}</span></div>{#if recent.length === 0}<p class="muted">Newly captured visitors will appear here.</p>{:else}<div class="recent-list">{#each recent.slice(0,10) as item (String(item.id))}<div class="recent-row"><div><strong>{String(item.customerName ?? 'Customer')}</strong><small>{String(item.mobile ?? '')} · {String(item.exhibitionName ?? '')}</small></div><span class:yes={item.whatsappConsent === true} class:no={item.whatsappConsent !== true}>{item.whatsappConsent === true ? 'Consented' : 'No consent'}</span></div>{/each}</div>{/if}</section></aside></div>
+{/if}
+
+<style>
+.page-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:18px}.page-heading h1{margin:0;font-size:25px;color:#24372b}.eyebrow{font-size:9px;letter-spacing:1.1px;font-weight:800;color:#718477;margin:0 0 6px}.muted{font-size:11px;color:#839087}.event-count{display:grid;text-align:right;gap:2px}.event-count strong{font-size:25px;color:#315d45}.event-count span{font-size:10px;color:#7e8a81}.panel{background:#fff;border:1px solid #e4eae4;border-radius:12px;padding:16px;min-width:0}.setup-panel{margin-bottom:14px}.setup-grid{max-width:900px}.setup-actions{justify-content:flex-start}.event-list{margin-top:16px;border-top:1px solid #edf1ed;padding-top:12px;display:grid;gap:7px}.event-list>strong{font-size:11px;color:#344338}.event-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #f0f3f0}.event-row>div{display:grid;gap:3px;flex:1;min-width:0}.event-row b{font-size:11px;color:#304136}.event-row small{font-size:9px;color:#89958c}.event-row>span{font-size:9px;text-transform:uppercase;font-weight:800}.active-status{color:#267247}.closed-status{color:#9a6b50}.compact{padding:6px 10px}.active-event-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;background:#edf5ef;border:1px solid #dce9de;border-radius:10px;padding:12px 15px;margin-bottom:14px}.active-event-bar>div{display:grid;gap:3px}.active-event-bar strong{font-size:13px;color:#294a35}.active-event-bar small{font-size:10px;color:#66796b}.active-event-bar label{display:grid;gap:4px;font-size:10px;color:#526458}.active-event-bar select{border:1px solid #d2dfd4;border-radius:7px;padding:8px;background:#fff;color:#304136}.desk-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,.8fr);gap:14px}.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.section-head h2,.tips h2{font-size:15px;margin:0;color:#2b3d31}.required{font-size:10px;color:#8b968e}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.form-grid>label,.field-label{display:grid;gap:5px;font-size:10px;font-weight:650;color:#657369}.form-grid .wide{grid-column:1/-1}.optional-details{border:1px solid #e6ece6;border-radius:8px;padding:10px}.optional-details summary{cursor:pointer;font-size:11px;font-weight:700;color:#315d45}.optional-content{display:grid;gap:10px;margin-top:12px}.form-grid input,.form-grid textarea{width:100%;box-sizing:border-box;border:1px solid #dce5dc;border-radius:8px;padding:11px 12px;font:inherit;font-size:12px;color:#26372c;background:#fff}.form-grid input:focus,.form-grid textarea:focus{outline:2px solid #c9ddce;border-color:#658b6d}.product-picker{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.product-option{display:flex;align-items:center;gap:8px;border:1px solid #e6ece6;border-radius:8px;padding:8px;font-size:11px;color:#344338}.product-option input,.consent input{width:15px;height:15px;accent-color:#315d45}.product-option span{display:grid;gap:2px}.product-option small{font-size:9px;color:#89958c}.consent{display:flex;align-items:flex-start;gap:9px;margin-top:15px;font-size:11px;color:#35473a}.consent input{flex:0 0 auto;margin-top:0}.consent-note{font-size:9px;color:#89948c;margin:5px 0 0 24px}.actions{display:flex;justify-content:flex-end;gap:8px;margin-top:17px}.primary,.secondary{border:1px solid #315d45;border-radius:8px;padding:10px 15px;font-size:11px;font-weight:750;cursor:pointer}.primary{background:#315d45;color:#fff}.secondary{background:#fff;color:#315d45}.primary:disabled,.secondary:disabled{opacity:.55;cursor:wait}.side-column{display:grid;align-content:start;gap:14px}.tips ol{padding-left:18px;margin:13px 0 0;color:#59695e;font-size:11px;line-height:1.7}.recent-panel .section-head{margin-bottom:8px}.recent-panel .section-head>span{font-size:10px;color:#7c8a80}.recent-list{display:grid}.recent-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid #edf1ed}.recent-row>div{display:grid;gap:3px;min-width:0}.recent-row strong{font-size:11px;color:#314136}.recent-row small{font-size:9px;color:#89958c;overflow-wrap:anywhere}.recent-row>span{font-size:9px;font-weight:700;white-space:nowrap}.yes{color:#267247}.no{color:#8b7462}.message{padding:11px 13px;border-radius:8px;font-size:11px;margin-bottom:12px}.message.error{background:#fff0ed;color:#a43e2e}.message.success{background:#eaf5ee;color:#23633e}.empty{padding:35px;text-align:center;color:#879289;font-size:11px}@media(max-width:900px){.desk-grid{grid-template-columns:1fr}}@media(max-width:560px){.active-event-bar{align-items:stretch;flex-direction:column}.event-row{flex-wrap:wrap}.page-heading{align-items:flex-start}.form-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}.product-picker{grid-template-columns:1fr}.actions{position:sticky;bottom:0;background:#fff;padding:10px 0 0}.actions button{flex:1}}
+</style>

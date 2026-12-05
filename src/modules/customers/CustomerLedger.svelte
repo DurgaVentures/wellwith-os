@@ -1,0 +1,227 @@
+<script lang="ts">
+  import { canAccessModule } from '../../permissions/rbac';
+  import { observeComponentAuth } from '../../services/firebase/componentAuth';
+  import {
+    collection, doc, getDoc, getDocs, runTransaction, serverTimestamp,
+    query, orderBy, limit, where
+  } from 'firebase/firestore';
+  import { auth, db } from '../../services/firebase/client';
+
+  type Customer = { id:string; name:string; mobile:string; mobileNormalized:string; type:string; gstin:string; status:string; city:string; state:string };
+  type Sale = { id:string; invoiceNo:string; customerId:string; customerName:string; customerMobile:string; channel:string; status:string; paymentMode:string; paymentStatus:string; total:number; paidAmount:number; balanceDue:number; creditNoteAmount:number; customerCreditBalance:number; dueDate:string; saleDate:string; createdAt?:unknown; items:unknown[] };
+  type Receipt = { id:string; receiptNo:string; customerId:string; customerName:string; saleId:string; invoiceNo:string; amount:number; paymentMode:string; referenceNo:string; receiptDate:string; createdAt?:unknown };
+  type CreditNote = { id:string; creditNoteNo:string; customerId:string; customerName:string; saleId:string; invoiceNo:string; totalAmount:number; returnDate:string; productName:string; quantity:number; createdAt?:unknown };
+  type StatementRow = { id:string; date:string; sortAt:number; priority:number; type:'Invoice'|'Receipt'|'Credit Note'; reference:string; description:string; debit:number; credit:number; balance:number; paymentMode:string };
+
+  let customers = $state<Customer[]>([]);
+  let sales = $state<Sale[]>([]);
+  let receipts = $state<Receipt[]>([]);
+  let creditNotes = $state<CreditNote[]>([]);
+  let selectedCustomerId = $state('');
+  let selectedInvoiceId = $state('');
+  let receiptAmount = $state('');
+  let receiptMode = $state('UPI');
+  let receiptReference = $state('');
+  let searchText = $state('');
+  let dateFrom = $state('');
+  let dateTo = $state('');
+  let loading = $state(true);
+  let saving = $state(false);
+  let authorized = $state(false);
+  let error = $state('');
+  let notice = $state('');
+
+  const selectedCustomer = $derived(customers.find(c=>c.id===selectedCustomerId) ?? null);
+  const filteredCustomers = $derived(customers.filter(c=>`${c.name} ${c.mobile} ${c.gstin} ${c.city}`.toLowerCase().includes(searchText.trim().toLowerCase())));
+  const customerSales = $derived(selectedCustomer ? sales.filter(s=>belongsToCustomer(s,selectedCustomer)) : []);
+  const openInvoices = $derived(customerSales.filter(s=>s.status.toLowerCase()==='completed' && balanceDue(s)>0.009).sort((a,b)=>a.saleDate.localeCompare(b.saleDate)));
+  const selectedInvoice = $derived(openInvoices.find(s=>s.id===selectedInvoiceId) ?? null);
+  const customerReceipts = $derived(selectedCustomer ? receipts.filter(r=>r.customerId===selectedCustomer.id) : []);
+  const customerCreditNotes = $derived(selectedCustomer ? creditNotes.filter(c=>c.customerId===selectedCustomer.id) : []);
+  // Keep invoice receivables and customer-held credits separate. A credit note
+  // against an already-paid invoice creates a customer credit, not a negative invoice due.
+  const totalBilled = $derived(customerSales.filter(s=>s.status.toLowerCase()==='completed').reduce((n,s)=>n+s.total,0));
+  const totalPaid = $derived(customerSales.filter(s=>s.status.toLowerCase()==='completed').reduce((n,s)=>n+paidAmount(s),0));
+  const totalCreditNotes = $derived(customerCreditNotes.reduce((n,c)=>n+c.totalAmount,0));
+  const totalOutstanding = $derived(customerSales.filter(s=>s.status.toLowerCase()==='completed').reduce((n,s)=>n+balanceDue(s),0));
+  const totalCustomerCredit = $derived(customerSales.filter(s=>s.status.toLowerCase()==='completed').reduce((n,s)=>n+customerCredit(s),0));
+  const netAccountPosition = $derived(totalOutstanding-totalCustomerCredit);
+  const overallOutstanding = $derived(sales.filter(s=>s.status.toLowerCase()==='completed').reduce((n,s)=>n+balanceDue(s),0));
+  const overallCustomerCredit = $derived(sales.filter(s=>s.status.toLowerCase()==='completed').reduce((n,s)=>n+customerCredit(s),0));
+  const overallDueCustomers = $derived(new Set(sales.filter(s=>s.status.toLowerCase()==='completed'&&balanceDue(s)>0.009).map(s=>s.customerId).filter(Boolean)).size);
+  const currentMonth = new Date().toISOString().slice(0,7);
+  // POS tender is recorded on its sale; later account receipts are separate receipt docs.
+  const monthReceipts = $derived(
+    sales.filter(s=>s.status.toLowerCase()==='completed' && s.paymentMode.toLowerCase()!=='credit' && s.saleDate.startsWith(currentMonth)).reduce((n,s)=>n+paidAmount(s),0)
+    + receipts.filter(r=>r.receiptDate.startsWith(currentMonth)).reduce((n,r)=>n+r.amount,0)
+  );
+  const statementRows = $derived.by(()=>buildStatement());
+  const fmt = (n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2,maximumFractionDigits:2}).format(Number.isFinite(n)?n:0);
+  const today = new Date().toISOString().slice(0,10);
+  const digits = (s:string)=>s.replace(/\D/g,'');
+  function normalizedMobile(s:string){let v=digits(s);if(v.startsWith('91')&&v.length===12)v=v.slice(2);if(v.startsWith('0')&&v.length===11)v=v.slice(1);return v;}
+  function belongsToCustomer(s:Sale,c:Customer){return s.customerId===c.id || (!!s.customerMobile && normalizedMobile(s.customerMobile)===c.mobileNormalized);}
+  function paidAmount(s:Sale){
+    if(Number.isFinite(s.paidAmount)) return Math.max(0,Number(s.paidAmount));
+    return s.paymentMode.toLowerCase()==='credit'?0:s.total;
+  }
+  function balanceDue(s:Sale){
+    if(Number.isFinite(s.balanceDue)) return Math.max(0,Number(s.balanceDue));
+    const revisedTotal=Math.max(0,s.total-Math.max(0,s.creditNoteAmount||0));
+    return Math.max(0,revisedTotal-paidAmount(s));
+  }
+  function customerCredit(s:Sale){
+    if(Number.isFinite(s.customerCreditBalance)) return Math.max(0,Number(s.customerCreditBalance));
+    const revisedTotal=Math.max(0,s.total-Math.max(0,s.creditNoteAmount||0));
+    return Math.max(0,paidAmount(s)-revisedTotal);
+  }
+  function timestampMillis(value:unknown, date:string){
+    if(value && typeof value==='object'){
+      const ts=value as {toMillis?:()=>number;seconds?:number};
+      if(typeof ts.toMillis==='function')return ts.toMillis();
+      if(typeof ts.seconds==='number')return ts.seconds*1000;
+    }
+    const parsed=Date.parse(date);
+    return Number.isFinite(parsed)?parsed:0;
+  }
+  function buildStatement():StatementRow[]{
+    if(!selectedCustomer)return [];
+    const rows:StatementRow[]=[];
+    for(const sale of customerSales.filter(s=>s.status.toLowerCase()==='completed')){
+      const at=timestampMillis(sale.createdAt,sale.saleDate||'');
+      rows.push({id:`sale-${sale.id}`,date:sale.saleDate||'',sortAt:at,priority:0,type:'Invoice',reference:sale.invoiceNo,description:`Sales invoice · ${sale.channel.toUpperCase()}`,debit:sale.total,credit:0,balance:0,paymentMode:sale.paymentMode});
+      // POS tender is represented once, against its original invoice. A separate
+      // customerReceipts record is only added for later collections on credit sales.
+      if(sale.paymentMode.toLowerCase()!=='credit' && paidAmount(sale)>0){
+        rows.push({id:`paid-${sale.id}`,date:sale.saleDate||'',sortAt:at,priority:1,type:'Receipt',reference:sale.invoiceNo,description:`Received at POS · ${sale.paymentMode}`,debit:0,credit:paidAmount(sale),balance:0,paymentMode:sale.paymentMode});
+      }
+    }
+    for(const receipt of customerReceipts){
+      rows.push({id:`receipt-${receipt.id}`,date:receipt.receiptDate||'',sortAt:timestampMillis(receipt.createdAt,receipt.receiptDate||''),priority:2,type:'Receipt',reference:receipt.receiptNo,description:`Against ${receipt.invoiceNo}${receipt.referenceNo?` · Ref ${receipt.referenceNo}`:''}`,debit:0,credit:receipt.amount,balance:0,paymentMode:receipt.paymentMode});
+    }
+    for(const note of customerCreditNotes){
+      rows.push({id:`credit-${note.id}`,date:note.returnDate||'',sortAt:timestampMillis(note.createdAt,note.returnDate||''),priority:3,type:'Credit Note',reference:note.creditNoteNo||note.id,description:`Sales return · ${note.invoiceNo} · ${note.productName} (${note.quantity})`,debit:0,credit:note.totalAmount,balance:0,paymentMode:'Credit note'});
+    }
+    rows.sort((a,b)=>a.sortAt-b.sortAt||a.date.localeCompare(b.date)||a.priority-b.priority||a.reference.localeCompare(b.reference));
+    let running=0;
+    for(const row of rows){running=Math.round((running+row.debit-row.credit)*100)/100;row.balance=running;}
+    // Keep the statement in chronological order so each running balance matches the row shown.
+    return rows.filter(r=>(!dateFrom||r.date>=dateFrom)&&(!dateTo||r.date<=dateTo));
+  }
+  async function load(){
+    loading=true;error='';
+    if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
+    try{
+      const profile=await getDoc(doc(db!,'users',auth!.currentUser!.uid));
+      if(!profile.exists()||!canAccessModule(profile.data().role, 'customerLedger')||profile.data().status!=='active')throw new Error('Your assigned role does not have access to this module.');
+      authorized=true;
+      const [customerSnap,saleSnap,receiptSnap,creditSnap]=await Promise.all([
+        getDocs(collection(db!,'customers')),
+        getDocs(query(collection(db!,'sales'),orderBy('createdAt','desc'),limit(1000))),
+        getDocs(query(collection(db!,'customerReceipts'),orderBy('createdAt','desc'),limit(2000))),
+        getDocs(query(collection(db!,'customerCreditNotes'),orderBy('createdAt','desc'),limit(2000)))
+      ]);
+      customers=customerSnap.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name??''),mobile:String(v.mobile??''),mobileNormalized:String(v.mobileNormalized??normalizedMobile(String(v.mobile??''))),type:String(v.type??'retail'),gstin:String(v.gstin??''),status:String(v.status??'active'),city:String(v.city??''),state:String(v.state??'')};}).filter(c=>c.status==='active').sort((a,b)=>a.name.localeCompare(b.name));
+      sales=saleSnap.docs.map(d=>{const v=d.data();return{id:d.id,invoiceNo:String(v.invoiceNo??d.id),customerId:String(v.customerId??''),customerName:String(v.customerName??''),customerMobile:String(v.customerMobile??''),channel:String(v.channel??'store'),status:String(v.status??'unknown'),paymentMode:String(v.paymentMode??''),paymentStatus:String(v.paymentStatus??''),total:Number(v.total??0),creditNoteAmount:Number(v.creditNoteAmount??0),customerCreditBalance:Number.isFinite(v.customerCreditBalance)?Number(v.customerCreditBalance):NaN,paidAmount:Number.isFinite(v.paidAmount)?Number(v.paidAmount):NaN,balanceDue:Number.isFinite(v.balanceDue)?Number(v.balanceDue):NaN,dueDate:String(v.dueDate??''),saleDate:String(v.saleDate??''),createdAt:v.createdAt,items:Array.isArray(v.items)?v.items:[]};});
+      receipts=receiptSnap.docs.map(d=>{const v=d.data();return{id:d.id,receiptNo:String(v.receiptNo??d.id),customerId:String(v.customerId??''),customerName:String(v.customerName??''),saleId:String(v.saleId??''),invoiceNo:String(v.invoiceNo??''),amount:Number(v.amount??0),paymentMode:String(v.paymentMode??''),referenceNo:String(v.referenceNo??''),receiptDate:String(v.receiptDate??''),createdAt:v.createdAt};});
+      creditNotes=creditSnap.docs.map(d=>{const v=d.data();return{id:d.id,creditNoteNo:String(v.creditNoteNo??d.id),customerId:String(v.customerId??''),customerName:String(v.customerName??''),saleId:String(v.saleId??''),invoiceNo:String(v.invoiceNo??''),totalAmount:Number(v.totalAmount??0),returnDate:String(v.returnDate??''),productName:String(v.productName??''),quantity:Number(v.quantity??0),createdAt:v.createdAt};});
+      if(selectedCustomerId&&!customers.some(c=>c.id===selectedCustomerId))selectedCustomerId='';
+      if(!selectedCustomerId&&customers.length)selectedCustomerId=customers[0].id;
+    }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load customer ledger.';}finally{loading=false;}
+  }
+  function chooseCustomer(id:string){selectedCustomerId=id;selectedInvoiceId='';receiptAmount='';receiptReference='';dateFrom='';dateTo='';}
+  function chooseInvoice(id:string){selectedInvoiceId=id;const invoice=openInvoices.find(s=>s.id===id);receiptAmount=invoice?balanceDue(invoice).toFixed(2):'';}
+  async function recordReceipt(){
+    error='';notice='';
+    if(!db||!auth?.currentUser||!authorized||!selectedCustomer||!selectedInvoice){error='Select a customer and an outstanding invoice.';return;}
+    const amount=Number(receiptAmount);
+    if(!Number.isFinite(amount)||amount<=0){error='Enter a receipt amount greater than zero.';return;}
+    if(amount>balanceDue(selectedInvoice)+0.009){error='Receipt cannot exceed the invoice outstanding balance.';return;}
+    const normalizedReference=receiptReference.trim().replace(/\s+/g,'').toUpperCase();
+    if(['UPI','Card','Bank transfer','Cheque'].includes(receiptMode)&&!normalizedReference){error='Enter the UTR, transaction reference, card slip number or cheque number for this payment.';return;}
+    if(normalizedReference.length>120){error='Payment reference must be 120 characters or fewer.';return;}
+    saving=true;
+    try{
+      const saleRef=doc(db!,'sales',selectedInvoice.id);
+      // A deterministic receipt ID makes the reference itself an atomic uniqueness key.
+      const receiptRef=normalizedReference
+        ? doc(db!,'customerReceipts',`ref_${encodeURIComponent(normalizedReference)}`)
+        : doc(collection(db!,'customerReceipts'));
+      const uid=auth!.currentUser!.uid;
+      const receiptNo=`CR-${today.split('-').join('')}-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
+      // Firestore transactions only support document reads, not query reads.
+      // Check legacy records before the transaction; the deterministic receiptRef
+      // remains the atomic uniqueness guard for all new receipts.
+      if(normalizedReference){
+        const legacyDuplicateSnap=await getDocs(query(collection(db!,'customerReceipts'),where('referenceNo','==',receiptReference.trim()),limit(1)));
+        if(!legacyDuplicateSnap.empty)throw new Error('This payment reference has already been used on another customer receipt. Verify the UTR / reference before recording again.');
+      }
+      await runTransaction(db!,async tx=>{
+        const duplicateRefSnap = normalizedReference ? await tx.get(receiptRef) : null;
+        if(duplicateRefSnap?.exists())throw new Error('This payment reference has already been used on another customer receipt. Verify the UTR / reference before recording again.');
+        const snap=await tx.get(saleRef);
+        if(!snap.exists())throw new Error('Invoice no longer exists. Refresh and retry.');
+        const sale=snap.data();
+        if(String(sale.customerId??'')!==selectedCustomer.id)throw new Error('Invoice is not linked to this customer. Refresh the ledger.');
+        if(String(sale.status??'').toLowerCase()!=='completed')throw new Error('Only completed invoices can receive payments.');
+        const total=Number(sale.total??0);
+        const creditNoteTotal=Number(sale.creditNoteAmount??0);
+        const netTotal=Math.max(0,total-creditNoteTotal);
+        const priorPaid=Number.isFinite(sale.paidAmount)?Number(sale.paidAmount):String(sale.paymentMode??'').toLowerCase()==='credit'?0:total;
+        const currentBalance=Number.isFinite(sale.balanceDue)?Number(sale.balanceDue):Math.max(0,netTotal-priorPaid);
+        if(currentBalance<=0.009)throw new Error('This invoice is already fully settled.');
+        if(amount>currentBalance+0.009)throw new Error('The outstanding balance changed. Refresh and retry.');
+        const nextPaid=Math.round((priorPaid+amount)*100)/100;
+        const nextBalance=Math.max(0,Math.round((netTotal-nextPaid)*100)/100);
+        tx.update(saleRef,{paidAmount:nextPaid,balanceDue:nextBalance,netBalanceDue:nextBalance,paymentStatus:nextBalance<=0.009?'paid':'partial',lastReceiptId:receiptRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
+        tx.set(receiptRef,{receiptNo,customerId:selectedCustomer.id,customerName:selectedCustomer.name,customerMobile:selectedCustomer.mobile,saleId:selectedInvoice.id,invoiceNo:selectedInvoice.invoiceNo,amount,paymentMode:receiptMode,referenceNo:receiptReference.trim(),referenceNoNormalized:normalizedReference,receiptDate:today,createdAt:serverTimestamp(),createdBy:uid});
+      });
+      notice=`Receipt ${receiptNo} recorded against ${selectedInvoice.invoiceNo}.`;
+      selectedInvoiceId='';receiptAmount='';receiptReference='';await load();
+    }catch(e){error=e instanceof Error?e.message:'Unable to record receipt.';}finally{saving=false;}
+  }
+  function exportStatement(){
+    if(!selectedCustomer)return;
+    const head=['Date','Type','Reference','Description','Debit','Credit','Balance','Payment mode'];
+    const data=statementRows.map(r=>[r.date,r.type,r.reference,r.description,r.debit.toFixed(2),r.credit.toFixed(2),r.balance.toFixed(2),r.paymentMode]);
+    const csv=[head,...data].map(row=>row.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
+    const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8;'}));const a=document.createElement('a');a.href=url;a.download=`${selectedCustomer.name.replace(/[^a-z0-9]+/gi,'-').toLowerCase()}-ledger.csv`;a.click();URL.revokeObjectURL(url);
+  }
+  if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+</script>
+
+<svelte:head><title>Customer Ledger · WELLWITH OS</title></svelte:head>
+<div class="page-heading"><div><p class="eyebrow">ACCOUNTS RECEIVABLE</p><h1>Customer Ledger</h1><p class="muted">Invoice balances, payment receipts and customer statements.</p></div><button class="secondary" onclick={load} disabled={loading}>↻ Refresh</button></div>
+{#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
+{#if loading}<div class="panel empty">Loading customer ledger…</div>{:else if !authorized}<div class="panel empty">Ledger access unavailable. Check Super Admin login and Firestore rules.</div>{:else}
+<div class="stats"><div class="stat"><span>Invoice receivables</span><strong>{fmt(overallOutstanding)}</strong></div><div class="stat"><span>Customer credit balances</span><strong>{fmt(overallCustomerCredit)}</strong></div><div class="stat"><span>Customers with dues</span><strong>{overallDueCustomers}</strong></div><div class="stat"><span>Receipts this month</span><strong>{fmt(monthReceipts)}</strong></div><div class="stat"><span>Open invoices · selected</span><strong>{openInvoices.length}</strong></div></div>
+<div class="ledger-layout">
+ <section class="panel customer-panel"><div class="panel-title"><h2>Customers</h2><span>{customers.length}</span></div><input class="search" bind:value={searchText} placeholder="Search customer / mobile / GSTIN"/>
+  <div class="customer-list">{#each filteredCustomers as c (c.id)}<button class="customer-item" class:active={selectedCustomerId===c.id} onclick={()=>chooseCustomer(c.id)}><span class="avatar">{c.name.slice(0,1).toUpperCase()}</span><span class="customer-copy"><b>{c.name}</b><small>{c.mobile} · {c.type.toUpperCase()}</small></span><span class="due-tag">{fmt(sales.filter(s=>belongsToCustomer(s,c)).reduce((n,s)=>n+balanceDue(s),0))}</span></button>{/each}{#if filteredCustomers.length===0}<p class="empty-note">No customer records found.</p>{/if}</div>
+ </section>
+ <section class="panel detail-panel">
+  {#if selectedCustomer}
+   <div class="customer-head"><div><p class="eyebrow">CUSTOMER ACCOUNT</p><h2>{selectedCustomer.name}</h2><p class="muted">{selectedCustomer.mobile} · {selectedCustomer.type.toUpperCase()}{selectedCustomer.gstin?` · GSTIN ${selectedCustomer.gstin}`:''}</p></div><span class="balance-pill">Due {fmt(totalOutstanding)}</span></div>
+   <div class="account-stats"><div><span>Gross invoices</span><b>{fmt(totalBilled)}</b></div><div><span>Payments received</span><b>{fmt(totalPaid)}</b></div><div><span>Credit notes issued</span><b>{fmt(totalCreditNotes)}</b></div><div><span>Open invoice dues</span><b class="due-value">{fmt(totalOutstanding)}</b></div><div><span>Customer credit balance</span><b>{fmt(totalCustomerCredit)}</b></div><div><span>Net account position</span><b class="net-value">{fmt(netAccountPosition)}</b></div></div>
+   <section class="receipt-box"><div><h3>Record customer receipt</h3><p>Apply a payment to one outstanding invoice. Receipt and invoice balance update together.</p></div>
+    {#if openInvoices.length===0}<div class="empty-note">No outstanding invoices for this customer.</div>{:else}
+    <div class="receipt-fields"><label>Outstanding invoice<select value={selectedInvoiceId} onchange={e=>chooseInvoice(e.currentTarget.value)}><option value="">Select invoice</option>{#each openInvoices as s}<option value={s.id}>{s.invoiceNo} · Due {fmt(balanceDue(s))}{s.dueDate?` · Due date ${s.dueDate}`:''}</option>{/each}</select></label><label>Receipt amount (₹)<input type="number" min="0.01" step="0.01" bind:value={receiptAmount} disabled={!selectedInvoiceId}/></label><label>Payment mode<select bind:value={receiptMode}><option>UPI</option><option>Cash</option><option>Card</option><option>Bank transfer</option><option>Cheque</option></select></label><label>Reference / UTR / cheque no.<input bind:value={receiptReference} placeholder="Required for digital / bank payments" maxlength="120"/></label></div>
+    <button class="primary" onclick={recordReceipt} disabled={saving||!selectedInvoiceId}>{saving?'Recording…':'＋ Record receipt'}</button>
+    {/if}
+   </section>
+   <div class="statement-head"><div><h3>Account statement</h3><p class="muted">Invoices are debits; receipts and credit notes are credits.</p></div><button class="secondary" onclick={exportStatement}>Export CSV</button></div>
+   <div class="date-filters"><label>From<input type="date" bind:value={dateFrom}/></label><label>To<input type="date" bind:value={dateTo}/></label><button class="text-button" onclick={()=>{dateFrom='';dateTo='';}}>Clear dates</button></div>
+   <div class="table-wrap"><table><thead><tr><th>Date</th><th>Type / Reference</th><th>Description</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Balance</th></tr></thead><tbody>{#each statementRows as row (row.id)}<tr><td>{row.date||'—'}</td><td><b>{row.type}</b><small>{row.reference}</small></td><td>{row.description}<small>{row.paymentMode}</small></td><td class="num">{row.debit?fmt(row.debit):'—'}</td><td class="num">{row.credit?fmt(row.credit):'—'}</td><td class="num balance">{fmt(row.balance)}</td></tr>{/each}{#if statementRows.length===0}<tr><td colspan="6" class="empty-cell">No ledger transactions for this customer and date range.</td></tr>{/if}</tbody></table></div>
+   <p class="footnote">For existing POS invoices without payment-status fields, non-credit payment modes are treated as paid in full. New Credit sales carry an outstanding balance until receipts are recorded.</p>
+  {:else}<div class="empty-state"><h2>Select a customer</h2><p>Choose a customer from the list to view invoices, balances and the statement.</p></div>{/if}
+ </section>
+</div>
+{/if}
+
+<style>
+ .stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:14px}.stat{background:#fff;border:1px solid #e5ebe5;border-radius:10px;padding:13px}.stat span,.account-stats span{display:block;color:#78857b;font-size:10px}.stat strong{display:block;font-size:18px;color:#26392e;margin-top:6px}.ledger-layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:14px;align-items:start}.panel{background:white;border:1px solid #e5ebe5;border-radius:11px;padding:15px}.customer-panel{position:sticky;top:12px}.panel-title,.customer-head,.statement-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.panel h2,.panel h3{margin:0;font-size:14px}.panel-title span{font-size:11px;color:#758177}.search{box-sizing:border-box;width:100%;margin:12px 0;border:1px solid #dfe6df;border-radius:7px;padding:10px;font:inherit;font-size:11px}.customer-list{display:grid;max-height:650px;overflow:auto}.customer-item{display:flex;align-items:center;gap:9px;border:0;border-top:1px solid #edf1ed;background:white;padding:10px 4px;text-align:left;cursor:pointer}.customer-item.active{background:#eef5ef;border-radius:7px}.avatar{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;flex:0 0 32px;background:#eaf1e9;color:#315d45;font-weight:800}.customer-copy{display:grid;gap:4px;min-width:0;flex:1}.customer-copy b{font-size:11px;color:#273b2e}.customer-copy small,.customer-item small{font-size:9px;color:#7d897f}.due-tag{font-size:9px;font-weight:700;color:#9b5633;white-space:nowrap}.customer-head h2{margin:2px 0 4px;font-size:18px}.eyebrow{font-size:9px;letter-spacing:1px;color:#718075;font-weight:800;margin:0}.muted{color:#78857b;font-size:10px;margin:4px 0 0}.balance-pill{padding:7px 10px;background:#fff2ea;color:#934b29;border-radius:8px;font-size:11px;font-weight:800;white-space:nowrap}.account-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:15px 0}.account-stats>div{background:#f7f9f6;border:1px solid #edf1ec;border-radius:8px;padding:11px}.account-stats b{display:block;font-size:13px;margin-top:5px;color:#293c30}.account-stats .due-value{color:#a24b2d}.account-stats .net-value{color:#315d45}.receipt-box{background:#f7faf6;border:1px solid #e2ebe1;border-radius:9px;padding:13px;margin:12px 0 18px}.receipt-box h3,.statement-head h3{font-size:12px;margin:0}.receipt-box p,.statement-head p{font-size:10px;color:#78857b;margin:5px 0 0}.receipt-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:12px 0}.receipt-fields label,.date-filters label{display:grid;gap:5px;color:#647168;font-size:10px}.receipt-fields input,.receipt-fields select,.date-filters input{box-sizing:border-box;width:100%;padding:9px;border:1px solid #dfe6df;border-radius:7px;background:white;color:#26352b;font:inherit;font-size:11px}.primary,.secondary{border:1px solid #dce5dc;background:white;color:#315d45;border-radius:7px;padding:9px 12px;font-size:10px;font-weight:700;cursor:pointer}.primary{background:#315d45;color:white;border-color:#315d45}.primary:disabled{opacity:.5;cursor:not-allowed}.statement-head{margin:12px 0}.date-filters{display:flex;align-items:end;gap:10px;margin:8px 0 10px}.date-filters label{width:155px}.text-button{border:0;background:none;color:#315d45;font-size:10px;padding:9px;cursor:pointer}.table-wrap{overflow:auto;border:1px solid #e9eee8;border-radius:8px}table{width:100%;border-collapse:collapse;font-size:10px;white-space:nowrap}th{text-align:left;background:#f5f7f4;padding:10px 8px;color:#657269;font-size:9px}td{padding:10px 8px;border-top:1px solid #edf1ec;color:#3b4a40}td small{display:block;margin-top:3px;color:#849087;font-size:9px}.num{text-align:right}.balance{font-weight:800}.empty-cell{text-align:center;color:#879289;padding:25px}.empty-note{font-size:10px;color:#7d897f;padding:12px 3px}.empty-state{text-align:center;padding:65px 15px;color:#748176}.empty-state h2{font-size:15px;color:#34473a}.empty-state p,.footnote{font-size:10px;line-height:1.5}.footnote{color:#8a958c;margin-top:12px}.message{padding:11px 13px;border-radius:8px;font-size:11px;margin-bottom:12px}.message.error{background:#fff0ed;color:#a43e2e}.message.success{background:#eaf5ee;color:#23633e}.empty{padding:35px;text-align:center;color:#77847a;font-size:12px}
+ @media(max-width:1050px){.ledger-layout{grid-template-columns:260px minmax(0,1fr)}}@media(max-width:800px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.ledger-layout{grid-template-columns:1fr}.customer-panel{position:static}.customer-list{max-height:240px}.receipt-fields{grid-template-columns:1fr 1fr}}@media(max-width:520px){.account-stats{grid-template-columns:1fr}.receipt-fields{grid-template-columns:1fr}.date-filters{flex-wrap:wrap}}
+
+/* v6.6.8 compact mobile customer ledger */
+@media(max-width:650px){.stats{gap:6px;margin-bottom:8px}.stat{padding:8px;border-radius:8px}.stat span,.account-stats span{font-size:9px}.stat strong{font-size:15px;margin-top:3px}.panel{padding:10px}.customer-head{align-items:flex-start;gap:7px}.customer-head h2{font-size:15px}.balance-pill{font-size:10px;padding:6px 8px}.account-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:9px 0}.account-stats>div{padding:8px}.section-head{gap:7px}.section-head h3,.panel h3{font-size:12px}.customer-list{max-height:190px}.customer-item{padding:7px 3px}.avatar{width:28px;height:28px;flex-basis:28px}.customer-copy b{font-size:10px}.customer-copy small,.due-tag{font-size:8px}.statement-summary{gap:6px}.statement-summary>div{padding:8px}.table-wrap{max-width:100%;overscroll-behavior-x:contain}th,td{padding:7px 6px;font-size:9px}}
+</style>

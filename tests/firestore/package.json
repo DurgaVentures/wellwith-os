@@ -1,0 +1,14 @@
+{
+  "name": "wellwith-os-firestore-rules-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 *.rules.test.js",
+    "test:emulator": "firebase emulators:exec --config ../../firebase.json --project wellwith-os-rules-test --only firestore \"npm test\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.0",
+    "firebase": "^12.5.0",
+    "firebase-tools": "^14.22.0"
+  }
+}

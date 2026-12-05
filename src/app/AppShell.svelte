@@ -1,0 +1,495 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+  import { doc, onSnapshot } from 'firebase/firestore';
+  // Keep feature modules out of the initial application bundle. Each module is
+  // downloaded only when an authorised user opens it.
+  const moduleLoaders: Partial<Record<ModuleKey, () => Promise<{ default: any }>>> = {
+    dashboard: () => import('../modules/dashboard/Dashboard.svelte'),
+    pos: () => import('../modules/pos/PosHome.svelte'),
+    products: () => import('../modules/products/ProductMaster.svelte'),
+    inventory: () => import('../modules/inventory/Inventory.svelte'),
+    sales: () => import('../modules/sales/SalesRegister.svelte'),
+    posAnalytics: () => import('../modules/sales/SalesAnalytics.svelte'),
+    gstInvoice: () => import('../modules/sales/GstInvoice.svelte'),
+    customers: () => import('../modules/customers/CustomerMaster.svelte'),
+    customerLedger: () => import('../modules/customers/CustomerLedger.svelte'),
+    crm: () => import('../modules/crm/CrmLeads.svelte'),
+    supplierMaster: () => import('../modules/suppliers/SupplierMaster.svelte'),
+    supplierLedger: () => import('../modules/suppliers/SupplierLedger.svelte'),
+    purchases: () => import('../modules/purchases/Purchases.svelte'),
+    purchaseOrders: () => import('../modules/purchases/PurchaseOrders.svelte'),
+    returns: () => import('../modules/returns/PurchaseReturns.svelte'),
+    fulfilment: () => import('../modules/fulfilment/Fulfilment.svelte'),
+    salesReturns: () => import('../modules/returns/SalesReturns.svelte'),
+    expenses: () => import('../modules/expenses/Expenses.svelte'),
+    books: () => import('../modules/books/Books.svelte'),
+    gstReports: () => import('../modules/reports/GstReports.svelte'),
+    hr: () => import('../modules/hr/HrPayroll.svelte'),
+    wallet: () => import('../modules/hr/StaffWallet.svelte'),
+    staffAttendance: () => import('../modules/hr/StaffAttendance.svelte'),
+    lunchAdmin: () => import('../modules/hr/LunchAdministration.svelte'),
+    attendanceCorrections: () => import('../modules/hr/AttendanceCorrections.svelte'),
+    attendancePeriodReview: () => import('../modules/hr/AttendancePeriodReview.svelte'),
+    shiftSchedules: () => import('../modules/hr/ShiftSchedules.svelte'),
+    shiftAttendanceReview: () => import('../modules/hr/ShiftAttendanceReview.svelte'),
+    marketing: () => import('../modules/marketing/Marketing.svelte'),
+    reports: () => import('../modules/reports/ReportsAnalytics.svelte'),
+    settings: () => import('../modules/administration/Settings.svelte'),
+    admin: () => import('../modules/administration/SuperAdmin.svelte')
+  };
+  import { auth, db, hasConfig } from '../services/firebase/client';
+  import { canAccessModule, getRoleLabel, type AppRole, type ModuleKey } from '../permissions/rbac';
+
+  type HomeAction = 'menu' | 'dashboard' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
+  type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string; exhibitionId?:string; exhibitionName?:string };
+  let active: ModuleKey = $state('dashboard');
+  let posPrefill: CrmBillPrefill | null = $state(null);
+  let sessionState = $state<'loading' | 'ready' | 'signed_out' | 'inactive' | 'error' | 'unconfigured'>('loading');
+  let currentRole = $state<AppRole | null>(null);
+  let currentName = $state('');
+  let sessionError = $state('');
+  let loginEmail = $state('');
+  let loginPassword = $state('');
+  let loginBusy = $state(false);
+  let loginError = $state('');
+  let mobileNavOpen = $state(false);
+  let sidebarCollapsed = $state(false);
+  let expandedMobileGroup = $state('');
+  let mobileMenuSearch = $state('');
+  let showLegacyDashboard = $state(false);
+  let dashboardReturn = $state(false);
+  let ActiveComponent: any = $state(null);
+  let loadedModuleKey: ModuleKey | null = $state(null);
+  let moduleLoadError = $state('');
+  let moduleReloadKey = $state(0);
+
+  $effect(() => {
+    const retryKey = moduleReloadKey;
+    void retryKey;
+    const key = active;
+    const loader = moduleLoaders[key];
+    let cancelled = false;
+    ActiveComponent = null;
+    loadedModuleKey = null;
+    moduleLoadError = '';
+    if (sessionState !== 'ready' || !loader) return;
+    loader().then(({ default: component }) => {
+      if (!cancelled) {
+        ActiveComponent = component;
+        loadedModuleKey = key;
+      }
+    }).catch((error: unknown) => {
+      if (!cancelled) {
+        const message = error instanceof Error ? error.message : 'Unknown loading error';
+        moduleLoadError = `Unable to load ${nav.find(item => item.key === key)?.label ?? 'module'}: ${message}`;
+      }
+    });
+    return () => { cancelled = true; };
+  });
+
+  const nav: { key: ModuleKey; label: string; group: string }[] = [
+    { key: 'dashboard', label: 'Dashboard', group: 'Workspace' },
+    { key: 'pos', label: 'Point of Sale', group: 'Sales & Customers' },
+    { key: 'sales', label: 'Sales Register', group: 'Sales & Customers' },
+    { key: 'salesReturns', label: 'Sales Returns & Credit Notes', group: 'Sales & Customers' },
+    { key: 'customers', label: 'Customer CRM', group: 'Sales & Customers' },
+    { key: 'gstInvoice', label: 'GST Invoice & Printer', group: 'Sales & Customers' },
+    { key: 'posAnalytics', label: 'Sales Analytics', group: 'Sales & Customers' },
+    { key: 'customerLedger', label: 'Customer Ledger', group: 'Sales & Customers' },
+    { key: 'supplierLedger', label: 'Supplier Ledger', group: 'Finance & People' },
+    { key: 'crm', label: 'CRM & Leads', group: 'Sales & Customers' },
+    { key: 'products', label: 'Product Master', group: 'Inventory & Supply' },
+    { key: 'inventory', label: 'Inventory', group: 'Inventory & Supply' },
+    { key: 'purchaseOrders', label: 'Purchase Orders', group: 'Inventory & Supply' },
+    { key: 'purchases', label: 'Purchases & Goods Receipt', group: 'Inventory & Supply' },
+    { key: 'supplierMaster', label: 'Supplier Master', group: 'Inventory & Supply' },
+    { key: 'returns', label: 'Purchase Returns', group: 'Inventory & Supply' },
+    { key: 'fulfilment', label: 'Fulfilment & Dispatch', group: 'Inventory & Supply' },
+    { key: 'books', label: 'Books & Accounts', group: 'Finance & People' },
+    { key: 'gstReports', label: 'GST Reports', group: 'Finance & People' },
+    { key: 'expenses', label: 'Expenses', group: 'Finance & People' },
+    { key: 'hr', label: 'HR & Payroll', group: 'Finance & People' },
+    { key: 'wallet', label: 'My Staff Wallet', group: 'Finance & People' },
+    { key: 'staffAttendance', label: 'My Attendance', group: 'Finance & People' },
+    { key: 'attendanceCorrections', label: 'Attendance Corrections', group: 'Finance & People' },
+    { key: 'attendancePeriodReview', label: 'Attendance Period Review', group: 'Finance & People' },
+    { key: 'shiftSchedules', label: 'Shift & Weekly-off Calendar', group: 'Finance & People' },
+    { key: 'shiftAttendanceReview', label: 'Shift-aware Attendance Review', group: 'Finance & People' },
+    { key: 'lunchAdmin', label: 'Lunch Corrections', group: 'Administration' },
+    { key: 'marketing', label: 'Marketing', group: 'Management' },
+    { key: 'reports', label: 'Reports & Analytics', group: 'Management' },
+    { key: 'settings', label: 'Settings', group: 'Administration' },
+    { key: 'admin', label: 'Super Admin', group: 'Administration' }
+  ];
+  const groups = ['Workspace', 'Sales & Customers', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
+  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.filter(item => canAccessModule(currentRole, item.key)) : []);
+
+  function selectModule(key: ModuleKey) {
+    if (currentRole && canAccessModule(currentRole, key)) {
+      active = key;
+      dashboardReturn = false;
+      if (key === 'dashboard') { showLegacyDashboard = true; }
+      mobileNavOpen = false;
+      mobileMenuSearch = '';
+    }
+  }
+
+  function openHome() {
+    if (currentRole && canAccessModule(currentRole, 'dashboard')) {
+      active = 'dashboard';
+      dashboardReturn = false;
+      showLegacyDashboard = false;
+      mobileNavOpen = false;
+      mobileMenuSearch = '';
+    }
+  }
+
+  function returnToCompactDashboard() {
+    if (!currentRole || !canAccessModule(currentRole, 'dashboard')) return;
+    active = 'dashboard';
+    dashboardReturn = false;
+    showLegacyDashboard = false;
+    mobileNavOpen = false;
+    mobileMenuSearch = '';
+  }
+
+  function openMobileMenu() {
+    openMobileNav();
+  }
+
+  function toggleNavigation() {
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 650px)').matches) {
+      openMobileNav();
+    } else {
+      sidebarCollapsed = !sidebarCollapsed;
+    }
+  }
+
+  function openMobileNav() {
+    const activeItem = nav.find(item => item.key === active);
+    expandedMobileGroup = activeItem && activeItem.group !== 'Workspace' && activeItem.group !== 'Sales & Customers' ? activeItem.group : (activeItem?.group === 'Sales & Customers' && active !== 'pos' ? 'Sales & Customers' : '');
+    mobileNavOpen = true;
+  }
+
+  async function handleSignIn(event: SubmitEvent) {
+    event.preventDefault();
+    const firebaseAuth = auth;
+    if (!firebaseAuth) {
+      loginError = 'Firebase Authentication is not configured. Check the .env file.';
+      return;
+    }
+    loginBusy = true;
+    loginError = '';
+    try {
+      await signInWithEmailAndPassword(firebaseAuth, loginEmail.trim(), loginPassword);
+      loginPassword = '';
+    } catch (error) {
+      const firebaseError = error as { code?: string; message?: string };
+      const code = firebaseError.code ?? 'auth/unknown';
+      const messages: Record<string, string> = {
+        'auth/invalid-credential': 'Email or password is incorrect. Check the credentials and try again.',
+        'auth/invalid-email': 'Enter a valid email address.',
+        'auth/user-disabled': 'This Firebase Authentication account is disabled. Contact Super Admin.',
+        'auth/too-many-requests': 'Too many attempts. Wait a little before trying again.',
+        'auth/network-request-failed': 'Network error. Check your internet connection and try again.'
+      };
+      loginError = messages[code] ?? `${code}: ${firebaseError.message ?? 'Sign-in failed.'}`;
+    } finally {
+      loginBusy = false;
+    }
+  }
+
+  async function handleSignOut() {
+    if (!auth) return;
+    try {
+      await signOut(auth);
+      active = 'dashboard';
+    } catch (error) {
+      const firebaseError = error as { message?: string };
+      sessionError = `Unable to sign out: ${firebaseError.message ?? 'Firebase error'}`;
+    }
+  }
+
+  onMount(() => {
+    const handleCrmImmediateBill = (event: Event) => {
+      const detail = (event as CustomEvent<CrmBillPrefill>).detail;
+      if (!detail) return;
+      if (!currentRole || !canAccessModule(currentRole, 'pos')) {
+        sessionError = 'Your account does not have an active WELLWITH OS profile. Ask Super Admin to check your account.';
+        return;
+      }
+      posPrefill = detail;
+      active = 'pos';
+    };
+    window.addEventListener('wellwith:crm-immediate-bill', handleCrmImmediateBill);
+    if (!hasConfig || !auth || !db) {
+      sessionState = 'unconfigured';
+      sessionError = 'Firebase is not configured. Check the local .env file.';
+      return () => { window.removeEventListener('wellwith:crm-immediate-bill', handleCrmImmediateBill); };
+    }
+
+    const firestore = db;
+    let stopProfile: (() => void) | null = null;
+    let alive = true;
+
+    const stopAuth = onAuthStateChanged(auth, user => {
+      stopProfile?.();
+      stopProfile = null;
+      currentRole = null;
+      currentName = '';
+      if (!user) {
+        sessionState = 'signed_out';
+        sessionError = 'Sign in with your Firebase Authentication account to continue.';
+        return;
+      }
+
+      sessionState = 'loading';
+      sessionError = '';
+      stopProfile = onSnapshot(doc(firestore, 'users', user.uid), snapshot => {
+        if (!alive) return;
+        if (!snapshot.exists() || snapshot.data().status !== 'active') {
+          currentRole = null;
+          sessionState = 'inactive';
+          sessionError = 'No active WELLWITH OS profile is linked to this Firebase account. Ask Super Admin to link or reactivate the profile.';
+          return;
+        }
+        const role = snapshot.data().role;
+        if (typeof role !== 'string' || !canAccessModule(role, 'dashboard')) {
+          currentRole = null;
+          sessionState = 'inactive';
+          sessionError = 'This profile has an unsupported role. Ask Super Admin to correct the user profile.';
+          return;
+        }
+        currentRole = role as AppRole;
+        currentName = String(snapshot.data().displayName ?? snapshot.data().name ?? user.email ?? 'Team member');
+        sessionState = 'ready';
+        if (!canAccessModule(currentRole, active)) active = 'dashboard';
+      }, error => {
+        if (!alive) return;
+        currentRole = null;
+        sessionState = 'error';
+        sessionError = `Unable to verify your user profile (${error.code ?? 'Firebase error'}): ${error.message}`;
+      });
+    }, error => {
+      sessionState = 'error';
+      sessionError = `Authentication error: ${error.message}`;
+    });
+
+    return () => {
+      alive = false;
+      stopProfile?.();
+      stopAuth();
+      window.removeEventListener('wellwith:crm-immediate-bill', handleCrmImmediateBill);
+      
+    };
+  });
+</script>
+
+<div class="app-frame" class:sidebar-collapsed={sidebarCollapsed}>
+  {#if mobileNavOpen && sessionState === 'ready'}
+    <button class="mobile-nav-backdrop" aria-label="Close navigation menu" onclick={() => { mobileNavOpen = false; mobileMenuSearch = ''; }}></button>
+    <aside class="mobile-nav-drawer" aria-label="Mobile navigation">
+      <div class="mobile-drawer-header">
+        <div class="brand-mark">W</div>
+        <div class="mobile-drawer-brand"><strong>WELLWITH OS</strong><span>Business workspace</span></div>
+        <button class="mobile-drawer-close" aria-label="Close menu" onclick={() => { mobileNavOpen = false; mobileMenuSearch = ''; }}>×</button>
+      </div>
+      <div class="mobile-menu-search">
+        <span aria-hidden="true">⌕</span>
+        <input type="search" aria-label="Search modules" placeholder="Search modules…" bind:value={mobileMenuSearch} autocomplete="off" />
+        {#if mobileMenuSearch}
+          <button type="button" aria-label="Clear module search" onclick={() => mobileMenuSearch = ''}>×</button>
+        {/if}
+      </div>
+      <div class="mobile-menu-result-count" aria-live="polite">
+        {#if mobileMenuSearch.trim()}
+          {allowedNav.filter(item => `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase())).length} matching modules
+        {:else}
+          {allowedNav.length} available modules
+        {/if}
+      </div>
+      <div class="mobile-drawer-scroll">
+        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'pos') && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase()))) as item}
+          <button class:active={active === item.key} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
+            <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : '🛒'}</span>
+            <span>{item.label}</span>
+            {#if item.key === 'pos'}<span class="mobile-quick-tag">Quick Access</span>{/if}
+          </button>
+        {/each}
+        {#each groups.filter(group => group !== 'Workspace') as group}
+          {@const groupItems = allowedNav.filter(item => item.group === group && item.key !== 'pos' && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase())))}
+          {#if groupItems.length}
+            <section class="mobile-nav-group">
+              {#if !mobileMenuSearch.trim()}
+                <button class:expanded={expandedMobileGroup === group} class="mobile-group-toggle" aria-expanded={expandedMobileGroup === group} onclick={() => expandedMobileGroup = expandedMobileGroup === group ? '' : group}>
+                  <span class="mobile-nav-icon">{group === 'Sales & Customers' ? '♙' : group === 'Inventory & Supply' ? '◇' : group === 'Finance & People' ? '▣' : group === 'Management' ? '▥' : '⚙'}</span>
+                  <span>{group}</span><span class="mobile-group-count">{groupItems.length}</span><span class="mobile-chevron">{expandedMobileGroup === group ? '⌃' : '⌄'}</span>
+                </button>
+              {/if}
+              {#if mobileMenuSearch.trim() || expandedMobileGroup === group}
+                <div class="mobile-group-items">
+                  {#each groupItems as item}
+                    <button class:active={active === item.key} class="mobile-sub-link" onclick={() => selectModule(item.key)}>{item.label}</button>
+                  {/each}
+                </div>
+              {/if}
+            </section>
+          {/if}
+        {/each}
+        {#if mobileMenuSearch.trim() && allowedNav.filter(item => `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase())).length === 0}
+          <div class="mobile-menu-empty"><strong>No matching modules</strong><span>Try a module name such as Inventory, Sales, CRM or HR.</span></div>
+        {/if}
+      </div>
+      <div class="mobile-drawer-account">
+        <div class="avatar">{currentName ? currentName.slice(0, 1).toUpperCase() : 'W'}</div>
+        <div><strong>{currentName || 'Team member'}</strong><span>{currentRole ? getRoleLabel(currentRole) : ''}</span></div>
+      </div>
+    </aside>
+  {/if}
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">W</div>
+      <div><strong>WELLWITH OS</strong><span>Business workspace</span></div>
+    </div>
+
+    {#if sessionState === 'ready'}
+      <div class="nav-scroll">
+        {#each groups as group}
+          {@const groupItems = allowedNav.filter(item => item.group === group)}
+          {#if groupItems.length}
+            <div class="nav-group">
+              <div class="nav-heading">{group}</div>
+              {#each groupItems as item}
+                <button class:active={active === item.key} class="nav-item" title={item.label} data-short={item.label.slice(0, 1).toUpperCase()} onclick={() => selectModule(item.key)}>
+                  <span class="nav-dot"></span><span class="nav-label">{item.label}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        {/each}
+      </div>
+    {:else if sessionState === 'loading'}
+      <div class="nav-scroll"><div class="empty-panel">Verifying account permissions…</div></div>
+    {/if}
+
+    <div class="sidebar-foot">
+      <span class="status-dot"></span>
+      <span>New development build</span>
+    </div>
+  </aside>
+
+  <main class="main-area">
+    <header class="topbar" class:home-mode={active === 'dashboard' && !showLegacyDashboard}>
+      {#if dashboardReturn && active !== 'dashboard'}
+        <button class="mobile-menu-button module-back-button" aria-label="Back to dashboard" onclick={returnToCompactDashboard}>←</button>
+      {:else}
+        <button class="mobile-menu-button shell-nav-toggle" aria-label="Toggle navigation" aria-expanded={mobileNavOpen} onclick={toggleNavigation}><span></span><span></span><span></span></button>
+      {/if}
+      <div class="mobile-brand">WELLWITH OS</div>
+      <div class="breadcrumb">Workspace <span>/</span> {nav.find((item) => item.key === active)?.label}</div>
+      <div class="topbar-right">
+        <span class="environment">DEVELOPMENT</span>
+        {#if currentRole}<span class="environment">{String(getRoleLabel(currentRole) ?? 'Unassigned').toUpperCase()}</span>{/if}
+        {#if sessionState === 'ready'}
+          <button class="sign-out-button" onclick={handleSignOut}>Sign out</button>
+        {/if}
+        <div class="avatar">{currentName ? currentName.slice(0, 1).toUpperCase() : 'W'}</div>
+      </div>
+    </header>
+
+    <section class="page-content">
+      {#if sessionState === 'loading'}
+        <div class="empty-panel"><h2>Verifying your WELLWITH OS access…</h2><p>Your role and account status are checked against Firestore.</p></div>
+      {:else if sessionState === 'signed_out'}
+        <div class="login-page">
+          <div class="login-intro">
+            <p class="eyebrow">TEAM ACCESS</p>
+            <h1>Sign in to WELLWITH OS</h1>
+            <p class="muted">Use the Firebase Authentication email and password created for your team account.</p>
+          </div>
+          <form class="login-card" onsubmit={handleSignIn}>
+            <div class="login-brand-row">
+              <div class="brand-mark">W</div>
+              <div><strong>WELLWITH OS</strong><span>Secure business workspace</span></div>
+            </div>
+            <label for="wellwith-login-email">Email address</label>
+            <input id="wellwith-login-email" type="email" bind:value={loginEmail} autocomplete="username" placeholder="name@company.com" required disabled={loginBusy} />
+            <label for="wellwith-login-password">Password</label>
+            <input id="wellwith-login-password" type="password" bind:value={loginPassword} autocomplete="current-password" placeholder="Enter your password" required disabled={loginBusy} />
+            {#if loginError}
+              <div class="login-error" role="alert">{loginError}</div>
+            {/if}
+            <button class="login-submit" type="submit" disabled={loginBusy || !loginEmail.trim() || !loginPassword}>
+              {loginBusy ? 'Signing in…' : 'Sign in'}
+            </button>
+            <p class="login-help">Your role and account status are verified against your WELLWITH OS user profile after sign-in. Never share your password with anyone.</p>
+          </form>
+        </div>
+      {:else if sessionState !== 'ready' || !currentRole}
+        <div class="page-heading"><div><p class="eyebrow">ACCOUNT ACCESS</p><h1>WELLWITH OS</h1><p class="muted">Your application access could not be established.</p></div></div>
+        <div class="empty-panel"><h2>{sessionState === 'inactive' ? 'Account access unavailable' : 'Unable to open workspace'}</h2><p>{sessionError}</p><p>Do not share passwords. Ask the Super Admin to check your Firebase Authentication account and WELLWITH OS user profile.</p></div>
+      {:else if !canAccessModule(currentRole, active)}
+        <div class="empty-panel"><h2>Module access restricted</h2><p>Your assigned role does not include access to this module.</p></div>
+      {:else if moduleLoaders[active] && loadedModuleKey !== active}
+        <div class="empty-panel" role="status" aria-live="polite">
+          {#if moduleLoadError}
+            <h2>Module could not be loaded</h2>
+            <p>{moduleLoadError}</p>
+            <button class="login-submit" type="button" onclick={() => moduleReloadKey += 1}>Retry module</button>
+          {:else}
+            <h2>Loading {nav.find(item => item.key === active)?.label ?? 'module'}…</h2>
+            <p>The selected module is being loaded.</p>
+          {/if}
+        </div>
+      {:else if active === 'dashboard'}
+        <ActiveComponent
+          canViewSales={canAccessModule(currentRole, 'sales')}
+          canViewCrm={canAccessModule(currentRole, 'crm')}
+          canViewInventory={canAccessModule(currentRole, 'inventory')}
+          canViewInventoryAudit={canAccessModule(currentRole, 'products')}
+          canViewCustomerLedger={canAccessModule(currentRole, 'customerLedger')}
+          canViewReports={canAccessModule(currentRole, 'reports')}
+          canViewDispatch={currentRole !== 'telecaller' && canAccessModule(currentRole, 'fulfilment')}
+          canViewPurchases={canAccessModule(currentRole, 'purchases') || canAccessModule(currentRole, 'supplierLedger')}
+          canViewHr={canAccessModule(currentRole, 'hr')}
+          canViewBooks={canAccessModule(currentRole, 'books')}
+          showLegacyDashboard={showLegacyDashboard}
+          onNavigate={(key: HomeAction) => {
+            if (key === 'menu') openMobileMenu();
+            else if (key === 'dashboard') { showLegacyDashboard = true; active = 'dashboard'; }
+            else if (key === 'pos' || key === 'sales' || key === 'customers' || key === 'crm' || key === 'inventory' || key === 'products' || key === 'customerLedger' || key === 'reports' || key === 'fulfilment' || key === 'purchases' || key === 'supplierLedger' || key === 'hr' || key === 'books' || key === 'expenses') { selectModule(key); dashboardReturn = true; }
+          }}
+        />
+      {:else if active === 'pos'}
+        <ActiveComponent prefill={posPrefill} onPrefillConsumed={() => posPrefill = null} onNavigate={(key: HomeAction) => {
+          if (key === 'dashboard' || key === 'pos' || key === 'sales' || key === 'customers' || key === 'inventory' || key === 'reports') selectModule(key);
+        }} />
+      {:else if moduleLoaders[active]}
+        <ActiveComponent />
+      {:else}
+        <div class="page-heading">
+          <div><p class="eyebrow">MODULE FOUNDATION</p><h1>{nav.find((item) => item.key === active)?.label}</h1>
+          <p class="muted">This module is reserved in the new architecture and has not been implemented yet.</p></div>
+        </div>
+        <div class="empty-panel"><div class="empty-icon">◇</div><h2>Module not built yet</h2><p>We will implement this module with its own data model, services, permissions and tests.</p></div>
+      {/if}
+    </section>
+  </main>
+  {#if sessionState === 'ready' && currentRole && active !== 'dashboard' && !dashboardReturn}
+    <nav class="mobile-bottom-nav" aria-label="Primary mobile navigation">
+      <button onclick={openHome}>
+        <span class="bottom-nav-icon">⌂</span><span>Home</span>
+      </button>
+      <button onclick={() => selectModule('dashboard')}>
+        <span class="bottom-nav-icon">▥</span><span>Dashboard</span>
+      </button>
+      {#if canAccessModule(currentRole, 'products')}
+        <button class:active={active === 'products'} onclick={() => selectModule('products')} aria-current={active === 'products' ? 'page' : undefined}>
+          <span class="bottom-nav-icon">◇</span><span>Items</span>
+        </button>
+      {/if}
+      <button onclick={openMobileMenu}><span class="bottom-nav-icon">☰</span><span>Menu</span></button>
+    </nav>
+  {/if}
+</div>

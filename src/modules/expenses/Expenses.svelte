@@ -1,0 +1,227 @@
+<script lang="ts">
+  import { canAccessModule } from '../../permissions/rbac';
+  import { observeComponentAuth } from '../../services/firebase/componentAuth';
+  import { addDoc, collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
+  import { auth, db } from '../../services/firebase/client';
+
+  type PaymentMode = 'Cash' | 'UPI' | 'Bank transfer' | 'Card' | 'Cheque';
+  type Expense = {
+    id: string; expenseNo: string; expenseDate: string; category: string; description: string;
+    vendorName: string; vendorGstin: string; vendorStateCode: string; supplierInvoiceNo: string;
+    amountEntered: number; amountIncludesGst: boolean; taxableAmount: number; gstRate: number;
+    gstAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number;
+    itcEligible: boolean; itcAmount: number; totalAmount: number; paymentMode: PaymentMode;
+    paymentReference: string; attachmentUrl: string; notes: string; status: string; reviewStatus: string; reviewNote: string; createdAt?: unknown;
+  };
+  type ExpenseForm = {
+    expenseDate: string; category: string; description: string; vendorName: string; vendorGstin: string;
+    vendorStateCode: string; supplierInvoiceNo: string; amountEntered: string; amountIncludesGst: boolean;
+    gstRate: string; itcEligible: boolean; paymentMode: PaymentMode; paymentReference: string;
+    attachmentUrl: string; notes: string;
+  };
+  const categories = [
+    'Rent', 'Salaries & wages', 'Electricity', 'Internet & telephone', 'Marketing & advertising',
+    'Travel & conveyance', 'Fuel', 'Repairs & maintenance', 'Office supplies', 'Professional fees',
+    'Bank charges', 'Courier & delivery', 'Software & subscriptions', 'Food & staff welfare', 'Insurance', 'Other'
+  ];
+  const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+  const emptyForm = (): ExpenseForm => ({
+    expenseDate: today(), category: 'Other', description: '', vendorName: '', vendorGstin: '',
+    vendorStateCode: '', supplierInvoiceNo: '', amountEntered: '', amountIncludesGst: true,
+    gstRate: '0', itcEligible: false, paymentMode: 'UPI', paymentReference: '', attachmentUrl: '', notes: ''
+  });
+  let expenses = $state<Expense[]>([]);
+  let form = $state<ExpenseForm>(emptyForm());
+  let loading = $state(true);
+  let authorized = $state(false);
+  let saving = $state(false);
+  let canReview = $state(false);
+  let showForm = $state(false);
+  let error = $state('');
+  let notice = $state('');
+  let searchText = $state('');
+  let categoryFilter = $state('all');
+  let paymentFilter = $state('all');
+  let fromDate = $state('');
+  let toDate = $state('');
+  let businessStateCode = $state('29');
+  let businessStateName = $state('Karnataka');
+
+  const num = (v: unknown) => Number(v ?? 0) || 0;
+  const money = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number.isFinite(v) ? v : 0);
+  const visibleExpenses = $derived(expenses.filter(e => {
+    const haystack = `${e.expenseNo} ${e.category} ${e.description} ${e.vendorName} ${e.vendorGstin} ${e.supplierInvoiceNo} ${e.paymentReference}`.toLowerCase();
+    return (!searchText.trim() || haystack.includes(searchText.trim().toLowerCase()))
+      && (categoryFilter === 'all' || e.category === categoryFilter)
+      && (paymentFilter === 'all' || e.paymentMode === paymentFilter)
+      && (!fromDate || e.expenseDate >= fromDate)
+      && (!toDate || e.expenseDate <= toDate);
+  }));
+  const totalAll = $derived(expenses.reduce((a, e) => a + num(e.totalAmount), 0));
+  const itcAll = $derived(expenses.reduce((a, e) => a + num(e.itcAmount), 0));
+  const currentMonth = today().slice(0, 7);
+  const totalMonth = $derived(expenses.filter(e => e.expenseDate?.slice(0, 7) === currentMonth).reduce((a, e) => a + num(e.totalAmount), 0));
+  const totalVisible = $derived(visibleExpenses.reduce((a, e) => a + num(e.totalAmount), 0));
+  const enteredAmount = $derived(Math.max(0, num(form.amountEntered)));
+  const rate = $derived(Math.max(0, num(form.gstRate)));
+  const previewTaxable = $derived(form.amountIncludesGst && rate > 0 ? enteredAmount / (1 + rate / 100) : enteredAmount);
+  const previewGst = $derived(form.amountIncludesGst ? enteredAmount - previewTaxable : enteredAmount * rate / 100);
+  const previewTotal = $derived(form.amountIncludesGst ? enteredAmount : enteredAmount + previewGst);
+  const previewSameState = $derived((form.vendorStateCode || businessStateCode) === businessStateCode);
+
+  function clearFilters() { searchText = ''; categoryFilter = 'all'; paymentFilter = 'all'; fromDate = ''; toDate = ''; }
+  function openForm() { form = emptyForm(); showForm = true; error = ''; notice = ''; }
+  function fmtDate(v: string) { if (!v) return '—'; const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-IN'); }
+  function escapeCsv(v: unknown) { return `"${String(v ?? '').replace(/"/g, '""')}"`; }
+  function exportCsv() {
+    const rows = [
+      ['Expense No', 'Date', 'Category', 'Description', 'Payee', 'Vendor GSTIN', 'Invoice Ref', 'Taxable', 'GST Rate', 'GST', 'ITC Eligible', 'ITC Amount', 'Total', 'Payment Mode', 'Payment Ref'],
+      ...visibleExpenses.map(e => [e.expenseNo, e.expenseDate, e.category, e.description, e.vendorName, e.vendorGstin, e.supplierInvoiceNo, e.taxableAmount, e.gstRate, e.gstAmount, e.itcEligible ? 'Yes' : 'No', e.itcAmount, e.totalAmount, e.paymentMode, e.paymentReference])
+    ];
+    const csv = rows.map(row => row.map(escapeCsv).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+    const a = document.createElement('a'); a.href = url; a.download = `wellwith-expenses-${today()}.csv`; a.click(); URL.revokeObjectURL(url);
+  }
+
+  async function load() {
+    loading = true; error = '';
+    if (!db || !auth?.currentUser) { authorized = false; loading = false; error = 'Sign in with an active WELLWITH OS account assigned to this module.'; return; }
+    try {
+      const profile = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      if (!profile.exists() || !canAccessModule(profile.data().role, 'expenses') || profile.data().status !== 'active') throw new Error('Your assigned role does not have access to this module.');
+      authorized = true;
+      canReview = ['super_admin','owner','manager','accounts'].includes(String(profile.data().role));
+      const [snapshot, settings] = await Promise.all([
+        getDocs(query(collection(db, 'expenses'), orderBy('expenseDate', 'desc'), limit(1000))),
+        getDoc(doc(db, 'businessSettings', 'invoice'))
+      ]);
+      expenses = snapshot.docs.map(d => {
+        const v = d.data();
+        return {
+          id: d.id, expenseNo: String(v.expenseNo ?? d.id), expenseDate: String(v.expenseDate ?? ''),
+          category: String(v.category ?? 'Other'), description: String(v.description ?? ''), vendorName: String(v.vendorName ?? ''),
+          vendorGstin: String(v.vendorGstin ?? ''), vendorStateCode: String(v.vendorStateCode ?? ''), supplierInvoiceNo: String(v.supplierInvoiceNo ?? ''),
+          amountEntered: num(v.amountEntered), amountIncludesGst: Boolean(v.amountIncludesGst), taxableAmount: num(v.taxableAmount), gstRate: num(v.gstRate),
+          gstAmount: num(v.gstAmount), cgstAmount: num(v.cgstAmount), sgstAmount: num(v.sgstAmount), igstAmount: num(v.igstAmount),
+          itcEligible: Boolean(v.itcEligible), itcAmount: num(v.itcAmount), totalAmount: num(v.totalAmount), paymentMode: (v.paymentMode ?? 'UPI') as PaymentMode,
+          paymentReference: String(v.paymentReference ?? ''), attachmentUrl: String(v.attachmentUrl ?? ''), notes: String(v.notes ?? ''), status: String(v.status ?? 'paid'), reviewStatus: String(v.reviewStatus ?? 'legacy_unreviewed'), reviewNote: String(v.reviewNote ?? ''), createdAt: v.createdAt
+        } satisfies Expense;
+      });
+      if (settings.exists()) {
+        businessStateCode = String(settings.data().stateCode ?? '29');
+        businessStateName = String(settings.data().stateName ?? 'Karnataka');
+      }
+    } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load expenses.'; }
+    finally { loading = false; }
+  }
+
+  async function saveExpense() {
+    error = ''; notice = '';
+    if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS profile with access to this module is required.'; return; }
+    if (!form.description.trim()) { error = 'Enter an expense description.'; return; }
+    if (enteredAmount <= 0) { error = 'Enter an amount greater than zero.'; return; }
+    if (!form.expenseDate) { error = 'Select the expense date.'; return; }
+    if (![0, 5, 12, 18, 28].includes(rate)) { error = 'GST rate must be 0%, 5%, 12%, 18% or 28%.'; return; }
+    const gstin = form.vendorGstin.trim().toUpperCase();
+    if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) { error = 'Enter a valid-format 15-character vendor GSTIN.'; return; }
+    if (rate > 0 && !form.vendorStateCode.trim()) { error = 'Enter the vendor state code to calculate CGST/SGST or IGST correctly.'; return; }
+    if (gstin && form.vendorStateCode.trim() && gstin.slice(0,2) !== form.vendorStateCode.trim()) { error = 'Vendor GSTIN state code does not match the vendor state code.'; return; }
+    if (form.itcEligible && rate > 0 && !gstin) { error = 'Vendor GSTIN is required when marking input GST as ITC eligible.'; return; }
+    if (form.attachmentUrl.trim() && !/^https:\/\//i.test(form.attachmentUrl.trim())) { error = 'Attachment reference must be an HTTPS URL.'; return; }
+    const taxable = previewTaxable;
+    const gst = previewGst;
+    const total = previewTotal;
+    const sameState = previewSameState;
+    const cgst = sameState ? gst / 2 : 0;
+    const sgst = sameState ? gst / 2 : 0;
+    const igst = sameState ? 0 : gst;
+    saving = true;
+    try {
+      const dateCode = form.expenseDate.replace(/-/g, '');
+      const expenseNo = `EXP-${dateCode}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+      await addDoc(collection(db, 'expenses'), {
+        expenseNo, expenseDate: form.expenseDate, category: form.category, description: form.description.trim(),
+        vendorName: form.vendorName.trim(), vendorGstin: gstin, vendorStateCode: form.vendorStateCode.trim(),
+        supplierInvoiceNo: form.supplierInvoiceNo.trim(), amountEntered: enteredAmount, amountIncludesGst: form.amountIncludesGst,
+        taxableAmount: Number(taxable.toFixed(2)), gstRate: rate, gstAmount: Number(gst.toFixed(2)),
+        cgstAmount: Number(cgst.toFixed(2)), sgstAmount: Number(sgst.toFixed(2)), igstAmount: Number(igst.toFixed(2)),
+        itcEligible: Boolean(form.itcEligible && rate > 0), itcAmount: Number((form.itcEligible ? gst : 0).toFixed(2)),
+        totalAmount: Number(total.toFixed(2)), paymentMode: form.paymentMode, paymentReference: form.paymentReference.trim(),
+        attachmentUrl: form.attachmentUrl.trim(), attachments: [], reviewStatus: 'pending_review', reviewNote: '', notes: form.notes.trim(), status: 'paid',
+        createdAt: serverTimestamp(), createdBy: auth.currentUser.uid
+      });
+      notice = `Expense ${expenseNo} recorded successfully.`;
+      showForm = false; form = emptyForm(); await load();
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to record expense.'; }
+    finally { saving = false; }
+  }
+
+  async function reviewExpense(expense:Expense,decision:'approved'|'rejected'){
+    if(!db||!auth?.currentUser||!canReview)return;
+    let note='';
+    if(decision==='approved'&&!expense.attachmentUrl&&!expense.supplierInvoiceNo&&!expense.paymentReference){error='Add an external document URL, supplier invoice / receipt number, or payment reference before approving this expense.';return;}
+    if(decision==='rejected'){note=window.prompt('Enter the reason for rejecting this expense:')?.trim()??'';if(!note){error='A rejection reason is required.';return;}}
+    error='';notice='';
+    try{
+      await updateDoc(doc(db,'expenses',expense.id),{reviewStatus:decision,reviewNote:note,reviewedAt:serverTimestamp(),reviewedBy:auth.currentUser.uid,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
+      notice=`${expense.expenseNo} marked ${decision}.`;await load();
+    }catch(e){error=e instanceof Error?e.message:'Unable to save expense review.';}
+  }
+
+  if (auth) observeComponentAuth(auth, () => void load());
+  else { loading = false; error = 'Firebase Authentication is not configured.'; }
+</script>
+
+<svelte:head><title>Expenses · WELLWITH OS</title></svelte:head>
+<div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Expenses</h1><p class="muted">Record paid operating expenses, GST details and payment references.</p></div><button class="primary" onclick={openForm}>＋ Record expense</button></div>
+{#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
+{#if loading}<div class="panel empty">Loading expense register…</div>{:else if !authorized}<div class="panel empty">Expense access unavailable. Check your assigned role and Firestore permissions.</div>{:else}
+<div class="stats">
+  <div class="stat"><span>Expenses this month</span><strong>{money(totalMonth)}</strong></div>
+  <div class="stat"><span>Total recorded expenses</span><strong>{money(totalAll)}</strong></div>
+  <div class="stat"><span>Input GST marked ITC eligible</span><strong>{money(itcAll)}</strong></div>
+  <div class="stat"><span>Expense entries</span><strong>{expenses.length}</strong></div>
+</div>
+{#if showForm}
+<section class="panel form-panel">
+  <div class="panel-title"><div><h2>Record business expense</h2><p>Only record expenses actually incurred and paid. Supplier inventory purchases belong in Purchases.</p></div><button class="text-button" onclick={()=>showForm=false}>Close</button></div>
+  <div class="form-grid">
+    <label>Expense date *<input type="date" bind:value={form.expenseDate}/></label>
+    <label>Category *<select bind:value={form.category}>{#each categories as c}<option value={c}>{c}</option>{/each}</select></label>
+    <label class="wide">Description *<input bind:value={form.description} placeholder="e.g. November shop rent"/></label>
+    <label>Paid to / vendor<input bind:value={form.vendorName} placeholder="Landlord / service provider"/></label>
+    <label>Vendor GSTIN<input bind:value={form.vendorGstin} maxlength="15" placeholder="Optional GSTIN"/></label>
+    <label>Vendor state code * when GST applies<input bind:value={form.vendorStateCode} maxlength="2" placeholder="Enter state code (e.g. 29)"/></label>
+    <label>Vendor invoice / receipt no.<input bind:value={form.supplierInvoiceNo} placeholder="Invoice reference"/></label>
+    <label>Amount (₹) *<input type="number" min="0" step="0.01" bind:value={form.amountEntered} placeholder="0.00"/></label>
+    <label>GST rate<select bind:value={form.gstRate}><option value="0">No GST / exempt / unknown</option><option value="5">5%</option><option value="12">12%</option><option value="18">18%</option><option value="28">28%</option></select></label>
+    <label>Amount entry<select bind:value={form.amountIncludesGst}><option value={true}>Amount includes GST</option><option value={false}>Amount before GST</option></select></label>
+    <label>Payment mode<select bind:value={form.paymentMode}><option>Cash</option><option>UPI</option><option>Bank transfer</option><option>Card</option><option>Cheque</option></select></label>
+    <label>Payment reference / UTR<input bind:value={form.paymentReference} placeholder="Optional transaction reference"/></label>
+    <label class="wide check-row"><input type="checkbox" bind:checked={form.itcEligible}/> Mark GST as potentially eligible for input tax credit (ITC)</label>
+    <label class="wide">Receipt / invoice attachment URL<input type="url" bind:value={form.attachmentUrl} placeholder="https://… (optional; URL only in V1)"/></label>
+    <label class="wide">Notes<textarea bind:value={form.notes} placeholder="Additional reference or explanation"></textarea></label>
+  </div>
+  <div class="preview"><div><span>Taxable value</span><b>{money(previewTaxable)}</b></div><div><span>GST · {rate}%</span><b>{money(previewGst)}</b></div>{#if rate>0}<div><span>{previewSameState?`CGST + SGST · ${businessStateName}`:'IGST · Interstate'}</span><b>{money(previewGst)}</b></div>{/if}<div class="total"><span>Total paid</span><strong>{money(previewTotal)}</strong></div><p>ITC recorded: {form.itcEligible?money(previewGst):money(0)} · ITC marking is a bookkeeping flag, not a determination of legal eligibility.</p></div>
+  <div class="form-actions"><button class="secondary" onclick={()=>showForm=false}>Cancel</button><button class="primary" onclick={saveExpense} disabled={saving}>{saving?'Saving…':'Save expense'}</button></div>
+</section>
+{/if}
+<div class="panel register-panel">
+  <div class="panel-title"><div><h2>Expense register</h2><p>Recorded expenses with external document references and manager-review status.</p></div><button class="secondary" onclick={exportCsv} disabled={!visibleExpenses.length}>Export CSV</button></div>
+  <div class="filters"><input bind:value={searchText} placeholder="Search expense, payee, invoice or reference…"/><select bind:value={categoryFilter}><option value="all">All categories</option>{#each categories as c}<option value={c}>{c}</option>{/each}</select><select bind:value={paymentFilter}><option value="all">All payment modes</option><option>Cash</option><option>UPI</option><option>Bank transfer</option><option>Card</option><option>Cheque</option></select></div>
+  <div class="filters date-filters"><label>From<input type="date" bind:value={fromDate}/></label><label>To<input type="date" bind:value={toDate}/></label><button class="text-button" onclick={clearFilters}>Clear filters</button><div class="filtered-total">Filtered: <b>{money(totalVisible)}</b></div></div>
+  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Expense / Description</th><th>Category</th><th>Paid to</th><th>Taxable</th><th>GST</th><th>ITC</th><th>Total</th><th>Payment</th><th>Document reference / review</th></tr></thead><tbody>
+    {#each visibleExpenses as e (e.id)}<tr><td>{fmtDate(e.expenseDate)}</td><td><b>{e.expenseNo}</b><small>{e.description}</small>{#if e.supplierInvoiceNo}<small>Ref: {e.supplierInvoiceNo}</small>{/if}</td><td>{e.category}</td><td>{e.vendorName||'—'}{#if e.vendorGstin}<small>{e.vendorGstin}</small>{/if}</td><td>{money(e.taxableAmount)}</td><td>{money(e.gstAmount)}<small>{e.gstRate}%</small></td><td>{e.itcEligible?money(e.itcAmount):'—'}</td><td class="amount">{money(e.totalAmount)}</td><td>{e.paymentMode}{#if e.paymentReference}<small>{e.paymentReference}</small>{/if}</td><td><b>{e.reviewStatus.replaceAll('_',' ')}</b>{#if e.attachmentUrl}<small><a href={e.attachmentUrl} target="_blank" rel="noreferrer">Open external document reference</a></small>{:else}<small>{e.supplierInvoiceNo||e.paymentReference||'No document reference recorded'}</small>{/if}{#if canReview && e.reviewStatus !== 'approved' && ['pending_review','awaiting_document','legacy_unreviewed'].includes(e.reviewStatus)}<div class="review-actions"><button class="text-button" onclick={()=>void reviewExpense(e,'approved')}>Approve</button><button class="text-button reject" onclick={()=>void reviewExpense(e,'rejected')}>Reject</button></div>{/if}{#if e.reviewNote}<small>Note: {e.reviewNote}</small>{/if}</td></tr>
+    {:else}<tr><td colspan="10" class="empty-cell">No expense records match these filters.</td></tr>{/each}
+  </tbody></table></div>
+</div>
+{/if}
+
+<style>
+  .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}.stat{background:#fff;border:1px solid #e5ebe5;border-radius:10px;padding:13px}.stat span{display:block;color:#78857b;font-size:10px}.stat strong{display:block;font-size:17px;margin-top:6px;color:#26392e}.panel{background:white;border:1px solid #e5ebe5;border-radius:11px;padding:16px}.panel-title{display:flex;align-items:center;justify-content:space-between;gap:12px}.panel h2{font-size:14px;margin:0}.panel-title p{font-size:10px;color:#7b887e;margin:5px 0 0}.primary,.secondary{border:1px solid #dce5dc;background:white;color:#315d45;border-radius:7px;padding:9px 12px;font-size:10px;font-weight:700;cursor:pointer}.primary{background:#315d45;color:white;border-color:#315d45}.primary:disabled{opacity:.5}.form-panel{margin-bottom:14px}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;margin:15px 0}.form-grid label{display:grid;gap:5px;font-size:10px;color:#67756b}.form-grid input,.form-grid select,.form-grid textarea,.filters input,.filters select{box-sizing:border-box;width:100%;padding:10px;border:1px solid #dfe6df;border-radius:7px;background:#fff;color:#26352b;font:inherit;font-size:11px}.form-grid textarea{min-height:58px;resize:vertical}.form-grid .wide{grid-column:1/-1}.form-grid .check-row{display:flex;align-items:center;gap:8px}.check-row input{width:auto}.preview{margin-left:auto;max-width:360px;background:#f5f8f4;border:1px solid #e5ebe5;border-radius:8px;padding:12px}.preview div{display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:11px}.preview span{color:#78857b}.preview .total{border-top:1px solid #dce5dc;margin-top:5px;padding-top:9px;font-size:14px}.preview p{font-size:9px;color:#7b887e;line-height:1.4}.form-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}.register-panel{margin-top:14px}.filters{display:grid;grid-template-columns:minmax(220px,1fr) 210px 190px;gap:9px;margin:14px 0}.date-filters{grid-template-columns:150px 150px auto 1fr;align-items:end}.date-filters label{display:grid;gap:5px;font-size:9px;color:#7b887e}.filtered-total{text-align:right;font-size:10px;color:#78857b;padding:10px}.table-wrap{overflow:auto}.table-wrap table{width:100%;border-collapse:collapse;min-width:980px;font-size:10px}.table-wrap th{text-align:left;background:#f5f8f5;color:#6d7a70;font-weight:700;padding:10px 8px;white-space:nowrap}.table-wrap td{padding:10px 8px;border-bottom:1px solid #edf1ed;vertical-align:top}.table-wrap td small{display:block;font-size:9px;color:#849087;margin-top:4px}.amount{text-align:right;font-weight:700;white-space:nowrap}.empty,.empty-cell{padding:32px;text-align:center;color:#7c887f;font-size:11px}.message{padding:11px 13px;border-radius:8px;font-size:11px;margin-bottom:12px}.message.error{background:#fff0ed;color:#a43e2e}.message.success{background:#eaf5ee;color:#23633e}.text-button{border:0;background:none;color:#315d45;font-size:10px;cursor:pointer}
+  .review-actions{display:flex;gap:8px;margin-top:4px}.review-actions .reject{color:#a43e2e}
+  @media(max-width:850px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.filters{grid-template-columns:1fr 1fr}.filters input:first-child{grid-column:1/-1}.date-filters{grid-template-columns:1fr 1fr}.filtered-total{text-align:left}.form-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}}
+
+/* v6.6.8 compact mobile expense register */
+@media(max-width:650px){.stats{gap:6px;margin-bottom:8px}.stat{padding:8px;border-radius:8px}.stat span{font-size:9px}.stat strong{font-size:15px;margin-top:3px}.panel,.form-panel{padding:10px;border-radius:9px}.filters{gap:6px;padding:9px}.filters label{font-size:9px}.filters input,.filters select{padding:8px;font-size:10px}.form-grid{gap:7px}.form-grid label{font-size:9px}.date-filters{gap:6px}.filtered-total{padding:9px;font-size:10px}.table-wrap{max-width:100%;overscroll-behavior-x:contain}th,td{padding:7px 6px;font-size:9px}}
+</style>

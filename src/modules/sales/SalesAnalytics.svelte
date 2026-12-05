@@ -1,0 +1,191 @@
+<script lang="ts">
+  import { onAuthStateChanged } from 'firebase/auth';
+  import { onMount } from 'svelte';
+  import { collection, doc, getDoc, getDocs, limit, orderBy, query } from 'firebase/firestore';
+  import { canAccessModule } from '../../permissions/rbac';
+  import { auth, db } from '../../services/firebase/client';
+
+  type SaleItem = { productName: string; sku: string; quantity: number; lineTotal: number; unitPrice: number };
+  type Sale = { id: string; invoiceNo: string; channel: string; status: string; paymentMode: string; customerName: string; total: number; saleDate: string; createdAt?: unknown; items: SaleItem[] };
+  type Aggregate = { label: string; amount: number; count: number; units?: number };
+
+  const today = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const monthStart = () => `${today().slice(0, 7)}-01`;
+  const money = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number.isFinite(v) ? v : 0);
+  const integer = (v: number) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(v || 0);
+  const round = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+  const csvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const timestampDate = (v: unknown): Date | null => {
+    if (v && typeof v === 'object' && 'toDate' in v && typeof (v as { toDate?: unknown }).toDate === 'function') {
+      try { return (v as { toDate: () => Date }).toDate(); } catch { return null; }
+    }
+    return null;
+  };
+  const localDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const saleDate = (s: Sale) => s.saleDate?.slice(0, 10) || (timestampDate(s.createdAt) ? localDate(timestampDate(s.createdAt)!) : '');
+
+  let sales = $state<Sale[]>([]);
+  let loading = $state(true);
+  let authorized = $state(false);
+  let error = $state('');
+  let fromDate = $state(monthStart());
+  let toDate = $state(today());
+  let lastLoadedAt = $state('');
+
+  const completedSales = $derived(sales.filter(s => s.status.toLowerCase() === 'completed' && saleDate(s) && saleDate(s) >= fromDate && saleDate(s) <= toDate));
+  const grossSales = $derived(round(completedSales.reduce((sum, s) => sum + s.total, 0)));
+  const totalUnits = $derived(completedSales.reduce((sum, s) => sum + s.items.reduce((n, i) => n + i.quantity, 0), 0));
+  const averageBill = $derived(completedSales.length ? grossSales / completedSales.length : 0);
+  const channels = $derived.by(() => aggregate(completedSales, s => s.channel || 'Other'));
+  const payments = $derived.by(() => aggregate(completedSales, s => s.paymentMode || 'Not recorded'));
+  const products = $derived.by(() => {
+    const map = new Map<string, Aggregate>();
+    for (const sale of completedSales) for (const item of sale.items) {
+      const label = item.productName || item.sku || 'Unnamed product';
+      const row = map.get(label) ?? { label, amount: 0, count: 0, units: 0 };
+      row.amount += item.lineTotal || item.unitPrice * item.quantity;
+      row.count += 1;
+      row.units = (row.units || 0) + item.quantity;
+      map.set(label, row);
+    }
+    return [...map.values()].sort((a, b) => (b.units || 0) - (a.units || 0)).slice(0, 8).map(x => ({ ...x, amount: round(x.amount) }));
+  });
+  const daily = $derived.by(() => {
+    const map = new Map<string, number>();
+    for (const sale of completedSales) {
+      const date = saleDate(sale);
+      map.set(date, (map.get(date) || 0) + sale.total);
+    }
+    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-14).map(([date, amount]) => ({ label: date.slice(5), amount: round(amount) }));
+  });
+  const maxChannel = $derived(Math.max(1, ...channels.map(x => x.amount)));
+  const maxPayment = $derived(Math.max(1, ...payments.map(x => x.amount)));
+  const maxProductUnits = $derived(Math.max(1, ...products.map(x => x.units || 0)));
+  const maxDaily = $derived(Math.max(1, ...daily.map(x => x.amount)));
+
+  function aggregate(rows: Sale[], key: (s: Sale) => string): Aggregate[] {
+    const map = new Map<string, Aggregate>();
+    for (const sale of rows) {
+      const label = key(sale);
+      const row = map.get(label) ?? { label, amount: 0, count: 0 };
+      row.amount += sale.total;
+      row.count += 1;
+      map.set(label, row);
+    }
+    return [...map.values()].map(x => ({ ...x, amount: round(x.amount) })).sort((a, b) => b.amount - a.amount);
+  }
+
+  async function loadSales() {
+    loading = true;
+    error = '';
+    if (!db || !auth?.currentUser) {
+      authorized = false;
+      loading = false;
+      error = 'Sign in with an active WELLWITH OS account to view Sales Analytics.';
+      return;
+    }
+    try {
+      const profile = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      if (!profile.exists() || profile.data().status !== 'active' || !canAccessModule(profile.data().role, 'posAnalytics')) {
+        authorized = false;
+        throw new Error('Your assigned role does not have access to Sales Analytics.');
+      }
+      authorized = true;
+      const snapshot = await getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'desc'), limit(500)));
+      sales = snapshot.docs.map(d => {
+        const v = d.data();
+        const items = Array.isArray(v.items) ? v.items.map((item: Record<string, unknown>) => ({
+          productName: String(item.productName ?? ''), sku: String(item.sku ?? ''),
+          quantity: Number(item.quantity ?? 0), lineTotal: Number(item.lineTotal ?? 0), unitPrice: Number(item.unitPrice ?? 0)
+        })) : [];
+        return {
+          id: d.id, invoiceNo: String(v.invoiceNo ?? d.id), channel: String(v.channel ?? 'other'),
+          status: String(v.status ?? 'unknown'), paymentMode: String(v.paymentMode ?? 'Not recorded'),
+          customerName: String(v.customerName ?? ''), total: Number(v.total ?? v.subtotal ?? 0),
+          saleDate: String(v.saleDate ?? ''), createdAt: v.createdAt, items
+        };
+      });
+      lastLoadedAt = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Unable to load sales analytics.';
+    } finally {
+      loading = false;
+    }
+  }
+
+  function setPreset(days: number) {
+    const end = new Date();
+    const start = new Date(end);
+    start.setDate(start.getDate() - days + 1);
+    fromDate = localDate(start);
+    toDate = localDate(end);
+  }
+  function clearDates() { fromDate = ''; toDate = ''; }
+  function exportCsv() {
+    const rows = [['Invoice', 'Date', 'Channel', 'Payment mode', 'Customer', 'Status', 'Units', 'Total']];
+    for (const sale of completedSales) rows.push([sale.invoiceNo, saleDate(sale), sale.channel, sale.paymentMode, sale.customerName, sale.status, String(sale.items.reduce((n, i) => n + i.quantity, 0)), String(sale.total)]);
+    const blob = new Blob([`\uFEFF${rows.map(row => row.map(csvCell).join(',')).join('\r\n')}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `wellwith-sales-analytics-${today()}.csv`;
+    document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+  }
+
+  onMount(() => {
+    if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
+    const unsubscribe = onAuthStateChanged(auth, () => { void loadSales(); });
+    return unsubscribe;
+  });
+</script>
+
+<svelte:head><title>Sales Analytics | WELLWITH OS</title></svelte:head>
+
+<div class="sa-page">
+  <header class="sa-heading">
+    <div><p class="sa-eyebrow">SALES & CUSTOMERS</p><h1>Sales Analytics</h1><p>Understand revenue, sales channels, payment mix and product movement.</p></div>
+    <div class="sa-actions"><button class="sa-secondary" onclick={loadSales} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</button><button class="sa-primary" onclick={exportCsv} disabled={!completedSales.length}>Export CSV</button></div>
+  </header>
+
+  {#if error}<div class="sa-alert">{error}</div>{/if}
+  {#if authorized}
+    <section class="sa-filter">
+      <div class="sa-presets"><button onclick={() => setPreset(7)}>7 days</button><button onclick={() => setPreset(30)}>30 days</button><button onclick={() => setPreset(90)}>90 days</button><button onclick={() => { fromDate = monthStart(); toDate = today(); }}>This month</button><button onclick={clearDates}>All loaded</button></div>
+      <label>From <input type="date" bind:value={fromDate} /></label><label>To <input type="date" bind:value={toDate} /></label>
+      <span class="sa-updated">{lastLoadedAt ? `Updated ${lastLoadedAt} · latest 500 invoices` : 'Latest 500 invoices'}</span>
+    </section>
+
+    {#if loading}<div class="sa-empty">Loading sales data from Firestore…</div>
+    {:else}
+      <section class="sa-kpis">
+        <article><span>Net recorded sales*</span><strong>{money(grossSales)}</strong><small>Completed invoices in selected period</small></article>
+        <article><span>Completed invoices</span><strong>{integer(completedSales.length)}</strong><small>Sales count</small></article>
+        <article><span>Units sold</span><strong>{integer(totalUnits)}</strong><small>Across all products</small></article>
+        <article><span>Average bill value</span><strong>{money(averageBill)}</strong><small>Sales value ÷ invoices</small></article>
+      </section>
+
+      <section class="sa-grid">
+        <article class="sa-panel sa-wide"><div class="sa-panel-title"><div><h2>Daily sales trend</h2><p>Revenue by invoice date · latest 14 active days</p></div></div>
+          {#if daily.length}<div class="sa-trend">{#each daily as point}<div class="sa-trend-col"><strong>{money(point.amount)}</strong><div class="sa-trend-track"><i style={`height:${Math.max(4, point.amount / maxDaily * 100)}%`}></i></div><small>{point.label}</small></div>{/each}</div>{:else}<div class="sa-empty">No completed sales in this date range.</div>{/if}
+        </article>
+        <article class="sa-panel"><div class="sa-panel-title"><div><h2>Sales by channel</h2><p>Revenue contribution</p></div></div>
+          {#if channels.length}{#each channels as row}<div class="sa-bar-row"><div><b>{row.label}</b><span>{money(row.amount)} · {row.count} bills</span></div><div class="sa-bar"><i style={`width:${row.amount / maxChannel * 100}%`}></i></div></div>{/each}{:else}<div class="sa-empty">No channel data.</div>{/if}
+        </article>
+        <article class="sa-panel"><div class="sa-panel-title"><div><h2>Payment mix</h2><p>Completed invoice value</p></div></div>
+          {#if payments.length}{#each payments as row}<div class="sa-bar-row"><div><b>{row.label}</b><span>{money(row.amount)} · {row.count} bills</span></div><div class="sa-bar payment"><i style={`width:${row.amount / maxPayment * 100}%`}></i></div></div>{/each}{:else}<div class="sa-empty">No payment data.</div>{/if}
+        </article>
+        <article class="sa-panel sa-wide"><div class="sa-panel-title"><div><h2>Top products</h2><p>Ranked by units sold</p></div></div>
+          {#if products.length}<div class="sa-products">{#each products as row, index}<div class="sa-product-row"><span class="sa-rank">{index + 1}</span><div class="sa-product-info"><b>{row.label}</b><div class="sa-bar"><i style={`width:${(row.units || 0) / maxProductUnits * 100}%`}></i></div></div><strong>{integer(row.units || 0)} units</strong><span>{money(row.amount)}</span></div>{/each}</div>{:else}<div class="sa-empty">No product movement in this date range.</div>{/if}
+        </article>
+      </section>
+      <p class="sa-footnote">*Sales Analytics uses completed sales records only. This view reads the latest 500 invoices ordered by creation time; older invoices outside that window are not included. Sales returns and credit notes are not deducted here, so this is gross completed-sale value, not accounting net revenue.</p>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .sa-page{display:grid;gap:16px;color:#25312b}.sa-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:16px}.sa-eyebrow{font-size:10px;letter-spacing:1.3px;font-weight:800;color:#a45d32;margin:0 0 6px}.sa-heading h1{font-size:25px;margin:0;color:#26362c}.sa-heading p:not(.sa-eyebrow){margin:5px 0 0;color:#778179;font-size:12px}.sa-actions{display:flex;gap:8px}.sa-actions button,.sa-presets button{border:1px solid #dfe6df;background:#fff;border-radius:8px;padding:9px 12px;font-size:11px;font-weight:700;color:#425348;cursor:pointer}.sa-actions button:disabled{opacity:.5;cursor:not-allowed}.sa-actions .sa-primary{background:#304b3b;color:white;border-color:#304b3b}.sa-filter{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fff;border:1px solid #e5ebe5;border-radius:11px;padding:11px}.sa-presets{display:flex;gap:5px;flex-wrap:wrap}.sa-presets button{padding:7px 9px;font-size:10px}.sa-filter label{display:flex;align-items:center;gap:6px;font-size:10px;color:#6e7b71;font-weight:700}.sa-filter input{border:1px solid #dfe6df;border-radius:7px;padding:7px;font:inherit;color:#34483a}.sa-updated{margin-left:auto;font-size:10px;color:#8a958c}.sa-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.sa-kpis article,.sa-panel{background:#fff;border:1px solid #e5ebe5;border-radius:12px;padding:14px;min-width:0}.sa-kpis article{display:grid;gap:6px}.sa-kpis span{font-size:10px;color:#77837a;font-weight:700}.sa-kpis strong{font-size:22px;letter-spacing:-.4px;color:#293b30}.sa-kpis small{font-size:10px;color:#9aa39b}.sa-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.sa-panel-title{display:flex;justify-content:space-between;align-items:center;margin-bottom:15px}.sa-panel-title h2{font-size:13px;margin:0;color:#314438}.sa-panel-title p{font-size:10px;margin:4px 0 0;color:#89948b}.sa-wide{grid-column:span 2}.sa-trend{display:flex;align-items:stretch;gap:9px;min-height:180px;padding-top:8px}.sa-trend-col{flex:1;min-width:0;display:grid;grid-template-rows:18px 1fr 16px;gap:5px;text-align:center}.sa-trend-col>strong{font-size:9px;color:#68766c;white-space:nowrap}.sa-trend-col>small{font-size:9px;color:#89948b}.sa-trend-track{height:125px;display:flex;align-items:flex-end;justify-content:center;background:#f5f7f4;border-radius:6px 6px 2px 2px;overflow:hidden}.sa-trend-track i{display:block;width:65%;min-height:4px;background:linear-gradient(180deg,#8aa88d,#3f684d);border-radius:5px 5px 0 0}.sa-bar-row{display:grid;gap:6px;margin:13px 0}.sa-bar-row>div:first-child{display:flex;justify-content:space-between;gap:8px}.sa-bar-row b{font-size:10px;color:#405247}.sa-bar-row span{font-size:9px;color:#879188;text-align:right}.sa-bar{height:7px;background:#f0f3ef;border-radius:9px;overflow:hidden}.sa-bar i{display:block;height:100%;background:#6e9274;border-radius:9px}.sa-bar.payment i{background:#c38a5c}.sa-products{display:grid;gap:12px}.sa-product-row{display:grid;grid-template-columns:24px minmax(100px,1fr) 70px 100px;align-items:center;gap:10px}.sa-rank{width:22px;height:22px;display:grid;place-items:center;border-radius:7px;background:#f1f5f0;color:#5d765f;font-size:10px;font-weight:800}.sa-product-info{display:grid;gap:6px;min-width:0}.sa-product-info b{font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sa-product-row>strong,.sa-product-row>span:last-child{text-align:right;font-size:10px;color:#69766d}.sa-footnote{font-size:10px;line-height:1.5;color:#8b968d;margin:0}.sa-empty{padding:28px 12px;text-align:center;color:#89948b;font-size:11px}.sa-alert{padding:12px;border:1px solid #f0d5c9;background:#fff7f3;color:#9b4c32;border-radius:9px;font-size:11px}@media(max-width:900px){.sa-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sa-grid{grid-template-columns:1fr}.sa-wide{grid-column:auto}}@media(max-width:600px){.sa-heading{align-items:flex-start;flex-direction:column}.sa-actions{width:100%}.sa-actions button{flex:1}.sa-filter{align-items:flex-start}.sa-updated{width:100%;margin-left:0}.sa-trend{gap:4px}.sa-trend-col>strong{font-size:8px}.sa-product-row{grid-template-columns:22px minmax(70px,1fr) 55px 75px;gap:6px}.sa-product-row>strong,.sa-product-row>span:last-child{font-size:9px}}
+</style>

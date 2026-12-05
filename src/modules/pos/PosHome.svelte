@@ -1,0 +1,1332 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte';
+  type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string };
+  let { prefill = null, onPrefillConsumed = () => {}, onNavigate = () => {} }: { prefill?: CrmBillPrefill | null; onPrefillConsumed?: () => void; onNavigate?: (key: 'dashboard' | 'pos' | 'sales' | 'customers' | 'inventory' | 'reports') => void } = $props();
+  import { canAccessModule } from '../../permissions/rbac';
+  import { observeComponentAuth } from '../../services/firebase/componentAuth';
+  import {
+    collection, doc, getDoc, getDocs, query, where, runTransaction, setDoc,
+    serverTimestamp, type DocumentReference
+  } from 'firebase/firestore';
+  import { auth, db } from '../../services/firebase/client';
+  import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
+  import { normalizeIndianMobile } from '../../services/customerIdentity';
+
+  type Product = {
+    id: string; sku: string; name: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
+    retailPrice: number; b2bPrice: number; onlinePrice: number;
+    barcode: string; status: string;
+  };
+  type Batch = {
+    id: string; productId: string; batchNo: string; remainingQty: number;
+    expiryDate: string; receivedDate: string; status: string;
+  };
+  type CartLine = { product: Product; qty: number; unitPrice: number };
+  type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; status: string };
+  type CrmLeadOption = { id:string; leadNo:string; assignedToUid:string; assignedToName:string; campaignId:string; campaignCode:string; campaignName:string; customerId:string; name:string; mobile:string; alternateMobile:string; email:string; customerType:string; source:string; interest:string; address:string; city:string; state:string; pincode:string; postOffice:string; stage:string };
+  type Channel = 'store' | 'b2b' | 'online' | 'exhibition';
+
+  let products = $state<Product[]>([]);
+  let batches = $state<Batch[]>([]);
+  let customers = $state<Customer[]>([]);
+  let crmLeads = $state<CrmLeadOption[]>([]);
+  let cart = $state<CartLine[]>([]);
+  let queryText = $state('');
+  let cameraScannerOpen = $state(false);
+  let cameraScannerError = $state('');
+  let cameraScannerMessage = $state('Point the rear camera at a product barcode.');
+  let scannerVideo: HTMLVideoElement | null = $state(null);
+  let scannerStream: MediaStream | null = null;
+  let scannerFrame = 0;
+  let scannerBusy = false;
+  let scannerLastCode = '';
+  let scannerLastSeenAt = 0;
+  let scannerAddedCount = $state(0);
+  type DetectedBarcode = { rawValue?: string };
+  type BarcodeDetectorLike = {
+    detect: (source: HTMLVideoElement) => Promise<DetectedBarcode[]>;
+  };
+  type BarcodeDetectorConstructor = {
+    new (options?: { formats?: string[] }): BarcodeDetectorLike;
+    getSupportedFormats?: () => Promise<string[]>;
+  };
+  let productCategory = $state('All');
+  let mobileCartOpen = $state(false);
+  let channel = $state<Channel>('store');
+  let customerName = $state('');
+  let showCustomerDetails = $state(false);
+  let customerMobile = $state('');
+  let customerAlternateMobile = $state('');
+  let customerSearch = $state('');
+  let selectedCustomerId = $state('');
+  let selectedCrmLeadId = $state('');
+  let shippingAddress = $state('');
+  let shippingCity = $state('');
+  let shippingState = $state('');
+  let shippingPincode = $state('');
+  let shippingPostOffice = $state('');
+  let paymentMode = $state('UPI');
+  let cardTerminalProvider = $state('Paytm EDC');
+  let cardTerminalTxnRef = $state('');
+  let cardTerminalRrn = $state('');
+  let cardTerminalApprovalCode = $state('');
+  let cardTerminalLast4 = $state('');
+  let paymentMethods = $state(['UPI', 'Cash', 'Card', 'Bank transfer', 'Credit']);
+  const creditDueDefault = new Date();
+  creditDueDefault.setDate(creditDueDefault.getDate() + 14);
+  let creditDueDate = $state(creditDueDefault.toISOString().slice(0, 10));
+  let loading = $state(true);
+  let saving = $state(false);
+  let cashShiftReady = $state(false);
+  let cashShiftId = $state('');
+  let checkoutOpen = $state(false);
+  let paymentConfirmed = $state(false);
+  let authorized = $state(false);
+  let isTelecaller = $state(false);
+  let error = $state('');
+  let notice = $state('');
+  let lastInvoice = $state('');
+  let invoicePrefixes = $state({ store: 'INV-', b2b: 'B2B-', online: 'ONL-', exhibition: 'EX-' });
+  type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
+  let activeExhibition = $state<ActiveExhibition | null>(null);
+  let exhibitionSelectionError = $state('');
+
+  const today = new Date().toISOString().slice(0, 10);
+  const INDIA_STATE_CODES: Record<string, string> = {
+    'andhra pradesh': '37', 'arunachal pradesh': '12', 'assam': '18', 'bihar': '10',
+    'chhattisgarh': '22', 'goa': '30', 'gujarat': '24', 'haryana': '06',
+    'himachal pradesh': '02', 'jharkhand': '20', 'karnataka': '29', 'kerala': '32',
+    'madhya pradesh': '23', 'maharashtra': '27', 'manipur': '14', 'meghalaya': '17',
+    'mizoram': '15', 'nagaland': '13', 'odisha': '21', 'punjab': '03',
+    'rajasthan': '08', 'sikkim': '11', 'tamil nadu': '33', 'telangana': '36',
+    'tripura': '16', 'uttar pradesh': '09', 'uttarakhand': '05', 'west bengal': '19',
+    'andaman and nicobar islands': '35', 'chandigarh': '04',
+    'dadra and nagar haveli and daman and diu': '26', 'delhi': '07',
+    'jammu and kashmir': '01', 'ladakh': '38', 'lakshadweep': '31', 'puducherry': '34'
+  };
+  const resolveStateCode = (state: string, fallback = '') => INDIA_STATE_CODES[state.trim().toLowerCase()] ?? fallback;
+  const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value);
+  const priceFor = (p: Product) => channel === 'b2b' ? p.b2bPrice : channel === 'online' ? p.onlinePrice : p.retailPrice;
+  const productCategories = ['All', 'Juice', 'Capsules', 'Gummies', 'Tea', 'Others'];
+  function categoryFor(name: string) {
+    const n = name.toLowerCase();
+    if (n.includes('juice') || n.includes('pulp')) return 'Juice';
+    if (n.includes('capsule')) return 'Capsules';
+    if (n.includes('gumm')) return 'Gummies';
+    if (n.includes('tea') || n.includes('tisane') || n.includes('leaves')) return 'Tea';
+    return 'Others';
+  }
+  const filteredProducts = $derived(products.filter(p => (!queryText.trim() || `${p.name} ${p.sku} ${p.barcode}`.toLowerCase().includes(queryText.trim().toLowerCase())) && (productCategory === 'All' || categoryFor(p.name) === productCategory)));
+  const subtotal = $derived(cart.reduce((sum, row) => sum + row.qty * row.unitPrice, 0));
+  const includedGst = $derived(cart.reduce((sum, row) => {
+    const gross = row.qty * row.unitPrice;
+    const rate = Math.max(0, Number(row.product.gstRate) || 0);
+    return sum + (rate > 0 ? Math.round((gross - gross / (1 + rate / 100)) * 100) / 100 : 0);
+  }, 0));
+  const cartUnits = $derived(cart.reduce((sum, row) => sum + row.qty, 0));
+  const selectedCustomer = $derived(customers.find(c => c.id === selectedCustomerId) ?? null);
+  const matchingCustomers = $derived(customers.filter(c => c.status === 'active' && customerSearch.trim() && !crmLeads.some(l => l.customerId === c.id) && `${c.name} ${c.mobile} ${c.gstin}`.toLowerCase().includes(customerSearch.trim().toLowerCase())).slice(0, 7));
+  const matchingCrmLeads = $derived(crmLeads.filter(l => customerSearch.trim() && `${l.name} ${l.mobile} ${l.leadNo}`.toLowerCase().includes(customerSearch.trim().toLowerCase())).slice(0,7));
+  const invoicePrefix = $derived(channel === 'store' ? invoicePrefixes.store : channel === 'b2b' ? invoicePrefixes.b2b : channel === 'exhibition' ? invoicePrefixes.exhibition : invoicePrefixes.online);
+  const channelPaymentMethods = $derived(channel === 'online' ? [...paymentMethods.filter(m => m.toLowerCase() !== 'cod'), 'COD'] : paymentMethods.filter(m => m.toLowerCase() !== 'cod'));
+
+  const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
+  function openCheckout() {
+    if (paymentMode.toLowerCase() === 'cash' && !cashShiftReady) { error = 'Open a cashier shift assigned to your login before accepting cash payments.'; return; }
+    if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
+    error = '';
+    paymentConfirmed = false;
+    mobileCartOpen = false;
+    checkoutOpen = true;
+  }
+  function closeCheckout() {
+    if (saving) return;
+    checkoutOpen = false;
+    paymentConfirmed = false;
+  }
+  function changePaymentMode(next: string) {
+    paymentMode = next;
+    paymentConfirmed = false;
+    if (next.toLowerCase() !== 'card') { cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = ''; }
+  }
+  let matchingShippingPostOffices = $state<PostalOffice[]>([]);
+  $effect(() => {
+    const pin = shippingPincode;
+    let current = true;
+    if (!/^\d{6}$/.test(pin)) {
+      matchingShippingPostOffices = [];
+      return;
+    }
+    void findPostOfficesByPin(pin).then((offices) => {
+      if (current && shippingPincode === pin) matchingShippingPostOffices = offices;
+    }).catch(() => {
+      if (current && shippingPincode === pin) matchingShippingPostOffices = [];
+    });
+    return () => { current = false; };
+  });
+  const selectedShippingPostOffice = $derived(matchingShippingPostOffices.find(o => o.officeName === shippingPostOffice) ?? null);
+
+  let appliedCrmLeadId = $state('');
+  let appliedCrmLeadNo = $state('');
+  let appliedCrmAssignedToUid = $state('');
+  let appliedCrmAssignedToName = $state('');
+  let appliedCrmCampaignId = $state('');
+  let appliedCrmCampaignCode = $state('');
+  let appliedCrmCampaignName = $state('');
+  $effect(() => {
+    const incoming = prefill;
+    if (!incoming || loading || (incoming.leadId && appliedCrmLeadId === incoming.leadId)) return;
+    appliedCrmLeadId = incoming.leadId || '';
+    selectedCrmLeadId = incoming.leadId || '';
+    appliedCrmLeadNo = incoming.leadNo || '';
+    appliedCrmAssignedToUid = incoming.assignedToUid || '';
+    appliedCrmAssignedToName = incoming.assignedToName || '';
+    appliedCrmCampaignId = incoming.campaignId || '';
+    appliedCrmCampaignCode = incoming.campaignCode || '';
+    appliedCrmCampaignName = incoming.campaignName || '';
+    channel = incoming.source === 'Exhibition' ? 'exhibition' : 'online';
+    cart = [];
+    customerName = incoming.name;
+    customerMobile = incoming.mobile;
+    customerAlternateMobile = incoming.alternateMobile ?? '';
+    shippingAddress = incoming.address ?? ''; shippingCity = incoming.city ?? ''; shippingState = incoming.state ?? ''; shippingPincode = incoming.pincode ?? ''; shippingPostOffice = incoming.postOffice ?? '';
+    customerSearch = incoming.name;
+    selectedCustomerId = '';
+    const normalized = normalizeIndianMobile(incoming.mobile);
+    const existing = customers.find(c => c.id === incoming.customerId || normalizeIndianMobile(c.mobile) === normalized);
+    if (existing) { chooseCustomer(existing); if (incoming.leadId) { appliedCrmLeadId = incoming.leadId; appliedCrmLeadNo = incoming.leadNo || ''; appliedCrmAssignedToUid = incoming.assignedToUid || ''; appliedCrmAssignedToName = incoming.assignedToName || ''; appliedCrmCampaignId = incoming.campaignId || ''; appliedCrmCampaignCode = incoming.campaignCode || ''; appliedCrmCampaignName = incoming.campaignName || ''; selectedCrmLeadId = incoming.leadId; } if (incoming.alternateMobile) customerAlternateMobile = incoming.alternateMobile; }
+    error = '';
+    notice = incoming.source === 'Exhibition' ? 'Exhibition customer loaded. Add products, confirm payment and complete the EX invoice.' : `Creating an Online / D2C bill for CRM lead ${incoming.leadNo || ''}. Add products and confirm the delivery address.`;
+    onPrefillConsumed();
+  });
+
+  function availableFor(productId: string) {
+    return batches.filter(b => b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
+      .reduce((sum, b) => sum + b.remainingQty, 0);
+  }
+
+  function lineQty(productId: string) {
+    return cart.find(row => row.product.id === productId)?.qty ?? 0;
+  }
+
+  async function loadData() {
+    loading = true; error = '';
+    if (!db || !auth?.currentUser) {
+      authorized = false; loading = false;
+      error = 'Sign in with an active WELLWITH OS staff account.';
+      return;
+    }
+    const currentUid = auth.currentUser.uid;
+    try {
+      const profile = await getDoc(doc(db, 'users', currentUid));
+      if (!profile.exists() || profile.data().status !== 'active' || !canAccessModule(profile.data().role, 'pos')) {
+        authorized = false;
+        isTelecaller = false;
+        throw new Error('An active WELLWITH OS staff profile is required to use POS.');
+      }
+      isTelecaller = profile.data().role === 'telecaller';
+if (isTelecaller) channel = 'online';
+authorized = true;
+
+// Verify the active cashier shift for this logged-in user.
+// Cash sales remain blocked unless the drawer belongs to the signed-in staff member.
+cashShiftReady = false;
+cashShiftId = '';
+
+try {
+  const controlSnap = await getDoc(
+    doc(db, 'cashierShifts', 'active-control')
+  );
+
+  if (
+    controlSnap.exists() &&
+    controlSnap.data().status === 'open' &&
+    controlSnap.data().activeShiftId
+  ) {
+    const activeId = String(controlSnap.data().activeShiftId);
+
+    const shiftSnap = await getDoc(
+      doc(db, 'cashierShifts', activeId)
+    );
+
+    if (
+      shiftSnap.exists() &&
+      shiftSnap.data().status === 'open' &&
+      shiftSnap.data().cashierUid === currentUid
+    ) {
+      cashShiftReady = true;
+      cashShiftId = activeId;
+    }
+  }
+} catch (shiftError) {
+  // Fail closed: a failed verification must never authorize cash sales.
+  cashShiftReady = false;
+  cashShiftId = '';
+  console.error('Cashier shift verification failed:', shiftError);
+}
+      const canLoadCrmLeads = canAccessModule(profile.data().role, 'crm');
+      const leadQuery = !canLoadCrmLeads ? null : isTelecaller
+        ? query(collection(db, 'leads'), where('assignedToUid', '==', currentUid))
+        : query(collection(db, 'leads'));
+      const exhibitionSnapPromise = getDocs(collection(db, 'exhibitionEvents'));
+      const [productSnap, batchSnap, customerSnap, settingsSnap, leadSnap, exhibitionSnap] = await Promise.all([
+        getDocs(collection(db, 'products')),
+        getDocs(collection(db, 'posStockBatches')),
+        getDocs(collection(db, 'customers')),
+        getDoc(doc(db, 'businessSettings', 'invoice')),
+        leadQuery ? getDocs(leadQuery) : Promise.resolve(null),
+        exhibitionSnapPromise
+      ]);
+      const cfg = settingsSnap.exists() ? settingsSnap.data() : {};
+      invoicePrefixes = {
+        store: String(cfg.storeInvoicePrefix ?? 'INV-'),
+        b2b: String(cfg.b2bInvoicePrefix ?? 'B2B-').toLowerCase() === 'b2b-' ? 'B2B-' : String(cfg.b2bInvoicePrefix ?? 'B2B-'),
+        online: String(cfg.onlineInvoicePrefix ?? 'ONL-'),
+        exhibition: String(cfg.exhibitionInvoicePrefix ?? 'EX-')
+      };
+      if (Array.isArray(cfg.paymentMethods) && cfg.paymentMethods.length) {
+        paymentMethods = cfg.paymentMethods.map(String);
+      }
+      const configuredDefault = String(cfg.defaultPaymentMode ?? 'UPI');
+      paymentMode = paymentMethods.includes(configuredDefault) ? configuredDefault : paymentMethods[0];
+
+      // Canonical event source: exhibitionEvents. The legacy businessSettings
+      // event remains a temporary fallback for backward compatibility only.
+      const eventToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      type EventRecord = { id: string; status?: string; startDate?: string; endDate?: string; eventName?: string; venue?: string; city?: string; state?: string; pincode?: string };
+      const currentEvents: EventRecord[] = (exhibitionSnap?.docs ?? [])
+        .map(d => ({ id: d.id, ...d.data() } as EventRecord))
+        .filter(event => event.status === 'active' && String(event.startDate ?? '') <= eventToday && String(event.endDate ?? '') >= eventToday);
+      exhibitionSelectionError = currentEvents.length > 1
+        ? 'More than one exhibition is active today. Ask management to close the incorrect event before exhibition billing.'
+        : '';
+      if (currentEvents.length === 1) {
+        const event = currentEvents[0];
+        activeExhibition = {
+          id: event.id,
+          name: String(event.eventName ?? ''), venue: String(event.venue ?? ''),
+          city: String(event.city ?? ''), state: String(event.state ?? ''),
+          pincode: String(event.pincode ?? ''), startDate: String(event.startDate ?? ''),
+          endDate: String(event.endDate ?? '')
+        };
+      } else if (currentEvents.length > 1) {
+        activeExhibition = null;
+      } else {
+        const legacy = cfg.activeExhibition;
+        const eventData = legacy && typeof legacy === 'object' ? legacy as Record<string, unknown> : null;
+        const eventStart = String(eventData?.startDate ?? '');
+        const eventEnd = String(eventData?.endDate ?? '');
+        activeExhibition = eventData?.enabled === true && eventStart && eventEnd && eventToday >= eventStart && eventToday <= eventEnd
+          ? { name: String(eventData.name ?? ''), venue: String(eventData.venue ?? ''), city: String(eventData.city ?? ''), state: String(eventData.state ?? ''), pincode: String(eventData.pincode ?? ''), startDate: eventStart, endDate: eventEnd }
+          : null;
+      }
+      products = productSnap.docs.map(d => {
+        const v = d.data();
+        return {
+          id: d.id, sku: String(v.sku ?? ''), name: String(v.name ?? ''), imageUrl: String(v.imageUrl ?? ''),
+          unit: String(v.unit ?? 'pcs'), gstRate: Number(v.gstRate ?? 0), hsn: String(v.hsnCode ?? v.hsn ?? ''),
+          retailPrice: Number(v.retailPrice ?? 0), b2bPrice: Number(v.b2bPrice ?? 0),
+          onlinePrice: Number(v.onlinePrice ?? 0), barcode: String(v.barcode ?? ''),
+          status: String(v.status ?? 'active')
+        };
+      }).filter(p => p.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
+      batches = batchSnap.docs.map(d => {
+        const v = d.data();
+        return {
+          id: d.id, productId: String(v.productId ?? ''), batchNo: String(v.batchNo ?? ''),
+          remainingQty: Number(v.remainingQty ?? 0), expiryDate: String(v.expiryDate ?? ''),
+          receivedDate: String(v.receivedDate ?? ''), status: String(v.status ?? 'active')
+        };
+      });
+      customers = customerSnap.docs.map(d => {
+        const v = d.data();
+        return { id:d.id, name:String(v.name ?? ''), mobile:String(v.mobile ?? ''), alternateMobile:String(v.alternateMobile ?? ''), type:String(v.type ?? 'retail'),
+          gstin:String(v.gstin ?? ''), billingAddress:String(v.billingAddress ?? ''), shippingAddress:String(v.shippingAddress ?? ''),
+          city:String(v.city ?? ''), state:String(v.state ?? ''), stateCode:String(v.stateCode ?? ''), status:String(v.status ?? 'active') };
+      }).filter(c => c.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
+      crmLeads = (leadSnap?.docs ?? []).map(d => {
+        const v = d.data();
+        return { id:d.id, leadNo:String(v.leadNo ?? d.id), assignedToUid:String(v.assignedToUid ?? ''), assignedToName:String(v.assignedTo ?? ''),
+          campaignId:String(v.campaignId ?? ''), campaignCode:String(v.campaignCode ?? ''), campaignName:String(v.campaignName ?? ''),
+          customerId:String(v.customerId ?? ''), name:String(v.name ?? ''), mobile:String(v.mobile ?? ''), alternateMobile:String(v.alternateMobile ?? ''),
+          email:String(v.email ?? ''), customerType:String(v.customerType ?? 'online'), source:String(v.source ?? ''), interest:String(v.interest ?? ''),
+          address:String(v.address ?? ''), city:String(v.city ?? ''), state:String(v.state ?? ''), pincode:String(v.pincode ?? ''), postOffice:String(v.postOffice ?? ''), stage:String(v.stage ?? 'new') };
+      }).filter(l => l.stage === 'converted' || (isTelecaller && l.assignedToUid === currentUid && !['lost'].includes(l.stage)));
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Unable to load POS data.';
+    } finally { loading = false; }
+  }
+
+  function chooseCustomer(customer: Customer) {
+    selectedCrmLeadId = '';
+    appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId = ''; appliedCrmCampaignCode = ''; appliedCrmCampaignName = '';
+    selectedCustomerId = customer.id;
+    customerName = customer.name;
+    customerMobile = customer.mobile;
+    customerAlternateMobile = customer.alternateMobile ?? '';
+    customerSearch = customer.name;
+    shippingAddress = customer.shippingAddress || customer.billingAddress || '';
+    shippingCity = customer.city || '';
+    shippingState = customer.state || '';
+    shippingPincode = '';
+    shippingPostOffice = '';
+    error = '';
+  }
+
+  function chooseCrmLead(lead: CrmLeadOption) {
+    selectedCrmLeadId = lead.id;
+    appliedCrmLeadId = lead.id;
+    appliedCrmLeadNo = lead.leadNo;
+    appliedCrmAssignedToUid = lead.assignedToUid;
+    appliedCrmAssignedToName = lead.assignedToName;
+    appliedCrmCampaignId = lead.campaignId;
+    appliedCrmCampaignCode = lead.campaignCode;
+    appliedCrmCampaignName = lead.campaignName;
+    channel = 'online';
+    selectedCustomerId = '';
+    customerName = lead.name;
+    customerMobile = lead.mobile;
+    customerAlternateMobile = lead.alternateMobile || '';
+    customerSearch = lead.name;
+    shippingAddress = lead.address || '';
+    shippingCity = lead.city || '';
+    shippingState = lead.state || '';
+    shippingPincode = lead.pincode || '';
+    shippingPostOffice = lead.postOffice || '';
+    error = '';
+    notice = `CRM lead ${lead.leadNo} selected. Add products and confirm the delivery address.`;
+  }
+
+  function clearCustomer() {
+    selectedCustomerId = '';
+    selectedCrmLeadId = '';
+    appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId = ''; appliedCrmCampaignCode = ''; appliedCrmCampaignName = '';
+    customerName = '';
+    customerMobile = '';
+    customerAlternateMobile = '';
+    customerSearch = '';
+    shippingAddress = '';
+    shippingCity = '';
+    shippingState = '';
+    shippingPincode = '';
+    shippingPostOffice = '';
+  }
+
+  function handleShippingPinInput(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    shippingPincode = input.value.replace(/\D/g, '').slice(0, 6);
+    shippingPostOffice = '';
+  }
+
+  function stopCameraBarcodeScanner() {
+    if (scannerFrame) cancelAnimationFrame(scannerFrame);
+    scannerFrame = 0;
+    scannerBusy = false;
+    scannerLastCode = '';
+    scannerLastSeenAt = 0;
+    if (scannerStream) {
+      scannerStream.getTracks().forEach(track => track.stop());
+      scannerStream = null;
+    }
+    if (scannerVideo) scannerVideo.srcObject = null;
+    cameraScannerOpen = false;
+  }
+
+  async function scanCameraFrame(detector: BarcodeDetectorLike) {
+    if (!cameraScannerOpen || !scannerVideo || scannerBusy) {
+      if (cameraScannerOpen) scannerFrame = requestAnimationFrame(() => scanCameraFrame(detector));
+      return;
+    }
+    if (scannerVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+      scannerBusy = true;
+      try {
+        const results = await detector.detect(scannerVideo);
+        const raw = results.find(item => typeof item.rawValue === 'string' && item.rawValue.trim())?.rawValue?.trim();
+        const now = Date.now();
+        if (raw) {
+          const normalized = raw.toLowerCase();
+          // A barcode held in view is processed once. It becomes eligible again
+          // only after it leaves the camera frame for a short interval.
+          if (normalized !== scannerLastCode) {
+            scannerLastCode = normalized;
+            scannerLastSeenAt = now;
+            const matched = products.find(product =>
+              String(product.barcode ?? '').trim().toLowerCase() === normalized
+              || String(product.sku ?? '').trim().toLowerCase() === normalized
+            );
+            if (matched) {
+              const previousQty = cart.find(row => row.product.id === matched.id)?.qty ?? 0;
+              addProduct(matched);
+              const nextQty = cart.find(row => row.product.id === matched.id)?.qty ?? 0;
+              if (nextQty > previousQty) {
+                scannerAddedCount += 1;
+                cameraScannerMessage = `Added ${matched.name}. ${scannerAddedCount} scan${scannerAddedCount === 1 ? '' : 's'} added this session. Move the barcode away, then scan the next product.`;
+              } else {
+                cameraScannerMessage = error || `Could not add ${matched.name}. Check its price and available stock.`;
+              }
+            } else {
+              cameraScannerMessage = `Barcode ${raw} was scanned, but no matching Product Master barcode or SKU was found.`;
+            }
+          } else {
+            scannerLastSeenAt = now;
+          }
+        } else if (scannerLastCode && now - scannerLastSeenAt > 700) {
+          scannerLastCode = '';
+          cameraScannerMessage = 'Ready for the next barcode.';
+        }
+      } catch {
+        cameraScannerError = 'The camera could not read this barcode. Adjust the distance and lighting, then try again.';
+        stopCameraBarcodeScanner();
+        return;
+      } finally {
+        scannerBusy = false;
+      }
+    }
+    if (cameraScannerOpen) scannerFrame = requestAnimationFrame(() => scanCameraFrame(detector));
+  }
+
+  async function startCameraBarcodeScanner() {
+    cameraScannerError = '';
+    cameraScannerMessage = 'Scan products one after another. Move each barcode out of view before scanning the next.';
+    scannerAddedCount = 0;
+    scannerLastCode = '';
+    scannerLastSeenAt = 0;
+    const browserWindow = window as Window & { BarcodeDetector?: BarcodeDetectorConstructor };
+    if (!navigator.mediaDevices?.getUserMedia) {
+      cameraScannerError = 'Camera access is unavailable. Open WELLWITH OS over HTTPS or localhost on a supported browser.';
+      cameraScannerOpen = true;
+      return;
+    }
+    if (!browserWindow.BarcodeDetector) {
+      cameraScannerError = 'This browser does not support native barcode scanning. Use Chrome on Android or a Bluetooth barcode scanner.';
+      cameraScannerOpen = true;
+      return;
+    }
+    try {
+      const requestedFormats = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf'];
+      const browserFormats = browserWindow.BarcodeDetector.getSupportedFormats
+        ? await browserWindow.BarcodeDetector.getSupportedFormats()
+        : requestedFormats;
+      const supportedFormats = requestedFormats.filter(format => browserFormats.includes(format));
+      if (!supportedFormats.length) throw new Error('This browser does not support common retail barcode formats.');
+      const detector = new browserWindow.BarcodeDetector({ formats: supportedFormats });
+      scannerStream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      cameraScannerOpen = true;
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (!scannerVideo) throw new Error('Camera preview could not be initialized.');
+      scannerVideo.srcObject = scannerStream;
+      await scannerVideo.play();
+      scannerFrame = requestAnimationFrame(() => scanCameraFrame(detector));
+    } catch (scanError) {
+      const detail = scanError instanceof Error ? scanError.message : '';
+      cameraScannerError = detail.toLowerCase().includes('permission')
+        ? 'Camera permission was denied. Allow camera access in your browser settings and try again.'
+        : `Unable to start the camera${detail ? `: ${detail}` : '.'}`;
+      stopCameraBarcodeScanner();
+      cameraScannerOpen = true;
+    }
+  }
+
+  onDestroy(() => stopCameraBarcodeScanner());
+
+  function handleProductSearchKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Enter') return;
+    const scanned = queryText.trim().toLowerCase();
+    if (!scanned) return;
+    const exactMatch = products.find(product =>
+      String(product.barcode ?? '').trim().toLowerCase() === scanned
+      || String(product.sku ?? '').trim().toLowerCase() === scanned
+    );
+    if (exactMatch) {
+      event.preventDefault();
+      addProduct(exactMatch);
+      queryText = '';
+    }
+  }
+
+  function addProduct(product: Product) {
+    error = ''; notice = '';
+    const price = priceFor(product);
+    if (price <= 0) { error = `A ${channel} price is not configured for ${product.name}. Update Product Master first.`; return; }
+    const available = availableFor(product.id);
+    const current = lineQty(product.id);
+    if (current >= available) { error = `Only ${available} ${product.unit} available for ${product.name}.`; return; }
+    const existing = cart.find(row => row.product.id === product.id);
+    if (existing) cart = cart.map(row => row.product.id === product.id ? { ...row, qty: row.qty + 1, unitPrice: price } : row);
+    else cart = [...cart, { product, qty: 1, unitPrice: price }];
+  }
+
+  function changeQty(productId: string, next: number) {
+    const row = cart.find(item => item.product.id === productId);
+    if (!row) return;
+    if (next <= 0) { cart = cart.filter(item => item.product.id !== productId); return; }
+    if (next > availableFor(productId)) { error = `Only ${availableFor(productId)} units are available.`; return; }
+    cart = cart.map(item => item.product.id === productId ? { ...item, qty: next } : item);
+    error = '';
+  }
+
+  function changeChannel(next: Channel) {
+    if (next === 'exhibition' && exhibitionSelectionError) { error = exhibitionSelectionError; return; }
+    if (next === 'exhibition' && !activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
+    channel = next;
+    if (next !== 'online' && paymentMode.toLowerCase() === 'cod') paymentMode = 'UPI';
+    paymentConfirmed = false;
+    cart = cart.map(row => ({ ...row, unitPrice: priceFor(row.product) }));
+    error = '';
+  }
+
+  async function completeSale() {
+    if (paymentMode.toLowerCase() === 'cash' && (!cashShiftReady || !cashShiftId)) { error = 'Cash payment blocked: open your cashier shift before completing this bill.'; return; }
+    let billingStep = 'validating bill';
+    error = ''; notice = '';
+    if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS staff profile is required to create a sale.'; return; }
+    if (appliedCrmLeadId) {
+      try {
+        billingStep = 'verifying the CRM lead';
+        const leadSnapshot = await getDoc(doc(db, 'leads', appliedCrmLeadId));
+        if (!leadSnapshot.exists() || (isTelecaller && leadSnapshot.data().assignedToUid !== auth.currentUser.uid) || String(leadSnapshot.data().stage ?? '') === 'lost') {
+          error = 'This CRM enquiry is unavailable, lost, or no longer assigned to you. Refresh CRM and select a valid enquiry.'; return;
+        }
+        // Firestore security rules are not filters. Telecallers may read only
+        // online sales attributed to their own UID, so the duplicate-check query
+        // must include the same constraints as canReadAttributedCrmSale().
+        // Manager/owner roles retain the broader sourceLeadId lookup.
+        const priorSalesQuery = isTelecaller
+          ? query(
+              collection(db, 'sales'),
+              where('channel', '==', 'online'),
+              where('sourceLeadAssignedToUid', '==', auth.currentUser.uid),
+              where('sourceLeadId', '==', appliedCrmLeadId)
+            )
+          : query(collection(db, 'sales'), where('sourceLeadId', '==', appliedCrmLeadId));
+        billingStep = 'checking for an existing invoice for this CRM lead';
+        const priorSales = await getDocs(priorSalesQuery);
+        if (!priorSales.empty) { error = `This CRM lead already has a bill (${String(priorSales.docs[0].data().invoiceNo ?? 'invoice recorded')}). Duplicate billing is blocked.`; return; }
+      } catch (leadError) {
+        error = leadError instanceof Error ? `Unable to verify the CRM enquiry: ${leadError.message}` : 'Unable to verify the CRM enquiry. Refresh CRM and try again.';
+        return;
+      }
+    }
+    if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
+    if (!paymentIsUnpaid && !paymentConfirmed) { error = 'Confirm that the customer payment has actually been received before completing this sale.'; return; }
+    if (paymentMode.toLowerCase() === 'card' && !cardTerminalTxnRef.trim() && !cardTerminalRrn.trim()) { error = 'Enter the Paytm EDC transaction reference or RRN from the terminal receipt before recording this card payment.'; return; }
+    if (paymentMode.toLowerCase() === 'card' && cardTerminalLast4.trim() && !/^\d{4}$/.test(cardTerminalLast4.trim())) { error = 'Enter only the last four digits of the card, or leave the field blank.'; return; }
+    if (cart.some(row => row.qty <= 0 || row.unitPrice <= 0)) { error = 'Check product quantities and selling prices.'; return; }
+    if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) { error = 'Enter a valid customer mobile number or leave it blank.'; return; }
+    if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales must be linked to a saved customer in Customer Master.'; return; }
+    if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) { error = 'Select a valid credit due date.'; return; }
+    if (channel === 'exhibition') {
+      if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
+      if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
+      const exhibitionMobile = customerMobile.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
+      if (!customerName.trim() || exhibitionMobile.length !== 10) { error = 'Exhibition bills require the customer name and a valid 10-digit mobile number for CRM.'; return; }
+      if (!resolveStateCode(activeExhibition.state)) { error = 'The configured exhibition state is not recognised for GST place-of-supply. Correct it in Settings before billing.'; return; }
+    }
+    if (channel === 'online') {
+      if (!customerName.trim() || !customerMobile.trim()) { error = 'Enter the online recipient name and mobile number.'; return; }
+      if (!shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim()) { error = 'Complete the online delivery address, city and state.'; return; }
+      if (!/^\d{6}$/.test(shippingPincode)) { error = 'Enter a valid 6-digit delivery PIN code.'; return; }
+      if (!shippingPostOffice.trim()) { error = 'Select or enter the India Post post office for this PIN code.'; return; }
+      if (!resolveStateCode(shippingState)) { error = 'Enter a recognised Indian state or union territory name so the invoice applies the correct place-of-supply GST treatment.'; return; }
+    }
+
+    saving = true;
+    try {
+      // CRM-originated checkouts use a deterministic sale document ID. This is the
+      // idempotency boundary: concurrent tabs and retries for the same lead cannot
+      // create two invoices or deduct stock twice. Non-CRM walk-in sales retain auto IDs.
+      const saleRef = appliedCrmLeadId
+        ? doc(db, 'sales', `crm_${appliedCrmLeadId}`)
+        : doc(collection(db, 'sales'));
+      const indiaDateParts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(new Date());
+      const indiaParts = Object.fromEntries(indiaDateParts.map(part => [part.type, part.value]));
+      const indiaYear = Number(indiaParts.year);
+      const indiaMonth = Number(indiaParts.month);
+      const financialYear = indiaMonth >= 4
+        ? `${indiaYear}-${String(indiaYear + 1).slice(-2)}`
+        : `${indiaYear - 1}-${String(indiaYear).slice(-2)}`;
+      const sequenceId = `${channel}_${financialYear.replace('-', '_')}`;
+      const sequenceRef = doc(db, 'invoiceSequences', sequenceId);
+      let invoiceNo = '';
+      const saleLines: Array<Record<string, unknown>> = [];
+
+      // Firestore client transactions can read document references, not queries.
+      // Discover candidate batch references first, then re-read every candidate
+      // inside the transaction so concurrent deductions are detected and retried.
+      const batchRefsByProduct = new Map<string, Array<{ id: string; ref: DocumentReference }>>();
+      for (const row of cart) {
+        billingStep = `loading saleable stock for ${row.product.name}`;
+        const batchQuery = query(collection(db, 'posStockBatches'), where('productId', '==', row.product.id));
+        const snap = await getDocs(batchQuery);
+        batchRefsByProduct.set(row.product.id, snap.docs.map(d => ({
+          id: d.id,
+          ref: doc(db!, 'posStockBatches', d.id)
+        })));
+      }
+
+      // Resolve a saved customer before entering the transaction. New records use a
+      // deterministic mobile-based document ID so concurrent checkouts cannot create duplicates.
+      const normalizedMobile = normalizeIndianMobile(customerMobile);
+      const matchedCustomer = selectedCustomerId
+        ? customers.find(c => c.id === selectedCustomerId) ?? null
+        : (normalizedMobile.length === 10 ? customers.find(c => normalizeIndianMobile(c.mobile) === normalizedMobile) ?? null : null);
+      const shouldSaveCustomer = Boolean(matchedCustomer || (customerName.trim() && normalizedMobile.length === 10));
+      const customerRef = shouldSaveCustomer
+        ? doc(db, 'customers', matchedCustomer?.id ?? `mobile_${normalizedMobile}`)
+        : null;
+      const resolvedCustomerId = customerRef?.id ?? null;
+
+      billingStep = 'initializing the invoice sequence';
+      // Create an empty counter before checkout if this channel/FY is used for
+      // the first time. Keeping initialization separate avoids a circular
+      // Firestore rules dependency between sequence creation and sale creation.
+      await runTransaction(db, async tx => {
+        const existingSequence = await tx.get(sequenceRef);
+        if (!existingSequence.exists()) {
+          const uid = auth!.currentUser!.uid;
+          tx.set(sequenceRef, {
+            series: channel, financialYear, lastNumber: 0,
+            lastInvoiceNo: '', lastSaleId: '',
+            createdAt: serverTimestamp(), createdBy: uid,
+            updatedAt: serverTimestamp(), updatedBy: uid
+          });
+        }
+      });
+
+      billingStep = 'starting the stock and invoice transaction';
+      const cashierShiftIdForSale = cashShiftId;
+      const cashierShiftRef = paymentMode.toLowerCase() === 'cash' && cashierShiftIdForSale ? doc(db, 'cashierShifts', cashierShiftIdForSale) : null;
+      await runTransaction(db, async tx => {
+        // Allocate the invoice number inside the same transaction as the sale.
+        // Concurrent checkouts contend on this per-channel, per-financial-year counter.
+        const sequenceSnap = await tx.get(sequenceRef);
+        if (!sequenceSnap.exists()) {
+          throw new Error('Invoice sequence was not initialized. Refresh POS and retry.');
+        }
+        const previousSequenceNumber = Number(sequenceSnap.data().lastNumber ?? 0);
+        if (!Number.isSafeInteger(previousSequenceNumber) || previousSequenceNumber < 0) {
+          throw new Error('Invoice sequence is invalid. Ask an administrator to investigate before billing.');
+        }
+        const nextSequenceNumber = previousSequenceNumber + 1;
+        invoiceNo = `${invoicePrefix}${financialYear}/${String(nextSequenceNumber).padStart(6, '0')}`;
+
+        // Cash sales are transactionally tied to the currently open drawer session.
+        if (paymentMode.toLowerCase() === 'cash') {
+          if (!cashierShiftRef) throw new Error('Open your cashier shift before accepting cash.');
+          const [shiftControlSnap, cashierShiftSnap] = await Promise.all([
+            tx.get(doc(db!, 'cashierShifts', 'active-control')),
+            tx.get(cashierShiftRef)
+          ]);
+          if (!shiftControlSnap.exists() || shiftControlSnap.data().status !== 'open' || shiftControlSnap.data().activeShiftId !== cashierShiftIdForSale || !cashierShiftSnap.exists() || cashierShiftSnap.data().status !== 'open' || cashierShiftSnap.data().cashierUid !== auth!.currentUser!.uid) {
+            throw new Error('Your cashier shift is no longer active. Refresh the shift panel before taking cash.');
+          }
+        }
+        // All transaction reads must happen before writes. The deterministic CRM
+        // sale reference is checked inside the transaction, not only by the earlier
+        // UI query, so simultaneous checkouts serialize safely in Firestore.
+        if (appliedCrmLeadId) {
+          const existingCrmSale = await tx.get(saleRef);
+          if (existingCrmSale.exists()) {
+            const existingInvoice = String(existingCrmSale.data().invoiceNo ?? 'invoice already recorded');
+            throw new Error(`This CRM lead has already been billed (${existingInvoice}). Duplicate billing and stock deduction are blocked.`);
+          }
+        }
+        billingStep = 'reading the customer record';
+        const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
+        const candidatesByProduct = new Map<string, Array<{ id: string; ref: DocumentReference; data: Record<string, unknown> }>>();
+        for (const row of cart) {
+          billingStep = `rechecking stock for ${row.product.name}`;
+          const refs = batchRefsByProduct.get(row.product.id) ?? [];
+          const snapshots = await Promise.all(refs.map(item => tx.get(item.ref)));
+          const eligible = snapshots
+            .filter(snapshot => snapshot.exists())
+            .map(snapshot => ({
+              id: snapshot.id,
+              ref: snapshot.ref,
+              data: snapshot.data() as Record<string, unknown>
+            }))
+            .filter(b => Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today))
+            .sort((a,b) => String(a.data.expiryDate || '9999-12-31').localeCompare(String(b.data.expiryDate || '9999-12-31')) || String(a.data.receivedDate || '').localeCompare(String(b.data.receivedDate || '')));
+          candidatesByProduct.set(row.product.id, eligible);
+        }
+
+        const allocations: Array<{ row: CartLine; batch: { id: string; ref: DocumentReference; data: Record<string, unknown> }; take: number; movementRef: DocumentReference }> = [];
+        for (const row of cart) {
+          let needed = row.qty;
+          const candidates = candidatesByProduct.get(row.product.id) ?? [];
+          const available = candidates.reduce((sum,b) => sum + Number(b.data.remainingQty ?? 0), 0);
+          if (available < needed) throw new Error(`${row.product.name}: only ${available} saleable units remain. Refresh POS and retry.`);
+          for (const batch of candidates) {
+            if (needed <= 0) break;
+            const take = Math.min(Number(batch.data.remainingQty ?? 0), needed);
+            if (take > 0) {
+              allocations.push({ row, batch, take, movementRef: doc(collection(db!, 'inventoryMovements')) });
+              needed -= take;
+            }
+          }
+        }
+
+        // All transaction reads are complete; writes begin here.
+        if (customerRef && customerSnapshot) {
+          billingStep = 'saving the customer record';
+          const uid = auth!.currentUser!.uid;
+          const customerType = channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : (matchedCustomer?.type ?? 'retail');
+          const customerData = {
+            name: customerName.trim() || matchedCustomer?.name || '',
+            mobile: customerMobile.trim() || matchedCustomer?.mobile || '',
+            mobileNormalized: normalizedMobile || matchedCustomer?.mobile.replace(/\D/g, '') || '',
+            alternateMobile: customerAlternateMobile.trim() || matchedCustomer?.alternateMobile || '',
+            type: customerType,
+            email: '', gstin: matchedCustomer?.gstin ?? '',
+            billingAddress: matchedCustomer?.billingAddress ?? '',
+            shippingAddress: channel === 'online' ? shippingAddress.trim() : (matchedCustomer?.shippingAddress ?? ''),
+            city: channel === 'online' ? shippingCity.trim() : (matchedCustomer?.city ?? ''),
+            state: channel === 'online' ? shippingState.trim() : (matchedCustomer?.state ?? ''),
+            stateCode: channel === 'online' ? resolveStateCode(shippingState, matchedCustomer?.stateCode ?? '') : (matchedCustomer?.stateCode ?? ''),
+            pincode: channel === 'online' ? shippingPincode.trim() : '',
+            postOffice: channel === 'online' ? shippingPostOffice.trim() : '',
+            notes: matchedCustomer ? '' : 'Created automatically from POS checkout.',
+            status: 'active', ...(customerSnapshot.exists() ? {} : { acquisitionChannel: channel, acquisitionSource: channel === 'exhibition' ? 'exhibition' : channel === 'online' ? 'online' : channel === 'b2b' ? 'b2b' : 'store', ...(channel === 'exhibition' && activeExhibition ? { acquisitionEventId: activeExhibition.id ?? '', acquisitionEventName: activeExhibition.name, acquisitionEventCity: activeExhibition.city } : {}) }),
+            lastPurchaseAt: serverTimestamp(), lastPurchaseChannel: channel,
+            lastInvoiceNo: invoiceNo,
+            totalOrders: Number(customerSnapshot.exists() ? customerSnapshot.data().totalOrders ?? 0 : 0) + 1,
+            updatedAt: serverTimestamp(), updatedBy: uid
+          };
+          if (customerSnapshot.exists()) {
+            tx.update(customerRef, {
+              lastPurchaseAt: serverTimestamp(), lastPurchaseChannel: channel,
+              lastInvoiceNo: invoiceNo, totalOrders: customerData.totalOrders,
+              ...(channel === 'online' ? { shippingAddress: customerData.shippingAddress, city: customerData.city, state: customerData.state, stateCode: customerData.stateCode, pincode: customerData.pincode, postOffice: customerData.postOffice } : {}),
+              ...(customerAlternateMobile.trim() ? { alternateMobile: customerAlternateMobile.trim() } : {}),
+              updatedAt: serverTimestamp(), updatedBy: uid
+            });
+          } else {
+            tx.set(customerRef, { ...customerData, createdAt: serverTimestamp(), createdBy: uid });
+          }
+        }
+        for (const allocation of allocations) {
+          billingStep = `deducting stock for ${allocation.row.product.name}`;
+          const current = Number(allocation.batch.data.remainingQty ?? 0);
+          const next = current - allocation.take;
+          billingStep = `updating inventory batch ${allocation.batch.id}`;
+          tx.update(doc(db!, 'inventoryBatches', allocation.batch.id), {
+            remainingQty: next, status: next <= 0 ? 'depleted' : 'active',
+            lastMovementId: allocation.movementRef.id, lastSaleId: saleRef.id,
+            updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid
+          });
+          billingStep = `updating POS stock projection ${allocation.batch.id}`;
+          tx.update(allocation.batch.ref, { remainingQty: next, status: next <= 0 ? 'depleted' : 'active', lastMovementId: allocation.movementRef.id, lastSaleId: saleRef.id, updatedAt: serverTimestamp() });
+          billingStep = `recording the stock movement for ${allocation.row.product.name}`;
+          tx.set(allocation.movementRef, {
+            type: 'sales_out', channel, batchId: allocation.batch.id,
+            productId: allocation.row.product.id, productName: allocation.row.product.name,
+            sku: allocation.row.product.sku, batchNo: String(allocation.batch.data.batchNo ?? ''),
+            quantity: allocation.take, movementDate: today, referenceNo: invoiceNo, sourceType:'pos_sale', sourceId:saleRef.id, sourceDocumentNo:invoiceNo,
+            note: `POS ${channel} sale`, createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
+          });
+        }
+        const salePlaceStateCode = channel === 'online'
+          ? resolveStateCode(shippingState, matchedCustomer?.stateCode ?? '')
+          : channel === 'exhibition' && activeExhibition
+            ? resolveStateCode(activeExhibition.state)
+            : (matchedCustomer?.stateCode || resolveStateCode(matchedCustomer?.state ?? 'Karnataka', '29'));
+        const intraStateSale = salePlaceStateCode === '29';
+        for (const row of cart) {
+          const lineGross = Math.round(row.qty * row.unitPrice * 100) / 100;
+          const gstRate = Math.max(0, Number(row.product.gstRate) || 0);
+          const taxableValue = Math.round((gstRate > 0 ? lineGross / (1 + gstRate / 100) : lineGross) * 100) / 100;
+          const taxAmount = Math.round((lineGross - taxableValue) * 100) / 100;
+          saleLines.push({
+            productId: row.product.id, sku: row.product.sku, productName: row.product.name, hsn: row.product.hsn,
+            unit: row.product.unit, quantity: row.qty, unitPrice: row.unitPrice,
+            lineTotal: lineGross, gstRate,
+            gstSnapshot: {
+              calculation: 'inclusive',
+              placeOfSupplyStateCode: salePlaceStateCode,
+              taxType: gstRate <= 0 ? 'none' : intraStateSale ? 'cgst_sgst' : 'igst',
+              taxableValue,
+              cgst: gstRate > 0 && intraStateSale ? Math.round(taxAmount / 2 * 100) / 100 : 0,
+              sgst: gstRate > 0 && intraStateSale ? Math.round((taxAmount - Math.round(taxAmount / 2 * 100) / 100) * 100) / 100 : 0,
+              igst: gstRate > 0 && !intraStateSale ? taxAmount : 0,
+              totalTax: taxAmount,
+              grossValue: lineGross
+            }
+          });
+        }
+        type GstSummary = { taxableValue:number; cgst:number; sgst:number; igst:number; totalTax:number };
+        const saleGstSummary = saleLines.reduce<GstSummary>((summary, line) => {
+          const snapshot = line.gstSnapshot as GstSummary;
+          summary.taxableValue += snapshot.taxableValue;
+          summary.cgst += snapshot.cgst;
+          summary.sgst += snapshot.sgst;
+          summary.igst += snapshot.igst;
+          summary.totalTax += snapshot.totalTax;
+          return summary;
+        }, { taxableValue:0, cgst:0, sgst:0, igst:0, totalTax:0 });
+        billingStep = 'updating the invoice sequence';
+        // Update only the mutable counter fields. set() would replace the
+        // document and remove createdAt/createdBy, which the Firestore rule
+        // intentionally protects by allowing only the counter fields to change.
+        tx.update(sequenceRef, {
+          lastNumber: nextSequenceNumber,
+          lastInvoiceNo: invoiceNo,
+          lastSaleId: saleRef.id,
+          updatedAt: serverTimestamp(),
+          updatedBy: auth!.currentUser!.uid
+        });
+        billingStep = 'creating the sales invoice';
+        tx.set(saleRef, {
+          invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
+          channel, transactionChannel: channel, status: 'completed', paymentMode,
+          ...(paymentMode.toLowerCase() === 'cash' && cashierShiftIdForSale ? { cashierShiftId: cashierShiftIdForSale, cashierShiftCashierUid: auth!.currentUser!.uid } : {}),
+          ...(paymentMode.toLowerCase() === 'card' ? { paymentTerminal: { provider: cardTerminalProvider, integrationStatus: 'manual_terminal_confirmation', transactionReference: cardTerminalTxnRef.trim(), rrn: cardTerminalRrn.trim(), approvalCode: cardTerminalApprovalCode.trim(), cardLast4: cardTerminalLast4.trim(), recordedAt: serverTimestamp(), recordedBy: auth!.currentUser!.uid } } : {}),
+          ...(channel === 'exhibition' && activeExhibition ? { acquisitionSource: 'exhibition', exhibitionId: activeExhibition.id ?? '', exhibitionName: activeExhibition.name, exhibitionVenue: activeExhibition.venue, exhibitionCity: activeExhibition.city, exhibitionState: activeExhibition.state, exhibitionPincode: activeExhibition.pincode, exhibitionStartDate: activeExhibition.startDate, exhibitionEndDate: activeExhibition.endDate } : {}),
+          paymentStatus: paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod' ? 'unpaid' : 'paid',
+          paidAmount: paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod' ? 0 : subtotal,
+          balanceDue: paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod' ? subtotal : 0,
+          dueDate: paymentMode === 'Credit' ? creditDueDate : '',
+          customerId: resolvedCustomerId,
+          customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : (matchedCustomer?.type ?? 'retail'),
+          customerName: customerName.trim(), customerMobile: customerMobile.trim(), customerAlternateMobile: customerAlternateMobile.trim(),
+          customerGstin: matchedCustomer?.gstin ?? '',
+          customerAddress: channel === 'online'
+            ? [shippingAddress.trim(), shippingCity.trim(), shippingState.trim(), shippingPincode.trim()].filter(Boolean).join(', ')
+            : channel === 'exhibition' && activeExhibition
+              ? [activeExhibition.venue, activeExhibition.city, activeExhibition.state, activeExhibition.pincode].filter(Boolean).join(', ')
+              : (matchedCustomer ? [matchedCustomer.billingAddress, matchedCustomer.city, matchedCustomer.state, matchedCustomer.stateCode].filter(Boolean).join(', ') : ''),
+          customerState: channel === 'online' ? shippingState.trim() : channel === 'exhibition' && activeExhibition ? activeExhibition.state : (matchedCustomer?.state ?? 'Karnataka'),
+          customerStateCode: channel === 'online'
+            ? resolveStateCode(shippingState, matchedCustomer?.stateCode ?? '')
+            : channel === 'exhibition' && activeExhibition
+              ? resolveStateCode(activeExhibition.state)
+              : (matchedCustomer?.stateCode || resolveStateCode(matchedCustomer?.state ?? 'Karnataka', '29')),
+          ...(channel === 'online' ? {
+            shippingAddress: shippingAddress.trim(), shippingCity: shippingCity.trim(), shippingState: shippingState.trim(),
+            shippingPincode: shippingPincode.trim(), shippingPostOffice: shippingPostOffice.trim(),
+            shippingPostOfficeType: selectedShippingPostOffice?.officeType ?? '',
+            shippingPostOfficeDeliveryStatus: selectedShippingPostOffice?.deliveryStatus ?? '',
+            shippingPostOfficeCircle: selectedShippingPostOffice?.circle ?? '',
+            shippingPostOfficeRegion: selectedShippingPostOffice?.region ?? '',
+            shippingPostOfficeDivision: selectedShippingPostOffice?.division ?? ''
+          } : {}),
+          items: saleLines, subtotal, total: subtotal, currency: 'INR',
+          gstSnapshot: {
+            version: 1, calculation: 'inclusive', sellerStateCode: '29',
+            placeOfSupplyStateCode: salePlaceStateCode,
+            taxType: saleGstSummary.igst > 0 ? 'igst' : saleGstSummary.cgst > 0 || saleGstSummary.sgst > 0 ? 'cgst_sgst' : 'none',
+            ...saleGstSummary, grossValue: subtotal, capturedAt: serverTimestamp()
+          },
+          ...(appliedCrmLeadId ? { source: 'crm', sourceLeadId: appliedCrmLeadId, sourceLeadNo: appliedCrmLeadNo, sourceLeadAssignedToUid: appliedCrmAssignedToUid, sourceLeadAssignedToName: appliedCrmAssignedToName, sourceLeadAttributionCapturedAt: serverTimestamp(), ...(appliedCrmCampaignId ? {sourceLeadCampaignId:appliedCrmCampaignId,sourceLeadCampaignCode:appliedCrmCampaignCode,sourceLeadCampaignName:appliedCrmCampaignName} : {}) } : {}),
+          saleDate: today, createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
+        });
+      });
+
+      billingStep = 'refreshing POS after the sale';
+      lastInvoice = invoiceNo;
+      checkoutOpen = false;
+      paymentConfirmed = false;
+      cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = '';
+
+      // Exhibition sales are completed conversions, not open prospects.
+      // One lead per customer/event; repeat invoices update the same lead once per invoice.
+      let exhibitionLeadMessage = '';
+if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
+  const exhibition = activeExhibition;
+  try {
+          const uid = auth!.currentUser!.uid;
+          const eventKey = (exhibition.id || `${exhibition.name}_${exhibition.startDate}`)
+            .toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+          const leadId = `exh_${eventKey}_${resolvedCustomerId}`.slice(0, 1400);
+          const exhibitionLeadRef = doc(db!, 'leads', leadId);
+          const normalizedLeadMobile = normalizeIndianMobile(customerMobile);
+          const leadNo = `EXH-${exhibition.startDate.replace(/-/g, '')}-${resolvedCustomerId.slice(-6).toUpperCase()}`;
+          await runTransaction(db!, async tx => {
+            const existing = await tx.get(exhibitionLeadRef);
+            const previous = existing.exists() ? existing.data() : {};
+            const invoiceNos = Array.isArray(previous.convertedInvoiceNos) ? previous.convertedInvoiceNos.map(String) : [];
+            const alreadyCounted = invoiceNos.includes(invoiceNo);
+            const previousValue = Number(previous.estimatedValue ?? 0);
+            tx.set(exhibitionLeadRef, {
+              leadNo,
+              name: customerName.trim(),
+              mobile: normalizedLeadMobile,
+              alternateMobile: customerAlternateMobile.trim(),
+              email: previous.email ?? '',
+              address: previous.address ?? '',
+              city: previous.city ?? '',
+              state: previous.state ?? '',
+              pincode: previous.pincode ?? '',
+              postOffice: previous.postOffice ?? '',
+              customerType: 'retail',
+              interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
+              source: 'Exhibition',
+              stage: 'converted',
+              priority: previous.priority ?? 'normal',
+              assignedTo: previous.assignedTo ?? (auth!.currentUser!.displayName || 'Exhibition Team'),
+              assignedToUid: previous.assignedToUid ?? uid,
+              followUpDate: '',
+              estimatedValue: alreadyCounted ? previousValue : previousValue + subtotal,
+              notes: `Exhibition customer converted. Event: ${exhibition.name}; Venue: ${exhibition.venue}.`,
+              customerId: resolvedCustomerId,
+              exhibitionId: exhibition.id ?? '',
+              exhibitionName: exhibition.name,
+              exhibitionVenue: exhibition.venue,
+              exhibitionCity: exhibition.city,
+              latestInvoiceNo: invoiceNo,
+              convertedInvoiceNos: alreadyCounted ? invoiceNos : [...invoiceNos, invoiceNo],
+              convertedAt: previous.convertedAt ?? serverTimestamp(),
+              convertedBy: uid,
+              createdAt: previous.createdAt ?? serverTimestamp(),
+              createdBy: previous.createdBy ?? uid,
+              updatedAt: serverTimestamp(),
+              updatedBy: uid
+            }, { merge: true });
+          });
+          exhibitionLeadMessage = ' CRM lead marked Converted and lead value updated.';
+        } catch (leadError) {
+          const leadDetail = leadError instanceof Error ? leadError.message : 'Unknown CRM error';
+          exhibitionLeadMessage = ` WARNING: sale succeeded, but CRM conversion update failed (${leadDetail}). Update the CRM lead manually.`;
+        }
+      }
+
+      notice = `Sale completed. Invoice ${invoiceNo} recorded and stock deducted using FEFO.${exhibitionLeadMessage}`;
+      cart = []; clearCustomer();
+      appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId=''; appliedCrmCampaignCode=''; appliedCrmCampaignName='';
+      await loadData();
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : 'Unknown Firestore error';
+      const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code ?? '') : '';
+      error = `Billing failed while ${billingStep}: ${detail}${code ? ` (${code})` : ''}`;
+    } finally { saving = false; }
+  }
+
+  if (auth) observeComponentAuth(auth, () => { void loadData(); });
+  else { loading = false; error = 'Firebase Authentication is not configured.'; }
+  import './PosHome.css';
+</script>
+<div class="pos-home-module">
+<div class="pos-page">
+  <div class="pos-heading-row">
+    <div class="pos-title"><span class="pos-title-icon">🛒</span><div><h1>POS <small>Quick Billing</small></h1><p>Fast checkout · Live stock · Automatic FEFO deduction</p></div></div>
+    <div class="pos-heading-meta"><span>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</span><span>{loading ? 'Loading catalogue…' : `${products.length} active products`}</span></div>
+  </div>
+
+{#if error}<div class="pos-message error">{error}</div>{/if}
+{#if notice}<div class="pos-message success">{notice}</div>{/if}
+
+<div class="pos-channel-bar panel">
+  <div class="channel-field"><span>Sales channel</span>
+    <div class="channel-switch" role="group" aria-label="Sales channel">
+        <button type="button" class:active={channel === 'store'} onclick={() => changeChannel('store')}>▣ <span>Store</span></button>
+        <button type="button" class:active={channel === 'online'} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
+        <button type="button" class:active={channel === 'b2b'} onclick={() => changeChannel('b2b')}>▣ <span>B2B</span></button>
+        <button type="button" class:active={channel === 'exhibition'} disabled={!activeExhibition} onclick={() => changeChannel('exhibition')}>⌂ <span>Exhibition</span></button>
+    </div>
+  </div>
+  {#if paymentMode === 'Credit'}
+    <label>Credit due date<input type="date" bind:value={creditDueDate} min={today} /></label>
+  {/if}
+  <section class="customer-card">
+  <div class="customer-card-heading"><span>♙</span><div><strong>Customer</strong><small>Search an existing customer or add walk-in details</small></div></div>
+  <label class="customer-search-label">Find existing customer
+    <input bind:value={customerSearch} placeholder="Search name or mobile…" disabled={!!selectedCustomerId || !!selectedCrmLeadId} />
+  </label>
+  {#if selectedCrmLeadId}
+    <div class="selected-customer"><div><strong>{customerName}</strong><small>{customerMobile} · CRM lead {appliedCrmLeadNo} · Online</small></div><button type="button" onclick={clearCustomer}>Change</button></div>
+  {:else if selectedCustomer}
+    <div class="selected-customer"><div><strong>{selectedCustomer.name}</strong><small>{selectedCustomer.mobile} · {selectedCustomer.type.toUpperCase()}{selectedCustomer.gstin ? ` · GSTIN ${selectedCustomer.gstin}` : ''}</small></div><button type="button" onclick={clearCustomer}>Change</button></div>
+  {:else if channel !== 'store' || showCustomerDetails}
+    <div class="manual-customer"><label>Customer name <input bind:value={customerName} placeholder="Walk-in / one-time customer" /></label><label>Customer mobile <input bind:value={customerMobile} placeholder="Optional" inputmode="tel" /></label><label>Alternate mobile <input bind:value={customerAlternateMobile} placeholder="Optional" inputmode="tel" /></label></div>
+    {#if channel === 'store'}<button type="button" class="customer-details-toggle" onclick={() => showCustomerDetails = false}>Hide optional customer details</button>{/if}
+  {:else}
+    <button type="button" class="customer-details-toggle" onclick={() => showCustomerDetails = true}>＋ Add customer details <span>Optional for walk-in sales</span></button>
+  {/if}
+  {#if !selectedCustomerId && !selectedCrmLeadId && customerSearch.trim()}
+    <div class="customer-search-results">
+      {#each matchingCustomers as customer (customer.id)}
+        <button type="button" onclick={() => chooseCustomer(customer)}><strong>{customer.name}</strong><span>{customer.mobile} · {customer.type.toUpperCase()}</span></button>
+      {/each}
+      {#each matchingCrmLeads as lead (lead.id)}
+        <button type="button" class="crm-lead-result" onclick={() => chooseCrmLead(lead)}><strong>{lead.name}</strong><span>{lead.mobile} · CRM {lead.leadNo} · {lead.stage.toUpperCase()}</span></button>
+      {/each}
+      {#if matchingCustomers.length===0 && matchingCrmLeads.length===0}<p>No matching customer or CRM lead found. Check the name/mobile or create the enquiry in CRM.</p>{/if}
+    </div>
+  {/if}
+  </section>
+</div>
+
+{#if channel === 'online'}
+  <section class="panel shipping-panel">
+    <div class="shipping-heading"><div><h2>Online delivery details</h2><p>Required for India Post Speed Post dispatch. These details will be saved with the sale and carried into Dispatch & Fulfilment.</p></div><span class="shipping-tag">Shipping address</span></div>
+    <div class="shipping-grid">
+      <label class="shipping-wide">Full delivery address *
+        <textarea rows="2" bind:value={shippingAddress} placeholder="House / flat, street, area, landmark"></textarea>
+      </label>
+      <label>City / town *
+        <input bind:value={shippingCity} placeholder="City or town" />
+      </label>
+      <label>State *
+        <input bind:value={shippingState} placeholder="State" />
+      </label>
+      <label>Alternate mobile<input bind:value={customerAlternateMobile} placeholder="Optional contact number" /></label>
+      <label>PIN code *
+        <input value={shippingPincode} oninput={handleShippingPinInput} maxlength="6" inputmode="numeric" placeholder="6-digit PIN" autocomplete="postal-code" />
+      </label>
+      <label>India Post post office *
+        {#if matchingShippingPostOffices.length > 0}
+          <select bind:value={shippingPostOffice}>
+            <option value="">Select post office</option>
+            {#each matchingShippingPostOffices as office (office.officeName)}
+              <option value={office.officeName}>{office.officeName} · {office.officeType}</option>
+            {/each}
+          </select>
+          <small>{matchingShippingPostOffices.length} delivery office{matchingShippingPostOffices.length===1?'':'s'} found for PIN {shippingPincode}.</small>
+        {:else}
+          <input bind:value={shippingPostOffice} placeholder={shippingPincode.length===6?'Enter post office manually':'Enter PIN code first'} />
+          <small>{shippingPincode.length===6?'No matching Karnataka office in the local master. Enter the post office manually.':'Enter a PIN code to look up Karnataka post offices.'}</small>
+        {/if}
+      </label>
+      {#if selectedShippingPostOffice}
+        <div class="postal-match shipping-wide"><strong>{selectedShippingPostOffice.deliveryStatus} office</strong><span>{selectedShippingPostOffice.officeType} · {selectedShippingPostOffice.region} · {selectedShippingPostOffice.division}</span></div>
+      {/if}
+    </div>
+  </section>
+{/if}
+
+{#if channel === 'exhibition'}
+  {#if exhibitionSelectionError}<div class="pos-message error">{exhibitionSelectionError}</div>{:else}<div class="pos-message success">Active exhibition: <strong>{activeExhibition?.name}</strong>{#if activeExhibition?.venue} · {activeExhibition.venue}{/if}{#if activeExhibition?.city} · {activeExhibition.city}{/if} · Invoice prefix {invoicePrefixes.exhibition}</div>{/if}
+{/if}
+
+<div class="pos-layout">
+  <section class="panel product-panel">
+    <div class="panel-title"><div><h2>Select products</h2><p>Only active products with saleable batch stock are shown.</p></div></div>
+    <div class="product-search-row">
+      <input class="search-input" bind:value={queryText} onkeydown={handleProductSearchKeydown} placeholder="Search product or enter barcode…" autocomplete="off" inputmode="search" aria-label="Search products or enter barcode" />
+      <button type="button" class="camera-scan-button" onclick={startCameraBarcodeScanner} aria-label="Scan barcode using camera" title="Scan barcode using camera">▣ <span>Scan</span></button>
+    </div>
+    <div class="product-categories" role="group" aria-label="Filter product category">
+      {#each productCategories as category}
+        <button type="button" class:active={productCategory === category} onclick={() => productCategory = category}>{category}</button>
+      {/each}
+    </div>
+    {#if loading}
+      <div class="cart-empty">Loading products and stock…</div>
+    {:else if !authorized}
+      <div class="cart-empty">POS access unavailable. Check authentication and Firestore permissions.</div>
+    {:else if filteredProducts.length === 0}
+      <div class="cart-empty">No active products found.</div>
+    {:else}
+      <div class="product-list product-grid">
+        {#each filteredProducts as product (product.id)}
+          <div class="product-row">
+            {#if product.imageUrl}
+              <img class="product-thumb product-image" src={product.imageUrl} alt={product.name} loading="lazy" />
+            {:else}
+              <div class="product-thumb product-placeholder">W</div>
+            {/if}
+            <div class="product-info"><strong>{product.name}</strong><small>{product.sku} · {availableFor(product.id)} {product.unit} available</small></div>
+            <div class="product-price">{money(priceFor(product))}</div>
+            <button class="add-symbol" onclick={() => addProduct(product)} disabled={availableFor(product.id) <= lineQty(product.id) || priceFor(product) <= 0}>+</button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+    <div class="pos-footnote">Prices are read from Product Master for the selected sales channel. Products with no available stock cannot be added.</div>
+  </section>
+
+  <section class="panel cart-panel">
+    <div class="panel-title"><div><h2>Current bill</h2><p>{channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? `Exhibition sale · ${activeExhibition?.name ?? ''}` : 'Online / D2C sale'}</p></div><span class="tag">{cartUnits} units</span></div>
+    {#if cart.length === 0}
+      <div class="cart-empty">Add products to begin a bill.</div>
+    {:else}
+      {#each cart as row (row.product.id)}
+        <div class="cart-row">
+          <div class="cart-line-info"><strong>{row.product.name}</strong><small>{money(row.unitPrice)} each · {money(row.qty * row.unitPrice)}</small>
+            <div class="qty-controls"><button onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button><span>{row.qty}</span><button onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button><button class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
+          </div>
+          <strong>{money(row.qty * row.unitPrice)}</strong>
+        </div>
+      {/each}
+    {/if}
+    {#if cart.length > 0}
+      <div class="cart-adjustments">
+        <div class="cart-total"><span>Bill total (GST inclusive)</span><strong>{money(subtotal)}</strong></div>
+        <div class="cart-tax-row"><span>GST included in total</span><strong>{money(includedGst)}</strong></div>
+        <div class="cart-payment-heading">Payment mode <span>*</span></div>
+        <div class="cart-payment-options" role="group" aria-label="Payment mode">
+          {#each channelPaymentMethods.filter(m => ['Cash','UPI','Card','Bank transfer'].includes(m)) as method}
+            <button type="button" class:active={paymentMode === method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
+          {/each}
+        </div>
+        <label class="cart-payment-select">Other payment / settlement
+          <select value={paymentMode} onchange={(e) => changePaymentMode(e.currentTarget.value)}>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
+        </label>
+      </div>
+    {:else}
+      <div class="cart-total"><span>Total</span><strong>{money(subtotal)}</strong></div>
+    {/if}
+    <button class="primary-button" onclick={openCheckout} disabled={saving || loading || !authorized || cart.length === 0}>Review bill &amp; payment</button>
+    {#if lastInvoice}<p class="last-invoice">Last completed invoice: <strong>{lastInvoice}</strong></p>{/if}
+    <p class="prototype-note">Sale record, batch deductions and movement history are committed in one Firestore transaction. No payment gateway is connected.</p>
+  </section>
+</div>
+
+{#if cart.length > 0 && !checkoutOpen && !mobileCartOpen}
+  <div class="mobile-bill-bar" aria-live="polite">
+    <button type="button" class="mobile-cart-peek" onclick={() => mobileCartOpen = true} aria-expanded={false}>
+      <span>🛒 {cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span><strong>{money(subtotal)}</strong><span class="cart-chevron">⌃</span>
+    </button>
+    <button type="button" class="mobile-checkout-button" onclick={() => mobileCartOpen = true} disabled={saving || loading || !authorized}>Checkout</button>
+  </div>
+{/if}
+{#if mobileCartOpen && cart.length > 0 && !checkoutOpen}
+  <div class="mobile-cart-scrim" role="presentation" onclick={() => mobileCartOpen = false}></div>
+  <section class="mobile-cart-drawer" role="dialog" aria-modal="true" aria-label="Current bill and payment">
+    <div class="mobile-drawer-handle"><span></span></div>
+    <div class="mobile-drawer-heading">
+      <div><strong>Current bill</strong><small>{cartUnits} {cartUnits === 1 ? 'item' : 'items'} · {channel.toUpperCase()} sale</small></div>
+      <button type="button" onclick={() => mobileCartOpen = false} aria-label="Close cart">×</button>
+    </div>
+    <div class="mobile-drawer-content">
+      <div class="mobile-cart-lines">
+        {#each cart as row (row.product.id)}
+          <div class="mobile-cart-line">
+            <div class="mobile-cart-line-main"><strong>{row.product.name}</strong><small>{money(row.unitPrice)} each</small></div>
+            <strong class="mobile-line-total">{money(row.qty * row.unitPrice)}</strong>
+            <div class="qty-controls"><button type="button" onclick={() => changeQty(row.product.id, row.qty - 1)} aria-label="Decrease quantity">−</button><span>{row.qty}</span><button type="button" onclick={() => changeQty(row.product.id, row.qty + 1)} aria-label="Increase quantity">+</button><button type="button" class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
+          </div>
+        {/each}
+      </div>
+      <div class="mobile-bill-summary-card">
+        <div><span>Bill total · GST inclusive</span><strong>{money(subtotal)}</strong></div>
+        <small>GST included: {money(includedGst)}</small>
+      </div>
+      <div class="mobile-payment-section">
+        <div class="cart-payment-heading">Select payment method <span>*</span></div>
+        <div class="cart-payment-options mobile-payment-options" role="group" aria-label="Select payment method">
+          {#each channelPaymentMethods.filter(m => ['Cash','UPI','Card','Bank transfer'].includes(m)) as method}
+            <button type="button" class:active={paymentMode === method} aria-pressed={paymentMode === method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
+          {/each}
+        </div>
+        <label class="cart-payment-select mobile-payment-select">Other payment / settlement
+          <select value={paymentMode} onchange={(e) => changePaymentMode(e.currentTarget.value)}>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
+        </label>
+        {#if paymentMode.toLowerCase() === 'cash' && !cashShiftReady}
+          <p class="mobile-payment-warning">Open a cashier shift before accepting cash payments.</p>
+        {/if}
+        {#if paymentIsUnpaid}
+          <div class="mobile-payment-status unpaid">
+            <strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong>
+            <span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ` · Due ${creditDueDate}` : ''}.</span>
+          </div>
+        {:else}
+          <div class="mobile-payment-status paid">
+            <strong>Record as paid</strong>
+            <span>Verify the full {money(subtotal)} payment through {paymentMode} before completing this sale.</span>
+          </div>
+          {#if paymentMode.toLowerCase() === 'card'}
+            <div class="edc-capture-panel mobile-edc-panel">
+              <div class="edc-capture-heading"><strong>Card terminal details</strong><span>Paytm EDC</span></div>
+              <label>Transaction reference<input bind:value={cardTerminalTxnRef} maxlength="64" placeholder="Terminal transaction ID" /></label>
+              <label>RRN / retrieval reference<input bind:value={cardTerminalRrn} maxlength="32" placeholder="RRN from receipt" /></label>
+              <p>Enter the terminal transaction reference or RRN. Never enter the full card number, PIN or CVV.</p>
+            </div>
+          {/if}
+          <label class="mobile-payment-confirm">
+            <input type="checkbox" bind:checked={paymentConfirmed} />
+            <span>I received and verified <strong>{money(subtotal)}</strong>.</span>
+          </label>
+        {/if}
+        {#if error}<div class="pos-message error mobile-checkout-error">{error}</div>{/if}
+      </div>
+    </div>
+    <div class="mobile-drawer-footer">
+      <button class="primary-button" onclick={completeSale} disabled={saving || loading || !authorized || (!paymentIsUnpaid && !paymentConfirmed) || (paymentMode.toLowerCase() === 'card' && !cardTerminalTxnRef.trim() && !cardTerminalRrn.trim())}>
+        {saving ? 'Saving sale…' : paymentIsUnpaid ? `Complete ${paymentMode} sale` : 'Confirm payment & complete sale'} <span>· {money(subtotal)}</span>
+      </button>
+    </div>
+  </section>
+{/if}
+
+{#if cameraScannerOpen}
+  <div class="camera-scanner-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) stopCameraBarcodeScanner(); }}>
+    <section class="camera-scanner-sheet" role="dialog" aria-modal="true" aria-labelledby="camera-scanner-title">
+      <div class="camera-scanner-header">
+        <div><h2 id="camera-scanner-title">Continuous product scanning</h2><p>Scan each product in sequence. Move one barcode out of view before presenting the next.</p></div>
+        <button type="button" aria-label="Close scanner" onclick={stopCameraBarcodeScanner}>×</button>
+      </div>
+      {#if scannerStream}
+        <div class="camera-preview-frame">
+          <video bind:this={scannerVideo} autoplay muted playsinline></video>
+          <div class="camera-target-frame"></div>
+        </div>
+      {/if}
+      {#if cameraScannerError}
+        <div class="camera-scanner-feedback error">{cameraScannerError}</div>
+      {:else}
+        <div class="camera-scanner-feedback">
+          <strong>{scannerAddedCount} product scan{scannerAddedCount === 1 ? '' : 's'} added</strong>
+          <span>{cameraScannerMessage}</span>
+        </div>
+      {/if}
+      <div class="camera-scanner-actions">
+        <button type="button" class="camera-scanner-cancel" onclick={stopCameraBarcodeScanner}>Close scanner</button>
+        {#if cameraScannerError && cameraScannerError.includes('permission')}
+          <button type="button" class="camera-scanner-retry" onclick={startCameraBarcodeScanner}>Try again</button>
+        {/if}
+      </div>
+    </section>
+  </div>
+{/if}
+
+{#if checkoutOpen}
+  <div class="checkout-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeCheckout(); }}>
+    <section class="checkout-sheet" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
+      <div class="checkout-sheet-header">
+        <div><p class="eyebrow">FINAL BILL REVIEW</p><h2 id="checkout-title">Confirm checkout</h2></div>
+        <button type="button" class="checkout-close" aria-label="Close checkout" onclick={closeCheckout} disabled={saving}>×</button>
+      </div>
+      <div class="checkout-meta"><span>{channel === 'store' ? 'Store sale' : channel === 'b2b' ? 'B2B sale' : channel === 'online' ? 'Online / D2C sale' : 'Exhibition sale'}</span><span>{cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span></div>
+      <div class="checkout-lines">
+        {#each cart as row (row.product.id)}
+          <div class="checkout-line"><div><strong>{row.product.name}</strong><small>{row.qty} × {money(row.unitPrice)}</small></div><strong>{money(row.qty * row.unitPrice)}</strong></div>
+        {/each}
+      </div>
+      <div class="checkout-total"><span>Amount payable</span><strong>{money(subtotal)}</strong></div>
+      <div class="checkout-payment-card">
+        <div class="checkout-payment-row"><span>Payment method</span><strong>{paymentMode}</strong></div>
+        {#if paymentIsUnpaid}
+          <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ` · Due ${creditDueDate}` : ''}.</span></div>
+        {:else}
+          <div class="checkout-payment-status paid"><strong>Record as paid</strong><span>Verify receipt of {money(subtotal)} through {paymentMode} before confirming.</span></div>
+          {#if paymentMode.toLowerCase() === 'card'}
+            <div class="edc-capture-panel">
+              <div class="edc-capture-heading"><strong>Card terminal details</strong><span>Manual capture · Paytm EDC</span></div>
+              <label>Terminal transaction reference<input bind:value={cardTerminalTxnRef} maxlength="64" placeholder="Transaction ID from terminal receipt" /></label>
+              <div class="edc-capture-grid">
+                <label>RRN / retrieval reference<input bind:value={cardTerminalRrn} maxlength="32" placeholder="RRN" /></label>
+                <label>Approval code <small>(optional)</small><input bind:value={cardTerminalApprovalCode} maxlength="20" placeholder="Approval code" /></label>
+                <label>Card last 4 digits <small>(optional)</small><input bind:value={cardTerminalLast4} maxlength="4" inputmode="numeric" placeholder="1234" /></label>
+              </div>
+              <p>Enter the transaction reference or RRN printed by the terminal. Do not enter the full card number, PIN or CVV. WELLWITH OS is not yet initiating or verifying Paytm terminal transactions automatically.</p>
+            </div>
+          {/if}
+          <label class="payment-confirm-check"><input type="checkbox" bind:checked={paymentConfirmed} /><span>I have received and verified the full payment of <strong>{money(subtotal)}</strong>{paymentMode.toLowerCase() === 'card' ? ' on the physical terminal' : ''}.</span></label>
+        {/if}
+      </div>
+      {#if error}<div class="pos-message error checkout-error">{error}</div>{/if}
+      <p class="checkout-safety-note">Confirming records the sale and deducts stock using the existing Firestore transaction. No payment gateway or automatic UPI verification is connected.</p>
+      <div class="checkout-actions">
+        <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving}>Back to bill</button>
+        <button type="button" class="checkout-confirm" onclick={completeSale} disabled={saving || (!paymentIsUnpaid && !paymentConfirmed)}>{saving ? 'Saving sale…' : 'Confirm & complete sale'}</button>
+      </div>
+    </section>
+  </div>
+{/if}
+</div>
+</div>

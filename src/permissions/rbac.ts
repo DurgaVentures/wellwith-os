@@ -1,0 +1,101 @@
+/**
+ * WELLWITH OS role-based module access (client-side policy).
+ * Firestore Security Rules must mirror this matrix before staff accounts
+ * are enabled. This file is not a substitute for database authorization.
+ */
+
+export type AppRole =
+  | 'super_admin'
+  | 'owner'
+  | 'manager'
+  | 'cashier'
+  | 'inventory_manager'
+  | 'accounts'
+  | 'dispatch'
+  | 'hr'
+  | 'marketing'
+  | 'telecaller';
+
+export type ModuleKey =
+  | 'dashboard' | 'pos' | 'sales' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
+  | 'customerLedger' | 'supplierMaster' | 'supplierLedger' | 'returns' | 'products' | 'crm' | 'books'
+  | 'inventory' | 'fulfilment' | 'purchases' | 'purchaseOrders' | 'salesReturns' | 'expenses' | 'hr'
+  | 'marketing' | 'reports' | 'settings' | 'admin' | 'exhibition' | 'wallet' | 'staffAttendance' | 'lunchAdmin' | 'attendanceCorrections' | 'attendancePeriodReview' | 'shiftSchedules' | 'shiftAttendanceReview';
+
+export const ROLE_LABELS: Record<AppRole, string> = {
+  super_admin: 'Super Admin',
+  owner: 'Owner',
+  manager: 'Manager',
+  cashier: 'Cashier',
+  inventory_manager: 'Inventory Manager',
+  accounts: 'Accounts',
+  dispatch: 'Dispatch',
+  hr: 'HR',
+  marketing: 'Marketing',
+  telecaller: 'Telecaller'
+};
+
+export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
+  super_admin: 'Full application administration and protected system controls.',
+  owner: 'Full business oversight and access to all operational and finance modules. Super Admin controls remain restricted.',
+  manager: 'Day-to-day store operations, sales supervision, inventory, customer capture and campaign oversight.',
+  cashier: 'Point of Sale, sales register and receipt printing.',
+  inventory_manager: 'Product Master, stock, purchasing, supplier records and purchase returns.',
+  accounts: 'Sales and supplier ledgers, expenses, books, GST and financial reports.',
+  dispatch: 'Fulfilment and dispatch workspace with read-only inventory availability; no stock adjustments or cost/movement access.',
+  hr: 'Employee records, attendance, payroll and payslips.',
+  marketing: 'Campaign management, CRM/lead workspace and marketing reports.',
+  telecaller: 'CRM lead capture, universal POS access, and read-only tracking for own attributed online orders. Inventory changes and dispatch edits remain restricted.'
+};
+
+const allBusinessModules: ModuleKey[] = [
+  'dashboard', 'staffAttendance', 'attendanceCorrections', 'pos', 'sales', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+  'customerLedger', 'supplierMaster', 'supplierLedger', 'crm', 'products', 'inventory',
+  'purchases', 'purchaseOrders', 'returns', 'fulfilment', 'books', 'gstReports', 'expenses', 'hr',
+  'marketing', 'reports', 'settings', 'exhibition'
+];
+
+const roleModules: Record<AppRole, readonly ModuleKey[]> = {
+  super_admin: [...allBusinessModules, 'admin', 'wallet', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
+  owner: [...allBusinessModules, 'wallet', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
+  manager: [
+    'dashboard', 'staffAttendance', 'pos', 'sales', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+    'customerLedger', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
+    'fulfilment', 'expenses', 'marketing', 'reports', 'crm', 'exhibition', 'wallet'
+  ],
+  cashier: ['dashboard', 'staffAttendance', 'attendanceCorrections', 'pos', 'sales', 'gstInvoice', 'wallet'],
+  inventory_manager: [
+    'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet'
+  ],
+  accounts: [
+    'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'sales', 'salesReturns', 'customers', 'gstInvoice', 'customerLedger',
+    'supplierMaster', 'supplierLedger', 'purchases', 'purchaseOrders', 'returns', 'books', 'gstReports',
+    'expenses', 'reports', 'wallet'
+  ],
+  dispatch: ['dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'fulfilment', 'inventory', 'wallet'],
+  hr: ['dashboard', 'pos', 'hr', 'staffAttendance', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview', 'wallet'],
+  marketing: ['dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'wallet'],
+  telecaller: ['dashboard', 'staffAttendance', 'attendanceCorrections', 'crm', 'pos', 'inventory', 'fulfilment', 'wallet']
+};
+
+export function isAppRole(value: unknown): value is AppRole {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ROLE_LABELS, value);
+}
+
+export function canAccessModule(role: unknown, module: ModuleKey): boolean {
+  if (!isAppRole(role)) return false;
+  return roleModules[role].includes(module);
+}
+
+export function getAllowedModules(role: unknown): ModuleKey[] {
+  if (!isAppRole(role)) return [];
+  return [...roleModules[role]];
+}
+
+export function getRoleLabel(role: unknown): string {
+  return isAppRole(role) ? ROLE_LABELS[role] : 'Unassigned';
+}
+
+export function getRoleModules(role: AppRole): readonly ModuleKey[] {
+  return roleModules[role];
+}

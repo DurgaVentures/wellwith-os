@@ -1,0 +1,337 @@
+<script lang="ts">
+  import { canAccessModule } from '../../permissions/rbac';
+  import { observeComponentAuth } from '../../services/firebase/componentAuth';
+  import {
+    addDoc, collection, getDoc, getDocs, serverTimestamp, updateDoc, doc
+  } from 'firebase/firestore';
+  import { auth, db, hasConfig } from '../../services/firebase/client';
+
+  type Product = {
+    id: string;
+    sku: string;
+    name: string;
+    category: string;
+    hsnCode: string;
+    barcode: string;
+    description: string;
+    imageUrl: string;
+    gstRate: number;
+    unit: string;
+    retailPrice: number;
+    b2bPrice: number;
+    onlinePrice: number;
+    purchaseCost: number;
+    batchTracking: boolean;
+    expiryTracking: boolean;
+    reorderLevel: number;
+    status: 'active' | 'inactive';
+  };
+
+  let products = $state<Product[]>([]);
+  let loading = $state(true);
+  let saving = $state(false);
+  let error = $state('');
+  let notice = $state('');
+  let search = $state('');
+  let categoryFilter = $state('all');
+  let showForm = $state(false);
+  let editingId = $state<string | null>(null);
+  let authorized = $state(false);
+
+  const blank = () => ({
+    sku: '', name: '', category: 'General', hsnCode: '', barcode: '', description: '', imageUrl: '',
+    gstRate: 5, unit: 'pcs', purchaseCost: 0, retailPrice: 0, b2bPrice: 0, onlinePrice: 0,
+    batchTracking: true, expiryTracking: false, reorderLevel: 0
+  });
+  let form = $state(blank());
+
+  const categories = $derived(
+    [...new Set(products.map((p) => p.category).filter(Boolean))].sort()
+  );
+  const filtered = $derived(products.filter((p) => {
+    const term = search.trim().toLowerCase();
+    const matches = !term || [p.name, p.sku, p.category, p.hsnCode].some(v => v.toLowerCase().includes(term));
+    return matches && (categoryFilter === 'all' || p.category === categoryFilter);
+  }));
+
+  async function loadProducts() {
+    error = '';
+    if (!db || !auth?.currentUser) {
+      loading = false;
+      error = 'Sign in with an active Owner, Manager or Inventory Manager account to load products.';
+      return;
+    }
+    try {
+      const own = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      if (!own.exists() || !canAccessModule(own.data().role, 'products') || own.data().status !== 'active') {
+        authorized = false;
+        throw new Error('Your assigned role does not have access to Product Master.');
+      }
+      authorized = true;
+      const snapshot = await getDocs(collection(db, 'products'));
+      products = snapshot.docs.map(d => {
+        const v = d.data();
+        return {
+          id: d.id,
+          sku: String(v.sku ?? ''),
+          name: String(v.name ?? ''),
+          category: String(v.category ?? 'General'),
+          hsnCode: String(v.hsnCode ?? ''),
+          barcode: String(v.barcode ?? ''),
+          description: String(v.description ?? ''),
+          imageUrl: String(v.imageUrl ?? ''),
+          gstRate: Number(v.gstRate ?? 0),
+          unit: String(v.unit ?? 'pcs'),
+          retailPrice: Number(v.retailPrice ?? 0),
+          b2bPrice: Number(v.b2bPrice ?? 0),
+          onlinePrice: Number(v.onlinePrice ?? 0),
+          purchaseCost: Number(v.purchaseCost ?? 0),
+          batchTracking: v.batchTracking !== false,
+          expiryTracking: v.expiryTracking === true,
+          reorderLevel: Number(v.reorderLevel ?? 0),
+          status: v.status === 'inactive' ? 'inactive' : 'active'
+        } satisfies Product;
+      }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Unable to load products.';
+    } finally {
+      loading = false;
+    }
+  }
+
+  function openCreate() {
+    editingId = null;
+    form = blank();
+    notice = '';
+    error = '';
+    showForm = true;
+  }
+
+  function openEdit(product: Product) {
+    editingId = product.id;
+    form = {
+      sku: product.sku, name: product.name, category: product.category,
+      hsnCode: product.hsnCode, barcode: product.barcode, description: product.description, imageUrl: product.imageUrl,
+      gstRate: product.gstRate, unit: product.unit, purchaseCost: product.purchaseCost,
+      retailPrice: product.retailPrice, b2bPrice: product.b2bPrice,
+      onlinePrice: product.onlinePrice, batchTracking: product.batchTracking,
+      expiryTracking: product.expiryTracking, reorderLevel: product.reorderLevel
+    };
+    notice = '';
+    error = '';
+    showForm = true;
+  }
+
+  async function saveProduct() {
+    error = '';
+    notice = '';
+    if (!db || !auth?.currentUser || !authorized) {
+      error = 'An active WELLWITH OS profile with access to this module is required.';
+      return;
+    }
+    if (!form.sku.trim() || !form.name.trim() || !form.category.trim()) {
+      error = 'SKU, product name and category are required.';
+      return;
+    }
+    if ([form.gstRate, form.purchaseCost, form.retailPrice, form.b2bPrice, form.onlinePrice, form.reorderLevel].some(v => !Number.isFinite(v) || v < 0)) {
+      error = 'Tax rate and prices must be valid non-negative numbers.';
+      return;
+    }
+    if (products.some(p => p.sku.toLowerCase() === form.sku.trim().toLowerCase() && p.id !== editingId)) {
+      error = 'This SKU already exists. Use a unique SKU.';
+      return;
+    }
+
+    saving = true;
+    try {
+      const payload = {
+        sku: form.sku.trim(),
+        name: form.name.trim(),
+        category: form.category.trim(),
+        hsnCode: form.hsnCode.trim(),
+        barcode: form.barcode.trim(),
+        description: form.description.trim(),
+        imageUrl: form.imageUrl.trim(),
+        gstRate: Number(form.gstRate),
+        unit: form.unit.trim() || 'pcs',
+        retailPrice: Number(form.retailPrice),
+        b2bPrice: Number(form.b2bPrice),
+        onlinePrice: Number(form.onlinePrice),
+        purchaseCost: Number(form.purchaseCost),
+        batchTracking: Boolean(form.batchTracking),
+        expiryTracking: Boolean(form.expiryTracking),
+        reorderLevel: Number(form.reorderLevel),
+        status: 'active',
+        updatedAt: serverTimestamp(),
+        updatedBy: auth.currentUser.uid
+      };
+      if (editingId) {
+        await updateDoc(doc(db, 'products', editingId), payload);
+        notice = 'Product updated.';
+      } else {
+        await addDoc(collection(db, 'products'), {
+          ...payload, createdAt: serverTimestamp(), createdBy: auth.currentUser.uid
+        });
+        notice = 'Product created.';
+      }
+      showForm = false;
+      await loadProducts();
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Could not save product.';
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function toggleStatus(product: Product) {
+    if (!db || !auth?.currentUser || !authorized) return;
+    error = '';
+    notice = '';
+    try {
+      await updateDoc(doc(db, 'products', product.id), {
+        status: product.status === 'active' ? 'inactive' : 'active',
+        updatedAt: serverTimestamp(),
+        updatedBy: auth.currentUser.uid
+      });
+      notice = `${product.name} marked ${product.status === 'active' ? 'inactive' : 'active'}.`;
+      await loadProducts();
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Could not update product status.';
+    }
+  }
+
+  if (auth) {
+    observeComponentAuth(auth, () => {
+      loading = true;
+      void loadProducts();
+    });
+  } else {
+    loading = false;
+    error = 'Firebase Authentication is not configured.';
+  }
+</script>
+
+<div class="page-heading product-heading">
+  <div>
+    <p class="eyebrow">INVENTORY & SUPPLY</p>
+    <h1>Product Master</h1>
+    <p class="muted">Maintain product identity, tax, purchase cost, channel pricing and stock controls.</p>
+  </div>
+  <button class="primary-action" onclick={openCreate} disabled={!authorized && !loading}>＋ Add product</button>
+</div>
+
+<div class="product-summary">
+  <div><span>Total products</span><strong>{products.length}</strong></div>
+  <div><span>Active</span><strong>{products.filter(p => p.status === 'active').length}</strong></div>
+  <div><span>Inactive</span><strong>{products.filter(p => p.status === 'inactive').length}</strong></div>
+</div>
+
+{#if error}<div class="message error-message">{error}</div>{/if}
+{#if notice}<div class="message success-message">{notice}</div>{/if}
+
+{#if showForm}
+  <section class="panel product-form-panel">
+    <div class="panel-title"><div><h2>{editingId ? 'Edit product' : 'New product'}</h2><p>Required fields are marked *</p></div><button class="text-button" onclick={() => showForm = false}>Close</button></div>
+    <div class="product-form-grid">
+      <label><span>SKU *</span><input bind:value={form.sku} placeholder="e.g. WWSB300" /></label>
+      <label><span>Product name *</span><input bind:value={form.name} placeholder="Product name" /></label>
+      <label><span>Category *</span><input bind:value={form.category} placeholder="Juice, Oil, Tea…" /></label>
+      <label><span>Barcode</span><input bind:value={form.barcode} placeholder="Barcode / EAN" /></label>
+      <label><span>HSN code</span><input bind:value={form.hsnCode} placeholder="HSN/SAC" /></label>
+      <label><span>GST rate (%)</span><input type="number" min="0" step="0.01" bind:value={form.gstRate} /></label>
+      <label><span>Unit</span><input bind:value={form.unit} placeholder="pcs, bottle, box" /></label>
+      <label><span>Product image URL</span><input type="url" bind:value={form.imageUrl} placeholder="https://…" /></label>
+      <label><span>Description</span><input bind:value={form.description} placeholder="Short product description" /></label>
+    </div>
+    <h3 class="price-section-title">Cost and selling prices (₹)</h3>
+    <div class="product-form-grid price-grid">
+      <label><span>Purchase cost</span><input type="number" min="0" step="0.01" bind:value={form.purchaseCost} /></label>
+      <label><span>Retail / Store</span><input type="number" min="0" step="0.01" bind:value={form.retailPrice} /></label>
+      <label><span>B2B</span><input type="number" min="0" step="0.01" bind:value={form.b2bPrice} /></label>
+      <label><span>Online / D2C</span><input type="number" min="0" step="0.01" bind:value={form.onlinePrice} /></label>
+    </div>
+    <h3 class="price-section-title">Inventory controls</h3>
+    <div class="product-form-grid price-grid">
+      <label><span>Reorder level (units)</span><input type="number" min="0" step="1" bind:value={form.reorderLevel} /></label>
+      <label class="toggle-field"><span><input type="checkbox" bind:checked={form.batchTracking} /> Track batches</span></label>
+      <label class="toggle-field"><span><input type="checkbox" bind:checked={form.expiryTracking} /> Track expiry dates</span></label>
+    </div>
+    <p class="form-hint">Batch numbers, manufacturing dates, expiry dates and stock quantities will be recorded in Inventory, not in this product record.</p>
+    <div class="form-actions"><button class="secondary-action" onclick={() => showForm = false}>Cancel</button><button class="primary-action" onclick={saveProduct} disabled={saving}>{saving ? 'Saving…' : editingId ? 'Save changes' : 'Create product'}</button></div>
+  </section>
+{/if}
+
+<section class="panel product-list-panel">
+  <div class="product-toolbar">
+    <input class="product-search" bind:value={search} placeholder="Search product, SKU, category or HSN…" />
+    <select bind:value={categoryFilter}><option value="all">All categories</option>{#each categories as category}<option value={category}>{category}</option>{/each}</select>
+    <button class="secondary-action" onclick={loadProducts}>Refresh</button>
+  </div>
+
+  {#if loading}
+    <div class="empty-state">Loading products…</div>
+  {:else if filtered.length === 0}
+    <div class="empty-state"><strong>{products.length === 0 ? 'No products yet' : 'No matching products'}</strong><span>{products.length === 0 ? 'Add your first product to establish the product catalogue.' : 'Change your search or category filter.'}</span></div>
+  {:else}
+    <div class="table-scroll">
+      <table class="products-table">
+        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Purchase</th><th>Retail</th><th>B2B</th><th>Online</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          {#each filtered as product (product.id)}
+            <tr>
+              <td><strong>{product.name}</strong><small>{product.hsnCode ? `HSN ${product.hsnCode} · GST ${product.gstRate}%` : `GST ${product.gstRate}%`}</small></td>
+              <td>{product.sku}</td><td>{product.category}</td>
+              <td>₹{product.purchaseCost.toFixed(2)}</td><td>₹{product.retailPrice.toFixed(2)}</td><td>₹{product.b2bPrice.toFixed(2)}</td><td>₹{product.onlinePrice.toFixed(2)}</td>
+              <td><span class:inactive={product.status === 'inactive'} class="status-pill">{product.status}</span></td>
+              <td><div class="row-actions"><button onclick={() => openEdit(product)}>Edit</button><button onclick={() => toggleStatus(product)}>{product.status === 'active' ? 'Disable' : 'Activate'}</button></div></td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
+  <div class="table-footer">Showing {filtered.length} of {products.length} products · Firestore-backed</div>
+</section>
+
+<style>
+  .product-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:18px; }
+  .primary-action,.secondary-action { border:0; border-radius:8px; padding:11px 15px; font-size:12px; font-weight:700; cursor:pointer; }
+  .primary-action { background:#315d45; color:#fff; }
+  .primary-action:disabled { opacity:.45; cursor:not-allowed; }
+  .secondary-action { background:#eef3ef; color:#315d45; }
+  .text-button { border:0; background:transparent; color:#526e5b; cursor:pointer; }
+  .product-summary { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-bottom:14px; }
+  .product-summary div { background:#fff; border:1px solid var(--line); border-radius:10px; padding:13px 15px; }
+  .product-summary span,.product-summary strong { display:block; }
+  .product-summary span { font-size:11px; color:var(--muted); }
+  .product-summary strong { font-size:22px; margin-top:5px; }
+  .message { padding:11px 13px; border-radius:8px; font-size:12px; margin:10px 0; }
+  .error-message { background:#fff0ed; color:#a43e2e; }
+  .success-message { background:#eaf5ee; color:#23633e; }
+  .product-form-panel,.product-list-panel { margin-top:14px; }
+  .product-form-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:14px; }
+  .product-form-grid label { display:grid; gap:6px; font-size:11px; color:var(--muted); }
+  .product-form-grid input,.product-toolbar input,.product-toolbar select { min-width:0; width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:8px; padding:10px 11px; background:#fff; color:#203027; font:inherit; font-size:12px; }
+  .price-section-title { margin:18px 0 0; font:700 12px Manrope; }
+  .toggle-field { align-content:center; }
+  .toggle-field span { display:flex; align-items:center; gap:8px; min-height:38px; color:#26372d; }
+  .form-hint { color:var(--muted); font-size:11px; margin:12px 0 0; }
+  .price-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .form-actions { display:flex; justify-content:flex-end; gap:9px; margin-top:18px; }
+  .product-toolbar { display:grid; grid-template-columns:1fr 190px auto; gap:9px; margin-bottom:14px; }
+  .empty-state { min-height:150px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; text-align:center; color:var(--muted); font-size:12px; }
+  .empty-state strong { color:#26372d; font-size:14px; }
+  .table-scroll { overflow:auto; }
+  .products-table { width:100%; border-collapse:collapse; white-space:nowrap; font-size:11px; }
+  .products-table th { text-align:left; color:var(--muted); font-weight:600; padding:10px 9px; background:#f8faf8; }
+  .products-table td { padding:12px 9px; border-top:1px solid #edf0ed; }
+  .products-table td strong,.products-table td small { display:block; }
+  .products-table td small { color:var(--muted); margin-top:4px; font-size:10px; }
+  .status-pill { color:#23633e; background:#eaf5ee; border-radius:20px; padding:4px 8px; }
+  .status-pill.inactive { color:#8a5200; background:#fff2dc; }
+  .row-actions { display:flex; gap:8px; }
+  .row-actions button { border:0; background:transparent; color:#315d45; font-weight:700; cursor:pointer; font-size:11px; }
+  .table-footer { color:var(--muted); font-size:10px; padding-top:12px; border-top:1px solid #edf0ed; margin-top:8px; }
+  @media(max-width:850px) { .product-form-grid,.price-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .product-toolbar { grid-template-columns:1fr 150px; } .product-toolbar button { grid-column:1/-1; } }
+  @media(max-width:560px) { .product-heading { align-items:flex-start; flex-direction:column; } .product-summary { gap:7px; } .product-summary div { padding:10px; } .product-form-grid,.price-grid,.product-toolbar { grid-template-columns:1fr; } .product-toolbar button { grid-column:auto; } }
+</style>
