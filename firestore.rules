@@ -1413,13 +1413,10 @@ service cloud.firestore {
           /databases/$(database)/documents/suppliers/$(request.resource.data.supplierId)
         );
 
-      allow update: if isInventoryAccountsLeadership() && (
-
-        // SPARK-COMPATIBLE SUPPLIER INVOICE METADATA CORRECTION.
-        // Financial fields, line items, payments, returns, status and attachments cannot be changed here.
-        (
-          isFinanceLeadership()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+      function validPurchaseInvoiceMetadataEdit() {
+        let auditPath = /databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId);
+        let audit = getAfter(auditPath);
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'supplierInvoiceNo', 'invoiceDate', 'dueDate', 'notes',
             'lastEditAuditId', 'lastEditReason', 'lastEditedAt', 'lastEditedBy',
             'updatedAt', 'updatedBy'
@@ -1437,21 +1434,25 @@ service cloud.firestore {
           && request.resource.data.lastEditedBy == request.auth.uid
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.lastEditAuditId is string
-          && existsAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId))
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.purchaseInvoiceId == purchaseId
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.action == 'metadata_edit'
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.changedBy == request.auth.uid
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.before.supplierInvoiceNo == resource.data.supplierInvoiceNo
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.before.invoiceDate == resource.data.invoiceDate
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.before.dueDate == resource.data.dueDate
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.before.notes == resource.data.notes
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.after.supplierInvoiceNo == request.resource.data.supplierInvoiceNo
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.after.invoiceDate == request.resource.data.invoiceDate
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.after.dueDate == request.resource.data.dueDate
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.after.notes == request.resource.data.notes
-          && getAfter(/databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId)).data.reason == request.resource.data.lastEditReason
-        )
+          && existsAfter(auditPath)
+          && audit.data.purchaseInvoiceId == purchaseId
+          && audit.data.action == 'metadata_edit'
+          && audit.data.changedBy == request.auth.uid
+          && audit.data.before.supplierInvoiceNo == resource.data.supplierInvoiceNo
+          && audit.data.before.invoiceDate == resource.data.invoiceDate
+          && audit.data.before.dueDate == resource.data.dueDate
+          && audit.data.before.notes == resource.data.notes
+          && audit.data.after.supplierInvoiceNo == request.resource.data.supplierInvoiceNo
+          && audit.data.after.invoiceDate == request.resource.data.invoiceDate
+          && audit.data.after.dueDate == request.resource.data.dueDate
+          && audit.data.after.notes == request.resource.data.notes
+          && audit.data.reason == request.resource.data.lastEditReason;
+      }
 
+      allow update: if isInventoryAccountsLeadership() && (
+
+        // Metadata correction is isolated so the audit document is fetched once.
+        validPurchaseInvoiceMetadataEdit()
         ||
 
         // SUPPLIER PAYMENT
