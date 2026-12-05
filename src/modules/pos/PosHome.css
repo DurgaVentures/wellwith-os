@@ -857,3 +857,6 @@
  .pos-home-module .invoice-edit-line-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
  .pos-home-module .invoice-edit-actions{grid-template-columns:.8fr 1.2fr}
 }
+
+.pos-home-module .pos-layout.invoice-edit-layout{grid-template-columns:minmax(0,1fr)}
+.pos-home-module .invoice-edit-mode-banner{grid-column:1/-1}
