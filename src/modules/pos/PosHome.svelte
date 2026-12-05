@@ -83,6 +83,7 @@
   let checkoutOpen = $state(false);
   let paymentConfirmed = $state(false);
   let authorized = $state(false);
+  let currentRole = $state('');
   let isTelecaller = $state(false);
   let error = $state('');
   let notice = $state('');
@@ -303,6 +304,7 @@
         isTelecaller = false;
         throw new Error('An active WELLWITH OS staff profile is required to use POS.');
       }
+      currentRole = String(profile.data().role ?? '');
       isTelecaller = profile.data().role === 'telecaller';
 if (isTelecaller) channel = 'online';
 authorized = true;
