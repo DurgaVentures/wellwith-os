@@ -305,6 +305,14 @@ service cloud.firestore {
             && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId))
             && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.invoiceNo == getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.referenceNo
             && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.createdBy == request.auth.uid)
+          || (isSuperAdmin()
+            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.type == 'invoice_delete_reversal'
+            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.batchId == batchId
+            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.quantity == (request.resource.data.remainingQty > resource.data.remainingQty ? request.resource.data.remainingQty - resource.data.remainingQty : resource.data.remainingQty - request.resource.data.remainingQty)
+            && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.deletionAuditId))
+            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.deletionAuditId)).data.reversalMovementIds.hasAny([request.resource.data.lastMovementId])
+            && request.resource.data.remainingQty > resource.data.remainingQty
+            && request.resource.data.status in ['active', 'expired'])
         );
       allow delete: if false;
     }
@@ -457,6 +465,16 @@ service cloud.firestore {
             && movementAfter().type == 'physical_count_adjustment'
             && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
           )
+          || (
+            request.resource.data.remainingQty > resource.data.remainingQty
+            && request.resource.data.status in ['active', 'expired']
+            && isSuperAdmin()
+            && movementAfter().type == 'invoice_delete_reversal'
+            && movementAfter().deletionAuditId is string
+            && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId))
+            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId)).data.reversalMovementIds.hasAny([request.resource.data.lastMovementId])
+            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+          )
         );
 
       allow delete: if false;
@@ -493,7 +511,19 @@ service cloud.firestore {
       allow read: if isInventoryAccountsLeadership();
       allow create: if (isInventoryLeadership()
           || (isAllActiveStaff() && request.resource.data.type == 'sales_out')
-          || (isAccounts() && request.resource.data.type == 'customer_return_quarantine'));
+          || (isAccounts() && request.resource.data.type == 'customer_return_quarantine')
+          || (isSuperAdmin()
+            && request.resource.data.type == 'invoice_delete_reversal'
+            && request.resource.data.sourceType == 'invoice_delete'
+            && request.resource.data.deletionAuditId is string
+            && request.resource.data.sourceId == request.resource.data.deletionAuditId
+            && request.resource.data.reversalOfMovementId is string
+            && exists(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId))
+            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.type == 'sales_out'
+            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.sourceId == request.resource.data.sourceId
+            && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(request.resource.data.deletionAuditId))
+            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(request.resource.data.deletionAuditId)).data.reversalMovementIds.hasAny([movementId])
+            && request.resource.data.createdBy == request.auth.uid));
       allow update, delete: if false;
     }
 
@@ -807,8 +837,9 @@ service cloud.firestore {
             'channel','customerName','customerMobile','customerAddress','customerState',
             'customerStateCode','customerGstin','items','subtotal','total',
             'gstSnapshot','balanceDue','netBalanceDue','paymentStatus',
-            'lastEditHistoryId','updatedAt','updatedBy'
+            'lastEditHistoryId','transactionChannel','updatedAt','updatedBy'
           ])
+          && request.resource.data.transactionChannel == request.resource.data.channel
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.total is number
           && request.resource.data.total >= 0
@@ -964,7 +995,54 @@ service cloud.firestore {
           || validInvoiceEdit()
         );
 
-      allow delete: if false;
+      allow delete: if isSuperAdmin()
+        && resource.data.status == 'completed'
+        && resource.data.get('paymentMode', '') in ['Credit', 'COD', 'cod']
+        && resource.data.get('paidAmount', 0) == 0
+        && resource.data.get('paymentStatus', 'unpaid') == 'unpaid'
+        && resource.data.get('lastReceiptId', '') == ''
+        && resource.data.get('creditNoteAmount', 0) == 0
+        && !('lastCreditNoteId' in resource.data)
+        && !('lastSalesReturnId' in resource.data)
+        && !('sourceLeadId' in resource.data)
+        && !('sourceLeadCampaignId' in resource.data)
+        && !existsAfter(/databases/$(database)/documents/dispatchOrders/$(saleId))
+        && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId))
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.saleId == saleId
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.invoiceNo == resource.data.invoiceNo
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.saleSnapshot == resource.data
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.createdBy == request.auth.uid
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.stockRestored == true
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.reason is string
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.reason.size() >= 8
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.sourceMovementIds is list
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.sourceMovementIds.size() > 0
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.reversalMovementIds is list
+        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.reversalMovementIds.size() == getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.sourceMovementIds.size();
+    }
+
+    // ==========================================
+    // APPEND-ONLY PERMANENT INVOICE DELETION AUDIT
+    // ==========================================
+    match /salesDeletionAudits/{saleId} {
+      allow read: if isFinanceLeadership();
+      allow create: if isSuperAdmin()
+        && request.resource.data.saleId == saleId
+        && request.resource.data.invoiceNo is string
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 8
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.stockRestored == true
+        && request.resource.data.saleSnapshot is map
+        && request.resource.data.saleSnapshot.invoiceNo == request.resource.data.invoiceNo
+        && request.resource.data.sourceMovementIds is list
+        && request.resource.data.sourceMovementIds.size() > 0
+        && request.resource.data.reversalMovementIds is list
+        && request.resource.data.reversalMovementIds.size() == request.resource.data.sourceMovementIds.size()
+        && exists(/databases/$(database)/documents/sales/$(saleId))
+        && get(/databases/$(database)/documents/sales/$(saleId)).data == request.resource.data.saleSnapshot
+        && !existsAfter(/databases/$(database)/documents/sales/$(saleId));
+      allow update, delete: if false;
     }
 
     // ==========================================
