@@ -1,0 +1,52 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function hasPurchasesAccess() {
+      return request.auth != null
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'active'
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role
+          in ['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts'];
+    }
+
+    match /purchaseInvoices/{purchaseId}/{fileName} {
+      // Invoice documents are private to active purchasing / finance roles.
+      allow read: if hasPurchasesAccess()
+        && firestore.exists(/databases/(default)/documents/purchaseInvoices/$(purchaseId));
+
+      // Create-only uploads. No overwrite or deletion from the client.
+      allow write: if resource == null
+        && request.resource != null
+        && hasPurchasesAccess()
+        && firestore.exists(/databases/(default)/documents/purchaseInvoices/$(purchaseId))
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('application/pdf|image/jpeg|image/png|image/webp');
+    }
+
+    function hasExpenseReviewAccess() {
+      return request.auth != null
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'active'
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role
+          in ['super_admin', 'owner', 'manager', 'accounts'];
+    }
+
+    match /expenseReceipts/{expenseId}/{fileName} {
+      // Supporting receipts are private to finance and store management roles.
+      allow read: if hasExpenseReviewAccess()
+        && firestore.exists(/databases/(default)/documents/expenses/$(expenseId));
+      // Create-only receipt uploads; no overwrite or client-side deletion.
+      allow write: if resource == null
+        && request.resource != null
+        && hasExpenseReviewAccess()
+        && firestore.exists(/databases/(default)/documents/expenses/$(expenseId))
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('application/pdf|image/jpeg|image/png|image/webp');
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

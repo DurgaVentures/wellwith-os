@@ -1,0 +1,22 @@
+# Dependencies and build output
+node_modules/
+dist/
+functions/node_modules/
+functions/lib/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+functions/.env*
+functions/.secret.local
+
+# Logs and local reports
+*.log
+npm-audit.json
+firebase-debug.log
+firestore-debug.log
+
+# Operating system files
+.DS_Store
+Thumbs.db
