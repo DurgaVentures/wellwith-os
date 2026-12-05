@@ -165,6 +165,8 @@
         if (allMovements.some(m => m.data.type !== 'sales_out' && m.data.type !== 'invoice_delete_reversal')) throw new Error('Unexpected inventory movements are linked to this invoice. Inventory review is required.');
         const originals = allMovements.filter(m => m.data.type === 'sales_out');
         if (!originals.length) throw new Error('No original POS stock movements were found. Safe stock restoration cannot be proven.');
+        if (originals.length > 120) throw new Error('This invoice has too many stock movement rows for one safe atomic deletion. Ask management to review it manually.');
+        if (new Set(originals.map(m => String(m.data.batchId ?? ''))).size !== originals.length) throw new Error('The invoice has repeated movements against the same batch. Manual inventory review is required before deletion.');
         const originalIds = new Set(originals.map(m => m.id));
         if (allMovements.some(m => m.data.type === 'invoice_delete_reversal' && originalIds.has(String(m.data.reversalOfMovementId ?? '')))) throw new Error('A stock reversal already exists for this invoice.');
         const expectedByProduct = new Map<string, number>();
@@ -200,14 +202,16 @@
           if (!inventorySnap.exists() || !posSnap.exists()) throw new Error(`Batch ${refs.movement.data.batchId} is missing from the inventory or POS stock ledger.`);
           const inventory = inventorySnap.data(), pos = posSnap.data();
           const qty = Number(refs.movement.data.quantity);
+          if (String(inventory.productId ?? '') !== String(refs.movement.data.productId) || String(pos.productId ?? '') !== String(refs.movement.data.productId)) throw new Error(`Batch ${refs.movement.data.batchId} is linked to a different product.`);
           const inventoryQty = Number(inventory.remainingQty), posQty = Number(pos.remainingQty);
           if (!Number.isFinite(inventoryQty) || !Number.isFinite(posQty) || Math.abs(inventoryQty - posQty) > 0.0000001) throw new Error(`Batch ${refs.movement.data.batchId} stock ledgers do not match. Resolve the discrepancy before deletion.`);
           const next = Math.round((inventoryQty + qty) * 100000000) / 100000000;
-          const expired = Boolean(inventory.expiryDate && String(inventory.expiryDate) < new Date().toISOString().slice(0, 10));
+          const indiaToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+          const expired = Boolean(inventory.expiryDate && String(inventory.expiryDate) < indiaToday);
           const status = expired ? 'expired' : 'active';
           tx.update(refs.inventoryRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, lastSaleId: inventory.lastSaleId === selected.id ? '' : String(inventory.lastSaleId ?? ''), updatedAt: serverTimestamp(), updatedBy: uid });
           tx.update(refs.posRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, lastSaleId: pos.lastSaleId === selected.id ? '' : String(pos.lastSaleId ?? ''), updatedAt: serverTimestamp() });
-          tx.set(refs.reversalRef, { type: 'invoice_delete_reversal', batchId: String(refs.movement.data.batchId), productId: String(refs.movement.data.productId), quantity: qty, movementDate: new Date().toISOString().slice(0, 10), referenceNo: String(current.invoiceNo), sourceType: 'invoice_delete', sourceId: selected.id, reversalOfMovementId: refs.movement.id, deletionAuditId: auditRef.id, note: `Stock restored after permanent deletion of ${current.invoiceNo}`, createdAt: serverTimestamp(), createdBy: uid });
+          tx.set(refs.reversalRef, { type: 'invoice_delete_reversal', batchId: String(refs.movement.data.batchId), productId: String(refs.movement.data.productId), quantity: qty, movementDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()), referenceNo: String(current.invoiceNo), sourceType: 'invoice_delete', sourceId: selected.id, reversalOfMovementId: refs.movement.id, deletionAuditId: auditRef.id, note: `Stock restored after permanent deletion of ${current.invoiceNo}`, createdAt: serverTimestamp(), createdBy: uid });
         }
         tx.delete(saleRef);
       });
