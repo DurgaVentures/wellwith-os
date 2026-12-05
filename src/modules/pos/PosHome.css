@@ -828,3 +828,35 @@
   .pos-home-module .invoice-correction-panel .checkout-actions{display:grid;grid-template-columns:1fr 1.5fr}
   .pos-home-module .invoice-correction-panel .checkout-actions button{padding:10px 8px}
 }
+
+
+/* Invoice editing stays inside the regular POS workspace and bill panel. */
+.pos-home-module .invoice-edit-mode-banner{margin:0 0 12px;padding:12px 15px;border:1px solid #d7e7d9;border-radius:10px;background:#f1f7f1;color:#355b40;font-size:12px;line-height:1.5}
+.pos-home-module .invoice-edit-mode-banner strong{font-weight:800}
+.pos-home-module .invoice-edit-customer-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:100%}
+.pos-home-module .invoice-edit-customer-grid label{display:grid;gap:5px;min-width:0;font-size:11px;color:var(--muted)}
+.pos-home-module .invoice-edit-customer-grid input,
+.pos-home-module .invoice-edit-customer-grid textarea{width:100%;min-width:0;max-width:100%;border:1px solid var(--line);border-radius:8px;padding:10px;background:#fff;color:#203027;font:inherit;font-size:12px}
+.pos-home-module .invoice-edit-customer-grid textarea{resize:vertical;min-height:64px}
+.pos-home-module .invoice-edit-customer-grid .invoice-edit-address{grid-column:1/-1}
+.pos-home-module .invoice-edit-line{align-items:flex-start;padding:14px 0}
+.pos-home-module .invoice-edit-line .cart-line-info{flex:1;min-width:0}
+.pos-home-module .invoice-edit-line-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;max-width:420px;margin-top:10px}
+.pos-home-module .invoice-edit-line-fields label{display:grid;gap:5px;font-size:10px;color:var(--muted)}
+.pos-home-module .invoice-edit-line-fields input{width:100%;min-width:0;border:1px solid var(--line);border-radius:7px;padding:9px;background:#fff;color:#203027;font:inherit;font-size:12px}
+.pos-home-module .invoice-edit-line-fields input:disabled{background:#f3f5f3;color:#748078}
+.pos-home-module .invoice-edit-reason{display:grid;gap:6px;margin:12px 0;font-size:11px;color:var(--muted)}
+.pos-home-module .invoice-edit-reason textarea{width:100%;min-height:72px;resize:vertical;border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;font-size:12px}
+.pos-home-module .invoice-edit-actions{display:grid;grid-template-columns:.8fr 1.2fr;gap:9px;margin-top:10px}
+.pos-home-module .invoice-edit-actions button{min-height:44px;border-radius:8px;padding:10px;font-size:12px;font-weight:750}
+.pos-home-module .invoice-edit-actions .checkout-cancel{border:1px solid var(--line);background:#fff;color:#435447}
+.pos-home-module .invoice-edit-actions .checkout-confirm{border:0;background:#315d45;color:#fff}
+@media(max-width:560px){
+ .pos-home-module .invoice-edit-customer-grid{grid-template-columns:1fr}
+ .pos-home-module .invoice-edit-customer-grid .invoice-edit-address{grid-column:auto}
+ .pos-home-module .invoice-edit-line-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .pos-home-module .invoice-edit-actions{grid-template-columns:.8fr 1.2fr}
+}
+
+.pos-home-module .pos-layout.invoice-edit-layout{grid-template-columns:minmax(0,1fr)}
+.pos-home-module .invoice-edit-mode-banner{grid-column:1/-1}
