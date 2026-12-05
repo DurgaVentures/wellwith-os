@@ -1,7 +1,7 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, getDoc, getDocs, limit, orderBy, query, doc, runTransaction, serverTimestamp } from 'firebase/firestore';
+  import { collection, getDoc, getDocs, limit, orderBy, query, where, doc, runTransaction, serverTimestamp } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
 
   type SaleItem = {
@@ -31,6 +31,12 @@
   let showDetails = $state(false);
   let showMobileFilters = $state(false);
   let canEditInvoices = $state(false);
+  let canDeleteInvoices = $state(false);
+  let showDeleteConfirm = $state(false);
+  let deleteReason = $state('');
+  let deletingInvoice = $state(false);
+  let deleteError = $state('');
+  let deleteNotice = $state('');
 
   const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value || 0);
   const timestampDate = (value: unknown): Date | null => {
@@ -76,6 +82,7 @@
       authorized = true;
       const role = String(profile.data().role ?? '').trim().toLowerCase();
       canEditInvoices = ['super_admin', 'owner', 'manager'].includes(role);
+      canDeleteInvoices = role === 'super_admin';
       const snapshot = await Promise.race([
         getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'desc'), limit(500))),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Sales Register is taking too long to connect to Firestore. Check your internet connection and Firestore status, then press Refresh.')), 15000))
@@ -116,6 +123,100 @@
   function openDetails(sale: Sale) { selectedSale = sale; showDetails = true; }
   function closeDetails() { showDetails = false; selectedSale = null; }
   function beginEditInvoice() { if (!selectedSale || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
+  function openPermanentDelete() { if (!selectedSale || !canDeleteInvoices) return; deleteReason = ''; deleteError = ''; showDeleteConfirm = true; }
+  function closePermanentDelete() { if (deletingInvoice) return; showDeleteConfirm = false; deleteReason = ''; deleteError = ''; }
+
+  async function permanentlyDeleteInvoice() {
+    const selected = selectedSale;
+    if (!selected || !db || !auth?.currentUser || !canDeleteInvoices || deletingInvoice) return;
+    if (deleteReason.trim().length < 8) { deleteError = 'Enter a reason of at least 8 characters.'; return; }
+    deletingInvoice = true; deleteError = '';
+    try {
+      const uid = auth.currentUser.uid;
+      const saleRef = doc(db, 'sales', selected.id);
+      const auditRef = doc(db, 'salesDeletionAudits', selected.id);
+      const dispatchRef = doc(db, 'dispatchOrders', selected.id);
+      const movementQuery = query(collection(db, 'inventoryMovements'), where('sourceId', '==', selected.id));
+      const receiptQuery = query(collection(db, 'customerReceipts'), where('saleId', '==', selected.id));
+      const returnQuery = query(collection(db, 'salesReturns'), where('saleId', '==', selected.id));
+      const creditQuery = query(collection(db, 'customerCreditNotes'), where('saleId', '==', selected.id));
+      const progressQuery = query(collection(db, 'salesReturnProgress'), where('saleId', '==', selected.id));
+      await runTransaction(db, async tx => {
+        const [saleSnap, auditSnap, dispatchSnap, movementSnap, receiptSnap, returnSnap, creditSnap, progressSnap] = await Promise.all([
+          tx.get(saleRef), tx.get(auditRef), tx.get(dispatchRef), tx.get(movementQuery),
+          tx.get(receiptQuery), tx.get(returnQuery), tx.get(creditQuery), tx.get(progressQuery)
+        ]);
+        if (!saleSnap.exists()) throw new Error('Invoice no longer exists. Refresh the Sales Register.');
+        if (auditSnap.exists()) throw new Error('A permanent-deletion audit already exists for this invoice.');
+        const current = saleSnap.data();
+        if (String(current.invoiceNo ?? '') !== selected.invoiceNo || current.status !== 'completed') throw new Error('Only the original completed invoice can be permanently deleted.');
+        const mode = String(current.paymentMode ?? '').toLowerCase();
+        const paid = Number(current.paidAmount ?? 0);
+        if (!['credit', 'cod'].includes(mode) || paid !== 0 || !['unpaid', ''].includes(String(current.paymentStatus ?? 'unpaid').toLowerCase())) {
+          throw new Error('This invoice is not an unpaid Credit/COD invoice. Paid or payment-uncertain invoices cannot be permanently deleted.');
+        }
+        if (current.lastReceiptId || receiptSnap.size > 0 || Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId || current.lastSalesReturnId || returnSnap.size > 0 || creditSnap.size > 0 || progressSnap.size > 0) {
+          throw new Error('This invoice has payment, return or credit-note history. Use the formal adjustment workflow instead.');
+        }
+        if (dispatchSnap.exists()) throw new Error('A dispatch record exists for this invoice. Cancel or reconcile dispatch first.');
+        if (current.sourceLeadId || current.sourceLeadCampaignId) throw new Error('This invoice is linked to CRM attribution. It cannot be deleted automatically.');
+        const allMovements = movementSnap.docs.map(d => ({ id: d.id, ref: d.ref, data: d.data() }));
+        if (allMovements.some(m => m.data.type !== 'sales_out' && m.data.type !== 'invoice_delete_reversal')) throw new Error('Unexpected inventory movements are linked to this invoice. Inventory review is required.');
+        const originals = allMovements.filter(m => m.data.type === 'sales_out');
+        if (!originals.length) throw new Error('No original POS stock movements were found. Safe stock restoration cannot be proven.');
+        const originalIds = new Set(originals.map(m => m.id));
+        if (allMovements.some(m => m.data.type === 'invoice_delete_reversal' && originalIds.has(String(m.data.reversalOfMovementId ?? '')))) throw new Error('A stock reversal already exists for this invoice.');
+        const expectedByProduct = new Map<string, number>();
+        for (const item of Array.isArray(current.items) ? current.items : []) {
+          const productId = String(item.productId ?? '');
+          const quantity = Number(item.stockQuantity ?? item.quantity ?? 0);
+          if (!productId || !Number.isFinite(quantity) || quantity <= 0) throw new Error('Invoice item stock details are incomplete. Safe stock restoration cannot be proven.');
+          expectedByProduct.set(productId, (expectedByProduct.get(productId) ?? 0) + quantity);
+        }
+        const movedByProduct = new Map<string, number>();
+        for (const movement of originals) {
+          const data = movement.data;
+          const productId = String(data.productId ?? '');
+          const quantity = Number(data.quantity ?? 0);
+          if (data.sourceId !== selected.id || data.sourceType !== 'pos_sale' || data.referenceNo !== selected.invoiceNo || !String(data.batchId ?? '') || !productId || !Number.isFinite(quantity) || quantity <= 0) {
+            throw new Error(`Stock movement ${movement.id} is incomplete or does not match this invoice.`);
+          }
+          movedByProduct.set(productId, (movedByProduct.get(productId) ?? 0) + quantity);
+        }
+        for (const [productId, expected] of expectedByProduct) {
+          if (Math.abs((movedByProduct.get(productId) ?? 0) - expected) > 0.0000001) throw new Error(`Stock movement quantity for product ${productId} does not match the invoice. Manual inventory review is required.`);
+        }
+        for (const productId of movedByProduct.keys()) if (!expectedByProduct.has(productId)) throw new Error(`Unexpected stock movement for product ${productId}.`);
+        const batchRefs = originals.map(m => ({ movement: m, inventoryRef: doc(db, 'inventoryBatches', String(m.data.batchId)), posRef: doc(db, 'posStockBatches', String(m.data.batchId)), reversalRef: doc(collection(db, 'inventoryMovements')) }));
+        const batchSnaps = await Promise.all(batchRefs.flatMap(refs => [tx.get(refs.inventoryRef), tx.get(refs.posRef)]));
+        const reversalIds = batchRefs.map(refs => refs.reversalRef.id);
+        const sourceMovements = batchRefs.map((refs, index) => ({ sourceMovementId: refs.movement.id, reversalMovementId: refs.reversalRef.id, batchId: String(refs.movement.data.batchId), productId: String(refs.movement.data.productId), quantity: Number(refs.movement.data.quantity) }));
+        tx.set(auditRef, { saleId: selected.id, invoiceNo: String(current.invoiceNo), reason: deleteReason.trim(), saleSnapshot: current, sourceMovements, sourceMovementIds: sourceMovements.map(m => m.sourceMovementId), reversalMovementIds: reversalIds, stockRestored: true, createdAt: serverTimestamp(), createdBy: uid });
+        for (let i = 0; i < batchRefs.length; i++) {
+          const refs = batchRefs[i];
+          const inventorySnap = batchSnaps[i * 2];
+          const posSnap = batchSnaps[i * 2 + 1];
+          if (!inventorySnap.exists() || !posSnap.exists()) throw new Error(`Batch ${refs.movement.data.batchId} is missing from the inventory or POS stock ledger.`);
+          const inventory = inventorySnap.data(), pos = posSnap.data();
+          const qty = Number(refs.movement.data.quantity);
+          const inventoryQty = Number(inventory.remainingQty), posQty = Number(pos.remainingQty);
+          if (!Number.isFinite(inventoryQty) || !Number.isFinite(posQty) || Math.abs(inventoryQty - posQty) > 0.0000001) throw new Error(`Batch ${refs.movement.data.batchId} stock ledgers do not match. Resolve the discrepancy before deletion.`);
+          const next = Math.round((inventoryQty + qty) * 100000000) / 100000000;
+          const expired = Boolean(inventory.expiryDate && String(inventory.expiryDate) < new Date().toISOString().slice(0, 10));
+          const status = expired ? 'expired' : 'active';
+          tx.update(refs.inventoryRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, updatedAt: serverTimestamp(), updatedBy: uid });
+          tx.update(refs.posRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, updatedAt: serverTimestamp() });
+          tx.set(refs.reversalRef, { type: 'invoice_delete_reversal', batchId: String(refs.movement.data.batchId), productId: String(refs.movement.data.productId), quantity: qty, movementDate: new Date().toISOString().slice(0, 10), referenceNo: String(current.invoiceNo), sourceType: 'invoice_delete', sourceId: selected.id, reversalOfMovementId: refs.movement.id, deletionAuditId: auditRef.id, note: `Stock restored after permanent deletion of ${current.invoiceNo}`, createdAt: serverTimestamp(), createdBy: uid });
+        }
+        tx.delete(saleRef);
+      });
+      showDeleteConfirm = false; showDetails = false; selectedSale = null; deleteReason = '';
+      deleteNotice = `Invoice ${selected.invoiceNo} permanently deleted. Its invoice number remains consumed and stock was restored to the original batches.`;
+      await loadSales();
+    } catch (e) {
+      deleteError = e instanceof Error ? e.message : 'Unable to permanently delete this invoice.';
+    } finally { deletingInvoice = false; }
+  }
   function clearFilters() { searchText = ''; channelFilter = 'all'; paymentFilter = 'all'; statusFilter = 'all'; fromDate = ''; toDate = ''; }
   function csvCell(value: unknown) { return `"${String(value ?? '').replace(/"/g, '""')}"`; }
   function exportCsv() {
@@ -144,6 +245,7 @@
 </div>
 
 {#if error}<div class="sr-message error">{error}</div>{/if}
+{#if deleteNotice}<div class="sr-message success">{deleteNotice}</div>{/if}
 {#if authorized}
   <div class="sr-metrics">
     <div class="sr-metric"><span>Invoices shown</span><strong>{filteredSales.length}</strong></div>
@@ -220,7 +322,7 @@
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
     <dialog class="sr-drawer" open aria-label="Sale details">
       <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button" onclick={closeDetails}>Close</button></div>
-      {#if canEditInvoices}<div class="invoice-edit-toolbar"><button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button></div>{/if}
+      {#if canEditInvoices || (canDeleteInvoices && selectedSale.status === 'completed')}<div class="invoice-edit-toolbar">{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>{/if}
       <div class="drawer-meta"><div><span>Customer</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Mobile</span><strong>{selectedSale.customerMobile || '—'}</strong></div><div><span>Channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Payment</span><strong>{selectedSale.paymentMode}</strong></div><div><span>Status</span><strong>{selectedSale.status}</strong></div></div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
         <section class="terminal-detail" aria-label="Card terminal payment details">
@@ -245,13 +347,27 @@
         {#each selectedSale.items as item, i (`${item.productId}-${i}`)}<tr><td>{item.productName}</td><td>{item.sku}</td><td>{item.quantity} {item.unit}</td><td>{money(Number(item.unitPrice ?? 0))}</td><td class="amount">{money(Number(item.lineTotal ?? 0))}</td></tr>{/each}
       </tbody></table></div>
       <div class="drawer-total"><span>Total</span><strong>{money(selectedSale.total)}</strong></div>
-      <p class="drawer-note">This screen is read-only. Cancellations, refunds and stock reversals will be handled through controlled workflows in a later release.</p>
+      <p class="drawer-note">Permanent deletion is restricted to unpaid Credit/COD invoices with fully traceable stock movements and no linked payment, return, credit-note, CRM or dispatch records. The invoice number is never reused.</p>
+    </dialog>
+  </div>
+{/if}
+
+{#if showDeleteConfirm && selectedSale}
+  <div class="sr-overlay sr-delete-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closePermanentDelete(); }}>
+    <dialog class="sr-drawer sr-delete-dialog" open aria-label="Confirm permanent invoice deletion">
+      <div class="drawer-head"><div><p class="eyebrow">IRREVERSIBLE ACTION</p><h2>Delete {selectedSale.invoiceNo} permanently?</h2></div><button class="close-button" onclick={closePermanentDelete} disabled={deletingInvoice}>Close</button></div>
+      <p>This permanently removes the sales invoice document. The system will first verify that it is unpaid Credit/COD, has no linked receipts, returns, credit notes, CRM attribution or dispatch record, and has complete original stock movements.</p>
+      <div class="drawer-meta"><div><span>Customer</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Invoice total</span><strong>{money(selectedSale.total)}</strong></div><div><span>Channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Invoice number</span><strong>{selectedSale.invoiceNo} (will not be reused)</strong></div></div>
+      <label class="delete-reason-label">Reason for permanent deletion<textarea rows="3" bind:value={deleteReason} placeholder="Example: Wrong sales channel selected; invoice recreated under the correct channel."></textarea></label>
+      {#if deleteError}<div class="sr-message error">{deleteError}</div>{/if}
+      <div class="invoice-edit-toolbar"><button class="close-button" onclick={closePermanentDelete} disabled={deletingInvoice}>Cancel</button><button class="invoice-delete-button" onclick={permanentlyDeleteInvoice} disabled={deletingInvoice}>{deletingInvoice ? 'Checking and restoring stock…' : 'Confirm permanent deletion'}</button></div>
     </dialog>
   </div>
 {/if}
 
 <style>
   .terminal-detail{margin:8px 0 18px;padding:14px;border:1px solid #e4eae4;border-radius:10px;background:#f8faf7}.terminal-detail-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}.terminal-detail-head h3{margin:2px 0 0}.terminal-status{display:inline-flex;padding:5px 8px;border-radius:20px;background:#eaf2eb;color:#315d45;font-size:9px;font-weight:700}.terminal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.terminal-grid span,.terminal-grid strong{display:block}.terminal-grid span{font-size:9px;color:#849087;margin-bottom:4px}.terminal-grid strong{font-size:11px;color:#2c3b31;overflow-wrap:anywhere}.terminal-ref{user-select:text}.terminal-disclaimer{margin:12px 0 0;padding-top:9px;border-top:1px solid #e5ebe4;color:#7a857d;font-size:9px;line-height:1.5}
+  .invoice-delete-button{border:1px solid #e5b9b9;background:#fff4f4;color:#9b2c2c;border-radius:8px;padding:9px 12px;font-size:11px;font-weight:700;cursor:pointer}.invoice-delete-button:disabled{opacity:.55;cursor:not-allowed}.delete-reason-label{display:grid;gap:7px;margin:18px 0;font-size:11px;font-weight:700;color:#526158}.delete-reason-label textarea{width:100%;border:1px solid #dce5dc;border-radius:8px;padding:10px;font:12px inherit;resize:vertical}.sr-delete-dialog{max-width:640px}.sr-delete-dialog>p{font-size:12px;line-height:1.6;color:#647168}
   .refresh-button,.export-button,.subtle-button,.view-button,.close-button{border:1px solid #e4eae4;border-radius:8px;background:#fff;color:#315d45;padding:10px 13px;font-size:11px;font-weight:700}.refresh-button:disabled,.export-button:disabled{opacity:.5;cursor:not-allowed}
   .sr-message{padding:12px 14px;border-radius:8px;font-size:12px;margin-bottom:14px}.sr-message.error{background:#fff0ed;color:#b44532}
   .sr-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:15px}.sr-metric{background:#fff;border:1px solid #e8ece7;border-radius:10px;padding:15px}.sr-metric span{display:block;font-size:10px;color:#7a857d}.sr-metric strong{display:block;font:800 22px Manrope;margin-top:10px;overflow-wrap:anywhere}
