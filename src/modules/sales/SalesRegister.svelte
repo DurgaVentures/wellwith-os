@@ -131,21 +131,24 @@
     const selected = selectedSale;
     if (!selected || !db || !auth?.currentUser || !canDeleteInvoices || deletingInvoice) return;
     if (deleteReason.trim().length < 8) { deleteError = 'Enter a reason of at least 8 characters.'; return; }
+    const firestore = db;
     deletingInvoice = true; deleteError = '';
     try {
       const uid = auth.currentUser.uid;
-      const saleRef = doc(db, 'sales', selected.id);
-      const auditRef = doc(db, 'salesDeletionAudits', selected.id);
-      const dispatchRef = doc(db, 'dispatchOrders', selected.id);
-      const movementQuery = query(collection(db, 'inventoryMovements'), where('sourceId', '==', selected.id));
-      const receiptQuery = query(collection(db, 'customerReceipts'), where('saleId', '==', selected.id));
-      const returnQuery = query(collection(db, 'salesReturns'), where('saleId', '==', selected.id));
-      const creditQuery = query(collection(db, 'customerCreditNotes'), where('saleId', '==', selected.id));
-      const progressQuery = query(collection(db, 'salesReturnProgress'), where('saleId', '==', selected.id));
-      await runTransaction(db, async tx => {
-        const [saleSnap, auditSnap, dispatchSnap, movementSnap, receiptSnap, returnSnap, creditSnap, progressSnap] = await Promise.all([
-          tx.get(saleRef), tx.get(auditRef), tx.get(dispatchRef), tx.get(movementQuery),
-          tx.get(receiptQuery), tx.get(returnQuery), tx.get(creditQuery), tx.get(progressQuery)
+      const saleRef = doc(firestore, 'sales', selected.id);
+      const auditRef = doc(firestore, 'salesDeletionAudits', selected.id);
+      const dispatchRef = doc(firestore, 'dispatchOrders', selected.id);
+      const movementQuery = query(collection(firestore, 'inventoryMovements'), where('sourceId', '==', selected.id));
+      const receiptQuery = query(collection(firestore, 'customerReceipts'), where('saleId', '==', selected.id));
+      const returnQuery = query(collection(firestore, 'salesReturns'), where('saleId', '==', selected.id));
+      const creditQuery = query(collection(firestore, 'customerCreditNotes'), where('saleId', '==', selected.id));
+      const progressQuery = query(collection(firestore, 'salesReturnProgress'), where('saleId', '==', selected.id));
+      const [movementSnap, receiptSnap, returnSnap, creditSnap, progressSnap] = await Promise.all([
+        getDocs(movementQuery), getDocs(receiptQuery), getDocs(returnQuery), getDocs(creditQuery), getDocs(progressQuery)
+      ]);
+      await runTransaction(firestore, async tx => {
+        const [saleSnap, auditSnap, dispatchSnap] = await Promise.all([
+          tx.get(saleRef), tx.get(auditRef), tx.get(dispatchRef)
         ]);
         if (!saleSnap.exists()) throw new Error('Invoice no longer exists. Refresh the Sales Register.');
         if (auditSnap.exists()) throw new Error('A permanent-deletion audit already exists for this invoice.');
@@ -190,7 +193,7 @@
           if (Math.abs((movedByProduct.get(productId) ?? 0) - expected) > 0.0000001) throw new Error(`Stock movement quantity for product ${productId} does not match the invoice. Manual inventory review is required.`);
         }
         for (const productId of movedByProduct.keys()) if (!expectedByProduct.has(productId)) throw new Error(`Unexpected stock movement for product ${productId}.`);
-        const batchRefs = originals.map(m => ({ movement: m, inventoryRef: doc(db, 'inventoryBatches', String(m.data.batchId)), posRef: doc(db, 'posStockBatches', String(m.data.batchId)), reversalRef: doc(collection(db, 'inventoryMovements')) }));
+        const batchRefs = originals.map(m => ({ movement: m, inventoryRef: doc(firestore, 'inventoryBatches', String(m.data.batchId)), posRef: doc(firestore, 'posStockBatches', String(m.data.batchId)), reversalRef: doc(collection(firestore, 'inventoryMovements')) }));
         const batchSnaps = await Promise.all(batchRefs.flatMap(refs => [tx.get(refs.inventoryRef), tx.get(refs.posRef)]));
         const reversalIds = batchRefs.map(refs => refs.reversalRef.id);
         const sourceMovements = batchRefs.map((refs, index) => ({ sourceMovementId: refs.movement.id, reversalMovementId: refs.reversalRef.id, batchId: String(refs.movement.data.batchId), productId: String(refs.movement.data.productId), quantity: Number(refs.movement.data.quantity) }));
