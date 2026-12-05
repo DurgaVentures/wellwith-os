@@ -783,6 +783,9 @@ service cloud.firestore {
           && history.invoiceNo == resource.data.invoiceNo
           && history.createdBy == request.auth.uid
           && history.reason is string && history.reason.size() >= 8
+          && history.before.channel == resource.data.get('channel', 'store')
+          && history.after.channel == request.resource.data.channel
+          && request.resource.data.channel in ['store','b2b','online','exhibition']
           && history.before.total == resource.data.get('total', 0)
           && history.before.items == resource.data.get('items', [])
           && history.after.total == request.resource.data.total
@@ -791,7 +794,7 @@ service cloud.firestore {
           && request.resource.data.createdBy == resource.data.createdBy
           && request.resource.data.status == resource.data.status
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'customerName','customerMobile','customerAddress','customerState',
+            'channel','customerName','customerMobile','customerAddress','customerState',
             'customerStateCode','customerGstin','items','subtotal','total',
             'gstSnapshot','balanceDue','netBalanceDue','paymentStatus',
             'lastEditHistoryId','updatedAt','updatedBy'
