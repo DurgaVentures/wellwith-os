@@ -1110,6 +1110,29 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   import './PosHome.css';
 </script>
 <div class="pos-home-module">
+{#if editingExistingInvoice && invoiceEditSale}
+<section class="pos-panel">
+  <div class="pos-panel-heading"><div><p class="eyebrow">POINT OF SALE · INVOICE CORRECTION</p><h1>Edit {invoiceEditSale.invoiceNo}</h1><p class="muted">Correct the original invoice. This will not create a new sale or deduct stock again.</p></div><button type="button" class="checkout-close" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Close</button></div>
+  {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
+  <div class="checkout-payment-card"><strong>Payment: {invoiceEditSale.paymentMode}</strong><p>Invoice number, payment records, product quantities and stock movements are locked. Paid invoices cannot have price/GST or place-of-supply changes.</p></div>
+  <div class="cart-adjustments">
+    <label>Sales channel<select bind:value={invoiceEditChannel}><option value="store">Store</option><option value="online">Online / D2C</option><option value="b2b">B2B</option><option value="exhibition">Exhibition</option></select></label>
+    <label>Customer name<input bind:value={invoiceEditCustomerName}/></label><label>Mobile<input bind:value={invoiceEditCustomerMobile} inputmode="tel"/></label>
+    <label>Address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
+    <div class="invoice-edit-grid"><label>State<input bind:value={invoiceEditCustomerState}/></label><label>State code<input bind:value={invoiceEditCustomerStateCode}/></label></div>
+    <label>GSTIN<input bind:value={invoiceEditCustomerGstin}/></label>
+  </div>
+  <h2>Invoice items</h2>
+  {#each invoiceEditItems as item}
+    <div class="cart-row"><div class="cart-line-info"><strong>{item.productName ?? item.sku ?? item.productId}</strong><small>Quantity locked: {item.quantity}</small>
+      <div class="invoice-edit-grid"><label>Unit price (₹)<input type="number" min="0" step="0.01" bind:value={item.unitPrice} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label><label>GST %<input type="number" min="0" max="100" step="0.01" bind:value={item.gstRate} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label></div>
+      <small>Line total: {money(Number(item.quantity)*Number(item.unitPrice))}</small></div></div>
+  {/each}
+  <div class="cart-total"><span>Revised total</span><strong>{money(invoiceEditItems.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unitPrice),0))}</strong></div>
+  <label>Reason for correction<textarea bind:value={invoiceEditReason} rows="3" placeholder="Minimum 8 characters"/></label>
+  <div class="checkout-actions"><button type="button" class="checkout-cancel" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Cancel</button><button type="button" class="checkout-confirm" onclick={saveExistingInvoiceEdit} disabled={invoiceEditSaving}>{invoiceEditSaving?'Saving…':'Save invoice correction'}</button></div>
+</section>
+{:else}
 <div class="pos-page">
   <div class="pos-heading-row">
     <div class="pos-title"><span class="pos-title-icon">🛒</span><div><h1>POS <small>Quick Billing</small></h1><p>Fast checkout · Live stock · Automatic FEFO deduction</p></div></div>
@@ -1432,30 +1455,6 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     </section>
   </div>
 {/if}
-{#if editingExistingInvoice && invoiceEditSale}
-<section class="pos-panel">
-  <div class="pos-panel-heading"><div><p class="eyebrow">POINT OF SALE · INVOICE CORRECTION</p><h1>Edit {invoiceEditSale.invoiceNo}</h1><p class="muted">Correct the original invoice. This will not create a new sale or deduct stock again.</p></div><button type="button" class="checkout-close" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Close</button></div>
-  {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
-  <div class="checkout-payment-card"><strong>Payment: {invoiceEditSale.paymentMode}</strong><p>Invoice number, payment records, product quantities and stock movements are locked. Paid invoices cannot have price/GST or place-of-supply changes.</p></div>
-  <div class="cart-adjustments">
-    <label>Sales channel<select bind:value={invoiceEditChannel}><option value="store">Store</option><option value="online">Online / D2C</option><option value="b2b">B2B</option><option value="exhibition">Exhibition</option></select></label>
-    <label>Customer name<input bind:value={invoiceEditCustomerName}/></label><label>Mobile<input bind:value={invoiceEditCustomerMobile} inputmode="tel"/></label>
-    <label>Address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
-    <div class="invoice-edit-grid"><label>State<input bind:value={invoiceEditCustomerState}/></label><label>State code<input bind:value={invoiceEditCustomerStateCode}/></label></div>
-    <label>GSTIN<input bind:value={invoiceEditCustomerGstin}/></label>
-  </div>
-  <h2>Invoice items</h2>
-  {#each invoiceEditItems as item}
-    <div class="cart-row"><div class="cart-line-info"><strong>{item.productName ?? item.sku ?? item.productId}</strong><small>Quantity locked: {item.quantity}</small>
-      <div class="invoice-edit-grid"><label>Unit price (₹)<input type="number" min="0" step="0.01" bind:value={item.unitPrice} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label><label>GST %<input type="number" min="0" max="100" step="0.01" bind:value={item.gstRate} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label></div>
-      <small>Line total: {money(Number(item.quantity)*Number(item.unitPrice))}</small></div></div>
-  {/each}
-  <div class="cart-total"><span>Revised total</span><strong>{money(invoiceEditItems.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unitPrice),0))}</strong></div>
-  <label>Reason for correction<textarea bind:value={invoiceEditReason} rows="3" placeholder="Minimum 8 characters"/></label>
-  <div class="checkout-actions"><button type="button" class="checkout-cancel" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Cancel</button><button type="button" class="checkout-confirm" onclick={saveExistingInvoiceEdit} disabled={invoiceEditSaving}>{invoiceEditSaving?'Saving…':'Save invoice correction'}</button></div>
-</section>
-{:else}
 </div>
 {/if}
-</div>
 </div>
