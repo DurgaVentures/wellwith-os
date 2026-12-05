@@ -1110,51 +1110,52 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   import './PosHome.css';
 </script>
 <div class="pos-home-module">
-{#if editingExistingInvoice && invoiceEditSale}
-<section class="pos-panel invoice-correction-panel">
-  <div class="pos-panel-heading"><div><p class="eyebrow">POINT OF SALE · INVOICE CORRECTION</p><h1>Edit {invoiceEditSale.invoiceNo}</h1><p class="muted">Correct the original invoice. This will not create a new sale or deduct stock again.</p></div><button type="button" class="checkout-close" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Close</button></div>
-  {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
-  <div class="checkout-payment-card"><strong>Payment: {invoiceEditSale.paymentMode}</strong><p>Invoice number, payment records, product quantities and stock movements are locked. Paid invoices cannot have price/GST or place-of-supply changes.</p></div>
-  <div class="cart-adjustments">
-    <label>Sales channel<select bind:value={invoiceEditChannel}><option value="store">Store</option><option value="online">Online / D2C</option><option value="b2b">B2B</option><option value="exhibition">Exhibition</option></select></label>
-    <label>Customer name<input bind:value={invoiceEditCustomerName}/></label><label>Mobile<input bind:value={invoiceEditCustomerMobile} inputmode="tel"/></label>
-    <label>Address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
-    <div class="invoice-edit-grid"><label>State<input bind:value={invoiceEditCustomerState}/></label><label>State code<input bind:value={invoiceEditCustomerStateCode}/></label></div>
-    <label>GSTIN<input bind:value={invoiceEditCustomerGstin}/></label>
-  </div>
-  <h2>Invoice items</h2>
-  {#each invoiceEditItems as item}
-    <div class="cart-row"><div class="cart-line-info"><strong>{item.productName ?? item.sku ?? item.productId}</strong><small>Quantity locked: {item.quantity}</small>
-      <div class="invoice-edit-grid"><label>Unit price (₹)<input type="number" min="0" step="0.01" bind:value={item.unitPrice} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label><label>GST %<input type="number" min="0" max="100" step="0.01" bind:value={item.gstRate} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label></div>
-      <small>Line total: {money(Number(item.quantity)*Number(item.unitPrice))}</small></div></div>
-  {/each}
-  <div class="cart-total"><span>Revised total</span><strong>{money(invoiceEditItems.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unitPrice),0))}</strong></div>
-  <label>Reason for correction<textarea bind:value={invoiceEditReason} rows="3" placeholder="Minimum 8 characters"/></label>
-  <div class="checkout-actions"><button type="button" class="checkout-cancel" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Cancel</button><button type="button" class="checkout-confirm" onclick={saveExistingInvoiceEdit} disabled={invoiceEditSaving}>{invoiceEditSaving?'Saving…':'Save invoice correction'}</button></div>
-</section>
-{:else}
 <div class="pos-page">
   <div class="pos-heading-row">
-    <div class="pos-title"><span class="pos-title-icon">🛒</span><div><h1>POS <small>Quick Billing</small></h1><p>Fast checkout · Live stock · Automatic FEFO deduction</p></div></div>
+    <div class="pos-title"><span class="pos-title-icon">🛒</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick Billing'}</small></h1><p>{editingExistingInvoice ? 'Correct this original invoice using the standard POS workspace.' : 'Fast checkout · Live stock · Automatic FEFO deduction'}</p></div></div>
     <div class="pos-heading-meta"><span>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</span><span>{loading ? 'Loading catalogue…' : `${products.length} active products`}</span></div>
   </div>
 
+{#if editingExistingInvoice && invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
 {#if error}<div class="pos-message error">{error}</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
 
+{#if editingExistingInvoice && invoiceEditSale}
+<div class="pos-message success invoice-edit-mode-banner"><strong>Invoice correction mode</strong> · Payment: {invoiceEditSale.paymentMode}. Invoice number, payment records, quantities and stock movements are locked. Changes update the original invoice only.</div>
+{/if}
 <div class="pos-channel-bar panel">
   <div class="channel-field"><span>Sales channel</span>
-    <div class="channel-switch" role="group" aria-label="Sales channel">
+    {#if editingExistingInvoice}
+      <div class="channel-switch" role="group" aria-label="Corrected sales channel">
+        {#each [{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'b2b',label:'B2B'},{value:'exhibition',label:'Exhibition'}] as option}
+          <button type="button" class:active={invoiceEditChannel===option.value} onclick={()=>invoiceEditChannel=option.value}>{option.label}</button>
+        {/each}
+      </div>
+    {:else}
+      <div class="channel-switch" role="group" aria-label="Sales channel">
         <button type="button" class:active={channel === 'store'} onclick={() => changeChannel('store')}>▣ <span>Store</span></button>
         <button type="button" class:active={channel === 'online'} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
         <button type="button" class:active={channel === 'b2b'} onclick={() => changeChannel('b2b')}>▣ <span>B2B</span></button>
         <button type="button" class:active={channel === 'exhibition'} disabled={!activeExhibition} onclick={() => changeChannel('exhibition')}>⌂ <span>Exhibition</span></button>
-    </div>
+      </div>
+    {/if}
   </div>
   {#if paymentMode === 'Credit'}
     <label>Credit due date<input type="date" bind:value={creditDueDate} min={today} /></label>
   {/if}
   <section class="customer-card">
+  <div class="customer-card-heading"><span>♙</span><div><strong>{editingExistingInvoice ? 'Invoice customer details' : 'Customer'}</strong><small>{editingExistingInvoice ? 'Correct the customer information on this invoice' : 'Search an existing customer or add walk-in details'}</small></div></div>
+  {#if editingExistingInvoice}
+    <div class="manual-customer invoice-edit-customer-grid">
+      <label>Customer name<input bind:value={invoiceEditCustomerName}/></label>
+      <label>Mobile<input bind:value={invoiceEditCustomerMobile} inputmode="tel"/></label>
+      <label class="invoice-edit-address">Address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
+      <label>State<input bind:value={invoiceEditCustomerState}/></label>
+      <label>State code<input bind:value={invoiceEditCustomerStateCode}/></label>
+      <label>GSTIN<input bind:value={invoiceEditCustomerGstin}/></label>
+    </div>
+  {:else}
+
   <div class="customer-card-heading"><span>♙</span><div><strong>Customer</strong><small>Search an existing customer or add walk-in details</small></div></div>
   <label class="customer-search-label">Find existing customer
     <input bind:value={customerSearch} placeholder="Search name or mobile…" disabled={!!selectedCustomerId || !!selectedCrmLeadId} />
@@ -1179,6 +1180,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {/each}
       {#if matchingCustomers.length===0 && matchingCrmLeads.length===0}<p>No matching customer or CRM lead found. Check the name/mobile or create the enquiry in CRM.</p>{/if}
     </div>
+  {/if}
+
   {/if}
   </section>
 </div>
@@ -1226,6 +1229,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 {/if}
 
 <div class="pos-layout">
+  {#if !editingExistingInvoice}
   <section class="panel product-panel">
     <div class="panel-title"><div><h2>Select products</h2><p>Only active products with saleable batch stock are shown.</p></div></div>
     <div class="product-search-row">
@@ -1263,7 +1267,30 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <div class="pos-footnote">Prices are read from Product Master for the selected sales channel. Products with no available stock cannot be added.</div>
   </section>
 
+  {/if}
   <section class="panel cart-panel">
+    {#if editingExistingInvoice && invoiceEditSale}
+      <div class="panel-title"><div><h2>Invoice items</h2><p>Original products and quantities · edit prices and GST where permitted</p></div><span class="tag">{invoiceEditItems.length} lines</span></div>
+      {#each invoiceEditItems as item,index}
+        <div class="cart-row invoice-edit-line">
+          <div class="cart-line-info"><strong>{item.productName ?? item.sku ?? item.productId}</strong><small>Quantity locked: {item.quantity} · Original unit: {item.unit ?? item.saleUnit ?? 'unit'}</small>
+            <div class="invoice-edit-line-fields">
+              <label>Unit price (₹)<input type="number" min="0" step="0.01" bind:value={item.unitPrice} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label>
+              <label>GST %<input type="number" min="0" max="100" step="0.01" bind:value={item.gstRate} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label>
+            </div>
+          </div>
+          <strong>{money(Number(item.quantity)*Number(item.unitPrice))}</strong>
+        </div>
+      {/each}
+      <div class="cart-adjustments">
+        <div class="cart-total"><span>Revised invoice total</span><strong>{money(invoiceEditItems.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unitPrice),0))}</strong></div>
+      </div>
+      <label class="invoice-edit-reason">Reason for correction<textarea bind:value={invoiceEditReason} rows="3" placeholder="Explain why this invoice is being corrected (minimum 8 characters)"></textarea></label>
+      <div class="invoice-edit-actions">
+        <button type="button" class="checkout-cancel" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Cancel</button>
+        <button type="button" class="checkout-confirm" onclick={saveExistingInvoiceEdit} disabled={invoiceEditSaving}>{invoiceEditSaving?'Saving…':'Save invoice correction'}</button>
+      </div>
+    {:else}
     <div class="panel-title"><div><h2>Current bill</h2><p>{channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? `Exhibition sale · ${activeExhibition?.name ?? ''}` : 'Online / D2C sale'}</p></div><span class="tag">{cartUnits} units</span></div>
     {#if cart.length === 0}
       <div class="cart-empty">Add products to begin a bill.</div>
@@ -1299,10 +1326,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <button class="primary-button" onclick={openCheckout} disabled={saving || loading || !authorized || cart.length === 0}>Review bill &amp; payment</button>
     {#if lastInvoice}<p class="last-invoice">Last completed invoice: <strong>{lastInvoice}</strong></p>{/if}
     <p class="prototype-note">Sale record, batch deductions and movement history are committed in one Firestore transaction. No payment gateway is connected.</p>
+    {/if}
   </section>
 </div>
 
-{#if cart.length > 0 && !checkoutOpen && !mobileCartOpen}
+{#if !editingExistingInvoice && cart.length > 0 && !checkoutOpen && !mobileCartOpen}
   <div class="mobile-bill-bar" aria-live="polite">
     <button type="button" class="mobile-cart-peek" onclick={() => mobileCartOpen = true} aria-expanded={false}>
       <span>🛒 {cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span><strong>{money(subtotal)}</strong><span class="cart-chevron">⌃</span>
@@ -1310,7 +1338,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <button type="button" class="mobile-checkout-button" onclick={() => mobileCartOpen = true} disabled={saving || loading || !authorized}>Checkout</button>
   </div>
 {/if}
-{#if mobileCartOpen && cart.length > 0 && !checkoutOpen}
+{#if !editingExistingInvoice && mobileCartOpen && cart.length > 0 && !checkoutOpen}
   <div class="mobile-cart-scrim" role="presentation" onclick={() => mobileCartOpen = false}></div>
   <section class="mobile-cart-drawer" role="dialog" aria-modal="true" aria-label="Current bill and payment">
     <div class="mobile-drawer-handle"><span></span></div>
@@ -1380,7 +1408,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </section>
 {/if}
 
-{#if cameraScannerOpen}
+{#if !editingExistingInvoice && cameraScannerOpen}
   <div class="camera-scanner-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) stopCameraBarcodeScanner(); }}>
     <section class="camera-scanner-sheet" role="dialog" aria-modal="true" aria-labelledby="camera-scanner-title">
       <div class="camera-scanner-header">
@@ -1411,7 +1439,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </div>
 {/if}
 
-{#if checkoutOpen}
+{#if !editingExistingInvoice && checkoutOpen}
   <div class="checkout-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeCheckout(); }}>
     <section class="checkout-sheet" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
       <div class="checkout-sheet-header">
@@ -1456,5 +1484,4 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </div>
 {/if}
 </div>
-{/if}
 </div>
