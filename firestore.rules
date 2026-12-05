@@ -278,6 +278,12 @@ service cloud.firestore {
     // ==========================================
 
     match /posStockBatches/{batchId} {
+      function lastMovementAfter() {
+        return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data;
+      }
+      function deletionAuditAfter() {
+        return getAfter(/databases/$(database)/documents/salesDeletionAudits/$(lastMovementAfter().deletionAuditId)).data;
+      }
       allow read: if isAllActiveStaff();
       allow create: if isInventoryLeadership()
         && request.resource.data.productId is string
@@ -306,12 +312,12 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.invoiceNo == getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.referenceNo
             && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.createdBy == request.auth.uid)
           || (isSuperAdmin()
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.type == 'invoice_delete_reversal'
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.batchId == batchId
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.quantity == (request.resource.data.remainingQty > resource.data.remainingQty ? request.resource.data.remainingQty - resource.data.remainingQty : resource.data.remainingQty - request.resource.data.remainingQty)
-            && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.deletionAuditId))
-            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.deletionAuditId)).data.saleId == getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.sourceId
-            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.deletionAuditId)).data.reversalMovementIds.hasAny([request.resource.data.lastMovementId])
+            && lastMovementAfter().type == 'invoice_delete_reversal'
+            && lastMovementAfter().batchId == batchId
+            && lastMovementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+            && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(lastMovementAfter().deletionAuditId))
+            && deletionAuditAfter().saleId == lastMovementAfter().sourceId
+            && deletionAuditAfter().reversalMovementIds.hasAny([request.resource.data.lastMovementId])
             && request.resource.data.remainingQty > resource.data.remainingQty
             && request.resource.data.status in ['active', 'expired'])
         );
@@ -349,6 +355,9 @@ service cloud.firestore {
       }
       function rtoReceiptAfter() {
         return getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastRtoReceiptId)).data;
+      }
+      function deletionAuditAfter() {
+        return getAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId)).data;
       }
 
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
@@ -473,8 +482,8 @@ service cloud.firestore {
             && movementAfter().type == 'invoice_delete_reversal'
             && movementAfter().deletionAuditId is string
             && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId))
-            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId)).data.saleId == movementAfter().sourceId
-            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId)).data.reversalMovementIds.hasAny([request.resource.data.lastMovementId])
+            && deletionAuditAfter().saleId == movementAfter().sourceId
+            && deletionAuditAfter().reversalMovementIds.hasAny([request.resource.data.lastMovementId])
             && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
           )
         );
@@ -510,6 +519,12 @@ service cloud.firestore {
     // ==========================================
 
     match /inventoryMovements/{movementId} {
+      function sourceMovement() {
+        return get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data;
+      }
+      function deletionAudit() {
+        return getAfter(/databases/$(database)/documents/salesDeletionAudits/$(request.resource.data.deletionAuditId)).data;
+      }
       allow read: if isInventoryAccountsLeadership();
       allow create: if ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
           || (isAllActiveStaff() && request.resource.data.type == 'sales_out')
@@ -521,13 +536,13 @@ service cloud.firestore {
             && request.resource.data.sourceId == request.resource.data.deletionAuditId
             && request.resource.data.reversalOfMovementId is string
             && exists(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId))
-            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.type == 'sales_out'
-            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.sourceId == request.resource.data.sourceId
-            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.batchId == request.resource.data.batchId
-            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.quantity == request.resource.data.quantity
-            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.referenceNo == request.resource.data.referenceNo
+            && sourceMovement().type == 'sales_out'
+            && sourceMovement().sourceId == request.resource.data.sourceId
+            && sourceMovement().batchId == request.resource.data.batchId
+            && sourceMovement().quantity == request.resource.data.quantity
+            && sourceMovement().referenceNo == request.resource.data.referenceNo
             && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(request.resource.data.deletionAuditId))
-            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(request.resource.data.deletionAuditId)).data.reversalMovementIds.hasAny([movementId])
+            && deletionAudit().reversalMovementIds.hasAny([movementId])
             && request.resource.data.createdBy == request.auth.uid));
       allow update, delete: if false;
     }
@@ -742,6 +757,29 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
+      function deletionAuditAfter() {
+        return getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data;
+      }
+      function validPermanentInvoiceDeletion() {
+        let audit = deletionAuditAfter();
+        return isSuperAdmin()
+          && resource.data.status == 'completed'
+          && resource.data.get('paymentMode', '') in ['Credit', 'COD', 'cod']
+          && resource.data.get('paidAmount', 0) == 0
+          && resource.data.get('paymentStatus', 'unpaid') == 'unpaid'
+          && resource.data.get('lastReceiptId', '') == ''
+          && resource.data.get('creditNoteAmount', 0) == 0
+          && !('lastCreditNoteId' in resource.data)
+          && !('lastSalesReturnId' in resource.data)
+          && !('sourceLeadId' in resource.data)
+          && !('sourceLeadCampaignId' in resource.data)
+          && !existsAfter(/databases/$(database)/documents/dispatchOrders/$(saleId))
+          && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId))
+          && audit.saleId == saleId
+          && audit.invoiceNo == resource.data.invoiceNo
+          && audit.createdBy == request.auth.uid
+          && audit.stockRestored == true;
+      }
 
       function validInvoiceSequence() {
         let sequenceId = request.resource.data.get('invoiceSequenceId', '');
@@ -1000,30 +1038,7 @@ service cloud.firestore {
           || validInvoiceEdit()
         );
 
-      allow delete: if isSuperAdmin()
-        && resource.data.status == 'completed'
-        && resource.data.get('paymentMode', '') in ['Credit', 'COD', 'cod']
-        && resource.data.get('paidAmount', 0) == 0
-        && resource.data.get('paymentStatus', 'unpaid') == 'unpaid'
-        && resource.data.get('lastReceiptId', '') == ''
-        && resource.data.get('creditNoteAmount', 0) == 0
-        && !('lastCreditNoteId' in resource.data)
-        && !('lastSalesReturnId' in resource.data)
-        && !('sourceLeadId' in resource.data)
-        && !('sourceLeadCampaignId' in resource.data)
-        && !existsAfter(/databases/$(database)/documents/dispatchOrders/$(saleId))
-        && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId))
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.saleId == saleId
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.invoiceNo == resource.data.invoiceNo
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.saleSnapshot == resource.data
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.createdBy == request.auth.uid
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.stockRestored == true
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.reason is string
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.reason.size() >= 8
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.sourceMovementIds is list
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.sourceMovementIds.size() > 0
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.reversalMovementIds is list
-        && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.reversalMovementIds.size() == getAfter(/databases/$(database)/documents/salesDeletionAudits/$(saleId)).data.sourceMovementIds.size();
+      allow delete: if validPermanentInvoiceDeletion()
     }
 
     // ==========================================
