@@ -736,3 +736,5 @@
 .pos-home-module .camera-scanner-feedback span {
   line-height: 1.5;
 }
+
+.pos-home-module .free-item-actions{margin:6px 0 2px}.pos-home-module .free-item-actions button{border:1px solid #b9cdbc;background:#f4f8f4;color:#315d45;border-radius:7px;padding:6px 9px;font-size:10px;font-weight:700}.pos-home-module .free-item-actions button.active{background:#e8f4eb;border-color:#77a786;color:#245a36}.pos-home-module .line-selling-price input:disabled{background:#f0f3f0;color:#758078}
