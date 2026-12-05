@@ -1416,7 +1416,8 @@ service cloud.firestore {
       function validPurchaseInvoiceMetadataEdit() {
         let auditPath = /databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId);
         let audit = getAfter(auditPath);
-        return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        return isFinanceLeadership()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'supplierInvoiceNo', 'invoiceDate', 'dueDate', 'notes',
             'lastEditAuditId', 'lastEditReason', 'lastEditedAt', 'lastEditedBy',
             'updatedAt', 'updatedBy'
