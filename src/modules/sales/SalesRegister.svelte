@@ -6,7 +6,7 @@
 
   type SaleItem = {
     productId?: string; sku?: string; productName?: string; unit?: string;
-    quantity?: number; unitPrice?: number; lineTotal?: number; gstRate?: number; gstSnapshot?: Record<string, unknown>;
+    quantity?: number; unitPrice?: number; masterUnitPrice?: number; lineTotal?: number; gstRate?: number; gstSnapshot?: Record<string, unknown>; isFree?: boolean; lineType?: string; saleUnit?: string; stockQuantity?: number; piecesPerPack?: number;
   };
   type Sale = {
     id: string; invoiceNo: string; channel: string; status: string; paymentMode: string;
@@ -97,7 +97,12 @@
           productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
           productName: String(item.productName ?? ''), unit: String(item.unit ?? 'pcs'),
           quantity: Number(item.quantity ?? 0), unitPrice: Number(item.unitPrice ?? 0),
-          lineTotal: Number(item.lineTotal ?? 0), gstRate: Number(item.gstRate ?? 0)
+          lineTotal: Number(item.lineTotal ?? 0), gstRate: Number(item.gstRate ?? 0),
+          masterUnitPrice: Number(item.masterUnitPrice ?? item.unitPrice ?? 0),
+          gstSnapshot: item.gstSnapshot && typeof item.gstSnapshot === 'object' ? item.gstSnapshot as Record<string, unknown> : undefined,
+          isFree: item.isFree === true, lineType: String(item.lineType ?? ''),
+          saleUnit: String(item.saleUnit ?? ''), stockQuantity: Number(item.stockQuantity ?? item.quantity ?? 0),
+          piecesPerPack: Number(item.piecesPerPack ?? 0)
         })) : [];
         return {
           id: d.id, invoiceNo: String(v.invoiceNo ?? d.id), channel: String(v.channel ?? 'store'),
