@@ -79,6 +79,6 @@ jobs:
         run: npm install --global firebase-tools@15.38.1
 
       - name: Deploy Firestore security rules
-        run: firebase deploy --only firestore:rules --project wellwithosnew --non-interactive
+        run: firebase deploy --only firestore:rules --project wellwithosnew --non-interactive --debug
         env:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
