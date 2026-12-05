@@ -849,7 +849,7 @@ try {
             type: 'sales_out', channel, batchId: allocation.batch.id,
             productId: allocation.row.product.id, productName: allocation.row.product.name,
             sku: allocation.row.product.sku, batchNo: String(allocation.batch.data.batchNo ?? ''),
-            quantity: allocation.take, movementDate: today, referenceNo: invoiceNo, sourceType:'pos_sale', sourceId:saleRef.id, sourceDocumentNo:invoiceNo,
+            quantity: current - next, movementDate: today, referenceNo: invoiceNo, sourceType:'pos_sale', sourceId:saleRef.id, sourceDocumentNo:invoiceNo,
             note: `POS ${channel} sale`, createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
           });
         }
