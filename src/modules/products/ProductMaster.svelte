@@ -24,6 +24,8 @@
     batchTracking: boolean;
     expiryTracking: boolean;
     reorderLevel: number;
+    piecesPerPack: number;
+    piecePrice: number;
     status: 'active' | 'inactive';
   };
 
@@ -41,7 +43,7 @@
   const blank = () => ({
     sku: '', name: '', category: 'General', hsnCode: '', barcode: '', description: '', imageUrl: '',
     gstRate: 5, unit: 'pcs', purchaseCost: 0, retailPrice: 0, b2bPrice: 0, onlinePrice: 0,
-    batchTracking: true, expiryTracking: false, reorderLevel: 0
+    batchTracking: true, expiryTracking: false, reorderLevel: 0, piecesPerPack: 0, piecePrice: 0
   });
   let form = $state(blank());
 
@@ -85,6 +87,7 @@
           retailPrice: Number(v.retailPrice ?? 0),
           b2bPrice: Number(v.b2bPrice ?? 0),
           onlinePrice: Number(v.onlinePrice ?? 0),
+          piecesPerPack: Number(v.piecesPerPack ?? 0), piecePrice: Number(v.piecePrice ?? 0),
           purchaseCost: Number(v.purchaseCost ?? 0),
           batchTracking: v.batchTracking !== false,
           expiryTracking: v.expiryTracking === true,
@@ -115,7 +118,8 @@
       gstRate: product.gstRate, unit: product.unit, purchaseCost: product.purchaseCost,
       retailPrice: product.retailPrice, b2bPrice: product.b2bPrice,
       onlinePrice: product.onlinePrice, batchTracking: product.batchTracking,
-      expiryTracking: product.expiryTracking, reorderLevel: product.reorderLevel
+      expiryTracking: product.expiryTracking, reorderLevel: product.reorderLevel,
+      piecesPerPack: product.piecesPerPack ?? 0, piecePrice: product.piecePrice ?? 0
     };
     notice = '';
     error = '';
@@ -133,10 +137,11 @@
       error = 'SKU, product name and category are required.';
       return;
     }
-    if ([form.gstRate, form.purchaseCost, form.retailPrice, form.b2bPrice, form.onlinePrice, form.reorderLevel].some(v => !Number.isFinite(v) || v < 0)) {
+    if ([form.gstRate, form.purchaseCost, form.retailPrice, form.b2bPrice, form.onlinePrice, form.reorderLevel, form.piecesPerPack, form.piecePrice].some(v => !Number.isFinite(v) || v < 0)) {
       error = 'Tax rate and prices must be valid non-negative numbers.';
       return;
     }
+    if ((Number(form.piecesPerPack) > 0 && (!Number.isInteger(Number(form.piecesPerPack)) || Number(form.piecePrice) <= 0)) || (Number(form.piecesPerPack) === 0 && Number(form.piecePrice) > 0)) { error = 'Set a whole-number pieces-per-pack value and a positive piece price, or leave both as zero.'; return; }
     if (products.some(p => p.sku.toLowerCase() === form.sku.trim().toLowerCase() && p.id !== editingId)) {
       error = 'This SKU already exists. Use a unique SKU.';
       return;
@@ -157,6 +162,7 @@
         retailPrice: Number(form.retailPrice),
         b2bPrice: Number(form.b2bPrice),
         onlinePrice: Number(form.onlinePrice),
+        piecesPerPack: Number(form.piecesPerPack), piecePrice: Number(form.piecePrice),
         purchaseCost: Number(form.purchaseCost),
         batchTracking: Boolean(form.batchTracking),
         expiryTracking: Boolean(form.expiryTracking),
@@ -250,6 +256,12 @@
       <label><span>B2B</span><input type="number" min="0" step="0.01" bind:value={form.b2bPrice} /></label>
       <label><span>Online / D2C</span><input type="number" min="0" step="0.01" bind:value={form.onlinePrice} /></label>
     </div>
+    <h3 class="price-section-title">Individual piece selling (optional)</h3>
+    <div class="product-form-grid price-grid">
+      <label><span>Pieces in one pack (0 = disabled)</span><input type="number" min="0" step="1" bind:value={form.piecesPerPack} /></label>
+      <label><span>Selling price per piece (₹)</span><input type="number" min="0" step="0.01" bind:value={form.piecePrice} /></label>
+    </div>
+    <p class="form-hint">Enable this only for products that can be opened and sold individually. Stock is deducted as a fraction of the pack quantity.</p>
     <h3 class="price-section-title">Inventory controls</h3>
     <div class="product-form-grid price-grid">
       <label><span>Reorder level (units)</span><input type="number" min="0" step="1" bind:value={form.reorderLevel} /></label>
