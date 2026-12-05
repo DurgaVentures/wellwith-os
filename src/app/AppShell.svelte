@@ -4,7 +4,7 @@
   import { doc, onSnapshot } from 'firebase/firestore';
   // Keep feature modules out of the initial application bundle. Each module is
   // downloaded only when an authorised user opens it.
-  const moduleLoaders: Partial<Record<ModuleKey, () => Promise<{ default: any }>>> = {
+  const moduleLoaders: Partial<Record<ModuleKey, () => Promise<any>>> = {
     dashboard: () => import('../modules/dashboard/Dashboard.svelte'),
     pos: () => import('../modules/pos/PosHome.svelte'),
     products: () => import('../modules/products/ProductMaster.svelte'),
