@@ -83,6 +83,21 @@ service cloud.firestore {
     // USER PROFILES
     // ==========================================
 
+    // Shared validation for opening a shift using a previously reviewed handover.
+    function validCashierHandover() {
+      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
+      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
+      let control = get(controlPath);
+      let handover = get(handoverPath);
+      return exists(controlPath)
+        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
+        && exists(handoverPath)
+        && handover.data.status == 'reviewed'
+        && handover.data.closingCash == request.resource.data.openingCash
+        && request.resource.data.handoverConfirmed == true
+        && request.resource.data.handoverConfirmedBy == request.auth.uid;
+    }
+
     match /users/{userId} {
 
       // A user may read their own profile.
@@ -456,13 +471,7 @@ service cloud.firestore {
         && request.resource.data.status in ['draft','submitted']
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
-            || (exists(/databases/$(database)/documents/cashierShifts/active-control)
-              && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-              && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId))
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.status == 'reviewed'
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.closingCash == request.resource.data.openingCash
-              && request.resource.data.handoverConfirmed == true
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+            || validCashierHandover());
       allow update: if (
         isManagementTeam()
         && resource.data.status == 'submitted'
@@ -1016,13 +1025,7 @@ service cloud.firestore {
         && request.resource.data.totalAmount > 0
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
-            || (exists(/databases/$(database)/documents/cashierShifts/active-control)
-              && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-              && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId))
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.status == 'reviewed'
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.closingCash == request.resource.data.openingCash
-              && request.resource.data.handoverConfirmed == true
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+            || validCashierHandover());
 
       allow update, delete: if false;
     }
@@ -1064,13 +1067,7 @@ service cloud.firestore {
         && request.resource.data.lastReturnId is string
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
-            || (exists(/databases/$(database)/documents/cashierShifts/active-control)
-              && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-              && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId))
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.status == 'reviewed'
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.closingCash == request.resource.data.openingCash
-              && request.resource.data.handoverConfirmed == true
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+            || validCashierHandover());
 
       allow update: if (
           isManagementTeam()
@@ -1181,13 +1178,7 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastReceiptId)).data.sourceMovementId == sourceMovementId
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
-            || (exists(/databases/$(database)/documents/cashierShifts/active-control)
-              && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-              && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId))
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.status == 'reviewed'
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.closingCash == request.resource.data.openingCash
-              && request.resource.data.handoverConfirmed == true
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+            || validCashierHandover());
       allow update: if isInventoryLeadership()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receivedQty','lastReceiptId','lastReceiptQty','updatedAt','updatedBy'])
         && request.resource.data.receivedQty == resource.data.receivedQty + request.resource.data.lastReceiptQty
@@ -1227,13 +1218,7 @@ service cloud.firestore {
           in ['restocked', 'quarantined']
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
-            || (exists(/databases/$(database)/documents/cashierShifts/active-control)
-              && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-              && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId))
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.status == 'reviewed'
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.closingCash == request.resource.data.openingCash
-              && request.resource.data.handoverConfirmed == true
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+            || validCashierHandover());
 
       allow update, delete: if false;
     }
@@ -1627,13 +1612,7 @@ service cloud.firestore {
         && request.resource.data.totalAmount > 0
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
-            || (exists(/databases/$(database)/documents/cashierShifts/active-control)
-              && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-              && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId))
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.status == 'reviewed'
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.closingCash == request.resource.data.openingCash
-              && request.resource.data.handoverConfirmed == true
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+            || validCashierHandover());
 
       allow update, delete: if false;
     }
@@ -1658,13 +1637,7 @@ service cloud.firestore {
         && request.resource.data.totalAmount > 0
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
-            || (exists(/databases/$(database)/documents/cashierShifts/active-control)
-              && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-              && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId))
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.status == 'reviewed'
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.closingCash == request.resource.data.openingCash
-              && request.resource.data.handoverConfirmed == true
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+            || validCashierHandover());
 
       allow update, delete: if false;
     }
@@ -1858,13 +1831,7 @@ service cloud.firestore {
         )
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
-            || (exists(/databases/$(database)/documents/cashierShifts/active-control)
-              && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-              && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId))
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.status == 'reviewed'
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.closingCash == request.resource.data.openingCash
-              && request.resource.data.handoverConfirmed == true
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+            || validCashierHandover());
 
       allow update, delete: if false;
     }
@@ -3361,13 +3328,7 @@ service cloud.firestore {
           && request.resource.data.cashierUid == request.auth.uid
           && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
-            || (exists(/databases/$(database)/documents/cashierShifts/active-control)
-              && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-              && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId))
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.status == 'reviewed'
-              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId)).data.closingCash == request.resource.data.openingCash
-              && request.resource.data.handoverConfirmed == true
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+            || validCashierHandover());
       allow update: if shiftId == 'active-control'
         ? (canRunPosShift() || canReviewCashShift()) && validShiftControl() && (request.resource.data.status != 'open' || resource.data.status != 'open')
         : ((signedIn() && resource.data.cashierUid == request.auth.uid
