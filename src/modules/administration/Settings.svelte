@@ -608,7 +608,7 @@
                   <article class="invoice-sequence-card">
                     <div><strong>{row.label}</strong><small>{row.financialYear} · {row.initialized ? 'Sequence initialized' : 'Not initialized yet'}</small></div>
                     <label>Current next bill number<input value={`${row.prefix}${row.financialYear}/${String(row.currentNext).padStart(6, '0')}`} disabled/></label>
-                    <label>Set next sequence number<input type="number" min={row.currentNext} max="999999" step="1" value={row.inputNext} oninput={(event)=>updateInvoiceSequenceInput(row.channel, event.currentTarget.value)} /></label>
+                    <label>Set next sequence number<input type="number" min={row.currentNext} max="999999" step="1" value={row.inputNext} oninput={(event)=>updateInvoiceSequenceInput(row.channel, (event.currentTarget as HTMLInputElement).value)} /></label>
                     {#if row.error}<p class="message error">{row.error}</p>{/if}
                     {#if row.notice}<p class="message success">{row.notice}</p>{/if}
                     <button class="primary" onclick={()=>saveNextInvoiceNumber(row.channel)} disabled={row.saving || Number(row.inputNext) < row.currentNext}>{row.saving ? 'Saving…' : 'Save next number'}</button>
