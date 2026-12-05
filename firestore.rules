@@ -310,6 +310,7 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.batchId == batchId
             && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.quantity == (request.resource.data.remainingQty > resource.data.remainingQty ? request.resource.data.remainingQty - resource.data.remainingQty : resource.data.remainingQty - request.resource.data.remainingQty)
             && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.deletionAuditId))
+            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.deletionAuditId)).data.saleId == getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.sourceId
             && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.deletionAuditId)).data.reversalMovementIds.hasAny([request.resource.data.lastMovementId])
             && request.resource.data.remainingQty > resource.data.remainingQty
             && request.resource.data.status in ['active', 'expired'])
@@ -472,6 +473,7 @@ service cloud.firestore {
             && movementAfter().type == 'invoice_delete_reversal'
             && movementAfter().deletionAuditId is string
             && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId))
+            && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId)).data.saleId == movementAfter().sourceId
             && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId)).data.reversalMovementIds.hasAny([request.resource.data.lastMovementId])
             && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
           )
@@ -521,6 +523,9 @@ service cloud.firestore {
             && exists(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId))
             && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.type == 'sales_out'
             && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.sourceId == request.resource.data.sourceId
+            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.batchId == request.resource.data.batchId
+            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.quantity == request.resource.data.quantity
+            && get(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.reversalOfMovementId)).data.referenceNo == request.resource.data.referenceNo
             && existsAfter(/databases/$(database)/documents/salesDeletionAudits/$(request.resource.data.deletionAuditId))
             && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(request.resource.data.deletionAuditId)).data.reversalMovementIds.hasAny([movementId])
             && request.resource.data.createdBy == request.auth.uid));
