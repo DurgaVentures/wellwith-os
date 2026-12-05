@@ -21,7 +21,7 @@
     id: string; productId: string; batchNo: string; remainingQty: number;
     expiryDate: string; receivedDate: string; status: string;
   };
-  type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number };
+  type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean };
   type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; status: string };
   type CrmLeadOption = { id:string; leadNo:string; assignedToUid:string; assignedToName:string; campaignId:string; campaignCode:string; campaignName:string; customerId:string; name:string; mobile:string; alternateMobile:string; email:string; customerType:string; source:string; interest:string; address:string; city:string; state:string; pincode:string; postOffice:string; stage:string };
   type Channel = 'store' | 'b2b' | 'online' | 'exhibition';
@@ -562,7 +562,14 @@ try {
   function changeSellingPrice(productId: string, rawValue: string) {
     const value = Number(rawValue);
     if (!Number.isFinite(value) || value <= 0 || value > 10000000) { error = 'Enter a valid selling price greater than zero.'; return; }
-    cart = cart.map(row => row.product.id === productId ? { ...row, unitPrice: Math.round(value * 100) / 100 } : row);
+    cart = cart.map(row => row.product.id === productId ? { ...row, isFree: false, unitPrice: Math.round(value * 100) / 100 } : row);
+    error = '';
+  }
+
+  function toggleFreeItem(productId: string) {
+    cart = cart.map(row => row.product.id === productId
+      ? { ...row, isFree: !row.isFree, unitPrice: row.isFree ? row.masterPrice : 0 }
+      : row);
     error = '';
   }
 
@@ -621,7 +628,7 @@ try {
     if (!paymentIsUnpaid && !paymentConfirmed) { error = 'Confirm that the customer payment has actually been received before completing this sale.'; return; }
     if (paymentMode.toLowerCase() === 'card' && !cardTerminalTxnRef.trim() && !cardTerminalRrn.trim()) { error = 'Enter the Paytm EDC transaction reference or RRN from the terminal receipt before recording this card payment.'; return; }
     if (paymentMode.toLowerCase() === 'card' && cardTerminalLast4.trim() && !/^\d{4}$/.test(cardTerminalLast4.trim())) { error = 'Enter only the last four digits of the card, or leave the field blank.'; return; }
-    if (cart.some(row => row.qty <= 0 || row.unitPrice <= 0)) { error = 'Check product quantities and selling prices.'; return; }
+    if (cart.some(row => row.qty <= 0 || row.unitPrice < 0 || !Number.isFinite(row.unitPrice) || (row.unitPrice === 0 && row.isFree !== true))) { error = 'Check product quantities and selling prices. Zero-price lines must be marked as free items.'; return; }
     if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) { error = 'Enter a valid customer mobile number or leave it blank.'; return; }
     if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales must be linked to a saved customer in Customer Master.'; return; }
     if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) { error = 'Select a valid credit due date.'; return; }
@@ -851,6 +858,7 @@ try {
           saleLines.push({
             productId: row.product.id, sku: row.product.sku, productName: row.product.name, hsn: row.product.hsn,
             unit: row.product.unit, quantity: row.qty, masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
+            isFree: row.isFree === true, lineType: row.isFree === true ? 'free_item' : 'sale',
             lineTotal: lineGross, gstRate,
             gstSnapshot: {
               calculation: 'inclusive',
@@ -1154,7 +1162,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {#each cart as row (row.product.id)}
         <div class="cart-row">
           <div class="cart-line-info"><strong>{row.product.name}</strong><small>Master price: {money(row.masterPrice)} · Line total: {money(row.qty * row.unitPrice)}</small>
-            <label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
+            <label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
+            <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : '＋ Add as free item'}</button></div>
             <div class="qty-controls"><button onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button><span>{row.qty}</span><button onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button><button class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
           </div>
           <strong>{money(row.qty * row.unitPrice)}</strong>
@@ -1204,7 +1213,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div class="mobile-cart-lines">
         {#each cart as row (row.product.id)}
           <div class="mobile-cart-line">
-            <div class="mobile-cart-line-main"><strong>{row.product.name}</strong><small>Master price: {money(row.masterPrice)}</small><label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label></div>
+            <div class="mobile-cart-line-main"><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>Master price: {money(row.masterPrice)}</small><label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
+            <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : '＋ Add as free item'}</button></div></div>
             <strong class="mobile-line-total">{money(row.qty * row.unitPrice)}</strong>
             <div class="qty-controls"><button type="button" onclick={() => changeQty(row.product.id, row.qty - 1)} aria-label="Decrease quantity">−</button><span>{row.qty}</span><button type="button" onclick={() => changeQty(row.product.id, row.qty + 1)} aria-label="Increase quantity">+</button><button type="button" class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
           </div>
@@ -1302,7 +1312,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div class="checkout-meta"><span>{channel === 'store' ? 'Store sale' : channel === 'b2b' ? 'B2B sale' : channel === 'online' ? 'Online / D2C sale' : 'Exhibition sale'}</span><span>{cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span></div>
       <div class="checkout-lines">
         {#each cart as row (row.product.id)}
-          <div class="checkout-line"><div><strong>{row.product.name}</strong><small>{row.qty} × {money(row.unitPrice)}</small></div><strong>{money(row.qty * row.unitPrice)}</strong></div>
+          <div class="checkout-line"><div><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>{row.qty} × {money(row.unitPrice)}</small></div><strong>{money(row.qty * row.unitPrice)}</strong></div>
         {/each}
       </div>
       <div class="checkout-total"><span>Amount payable</span><strong>{money(subtotal)}</strong></div>
