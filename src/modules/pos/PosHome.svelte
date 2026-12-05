@@ -218,7 +218,7 @@
   $effect(() => {
     const incoming = invoiceEdit;
     if (!incoming || loading || invoiceEditSale?.id === incoming.id) return;
-    if (!authorized || !['super_admin','owner','manager'].includes(String(role ?? ''))) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
+    if (!authorized || !['super_admin','owner','manager'].includes(currentRole)) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
     invoiceEditSale = incoming; editingExistingInvoice = true;
     invoiceEditChannel = (['store','b2b','online','exhibition'].includes(incoming.channel) ? incoming.channel : 'store') as Channel;
     invoiceEditCustomerName = String(incoming.customerName ?? '');
