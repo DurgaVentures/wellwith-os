@@ -89,6 +89,9 @@
   let notice = $state('');
   let lastInvoice = $state('');
   let invoicePrefixes = $state({ store: 'INV-', b2b: 'B2B-', online: 'ONL-', exhibition: 'EX-' });
+  let nextInvoicePreview = $state('');
+  let invoicePreviewLoading = $state(false);
+  let invoicePreviewError = $state('');
   type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
   let activeExhibition = $state<ActiveExhibition | null>(null);
   let exhibitionSelectionError = $state('');
@@ -143,6 +146,34 @@
   const matchingCustomers = $derived(customers.filter(c => c.status === 'active' && customerSearch.trim() && !crmLeads.some(l => l.customerId === c.id) && `${c.name} ${c.mobile} ${c.gstin}`.toLowerCase().includes(customerSearch.trim().toLowerCase())).slice(0, 7));
   const matchingCrmLeads = $derived(crmLeads.filter(l => customerSearch.trim() && `${l.name} ${l.mobile} ${l.leadNo}`.toLowerCase().includes(customerSearch.trim().toLowerCase())).slice(0,7));
   const invoicePrefix = $derived(channel === 'store' ? invoicePrefixes.store : channel === 'b2b' ? invoicePrefixes.b2b : channel === 'exhibition' ? invoicePrefixes.exhibition : invoicePrefixes.online);
+  const invoicePrefix = $derived(channel === 'store' ? invoicePrefixes.store : channel === 'b2b' ? invoicePrefixes.b2b : channel === 'exhibition' ? invoicePrefixes.exhibition : invoicePrefixes.online);
+  function currentInvoiceFinancialYear() {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    const year = Number(values.year), month = Number(values.month);
+    return month >= 4 ? `${year}-${String(year + 1).slice(-2)}` : `${year - 1}-${String(year).slice(-2)}`;
+  }
+  async function refreshNextInvoicePreview() {
+    if (!db || editingExistingInvoice) return;
+    const selectedChannel = channel;
+    const financialYear = currentInvoiceFinancialYear();
+    const sequenceId = `${selectedChannel}_${financialYear.replace('-', '_')}`;
+    invoicePreviewLoading = true;
+    invoicePreviewError = '';
+    try {
+      const sequenceSnap = await getDoc(doc(db, 'invoiceSequences', sequenceId));
+      if (selectedChannel !== channel || editingExistingInvoice) return;
+      const lastNumber = sequenceSnap.exists() ? Number(sequenceSnap.data().lastNumber ?? 0) : 0;
+      if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error('Invoice sequence is invalid. Ask Super Admin to review it.');
+      const prefix = selectedChannel === 'store' ? invoicePrefixes.store : selectedChannel === 'b2b' ? invoicePrefixes.b2b : selectedChannel === 'exhibition' ? invoicePrefixes.exhibition : invoicePrefixes.online;
+      nextInvoicePreview = `${prefix}${financialYear}/${String(lastNumber + 1).padStart(6, '0')}`;
+    } catch (e) {
+      invoicePreviewError = e instanceof Error ? e.message : 'Unable to load the next invoice number.';
+      nextInvoicePreview = '';
+    } finally {
+      if (selectedChannel === channel) invoicePreviewLoading = false;
+    }
+  }
   const channelPaymentMethods = $derived(channel === 'online' ? [...paymentMethods.filter(m => m.toLowerCase() !== 'cod'), 'COD'] : paymentMethods.filter(m => m.toLowerCase() !== 'cod'));
 
   const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
@@ -365,6 +396,7 @@ try {
         online: String(cfg.onlineInvoicePrefix ?? 'ONL-'),
         exhibition: String(cfg.exhibitionInvoicePrefix ?? 'EX-')
       };
+      await refreshNextInvoicePreview();
       if (Array.isArray(cfg.paymentMethods) && cfg.paymentMethods.length) {
         paymentMethods = cfg.paymentMethods.map(String);
       }
@@ -671,6 +703,7 @@ try {
     if (next === 'exhibition' && exhibitionSelectionError) { error = exhibitionSelectionError; return; }
     if (next === 'exhibition' && !activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
     channel = next;
+    void refreshNextInvoicePreview();
     if (next !== 'online' && paymentMode.toLowerCase() === 'cod') paymentMode = 'UPI';
     paymentConfirmed = false;
     cart = cart.map(row => { const price = row.saleUnit === 'piece' ? row.product.piecePrice : priceFor(row.product); return { ...row, masterPrice: price, unitPrice: row.isFree ? 0 : price }; });
@@ -1028,6 +1061,7 @@ try {
 
       billingStep = 'refreshing POS after the sale';
       lastInvoice = invoiceNo;
+      await refreshNextInvoicePreview();
       checkoutOpen = false;
       paymentConfirmed = false;
       cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = '';
@@ -1137,6 +1171,13 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <button type="button" class:active={channel === 'online'} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
         <button type="button" class:active={channel === 'b2b'} onclick={() => changeChannel('b2b')}>▣ <span>B2B</span></button>
         <button type="button" class:active={channel === 'exhibition'} disabled={!activeExhibition} onclick={() => changeChannel('exhibition')}>⌂ <span>Exhibition</span></button>
+      </div>
+    {/if}
+    {#if !editingExistingInvoice}
+      <div class="next-invoice-preview" aria-live="polite">
+        <span>Next bill number</span>
+        <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
+        <small>{invoicePreviewError || 'Preview only · number is confirmed when the bill is saved'}</small>
       </div>
     {/if}
   </div>
