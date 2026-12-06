@@ -177,6 +177,7 @@
   const channelPaymentMethods = $derived(channel === 'online' ? [...paymentMethods.filter(m => m.toLowerCase() !== 'cod'), 'COD'] : paymentMethods.filter(m => m.toLowerCase() !== 'cod'));
 
   const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
+  const invoiceEditPaid = $derived(editingExistingInvoice && invoiceEditSale ? Number(invoiceEditSale.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale.total ?? 0)) > 0 : false);
   function openCheckout() {
     if (!editingExistingInvoice && paymentMode.toLowerCase() === 'cash' && !cashShiftReady) { error = 'Open a cashier shift assigned to your login before accepting cash payments.'; return; }
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
@@ -186,7 +187,7 @@
     checkoutOpen = true;
   }
   function closeCheckout() {
-    if (saving) return;
+    if (saving || invoiceEditSaving) return;
     checkoutOpen = false;
     paymentConfirmed = false;
   }
@@ -1685,48 +1686,44 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
 
 {#if editingExistingInvoice && invoiceEditSale}
-<div class="pos-message success invoice-edit-mode-banner"><strong>Invoice correction mode</strong> · Payment: {invoiceEditSale.paymentMode}. Invoice number, payment records, quantities and stock movements are locked. Changes update the original invoice only.</div>
+<div class="pos-message success invoice-edit-mode-banner"><strong>Editing {invoiceEditSale.invoiceNo}</strong> · This is the original POS bill. Product, quantity and price changes will reconcile stock against the original FEFO batches. Invoice number and payment evidence are never replaced.</div>
 {/if}
 <div class="pos-channel-bar panel">
   <div class="channel-field"><span>Sales channel</span>
-    {#if editingExistingInvoice}
-      <div class="channel-switch" role="group" aria-label="Corrected sales channel">
-        {#each [{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'b2b',label:'B2B'},{value:'exhibition',label:'Exhibition'}] as option}
-          <button type="button" class:active={invoiceEditChannel===option.value} onclick={()=>invoiceEditChannel=option.value as Channel}>{option.label}</button>
-        {/each}
-      </div>
-    {:else}
-      <div class="channel-switch" role="group" aria-label="Sales channel">
-        <button type="button" class:active={channel === 'store'} onclick={() => changeChannel('store')}>▣ <span>Store</span></button>
-        <button type="button" class:active={channel === 'online'} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
-        <button type="button" class:active={channel === 'b2b'} onclick={() => changeChannel('b2b')}>▣ <span>B2B</span></button>
-        <button type="button" class:active={channel === 'exhibition'} disabled={!activeExhibition} onclick={() => changeChannel('exhibition')}>⌂ <span>Exhibition</span></button>
-      </div>
-    {/if}
+    <div class="channel-switch" role="group" aria-label="Sales channel">
+      <button type="button" class:active={channel === 'store'} onclick={() => changeChannel('store')}>▣ <span>Store</span></button>
+      <button type="button" class:active={channel === 'online'} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
+      <button type="button" class:active={channel === 'b2b'} onclick={() => changeChannel('b2b')}>▣ <span>B2B</span></button>
+      <button type="button" class:active={channel === 'exhibition'} disabled={!activeExhibition && !invoiceEditExhibition} onclick={() => changeChannel('exhibition')}>⌂ <span>Exhibition</span></button>
+    </div>
     {#if !editingExistingInvoice}
       <div class="next-invoice-preview" aria-live="polite">
         <span>Next bill number</span>
         <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
         <small>{invoicePreviewError || 'Preview only · number is confirmed when the bill is saved'}</small>
       </div>
+    {:else}
+      <div class="next-invoice-preview">
+        <span>Original invoice number</span>
+        <strong>{invoiceEditSale?.invoiceNo}</strong>
+        <small>Never renumbered during correction</small>
+      </div>
     {/if}
   </div>
-  {#if !editingExistingInvoice && paymentMode === 'Credit'}
-    <label>Credit due date<input type="date" bind:value={creditDueDate} min={today} /></label>
-  {/if}
   <section class="customer-card">
-  <div class="customer-card-heading"><span>♙</span><div><strong>{editingExistingInvoice ? 'Invoice customer details' : 'Customer'}</strong><small>{editingExistingInvoice ? 'Correct the customer information on this invoice' : 'Search an existing customer or add walk-in details'}</small></div></div>
+  <div class="customer-card-heading"><span>♙</span><div><strong>{editingExistingInvoice ? 'Invoice customer details' : 'Customer'}</strong><small>{editingExistingInvoice ? 'Edit the customer snapshot while preserving its original CRM/acquisition attribution' : 'Search an existing customer or add walk-in details'}</small></div></div>
   {#if editingExistingInvoice}
     <div class="manual-customer invoice-edit-customer-grid">
-      <label>Customer name<input bind:value={invoiceEditCustomerName}/></label>
-      <label>Mobile<input bind:value={invoiceEditCustomerMobile} inputmode="tel"/></label>
-      <label class="invoice-edit-address">Address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
+      <label>Customer name<input bind:value={customerName}/></label>
+      <label>Mobile<input bind:value={customerMobile} inputmode="tel"/></label>
+      <label>Alternate mobile<input bind:value={customerAlternateMobile} inputmode="tel"/></label>
+      <label class="invoice-edit-address">Billing address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
       <label>State<input bind:value={invoiceEditCustomerState}/></label>
-      <label>State code<input bind:value={invoiceEditCustomerStateCode}/></label>
+      <label>State code<input bind:value={invoiceEditCustomerStateCode} maxlength="2" inputmode="numeric"/></label>
       <label>GSTIN<input bind:value={invoiceEditCustomerGstin}/></label>
     </div>
+    {#if invoiceEditSale?.customerId}<small class="muted">Linked Customer Master record is preserved. Its mutable contact/address fields will be updated; acquisition source and purchase count remain unchanged.</small>{/if}
   {:else}
-
   <label class="customer-search-label">Find existing customer
     <input bind:value={customerSearch} placeholder="Search name or mobile…" disabled={!!selectedCustomerId || !!selectedCrmLeadId} />
   </label>
@@ -1756,7 +1753,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </section>
 </div>
 
-{#if !editingExistingInvoice && channel === 'online'}
+{#if channel === 'online'}
   <section class="panel shipping-panel">
     <div class="shipping-heading"><div><h2>Online delivery details</h2><p>Required for India Post Speed Post dispatch. These details will be saved with the sale and carried into Dispatch & Fulfilment.</p></div><span class="shipping-tag">Shipping address</span></div>
     <div class="shipping-grid">
@@ -1794,12 +1791,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </section>
 {/if}
 
-{#if !editingExistingInvoice && channel === 'exhibition'}
-  {#if exhibitionSelectionError}<div class="pos-message error">{exhibitionSelectionError}</div>{:else}<div class="pos-message success">Active exhibition: <strong>{activeExhibition?.name}</strong>{#if activeExhibition?.venue} · {activeExhibition.venue}{/if}{#if activeExhibition?.city} · {activeExhibition.city}{/if} · Invoice prefix {invoicePrefixes.exhibition}</div>{/if}
+{#if channel === 'exhibition'}
+  <div class="pos-message success">Exhibition: <strong>{(invoiceEditExhibition ?? activeExhibition)?.name}</strong>{#if (invoiceEditExhibition ?? activeExhibition)?.venue} · {(invoiceEditExhibition ?? activeExhibition)?.venue}{/if}{#if (invoiceEditExhibition ?? activeExhibition)?.city} · {(invoiceEditExhibition ?? activeExhibition)?.city}{/if}{#if editingExistingInvoice} · Original event attribution preserved unless explicitly corrected{/if}</div>
 {/if}
 
-<div class="pos-layout" class:invoice-edit-layout={editingExistingInvoice}>
-  {#if !editingExistingInvoice}
+<div class="pos-layout">
   <section class="panel product-panel">
     <div class="panel-title"><div><h2>Select products</h2><p>Only active products with saleable batch stock are shown.</p></div></div>
     <div class="product-search-row">
@@ -1837,7 +1833,6 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <div class="pos-footnote">Prices are read from Product Master for the selected sales channel. Products with no available stock cannot be added.</div>
   </section>
 
-  {/if}
   <section class="panel cart-panel">
     {#if editingExistingInvoice && invoiceEditSale}
       <div class="panel-title"><div><h2>Invoice items</h2><p>Original products and quantities · edit prices and GST where permitted</p></div><span class="tag">{invoiceEditItems.length} lines</span></div>
@@ -1900,7 +1895,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </section>
 </div>
 
-{#if !editingExistingInvoice && cart.length > 0 && !checkoutOpen && !mobileCartOpen}
+{#if cart.length > 0 && !checkoutOpen && !mobileCartOpen}
   <div class="mobile-bill-bar" aria-live="polite">
     <button type="button" class="mobile-cart-peek" onclick={() => mobileCartOpen = true} aria-expanded={false}>
       <span>🛒 {cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span><strong>{money(subtotal)}</strong><span class="cart-chevron">⌃</span>
@@ -1978,7 +1973,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </section>
 {/if}
 
-{#if !editingExistingInvoice && cameraScannerOpen}
+{#if cameraScannerOpen}
   <div class="camera-scanner-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) stopCameraBarcodeScanner(); }}>
     <section class="camera-scanner-sheet" role="dialog" aria-modal="true" aria-labelledby="camera-scanner-title">
       <div class="camera-scanner-header">
@@ -2009,7 +2004,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </div>
 {/if}
 
-{#if !editingExistingInvoice && checkoutOpen}
+{#if checkoutOpen}
   <div class="checkout-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeCheckout(); }}>
     <section class="checkout-sheet" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
       <div class="checkout-sheet-header">
