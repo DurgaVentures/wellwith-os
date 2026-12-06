@@ -471,7 +471,7 @@
       const saleRef = doc(db, 'sales', String(sale.id));
       const auditRef = doc(collection(db, 'salesEditHistory'));
       const candidateProductIds = [...new Set(cart.map(row => row.product.id))];
-      const candidateSnapshots = lineChanged
+      const candidateSnapshots = stockChanged
         ? await Promise.all(candidateProductIds.map(productId => getDocs(query(collection(db!, 'posStockBatches'), where('productId', '==', productId)))))
         : [];
       const candidateIdsByProduct = new Map<string, string[]>();
@@ -487,7 +487,7 @@
         }
       }
 
-      const movementQuery = lineChanged
+      const movementQuery = stockChanged
         ? await getDocs(query(collection(db, 'inventoryMovements'), where('sourceId', '==', String(sale.id))))
         : null;
       const editMovements = (movementQuery?.docs ?? []).filter(snapshot => {
@@ -578,7 +578,7 @@
 
         const oldAllocations = new Map<string, Map<string, number>>();
         const expectedOld = new Map<string, number>();
-        if (lineChanged) {
+        if (stockChanged) {
           billingStep = 'verifying original FEFO stock movement history';
           for (const snapshot of movementSnapshots) {
             if (!snapshot.exists()) throw new Error('An original stock movement is missing. Stock changes are blocked until inventory history is reconciled.');
@@ -620,7 +620,7 @@
           batchDeltas.set(batchId, { productId, delta: Number(previous?.delta ?? 0) + delta, productName, sku });
         };
 
-        if (lineChanged) {
+        if (stockChanged) {
           const allProductIds = new Set<string>([...expectedOld.keys(), ...desiredByProduct.keys()]);
           for (const productId of allProductIds) {
             const oldByBatch = oldAllocations.get(productId) ?? new Map<string, number>();
