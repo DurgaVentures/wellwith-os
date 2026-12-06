@@ -463,6 +463,10 @@
       invoiceEditError = 'An invoice already linked to a Customer Master record cannot be reassigned. Edit that linked customer instead.';
       return;
     }
+    if (!originalCustomerId && sale.sourceLeadId && selectedCustomerId) {
+      invoiceEditError = 'This invoice has CRM lead attribution. Link the customer through its original lead rather than selecting an unrelated Customer Master record.';
+      return;
+    }
     if (!originalCustomerId && selectedCustomerId && paid > 0) {
       invoiceEditError = 'A paid invoice cannot be linked to a different Customer Master record.';
       return;
