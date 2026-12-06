@@ -54,38 +54,6 @@ service cloud.firestore {
         && a <= b + 0.01;
     }
 
-    // Invoice-edit stock movements are accepted only when the same atomic
-    // transaction updates the original invoice and creates its append-only audit.
-    function validInvoiceEditMovement(movement, saleId, batchId, movementId) {
-      let historyId = movement.get('editHistoryId', '');
-      let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-      let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
-      let history = historyExists ? getAfter(historyPath).data : {};
-      let salePath = /databases/$(database)/documents/sales/$(saleId is string && saleId.size() > 0 ? saleId : '__missing__');
-      let saleExists = saleId is string && saleId.size() > 0 && existsAfter(salePath);
-      let sale = saleExists ? getAfter(salePath).data : {};
-      return isManagementTeam()
-        && movement.type in ['sales_edit_in', 'sales_edit_out']
-        && movement.sourceType == 'pos_invoice_edit'
-        && movement.sourceId == saleId
-        && movement.batchId == batchId
-        && movement.referenceNo is string
-        && movement.quantity is number
-        && movement.quantity > 0
-        && movement.createdBy == request.auth.uid
-        && historyExists
-        && history.saleId == saleId
-        && history.invoiceNo == movement.referenceNo
-        && history.createdBy == request.auth.uid
-        && history.stockMovementIds is list
-        && history.stockMovementIds.hasAny([movementId])
-        && saleExists
-        && sale.invoiceNo == movement.referenceNo
-        && sale.lastEditHistoryId == historyId
-        && sale.updatedBy == request.auth.uid;
-    }
-
-
     function validStaffRole(role) {
       return role in [
         'owner',
@@ -337,9 +305,6 @@ service cloud.firestore {
             && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId))
             && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.invoiceNo == getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.referenceNo
             && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.createdBy == request.auth.uid)
-          || (isManagementTeam()
-            && validInvoiceEditMovement(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data, request.resource.data.lastSaleId, batchId, request.resource.data.lastMovementId)
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.quantity == (request.resource.data.remainingQty > resource.data.remainingQty ? request.resource.data.remainingQty - resource.data.remainingQty : resource.data.remainingQty - request.resource.data.remainingQty)
             && request.resource.data.status in ['active', 'depleted', 'expired'])
           || (isSuperAdmin()
             && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.type == 'invoice_delete_reversal'
@@ -513,20 +478,6 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId)).data.reversalMovementIds.hasAny([request.resource.data.lastMovementId])
             && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
           )
-          || (
-            request.resource.data.remainingQty < resource.data.remainingQty
-            && request.resource.data.status in ['active', 'depleted', 'expired']
-            && movementAfter().type == 'sales_edit_out'
-            && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
-            && validInvoiceEditMovement(movementAfter(), request.resource.data.lastSaleId, batchId, request.resource.data.lastMovementId)
-          )
-          || (
-            request.resource.data.remainingQty > resource.data.remainingQty
-            && request.resource.data.status in ['active', 'expired']
-            && movementAfter().type == 'sales_edit_in'
-            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-            && validInvoiceEditMovement(movementAfter(), request.resource.data.lastSaleId, batchId, request.resource.data.lastMovementId)
-          )
         );
 
       allow delete: if false;
@@ -564,7 +515,6 @@ service cloud.firestore {
       allow create: if ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
           || (isAllActiveStaff() && request.resource.data.type == 'sales_out')
           || (isAccounts() && request.resource.data.type == 'customer_return_quarantine')
-          || (isManagementTeam() && validInvoiceEditMovement(request.resource.data, request.resource.data.sourceId, request.resource.data.batchId, movementId))
           || (isSuperAdmin()
             && request.resource.data.type == 'invoice_delete_reversal'
             && request.resource.data.sourceType == 'invoice_delete'
