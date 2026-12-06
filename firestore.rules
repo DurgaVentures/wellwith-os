@@ -2990,6 +2990,31 @@ service cloud.firestore {
           ]);
       }
 
+      function validLeadWorkflowChanges() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let sourceChanged = changed.hasAny(['source', 'priority']);
+        let stageChanged = changed.hasAny(['followUpDate', 'stage']);
+        let callChanged = changed.hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId']);
+        let assignmentChanged = changed.hasAny(['assignedToUid', 'assignedTo']);
+        return (!sourceChanged || (canManageAllLeads() && matchingDataCorrectionHistory()))
+          && (
+            (!stageChanged && !callChanged)
+            || matchingCallActivity()
+            || (!callChanged && (
+              sourceChanged
+              || (canManageAllLeads() && matchingDataCorrectionHistory())
+              || (request.resource.data.stage == 'converted' && matchingLeadConversion())
+              || (request.resource.data.get('source', '') == 'Exhibition' && validSuperAdminExhibitionReconciliation())
+            ))
+          )
+          && (!assignmentChanged || (
+            canManageAllLeads()
+            && validAssignmentTarget()
+            && request.resource.data.assignedToUid != resource.data.get('assignedToUid', '')
+            && matchingAssignmentHistory()
+          ));
+      }
+
       allow update: if ((isSuperAdmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'leadNo', 'leadNoBeforeRenumbering', 'leadNoRenumberedAt', 'leadNoRenumberedBy', 'leadNoMigrationId'
@@ -3007,20 +3032,7 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data.leadNumberMigration.migrationId == request.resource.data.leadNoMigrationId
           && request.resource.data.leadNoBeforeRenumbering == resource.data.get('leadNoBeforeRenumbering', resource.data.get('leadNo', '')))
         || (canManageAllLeads() || isAssignedTelecaller())
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['source', 'priority'])
-          || (canManageAllLeads() && matchingDataCorrectionHistory()))
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['followUpDate', 'stage'])
-          || (canManageAllLeads() && matchingDataCorrectionHistory())
-          || matchingCallActivity()
-          || (request.resource.data.stage == 'converted' && matchingLeadConversion())
-          || validSuperAdminExhibitionReconciliation())
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
-          || matchingCallActivity())
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['assignedToUid', 'assignedTo'])
-          || (canManageAllLeads()
-            && validAssignmentTarget()
-            && request.resource.data.assignedToUid != resource.data.get('assignedToUid', '')
-            && matchingAssignmentHistory()))
+        && validLeadWorkflowChanges()
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.mobile is string
