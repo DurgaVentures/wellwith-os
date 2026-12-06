@@ -286,7 +286,7 @@
       customerName = String(sale.customerName ?? savedCustomer?.name ?? '');
       customerMobile = String(sale.customerMobile ?? savedCustomer?.mobile ?? '');
       customerAlternateMobile = String(sale.customerAlternateMobile ?? savedCustomer?.alternateMobile ?? '');
-      customerSearch = savedCustomer?.name ?? customerName;
+      customerSearch = savedCustomer?.name ?? '';
       showCustomerDetails = !selectedCustomerId;
       invoiceEditCustomerAddress = String(['online', 'exhibition'].includes(String(sale.channel)) ? (savedCustomer?.billingAddress ?? '') : (sale.customerAddress ?? savedCustomer?.billingAddress ?? ''));
       invoiceEditCustomerState = String(['online', 'exhibition'].includes(String(sale.channel)) ? (savedCustomer?.state ?? '') : (sale.customerState ?? savedCustomer?.state ?? ''));
@@ -1156,6 +1156,34 @@ try {
     error = '';
   }
 
+  function chooseInvoiceEditCustomer(customer: Customer) {
+    if (invoiceEditPaid || invoiceEditSale?.customerId) return;
+    chooseCustomer(customer);
+    invoiceEditCustomerAddress = customer.billingAddress ?? '';
+    invoiceEditCustomerState = customer.state ?? '';
+    invoiceEditCustomerStateCode = customer.stateCode ?? '';
+    invoiceEditCustomerGstin = customer.gstin ?? '';
+    invoiceEditError = '';
+  }
+
+  function clearInvoiceEditCustomer() {
+    if (invoiceEditSale?.customerId || invoiceEditPaid) return;
+    selectedCustomerId = '';
+    customerSearch = '';
+    customerName = '';
+    customerMobile = '';
+    customerAlternateMobile = '';
+    invoiceEditCustomerAddress = '';
+    invoiceEditCustomerState = '';
+    invoiceEditCustomerStateCode = '';
+    invoiceEditCustomerGstin = '';
+    shippingAddress = '';
+    shippingCity = '';
+    shippingState = '';
+    shippingPincode = '';
+    shippingPostOffice = '';
+  }
+
   function chooseCrmLead(lead: CrmLeadOption) {
     selectedCrmLeadId = lead.id;
     appliedCrmLeadId = lead.id;
@@ -1860,6 +1888,26 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   <section class="customer-card">
   <div class="customer-card-heading"><span>♙</span><div><strong>{editingExistingInvoice ? 'Invoice customer details' : 'Customer'}</strong><small>{editingExistingInvoice ? 'Edit the customer snapshot while preserving its original CRM/acquisition attribution' : 'Search an existing customer or add walk-in details'}</small></div></div>
   {#if editingExistingInvoice}
+    {#if !invoiceEditSale?.customerId && !invoiceEditPaid}
+      <label class="customer-search-label">Link an existing Customer Master record
+        <input bind:value={customerSearch} placeholder="Search name or mobile…" disabled={!!selectedCustomerId}/>
+      </label>
+      {#if selectedCustomer}
+        <div class="selected-customer">
+          <div><strong>{selectedCustomer.name}</strong><small>{selectedCustomer.mobile} · {selectedCustomer.type.toUpperCase()}{selectedCustomer.gstin ? ` · GSTIN ${selectedCustomer.gstin}` : ''}</small></div>
+          <button type="button" onclick={clearInvoiceEditCustomer}>Clear link</button>
+        </div>
+      {:else if customerSearch.trim()}
+        <div class="customer-search-results">
+          {#each matchingCustomers as customer (customer.id)}
+            <button type="button" class="customer-result" onclick={() => chooseInvoiceEditCustomer(customer)}>
+              <strong>{customer.name}</strong><small>{customer.mobile} · {customer.type.toUpperCase()}{customer.gstin ? ` · GSTIN ${customer.gstin}` : ''}</small>
+            </button>
+          {/each}
+          {#if matchingCustomers.length === 0}<p class="muted">No active customer matches. You can keep this invoice as a walk-in customer.</p>{/if}
+        </div>
+      {/if}
+    {/if}
     <div class="manual-customer invoice-edit-customer-grid">
       <label>Customer name<input bind:value={customerName}/></label>
       <label>Mobile<input bind:value={customerMobile} inputmode="tel"/></label>
