@@ -430,7 +430,7 @@
     const newTotal = Math.round(cart.reduce((sum, row) => sum + row.qty * row.unitPrice, 0) * 100) / 100;
     const paidStatus = ['paid', 'partial', 'partially_paid'].includes(String(sale.paymentStatus ?? '').toLowerCase());
     const paidAmount = Number(sale.paidAmount ?? 0);
-    const paid = paidAmount > 0 ? paidAmount : paidStatus || !['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase()) ? oldTotal : 0;
+    const paid = paidAmount > 0 ? paidAmount : ((paidStatus || !['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase())) ? oldTotal : 0);
     if (paymentMode === 'Credit' && paid === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(creditDueDate)) { invoiceEditError = 'Enter a valid credit due date.'; return; }
     const originalPaymentMode = String(sale.paymentMode ?? 'Credit');
     if (paid > 0 && (lineChanged || Math.abs(newTotal - oldTotal) > 0.009)) {
