@@ -407,7 +407,6 @@
     const exhibition = channel === 'exhibition' ? (invoiceEditExhibition ?? activeExhibition) : null;
     if (channel === 'exhibition' && !exhibition) { invoiceEditError = 'Select an active exhibition before changing this invoice to the Exhibition channel.'; return; }
     if (channel === 'exhibition' && !resolveStateCode(exhibition!.state)) { invoiceEditError = 'The exhibition state is not recognised for GST place-of-supply.'; return; }
-    if (paymentMode === 'Credit' && paid === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(creditDueDate)) { invoiceEditError = 'Enter a valid credit due date.'; return; }
 
     const originalItems = Array.isArray(sale.items) ? sale.items as Array<Record<string, any>> : [];
     const nextItemsForCompare = cart.map(row => ({
@@ -422,6 +421,7 @@
     const oldTotal = Number(sale.total ?? sale.subtotal ?? 0);
     const newTotal = Math.round(cart.reduce((sum, row) => sum + row.qty * row.unitPrice, 0) * 100) / 100;
     const paid = Number(sale.paidAmount ?? (['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase()) ? 0 : oldTotal));
+    if (paymentMode === 'Credit' && paid === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(creditDueDate)) { invoiceEditError = 'Enter a valid credit due date.'; return; }
     const originalPaymentMode = String(sale.paymentMode ?? 'Credit');
     if (paid > 0 && (lineChanged || Math.abs(newTotal - oldTotal) > 0.009)) {
       invoiceEditError = 'This invoice has recorded payment. Product, quantity, price and GST changes are blocked; use a formal credit/debit adjustment.';
