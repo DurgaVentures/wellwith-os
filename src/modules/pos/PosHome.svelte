@@ -484,7 +484,9 @@
         : null;
       const editMovements = (movementQuery?.docs ?? []).filter(snapshot => {
         const data = snapshot.data();
-        return ['sales_out', 'sales_edit_out', 'sales_edit_in'].includes(String(data.type ?? ''))
+        const type = String(data.type ?? '');
+        const isInvoiceEditAdjustment = type === 'physical_count_adjustment' && data.sourceType === 'pos_invoice_edit';
+        return (['sales_out', 'sales_edit_out', 'sales_edit_in'].includes(type) || isInvoiceEditAdjustment)
           && String(data.sourceId ?? '') === String(sale.id)
           && String(data.batchId ?? '');
       });
@@ -569,7 +571,9 @@
             if (!productId || !batchId || !(quantity > 0)) throw new Error('An original stock movement is incomplete. Stock changes are blocked.');
             const productAllocations = oldAllocations.get(productId) ?? new Map<string, number>();
             const previous = Number(productAllocations.get(batchId) ?? 0);
-            const next = previous + (movement.type === 'sales_edit_in' ? -quantity : quantity);
+            const isInvoiceEditAdjustment = movement.type === 'physical_count_adjustment' && movement.sourceType === 'pos_invoice_edit';
+            const isStockIn = (isInvoiceEditAdjustment && movement.stockDirection === 'in') || movement.type === 'sales_edit_in';
+            const next = previous + (isStockIn ? -quantity : quantity);
             if (next < -0.0000001) throw new Error('Original stock movement history has an invalid reversal. Contact inventory management.');
             productAllocations.set(batchId, Math.max(0, next));
             oldAllocations.set(productId, productAllocations);
@@ -754,7 +758,8 @@
             type: movementType, channel: currentChannel, batchId,
             productId: change.productId, productName: change.productName, sku: change.sku,
             batchNo: String(inventory.batchNo ?? ''),
-            quantity: Math.abs(change.delta), movementDate: today,
+            quantity: Math.abs(change.delta), stockDirection: change.delta > 0 ? 'in' : 'out',
+            movementDate: today,
             referenceNo: String(current.invoiceNo), sourceType: 'pos_invoice_edit',
             sourceId: String(sale.id), sourceDocumentNo: String(current.invoiceNo),
             editHistoryId: auditRef.id,
