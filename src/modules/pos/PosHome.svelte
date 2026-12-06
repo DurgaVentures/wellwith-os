@@ -804,8 +804,10 @@
             customerPatch.stateCode = currentStateCode;
             customerPatch.pincode = currentShipping.shippingPincode;
             customerPatch.postOffice = currentShipping.shippingPostOffice;
-          } else if (currentAddress) {
-            customerPatch.billingAddress = currentAddress;
+          } else {
+            if (currentAddress) customerPatch.billingAddress = currentAddress;
+            if (currentState) customerPatch.state = currentState;
+            if (currentStateCode) customerPatch.stateCode = currentStateCode;
           }
           if (String(savedCustomer.lastInvoiceNo ?? '') === String(current.invoiceNo)) customerPatch.lastPurchaseChannel = currentChannel;
           tx.update(customerRef, customerPatch);
