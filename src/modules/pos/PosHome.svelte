@@ -963,7 +963,7 @@
           if (!originalCustomerId) {
             customerPatch.totalOrders = Number(savedCustomer.totalOrders ?? 0) + 1;
             if (!savedCustomer.lastInvoiceNo) {
-              customerPatch.lastPurchaseAt = current.createdAt ?? current.saleDate ?? serverTimestamp();
+              customerPatch.lastPurchaseAt = current.createdAt ?? serverTimestamp();
               customerPatch.lastInvoiceNo = current.invoiceNo;
               customerPatch.lastPurchaseChannel = currentChannel;
             }
