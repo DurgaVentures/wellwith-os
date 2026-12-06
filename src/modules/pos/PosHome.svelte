@@ -97,6 +97,7 @@
   let exhibitionSelectionError = $state('');
   let editingExistingInvoice = $state(false);
   let invoiceEditSale = $state<Record<string, any> | null>(null);
+  let invoiceEditExhibition = $state<ActiveExhibition | null>(null);
   let invoiceEditChannel = $state<Channel>('store');
   let invoiceEditCustomerName = $state('');
   let invoiceEditCustomerMobile = $state('');
@@ -177,7 +178,7 @@
 
   const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
   function openCheckout() {
-    if (paymentMode.toLowerCase() === 'cash' && !cashShiftReady) { error = 'Open a cashier shift assigned to your login before accepting cash payments.'; return; }
+    if (!editingExistingInvoice && paymentMode.toLowerCase() === 'cash' && !cashShiftReady) { error = 'Open a cashier shift assigned to your login before accepting cash payments.'; return; }
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     error = '';
     paymentConfirmed = false;
@@ -210,6 +211,23 @@
     return () => { current = false; };
   });
   const selectedShippingPostOffice = $derived(matchingShippingPostOffices.find(o => o.officeName === shippingPostOffice) ?? null);
+  function changeGstRate(productId: string, rawValue: string) {
+    if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'GST changes are locked on invoices with recorded payment.'; return; }
+    const rate = Number(rawValue);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) { invoiceEditError = 'Enter a GST rate between 0 and 100.'; return; }
+    cart = cart.map(row => row.product.id === productId ? { ...row, product: { ...row.product, gstRate: rate } } : row);
+  }
+  function changeSaleUnit(productId: string, nextUnit: 'pack' | 'piece') {
+    if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Unit changes are locked on invoices with recorded payment.'; return; }
+    const row = cart.find(item => item.product.id === productId);
+    if (!row || row.saleUnit === nextUnit) return;
+    const pieces = Number(row.product.piecesPerPack);
+    if (!Number.isInteger(pieces) || pieces < 2 || (nextUnit === 'piece' && Number(row.product.piecePrice) <= 0)) { invoiceEditError = 'Pack/piece conversion is not configured for this product.'; return; }
+    const nextQty = nextUnit === 'piece' ? row.qty * pieces : row.qty / pieces;
+    if (!Number.isInteger(nextQty)) { invoiceEditError = 'This quantity cannot be converted exactly. Adjust the quantity before changing the unit.'; return; }
+    const nextPrice = nextUnit === 'piece' ? Number(row.product.piecePrice) : priceFor(row.product);
+    cart = cart.map(item => item.product.id === productId ? { ...item, saleUnit: nextUnit, qty: nextQty, masterPrice: nextPrice, unitPrice: item.isFree ? 0 : nextPrice } : item);
+  }
 
   let appliedCrmLeadId = $state('');
   let appliedCrmLeadNo = $state('');
@@ -248,67 +266,570 @@
   $effect(() => {
     const incoming = invoiceEdit;
     if (!incoming || loading || invoiceEditSale?.id === incoming.id) return;
-    if (!authorized || !['super_admin','owner','manager'].includes(currentRole)) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
-    invoiceEditSale = incoming; editingExistingInvoice = true;
-    invoiceEditChannel = (['store','b2b','online','exhibition'].includes(incoming.channel) ? incoming.channel : 'store') as Channel;
-    invoiceEditCustomerName = String(incoming.customerName ?? '');
-    invoiceEditCustomerMobile = String(incoming.customerMobile ?? '');
-    invoiceEditCustomerAddress = String(incoming.customerAddress ?? '');
-    invoiceEditCustomerState = String(incoming.customerState ?? '');
-    invoiceEditCustomerStateCode = String(incoming.customerStateCode ?? '');
-    invoiceEditCustomerGstin = String(incoming.customerGstin ?? '');
-    invoiceEditItems = (Array.isArray(incoming.items) ? incoming.items : []).map((item: Record<string, any>) => ({ ...item, quantity: Number(item.quantity ?? 0), unitPrice: Number(item.unitPrice ?? 0), gstRate: Number(item.gstRate ?? 0) }));
-    invoiceEditReason = ''; invoiceEditError = ''; onInvoiceEditConsumed();
+    let active = true;
+    void (async () => {
+      if (!db || !auth?.currentUser) throw new Error('Sign in before editing an invoice.');
+      const saleSnapshot = await getDoc(doc(db, 'sales', String(incoming.id)));
+      if (!active) return;
+      if (!saleSnapshot.exists()) throw new Error('The selected invoice no longer exists. Refresh Sales Register.');
+      const sale = { ...saleSnapshot.data(), id: saleSnapshot.id } as Record<string, any>;
+      if (!authorized || !['super_admin', 'owner', 'manager'].includes(currentRole)) throw new Error('Your role cannot correct invoices.');
+      if (String(sale.status ?? '') !== 'completed') throw new Error('Only completed invoices can be edited.');
+      if (Number(sale.creditNoteAmount ?? 0) > 0 || sale.lastCreditNoteId || sale.lastSalesReturnId) throw new Error('This invoice has a return or credit-note adjustment. Use the formal adjustment workflow instead.');
+
+      invoiceEditSale = sale;
+      editingExistingInvoice = true;
+      channel = (['store', 'b2b', 'online', 'exhibition'].includes(String(sale.channel)) ? sale.channel : 'store') as Channel;
+      customerName = String(sale.customerName ?? '');
+      customerMobile = String(sale.customerMobile ?? '');
+      customerAlternateMobile = String(sale.customerAlternateMobile ?? '');
+      selectedCustomerId = String(sale.customerId ?? '');
+      const savedCustomer = customers.find(customer => customer.id === selectedCustomerId);
+      customerSearch = savedCustomer?.name ?? customerName;
+      showCustomerDetails = !selectedCustomerId;
+      invoiceEditCustomerAddress = String(sale.customerAddress ?? '');
+      invoiceEditCustomerState = String(sale.customerState ?? '');
+      invoiceEditCustomerStateCode = String(sale.customerStateCode ?? '');
+      invoiceEditCustomerGstin = String(sale.customerGstin ?? '');
+      shippingAddress = String(sale.shippingAddress ?? '');
+      shippingCity = String(sale.shippingCity ?? '');
+      shippingState = String(sale.shippingState ?? '');
+      shippingPincode = String(sale.shippingPincode ?? '');
+      shippingPostOffice = String(sale.shippingPostOffice ?? '');
+      paymentMode = String(sale.paymentMode ?? 'Credit');
+      creditDueDate = String(sale.dueDate ?? creditDueDate);
+      const terminal = sale.paymentTerminal && typeof sale.paymentTerminal === 'object' ? sale.paymentTerminal : {};
+      cardTerminalProvider = String(terminal.provider ?? 'Paytm EDC');
+      cardTerminalTxnRef = String(terminal.transactionReference ?? '');
+      cardTerminalRrn = String(terminal.rrn ?? '');
+      cardTerminalApprovalCode = String(terminal.approvalCode ?? '');
+      cardTerminalLast4 = String(terminal.cardLast4 ?? '');
+      invoiceEditExhibition = sale.exhibitionName ? {
+        id: String(sale.exhibitionId ?? ''),
+        name: String(sale.exhibitionName ?? ''),
+        venue: String(sale.exhibitionVenue ?? ''),
+        city: String(sale.exhibitionCity ?? ''),
+        state: String(sale.exhibitionState ?? ''),
+        pincode: String(sale.exhibitionPincode ?? ''),
+        startDate: String(sale.exhibitionStartDate ?? ''),
+        endDate: String(sale.exhibitionEndDate ?? '')
+      } : null;
+
+      cart = (Array.isArray(sale.items) ? sale.items : []).map((item: Record<string, any>) => {
+        const productId = String(item.productId ?? '');
+        const master = products.find(product => product.id === productId);
+        const saleUnit = item.saleUnit === 'piece' ? 'piece' : 'pack';
+        const savedPiecesPerPack = Number(item.piecesPerPack ?? master?.piecesPerPack ?? 0);
+        const product: Product = {
+          id: productId,
+          sku: String(item.sku ?? master?.sku ?? ''),
+          name: String(item.productName ?? master?.name ?? item.sku ?? productId),
+          unit: String(item.unit ?? master?.unit ?? 'pcs'),
+          gstRate: Number(item.gstRate ?? master?.gstRate ?? 0),
+          hsn: String(item.hsn ?? master?.hsn ?? ''),
+          imageUrl: String(master?.imageUrl ?? ''),
+          retailPrice: Number(master?.retailPrice ?? item.masterUnitPrice ?? item.unitPrice ?? 0),
+          b2bPrice: Number(master?.b2bPrice ?? item.masterUnitPrice ?? item.unitPrice ?? 0),
+          onlinePrice: Number(master?.onlinePrice ?? item.masterUnitPrice ?? item.unitPrice ?? 0),
+          piecesPerPack: savedPiecesPerPack,
+          piecePrice: Number(master?.piecePrice ?? item.masterUnitPrice ?? item.unitPrice ?? 0),
+          barcode: String(master?.barcode ?? ''),
+          status: String(master?.status ?? 'inactive')
+        };
+        return {
+          product,
+          qty: Number(item.quantity ?? 0),
+          masterPrice: Number(item.masterUnitPrice ?? item.unitPrice ?? 0),
+          unitPrice: Number(item.unitPrice ?? 0),
+          isFree: item.isFree === true || item.lineType === 'free_item',
+          saleUnit
+        } as CartLine;
+      }).filter((row: CartLine) => row.product.id && row.qty > 0);
+      invoiceEditReason = '';
+      invoiceEditError = '';
+      error = '';
+      notice = '';
+      checkoutOpen = false;
+      mobileCartOpen = false;
+      onInvoiceEditConsumed();
+    })().catch((editError) => {
+      if (active) invoiceEditError = editError instanceof Error ? editError.message : 'Unable to load the invoice for editing.';
+    });
+    return () => { active = false; };
   });
+
   function cancelExistingInvoiceEdit() {
-    editingExistingInvoice = false; invoiceEditSale = null; invoiceEditItems = []; invoiceEditError = ''; onInvoiceEditSaved();
+    editingExistingInvoice = false;
+    invoiceEditSale = null;
+    invoiceEditItems = [];
+    cart = [];
+    selectedCustomerId = '';
+    customerSearch = '';
+    invoiceEditExhibition = null;
+    invoiceEditError = '';
+    invoiceEditReason = '';
+    checkoutOpen = false;
+    onInvoiceEditSaved();
   }
+
+  function invoiceLineSignature(items: Array<Record<string, any>>) {
+    return JSON.stringify(items.map(item => ({
+      productId: String(item.productId ?? ''),
+      quantity: Number(item.quantity ?? 0),
+      unitPrice: Number(item.unitPrice ?? 0),
+      gstRate: Number(item.gstRate ?? 0),
+      isFree: item.isFree === true || item.lineType === 'free_item',
+      saleUnit: item.saleUnit === 'piece' ? 'piece' : 'pack'
+    })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+  }
+
   async function saveExistingInvoiceEdit() {
     const sale = invoiceEditSale;
     if (!sale || !db || !auth?.currentUser || invoiceEditSaving) return;
-    if (!['store','b2b','online','exhibition'].includes(invoiceEditChannel)) { invoiceEditError = 'Select a valid sales channel.'; return; }
+    const uid = auth.currentUser.uid;
+    if (!['super_admin', 'owner', 'manager'].includes(currentRole)) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
+    if (!['store', 'b2b', 'online', 'exhibition'].includes(channel)) { invoiceEditError = 'Select a valid sales channel.'; return; }
     if (invoiceEditReason.trim().length < 8) { invoiceEditError = 'Enter a correction reason of at least 8 characters.'; return; }
-    if (!invoiceEditCustomerName.trim()) { invoiceEditError = 'Customer name is required.'; return; }
-    if (invoiceEditCustomerMobile.trim() && !/^[0-9+() -]{8,18}$/.test(invoiceEditCustomerMobile.trim())) { invoiceEditError = 'Enter a valid customer mobile number.'; return; }
-    if (!invoiceEditItems.length || invoiceEditItems.some(item => !item.productId || !(Number(item.quantity) > 0) || !(Number(item.unitPrice) >= 0) || !(Number(item.gstRate) >= 0 && Number(item.gstRate) <= 100))) { invoiceEditError = 'Check invoice lines. Product and quantity are locked; price and GST must be valid.'; return; }
-    const newTotal = Math.round(invoiceEditItems.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unitPrice),0)*100)/100;
+    if (!customerName.trim()) { invoiceEditError = 'Customer name is required.'; return; }
+    if (customerMobile.trim() && !/^[0-9+() -]{8,18}$/.test(customerMobile.trim())) { invoiceEditError = 'Enter a valid customer mobile number.'; return; }
+    if (!cart.length || cart.some(row => !row.product.id || !(row.qty > 0) || !Number.isFinite(row.unitPrice) || row.unitPrice < 0 || (row.unitPrice === 0 && row.isFree !== true) || !Number.isFinite(row.product.gstRate) || row.product.gstRate < 0 || row.product.gstRate > 100)) {
+      invoiceEditError = 'Check the bill lines, quantities, selling prices and GST rates.';
+      return;
+    }
+    if (channel === 'online') {
+      if (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\d{6}$/.test(shippingPincode) || !shippingPostOffice.trim()) {
+        invoiceEditError = 'Complete the recipient name, mobile, delivery address, city, state, 6-digit PIN and India Post office.';
+        return;
+      }
+      if (!resolveStateCode(shippingState)) { invoiceEditError = 'Enter a recognised Indian state for GST place-of-supply.'; return; }
+    }
+    const exhibition = channel === 'exhibition' ? (invoiceEditExhibition ?? activeExhibition) : null;
+    if (channel === 'exhibition' && !exhibition) { invoiceEditError = 'Select an active exhibition before changing this invoice to the Exhibition channel.'; return; }
+    if (channel === 'exhibition' && !resolveStateCode(exhibition!.state)) { invoiceEditError = 'The exhibition state is not recognised for GST place-of-supply.'; return; }
+
+    const originalItems = Array.isArray(sale.items) ? sale.items as Array<Record<string, any>> : [];
+    const nextItemsForCompare = cart.map(row => ({
+      productId: row.product.id,
+      quantity: row.qty,
+      unitPrice: row.unitPrice,
+      gstRate: row.product.gstRate,
+      isFree: row.isFree === true,
+      saleUnit: row.saleUnit
+    }));
+    const lineChanged = invoiceLineSignature(originalItems) !== invoiceLineSignature(nextItemsForCompare);
     const oldTotal = Number(sale.total ?? sale.subtotal ?? 0);
-    const hasFinancialChange = Math.abs(newTotal-oldTotal)>0.009 || invoiceEditItems.some((item,index)=>Math.abs(Number(item.unitPrice)-Number(sale.items[index]?.unitPrice ?? 0))>0.0001 || Math.abs(Number(item.gstRate)-Number(sale.items[index]?.gstRate ?? 0))>0.0001);
-    invoiceEditSaving = true; invoiceEditError = '';
+    const newTotal = Math.round(cart.reduce((sum, row) => sum + row.qty * row.unitPrice, 0) * 100) / 100;
+    const paid = Number(sale.paidAmount ?? (['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase()) ? 0 : oldTotal));
+    const originalPaymentMode = String(sale.paymentMode ?? 'Credit');
+    if (paid > 0 && (lineChanged || Math.abs(newTotal - oldTotal) > 0.009)) {
+      invoiceEditError = 'This invoice has recorded payment. Product, quantity, price and GST changes are blocked; use a formal credit/debit adjustment.';
+      return;
+    }
+    if (paid > 0 && paymentMode !== originalPaymentMode) { invoiceEditError = 'Payment method is locked because payment evidence already exists.'; return; }
+    if (paid === 0 && !['credit', 'cod'].includes(paymentMode.toLowerCase())) {
+      invoiceEditError = 'An unpaid invoice can only remain Credit or COD here. To record money received, use the receipt/payment workflow.';
+      return;
+    }
+
+    const placeCode = channel === 'online'
+      ? resolveStateCode(shippingState, String(sale.customerStateCode ?? ''))
+      : channel === 'exhibition' && exhibition
+        ? resolveStateCode(exhibition.state)
+        : resolveStateCode(invoiceEditCustomerState, String(invoiceEditCustomerStateCode || sale.customerStateCode || '29'));
+    if (!placeCode) { invoiceEditError = 'A valid customer state is required to calculate GST.'; return; }
+    if (paid > 0 && placeCode !== String(sale.customerStateCode ?? '29')) {
+      invoiceEditError = 'GST place-of-supply cannot be changed after payment. Use a formal tax adjustment.';
+      return;
+    }
+    if (selectedCustomerId && selectedCustomerId !== String(sale.customerId ?? '')) {
+      invoiceEditError = 'To protect customer purchase history, an issued invoice cannot be reassigned to a different Customer Master record. Edit the existing customer details instead.';
+      return;
+    }
+    const normalizedMobile = normalizeIndianMobile(customerMobile);
+    if (sale.customerId && normalizedMobile.length === 10 && customers.some(customer => customer.id !== String(sale.customerId) && normalizeIndianMobile(customer.mobile) === normalizedMobile)) {
+      invoiceEditError = 'This mobile number is already linked to another customer. Resolve the duplicate in Customer Master before saving.';
+      return;
+    }
+
+    invoiceEditSaving = true;
+    invoiceEditError = '';
+    let billingStep = 'preparing invoice correction';
     try {
-      const saleRef=doc(db,'sales',String(sale.id)), auditRef=doc(collection(db,'salesEditHistory'));
-      await runTransaction(db,async tx=>{
-        const fresh=await tx.get(saleRef); if(!fresh.exists()) throw new Error('Invoice no longer exists. Refresh the register.');
-        const current=fresh.data();
-        if(String(current.invoiceNo??'')!==String(sale.invoiceNo)||String(current.status??'')!=='completed') throw new Error('Only the original completed invoice can be edited.');
-        if(Number(current.creditNoteAmount??0)>0||current.lastCreditNoteId||current.lastSalesReturnId) throw new Error('This invoice has a return or credit-note adjustment. Use the formal adjustment workflow instead.');
-        const paid=Number(current.paidAmount??(['credit','cod'].includes(String(current.paymentMode??'').toLowerCase())?0:current.total??0));
-        if(hasFinancialChange&&paid>0) throw new Error('This invoice has a recorded payment. Its value cannot be changed here; use a formal credit/debit adjustment.');
-        const placeCode=String(invoiceEditCustomerStateCode||current.customerStateCode||'29');
-        if(paid>0&&placeCode!==String(current.customerStateCode||'29')) throw new Error('GST place-of-supply cannot be changed after payment. Use a formal tax adjustment.');
-        const intra=placeCode==='29';
-        const revised=invoiceEditItems.map(item=>{
-          const gross=Math.round(Number(item.quantity)*Number(item.unitPrice)*100)/100, rate=Number(item.gstRate);
-          const taxable=Math.round((rate>0?gross/(1+rate/100):gross)*100)/100, tax=Math.round((gross-taxable)*100)/100;
-          const cgst=rate>0&&intra?Math.round(tax/2*100)/100:0, sgst=rate>0&&intra?Math.round((tax-cgst)*100)/100:0, igst=rate>0&&!intra?tax:0;
-          return {...item,quantity:Number(item.quantity),unitPrice:Number(item.unitPrice),lineTotal:gross,gstRate:rate,gstSnapshot:{calculation:'inclusive',placeOfSupplyStateCode:placeCode,taxType:rate<=0?'none':intra?'cgst_sgst':'igst',taxableValue:taxable,cgst,sgst,igst,totalTax:tax,grossValue:gross}};
-        });
-        const gst=revised.reduce((v,item)=>{const g=item.gstSnapshot;v.taxableValue+=Number(g.taxableValue??0);v.cgst+=Number(g.cgst??0);v.sgst+=Number(g.sgst??0);v.igst+=Number(g.igst??0);v.totalTax+=Number(g.totalTax??0);return v;},{taxableValue:0,cgst:0,sgst:0,igst:0,totalTax:0});
-        const calculated=Math.round(revised.reduce((sum,item)=>sum+Number(item.lineTotal??0),0)*100)/100, total=paid>0?oldTotal:calculated, items=paid>0?current.items:revised;
-        const before={channel:current.channel??'store',customerName:current.customerName??'',customerMobile:current.customerMobile??'',customerAddress:current.customerAddress??'',customerState:current.customerState??'',customerStateCode:current.customerStateCode??'',customerGstin:current.customerGstin??'',items:current.items??[],subtotal:current.subtotal??0,total:current.total??0,gstSnapshot:current.gstSnapshot??null};
-        const after={channel:invoiceEditChannel,transactionChannel:invoiceEditChannel,customerName:invoiceEditCustomerName.trim(),customerMobile:invoiceEditCustomerMobile.trim(),customerAddress:invoiceEditCustomerAddress.trim(),customerState:invoiceEditCustomerState.trim(),customerStateCode:placeCode,customerGstin:invoiceEditCustomerGstin.trim(),items,subtotal:total,total,gstSnapshot:paid>0?(current.gstSnapshot??null):{version:1,calculation:'inclusive',sellerStateCode:'29',placeOfSupplyStateCode:placeCode,taxType:gst.igst>0?'igst':gst.cgst>0||gst.sgst>0?'cgst_sgst':'none',...gst,grossValue:total,capturedAt:serverTimestamp()}};
-        tx.set(auditRef,{saleId:String(sale.id),invoiceNo:String(sale.invoiceNo),reason:invoiceEditReason.trim(),before,after,createdAt:serverTimestamp(),createdBy:auth!.currentUser!.uid});
-        tx.update(saleRef,{...after,transactionChannel:invoiceEditChannel,...(hasFinancialChange?{balanceDue:Math.max(0,total-paid),netBalanceDue:Math.max(0,total-paid),paymentStatus:total<=paid?'paid':paid>0?'partial':'unpaid'}:{}),lastEditHistoryId:auditRef.id,updatedAt:serverTimestamp(),updatedBy:auth!.currentUser!.uid});
+      const saleRef = doc(db, 'sales', String(sale.id));
+      const auditRef = doc(collection(db, 'salesEditHistory'));
+      const candidateProductIds = [...new Set(cart.map(row => row.product.id))];
+      const candidateSnapshots = lineChanged
+        ? await Promise.all(candidateProductIds.map(productId => getDocs(query(collection(db!, 'posStockBatches'), where('productId', '==', productId)))))
+        : [];
+      const candidateIdsByProduct = new Map<string, string[]>();
+      const posRefs = new Map<string, DocumentReference>();
+      const inventoryRefs = new Map<string, DocumentReference>();
+      for (let i = 0; i < candidateProductIds.length; i += 1) {
+        const productId = candidateProductIds[i];
+        const ids = (candidateSnapshots[i]?.docs ?? []).map(snapshot => snapshot.id);
+        candidateIdsByProduct.set(productId, ids);
+        for (const id of ids) {
+          posRefs.set(id, doc(db, 'posStockBatches', id));
+          inventoryRefs.set(id, doc(db, 'inventoryBatches', id));
+        }
+      }
+
+      const movementQuery = lineChanged
+        ? await getDocs(query(collection(db, 'inventoryMovements'), where('sourceId', '==', String(sale.id))))
+        : null;
+      const editMovements = (movementQuery?.docs ?? []).filter(snapshot => {
+        const data = snapshot.data();
+        return ['sales_out', 'sales_edit_out', 'sales_edit_in'].includes(String(data.type ?? ''))
+          && String(data.sourceId ?? '') === String(sale.id)
+          && String(data.batchId ?? '');
       });
-      notice=`Invoice ${sale.invoiceNo} corrected. Stock and payment records were not changed.`;
-      editingExistingInvoice=false; invoiceEditSale=null; invoiceEditItems=[]; onInvoiceEditSaved();
-    } catch(e) { invoiceEditError=e instanceof Error?e.message:'Unable to save invoice correction.'; }
-    finally { invoiceEditSaving=false; }
+      const movementRefs = editMovements.map(snapshot => doc(db, 'inventoryMovements', snapshot.id));
+      for (const snapshot of editMovements) {
+        const batchId = String(snapshot.data().batchId);
+        posRefs.set(batchId, doc(db, 'posStockBatches', batchId));
+        inventoryRefs.set(batchId, doc(db, 'inventoryBatches', batchId));
+      }
+
+      const customerRef = sale.customerId ? doc(db, 'customers', String(sale.customerId)) : null;
+      const currentCart = cart.map(row => ({ ...row, product: { ...row.product } }));
+      const currentChannel = channel;
+      const currentName = customerName.trim();
+      const currentMobile = customerMobile.trim();
+      const currentAlternateMobile = customerAlternateMobile.trim();
+      const currentAddress = invoiceEditCustomerAddress.trim();
+      const currentState = channel === 'online' ? shippingState.trim() : channel === 'exhibition' && exhibition ? exhibition.state : invoiceEditCustomerState.trim();
+      const currentStateCode = placeCode;
+      const currentGstin = invoiceEditCustomerGstin.trim();
+      const currentShipping = {
+        shippingAddress: shippingAddress.trim(), shippingCity: shippingCity.trim(),
+        shippingState: shippingState.trim(), shippingPincode: shippingPincode.trim(),
+        shippingPostOffice: shippingPostOffice.trim()
+      };
+      const currentPaymentMode = paymentMode;
+      const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
+      const currentExhibition = exhibition;
+
+      await runTransaction(db, async tx => {
+        billingStep = 'checking the original invoice and audit version';
+        const freshSaleSnapshot = await tx.get(saleRef);
+        if (!freshSaleSnapshot.exists()) throw new Error('Invoice no longer exists. Refresh Sales Register.');
+        const current = freshSaleSnapshot.data();
+        if (String(current.invoiceNo ?? '') !== String(sale.invoiceNo) || String(current.status ?? '') !== 'completed') throw new Error('Only the original completed invoice can be edited.');
+        if (String(current.lastEditHistoryId ?? '') !== String(sale.lastEditHistoryId ?? '') || (current.updatedAt ?? current.createdAt ?? null) !== (sale.updatedAt ?? sale.createdAt ?? null)) {
+          throw new Error('This invoice was changed by another user after you opened it. Cancel and reopen the invoice before editing.');
+        }
+        if (Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId || current.lastSalesReturnId) throw new Error('This invoice has a return or credit-note adjustment. Use the formal adjustment workflow instead.');
+        const freshPaid = Number(current.paidAmount ?? (['credit', 'cod'].includes(String(current.paymentMode ?? '').toLowerCase()) ? 0 : current.total ?? 0));
+        if (freshPaid !== paid || (freshPaid > 0 && (lineChanged || Math.abs(newTotal - Number(current.total ?? 0)) > 0.009))) throw new Error('Payment state changed or this paid invoice cannot accept financial edits. Reopen it and use the formal adjustment workflow.');
+
+        const movementSnapshots = await Promise.all(movementRefs.map(ref => tx.get(ref)));
+        const batchIds = [...inventoryRefs.keys()];
+        const inventorySnapshots = await Promise.all(batchIds.map(id => tx.get(inventoryRefs.get(id)!)));
+        const posSnapshots = await Promise.all(batchIds.map(id => tx.get(posRefs.get(id)!)));
+        const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
+
+        const batchData = new Map<string, Record<string, any>>();
+        const posData = new Map<string, Record<string, any>>();
+        for (let i = 0; i < batchIds.length; i += 1) {
+          if (inventorySnapshots[i].exists()) batchData.set(batchIds[i], inventorySnapshots[i].data() as Record<string, any>);
+          if (posSnapshots[i].exists()) posData.set(batchIds[i], posSnapshots[i].data() as Record<string, any>);
+        }
+
+        const oldAllocations = new Map<string, Map<string, number>>();
+        if (lineChanged) {
+          billingStep = 'verifying original FEFO stock movement history';
+          for (const snapshot of movementSnapshots) {
+            if (!snapshot.exists()) throw new Error('An original stock movement is missing. Stock changes are blocked until inventory history is reconciled.');
+            const movement = snapshot.data();
+            const productId = String(movement.productId ?? '');
+            const batchId = String(movement.batchId ?? '');
+            const quantity = Number(movement.quantity ?? 0);
+            if (!productId || !batchId || !(quantity > 0)) throw new Error('An original stock movement is incomplete. Stock changes are blocked.');
+            const productAllocations = oldAllocations.get(productId) ?? new Map<string, number>();
+            const previous = Number(productAllocations.get(batchId) ?? 0);
+            const next = previous + (movement.type === 'sales_edit_in' ? -quantity : quantity);
+            if (next < -0.0000001) throw new Error('Original stock movement history has an invalid reversal. Contact inventory management.');
+            productAllocations.set(batchId, Math.max(0, next));
+            oldAllocations.set(productId, productAllocations);
+          }
+
+          const expectedOld = new Map<string, number>();
+          for (const item of originalItems) {
+            const productId = String(item.productId ?? '');
+            if (!productId) throw new Error('An original invoice line has no product ID. Stock changes are blocked.');
+            const quantity = Number(item.quantity ?? 0);
+            const factor = item.saleUnit === 'piece' ? 1 / Math.max(1, Number(item.piecesPerPack ?? 1)) : 1;
+            const stockQuantity = Number(item.stockQuantity ?? quantity * factor);
+            expectedOld.set(productId, Number(expectedOld.get(productId) ?? 0) + stockQuantity);
+          }
+          for (const [productId, expected] of expectedOld) {
+            const allocated = [...(oldAllocations.get(productId)?.values() ?? [])].reduce((sum, value) => sum + value, 0);
+            if (Math.abs(allocated - expected) > 0.0000001) throw new Error('Stock movement history does not match the original invoice for ' + productId + '. Correct inventory history before changing products or quantities.');
+          }
+        }
+
+        const desiredByProduct = new Map<string, number>();
+        for (const row of currentCart) desiredByProduct.set(row.product.id, Number(desiredByProduct.get(row.product.id) ?? 0) + row.qty * (row.saleUnit === 'piece' ? 1 / Math.max(1, row.product.piecesPerPack) : 1));
+
+        const batchDeltas = new Map<string, { productId: string; delta: number; productName: string; sku: string }>();
+        const addBatchDelta = (batchId: string, productId: string, delta: number, productName: string, sku: string) => {
+          const previous = batchDeltas.get(batchId);
+          batchDeltas.set(batchId, { productId, delta: Number(previous?.delta ?? 0) + delta, productName, sku });
+        };
+
+        if (lineChanged) {
+          const allProductIds = new Set<string>([...expectedOld.keys(), ...desiredByProduct.keys()]);
+          for (const productId of allProductIds) {
+            const oldByBatch = oldAllocations.get(productId) ?? new Map<string, number>();
+            const oldTotal = [...oldByBatch.values()].reduce((sum, value) => sum + value, 0);
+            const desired = Number(desiredByProduct.get(productId) ?? 0);
+            const product = currentCart.find(row => row.product.id === productId)?.product
+              ?? products.find(item => item.id === productId);
+            const productName = product?.name ?? originalItems.find(item => String(item.productId) === productId)?.productName ?? productId;
+            const sku = product?.sku ?? originalItems.find(item => String(item.productId) === productId)?.sku ?? '';
+
+            if (desired < oldTotal - 0.0000001) {
+              let restore = oldTotal - desired;
+              const originalBatchIds = [...oldByBatch.keys()].sort((a, b) => {
+                const aData = batchData.get(a) ?? {};
+                const bData = batchData.get(b) ?? {};
+                return String(bData.expiryDate ?? '9999-12-31').localeCompare(String(aData.expiryDate ?? '9999-12-31'))
+                  || String(bData.receivedDate ?? '').localeCompare(String(aData.receivedDate ?? ''));
+              });
+              for (const batchId of originalBatchIds) {
+                if (restore <= 0.0000001) break;
+                const availableToRestore = Number(oldByBatch.get(batchId) ?? 0);
+                const take = Math.min(availableToRestore, restore);
+                if (take <= 0) continue;
+                if (!batchData.has(batchId) || !posData.has(batchId)) throw new Error('Original batch ' + batchId + ' is missing from inventory or POS stock. Cannot safely restore it.');
+                addBatchDelta(batchId, productId, take, productName, sku);
+                restore -= take;
+              }
+              if (restore > 0.0000001) throw new Error('Unable to map the full stock reduction to its original batches.');
+            } else if (desired > oldTotal + 0.0000001) {
+              let needed = desired - oldTotal;
+              const candidates = (candidateIdsByProduct.get(productId) ?? []).map(id => ({
+                id, inventory: batchData.get(id), pos: posData.get(id)
+              })).filter(candidate => candidate.inventory && candidate.pos)
+                .sort((a, b) => String(a.inventory!.expiryDate ?? '9999-12-31').localeCompare(String(b.inventory!.expiryDate ?? '9999-12-31'))
+                  || String(a.inventory!.receivedDate ?? '').localeCompare(String(b.inventory!.receivedDate ?? '')));
+              for (const candidate of candidates) {
+                if (needed <= 0.0000001) break;
+                const inventory = candidate.inventory!;
+                const pos = candidate.pos!;
+                const expiry = String(inventory.expiryDate ?? '');
+                const currentQty = Number(inventory.remainingQty ?? 0);
+                if (String(inventory.productId ?? '') !== productId || String(pos.productId ?? '') !== productId) continue;
+                if (Math.abs(currentQty - Number(pos.remainingQty ?? 0)) > 0.0000001) throw new Error('Inventory and POS stock disagree for batch ' + candidate.id + '. Reconcile the batch before editing this invoice.');
+                if (currentQty <= 0 || String(inventory.status ?? 'active') === 'expired' || (expiry && expiry < today)) continue;
+                const take = Math.min(currentQty, needed);
+                if (take > 0) {
+                  addBatchDelta(candidate.id, productId, -take, productName, sku);
+                  needed -= take;
+                }
+              }
+              if (needed > 0.0000001) throw new Error(productName + ': insufficient saleable stock for the revised invoice. Available stock was rechecked.');
+            }
+          }
+        }
+
+        const placeOfSupplyCode = placeCode;
+        const intraState = placeOfSupplyCode === '29';
+        const revisedLines = currentCart.map(row => {
+          const gross = Math.round(row.qty * row.unitPrice * 100) / 100;
+          const rate = Math.max(0, Number(row.product.gstRate) || 0);
+          const taxable = Math.round((rate > 0 ? gross / (1 + rate / 100) : gross) * 100) / 100;
+          const tax = Math.round((gross - taxable) * 100) / 100;
+          const cgst = rate > 0 && intraState ? Math.round(tax / 2 * 100) / 100 : 0;
+          const sgst = rate > 0 && intraState ? Math.round((tax - cgst) * 100) / 100 : 0;
+          const igst = rate > 0 && !intraState ? tax : 0;
+          const stockQuantity = row.qty * (row.saleUnit === 'piece' ? 1 / Math.max(1, row.product.piecesPerPack) : 1);
+          return {
+            productId: row.product.id, sku: row.product.sku, productName: row.product.name, hsn: row.product.hsn,
+            unit: row.saleUnit === 'piece' ? 'piece' : row.product.unit, quantity: row.qty,
+            stockQuantity: Math.round(stockQuantity * 100000000) / 100000000,
+            saleUnit: row.saleUnit, piecesPerPack: row.saleUnit === 'piece' ? row.product.piecesPerPack : null,
+            masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
+            isFree: row.isFree === true, lineType: row.isFree === true ? 'free_item' : 'sale',
+            lineTotal: gross, gstRate: rate,
+            gstSnapshot: {
+              calculation: 'inclusive', placeOfSupplyStateCode: placeOfSupplyCode,
+              taxType: rate <= 0 ? 'none' : intraState ? 'cgst_sgst' : 'igst',
+              taxableValue: taxable, cgst, sgst, igst, totalTax: tax, grossValue: gross
+            }
+          };
+        });
+        const gst = revisedLines.reduce((summary, item) => {
+          const snapshot = item.gstSnapshot;
+          summary.taxableValue += Number(snapshot.taxableValue ?? 0);
+          summary.cgst += Number(snapshot.cgst ?? 0);
+          summary.sgst += Number(snapshot.sgst ?? 0);
+          summary.igst += Number(snapshot.igst ?? 0);
+          summary.totalTax += Number(snapshot.totalTax ?? 0);
+          return summary;
+        }, { taxableValue: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0 });
+        const revisedTotal = paid > 0 ? oldTotal : newTotal;
+        const revisedItems = paid > 0 ? current.items : revisedLines;
+        const gstSnapshot = paid > 0 ? (current.gstSnapshot ?? null) : {
+          version: 1, calculation: 'inclusive', sellerStateCode: '29',
+          placeOfSupplyStateCode: placeOfSupplyCode,
+          taxType: gst.igst > 0 ? 'igst' : gst.cgst > 0 || gst.sgst > 0 ? 'cgst_sgst' : 'none',
+          ...gst, grossValue: revisedTotal, capturedAt: serverTimestamp()
+        };
+        const customerAddressValue = currentChannel === 'online'
+          ? [currentShipping.shippingAddress, currentShipping.shippingCity, currentShipping.shippingState, currentShipping.shippingPincode].filter(Boolean).join(', ')
+          : currentChannel === 'exhibition' && currentExhibition
+            ? [currentExhibition.venue, currentExhibition.city, currentExhibition.state, currentExhibition.pincode].filter(Boolean).join(', ')
+            : currentAddress || String(current.customerAddress ?? '');
+        const after = {
+          channel: currentChannel, transactionChannel: currentChannel,
+          customerName: currentName, customerMobile: currentMobile,
+          customerAlternateMobile: currentAlternateMobile,
+          customerAddress: customerAddressValue,
+          customerState: currentState, customerStateCode: currentStateCode,
+          customerGstin: currentGstin || String(current.customerGstin ?? ''),
+          customerType: currentChannel === 'b2b' ? 'b2b' : currentChannel === 'online' ? 'online' : String(current.customerType ?? 'retail'),
+          customerId: current.customerId ?? null,
+          items: revisedItems, subtotal: revisedTotal, total: revisedTotal, gstSnapshot,
+          paymentMode: paid > 0 ? current.paymentMode : currentPaymentMode,
+          dueDate: paid > 0 ? (current.dueDate ?? '') : currentDueDate,
+          ...(currentChannel === 'online' ? currentShipping : {
+            shippingAddress: String(current.shippingAddress ?? ''),
+            shippingCity: String(current.shippingCity ?? ''),
+            shippingState: String(current.shippingState ?? ''),
+            shippingPincode: String(current.shippingPincode ?? ''),
+            shippingPostOffice: String(current.shippingPostOffice ?? '')
+          }),
+          exhibitionId: currentChannel === 'exhibition' && currentExhibition ? (currentExhibition.id ?? '') : '',
+          exhibitionName: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.name : '',
+          exhibitionVenue: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.venue : '',
+          exhibitionCity: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.city : '',
+          exhibitionState: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.state : '',
+          exhibitionPincode: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.pincode : '',
+          exhibitionStartDate: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.startDate : '',
+          exhibitionEndDate: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.endDate : ''
+        };
+
+        const stockMovementIds: string[] = [];
+        for (const [batchId, change] of batchDeltas) {
+          if (Math.abs(change.delta) <= 0.0000001) continue;
+          const inventory = batchData.get(batchId);
+          const pos = posData.get(batchId);
+          if (!inventory || !pos) throw new Error('Batch ' + batchId + ' is missing from inventory or POS stock.');
+          const currentQty = Number(inventory.remainingQty ?? 0);
+          if (Math.abs(currentQty - Number(pos.remainingQty ?? 0)) > 0.0000001) throw new Error('Inventory and POS stock disagree for batch ' + batchId + '.');
+          const nextQty = Math.round((currentQty + change.delta) * 100000000) / 100000000;
+          if (nextQty < -0.0000001) throw new Error('The stock balance for batch ' + batchId + ' would become negative.');
+          const expiry = String(inventory.expiryDate ?? '');
+          const expired = Boolean(expiry && expiry < today);
+          const status = expired ? 'expired' : nextQty <= 0 ? 'depleted' : 'active';
+          const movementRef = doc(collection(db!, 'inventoryMovements'));
+          const movementType = change.delta > 0 ? 'sales_edit_in' : 'sales_edit_out';
+          stockMovementIds.push(movementRef.id);
+          tx.set(movementRef, {
+            type: movementType, channel: currentChannel, batchId,
+            productId: change.productId, productName: change.productName, sku: change.sku,
+            batchNo: String(inventory.batchNo ?? ''),
+            quantity: Math.abs(change.delta), movementDate: today,
+            referenceNo: String(current.invoiceNo), sourceType: 'pos_invoice_edit',
+            sourceId: String(sale.id), sourceDocumentNo: String(current.invoiceNo),
+            editHistoryId: auditRef.id,
+            note: 'Invoice correction: ' + invoiceEditReason.trim(),
+            createdAt: serverTimestamp(), createdBy: uid
+          });
+          tx.update(inventoryRefs.get(batchId)!, {
+            remainingQty: nextQty, status, lastMovementId: movementRef.id,
+            lastSaleId: String(sale.id), updatedAt: serverTimestamp(), updatedBy: uid
+          });
+          tx.update(posRefs.get(batchId)!, {
+            remainingQty: nextQty, status, lastMovementId: movementRef.id,
+            lastSaleId: String(sale.id), updatedAt: serverTimestamp()
+          });
+        }
+
+        const before = {
+          invoiceNo: current.invoiceNo, createdBy: current.createdBy,
+          sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? '',
+          lastEditHistoryId: current.lastEditHistoryId ?? '',
+          updatedAt: current.updatedAt ?? current.createdAt ?? null,
+          channel: current.channel ?? 'store',
+          customerId: current.customerId ?? null, customerName: current.customerName ?? '',
+          customerMobile: current.customerMobile ?? '', customerAlternateMobile: current.customerAlternateMobile ?? '',
+          customerAddress: current.customerAddress ?? '', customerState: current.customerState ?? '',
+          customerStateCode: current.customerStateCode ?? '', customerGstin: current.customerGstin ?? '',
+          shippingAddress: current.shippingAddress ?? '', shippingCity: current.shippingCity ?? '',
+          shippingState: current.shippingState ?? '', shippingPincode: current.shippingPincode ?? '',
+          shippingPostOffice: current.shippingPostOffice ?? '',
+          paymentMode: current.paymentMode ?? '', paidAmount: current.paidAmount ?? 0,
+          dueDate: current.dueDate ?? '', items: current.items ?? [],
+          subtotal: current.subtotal ?? 0, total: current.total ?? 0,
+          gstSnapshot: current.gstSnapshot ?? null
+        };
+        const afterAudit = { ...after, lastEditHistoryId: auditRef.id };
+        tx.set(auditRef, {
+          saleId: String(sale.id), invoiceNo: String(current.invoiceNo),
+          reason: invoiceEditReason.trim(), before, after: afterAudit,
+          stockMovementIds, createdAt: serverTimestamp(), createdBy: uid
+        });
+        tx.update(saleRef, {
+          ...after,
+          ...(paid > 0 ? {} : {
+            paidAmount: 0, balanceDue: revisedTotal, netBalanceDue: revisedTotal,
+            paymentStatus: 'unpaid'
+          }),
+          lastEditHistoryId: auditRef.id,
+          updatedAt: serverTimestamp(), updatedBy: uid
+        });
+
+        if (customerRef && customerSnapshot?.exists()) {
+          const savedCustomer = customerSnapshot.data();
+          const customerPatch: Record<string, unknown> = {
+            name: currentName, mobile: currentMobile,
+            mobileNormalized: normalizedMobile || String(savedCustomer.mobileNormalized ?? ''),
+            alternateMobile: currentAlternateMobile,
+            gstin: currentGstin || String(savedCustomer.gstin ?? ''),
+            updatedAt: serverTimestamp(), updatedBy: uid
+          };
+          if (currentChannel === 'online') {
+            customerPatch.shippingAddress = currentShipping.shippingAddress;
+            customerPatch.city = currentShipping.shippingCity;
+            customerPatch.state = currentShipping.shippingState;
+            customerPatch.stateCode = currentStateCode;
+            customerPatch.pincode = currentShipping.shippingPincode;
+            customerPatch.postOffice = currentShipping.shippingPostOffice;
+          } else if (currentAddress) {
+            customerPatch.billingAddress = currentAddress;
+          }
+          if (String(savedCustomer.lastInvoiceNo ?? '') === String(current.invoiceNo)) customerPatch.lastPurchaseChannel = currentChannel;
+          tx.update(customerRef, customerPatch);
+        }
+      });
+
+      notice = 'Invoice ' + sale.invoiceNo + ' corrected. Original invoice identity and payment evidence were preserved; stock movements were reconciled where required.';
+      editingExistingInvoice = false;
+      invoiceEditSale = null;
+      invoiceEditItems = [];
+      invoiceEditExhibition = null;
+      cart = [];
+      checkoutOpen = false;
+      onInvoiceEditSaved();
+    } catch (saveError) {
+      invoiceEditError = saveError instanceof Error ? saveError.message : 'Unable to save invoice correction.';
+    } finally {
+      invoiceEditSaving = false;
+    }
   }
 
   function availableFor(productId: string) {
-    return batches.filter(b => b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
+    const onHand = batches.filter(b => b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
       .reduce((sum, b) => sum + b.remainingQty, 0);
+    if (!editingExistingInvoice || !invoiceEditSale) return onHand;
+    const original = Array.isArray(invoiceEditSale.items) ? invoiceEditSale.items as Array<Record<string, any>> : [];
+    const originalQty = original.filter(item => String(item.productId ?? '') === productId).reduce((sum, item) => {
+      const quantity = Number(item.stockQuantity ?? item.quantity ?? 0);
+      return sum + quantity;
+    }, 0);
+    return onHand + originalQty;
   }
 
   function lineQty(productId: string) {
@@ -660,6 +1181,8 @@ try {
   }
 
   function addProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
+    const editPaid = editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0;
+    if (editPaid) { invoiceEditError = 'Product and quantity changes are locked on invoices with recorded payment.'; return; }
     error = ''; notice = '';
     const piecesPerPack = Number(product.piecesPerPack) || 0;
     if (saleUnit === 'piece' && (!Number.isInteger(piecesPerPack) || piecesPerPack < 2 || Number(product.piecePrice) <= 0)) { error = `Individual piece selling is not configured for ${product.name}. Set pieces per pack and piece price in Product Master.`; return; }
@@ -676,6 +1199,7 @@ try {
   }
 
   function changeSellingPrice(productId: string, rawValue: string) {
+    if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Price changes are locked on invoices with recorded payment.'; return; }
     const value = Number(rawValue);
     if (!Number.isFinite(value) || value <= 0 || value > 10000000) { error = 'Enter a valid selling price greater than zero.'; return; }
     cart = cart.map(row => row.product.id === productId ? { ...row, isFree: false, unitPrice: Math.round(value * 100) / 100 } : row);
@@ -683,6 +1207,7 @@ try {
   }
 
   function toggleFreeItem(productId: string) {
+    if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Free-item changes are locked on invoices with recorded payment.'; return; }
     cart = cart.map(row => row.product.id === productId
       ? { ...row, isFree: !row.isFree, unitPrice: row.isFree ? row.masterPrice : 0 }
       : row);
@@ -690,6 +1215,7 @@ try {
   }
 
   function changeQty(productId: string, next: number) {
+    if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Product and quantity changes are locked on invoices with recorded payment.'; return; }
     const row = cart.find(item => item.product.id === productId);
     if (!row) return;
     if (next <= 0) { cart = cart.filter(item => item.product.id !== productId); return; }
@@ -700,12 +1226,15 @@ try {
 
   function changeChannel(next: Channel) {
     if (next === 'exhibition' && exhibitionSelectionError) { error = exhibitionSelectionError; return; }
-    if (next === 'exhibition' && !activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
+    if (next === 'exhibition' && !activeExhibition && !invoiceEditExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
     channel = next;
-    void refreshNextInvoicePreview();
-    if (next !== 'online' && paymentMode.toLowerCase() === 'cod') paymentMode = 'UPI';
+    if (!editingExistingInvoice) void refreshNextInvoicePreview();
+    if (!editingExistingInvoice && next !== 'online' && paymentMode.toLowerCase() === 'cod') paymentMode = 'UPI';
     paymentConfirmed = false;
-    cart = cart.map(row => { const price = row.saleUnit === 'piece' ? row.product.piecePrice : priceFor(row.product); return { ...row, masterPrice: price, unitPrice: row.isFree ? 0 : price }; });
+    const originalPaid = Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0));
+    if (!editingExistingInvoice || originalPaid <= 0) {
+      cart = cart.map(row => { const price = row.saleUnit === 'piece' ? row.product.piecePrice : priceFor(row.product); return { ...row, masterPrice: price, unitPrice: row.isFree ? 0 : price }; });
+    }
     error = '';
   }
 
