@@ -237,7 +237,7 @@ describe('Full POS invoice editing rules', () => {
       const current = saleSnap.data();
       const dispatch = dispatchSnap.data();
       const nextSale = {
-        channel: 'online', transactionChannel: 'online',
+        channel: 'online', transactionChannel: 'online', customerId: current.customerId ?? null,
         customerName: 'Corrected Recipient', customerMobile: '9876543210',
         customerAddress: 'New Road, Bengaluru, Karnataka, 560002',
         customerState: 'Karnataka', customerStateCode: '29',
@@ -253,7 +253,7 @@ describe('Full POS invoice editing rules', () => {
         netBalanceDue: current.netBalanceDue, paymentStatus: current.paymentStatus
       };
       const before = {
-        invoiceNo: current.invoiceNo, createdBy: current.createdBy,
+        invoiceNo: current.invoiceNo, createdBy: current.createdBy, customerId: current.customerId ?? null,
         channel: current.channel, total: current.total, items: current.items,
         lastEditHistoryId: current.lastEditHistoryId ?? '', updatedAt: current.updatedAt,
         sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? ''
