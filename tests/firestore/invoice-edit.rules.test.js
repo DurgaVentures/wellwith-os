@@ -113,7 +113,7 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
     });
     if (stockDelta !== 0) {
       const nextQty = Number(inventorySnap.data().remainingQty) + stockDelta;
-      const movementType = stockDelta > 0 ? 'sales_edit_in' : 'sales_edit_out';
+      const movementType = 'physical_count_adjustment';
       tx.set(movementRef, {
         type: movementType, channel: 'store', batchId: 'batch_1',
         productId: 'product_1', productName: 'Product One', sku: 'P-1',
