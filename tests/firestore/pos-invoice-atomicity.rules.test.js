@@ -24,6 +24,7 @@ beforeEach(async () => {
     const db = ctx.firestore();
     await setDoc(doc(db, 'users', 'cashier_test'), { role: 'cashier', status: 'active' });
     await setDoc(doc(db, 'users', 'cashier_two'), { role: 'cashier', status: 'active' });
+    await setDoc(doc(db, 'users', 'super_admin_test'), { role: 'super_admin', status: 'active' });
     await setDoc(doc(db, 'invoiceSequences', 'store_2026_27'), {
       series: 'store', financialYear: '2026-27', lastNumber: 0,
       lastInvoiceNo: '', lastSaleId: '', createdBy: 'cashier_test', updatedBy: 'cashier_test'
@@ -99,5 +100,23 @@ describe('POS invoice sequence transaction atomicity', () => {
     const sequence = await getDoc(doc(db, 'invoiceSequences', 'store_2026_27'));
     assert.equal(sequence.data().lastNumber, 1);
     assert.equal(sequence.data().lastSaleId, 'sale_first');
+  });
+
+  it('allows an active super admin to read a linked dispatch order during invoice correction', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'dispatchOrders', 'sale_online_test'), {
+        saleId: 'sale_online_test',
+        invoiceNo: 'ONL-2026-27/000001',
+        status: 'pending',
+        recipientName: 'Test Customer'
+      });
+    });
+
+    const db = testEnv.authenticatedContext('super_admin_test').firestore();
+    const dispatch = await getDoc(doc(db, 'dispatchOrders', 'sale_online_test'));
+
+    assert.equal(dispatch.exists(), true);
+    assert.equal(dispatch.data().saleId, 'sale_online_test');
+    assert.equal(dispatch.data().status, 'pending');
   });
 });
