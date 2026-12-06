@@ -1800,7 +1800,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <div class="panel-title"><div><h2>Select products</h2><p>Only active products with saleable batch stock are shown.</p></div></div>
     <div class="product-search-row">
       <input class="search-input" bind:value={queryText} onkeydown={handleProductSearchKeydown} placeholder="Search product or enter barcode…" autocomplete="off" inputmode="search" aria-label="Search products or enter barcode" />
-      <button type="button" class="camera-scan-button" onclick={startCameraBarcodeScanner} aria-label="Scan barcode using camera" title="Scan barcode using camera">▣ <span>Scan</span></button>
+      <button type="button" class="camera-scan-button" onclick={startCameraBarcodeScanner} disabled={editingExistingInvoice && invoiceEditPaid} aria-label="Scan barcode using camera" title="Scan barcode using camera">▣ <span>Scan</span></button>
     </div>
     <div class="product-categories" role="group" aria-label="Filter product category">
       {#each productCategories as category}
@@ -1824,8 +1824,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             {/if}
             <div class="product-info"><strong>{product.name}</strong><small>{product.sku} · {product.piecesPerPack > 1 ? Math.floor(availableFor(product.id) * product.piecesPerPack) + ' pieces / ' + availableFor(product.id) + ' packs' : availableFor(product.id) + ' ' + product.unit} available</small></div>
             <div class="product-price">{money(priceFor(product))}</div>
-            <button class="add-symbol" onclick={() => addProduct(product)} disabled={availableFor(product.id) <= lineQty(product.id) || priceFor(product) <= 0}>+</button>
-            {#if product.piecesPerPack > 1 && product.piecePrice > 0}<button class="piece-add-button" onclick={() => addProduct(product, 'piece')} disabled={availableFor(product.id) <= 0}>+ 1 pc · {money(product.piecePrice)}</button>{/if}
+            <button class="add-symbol" onclick={() => addProduct(product)} disabled={(editingExistingInvoice && invoiceEditPaid) || availableFor(product.id) <= lineQty(product.id) || priceFor(product) <= 0}>+</button>
+            {#if product.piecesPerPack > 1 && product.piecePrice > 0}<button class="piece-add-button" onclick={() => addProduct(product, 'piece')} disabled={(editingExistingInvoice && invoiceEditPaid) || availableFor(product.id) <= 0}>+ 1 pc · {money(product.piecePrice)}</button>{/if}
           </div>
         {/each}
       </div>
@@ -2056,42 +2056,70 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   <div class="checkout-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeCheckout(); }}>
     <section class="checkout-sheet" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
       <div class="checkout-sheet-header">
-        <div><p class="eyebrow">FINAL BILL REVIEW</p><h2 id="checkout-title">Confirm checkout</h2></div>
-        <button type="button" class="checkout-close" aria-label="Close checkout" onclick={closeCheckout} disabled={saving}>×</button>
+        <div><p class="eyebrow">{editingExistingInvoice ? 'INVOICE CORRECTION REVIEW' : 'FINAL BILL REVIEW'}</p><h2 id="checkout-title">{editingExistingInvoice ? 'Review invoice correction' : 'Confirm checkout'}</h2></div>
+        <button type="button" class="checkout-close" aria-label="Close checkout" onclick={closeCheckout} disabled={saving || invoiceEditSaving}>×</button>
       </div>
-      <div class="checkout-meta"><span>{channel === 'store' ? 'Store sale' : channel === 'b2b' ? 'B2B sale' : channel === 'online' ? 'Online / D2C sale' : 'Exhibition sale'}</span><span>{cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span></div>
+      <div class="checkout-meta">
+        <span>{channel === 'store' ? 'Store sale' : channel === 'b2b' ? 'B2B sale' : channel === 'online' ? 'Online / D2C sale' : 'Exhibition sale'}</span>
+        <span>{cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span>
+      </div>
+      {#if editingExistingInvoice}
+        <div class="invoice-edit-mode-banner">
+          <strong>Updating original invoice {invoiceEditSale?.invoiceNo}</strong>
+          <span>No new invoice will be created and the original invoice number/sequence will not change.</span>
+        </div>
+      {/if}
       <div class="checkout-lines">
         {#each cart as row (row.product.id)}
           <div class="checkout-line"><div><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>{row.qty} {displayUnit(row)} × {money(row.unitPrice)}</small></div><strong>{money(row.qty * row.unitPrice)}</strong></div>
         {/each}
       </div>
-      <div class="checkout-total"><span>Amount payable</span><strong>{money(subtotal)}</strong></div>
+      <div class="checkout-total"><span>{editingExistingInvoice ? 'Revised invoice total' : 'Amount payable'}</span><strong>{money(subtotal)}</strong></div>
       <div class="checkout-payment-card">
-        <div class="checkout-payment-row"><span>Payment method</span><strong>{paymentMode}</strong></div>
-        {#if paymentIsUnpaid}
-          <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ` · Due ${creditDueDate}` : ''}.</span></div>
-        {:else}
-          <div class="checkout-payment-status paid"><strong>Record as paid</strong><span>Verify receipt of {money(subtotal)} through {paymentMode} before confirming.</span></div>
-          {#if paymentMode.toLowerCase() === 'card'}
-            <div class="edc-capture-panel">
-              <div class="edc-capture-heading"><strong>Card terminal details</strong><span>Manual capture · Paytm EDC</span></div>
-              <label>Terminal transaction reference<input bind:value={cardTerminalTxnRef} maxlength="64" placeholder="Transaction ID from terminal receipt" /></label>
-              <div class="edc-capture-grid">
-                <label>RRN / retrieval reference<input bind:value={cardTerminalRrn} maxlength="32" placeholder="RRN" /></label>
-                <label>Approval code <small>(optional)</small><input bind:value={cardTerminalApprovalCode} maxlength="20" placeholder="Approval code" /></label>
-                <label>Card last 4 digits <small>(optional)</small><input bind:value={cardTerminalLast4} maxlength="4" inputmode="numeric" placeholder="1234" /></label>
-              </div>
-              <p>Enter the transaction reference or RRN printed by the terminal. Do not enter the full card number, PIN or CVV. WELLWITH OS is not yet initiating or verifying Paytm terminal transactions automatically.</p>
+        {#if editingExistingInvoice}
+          <div class="checkout-payment-row"><span>Payment record</span><strong>{invoiceEditSale?.paymentMode}</strong></div>
+          {#if invoiceEditPaid}
+            <div class="checkout-payment-status paid">
+              <strong>{money(Number(invoiceEditSale?.paidAmount ?? invoiceEditSale?.total ?? 0))} already recorded</strong>
+              <span>Existing payment amount, method and terminal evidence remain unchanged. Financial line changes are blocked.</span>
+            </div>
+          {:else}
+            <div class="checkout-payment-status unpaid">
+              <strong>{paymentMode === 'COD' || paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong>
+              <span>{money(subtotal)} remains outstanding. Method: {paymentMode}{paymentMode === 'Credit' && creditDueDate ? ' · Due ' + creditDueDate : ''}.</span>
             </div>
           {/if}
-          <label class="payment-confirm-check"><input type="checkbox" bind:checked={paymentConfirmed} /><span>I have received and verified the full payment of <strong>{money(subtotal)}</strong>{paymentMode.toLowerCase() === 'card' ? ' on the physical terminal' : ''}.</span></label>
+        {:else}
+          <div class="checkout-payment-row"><span>Payment method</span><strong>{paymentMode}</strong></div>
+          {#if paymentIsUnpaid}
+            <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
+          {:else}
+            <div class="checkout-payment-status paid"><strong>Record as paid</strong><span>Verify receipt of {money(subtotal)} through {paymentMode} before confirming.</span></div>
+            {#if paymentMode.toLowerCase() === 'card'}
+              <div class="edc-capture-panel">
+                <div class="edc-capture-heading"><strong>Card terminal details</strong><span>Manual capture · Paytm EDC</span></div>
+                <label>Terminal transaction reference<input bind:value={cardTerminalTxnRef} maxlength="64" placeholder="Transaction ID from terminal receipt" /></label>
+                <div class="edc-capture-grid">
+                  <label>RRN / retrieval reference<input bind:value={cardTerminalRrn} maxlength="32" placeholder="RRN" /></label>
+                  <label>Approval code <small>(optional)</small><input bind:value={cardTerminalApprovalCode} maxlength="20" placeholder="Approval code" /></label>
+                  <label>Card last 4 digits <small>(optional)</small><input bind:value={cardTerminalLast4} maxlength="4" inputmode="numeric" placeholder="1234" /></label>
+                </div>
+                <p>Enter the transaction reference or RRN printed by the terminal. Do not enter the full card number, PIN or CVV. WELLWITH OS is not yet initiating or verifying Paytm terminal transactions automatically.</p>
+              </div>
+            {/if}
+            <label class="payment-confirm-check"><input type="checkbox" bind:checked={paymentConfirmed} /><span>I have received and verified the full payment of <strong>{money(subtotal)}</strong>{paymentMode.toLowerCase() === 'card' ? ' on the physical terminal' : ''}.</span></label>
+          {/if}
         {/if}
       </div>
       {#if error}<div class="pos-message error checkout-error">{error}</div>{/if}
-      <p class="checkout-safety-note">Confirming records the sale and deducts stock using the existing Firestore transaction. No payment gateway or automatic UPI verification is connected.</p>
+      {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error">{invoiceEditError}</div>{/if}
+      <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock using the existing Firestore transaction. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
-        <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving}>Back to bill</button>
-        <button type="button" class="checkout-confirm" onclick={completeSale} disabled={saving || (!paymentIsUnpaid && !paymentConfirmed)}>{saving ? 'Saving sale…' : 'Confirm & complete sale'}</button>
+        <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving || invoiceEditSaving}>Back to bill</button>
+        <button type="button" class="checkout-confirm" onclick={editingExistingInvoice ? saveExistingInvoiceEdit : completeSale}
+          disabled={saving || invoiceEditSaving || (!editingExistingInvoice && !paymentIsUnpaid && !paymentConfirmed)}>
+          {editingExistingInvoice ? (invoiceEditSaving ? 'Saving correction…' : 'Save correction to original invoice') : (saving ? 'Saving sale…' : 'Confirm & complete sale')}
+        </button>
       </div>
     </section>
   </div>
