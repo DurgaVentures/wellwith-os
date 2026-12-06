@@ -3328,22 +3328,6 @@ service cloud.firestore {
           'rtoRemarks', 'rtoUpdatedAt', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'
         ]);
 
-      function validInvoiceEditDispatchUpdate() {
-        let historyId = request.resource.data.get('lastInvoiceEditHistoryId', '');
-        let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-        let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
-        let history = historyExists ? getAfter(historyPath).data : {};
-        return isManagementTeam()
-          && historyExists
-          && history.saleId == saleId
-          && history.invoiceNo == resource.data.invoiceNo
-          && history.createdBy == request.auth.uid
-          && history.dispatchChange is map
-          && history.dispatchChange.dispatchOrderId == saleId
-          && history.dispatchChange.before.status == resource.data.status
-          && history.dispatchChange.after.status == request.resource.data.status;
-      }
-
       allow update: if canManageDispatch()
         && linkedOnlineSale()
         && request.resource.data.saleId == resource.data.saleId
@@ -3357,9 +3341,7 @@ service cloud.firestore {
           'shippingCharge', 'notes', 'rtoReason', 'rtoStatus', 'rtoTrackingNumber',
           'rtoReceivedCondition', 'rtoStockDisposition', 'rtoRemarks', 'rtoUpdatedAt',
           'lastInvoiceEditHistoryId', 'updatedAt', 'updatedBy'
-        ])
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastInvoiceEditHistoryId'])
-          || validInvoiceEditDispatchUpdate());
+        ]);
 
       // Append-only status timeline. Telecallers can read only their own
       // attributed order history; only dispatch managers can append status changes.
