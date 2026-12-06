@@ -898,7 +898,7 @@ service cloud.firestore {
           'shippingPostOfficeType','shippingPostOfficeDeliveryStatus','shippingPostOfficeCircle','shippingPostOfficeRegion','shippingPostOfficeDivision',
           'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
           'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
-          'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus',
+          'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus','customerId',
           'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
         ];
         let auditMatches = historyExists
@@ -908,12 +908,14 @@ service cloud.firestore {
           && history.reason is string && history.reason.size() >= 8
           && history.before is map && history.after is map
           && history.before.invoiceNo == resource.data.get('invoiceNo', '')
+          && history.before.customerId == resource.data.get('customerId', null)
           && history.before.channel == resource.data.get('channel', 'store')
           && history.before.total == resource.data.get('total', 0)
           && history.before.items is list
           && history.before.lastEditHistoryId == resource.data.get('lastEditHistoryId', '')
           && history.before.updatedAt == resource.data.get('updatedAt', resource.data.get('createdAt', null))
           && history.after.lastEditHistoryId == historyId
+          && history.after.customerId == request.resource.data.get('customerId', null)
           && history.after.channel == request.resource.data.channel
           && history.after.total == request.resource.data.total
           && history.after.items == request.resource.data.items
@@ -925,6 +927,16 @@ service cloud.firestore {
           && request.resource.data.get('updatedBy', '') == request.auth.uid
           && request.resource.data.total is number
           && request.resource.data.total >= 0
+          && (
+            request.resource.data.get('customerId', null) == resource.data.get('customerId', null)
+            || (
+              paid == 0
+              && resource.data.get('customerId', null) in [null, '']
+              && request.resource.data.get('customerId', '') is string
+              && request.resource.data.get('customerId', '').size() > 0
+              && exists(/databases/$(database)/documents/customers/$(request.resource.data.customerId))
+            )
+          )
           && (
             (paid == 0
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
