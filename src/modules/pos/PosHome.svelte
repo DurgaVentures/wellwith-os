@@ -584,20 +584,36 @@
         if (freshPaid !== paid || (freshPaid > 0 && (lineChanged || Math.abs(newTotal - Number(current.total ?? 0)) > 0.009))) throw new Error('Payment state changed or this paid invoice cannot accept financial edits. Reopen it and use the formal adjustment workflow.');
 
         const protectedAdjustmentRefs = [...returnRefs, ...creditNoteRefs];
-        const [protectedAdjustmentSnapshots, movementSnapshotsInTransaction, inventorySnapshots, posSnapshots] = await Promise.all([
-          Promise.all(protectedAdjustmentRefs.map(ref => tx.get(ref))),
-          Promise.all(movementRefs.map(ref => tx.get(ref))),
-          Promise.all(batchIds.map(id => tx.get(inventoryRefs.get(id)!))),
-          Promise.all(batchIds.map(id => tx.get(posRefs.get(id)!)))
-        ]);
+        const protectedAdjustmentSnapshots = [];
+        for (const ref of protectedAdjustmentRefs) {
+          billingStep = 'checking linked sales returns and credit notes';
+          protectedAdjustmentSnapshots.push(await tx.get(ref));
+        }
+        const movementSnapshotsInTransaction = [];
+        for (const ref of movementRefs) {
+          billingStep = 'reading original inventory movement records';
+          movementSnapshotsInTransaction.push(await tx.get(ref));
+        }
+        const inventorySnapshots = [];
+        for (const id of batchIds) {
+          billingStep = 'reading inventory batch ' + id;
+          inventorySnapshots.push(await tx.get(inventoryRefs.get(id)!));
+        }
+        const posSnapshots = [];
+        for (const id of batchIds) {
+          billingStep = 'reading POS stock batch ' + id;
+          posSnapshots.push(await tx.get(posRefs.get(id)!));
+        }
         if (protectedAdjustmentSnapshots.some(snapshot => snapshot.exists())) {
           throw new Error('This invoice already has a sales return or credit note. Use the Returns / Credit Note workflow; editing the original bill is blocked to protect GST and stock history.');
         }
+        billingStep = 'reading linked customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
         if (customerRef && !customerSnapshot?.exists()) throw new Error('The selected Customer Master record no longer exists. Refresh the customer list and try again.');
         if (!originalCustomerId && customerSnapshot?.exists() && String(customerSnapshot.data().status ?? 'active') !== 'active') {
           throw new Error('Only active Customer Master records can be linked to an unpaid invoice.');
         }
+        billingStep = 'reading linked dispatch order';
         const dispatchSnapshot = (String(current.channel ?? 'store') === 'online' || currentChannel === 'online')
           ? await tx.get(dispatchRef) : null;
 
