@@ -415,6 +415,13 @@
       saleUnit: row.saleUnit
     }));
     const lineChanged = invoiceLineSignature(originalItems) !== invoiceLineSignature(nextItemsForCompare);
+    const stockSignature = (items: Array<Record<string, any>>) => items.map(item => {
+      const productId = String(item.productId ?? item.id ?? '');
+      const piecesPerPack = Math.max(1, Number(item.piecesPerPack ?? 1));
+      const quantity = Number(item.stockQuantity ?? (Number(item.quantity ?? item.qty ?? 0) * (String(item.saleUnit ?? 'pack') === 'piece' ? 1 / piecesPerPack : 1)));
+      return productId + ':' + (Math.round(quantity * 100000000) / 100000000);
+    }).sort().join('|');
+    const stockChanged = stockSignature(originalItems) !== stockSignature(nextItemsForCompare);
     const oldTotal = Number(sale.total ?? sale.subtotal ?? 0);
     const newTotal = Math.round(cart.reduce((sum, row) => sum + row.qty * row.unitPrice, 0) * 100) / 100;
     const paid = Number(sale.paidAmount ?? (['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase()) ? 0 : oldTotal));
