@@ -859,7 +859,7 @@
         }
 
         const before = {
-          invoiceNo: current.invoiceNo, createdBy: current.createdBy,
+          invoiceNo: current.invoiceNo, createdBy: current.createdBy ?? '',
           sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? '',
           lastEditHistoryId: current.lastEditHistoryId ?? '',
           updatedAt: current.updatedAt ?? current.createdAt ?? null,
