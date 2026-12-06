@@ -581,6 +581,9 @@
         const posSnapshots = await Promise.all(batchIds.map(id => tx.get(posRefs.get(id)!)));
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
         if (customerRef && !customerSnapshot?.exists()) throw new Error('The selected Customer Master record no longer exists. Refresh the customer list and try again.');
+        if (!originalCustomerId && customerSnapshot?.exists() && String(customerSnapshot.data().status ?? 'active') !== 'active') {
+          throw new Error('Only active Customer Master records can be linked to an unpaid invoice.');
+        }
         const dispatchSnapshot = (String(current.channel ?? 'store') === 'online' || currentChannel === 'online')
           ? await tx.get(dispatchRef) : null;
 
