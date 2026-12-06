@@ -747,8 +747,9 @@
           if (!inventory || !pos) throw new Error('Batch ' + batchId + ' is missing from inventory or POS stock.');
           const currentQty = Number(inventory.remainingQty ?? 0);
           if (Math.abs(currentQty - Number(pos.remainingQty ?? 0)) > 0.0000001) throw new Error('Inventory and POS stock disagree for batch ' + batchId + '.');
-          const nextQty = Math.round((currentQty + change.delta) * 100000000) / 100000000;
-          if (nextQty < -0.0000001) throw new Error('The stock balance for batch ' + batchId + ' would become negative.');
+          const roundedNextQty = Math.round((currentQty + change.delta) * 100000000) / 100000000;
+          if (roundedNextQty < -0.0000001) throw new Error('The stock balance for batch ' + batchId + ' would become negative.');
+          const nextQty = Math.max(0, roundedNextQty);
           const actualDelta = Math.round((nextQty - currentQty) * 100000000) / 100000000;
           if (Math.abs(actualDelta) <= 0.0000001) continue;
           const expiry = String(inventory.expiryDate ?? '');
