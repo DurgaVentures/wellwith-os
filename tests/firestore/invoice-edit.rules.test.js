@@ -199,6 +199,17 @@ describe('Full POS invoice editing rules', () => {
     await assertSucceeds(editInvoice(db, { stockDelta: 0, customerLinking: true, linkCustomerId: 'customer_1' }));
   });
 
+  it('does not allow reassigning an invoice already linked to a Customer Master record', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'customers', 'customer_2'), {
+        name: 'Different Customer', mobile: '9123456780', mobileNormalized: '9123456780',
+        type: 'retail', status: 'active'
+      });
+    });
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertFails(editInvoice(db, { stockDelta: 0, customerLinking: true, linkCustomerId: 'customer_2' }));
+  });
+
   it('does not allow a paid walk-in invoice to be linked to a different Customer Master record', async () => {
     await testEnv.withSecurityRulesDisabled(async ctx => {
       const db = ctx.firestore();
