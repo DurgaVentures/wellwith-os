@@ -515,7 +515,9 @@
         if (!freshSaleSnapshot.exists()) throw new Error('Invoice no longer exists. Refresh Sales Register.');
         const current = freshSaleSnapshot.data();
         if (String(current.invoiceNo ?? '') !== String(sale.invoiceNo) || String(current.status ?? '') !== 'completed') throw new Error('Only the original completed invoice can be edited.');
-        if (String(current.lastEditHistoryId ?? '') !== String(sale.lastEditHistoryId ?? '') || (current.updatedAt ?? current.createdAt ?? null) !== (sale.updatedAt ?? sale.createdAt ?? null)) {
+        const versionValue = (value: any) => value && typeof value.toMillis === 'function' ? value.toMillis() : value == null ? '' : String(value);
+        if (String(current.lastEditHistoryId ?? '') !== String(sale.lastEditHistoryId ?? '')
+          || versionValue(current.updatedAt ?? current.createdAt ?? null) !== versionValue(sale.updatedAt ?? sale.createdAt ?? null)) {
           throw new Error('This invoice was changed by another user after you opened it. Cancel and reopen the invoice before editing.');
         }
         if (Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId || current.lastSalesReturnId) throw new Error('This invoice has a return or credit-note adjustment. Use the formal adjustment workflow instead.');
@@ -536,6 +538,7 @@
         }
 
         const oldAllocations = new Map<string, Map<string, number>>();
+        const expectedOld = new Map<string, number>();
         if (lineChanged) {
           billingStep = 'verifying original FEFO stock movement history';
           for (const snapshot of movementSnapshots) {
@@ -553,7 +556,6 @@
             oldAllocations.set(productId, productAllocations);
           }
 
-          const expectedOld = new Map<string, number>();
           for (const item of originalItems) {
             const productId = String(item.productId ?? '');
             if (!productId) throw new Error('An original invoice line has no product ID. Stock changes are blocked.');
