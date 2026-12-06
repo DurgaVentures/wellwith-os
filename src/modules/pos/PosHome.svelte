@@ -388,7 +388,8 @@
 
   async function saveExistingInvoiceEdit() {
     const sale = invoiceEditSale;
-    if (!sale || !db || !auth?.currentUser || invoiceEditSaving) return;
+    const firestore = db;
+    if (!sale || !firestore || !auth?.currentUser || invoiceEditSaving) return;
     const uid = auth.currentUser.uid;
     if (!['super_admin', 'owner', 'manager'].includes(currentRole)) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
     if (!['store', 'b2b', 'online', 'exhibition'].includes(channel)) { invoiceEditError = 'Select a valid sales channel.'; return; }
@@ -486,21 +487,21 @@
     invoiceEditError = '';
     let billingStep = 'preparing invoice correction';
     try {
-      const saleRef = doc(db, 'sales', String(sale.id));
-      const auditRef = doc(collection(db, 'salesEditHistory'));
+      const saleRef = doc(firestore, 'sales', String(sale.id));
+      const auditRef = doc(collection(firestore, 'salesEditHistory'));
       const candidateProductIds = [...new Set(cart.map(row => row.product.id))];
       const [returnQuery, creditNoteQuery, candidateQueries, movementQuery] = await Promise.all([
-        getDocs(query(collection(db, 'salesReturns'), where('saleId', '==', String(sale.id)))),
-        getDocs(query(collection(db, 'customerCreditNotes'), where('saleId', '==', String(sale.id)))),
+        getDocs(query(collection(firestore, 'salesReturns'), where('saleId', '==', String(sale.id)))),
+        getDocs(query(collection(firestore, 'customerCreditNotes'), where('saleId', '==', String(sale.id)))),
         stockChanged
-          ? Promise.all(candidateProductIds.map(productId => getDocs(query(collection(db, 'posStockBatches'), where('productId', '==', productId)))))
+          ? Promise.all(candidateProductIds.map(productId => getDocs(query(collection(firestore, 'posStockBatches'), where('productId', '==', productId)))))
           : Promise.resolve([]),
         stockChanged
-          ? getDocs(query(collection(db, 'inventoryMovements'), where('sourceId', '==', String(sale.id))))
+          ? getDocs(query(collection(firestore, 'inventoryMovements'), where('sourceId', '==', String(sale.id))))
           : Promise.resolve(null)
       ]);
-      const returnRefs = returnQuery.docs.map(snapshot => doc(db, 'salesReturns', snapshot.id));
-      const creditNoteRefs = creditNoteQuery.docs.map(snapshot => doc(db, 'customerCreditNotes', snapshot.id));
+      const returnRefs = returnQuery.docs.map(snapshot => doc(firestore, 'salesReturns', snapshot.id));
+      const creditNoteRefs = creditNoteQuery.docs.map(snapshot => doc(firestore, 'customerCreditNotes', snapshot.id));
       const candidateIdsByProduct = new Map<string, string[]>();
       const posRefs = new Map<string, DocumentReference>();
       const inventoryRefs = new Map<string, DocumentReference>();
@@ -509,8 +510,8 @@
         const ids = (candidateQueries[i]?.docs ?? []).map(snapshot => snapshot.id);
         candidateIdsByProduct.set(productId, ids);
         for (const id of ids) {
-          posRefs.set(id, doc(db, 'posStockBatches', id));
-          inventoryRefs.set(id, doc(db, 'inventoryBatches', id));
+          posRefs.set(id, doc(firestore, 'posStockBatches', id));
+          inventoryRefs.set(id, doc(firestore, 'inventoryBatches', id));
         }
       }
       const movementSnapshots = (movementQuery?.docs ?? []).filter(snapshot => {
@@ -521,16 +522,16 @@
           && String(data.sourceId ?? '') === String(sale.id)
           && String(data.batchId ?? '');
       });
-      const movementRefs = movementSnapshots.map(snapshot => doc(db, 'inventoryMovements', snapshot.id));
+      const movementRefs = movementSnapshots.map(snapshot => doc(firestore, 'inventoryMovements', snapshot.id));
       for (const snapshot of movementSnapshots) {
         const batchId = String(snapshot.data().batchId);
-        posRefs.set(batchId, doc(db, 'posStockBatches', batchId));
-        inventoryRefs.set(batchId, doc(db, 'inventoryBatches', batchId));
+        posRefs.set(batchId, doc(firestore, 'posStockBatches', batchId));
+        inventoryRefs.set(batchId, doc(firestore, 'inventoryBatches', batchId));
       }
       const batchIds = [...inventoryRefs.keys()];
 
-      const customerRef = targetCustomerId ? doc(db, 'customers', targetCustomerId) : null;
-      const dispatchRef = doc(db, 'dispatchOrders', String(sale.id));
+      const customerRef = targetCustomerId ? doc(firestore, 'customers', targetCustomerId) : null;
+      const dispatchRef = doc(firestore, 'dispatchOrders', String(sale.id));
       const currentCart = cart.map(row => ({ ...row, product: { ...row.product } }));
       const currentChannel = channel;
       const currentName = customerName.trim();
@@ -561,7 +562,7 @@
       const currentPaymentMode = paymentMode;
       const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
       const currentExhibition = exhibition;
-      await runTransaction(db, async tx => {
+      await runTransaction(firestore, async tx => {
         billingStep = 'checking the original invoice and audit version';
         const freshSaleSnapshot = await tx.get(saleRef);
         if (!freshSaleSnapshot.exists()) throw new Error('Invoice no longer exists. Refresh Sales Register.');
@@ -803,7 +804,7 @@
           const expiry = String(inventory.expiryDate ?? '');
           const expired = Boolean(expiry && expiry < today);
           const status = expired ? 'expired' : nextQty <= 0 ? 'depleted' : 'active';
-          const movementRef = doc(collection(db!, 'inventoryMovements'));
+          const movementRef = doc(collection(firestore!, 'inventoryMovements'));
           const movementType = 'physical_count_adjustment';
           stockMovementIds.push(movementRef.id);
           tx.set(movementRef, {
@@ -841,7 +842,7 @@
             }
             if (dispatchStatus !== 'cancelled') {
               dispatchUpdate = { status: 'cancelled', updatedAt: serverTimestamp(), updatedBy: uid, lastInvoiceEditHistoryId: auditRef.id };
-              dispatchHistoryRef = doc(collection(db!, 'dispatchOrders', String(sale.id), 'statusHistory'));
+              dispatchHistoryRef = doc(collection(firestore!, 'dispatchOrders', String(sale.id), 'statusHistory'));
               dispatchAudit = {
                 dispatchOrderId: String(sale.id),
                 before: { status: dispatchStatus, recipientName: dispatch.recipientName ?? '', recipientMobile: dispatch.recipientMobile ?? '', addressLine: dispatch.addressLine ?? '', city: dispatch.city ?? '', state: dispatch.state ?? '', pincode: dispatch.pincode ?? '', postOffice: dispatch.postOffice ?? '', codAmount: dispatch.codAmount ?? 0 },
