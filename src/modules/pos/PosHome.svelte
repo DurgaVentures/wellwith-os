@@ -496,6 +496,7 @@
       }
 
       const customerRef = sale.customerId ? doc(db, 'customers', String(sale.customerId)) : null;
+      const dispatchRef = doc(db, 'dispatchOrders', String(sale.id));
       const currentCart = cart.map(row => ({ ...row, product: { ...row.product } }));
       const currentChannel = channel;
       const currentName = customerName.trim();
@@ -509,6 +510,17 @@
         shippingAddress: shippingAddress.trim(), shippingCity: shippingCity.trim(),
         shippingState: shippingState.trim(), shippingPincode: shippingPincode.trim(),
         shippingPostOffice: shippingPostOffice.trim()
+      };
+      const selectedPostOffice = matchingShippingPostOffices.find(office => office.officeName === currentShipping.shippingPostOffice) ?? null;
+      const shippingMetadata = currentChannel === 'online' ? {
+        shippingPostOfficeType: selectedPostOffice?.officeType ?? String(sale.shippingPostOfficeType ?? ''),
+        shippingPostOfficeDeliveryStatus: selectedPostOffice?.deliveryStatus ?? String(sale.shippingPostOfficeDeliveryStatus ?? ''),
+        shippingPostOfficeCircle: selectedPostOffice?.circle ?? String(sale.shippingPostOfficeCircle ?? ''),
+        shippingPostOfficeRegion: selectedPostOffice?.region ?? String(sale.shippingPostOfficeRegion ?? ''),
+        shippingPostOfficeDivision: selectedPostOffice?.division ?? String(sale.shippingPostOfficeDivision ?? '')
+      } : {
+        shippingPostOfficeType: '', shippingPostOfficeDeliveryStatus: '',
+        shippingPostOfficeCircle: '', shippingPostOfficeRegion: '', shippingPostOfficeDivision: ''
       };
       const currentPaymentMode = paymentMode;
       const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
@@ -534,6 +546,8 @@
         const inventorySnapshots = await Promise.all(batchIds.map(id => tx.get(inventoryRefs.get(id)!)));
         const posSnapshots = await Promise.all(batchIds.map(id => tx.get(posRefs.get(id)!)));
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
+        const dispatchSnapshot = (String(current.channel ?? 'store') === 'online' || currentChannel === 'online')
+          ? await tx.get(dispatchRef) : null;
 
         const batchData = new Map<string, Record<string, any>>();
         const posData = new Map<string, Record<string, any>>();
@@ -701,12 +715,10 @@
           paymentMode: paid > 0 ? current.paymentMode : currentPaymentMode,
           dueDate: paid > 0 ? (current.dueDate ?? '') : currentDueDate,
           ...(currentChannel === 'online' ? currentShipping : {
-            shippingAddress: String(current.shippingAddress ?? ''),
-            shippingCity: String(current.shippingCity ?? ''),
-            shippingState: String(current.shippingState ?? ''),
-            shippingPincode: String(current.shippingPincode ?? ''),
-            shippingPostOffice: String(current.shippingPostOffice ?? '')
+            shippingAddress: '', shippingCity: '', shippingState: '',
+            shippingPincode: '', shippingPostOffice: ''
           }),
+          ...shippingMetadata,
           exhibitionId: currentChannel === 'exhibition' && currentExhibition ? (currentExhibition.id ?? '') : '',
           exhibitionName: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.name : '',
           exhibitionVenue: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.venue : '',
@@ -767,6 +779,11 @@
           shippingAddress: current.shippingAddress ?? '', shippingCity: current.shippingCity ?? '',
           shippingState: current.shippingState ?? '', shippingPincode: current.shippingPincode ?? '',
           shippingPostOffice: current.shippingPostOffice ?? '',
+          shippingPostOfficeType: current.shippingPostOfficeType ?? '',
+          shippingPostOfficeDeliveryStatus: current.shippingPostOfficeDeliveryStatus ?? '',
+          shippingPostOfficeCircle: current.shippingPostOfficeCircle ?? '',
+          shippingPostOfficeRegion: current.shippingPostOfficeRegion ?? '',
+          shippingPostOfficeDivision: current.shippingPostOfficeDivision ?? '',
           paymentMode: current.paymentMode ?? '', paidAmount: current.paidAmount ?? 0,
           dueDate: current.dueDate ?? '', items: current.items ?? [],
           subtotal: current.subtotal ?? 0, total: current.total ?? 0,
@@ -787,6 +804,54 @@
           lastEditHistoryId: auditRef.id,
           updatedAt: serverTimestamp(), updatedBy: uid
         });
+
+        if (dispatchSnapshot?.exists()) {
+          const dispatch = dispatchSnapshot.data();
+          const dispatchStatus = String(dispatch.status ?? 'pending');
+          if (String(current.channel ?? 'store') === 'online' && currentChannel !== 'online') {
+            if (!['pending', 'packed', 'cancelled'].includes(dispatchStatus) || String(dispatch.trackingNumber ?? '').trim()) {
+              throw new Error('This online order has entered fulfilment or has a tracking number. Cancel or resolve the shipment in Fulfilment before changing its sales channel.');
+            }
+            if (dispatchStatus !== 'cancelled') {
+              const dispatchHistoryRef = doc(collection(db!, 'dispatchOrders', String(sale.id), 'statusHistory'));
+              tx.update(dispatchRef, { status: 'cancelled', updatedAt: serverTimestamp(), updatedBy: uid });
+              tx.set(dispatchHistoryRef, {
+                eventType: 'status', status: 'cancelled', previousStatus: dispatchStatus,
+                message: 'Cancelled because the invoice sales channel was corrected away from Online.',
+                actorUid: uid, actorName: auth?.currentUser?.displayName || auth?.currentUser?.email || 'Management',
+                createdAt: serverTimestamp(), invoiceNo: String(current.invoiceNo)
+              });
+            }
+          } else if (String(current.channel ?? 'store') === 'online' && currentChannel === 'online' && dispatchStatus !== 'cancelled') {
+            const dispatchAddressChanged =
+              String(dispatch.recipientName ?? '') !== currentName
+              || String(dispatch.recipientMobile ?? '') !== currentMobile
+              || String(dispatch.addressLine ?? '') !== currentShipping.shippingAddress
+              || String(dispatch.city ?? '') !== currentShipping.shippingCity
+              || String(dispatch.state ?? '') !== currentShipping.shippingState
+              || String(dispatch.pincode ?? '') !== currentShipping.shippingPincode
+              || String(dispatch.postOffice ?? '') !== currentShipping.shippingPostOffice;
+            if (['dispatched', 'in_transit', 'delivered', 'returned'].includes(dispatchStatus)
+              && (dispatchAddressChanged || Math.abs(Number(current.total ?? 0) - revisedTotal) > 0.009 || currentPaymentMode !== String(current.paymentMode ?? ''))) {
+              throw new Error('This order has already progressed through dispatch. Recipient, delivery address and COD amount cannot be changed here; resolve the shipment with the courier/dispatch team first.');
+            }
+            if (dispatchAddressChanged || Math.abs(Number(dispatch.codAmount ?? 0) - (currentPaymentMode.toLowerCase() === 'cod' && paid === 0 ? revisedTotal : Number(dispatch.codAmount ?? 0))) > 0.009) {
+              tx.update(dispatchRef, {
+                recipientName: currentName, recipientMobile: currentMobile,
+                addressLine: currentShipping.shippingAddress, city: currentShipping.shippingCity,
+                state: currentShipping.shippingState, pincode: currentShipping.shippingPincode,
+                postOffice: currentShipping.shippingPostOffice,
+                postOfficeType: shippingMetadata.shippingPostOfficeType,
+                postOfficeDeliveryStatus: shippingMetadata.shippingPostOfficeDeliveryStatus,
+                postOfficeCircle: shippingMetadata.shippingPostOfficeCircle,
+                postOfficeRegion: shippingMetadata.shippingPostOfficeRegion,
+                postOfficeDivision: shippingMetadata.shippingPostOfficeDivision,
+                codAmount: currentPaymentMode.toLowerCase() === 'cod' && paid === 0 ? revisedTotal : Number(dispatch.codAmount ?? 0),
+                updatedAt: serverTimestamp(), updatedBy: uid
+              });
+            }
+          }
+        }
 
         if (customerRef && customerSnapshot?.exists()) {
           const savedCustomer = customerSnapshot.data();
