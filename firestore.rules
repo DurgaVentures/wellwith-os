@@ -908,14 +908,14 @@ service cloud.firestore {
           && history.reason is string && history.reason.size() >= 8
           && history.before is map && history.after is map
           && history.before.invoiceNo == resource.data.get('invoiceNo', '')
-          && history.before.customerId == resource.data.get('customerId', null)
+          && history.before.get('customerId', null) == resource.data.get('customerId', null)
           && history.before.channel == resource.data.get('channel', 'store')
           && history.before.total == resource.data.get('total', 0)
           && history.before.items is list
           && history.before.lastEditHistoryId == resource.data.get('lastEditHistoryId', '')
           && history.before.updatedAt == resource.data.get('updatedAt', resource.data.get('createdAt', null))
           && history.after.lastEditHistoryId == historyId
-          && history.after.customerId == request.resource.data.get('customerId', null)
+          && history.after.get('customerId', null) == request.resource.data.get('customerId', null)
           && history.after.channel == request.resource.data.channel
           && history.after.total == request.resource.data.total
           && history.after.items == request.resource.data.items
