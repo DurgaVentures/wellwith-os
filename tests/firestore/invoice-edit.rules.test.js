@@ -65,7 +65,7 @@ beforeEach(async () => {
   });
 });
 
-async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false } = {}) {
+async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false, staleVersion = false } = {}) {
   const saleRef = doc(db, 'sales', 'sale_test');
   const auditRef = doc(db, 'salesEditHistory', 'edit_1');
   const inventoryRef = doc(db, 'inventoryBatches', 'batch_1');
@@ -83,7 +83,7 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
     const before = {
       invoiceNo: current.invoiceNo, createdBy: current.createdBy,
       channel: current.channel, total: current.total, items: current.items,
-      lastEditHistoryId: current.lastEditHistoryId ?? '', updatedAt: current.updatedAt,
+      lastEditHistoryId: current.lastEditHistoryId ?? '', updatedAt: staleVersion ? createdAt : current.updatedAt,
       sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? ''
     };
     const after = {
@@ -166,6 +166,11 @@ describe('Full POS invoice editing rules', () => {
     });
     const db = testEnv.authenticatedContext('manager_test').firestore();
     await assertSucceeds(editInvoice(db, { paid: true, stockDelta: 0, paidMetadataOnly: true }));
+  });
+
+  it('rejects an edit based on a stale invoice version', async () => {
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertFails(editInvoice(db, { stockDelta: 0, staleVersion: true }));
   });
 
   it('never allows an invoice edit to change the issued invoice number', async () => {
