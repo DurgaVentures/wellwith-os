@@ -1901,7 +1901,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <small>{invoicePreviewError || 'Preview only · number is confirmed when the bill is saved'}</small>
       </div>
     {:else}
-      <div class="next-invoice-preview">
+      <div class="next-invoice-preview invoice-edit-preview">
         <div class="invoice-preview-pair">
           <span>Original invoice number</span>
           <strong>{invoiceEditSale?.invoiceNo}</strong>
