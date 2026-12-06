@@ -357,6 +357,13 @@ service cloud.firestore {
     // ==========================================
 
     match /posStockBatches/{batchId} {
+      function stockMovementAfter() {
+        return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data;
+      }
+      function stockSaleAfter() {
+        return getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data;
+      }
+
       allow read: if isAllActiveStaff();
       allow create: if isInventoryLeadership()
         && request.resource.data.productId is string
@@ -370,20 +377,17 @@ service cloud.firestore {
         && request.resource.data.remainingQty >= 0
         && request.resource.data.lastMovementId is string
         && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId))
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.batchId == batchId
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.createdBy == request.auth.uid
+        && stockMovementAfter().batchId == batchId
+        && stockMovementAfter().createdBy == request.auth.uid
         && (
           (isInventoryLeadership()
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment'])
-          || (isManagementTeam()
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.type == 'physical_count_adjustment'
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.quantity == (request.resource.data.remainingQty > resource.data.remainingQty ? request.resource.data.remainingQty - resource.data.remainingQty : resource.data.remainingQty - request.resource.data.remainingQty))
+            && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment'])
           || (isAllActiveStaff()
-             && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.type == 'sales_out'
+            && stockMovementAfter().type == 'sales_out'
             && request.resource.data.lastSaleId is string
             && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId))
-            && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.invoiceNo == getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.referenceNo
-            && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.createdBy == request.auth.uid)
+            && stockSaleAfter().invoiceNo == stockMovementAfter().referenceNo
+            && stockSaleAfter().createdBy == request.auth.uid)
           || validInvoiceDeleteReversalBatch(batchId, resource.data.remainingQty, request.resource.data.remainingQty, request.resource.data.status)
         );
       allow delete: if false;
@@ -3316,7 +3320,6 @@ service cloud.firestore {
 
       allow create: if canManageDispatch()
         && linkedOnlineSale()
-        && (isDispatchInventoryLeadership() || get(/databases/$(database)/documents/sales/$(saleId)).data.createdBy == request.auth.uid)
         && request.resource.data.saleId == saleId
         && request.resource.data.invoiceNo is string
         && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
