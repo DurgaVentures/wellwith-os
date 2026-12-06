@@ -493,7 +493,7 @@
           && String(data.sourceId ?? '') === String(sale.id)
           && String(data.batchId ?? '');
       });
-      const movementRefs = editMovements.map(snapshot => doc(db, 'inventoryMovements', snapshot.id));
+      const movementRefs = editMovements.map(snapshot => doc(db!, 'inventoryMovements', snapshot.id));
       for (const snapshot of editMovements) {
         const batchId = String(snapshot.data().batchId);
         posRefs.set(batchId, doc(db, 'posStockBatches', batchId));
@@ -884,7 +884,7 @@
         if (dispatchUpdate) tx.update(dispatchRef, dispatchUpdate);
         if (dispatchHistoryRef) tx.set(dispatchHistoryRef, {
           eventType: 'status', status: 'cancelled',
-          previousStatus: String(dispatchSnapshot?.data().status ?? 'pending'),
+          previousStatus: String(dispatchSnapshot?.data()?.status ?? 'pending'),
           message: 'Cancelled because the invoice sales channel was corrected away from Online.',
           actorUid: uid, actorName: auth?.currentUser?.displayName || auth?.currentUser?.email || 'Management',
           createdAt: serverTimestamp(), invoiceNo: String(current.invoiceNo)
