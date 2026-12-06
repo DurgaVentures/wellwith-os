@@ -1432,7 +1432,9 @@ try {
     void refreshNextInvoicePreview();
     if (!editingExistingInvoice && next !== 'online' && paymentMode.toLowerCase() === 'cod') paymentMode = 'UPI';
     paymentConfirmed = false;
-    const originalPaid = Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0));
+    const originalPaidAmount = Number(invoiceEditSale?.paidAmount ?? 0);
+    const originalPaidStatus = ['paid', 'partial', 'partially_paid'].includes(String(invoiceEditSale?.paymentStatus ?? '').toLowerCase());
+    const originalPaid = originalPaidAmount > 0 ? originalPaidAmount : ((originalPaidStatus || !['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase())) ? Number(invoiceEditSale?.total ?? 0) : 0);
     if (!editingExistingInvoice || originalPaid <= 0) {
       cart = cart.map(row => { const price = row.saleUnit === 'piece' ? row.product.piecePrice : priceFor(row.product); return { ...row, masterPrice: price, unitPrice: row.isFree ? 0 : price }; });
     }
