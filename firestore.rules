@@ -3348,8 +3348,24 @@ service cloud.firestore {
           'rtoRemarks', 'rtoUpdatedAt', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'
         ]);
 
+      function validInvoiceEditDispatchUpdate() {
+        let historyId = request.resource.data.get('lastInvoiceEditHistoryId', '');
+        let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
+        let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
+        let history = historyExists ? getAfter(historyPath).data : {};
+        let dispatchChange = history.get('dispatchChange', {});
+        return historyId != resource.data.get('lastInvoiceEditHistoryId', '')
+          && historyExists
+          && history.saleId == resource.data.saleId
+          && history.invoiceNo == resource.data.invoiceNo
+          && history.createdBy == request.auth.uid
+          && dispatchChange is map
+          && dispatchChange.dispatchOrderId == resource.data.saleId
+          && dispatchChange.before.status == resource.data.status
+          && dispatchChange.after.status == request.resource.data.status;
+      }
+
       allow update: if canManageDispatch()
-        && linkedOnlineSale()
         && request.resource.data.saleId == resource.data.saleId
         && request.resource.data.updatedBy == request.auth.uid
         && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
@@ -3361,7 +3377,8 @@ service cloud.firestore {
           'shippingCharge', 'notes', 'rtoReason', 'rtoStatus', 'rtoTrackingNumber',
           'rtoReceivedCondition', 'rtoStockDisposition', 'rtoRemarks', 'rtoUpdatedAt',
           'lastInvoiceEditHistoryId', 'updatedAt', 'updatedBy'
-        ]);
+        ])
+        && (validInvoiceEditDispatchUpdate() || linkedOnlineSale());
 
       // Append-only status timeline. Telecallers can read only their own
       // attributed order history; only dispatch managers can append status changes.
