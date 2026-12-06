@@ -909,9 +909,6 @@ service cloud.firestore {
           && history.before is map && history.after is map
           && history.before.invoiceNo == resource.data.get('invoiceNo', '')
           && history.before.get('customerId', null) == resource.data.get('customerId', null)
-          && history.before.channel == resource.data.get('channel', 'store')
-          && history.before.total == resource.data.get('total', 0)
-          && history.before.items is list
           && history.before.lastEditHistoryId == resource.data.get('lastEditHistoryId', '')
           && history.before.updatedAt == resource.data.get('updatedAt', resource.data.get('createdAt', null))
           && history.after.lastEditHistoryId == historyId
@@ -925,8 +922,6 @@ service cloud.firestore {
           && request.resource.data.channel in ['store','b2b','online','exhibition']
           && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
           && request.resource.data.get('updatedBy', '') == request.auth.uid
-          && request.resource.data.total is number
-          && request.resource.data.total >= 0
           && (
             request.resource.data.get('customerId', null) == resource.data.get('customerId', null)
             || (
@@ -940,6 +935,8 @@ service cloud.firestore {
           && (
             (paid == 0
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
+              && request.resource.data.total is number
+              && request.resource.data.total >= 0
               && request.resource.data.subtotal == request.resource.data.total
               && request.resource.data.get('paidAmount', 0) == resource.data.get('paidAmount', 0)
               && request.resource.data.paymentMode in ['Credit', 'COD', 'cod']
@@ -3357,8 +3354,6 @@ service cloud.firestore {
         return historyId != resource.data.get('lastInvoiceEditHistoryId', '')
           && historyExists
           && history.saleId == resource.data.saleId
-          && history.invoiceNo == resource.data.invoiceNo
-          && history.createdBy == request.auth.uid
           && dispatchChange is map
           && dispatchChange.dispatchOrderId == resource.data.saleId
           && dispatchChange.before.status == resource.data.status
