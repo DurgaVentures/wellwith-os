@@ -565,9 +565,10 @@
       const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
       const currentExhibition = exhibition;
       await runTransaction(firestore, async tx => {
-        billingStep = 'checking the original invoice and audit version';
+        billingStep = 'reading the original invoice document';
         const freshSaleSnapshot = await tx.get(saleRef);
         if (!freshSaleSnapshot.exists()) throw new Error('Invoice no longer exists. Refresh Sales Register.');
+        billingStep = 'validating the original invoice version';
         const current = freshSaleSnapshot.data();
         if (String(current.invoiceNo ?? '') !== String(sale.invoiceNo) || String(current.status ?? '') !== 'completed') throw new Error('Only the original completed invoice can be edited.');
         if (Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId) throw new Error('This invoice has an existing credit note or return balance. Use the Returns / Credit Note workflow instead of editing it.');
