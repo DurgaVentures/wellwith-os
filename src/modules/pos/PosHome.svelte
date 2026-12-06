@@ -456,16 +456,22 @@
       invoiceEditError = 'GST place-of-supply cannot be changed after payment. Use a formal tax adjustment.';
       return;
     }
-    if (selectedCustomerId && selectedCustomerId !== String(sale.customerId ?? '')) {
-      invoiceEditError = 'To protect customer purchase history, an issued invoice cannot be reassigned to a different Customer Master record. Edit the existing customer details instead.';
+    const originalCustomerId = String(sale.customerId ?? '');
+    if (originalCustomerId && selectedCustomerId !== originalCustomerId) {
+      invoiceEditError = 'An invoice already linked to a Customer Master record cannot be reassigned. Edit that linked customer instead.';
       return;
     }
+    if (!originalCustomerId && selectedCustomerId && paid > 0) {
+      invoiceEditError = 'A paid invoice cannot be linked to a different Customer Master record.';
+      return;
+    }
+    const targetCustomerId = originalCustomerId || (paid === 0 ? String(selectedCustomerId ?? '') : '');
     const normalizedMobile = normalizeIndianMobile(customerMobile);
-    if ((sale.customerId || channel === 'online' || channel === 'exhibition') && normalizedMobile.length !== 10) {
+    if ((targetCustomerId || channel === 'online' || channel === 'exhibition') && normalizedMobile.length !== 10) {
       invoiceEditError = 'Use a valid 10-digit Indian mobile number for this linked customer or channel.';
       return;
     }
-    if (sale.customerId && normalizedMobile.length === 10 && customers.some(customer => customer.id !== String(sale.customerId) && normalizeIndianMobile(customer.mobile) === normalizedMobile)) {
+    if (targetCustomerId && normalizedMobile.length === 10 && customers.some(customer => customer.id !== targetCustomerId && normalizeIndianMobile(customer.mobile) === normalizedMobile)) {
       invoiceEditError = 'This mobile number is already linked to another customer. Resolve the duplicate in Customer Master before saving.';
       return;
     }
@@ -511,7 +517,7 @@
         inventoryRefs.set(batchId, doc(db, 'inventoryBatches', batchId));
       }
 
-      const customerRef = sale.customerId ? doc(db, 'customers', String(sale.customerId)) : null;
+      const customerRef = targetCustomerId ? doc(db, 'customers', targetCustomerId) : null;
       const dispatchRef = doc(db, 'dispatchOrders', String(sale.id));
       const currentCart = cart.map(row => ({ ...row, product: { ...row.product } }));
       const currentChannel = channel;
@@ -564,7 +570,9 @@
           throw new Error('This invoice was changed by another user after you opened it. Cancel and reopen the invoice before editing.');
         }
         if (Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId || current.lastSalesReturnId) throw new Error('This invoice has a return or credit-note adjustment. Use the formal adjustment workflow instead.');
-        const freshPaid = Number(current.paidAmount ?? (['credit', 'cod'].includes(String(current.paymentMode ?? '').toLowerCase()) ? 0 : current.total ?? 0));
+        const freshPaidAmount = Number(current.paidAmount ?? 0);
+        const freshPaidStatus = ['paid', 'partial', 'partially_paid'].includes(String(current.paymentStatus ?? '').toLowerCase());
+        const freshPaid = freshPaidAmount > 0 ? freshPaidAmount : ((freshPaidStatus || !['credit', 'cod'].includes(String(current.paymentMode ?? '').toLowerCase())) ? Number(current.total ?? 0) : 0);
         if (freshPaid !== paid || (freshPaid > 0 && (lineChanged || Math.abs(newTotal - Number(current.total ?? 0)) > 0.009))) throw new Error('Payment state changed or this paid invoice cannot accept financial edits. Reopen it and use the formal adjustment workflow.');
 
         const movementSnapshots = await Promise.all(movementRefs.map(ref => tx.get(ref)));
@@ -572,6 +580,7 @@
         const inventorySnapshots = await Promise.all(batchIds.map(id => tx.get(inventoryRefs.get(id)!)));
         const posSnapshots = await Promise.all(batchIds.map(id => tx.get(posRefs.get(id)!)));
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
+        if (customerRef && !customerSnapshot?.exists()) throw new Error('The selected Customer Master record no longer exists. Refresh the customer list and try again.');
         const dispatchSnapshot = (String(current.channel ?? 'store') === 'online' || currentChannel === 'online')
           ? await tx.get(dispatchRef) : null;
 
@@ -746,7 +755,7 @@
           customerState: currentState, customerStateCode: currentStateCode,
           customerGstin: currentGstin,
           customerType: currentChannel === 'b2b' ? 'b2b' : currentChannel === 'online' ? 'online' : String(customerSnapshot?.data()?.type ?? current.customerType ?? 'retail'),
-          customerId: current.customerId ?? null,
+          customerId: targetCustomerId || null,
           items: revisedItems, subtotal: revisedTotal, total: revisedTotal, gstSnapshot,
           paymentMode: paid > 0 ? current.paymentMode : currentPaymentMode,
           dueDate: paid > 0 ? (current.dueDate ?? '') : currentDueDate,
@@ -884,6 +893,7 @@
 
         const before = {
           invoiceNo: current.invoiceNo, createdBy: current.createdBy ?? '',
+          customerId: current.customerId ?? null,
           sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? '',
           lastEditHistoryId: Object.prototype.hasOwnProperty.call(current, 'lastEditHistoryId') ? current.lastEditHistoryId : '',
           updatedAt: Object.prototype.hasOwnProperty.call(current, 'updatedAt') ? current.updatedAt : (current.createdAt ?? null),
@@ -951,7 +961,16 @@
             if (currentCustomerState) customerPatch.state = currentCustomerState;
             if (currentCustomerStateCode) customerPatch.stateCode = currentCustomerStateCode;
           }
-          if (String(savedCustomer.lastInvoiceNo ?? '') === String(current.invoiceNo)) customerPatch.lastPurchaseChannel = currentChannel;
+          if (!originalCustomerId) {
+            customerPatch.totalOrders = Number(savedCustomer.totalOrders ?? 0) + 1;
+            if (!savedCustomer.lastInvoiceNo) {
+              customerPatch.lastPurchaseAt = current.createdAt ?? current.saleDate ?? serverTimestamp();
+              customerPatch.lastInvoiceNo = current.invoiceNo;
+              customerPatch.lastPurchaseChannel = currentChannel;
+            }
+          } else if (String(savedCustomer.lastInvoiceNo ?? '') === String(current.invoiceNo)) {
+            customerPatch.lastPurchaseChannel = currentChannel;
+          }
           tx.update(customerRef, customerPatch);
         }
       });
