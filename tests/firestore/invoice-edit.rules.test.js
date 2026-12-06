@@ -65,7 +65,7 @@ beforeEach(async () => {
   });
 });
 
-async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false, staleVersion = false } = {}) {
+async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false, staleVersion = false, changePaymentMode = false, changePaidAmount = false } = {}) {
   const saleRef = doc(db, 'sales', 'sale_test');
   const auditRef = doc(db, 'salesEditHistory', 'edit_1');
   const inventoryRef = doc(db, 'inventoryBatches', 'batch_1');
@@ -93,6 +93,8 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
       customerState: 'Karnataka', customerStateCode: '29', customerGstin: '',
       customerType: 'retail', customerId: 'customer_1',
       items: revisedItems, subtotal: revisedTotal, total: revisedTotal,
+      paymentMode: changePaymentMode ? 'Cash' : paid ? 'UPI' : 'Credit',
+      ...(changePaidAmount ? { paidAmount: 50 } : {}),
       gstSnapshot: paidMetadataOnly ? current.gstSnapshot : { version: 1, calculation: 'inclusive', placeOfSupplyStateCode: '29', taxableValue: 85.71, cgst: 2.14, sgst: 2.15, igst: 0, totalTax: 4.29, grossValue: 90 },
       ...(changeInvoiceNo ? { invoiceNo: 'INV-2026-27/999999' } : {}),
       paymentMode: paid ? 'UPI' : 'Credit', dueDate: paid ? '' : '2026-12-31',
@@ -167,6 +169,12 @@ describe('Full POS invoice editing rules', () => {
     const db = testEnv.authenticatedContext('manager_test').firestore();
     await assertSucceeds(editInvoice(db, { paid: true, stockDelta: 0, paidMetadataOnly: true }));
   });
+  it('blocks payment-method and paid-amount changes without a receipt/refund adjustment', async () => {
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertFails(editInvoice(db, { paid: true, stockDelta: 0, paidMetadataOnly: true, changePaymentMode: true }));
+    await assertFails(editInvoice(db, { paid: true, stockDelta: 0, paidMetadataOnly: true, changePaidAmount: true }));
+  });
+
 
   it('rejects an edit based on a stale invoice version', async () => {
     const db = testEnv.authenticatedContext('manager_test').firestore();
