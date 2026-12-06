@@ -1002,7 +1002,19 @@
       checkoutOpen = false;
       onInvoiceEditSaved();
     } catch (saveError) {
-      invoiceEditError = saveError instanceof Error ? saveError.message : 'Unable to save invoice correction.';
+      const errorMessage = saveError instanceof Error ? saveError.message : 'Unknown Firestore error.';
+      const errorCode = saveError && typeof saveError === 'object' && 'code' in saveError
+        ? String((saveError as { code?: unknown }).code ?? '')
+        : '';
+      const diagnostic = errorCode ? ' [' + errorCode + ']' : '';
+      invoiceEditError = 'Invoice correction failed while ' + billingStep + ': ' + errorMessage + diagnostic;
+      console.error('[WELLWITH OS] Invoice correction failed', {
+        step: billingStep,
+        code: errorCode || 'unknown',
+        message: errorMessage,
+        saleId: String(sale.id),
+        invoiceNo: String(sale.invoiceNo ?? '')
+      });
     } finally {
       invoiceEditSaving = false;
     }
