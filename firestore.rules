@@ -874,7 +874,14 @@ service cloud.firestore {
         let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
         let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
         let history = historyExists ? getAfter(historyPath).data : {};
-        let paid = resource.data.get('paidAmount', (resource.data.get('paymentMode', 'Credit') in ['Credit', 'COD', 'cod'] ? 0 : resource.data.total));
+        let paymentMode = resource.data.get('paymentMode', 'Credit');
+        let paymentStatus = resource.data.get('paymentStatus', '');
+        let paidAmount = resource.data.get('paidAmount', 0);
+        let paid = paidAmount > 0 ? paidAmount : (
+          paymentStatus in ['paid', 'partial', 'partially_paid'] || !(paymentMode in ['Credit', 'COD', 'cod'])
+            ? resource.data.get('total', 0)
+            : 0
+        );
         let paidMetadataKeys = [
           'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
           'customerAddress','customerState','customerGstin','customerType',
