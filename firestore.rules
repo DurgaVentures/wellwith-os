@@ -822,12 +822,12 @@ service cloud.firestore {
         let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
         let history = historyExists ? getAfter(historyPath).data : {};
         let paid = resource.data.get('paidAmount', (resource.data.get('paymentMode', 'Credit') in ['Credit', 'COD', 'cod'] ? 0 : resource.data.total));
-        let immutableIdentity = request.resource.data.invoiceNo == resource.data.invoiceNo
-          && request.resource.data.invoiceSequenceId == resource.data.get('invoiceSequenceId', '')
-          && request.resource.data.invoiceSequenceNumber == resource.data.get('invoiceSequenceNumber', 0)
-          && request.resource.data.createdAt == resource.data.createdAt
-          && request.resource.data.createdBy == resource.data.createdBy
-          && request.resource.data.saleDate == resource.data.saleDate
+        let immutableIdentity = request.resource.data.get('invoiceNo', '') == resource.data.get('invoiceNo', '')
+          && request.resource.data.get('invoiceSequenceId', '') == resource.data.get('invoiceSequenceId', '')
+          && request.resource.data.get('invoiceSequenceNumber', 0) == resource.data.get('invoiceSequenceNumber', 0)
+          && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
+          && request.resource.data.get('createdBy', '') == resource.data.get('createdBy', '')
+          && request.resource.data.get('saleDate', '') == resource.data.get('saleDate', '')
           && request.resource.data.get('customerId', null) == resource.data.get('customerId', null)
           && request.resource.data.get('sourceLeadId', '') == resource.data.get('sourceLeadId', '')
           && request.resource.data.get('sourceLeadNo', '') == resource.data.get('sourceLeadNo', '')
@@ -843,13 +843,13 @@ service cloud.firestore {
           && history.createdBy == request.auth.uid
           && history.reason is string && history.reason.size() >= 8
           && history.before is map && history.after is map
-          && history.before.invoiceNo == resource.data.invoiceNo
-          && history.before.createdBy == resource.data.createdBy
+          && history.before.invoiceNo == resource.data.get('invoiceNo', '')
+          && history.before.createdBy == resource.data.get('createdBy', '')
           && history.before.channel == resource.data.get('channel', 'store')
           && history.before.total == resource.data.get('total', 0)
           && history.before.items == resource.data.get('items', [])
           && history.before.lastEditHistoryId == resource.data.get('lastEditHistoryId', '')
-          && history.before.updatedAt == resource.data.get('updatedAt', resource.data.createdAt)
+          && history.before.updatedAt == resource.data.get('updatedAt', resource.data.get('createdAt', null))
           && history.after.lastEditHistoryId == historyId
           && history.after.channel == request.resource.data.channel
           && history.after.total == request.resource.data.total
@@ -869,8 +869,8 @@ service cloud.firestore {
             'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus',
             'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
           ])
-          && request.resource.data.transactionChannel == request.resource.data.channel
-          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
+          && request.resource.data.get('updatedBy', '') == request.auth.uid
           && request.resource.data.total is number
           && request.resource.data.total >= 0
           && request.resource.data.subtotal == request.resource.data.total
@@ -892,9 +892,9 @@ service cloud.firestore {
               && request.resource.data.paymentMode == resource.data.paymentMode
               && request.resource.data.get('paidAmount', 0) == resource.data.get('paidAmount', 0)
               && request.resource.data.dueDate == resource.data.get('dueDate', '')
-              && request.resource.data.balanceDue == resource.data.balanceDue
-              && request.resource.data.netBalanceDue == resource.data.netBalanceDue
-              && request.resource.data.paymentStatus == resource.data.paymentStatus)
+              && request.resource.data.get('balanceDue', 0) == resource.data.get('balanceDue', 0)
+              && request.resource.data.get('netBalanceDue', 0) == resource.data.get('netBalanceDue', 0)
+              && request.resource.data.get('paymentStatus', '') == resource.data.get('paymentStatus', ''))
           );
       }
 
