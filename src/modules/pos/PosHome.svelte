@@ -489,39 +489,6 @@
       const saleRef = doc(db, 'sales', String(sale.id));
       const auditRef = doc(collection(db, 'salesEditHistory'));
       const candidateProductIds = [...new Set(cart.map(row => row.product.id))];
-      const candidateSnapshots = stockChanged
-        ? await Promise.all(candidateProductIds.map(productId => getDocs(query(collection(db!, 'posStockBatches'), where('productId', '==', productId)))))
-        : [];
-      const candidateIdsByProduct = new Map<string, string[]>();
-      const posRefs = new Map<string, DocumentReference>();
-      const inventoryRefs = new Map<string, DocumentReference>();
-      for (let i = 0; i < candidateProductIds.length; i += 1) {
-        const productId = candidateProductIds[i];
-        const ids = (candidateSnapshots[i]?.docs ?? []).map(snapshot => snapshot.id);
-        candidateIdsByProduct.set(productId, ids);
-        for (const id of ids) {
-          posRefs.set(id, doc(db, 'posStockBatches', id));
-          inventoryRefs.set(id, doc(db, 'inventoryBatches', id));
-        }
-      }
-
-      const movementQuery = stockChanged
-        ? await getDocs(query(collection(db, 'inventoryMovements'), where('sourceId', '==', String(sale.id))))
-        : null;
-      const editMovements = (movementQuery?.docs ?? []).filter(snapshot => {
-        const data = snapshot.data();
-        const type = String(data.type ?? '');
-        const isInvoiceEditAdjustment = type === 'physical_count_adjustment' && data.sourceType === 'pos_invoice_edit';
-        return (['sales_out', 'sales_edit_out', 'sales_edit_in'].includes(type) || isInvoiceEditAdjustment)
-          && String(data.sourceId ?? '') === String(sale.id)
-          && String(data.batchId ?? '');
-      });
-      const movementRefs = editMovements.map(snapshot => doc(db!, 'inventoryMovements', snapshot.id));
-      for (const snapshot of editMovements) {
-        const batchId = String(snapshot.data().batchId);
-        posRefs.set(batchId, doc(db, 'posStockBatches', batchId));
-        inventoryRefs.set(batchId, doc(db, 'inventoryBatches', batchId));
-      }
 
       const customerRef = targetCustomerId ? doc(db, 'customers', targetCustomerId) : null;
       const dispatchRef = doc(db, 'dispatchOrders', String(sale.id));
@@ -555,14 +522,6 @@
       const currentPaymentMode = paymentMode;
       const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
       const currentExhibition = exhibition;
-      const [existingReturnsSnapshot, existingCreditNotesSnapshot] = await Promise.all([
-        getDocs(query(collection(db!, 'salesReturns'), where('saleId', '==', String(sale.id)))),
-        getDocs(query(collection(db!, 'customerCreditNotes'), where('saleId', '==', String(sale.id))))
-      ]);
-      if (!existingReturnsSnapshot.empty || !existingCreditNotesSnapshot.empty) {
-        throw new Error('This invoice already has a sales return or credit note. Use the Returns / Credit Note workflow; editing the original bill is blocked to protect GST and stock history.');
-      }
-
       await runTransaction(db, async tx => {
         billingStep = 'checking the original invoice and audit version';
         const freshSaleSnapshot = await tx.get(saleRef);
@@ -581,7 +540,46 @@
         const freshPaid = freshPaidAmount > 0 ? freshPaidAmount : ((freshPaidStatus || !['credit', 'cod'].includes(String(current.paymentMode ?? '').toLowerCase())) ? Number(current.total ?? 0) : 0);
         if (freshPaid !== paid || (freshPaid > 0 && (lineChanged || Math.abs(newTotal - Number(current.total ?? 0)) > 0.009))) throw new Error('Payment state changed or this paid invoice cannot accept financial edits. Reopen it and use the formal adjustment workflow.');
 
-        const movementSnapshots = await Promise.all(movementRefs.map(ref => tx.get(ref)));
+        const [existingReturnsSnapshot, existingCreditNotesSnapshot] = await Promise.all([
+          tx.get(query(collection(db!, 'salesReturns'), where('saleId', '==', String(sale.id)))),
+          tx.get(query(collection(db!, 'customerCreditNotes'), where('saleId', '==', String(sale.id))))
+        ]);
+        if (!existingReturnsSnapshot.empty || !existingCreditNotesSnapshot.empty) {
+          throw new Error('This invoice already has a sales return or credit note. Use the Returns / Credit Note workflow; editing the original bill is blocked to protect GST and stock history.');
+        }
+
+        const candidateSnapshots = stockChanged
+          ? await Promise.all(candidateProductIds.map(productId => tx.get(query(collection(db!, 'posStockBatches'), where('productId', '==', productId)))))
+          : [];
+        const candidateIdsByProduct = new Map<string, string[]>();
+        const posRefs = new Map<string, DocumentReference>();
+        const inventoryRefs = new Map<string, DocumentReference>();
+        for (let i = 0; i < candidateProductIds.length; i += 1) {
+          const productId = candidateProductIds[i];
+          const ids = (candidateSnapshots[i]?.docs ?? []).map(snapshot => snapshot.id);
+          candidateIdsByProduct.set(productId, ids);
+          for (const id of ids) {
+            posRefs.set(id, doc(db, 'posStockBatches', id));
+            inventoryRefs.set(id, doc(db, 'inventoryBatches', id));
+          }
+        }
+
+        const movementQuery = stockChanged
+          ? await tx.get(query(collection(db!, 'inventoryMovements'), where('sourceId', '==', String(sale.id))))
+          : null;
+        const movementSnapshots = (movementQuery?.docs ?? []).filter(snapshot => {
+          const data = snapshot.data();
+          const type = String(data.type ?? '');
+          const isInvoiceEditAdjustment = type === 'physical_count_adjustment' && data.sourceType === 'pos_invoice_edit';
+          return (['sales_out', 'sales_edit_out', 'sales_edit_in'].includes(type) || isInvoiceEditAdjustment)
+            && String(data.sourceId ?? '') === String(sale.id)
+            && String(data.batchId ?? '');
+        });
+        for (const snapshot of movementSnapshots) {
+          const batchId = String(snapshot.data().batchId);
+          posRefs.set(batchId, doc(db, 'posStockBatches', batchId));
+          inventoryRefs.set(batchId, doc(db, 'inventoryBatches', batchId));
+        }
         const batchIds = [...inventoryRefs.keys()];
         const inventorySnapshots = await Promise.all(batchIds.map(id => tx.get(inventoryRefs.get(id)!)));
         const posSnapshots = await Promise.all(batchIds.map(id => tx.get(posRefs.get(id)!)));
