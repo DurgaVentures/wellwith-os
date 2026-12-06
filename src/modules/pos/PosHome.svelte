@@ -433,6 +433,10 @@
     const paid = paidAmount > 0 ? paidAmount : ((paidStatus || !['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase())) ? oldTotal : 0);
     if (paymentMode === 'Credit' && paid === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(creditDueDate)) { invoiceEditError = 'Enter a valid credit due date.'; return; }
     const originalPaymentMode = String(sale.paymentMode ?? 'Credit');
+    if (paid > 0 && placeCode !== String(sale.customerStateCode ?? '29')) {
+      invoiceEditError = 'A paid invoice place of supply cannot be changed. Use the GST adjustment / credit note workflow.';
+      return;
+    }
     if (paid > 0 && (lineChanged || Math.abs(newTotal - oldTotal) > 0.009)) {
       invoiceEditError = 'This invoice has recorded payment. Product, quantity, price and GST changes are blocked; use a formal credit/debit adjustment.';
       return;
@@ -1868,7 +1872,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <label class="invoice-edit-address">Billing address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
       {/if}
       <label>State<input bind:value={invoiceEditCustomerState}/></label>
-      <label>State code<input bind:value={invoiceEditCustomerStateCode} maxlength="2" inputmode="numeric"/></label>
+      <label>State code<input bind:value={invoiceEditCustomerStateCode} maxlength="2" inputmode="numeric" disabled={invoiceEditPaid}/></label>
       <label>GSTIN<input bind:value={invoiceEditCustomerGstin}/></label>
     </div>
     {#if invoiceEditSale?.customerId}<small class="muted">Linked Customer Master record is preserved. Its mutable contact/address fields will be updated; acquisition source and purchase count remain unchanged.</small>{/if}
