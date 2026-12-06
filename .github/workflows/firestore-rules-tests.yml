@@ -39,4 +39,4 @@ jobs:
 
       - name: Run Firestore rules tests in Emulator
         working-directory: tests/firestore
-        run: npm run test:deletion:emulator
+        run: npm run test:emulator
