@@ -183,13 +183,18 @@ describe('Full POS invoice editing rules', () => {
   });
 
   it('allows a sales-channel correction while preserving the original invoice number and sequence', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'invoiceSequences', 'store_2026_27'), { lastNumber: 31 });
+    });
     const db = testEnv.authenticatedContext('manager_test').firestore();
     await assertSucceeds(editInvoice(db, { stockDelta: 0, changeSalesChannel: true }));
     const updated = await getDoc(doc(db, 'sales', 'sale_test'));
+    const sequence = await getDoc(doc(db, 'invoiceSequences', 'store_2026_27'));
     assert.equal(updated.data()?.channel, 'online');
     assert.equal(updated.data()?.transactionChannel, 'online');
     assert.equal(updated.data()?.invoiceNo, invoiceNo);
     assert.equal(updated.data()?.invoiceSequenceNumber, 31);
+    assert.equal(sequence.data()?.lastNumber, 31);
   });
 
   it('never allows an invoice edit to change the issued invoice number', async () => {
