@@ -14,12 +14,12 @@ const updatedAt = Timestamp.fromMillis(1_780_000_100_000);
 const nextUpdatedAt = Timestamp.fromMillis(1_780_000_200_000);
 const invoiceNo = 'INV-2026-27/000031';
 
-const originalSale = (paid = false) => ({
+const originalSale = (paid = false, customerId = 'customer_1') => ({
   invoiceNo, invoiceSequenceId: 'store_2026_27', invoiceSequenceNumber: 31,
   channel: 'store', transactionChannel: 'store', status: 'completed',
   paymentMode: paid ? 'UPI' : 'Credit', paymentStatus: paid ? 'paid' : 'unpaid',
   paidAmount: paid ? 100 : 0, balanceDue: paid ? 0 : 100, netBalanceDue: paid ? 0 : 100,
-  dueDate: paid ? '' : '2026-12-31', customerId: 'customer_1',
+  dueDate: paid ? '' : '2026-12-31', customerId,
   customerName: 'Original Customer', customerMobile: '9876543210',
   customerAlternateMobile: '', customerAddress: 'Original address',
   customerState: 'Karnataka', customerStateCode: '29', customerGstin: '',
@@ -65,7 +65,7 @@ beforeEach(async () => {
   });
 });
 
-async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false, staleVersion = false, changePaymentMode = false, changePaidAmount = false } = {}) {
+async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false, staleVersion = false, changePaymentMode = false, changePaidAmount = false, customerLinking = false, linkCustomerId = 'customer_1' } = {}) {
   const saleRef = doc(db, 'sales', 'sale_test');
   const auditRef = doc(db, 'salesEditHistory', 'edit_1');
   const inventoryRef = doc(db, 'inventoryBatches', 'batch_1');
@@ -83,6 +83,7 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
     const before = {
       invoiceNo: current.invoiceNo, createdBy: current.createdBy,
       channel: current.channel, total: current.total, items: current.items,
+      customerId: current.customerId ?? null,
       lastEditHistoryId: current.lastEditHistoryId ?? '', updatedAt: staleVersion ? createdAt : current.updatedAt,
       sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? ''
     };
@@ -91,7 +92,7 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
       customerName: 'Corrected Customer', customerMobile: '9876543210',
       customerAlternateMobile: '', customerAddress: 'Corrected address',
       customerState: 'Karnataka', customerStateCode: '29', customerGstin: '',
-      customerType: 'retail', customerId: 'customer_1',
+      customerType: 'retail', customerId: customerLinking ? linkCustomerId : current.customerId ?? null,
       items: revisedItems, subtotal: revisedTotal, total: revisedTotal,
       paymentMode: changePaymentMode ? 'Cash' : paid ? 'UPI' : 'Credit',
       ...(changePaidAmount ? { paidAmount: 50 } : {}),
@@ -185,6 +186,32 @@ describe('Full POS invoice editing rules', () => {
     const db = testEnv.authenticatedContext('manager_test').firestore();
     await assertFails(editInvoice(db, { stockDelta: 0, changeInvoiceNo: true }));
   });
+  it('allows an unpaid walk-in invoice to link once to an existing Customer Master record', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'sales', 'sale_test'), originalSale(false, null));
+      await setDoc(doc(db, 'customers', 'customer_1'), {
+        name: 'Corrected Customer', mobile: '9876543210', mobileNormalized: '9876543210',
+        type: 'retail', status: 'active', acquisitionChannel: 'online', totalOrders: 4
+      });
+    });
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertSucceeds(editInvoice(db, { stockDelta: 0, customerLinking: true, linkCustomerId: 'customer_1' }));
+  });
+
+  it('does not allow a paid walk-in invoice to be linked to a different Customer Master record', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'sales', 'sale_test'), originalSale(true, null));
+      await setDoc(doc(db, 'customers', 'customer_1'), {
+        name: 'Corrected Customer', mobile: '9876543210', mobileNormalized: '9876543210',
+        type: 'retail', status: 'active'
+      });
+    });
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertFails(editInvoice(db, { paid: true, stockDelta: 0, paidMetadataOnly: true, customerLinking: true, linkCustomerId: 'customer_1' }));
+  });
+
   it('allows an online delivery correction only when the dispatch update is linked to the same invoice audit', async () => {
     await testEnv.withSecurityRulesDisabled(async ctx => {
       const db = ctx.firestore();
