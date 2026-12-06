@@ -2056,6 +2056,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           <label class="cart-payment-select">Other payment / settlement
             <select value={paymentMode} onchange={(e) => changePaymentMode(e.currentTarget.value)}>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
           </label>
+          {#if paymentMode === 'Credit'}
+            <label class="cart-payment-select">Credit due date
+              <input type="date" bind:value={creditDueDate} min={today} />
+            </label>
+          {/if}
         {/if}
       </div>
     {:else}
