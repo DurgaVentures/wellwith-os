@@ -284,9 +284,9 @@
       customerAlternateMobile = String(sale.customerAlternateMobile ?? savedCustomer?.alternateMobile ?? '');
       customerSearch = savedCustomer?.name ?? customerName;
       showCustomerDetails = !selectedCustomerId;
-      invoiceEditCustomerAddress = String(sale.customerAddress ?? savedCustomer?.billingAddress ?? '');
-      invoiceEditCustomerState = String(sale.customerState ?? savedCustomer?.state ?? '');
-      invoiceEditCustomerStateCode = String(sale.customerStateCode ?? savedCustomer?.stateCode ?? '');
+      invoiceEditCustomerAddress = String(['online', 'exhibition'].includes(String(sale.channel)) ? (savedCustomer?.billingAddress ?? '') : (sale.customerAddress ?? savedCustomer?.billingAddress ?? ''));
+      invoiceEditCustomerState = String(['online', 'exhibition'].includes(String(sale.channel)) ? (savedCustomer?.state ?? '') : (sale.customerState ?? savedCustomer?.state ?? ''));
+      invoiceEditCustomerStateCode = String(['online', 'exhibition'].includes(String(sale.channel)) ? (savedCustomer?.stateCode ?? '') : (sale.customerStateCode ?? savedCustomer?.stateCode ?? ''));
       invoiceEditCustomerGstin = String(sale.customerGstin ?? savedCustomer?.gstin ?? '');
       shippingAddress = String(sale.shippingAddress ?? '');
       shippingCity = String(sale.shippingCity ?? '');
@@ -1838,7 +1838,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <label>Customer name<input bind:value={customerName}/></label>
       <label>Mobile<input bind:value={customerMobile} inputmode="tel"/></label>
       <label>Alternate mobile<input bind:value={customerAlternateMobile} inputmode="tel"/></label>
-      <label class="invoice-edit-address">Billing address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
+      {#if channel !== 'online'}
+        <label class="invoice-edit-address">Billing address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
+      {/if}
       <label>State<input bind:value={invoiceEditCustomerState}/></label>
       <label>State code<input bind:value={invoiceEditCustomerStateCode} maxlength="2" inputmode="numeric"/></label>
       <label>GSTIN<input bind:value={invoiceEditCustomerGstin}/></label>
