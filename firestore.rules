@@ -54,6 +54,38 @@ service cloud.firestore {
         && a <= b + 0.01;
     }
 
+    // Invoice-edit stock movements are accepted only when the same atomic
+    // transaction updates the original invoice and creates its append-only audit.
+    function validInvoiceEditMovement(movement, saleId, batchId, movementId) {
+      let historyId = movement.get('editHistoryId', '');
+      let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
+      let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
+      let history = historyExists ? getAfter(historyPath).data : {};
+      let salePath = /databases/$(database)/documents/sales/$(saleId is string && saleId.size() > 0 ? saleId : '__missing__');
+      let saleExists = saleId is string && saleId.size() > 0 && existsAfter(salePath);
+      let sale = saleExists ? getAfter(salePath).data : {};
+      return isManagementTeam()
+        && movement.type in ['sales_edit_in', 'sales_edit_out']
+        && movement.sourceType == 'pos_invoice_edit'
+        && movement.sourceId == saleId
+        && movement.batchId == batchId
+        && movement.referenceNo is string
+        && movement.quantity is number
+        && movement.quantity > 0
+        && movement.createdBy == request.auth.uid
+        && historyExists
+        && history.saleId == saleId
+        && history.invoiceNo == movement.referenceNo
+        && history.createdBy == request.auth.uid
+        && history.stockMovementIds is list
+        && history.stockMovementIds.hasAny([movementId])
+        && saleExists
+        && sale.invoiceNo == movement.referenceNo
+        && sale.lastEditHistoryId == historyId
+        && sale.updatedBy == request.auth.uid;
+    }
+
+
     function validStaffRole(role) {
       return role in [
         'owner',
@@ -305,6 +337,10 @@ service cloud.firestore {
             && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId))
             && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.invoiceNo == getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.referenceNo
             && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.createdBy == request.auth.uid)
+          || (isManagementTeam()
+            && validInvoiceEditMovement(getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data, request.resource.data.lastSaleId, batchId, request.resource.data.lastMovementId)
+            && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.quantity == (request.resource.data.remainingQty > resource.data.remainingQty ? request.resource.data.remainingQty - resource.data.remainingQty : resource.data.remainingQty - request.resource.data.remainingQty)
+            && request.resource.data.status in ['active', 'depleted', 'expired'])
           || (isSuperAdmin()
             && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.type == 'invoice_delete_reversal'
             && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data.batchId == batchId
@@ -477,6 +513,20 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/salesDeletionAudits/$(movementAfter().deletionAuditId)).data.reversalMovementIds.hasAny([request.resource.data.lastMovementId])
             && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
           )
+          || (
+            request.resource.data.remainingQty < resource.data.remainingQty
+            && request.resource.data.status in ['active', 'depleted', 'expired']
+            && movementAfter().type == 'sales_edit_out'
+            && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
+            && validInvoiceEditMovement(movementAfter(), request.resource.data.lastSaleId, batchId, request.resource.data.lastMovementId)
+          )
+          || (
+            request.resource.data.remainingQty > resource.data.remainingQty
+            && request.resource.data.status in ['active', 'expired']
+            && movementAfter().type == 'sales_edit_in'
+            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+            && validInvoiceEditMovement(movementAfter(), request.resource.data.lastSaleId, batchId, request.resource.data.lastMovementId)
+          )
         );
 
       allow delete: if false;
@@ -514,6 +564,7 @@ service cloud.firestore {
       allow create: if ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
           || (isAllActiveStaff() && request.resource.data.type == 'sales_out')
           || (isAccounts() && request.resource.data.type == 'customer_return_quarantine')
+          || (isManagementTeam() && validInvoiceEditMovement(request.resource.data, request.resource.data.sourceId, request.resource.data.batchId, movementId))
           || (isSuperAdmin()
             && request.resource.data.type == 'invoice_delete_reversal'
             && request.resource.data.sourceType == 'invoice_delete'
@@ -818,31 +869,55 @@ service cloud.firestore {
 
       function validInvoiceEdit() {
         let historyId = request.resource.data.get('lastEditHistoryId', '');
-        let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId);
+        let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
         let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
         let history = historyExists ? getAfter(historyPath).data : {};
         let paid = resource.data.get('paidAmount', (resource.data.get('paymentMode', 'Credit') in ['Credit', 'COD', 'cod'] ? 0 : resource.data.total));
-        return isManagementTeam()
-          && historyExists
+        let immutableIdentity = request.resource.data.invoiceNo == resource.data.invoiceNo
+          && request.resource.data.invoiceSequenceId == resource.data.get('invoiceSequenceId', '')
+          && request.resource.data.invoiceSequenceNumber == resource.data.get('invoiceSequenceNumber', 0)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.createdBy == resource.data.createdBy
+          && request.resource.data.saleDate == resource.data.saleDate
+          && request.resource.data.get('customerId', null) == resource.data.get('customerId', null)
+          && request.resource.data.get('sourceLeadId', '') == resource.data.get('sourceLeadId', '')
+          && request.resource.data.get('sourceLeadNo', '') == resource.data.get('sourceLeadNo', '')
+          && request.resource.data.get('sourceLeadAssignedToUid', '') == resource.data.get('sourceLeadAssignedToUid', '')
+          && request.resource.data.get('sourceLeadAssignedToName', '') == resource.data.get('sourceLeadAssignedToName', '')
+          && request.resource.data.get('sourceLeadCampaignId', '') == resource.data.get('sourceLeadCampaignId', '')
+          && request.resource.data.get('sourceLeadCampaignCode', '') == resource.data.get('sourceLeadCampaignCode', '')
+          && request.resource.data.get('sourceLeadCampaignName', '') == resource.data.get('sourceLeadCampaignName', '')
+          && request.resource.data.get('acquisitionSource', '') == resource.data.get('acquisitionSource', '');
+        let auditMatches = historyExists
           && history.saleId == saleId
           && history.invoiceNo == resource.data.invoiceNo
           && history.createdBy == request.auth.uid
           && history.reason is string && history.reason.size() >= 8
+          && history.before is map && history.after is map
+          && history.before.invoiceNo == resource.data.invoiceNo
+          && history.before.createdBy == resource.data.createdBy
           && history.before.channel == resource.data.get('channel', 'store')
-          && history.after.channel == request.resource.data.channel
-          && request.resource.data.channel in ['store','b2b','online','exhibition']
           && history.before.total == resource.data.get('total', 0)
           && history.before.items == resource.data.get('items', [])
+          && history.before.lastEditHistoryId == resource.data.get('lastEditHistoryId', '')
+          && history.before.updatedAt == resource.data.get('updatedAt', resource.data.createdAt)
+          && history.after.lastEditHistoryId == historyId
+          && history.after.channel == request.resource.data.channel
           && history.after.total == request.resource.data.total
           && history.after.items == request.resource.data.items
-          && request.resource.data.invoiceNo == resource.data.invoiceNo
-          && request.resource.data.createdBy == resource.data.createdBy
-          && request.resource.data.status == resource.data.status
+          && history.stockMovementIds is list;
+        return isManagementTeam()
+          && auditMatches
+          && immutableIdentity
+          && request.resource.data.channel in ['store','b2b','online','exhibition']
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'channel','customerName','customerMobile','customerAddress','customerState',
-            'customerStateCode','customerGstin','items','subtotal','total',
-            'gstSnapshot','balanceDue','netBalanceDue','paymentStatus',
-            'lastEditHistoryId','transactionChannel','updatedAt','updatedBy'
+            'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
+            'customerAddress','customerState','customerStateCode','customerGstin','customerType',
+            'shippingAddress','shippingCity','shippingState','shippingPincode','shippingPostOffice',
+            'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
+            'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
+            'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus',
+            'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
           ])
           && request.resource.data.transactionChannel == request.resource.data.channel
           && request.resource.data.updatedBy == request.auth.uid
@@ -851,12 +926,22 @@ service cloud.firestore {
           && request.resource.data.subtotal == request.resource.data.total
           && (
             (paid == 0
+              && request.resource.data.get('paidAmount', 0) == resource.data.get('paidAmount', 0)
+              && request.resource.data.paymentMode in ['Credit', 'COD', 'cod']
               && request.resource.data.balanceDue == request.resource.data.total
               && request.resource.data.netBalanceDue == request.resource.data.total
-              && request.resource.data.paymentStatus == 'unpaid')
+              && request.resource.data.paymentStatus == 'unpaid'
+              && (request.resource.data.paymentMode == 'Credit'
+                ? request.resource.data.dueDate is string
+                : request.resource.data.dueDate == ''))
             || (paid > 0
               && request.resource.data.total == resource.data.total
               && request.resource.data.items == resource.data.items
+              && request.resource.data.gstSnapshot == resource.data.gstSnapshot
+              && request.resource.data.customerStateCode == resource.data.get('customerStateCode', '29')
+              && request.resource.data.paymentMode == resource.data.paymentMode
+              && request.resource.data.get('paidAmount', 0) == resource.data.get('paidAmount', 0)
+              && request.resource.data.dueDate == resource.data.get('dueDate', '')
               && request.resource.data.balanceDue == resource.data.balanceDue
               && request.resource.data.netBalanceDue == resource.data.netBalanceDue
               && request.resource.data.paymentStatus == resource.data.paymentStatus)
