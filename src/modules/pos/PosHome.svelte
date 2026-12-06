@@ -508,6 +508,8 @@
       const currentAddress = invoiceEditCustomerAddress.trim();
       const currentState = channel === 'online' ? shippingState.trim() : channel === 'exhibition' && exhibition ? exhibition.state : invoiceEditCustomerState.trim();
       const currentStateCode = placeCode;
+      const currentCustomerState = invoiceEditCustomerState.trim();
+      const currentCustomerStateCode = resolveStateCode(invoiceEditCustomerState, invoiceEditCustomerStateCode) || invoiceEditCustomerStateCode;
       const currentGstin = invoiceEditCustomerGstin.trim();
       const currentShipping = {
         shippingAddress: shippingAddress.trim(), shippingCity: shippingCity.trim(),
@@ -922,8 +924,8 @@
             customerPatch.postOffice = currentShipping.shippingPostOffice;
           } else {
             customerPatch.billingAddress = currentAddress;
-            if (currentState) customerPatch.state = currentState;
-            if (currentStateCode) customerPatch.stateCode = currentStateCode;
+            if (currentCustomerState) customerPatch.state = currentCustomerState;
+            if (currentCustomerStateCode) customerPatch.stateCode = currentCustomerStateCode;
           }
           if (String(savedCustomer.lastInvoiceNo ?? '') === String(current.invoiceNo)) customerPatch.lastPurchaseChannel = currentChannel;
           tx.update(customerRef, customerPatch);
