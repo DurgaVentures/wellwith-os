@@ -82,12 +82,8 @@ service cloud.firestore {
 
     // Shared invoice-deletion checks keep the append-only audit and exact stock
     // reversal guarantees consistent without duplicating expensive document lookups.
-    function validSalesDeletionAudit(saleId, saleData) {
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
-      let auditExists = existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
-      return auditExists
-        && audit.saleId == saleId
+    function validSalesDeletionAuditRecord(saleId, saleData, audit) {
+      return audit.saleId == saleId
         && audit.invoiceNo == saleData.invoiceNo
         && audit.saleSnapshot == saleData
         && audit.createdBy == request.auth.uid
@@ -100,26 +96,21 @@ service cloud.firestore {
         && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
     }
 
+    function validSalesDeletionAudit(saleId, saleData) {
+      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
+      let auditExists = existsAfter(auditPath);
+      let audit = auditExists ? getAfter(auditPath).data : {};
+      return auditExists && validSalesDeletionAuditRecord(saleId, saleData, audit);
+    }
+
     function validSalesDeletionAuditCreate(saleId) {
       let salePath = /databases/$(database)/documents/sales/$(saleId);
       let saleExists = exists(salePath);
       let sale = saleExists ? get(salePath).data : {};
       return isSuperAdmin()
-        && request.resource.data.saleId == saleId
-        && request.resource.data.invoiceNo is string
-        && request.resource.data.reason is string
-        && request.resource.data.reason.size() >= 8
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.stockRestored == true
-        && request.resource.data.saleSnapshot is map
-        && request.resource.data.saleSnapshot.invoiceNo == request.resource.data.invoiceNo
-        && request.resource.data.sourceMovementIds is list
-        && request.resource.data.sourceMovementIds.size() > 0
-        && request.resource.data.reversalMovementIds is list
-        && request.resource.data.reversalMovementIds.size() == request.resource.data.sourceMovementIds.size()
         && saleExists
-        && sale == request.resource.data.saleSnapshot
-        && !existsAfter(salePath);
+        && !existsAfter(salePath)
+        && validSalesDeletionAuditRecord(saleId, sale, request.resource.data);
     }
 
     function validInvoiceDeleteReversalMovement(movementId) {
