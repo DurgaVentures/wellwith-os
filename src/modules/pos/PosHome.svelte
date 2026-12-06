@@ -407,6 +407,7 @@
     const exhibition = channel === 'exhibition' ? (invoiceEditExhibition ?? activeExhibition) : null;
     if (channel === 'exhibition' && !exhibition) { invoiceEditError = 'Select an active exhibition before changing this invoice to the Exhibition channel.'; return; }
     if (channel === 'exhibition' && !resolveStateCode(exhibition!.state)) { invoiceEditError = 'The exhibition state is not recognised for GST place-of-supply.'; return; }
+    if (paymentMode === 'Credit' && paid === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(creditDueDate)) { invoiceEditError = 'Enter a valid credit due date.'; return; }
 
     const originalItems = Array.isArray(sale.items) ? sale.items as Array<Record<string, any>> : [];
     const nextItemsForCompare = cart.map(row => ({
@@ -432,12 +433,15 @@
       return;
     }
 
+    const unchangedCustomerState = invoiceEditCustomerState.trim() === String(sale.customerState ?? '').trim();
+    const resolvedCustomerStateCode = resolveStateCode(invoiceEditCustomerState, '');
+    const manualStateCode = /^\d{2}$/.test(invoiceEditCustomerStateCode) ? invoiceEditCustomerStateCode : '';
     const placeCode = channel === 'online'
-      ? resolveStateCode(shippingState, String(sale.customerStateCode ?? ''))
+      ? resolveStateCode(shippingState, '')
       : channel === 'exhibition' && exhibition
-        ? resolveStateCode(exhibition.state)
-        : resolveStateCode(invoiceEditCustomerState, String(invoiceEditCustomerStateCode || sale.customerStateCode || '29'));
-    if (!placeCode) { invoiceEditError = 'A valid customer state is required to calculate GST.'; return; }
+        ? resolveStateCode(exhibition.state, '')
+        : (resolvedCustomerStateCode || (unchangedCustomerState ? String(sale.customerStateCode ?? '') : manualStateCode));
+    if (!placeCode || !/^\d{2}$/.test(placeCode)) { invoiceEditError = 'A valid Indian state name and two-digit state code are required to calculate GST.'; return; }
     if (paid > 0 && placeCode !== String(sale.customerStateCode ?? '29')) {
       invoiceEditError = 'GST place-of-supply cannot be changed after payment. Use a formal tax adjustment.';
       return;
@@ -777,8 +781,8 @@
         tx.update(saleRef, {
           ...after,
           ...(paid > 0 ? {} : {
-            paidAmount: 0, balanceDue: revisedTotal, netBalanceDue: revisedTotal,
-            paymentStatus: 'unpaid'
+            ...(Object.prototype.hasOwnProperty.call(current, 'paidAmount') ? { paidAmount: 0 } : {}),
+            balanceDue: revisedTotal, netBalanceDue: revisedTotal, paymentStatus: 'unpaid'
           }),
           lastEditHistoryId: auditRef.id,
           updatedAt: serverTimestamp(), updatedBy: uid
@@ -1228,7 +1232,7 @@ try {
   }
 
   function changeChannel(next: Channel) {
-    if (next === 'exhibition' && exhibitionSelectionError) { error = exhibitionSelectionError; return; }
+    if (next === 'exhibition' && exhibitionSelectionError && !invoiceEditExhibition) { error = exhibitionSelectionError; return; }
     if (next === 'exhibition' && !activeExhibition && !invoiceEditExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
     channel = next;
     if (!editingExistingInvoice) void refreshNextInvoicePreview();
@@ -1853,20 +1857,22 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
                   oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)}
                   aria-label={'Selling price for ' + row.product.name} />
               </label>
-              <label>GST %
-                <input type="number" min="0" max="100" step="0.01" value={row.product.gstRate}
-                  disabled={editingExistingInvoice && invoiceEditPaid}
-                  oninput={(e) => changeGstRate(row.product.id, e.currentTarget.value)}
-                  aria-label={'GST rate for ' + row.product.name} />
-              </label>
-              {#if row.product.piecesPerPack > 1}
-                <label>Sale unit
-                  <select value={row.saleUnit} disabled={editingExistingInvoice && invoiceEditPaid}
-                    onchange={(e) => changeSaleUnit(row.product.id, e.currentTarget.value as 'pack' | 'piece')}>
-                    <option value="pack">{row.product.unit} / pack</option>
-                    <option value="piece">Individual piece</option>
-                  </select>
+              {#if editingExistingInvoice}
+                <label>GST %
+                  <input type="number" min="0" max="100" step="0.01" value={row.product.gstRate}
+                    disabled={invoiceEditPaid}
+                    oninput={(e) => changeGstRate(row.product.id, e.currentTarget.value)}
+                    aria-label={'GST rate for ' + row.product.name} />
                 </label>
+                {#if row.product.piecesPerPack > 1}
+                  <label>Sale unit
+                    <select value={row.saleUnit} disabled={invoiceEditPaid}
+                      onchange={(e) => changeSaleUnit(row.product.id, e.currentTarget.value as 'pack' | 'piece')}>
+                      <option value="pack">{row.product.unit} / pack</option>
+                      <option value="piece">Individual piece</option>
+                    </select>
+                  </label>
+                {/if}
               {/if}
             </div>
             <div class="free-item-actions">
