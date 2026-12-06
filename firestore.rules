@@ -877,7 +877,7 @@ service cloud.firestore {
         let paymentMode = resource.data.get('paymentMode', 'Credit');
         let paymentStatus = resource.data.get('paymentStatus', '');
         let paidAmount = resource.data.get('paidAmount', 0);
-        let paid = paidAmount > 0 ? paidAmount : (
+        let paid = paidAmount is number && paidAmount > 0 ? paidAmount : (
           paymentStatus in ['paid', 'partial', 'partially_paid'] || !(paymentMode in ['Credit', 'COD', 'cod'])
             ? resource.data.get('total', 0)
             : 0
