@@ -55,6 +55,7 @@ async function createSaleWithNextInvoice(db, saleId, options = {}) {
 describe('POS invoice sequence transaction atomicity', () => {
   it('serializes two simultaneous cashiers against one sequence without duplicate invoices', async () => {
     const dbA = testEnv.authenticatedContext('cashier_test').firestore();
+    const db = dbA;
     const dbB = testEnv.authenticatedContext('cashier_two').firestore();
     // Two independent cashier sessions may contend on the same sequence.
     // Firestore rules reject a stale counter write atomically; retry that
