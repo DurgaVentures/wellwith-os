@@ -150,15 +150,16 @@
     return month >= 4 ? `${year}-${String(year + 1).slice(-2)}` : `${year - 1}-${String(year).slice(-2)}`;
   }
   async function refreshNextInvoicePreview() {
-    if (!db || editingExistingInvoice) return;
+    if (!db) return;
     const selectedChannel = channel;
     const financialYear = currentInvoiceFinancialYear();
     const sequenceId = `${selectedChannel}_${financialYear.replace('-', '_')}`;
     invoicePreviewLoading = true;
     invoicePreviewError = '';
+    nextInvoicePreview = '';
     try {
       const sequenceSnap = await getDoc(doc(db, 'invoiceSequences', sequenceId));
-      if (selectedChannel !== channel || editingExistingInvoice) return;
+      if (selectedChannel !== channel) return;
       const lastNumber = sequenceSnap.exists() ? Number(sequenceSnap.data().lastNumber ?? 0) : 0;
       if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error('Invoice sequence is invalid. Ask Super Admin to review it.');
       const prefix = selectedChannel === 'store' ? invoicePrefixes.store : selectedChannel === 'b2b' ? invoicePrefixes.b2b : selectedChannel === 'exhibition' ? invoicePrefixes.exhibition : invoicePrefixes.online;
@@ -1427,7 +1428,7 @@ try {
     if (next === 'exhibition' && exhibitionSelectionError && !invoiceEditExhibition) { error = exhibitionSelectionError; return; }
     if (next === 'exhibition' && !activeExhibition && !invoiceEditExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
     channel = next;
-    if (!editingExistingInvoice) void refreshNextInvoicePreview();
+    void refreshNextInvoicePreview();
     if (!editingExistingInvoice && next !== 'online' && paymentMode.toLowerCase() === 'cod') paymentMode = 'UPI';
     paymentConfirmed = false;
     const originalPaid = Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0));
@@ -1900,9 +1901,16 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       </div>
     {:else}
       <div class="next-invoice-preview">
-        <span>Original invoice number</span>
-        <strong>{invoiceEditSale?.invoiceNo}</strong>
-        <small>Never renumbered during correction</small>
+        <div class="invoice-preview-pair">
+          <span>Original invoice number</span>
+          <strong>{invoiceEditSale?.invoiceNo}</strong>
+          <small>Preserved permanently during this correction</small>
+        </div>
+        <div class="invoice-preview-pair">
+          <span>Next number in selected channel</span>
+          <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
+          <small>{invoicePreviewError || 'Preview only · this correction will not reserve or consume this number'}</small>
+        </div>
       </div>
     {/if}
   </div>
