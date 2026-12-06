@@ -2079,10 +2079,15 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 
 {#if cart.length > 0 && !checkoutOpen && !mobileCartOpen}
   <div class="mobile-bill-bar" aria-live="polite">
-    <button type="button" class="mobile-cart-peek" onclick={() => mobileCartOpen = true} aria-expanded={false}>
-      <span>🛒 {cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span><strong>{money(subtotal)}</strong><span class="cart-chevron">⌃</span>
-    </button>
-    <button type="button" class="mobile-checkout-button" onclick={() => mobileCartOpen = true} disabled={saving || loading || !authorized}>Checkout</button>
+    {#if !editingExistingInvoice}
+      <button type="button" class="mobile-cart-peek" onclick={() => mobileCartOpen = true} aria-expanded={false}>
+        <span>🛒 {cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span><strong>{money(subtotal)}</strong><span class="cart-chevron">⌃</span>
+      </button>
+    {:else}
+      <div class="mobile-cart-peek"><span>Editing {invoiceEditSale?.invoiceNo}</span><strong>{money(subtotal)}</strong></div>
+    {/if}
+    <button type="button" class="mobile-checkout-button" onclick={editingExistingInvoice ? openCheckout : () => mobileCartOpen = true}
+      disabled={saving || invoiceEditSaving || loading || !authorized}>{editingExistingInvoice ? 'Review correction' : 'Checkout'}</button>
   </div>
 {/if}
 {#if !editingExistingInvoice && mobileCartOpen && cart.length > 0 && !checkoutOpen}
