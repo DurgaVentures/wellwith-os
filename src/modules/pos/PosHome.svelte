@@ -416,6 +416,8 @@
     const nextItemsForCompare = cart.map(row => ({
       productId: row.product.id,
       quantity: row.qty,
+      stockQuantity: row.qty * (row.saleUnit === 'piece' ? 1 / Math.max(1, row.product.piecesPerPack) : 1),
+      piecesPerPack: row.product.piecesPerPack,
       unitPrice: row.unitPrice,
       gstRate: row.product.gstRate,
       isFree: row.isFree === true,
@@ -1012,7 +1014,9 @@
     if (!editingExistingInvoice || !invoiceEditSale) return onHand;
     const original = Array.isArray(invoiceEditSale.items) ? invoiceEditSale.items as Array<Record<string, any>> : [];
     const originalQty = original.filter(item => String(item.productId ?? '') === productId).reduce((sum, item) => {
-      const quantity = Number(item.stockQuantity ?? item.quantity ?? 0);
+      const piecesPerPack = Math.max(1, Number(item.piecesPerPack ?? products.find(product => product.id === productId)?.piecesPerPack ?? 1));
+      const stockFactor = item.saleUnit === 'piece' ? 1 / piecesPerPack : 1;
+      const quantity = Number(item.stockQuantity ?? Number(item.quantity ?? 0) * stockFactor);
       return sum + quantity;
     }, 0);
     return onHand + originalQty;
