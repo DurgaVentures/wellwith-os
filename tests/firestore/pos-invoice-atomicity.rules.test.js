@@ -23,6 +23,7 @@ beforeEach(async () => {
   await testEnv.withSecurityRulesDisabled(async ctx => {
     const db = ctx.firestore();
     await setDoc(doc(db, 'users', 'cashier_test'), { role: 'cashier', status: 'active' });
+    await setDoc(doc(db, 'users', 'cashier_two'), { role: 'cashier', status: 'active' });
     await setDoc(doc(db, 'invoiceSequences', 'store_2026_27'), {
       series: 'store', financialYear: '2026-27', lastNumber: 0,
       lastInvoiceNo: '', lastSaleId: '', createdBy: 'cashier_test', updatedBy: 'cashier_test'
@@ -31,6 +32,7 @@ beforeEach(async () => {
 });
 
 async function createSaleWithNextInvoice(db, saleId, options = {}) {
+  const actorUid = options.actorUid ?? 'cashier_test';
   const sequenceRef = doc(db, 'invoiceSequences', 'store_2026_27');
   const saleRef = doc(db, 'sales', saleId);
   return runTransaction(db, async tx => {
@@ -39,11 +41,11 @@ async function createSaleWithNextInvoice(db, saleId, options = {}) {
     const invoiceNo = `INV-2026-27/${String(next).padStart(6, '0')}`;
     tx.update(sequenceRef, {
       lastNumber: next, lastInvoiceNo: invoiceNo, lastSaleId: saleId,
-      updatedBy: 'cashier_test'
+      updatedBy: actorUid
     });
     tx.set(saleRef, {
       invoiceSequenceId: 'store_2026_27', invoiceSequenceNumber: next,
-      invoiceNo, channel: 'store', createdBy: options.createdBy ?? 'cashier_test',
+      invoiceNo, channel: 'store', createdBy: options.createdBy ?? actorUid,
       total: 100, paymentMode: 'UPI', paymentStatus: 'paid'
     });
     return invoiceNo;
@@ -52,11 +54,18 @@ async function createSaleWithNextInvoice(db, saleId, options = {}) {
 
 describe('POS invoice sequence transaction atomicity', () => {
   it('serializes two simultaneous cashiers against one sequence without duplicate invoices', async () => {
-    const db = testEnv.authenticatedContext('cashier_test').firestore();
-    const invoices = await Promise.all([
-      createSaleWithNextInvoice(db, 'sale_concurrent_a'),
-      createSaleWithNextInvoice(db, 'sale_concurrent_b')
+    const dbA = testEnv.authenticatedContext('cashier_test').firestore();
+    const dbB = testEnv.authenticatedContext('cashier_two').firestore();
+    // Two independent cashier sessions may contend on the same sequence.
+    // Firestore rules reject a stale counter write atomically; retry that
+    // checkout against the now-current counter rather than weakening the rule.
+    const attempts = await Promise.allSettled([
+      createSaleWithNextInvoice(dbA, 'sale_concurrent_a'),
+      createSaleWithNextInvoice(dbB, 'sale_concurrent_b', { actorUid: 'cashier_two' })
     ]);
+    const invoices = attempts.map(result => result.status === 'fulfilled' ? result.value : null);
+    if (attempts[0].status === 'rejected') invoices[0] = await createSaleWithNextInvoice(dbA, 'sale_concurrent_a');
+    if (attempts[1].status === 'rejected') invoices[1] = await createSaleWithNextInvoice(dbB, 'sale_concurrent_b', { actorUid: 'cashier_two' });
     assert.equal(new Set(invoices).size, 2);
     const sequence = await getDoc(doc(db, 'invoiceSequences', 'store_2026_27'));
     assert.equal(sequence.data().lastNumber, 2);
