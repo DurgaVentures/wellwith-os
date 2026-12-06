@@ -78,8 +78,6 @@
   let creditDueDate = $state(creditDueDefault.toISOString().slice(0, 10));
   let loading = $state(true);
   let saving = $state(false);
-  let cashShiftReady = $state(false);
-  let cashShiftId = $state('');
   let checkoutOpen = $state(false);
   let paymentConfirmed = $state(false);
   let authorized = $state(false);
@@ -180,7 +178,6 @@
     || !['credit', 'cod'].includes(String(invoiceEditSale.paymentMode ?? '').toLowerCase())
   ) : false);
   function openCheckout() {
-    if (!editingExistingInvoice && paymentMode.toLowerCase() === 'cash' && !cashShiftReady) { error = 'Open a cashier shift assigned to your login before accepting cash payments.'; return; }
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     error = '';
     paymentConfirmed = false;
@@ -1082,42 +1079,6 @@
 if (isTelecaller) channel = 'online';
 authorized = true;
 
-// Verify the active cashier shift for this logged-in user.
-// Cash sales remain blocked unless the drawer belongs to the signed-in staff member.
-cashShiftReady = false;
-cashShiftId = '';
-
-try {
-  const controlSnap = await getDoc(
-    doc(db, 'cashierShifts', 'active-control')
-  );
-
-  if (
-    controlSnap.exists() &&
-    controlSnap.data().status === 'open' &&
-    controlSnap.data().activeShiftId
-  ) {
-    const activeId = String(controlSnap.data().activeShiftId);
-
-    const shiftSnap = await getDoc(
-      doc(db, 'cashierShifts', activeId)
-    );
-
-    if (
-      shiftSnap.exists() &&
-      shiftSnap.data().status === 'open' &&
-      shiftSnap.data().cashierUid === currentUid
-    ) {
-      cashShiftReady = true;
-      cashShiftId = activeId;
-    }
-  }
-} catch (shiftError) {
-  // Fail closed: a failed verification must never authorize cash sales.
-  cashShiftReady = false;
-  cashShiftId = '';
-  console.error('Cashier shift verification failed:', shiftError);
-}
       const canLoadCrmLeads = canAccessModule(profile.data().role, 'crm');
       const leadQuery = !canLoadCrmLeads ? null : isTelecaller
         ? query(collection(db, 'leads'), where('assignedToUid', '==', currentUid))
@@ -1491,7 +1452,6 @@ try {
   }
 
   async function completeSale() {
-    if (paymentMode.toLowerCase() === 'cash' && (!cashShiftReady || !cashShiftId)) { error = 'Cash payment blocked: open your cashier shift before completing this bill.'; return; }
     let billingStep = 'validating bill';
     error = ''; notice = '';
     if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS staff profile is required to create a sale.'; return; }
@@ -1611,8 +1571,6 @@ try {
       });
 
       billingStep = 'starting the stock and invoice transaction';
-      const cashierShiftIdForSale = cashShiftId;
-      const cashierShiftRef = paymentMode.toLowerCase() === 'cash' && cashierShiftIdForSale ? doc(db, 'cashierShifts', cashierShiftIdForSale) : null;
       await runTransaction(db, async tx => {
         // Allocate the invoice number inside the same transaction as the sale.
         // Concurrent checkouts contend on this per-channel, per-financial-year counter.
@@ -1627,17 +1585,6 @@ try {
         const nextSequenceNumber = previousSequenceNumber + 1;
         invoiceNo = `${invoicePrefix}${financialYear}/${String(nextSequenceNumber).padStart(6, '0')}`;
 
-        // Cash sales are transactionally tied to the currently open drawer session.
-        if (paymentMode.toLowerCase() === 'cash') {
-          if (!cashierShiftRef) throw new Error('Open your cashier shift before accepting cash.');
-          const [shiftControlSnap, cashierShiftSnap] = await Promise.all([
-            tx.get(doc(db!, 'cashierShifts', 'active-control')),
-            tx.get(cashierShiftRef)
-          ]);
-          if (!shiftControlSnap.exists() || shiftControlSnap.data().status !== 'open' || shiftControlSnap.data().activeShiftId !== cashierShiftIdForSale || !cashierShiftSnap.exists() || cashierShiftSnap.data().status !== 'open' || cashierShiftSnap.data().cashierUid !== auth!.currentUser!.uid) {
-            throw new Error('Your cashier shift is no longer active. Refresh the shift panel before taking cash.');
-          }
-        }
         // All transaction reads must happen before writes. The deterministic CRM
         // sale reference is checked inside the transaction, not only by the earlier
         // UI query, so simultaneous checkouts serialize safely in Firestore.
@@ -1796,7 +1743,6 @@ try {
         tx.set(saleRef, {
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
-          ...(paymentMode.toLowerCase() === 'cash' && cashierShiftIdForSale ? { cashierShiftId: cashierShiftIdForSale, cashierShiftCashierUid: auth!.currentUser!.uid } : {}),
           ...(paymentMode.toLowerCase() === 'card' ? { paymentTerminal: { provider: cardTerminalProvider, integrationStatus: 'manual_terminal_confirmation', transactionReference: cardTerminalTxnRef.trim(), rrn: cardTerminalRrn.trim(), approvalCode: cardTerminalApprovalCode.trim(), cardLast4: cardTerminalLast4.trim(), recordedAt: serverTimestamp(), recordedBy: auth!.currentUser!.uid } } : {}),
           ...(channel === 'exhibition' && activeExhibition ? { acquisitionSource: 'exhibition', exhibitionId: activeExhibition.id ?? '', exhibitionName: activeExhibition.name, exhibitionVenue: activeExhibition.venue, exhibitionCity: activeExhibition.city, exhibitionState: activeExhibition.state, exhibitionPincode: activeExhibition.pincode, exhibitionStartDate: activeExhibition.startDate, exhibitionEndDate: activeExhibition.endDate } : {}),
           paymentStatus: paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod' ? 'unpaid' : 'paid',
@@ -2274,9 +2220,6 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <label class="cart-payment-select mobile-payment-select">Other payment / settlement
           <select value={paymentMode} onchange={(e) => changePaymentMode(e.currentTarget.value)}>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
         </label>
-        {#if paymentMode.toLowerCase() === 'cash' && !cashShiftReady}
-          <p class="mobile-payment-warning">Open a cashier shift before accepting cash payments.</p>
-        {/if}
         {#if paymentIsUnpaid}
           <div class="mobile-payment-status unpaid">
             <strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong>
