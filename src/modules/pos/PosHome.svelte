@@ -1834,38 +1834,51 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </section>
 
   <section class="panel cart-panel">
-    {#if editingExistingInvoice && invoiceEditSale}
-      <div class="panel-title"><div><h2>Invoice items</h2><p>Original products and quantities · edit prices and GST where permitted</p></div><span class="tag">{invoiceEditItems.length} lines</span></div>
-      {#each invoiceEditItems as item}
-        <div class="cart-row invoice-edit-line">
-          <div class="cart-line-info"><strong>{item.productName ?? item.sku ?? item.productId}</strong><small>Quantity locked: {item.quantity} · Original unit: {item.unit ?? item.saleUnit ?? 'unit'}</small>
-            <div class="invoice-edit-line-fields">
-              <label>Unit price (₹)<input type="number" min="0" step="0.01" bind:value={item.unitPrice} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label>
-              <label>GST %<input type="number" min="0" max="100" step="0.01" bind:value={item.gstRate} disabled={Number(invoiceEditSale.paidAmount ?? (['credit','cod'].includes(String(invoiceEditSale.paymentMode??'').toLowerCase())?0:invoiceEditSale.total??0))>0}/></label>
-            </div>
-          </div>
-          <strong>{money(Number(item.quantity)*Number(item.unitPrice))}</strong>
-        </div>
-      {/each}
-      <div class="cart-adjustments">
-        <div class="cart-total"><span>Revised invoice total</span><strong>{money(invoiceEditItems.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unitPrice),0))}</strong></div>
-      </div>
-      <label class="invoice-edit-reason">Reason for correction<textarea bind:value={invoiceEditReason} rows="3" placeholder="Explain why this invoice is being corrected (minimum 8 characters)"></textarea></label>
-      <div class="invoice-edit-actions">
-        <button type="button" class="checkout-cancel" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Cancel</button>
-        <button type="button" class="checkout-confirm" onclick={saveExistingInvoiceEdit} disabled={invoiceEditSaving}>{invoiceEditSaving?'Saving…':'Save invoice correction'}</button>
-      </div>
-    {:else}
-    <div class="panel-title"><div><h2>Current bill</h2><p>{channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? `Exhibition sale · ${activeExhibition?.name ?? ''}` : 'Online / D2C sale'}</p></div><span class="tag">{cartUnits} units</span></div>
+    <div class="panel-title">
+      <div><h2>{editingExistingInvoice ? 'Revised invoice' : 'Current bill'}</h2><p>{channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? 'Exhibition sale · ' + ((invoiceEditExhibition ?? activeExhibition)?.name ?? '') : 'Online / D2C sale'}</p></div>
+      <span class="tag">{cartUnits} units</span>
+    </div>
     {#if cart.length === 0}
       <div class="cart-empty">Add products to begin a bill.</div>
     {:else}
       {#each cart as row (row.product.id)}
         <div class="cart-row">
-          <div class="cart-line-info"><strong>{row.product.name}</strong><small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)} · Line total: {money(row.qty * row.unitPrice)}</small>
-            <label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
-            <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : '＋ Add as free item'}</button></div>
-            <div class="qty-controls"><button onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button><span>{row.qty}</span><button onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button><button class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
+          <div class="cart-line-info">
+            <strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong>
+            <small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)} · Line total: {money(row.qty * row.unitPrice)}</small>
+            <div class="invoice-edit-line-fields">
+              <label class="line-selling-price">Selling price (₹)
+                <input type="number" min="0" max="10000000" step="0.01" value={row.unitPrice}
+                  disabled={row.isFree === true || (editingExistingInvoice && invoiceEditPaid)}
+                  oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)}
+                  aria-label={'Selling price for ' + row.product.name} />
+              </label>
+              <label>GST %
+                <input type="number" min="0" max="100" step="0.01" value={row.product.gstRate}
+                  disabled={editingExistingInvoice && invoiceEditPaid}
+                  oninput={(e) => changeGstRate(row.product.id, e.currentTarget.value)}
+                  aria-label={'GST rate for ' + row.product.name} />
+              </label>
+              {#if row.product.piecesPerPack > 1}
+                <label>Sale unit
+                  <select value={row.saleUnit} disabled={editingExistingInvoice && invoiceEditPaid}
+                    onchange={(e) => changeSaleUnit(row.product.id, e.currentTarget.value as 'pack' | 'piece')}>
+                    <option value="pack">{row.product.unit} / pack</option>
+                    <option value="piece">Individual piece</option>
+                  </select>
+                </label>
+              {/if}
+            </div>
+            <div class="free-item-actions">
+              <button type="button" class:active={row.isFree === true} disabled={editingExistingInvoice && invoiceEditPaid}
+                onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : '＋ Add as free item'}</button>
+            </div>
+            <div class="qty-controls">
+              <button type="button" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button>
+              <span>{row.qty}</span>
+              <button type="button" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button>
+              <button type="button" class="remove-line" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, 0)}>Remove</button>
+            </div>
           </div>
           <strong>{money(row.qty * row.unitPrice)}</strong>
         </div>
@@ -1873,25 +1886,60 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     {/if}
     {#if cart.length > 0}
       <div class="cart-adjustments">
-        <div class="cart-total"><span>Bill total (GST inclusive)</span><strong>{money(subtotal)}</strong></div>
+        <div class="cart-total"><span>{editingExistingInvoice ? 'Revised invoice total · GST inclusive' : 'Bill total · GST inclusive'}</span><strong>{money(subtotal)}</strong></div>
         <div class="cart-tax-row"><span>GST included in total</span><strong>{money(includedGst)}</strong></div>
-        <div class="cart-payment-heading">Payment mode <span>*</span></div>
-        <div class="cart-payment-options" role="group" aria-label="Payment mode">
-          {#each channelPaymentMethods.filter(m => ['Cash','UPI','Card','Bank transfer'].includes(m)) as method}
-            <button type="button" class:active={paymentMode === method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
-          {/each}
-        </div>
-        <label class="cart-payment-select">Other payment / settlement
-          <select value={paymentMode} onchange={(e) => changePaymentMode(e.currentTarget.value)}>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
-        </label>
+        {#if editingExistingInvoice}
+          <div class="cart-payment-heading">Existing payment record</div>
+          {#if invoiceEditPaid}
+            <div class="checkout-payment-status paid">
+              <strong>{invoiceEditSale?.paymentMode} · {money(Number(invoiceEditSale?.paidAmount ?? invoiceEditSale?.total ?? 0))} recorded</strong>
+              <span>Payment mode, amount and terminal evidence are locked. This correction will not create, alter or reverse a payment.</span>
+            </div>
+          {:else}
+            <label class="cart-payment-select">Unpaid settlement method
+              <select bind:value={paymentMode}>
+                <option value="Credit">Credit</option>
+                <option value="COD">COD</option>
+              </select>
+            </label>
+            {#if paymentMode === 'Credit'}
+              <label class="cart-payment-select">Credit due date
+                <input type="date" bind:value={creditDueDate} />
+              </label>
+            {/if}
+            <div class="checkout-payment-status unpaid">
+              <strong>{paymentMode === 'COD' ? 'Collect on delivery' : 'Credit sale'}</strong>
+              <span>{money(subtotal)} will remain outstanding. No payment receipt is being recorded in this correction.</span>
+            </div>
+          {/if}
+        {:else}
+          <div class="cart-payment-heading">Payment mode <span>*</span></div>
+          <div class="cart-payment-options" role="group" aria-label="Payment mode">
+            {#each channelPaymentMethods.filter(m => ['Cash','UPI','Card','Bank transfer'].includes(m)) as method}
+              <button type="button" class:active={paymentMode === method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
+            {/each}
+          </div>
+          <label class="cart-payment-select">Other payment / settlement
+            <select value={paymentMode} onchange={(e) => changePaymentMode(e.currentTarget.value)}>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
+          </label>
+        {/if}
       </div>
     {:else}
       <div class="cart-total"><span>Total</span><strong>{money(subtotal)}</strong></div>
     {/if}
-    <button class="primary-button" onclick={openCheckout} disabled={saving || loading || !authorized || cart.length === 0}>Review bill &amp; payment</button>
-    {#if lastInvoice}<p class="last-invoice">Last completed invoice: <strong>{lastInvoice}</strong></p>{/if}
-    <p class="prototype-note">Sale record, batch deductions and movement history are committed in one Firestore transaction. No payment gateway is connected.</p>
+    {#if editingExistingInvoice}
+      <label class="invoice-edit-reason">Reason for correction *
+        <textarea bind:value={invoiceEditReason} rows="3" placeholder="Explain why this original invoice needs correction (minimum 8 characters)"></textarea>
+      </label>
+      <div class="invoice-edit-actions">
+        <button type="button" class="checkout-cancel" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Cancel editing</button>
+        <button type="button" class="checkout-confirm" onclick={openCheckout} disabled={invoiceEditSaving || loading || !authorized || cart.length === 0}>Review correction</button>
+      </div>
+    {:else}
+      <button class="primary-button" onclick={openCheckout} disabled={saving || loading || !authorized || cart.length === 0}>Review bill &amp; payment</button>
+      {#if lastInvoice}<p class="last-invoice">Last completed invoice: <strong>{lastInvoice}</strong></p>{/if}
     {/if}
+    <p class="prototype-note">{editingExistingInvoice ? 'The original invoice number is retained. Stock changes are reconciled against the original batch movements in one Firestore transaction.' : 'Sale record, batch deductions and movement history are committed in one Firestore transaction. No payment gateway is connected.'}</p>
   </section>
 </div>
 
