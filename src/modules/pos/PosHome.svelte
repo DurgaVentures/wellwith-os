@@ -277,11 +277,11 @@
       invoiceEditSale = sale;
       editingExistingInvoice = true;
       channel = (['store', 'b2b', 'online', 'exhibition'].includes(String(sale.channel)) ? sale.channel : 'store') as Channel;
+      selectedCustomerId = String(sale.customerId ?? '');
+      const savedCustomer = customers.find(customer => customer.id === selectedCustomerId);
       customerName = String(sale.customerName ?? savedCustomer?.name ?? '');
       customerMobile = String(sale.customerMobile ?? savedCustomer?.mobile ?? '');
       customerAlternateMobile = String(sale.customerAlternateMobile ?? savedCustomer?.alternateMobile ?? '');
-      selectedCustomerId = String(sale.customerId ?? '');
-      const savedCustomer = customers.find(customer => customer.id === selectedCustomerId);
       customerSearch = savedCustomer?.name ?? customerName;
       showCustomerDetails = !selectedCustomerId;
       invoiceEditCustomerAddress = String(sale.customerAddress ?? savedCustomer?.billingAddress ?? '');
