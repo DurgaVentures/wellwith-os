@@ -172,6 +172,80 @@ describe('Full POS invoice editing rules', () => {
     const db = testEnv.authenticatedContext('manager_test').firestore();
     await assertFails(editInvoice(db, { stockDelta: 0, changeInvoiceNo: true }));
   });
+  it('allows an online delivery correction only when the dispatch update is linked to the same invoice audit', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'sales', 'sale_test'), {
+        ...originalSale(false), channel: 'online', transactionChannel: 'online',
+        shippingAddress: 'Old Road', shippingCity: 'Bengaluru', shippingState: 'Karnataka',
+        shippingPincode: '560001', shippingPostOffice: 'Bengaluru GPO'
+      });
+      await setDoc(doc(db, 'dispatchOrders', 'sale_test'), {
+        saleId: 'sale_test', invoiceNo, status: 'pending',
+        recipientName: 'Original Customer', recipientMobile: '9876543210',
+        addressLine: 'Old Road', city: 'Bengaluru', state: 'Karnataka',
+        pincode: '560001', postOffice: 'Bengaluru GPO', codAmount: 0,
+        updatedAt
+      });
+    });
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    const saleRef = doc(db, 'sales', 'sale_test');
+    const dispatchRef = doc(db, 'dispatchOrders', 'sale_test');
+    const auditRef = doc(db, 'salesEditHistory', 'edit_dispatch');
+    await assertSucceeds(runTransaction(db, async tx => {
+      const [saleSnap, dispatchSnap] = await Promise.all([tx.get(saleRef), tx.get(dispatchRef)]);
+      const current = saleSnap.data();
+      const dispatch = dispatchSnap.data();
+      const nextSale = {
+        channel: 'online', transactionChannel: 'online',
+        customerName: 'Corrected Recipient', customerMobile: '9876543210',
+        customerAddress: 'New Road, Bengaluru, Karnataka, 560002',
+        customerState: 'Karnataka', customerStateCode: '29',
+        customerAlternateMobile: '', customerGstin: '', customerType: 'online',
+        shippingAddress: 'New Road', shippingCity: 'Bengaluru', shippingState: 'Karnataka',
+        shippingPincode: '560002', shippingPostOffice: 'Bengaluru GPO',
+        shippingPostOfficeType: 'Head Office', shippingPostOfficeDeliveryStatus: 'Delivery',
+        shippingPostOfficeCircle: 'Karnataka', shippingPostOfficeRegion: 'Bengaluru',
+        shippingPostOfficeDivision: 'Bengaluru',
+        total: current.total, subtotal: current.subtotal, items: current.items,
+        gstSnapshot: current.gstSnapshot, paymentMode: current.paymentMode,
+        dueDate: current.dueDate, balanceDue: current.balanceDue,
+        netBalanceDue: current.netBalanceDue, paymentStatus: current.paymentStatus
+      };
+      const before = {
+        invoiceNo: current.invoiceNo, createdBy: current.createdBy,
+        channel: current.channel, total: current.total, items: current.items,
+        lastEditHistoryId: current.lastEditHistoryId ?? '', updatedAt: current.updatedAt,
+        sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? ''
+      };
+      tx.set(auditRef, {
+        saleId: 'sale_test', invoiceNo, reason: 'Correct delivery address',
+        before, after: { ...nextSale, lastEditHistoryId: auditRef.id },
+        stockMovementIds: [],
+        dispatchChange: {
+          dispatchOrderId: 'sale_test',
+          before: { status: dispatch.status },
+          after: { status: dispatch.status }
+        },
+        createdAt: nextUpdatedAt, createdBy: 'manager_test'
+      });
+      tx.update(saleRef, {
+        ...nextSale, lastEditHistoryId: auditRef.id,
+        updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+      });
+      tx.update(dispatchRef, {
+        recipientName: 'Corrected Recipient', recipientMobile: '9876543210',
+        addressLine: 'New Road', city: 'Bengaluru', state: 'Karnataka',
+        pincode: '560002', postOffice: 'Bengaluru GPO',
+        postOfficeType: 'Head Office', postOfficeDeliveryStatus: 'Delivery',
+        postOfficeCircle: 'Karnataka', postOfficeRegion: 'Bengaluru',
+        postOfficeDivision: 'Bengaluru', codAmount: 0,
+        lastInvoiceEditHistoryId: auditRef.id,
+        updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+      });
+    }));
+  });
+
   it('rejects financial line changes on a paid invoice', async () => {
     await testEnv.withSecurityRulesDisabled(async ctx => {
       await setDoc(doc(ctx.firestore(), 'sales', 'sale_test'), originalSale(true));
