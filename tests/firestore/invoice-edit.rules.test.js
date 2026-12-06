@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, runTransaction, setDoc, Timestamp } from 'firebase/firestore';
+import { doc, getDoc, runTransaction, setDoc, Timestamp } from 'firebase/firestore';
 
 const projectId = 'wellwith-os-rules-test';
 const rulesPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../firestore.rules');
