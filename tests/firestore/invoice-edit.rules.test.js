@@ -118,6 +118,7 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
         type: movementType, channel: 'store', batchId: 'batch_1',
         productId: 'product_1', productName: 'Product One', sku: 'P-1',
         batchNo: 'B-001', quantity: Math.abs(stockDelta),
+        stockDirection: stockDelta > 0 ? 'in' : 'out',
         movementDate: '2026-12-06', referenceNo: invoiceNo,
         sourceType: 'pos_invoice_edit', sourceId: 'sale_test',
         sourceDocumentNo: invoiceNo, editHistoryId: auditRef.id,
