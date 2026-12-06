@@ -113,14 +113,22 @@ service cloud.firestore {
         && validSalesDeletionAuditRecord(saleId, sale, request.resource.data);
     }
 
+    function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
+      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+      let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
+      let audit = auditExists ? getAfter(auditPath).data : {};
+      return auditExists
+        && audit.saleId == saleId
+        && audit.invoiceNo == invoiceNo
+        && audit.sourceMovementIds.hasAny([sourceMovementId])
+        && audit.reversalMovementIds.hasAny([movementId]);
+    }
+
     function validInvoiceDeleteReversalMovement(movementId) {
       let movement = request.resource.data;
       let sourcePath = /databases/$(database)/documents/inventoryMovements/$(movement.reversalOfMovementId is string ? movement.reversalOfMovementId : '__missing__');
       let sourceExists = movement.reversalOfMovementId is string && exists(sourcePath);
       let source = sourceExists ? get(sourcePath).data : {};
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(movement.deletionAuditId is string ? movement.deletionAuditId : '__missing__');
-      let auditExists = movement.deletionAuditId is string && existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
       return isSuperAdmin()
         && movement.type == 'invoice_delete_reversal'
         && movement.sourceType == 'invoice_delete'
@@ -132,8 +140,7 @@ service cloud.firestore {
         && source.batchId == movement.batchId
         && source.quantity == movement.quantity
         && source.referenceNo == movement.referenceNo
-        && auditExists
-        && audit.reversalMovementIds.hasAny([movementId])
+        && validInvoiceDeletionReversalAudit(movement.deletionAuditId, movement.sourceId, movementId, movement.reversalOfMovementId, movement.referenceNo)
         && movement.createdBy == request.auth.uid;
     }
 
@@ -141,18 +148,13 @@ service cloud.firestore {
       let movementId = request.resource.data.lastMovementId;
       let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
       let auditId = movement.get('deletionAuditId', '');
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
       return isSuperAdmin()
         && movement.type == 'invoice_delete_reversal'
         && movement.batchId == batchId
         && movement.quantity == newQty - oldQty
         && newQty > oldQty
         && nextStatus in ['active', 'expired']
-        && auditExists
-        && audit.saleId == movement.sourceId
-        && audit.reversalMovementIds.hasAny([movementId]);
+        && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
     }
 
     // ==========================================
