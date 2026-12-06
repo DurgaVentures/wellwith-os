@@ -433,10 +433,6 @@
     const paid = paidAmount > 0 ? paidAmount : ((paidStatus || !['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase())) ? oldTotal : 0);
     if (paymentMode === 'Credit' && paid === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(creditDueDate)) { invoiceEditError = 'Enter a valid credit due date.'; return; }
     const originalPaymentMode = String(sale.paymentMode ?? 'Credit');
-    if (paid > 0 && placeCode !== String(sale.customerStateCode ?? '29')) {
-      invoiceEditError = 'A paid invoice place of supply cannot be changed. Use the GST adjustment / credit note workflow.';
-      return;
-    }
     if (paid > 0 && (lineChanged || Math.abs(newTotal - oldTotal) > 0.009)) {
       invoiceEditError = 'This invoice has recorded payment. Product, quantity, price and GST changes are blocked; use a formal credit/debit adjustment.';
       return;
