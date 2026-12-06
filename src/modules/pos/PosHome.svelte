@@ -889,7 +889,7 @@
         const before = {
           invoiceNo: current.invoiceNo, createdBy: current.createdBy ?? '',
           sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? '',
-          lastEditHistoryId: current.lastEditHistoryId ?? '',
+          lastEditHistoryId: Object.prototype.hasOwnProperty.call(current, 'lastEditHistoryId') ? current.lastEditHistoryId : '',
           updatedAt: Object.prototype.hasOwnProperty.call(current, 'updatedAt') ? current.updatedAt : (current.createdAt ?? null),
           channel: current.channel ?? 'store',
           customerId: current.customerId ?? null, customerName: current.customerName ?? '',
