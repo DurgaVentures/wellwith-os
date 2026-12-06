@@ -628,6 +628,11 @@
                 const take = Math.min(availableToRestore, restore);
                 if (take <= 0) continue;
                 if (!batchData.has(batchId) || !posData.has(batchId)) throw new Error('Original batch ' + batchId + ' is missing from inventory or POS stock. Cannot safely restore it.');
+                const originalBatch = batchData.get(batchId)!;
+                const originalExpiry = String(originalBatch.expiryDate ?? '');
+                if (String(originalBatch.status ?? 'active') === 'expired' || (originalExpiry && originalExpiry < today)) {
+                  throw new Error('Original batch ' + String(originalBatch.batchNo ?? batchId) + ' has expired. Its quantity cannot be returned to saleable stock; use the expired/quarantine inventory workflow.');
+                }
                 addBatchDelta(batchId, productId, take, productName, sku);
                 restore -= take;
               }
@@ -748,7 +753,7 @@
           const expired = Boolean(expiry && expiry < today);
           const status = expired ? 'expired' : nextQty <= 0 ? 'depleted' : 'active';
           const movementRef = doc(collection(db!, 'inventoryMovements'));
-          const movementType = change.delta > 0 ? 'sales_edit_in' : 'sales_edit_out';
+          const movementType = 'physical_count_adjustment';
           stockMovementIds.push(movementRef.id);
           tx.set(movementRef, {
             type: movementType, channel: currentChannel, batchId,
