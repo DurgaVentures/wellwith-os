@@ -65,15 +65,16 @@ beforeEach(async () => {
   });
 });
 
-async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true } = {}) {
+async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false } = {}) {
   const saleRef = doc(db, 'sales', 'sale_test');
   const auditRef = doc(db, 'salesEditHistory', 'edit_1');
   const inventoryRef = doc(db, 'inventoryBatches', 'batch_1');
   const posRef = doc(db, 'posStockBatches', 'batch_1');
   const movementRef = doc(db, 'inventoryMovements', 'edit_movement_1');
-  const revisedQuantity = stockDelta < 0 ? 3 : 1;
-  const revisedUnitPrice = 90 / revisedQuantity;
-  const revisedItems = [{ productId: 'product_1', sku: 'P-1', productName: 'Product One', quantity: revisedQuantity, stockQuantity: revisedQuantity, saleUnit: 'pack', unitPrice: revisedUnitPrice, masterUnitPrice: revisedUnitPrice, gstRate: 5, lineTotal: 90 }];
+  const revisedQuantity = paidMetadataOnly ? 2 : stockDelta < 0 ? 3 : 1;
+  const revisedTotal = paidMetadataOnly ? 100 : 90;
+  const revisedUnitPrice = revisedTotal / revisedQuantity;
+  const revisedItems = [{ productId: 'product_1', sku: 'P-1', productName: 'Product One', quantity: revisedQuantity, stockQuantity: revisedQuantity, saleUnit: 'pack', unitPrice: revisedUnitPrice, masterUnitPrice: revisedUnitPrice, gstRate: 5, lineTotal: revisedTotal }];
   return runTransaction(db, async tx => {
     const [saleSnap, inventorySnap, posSnap] = await Promise.all([
       tx.get(saleRef), tx.get(inventoryRef), tx.get(posRef)
@@ -91,8 +92,9 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
       customerAlternateMobile: '', customerAddress: 'Corrected address',
       customerState: 'Karnataka', customerStateCode: '29', customerGstin: '',
       customerType: 'retail', customerId: 'customer_1',
-      items: revisedItems, subtotal: 90, total: 90,
-      gstSnapshot: { version: 1, calculation: 'inclusive', placeOfSupplyStateCode: '29', taxableValue: 85.71, cgst: 2.14, sgst: 2.15, igst: 0, totalTax: 4.29, grossValue: 90 },
+      items: revisedItems, subtotal: revisedTotal, total: revisedTotal,
+      gstSnapshot: paidMetadataOnly ? current.gstSnapshot : { version: 1, calculation: 'inclusive', placeOfSupplyStateCode: '29', taxableValue: 85.71, cgst: 2.14, sgst: 2.15, igst: 0, totalTax: 4.29, grossValue: 90 },
+      ...(changeInvoiceNo ? { invoiceNo: 'INV-2026-27/999999' } : {}),
       paymentMode: paid ? 'UPI' : 'Credit', dueDate: paid ? '' : '2026-12-31',
       shippingAddress: '', shippingCity: '', shippingState: '', shippingPincode: '', shippingPostOffice: '',
       exhibitionId: '', exhibitionName: '', exhibitionVenue: '', exhibitionCity: '',
@@ -108,7 +110,7 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
     }
     tx.update(saleRef, {
       ...after,
-      ...(paid ? {} : { balanceDue: 90, netBalanceDue: 90, paymentStatus: 'unpaid' }),
+      ...(paid ? {} : { balanceDue: revisedTotal, netBalanceDue: revisedTotal, paymentStatus: 'unpaid' }),
       lastEditHistoryId: auditRef.id, updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
     });
     if (stockDelta !== 0) {
@@ -158,6 +160,18 @@ describe('Full POS invoice editing rules', () => {
     await assertFails(editInvoice(db, { stockDelta: 1 }));
   });
 
+  it('allows customer and delivery metadata corrections on a paid invoice without changing payment or tax evidence', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'sales', 'sale_test'), originalSale(true));
+    });
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertSucceeds(editInvoice(db, { paid: true, stockDelta: 0, paidMetadataOnly: true }));
+  });
+
+  it('never allows an invoice edit to change the issued invoice number', async () => {
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertFails(editInvoice(db, { stockDelta: 0, changeInvoiceNo: true }));
+  });
   it('rejects financial line changes on a paid invoice', async () => {
     await testEnv.withSecurityRulesDisabled(async ctx => {
       await setDoc(doc(ctx.firestore(), 'sales', 'sale_test'), originalSale(true));
