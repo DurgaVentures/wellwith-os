@@ -297,7 +297,8 @@
       shippingState = String(sale.shippingState ?? '');
       shippingPincode = String(sale.shippingPincode ?? '');
       shippingPostOffice = String(sale.shippingPostOffice ?? '');
-      paymentMode = String(sale.paymentMode ?? 'Credit');
+      const savedPaymentMode = String(sale.paymentMode ?? 'Credit');
+      paymentMode = savedPaymentMode.toLowerCase() === 'cod' ? 'COD' : savedPaymentMode.toLowerCase() === 'credit' ? 'Credit' : savedPaymentMode;
       creditDueDate = String(sale.dueDate ?? creditDueDate);
       const terminal = sale.paymentTerminal && typeof sale.paymentTerminal === 'object' ? sale.paymentTerminal : {};
       cardTerminalProvider = String(terminal.provider ?? 'Paytm EDC');
@@ -451,6 +452,10 @@
       return;
     }
     const normalizedMobile = normalizeIndianMobile(customerMobile);
+    if ((sale.customerId || channel === 'online' || channel === 'exhibition') && normalizedMobile.length !== 10) {
+      invoiceEditError = 'Use a valid 10-digit Indian mobile number for this linked customer or channel.';
+      return;
+    }
     if (sale.customerId && normalizedMobile.length === 10 && customers.some(customer => customer.id !== String(sale.customerId) && normalizeIndianMobile(customer.mobile) === normalizedMobile)) {
       invoiceEditError = 'This mobile number is already linked to another customer. Resolve the duplicate in Customer Master before saving.';
       return;
@@ -795,7 +800,7 @@
               || String(dispatch.state ?? '') !== currentShipping.shippingState
               || String(dispatch.pincode ?? '') !== currentShipping.shippingPincode
               || String(dispatch.postOffice ?? '') !== currentShipping.shippingPostOffice;
-            const targetCodAmount = currentPaymentMode.toLowerCase() === 'cod' && paid === 0 ? revisedTotal : 0;
+            const targetCodAmount = currentPaymentMode.toLowerCase() === 'cod' && paid === 0 ? revisedTotal : Number(dispatch.codAmount ?? 0);
             const codAmountChanged = Math.abs(Number(dispatch.codAmount ?? 0) - targetCodAmount) > 0.009;
             const financialChange = Math.abs(Number(current.total ?? 0) - revisedTotal) > 0.009
               || currentPaymentMode !== String(current.paymentMode ?? '');
