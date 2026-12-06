@@ -748,6 +748,8 @@
           if (Math.abs(currentQty - Number(pos.remainingQty ?? 0)) > 0.0000001) throw new Error('Inventory and POS stock disagree for batch ' + batchId + '.');
           const nextQty = Math.round((currentQty + change.delta) * 100000000) / 100000000;
           if (nextQty < -0.0000001) throw new Error('The stock balance for batch ' + batchId + ' would become negative.');
+          const actualDelta = Math.round((nextQty - currentQty) * 100000000) / 100000000;
+          if (Math.abs(actualDelta) <= 0.0000001) continue;
           const expiry = String(inventory.expiryDate ?? '');
           const expired = Boolean(expiry && expiry < today);
           const status = expired ? 'expired' : nextQty <= 0 ? 'depleted' : 'active';
@@ -758,7 +760,7 @@
             type: movementType, channel: currentChannel, batchId,
             productId: change.productId, productName: change.productName, sku: change.sku,
             batchNo: String(inventory.batchNo ?? ''),
-            quantity: Math.abs(change.delta), stockDirection: change.delta > 0 ? 'in' : 'out',
+            quantity: Math.abs(actualDelta), stockDirection: actualDelta > 0 ? 'in' : 'out',
             movementDate: today,
             referenceNo: String(current.invoiceNo), sourceType: 'pos_invoice_edit',
             sourceId: String(sale.id), sourceDocumentNo: String(current.invoiceNo),
