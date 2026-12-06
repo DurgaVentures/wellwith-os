@@ -828,6 +828,25 @@ service cloud.firestore {
         let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
         let history = historyExists ? getAfter(historyPath).data : {};
         let paid = resource.data.get('paidAmount', (resource.data.get('paymentMode', 'Credit') in ['Credit', 'COD', 'cod'] ? 0 : resource.data.total));
+        let paidMetadataKeys = [
+          'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
+          'customerAddress','customerState','customerGstin','customerType',
+          'shippingAddress','shippingCity','shippingState','shippingPincode','shippingPostOffice',
+          'shippingPostOfficeType','shippingPostOfficeDeliveryStatus','shippingPostOfficeCircle','shippingPostOfficeRegion','shippingPostOfficeDivision',
+          'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
+          'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
+          'lastEditHistoryId','updatedAt','updatedBy'
+        ];
+        let unpaidEditKeys = [
+          'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
+          'customerAddress','customerState','customerStateCode','customerGstin','customerType',
+          'shippingAddress','shippingCity','shippingState','shippingPincode','shippingPostOffice',
+          'shippingPostOfficeType','shippingPostOfficeDeliveryStatus','shippingPostOfficeCircle','shippingPostOfficeRegion','shippingPostOfficeDivision',
+          'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
+          'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
+          'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus',
+          'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
+        ];
         let auditMatches = historyExists
           && history.saleId == saleId
           && history.invoiceNo == resource.data.invoiceNo
@@ -848,23 +867,14 @@ service cloud.firestore {
         return isManagementTeam()
           && auditMatches
           && request.resource.data.channel in ['store','b2b','online','exhibition']
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
-            'customerAddress','customerState','customerStateCode','customerGstin','customerType',
-            'shippingAddress','shippingCity','shippingState','shippingPincode','shippingPostOffice',
-            'shippingPostOfficeType','shippingPostOfficeDeliveryStatus','shippingPostOfficeCircle','shippingPostOfficeRegion','shippingPostOfficeDivision',
-            'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
-            'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
-            'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus',
-            'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
-          ])
           && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
           && request.resource.data.get('updatedBy', '') == request.auth.uid
           && request.resource.data.total is number
           && request.resource.data.total >= 0
-          && request.resource.data.subtotal == request.resource.data.total
           && (
             (paid == 0
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
+              && request.resource.data.subtotal == request.resource.data.total
               && request.resource.data.get('paidAmount', 0) == resource.data.get('paidAmount', 0)
               && request.resource.data.paymentMode in ['Credit', 'COD', 'cod']
               && request.resource.data.balanceDue == request.resource.data.total
@@ -874,16 +884,7 @@ service cloud.firestore {
                 ? request.resource.data.dueDate is string
                 : request.resource.data.dueDate == ''))
             || (paid > 0
-              && request.resource.data.total == resource.data.total
-              && request.resource.data.items == resource.data.items
-              && request.resource.data.gstSnapshot == resource.data.gstSnapshot
-              && request.resource.data.customerStateCode == resource.data.get('customerStateCode', '29')
-              && request.resource.data.paymentMode == resource.data.paymentMode
-              && request.resource.data.get('paidAmount', 0) == resource.data.get('paidAmount', 0)
-              && request.resource.data.dueDate == resource.data.get('dueDate', '')
-              && request.resource.data.get('balanceDue', 0) == resource.data.get('balanceDue', 0)
-              && request.resource.data.get('netBalanceDue', 0) == resource.data.get('netBalanceDue', 0)
-              && request.resource.data.get('paymentStatus', '') == resource.data.get('paymentStatus', ''))
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys))
           );
       }
 
