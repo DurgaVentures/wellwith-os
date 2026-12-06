@@ -3297,22 +3297,29 @@ service cloud.firestore {
       }
 
       function linkedOnlineSale() {
-        return exists(/databases/$(database)/documents/sales/$(saleId))
-          && get(/databases/$(database)/documents/sales/$(saleId)).data.channel == 'online'
-          && get(/databases/$(database)/documents/sales/$(saleId)).data.status == 'completed';
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let saleExists = exists(salePath);
+        let sale = saleExists ? get(salePath).data : {};
+        return saleExists
+          && sale.channel == 'online'
+          && sale.status == 'completed';
       }
 
       function canReadOwnCrmDispatch() {
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let saleExists = exists(salePath);
+        let sale = saleExists ? get(salePath).data : {};
+        let leadId = sale.get('sourceLeadId', '');
+        let leadPath = /databases/$(database)/documents/leads/$(leadId is string ? leadId : '__missing__');
+        let leadExists = leadId is string && exists(leadPath);
+        let lead = leadExists ? get(leadPath).data : {};
         return isTelecaller()
-          && exists(/databases/$(database)/documents/sales/$(saleId))
-          && get(/databases/$(database)/documents/sales/$(saleId)).data.channel == 'online'
+          && saleExists
+          && sale.channel == 'online'
           && (
-            get(/databases/$(database)/documents/sales/$(saleId)).data.get('sourceLeadAssignedToUid', '') == request.auth.uid
-            || (
-              get(/databases/$(database)/documents/sales/$(saleId)).data.get('sourceLeadId', '') is string
-              && exists(/databases/$(database)/documents/leads/$(get(/databases/$(database)/documents/sales/$(saleId)).data.sourceLeadId))
-              && get(/databases/$(database)/documents/leads/$(get(/databases/$(database)/documents/sales/$(saleId)).data.sourceLeadId)).data.get('assignedToUid', '') == request.auth.uid
-            )
+            sale.get('sourceLeadAssignedToUid', '') == request.auth.uid
+            || (leadId is string && leadExists
+              && lead.get('assignedToUid', '') == request.auth.uid)
           );
       }
 
