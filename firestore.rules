@@ -817,26 +817,17 @@ service cloud.firestore {
       }
 
       function validInvoiceEdit() {
+        return request.resource.data.get('lastEditHistoryId', '') != resource.data.get('lastEditHistoryId', '')
+          && isManagementTeam()
+          && validInvoiceEditWithAudit();
+      }
+
+      function validInvoiceEditWithAudit() {
         let historyId = request.resource.data.get('lastEditHistoryId', '');
         let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
         let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
         let history = historyExists ? getAfter(historyPath).data : {};
         let paid = resource.data.get('paidAmount', (resource.data.get('paymentMode', 'Credit') in ['Credit', 'COD', 'cod'] ? 0 : resource.data.total));
-        let immutableIdentity = request.resource.data.get('invoiceNo', '') == resource.data.get('invoiceNo', '')
-          && request.resource.data.get('invoiceSequenceId', '') == resource.data.get('invoiceSequenceId', '')
-          && request.resource.data.get('invoiceSequenceNumber', 0) == resource.data.get('invoiceSequenceNumber', 0)
-          && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
-          && request.resource.data.get('createdBy', '') == resource.data.get('createdBy', '')
-          && request.resource.data.get('saleDate', '') == resource.data.get('saleDate', '')
-          && request.resource.data.get('customerId', null) == resource.data.get('customerId', null)
-          && request.resource.data.get('sourceLeadId', '') == resource.data.get('sourceLeadId', '')
-          && request.resource.data.get('sourceLeadNo', '') == resource.data.get('sourceLeadNo', '')
-          && request.resource.data.get('sourceLeadAssignedToUid', '') == resource.data.get('sourceLeadAssignedToUid', '')
-          && request.resource.data.get('sourceLeadAssignedToName', '') == resource.data.get('sourceLeadAssignedToName', '')
-          && request.resource.data.get('sourceLeadCampaignId', '') == resource.data.get('sourceLeadCampaignId', '')
-          && request.resource.data.get('sourceLeadCampaignCode', '') == resource.data.get('sourceLeadCampaignCode', '')
-          && request.resource.data.get('sourceLeadCampaignName', '') == resource.data.get('sourceLeadCampaignName', '')
-          && request.resource.data.get('acquisitionSource', '') == resource.data.get('acquisitionSource', '');
         let auditMatches = historyExists
           && history.saleId == saleId
           && history.invoiceNo == resource.data.invoiceNo
@@ -844,10 +835,9 @@ service cloud.firestore {
           && history.reason is string && history.reason.size() >= 8
           && history.before is map && history.after is map
           && history.before.invoiceNo == resource.data.get('invoiceNo', '')
-          && history.before.createdBy == resource.data.get('createdBy', '')
           && history.before.channel == resource.data.get('channel', 'store')
           && history.before.total == resource.data.get('total', 0)
-          && history.before.items == resource.data.get('items', [])
+          && history.before.items is list
           && history.before.lastEditHistoryId == resource.data.get('lastEditHistoryId', '')
           && history.before.updatedAt == resource.data.get('updatedAt', resource.data.get('createdAt', null))
           && history.after.lastEditHistoryId == historyId
@@ -857,7 +847,6 @@ service cloud.firestore {
           && history.stockMovementIds is list;
         return isManagementTeam()
           && auditMatches
-          && immutableIdentity
           && request.resource.data.channel in ['store','b2b','online','exhibition']
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
@@ -1030,9 +1019,9 @@ service cloud.firestore {
 
       allow update: if isFinanceLeadership()
         && (
-          validCustomerReceiptUpdate()
+          validInvoiceEdit()
+          || validCustomerReceiptUpdate()
           || validSalesReturnUpdate()
-          || validInvoiceEdit()
         );
 
       allow delete: if isSuperAdmin()
