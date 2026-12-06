@@ -98,14 +98,10 @@
   let editingExistingInvoice = $state(false);
   let invoiceEditSale = $state<Record<string, any> | null>(null);
   let invoiceEditExhibition = $state<ActiveExhibition | null>(null);
-  let invoiceEditChannel = $state<Channel>('store');
-  let invoiceEditCustomerName = $state('');
-  let invoiceEditCustomerMobile = $state('');
   let invoiceEditCustomerAddress = $state('');
   let invoiceEditCustomerState = $state('');
   let invoiceEditCustomerStateCode = $state('');
   let invoiceEditCustomerGstin = $state('');
-  let invoiceEditItems = $state<Array<Record<string, any>>>([]);
   let invoiceEditReason = $state('');
   let invoiceEditSaving = $state(false);
   let invoiceEditError = $state('');
@@ -363,7 +359,6 @@
   function cancelExistingInvoiceEdit() {
     editingExistingInvoice = false;
     invoiceEditSale = null;
-    invoiceEditItems = [];
     cart = [];
     selectedCustomerId = '';
     customerSearch = '';
@@ -924,7 +919,6 @@
       notice = 'Invoice ' + sale.invoiceNo + ' corrected. Original invoice identity and payment evidence were preserved; stock movements were reconciled where required.';
       editingExistingInvoice = false;
       invoiceEditSale = null;
-      invoiceEditItems = [];
       invoiceEditExhibition = null;
       cart = [];
       checkoutOpen = false;
@@ -1794,7 +1788,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <div class="pos-heading-meta"><span>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</span><span>{loading ? 'Loading catalogue…' : `${products.length} active products`}</span></div>
   </div>
 
-{#if editingExistingInvoice && invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
+{#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
 {#if error}<div class="pos-message error">{error}</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
 
