@@ -766,6 +766,77 @@
           });
         }
 
+        let dispatchUpdate: Record<string, any> | null = null;
+        let dispatchHistoryRef: DocumentReference | null = null;
+        let dispatchAudit: Record<string, any> | null = null;
+        if (dispatchSnapshot?.exists()) {
+          const dispatch = dispatchSnapshot.data();
+          const dispatchStatus = String(dispatch.status ?? 'pending');
+          const oldChannel = String(current.channel ?? 'store');
+          if (oldChannel === 'online' && currentChannel !== 'online') {
+            if (!['pending', 'packed', 'cancelled'].includes(dispatchStatus) || String(dispatch.trackingNumber ?? '').trim()) {
+              throw new Error('This online order has entered fulfilment or has a tracking number. Cancel or resolve the shipment in Fulfilment before changing its sales channel.');
+            }
+            if (dispatchStatus !== 'cancelled') {
+              dispatchUpdate = { status: 'cancelled', updatedAt: serverTimestamp(), updatedBy: uid, lastInvoiceEditHistoryId: auditRef.id };
+              dispatchHistoryRef = doc(collection(db!, 'dispatchOrders', String(sale.id), 'statusHistory'));
+              dispatchAudit = {
+                dispatchOrderId: String(sale.id),
+                before: { status: dispatchStatus, recipientName: dispatch.recipientName ?? '', recipientMobile: dispatch.recipientMobile ?? '', addressLine: dispatch.addressLine ?? '', city: dispatch.city ?? '', state: dispatch.state ?? '', pincode: dispatch.pincode ?? '', postOffice: dispatch.postOffice ?? '', codAmount: dispatch.codAmount ?? 0 },
+                after: { ...dispatchUpdate, status: 'cancelled' }
+              };
+            }
+          } else if (oldChannel === 'online' && currentChannel === 'online' && dispatchStatus !== 'cancelled') {
+            const dispatchAddressChanged =
+              String(dispatch.recipientName ?? '') !== currentName
+              || String(dispatch.recipientMobile ?? '') !== currentMobile
+              || String(dispatch.addressLine ?? '') !== currentShipping.shippingAddress
+              || String(dispatch.city ?? '') !== currentShipping.shippingCity
+              || String(dispatch.state ?? '') !== currentShipping.shippingState
+              || String(dispatch.pincode ?? '') !== currentShipping.shippingPincode
+              || String(dispatch.postOffice ?? '') !== currentShipping.shippingPostOffice;
+            const targetCodAmount = currentPaymentMode.toLowerCase() === 'cod' && paid === 0 ? revisedTotal : 0;
+            const codAmountChanged = Math.abs(Number(dispatch.codAmount ?? 0) - targetCodAmount) > 0.009;
+            const financialChange = Math.abs(Number(current.total ?? 0) - revisedTotal) > 0.009
+              || currentPaymentMode !== String(current.paymentMode ?? '');
+            if (['dispatched', 'in_transit', 'delivered', 'returned'].includes(dispatchStatus)
+              && (dispatchAddressChanged || codAmountChanged || financialChange)) {
+              throw new Error('This order has already progressed through dispatch. Recipient, delivery address and COD amount cannot be changed here; resolve the shipment with the courier/dispatch team first.');
+            }
+            if (dispatchAddressChanged || codAmountChanged) {
+              dispatchUpdate = {
+                recipientName: currentName, recipientMobile: currentMobile,
+                addressLine: currentShipping.shippingAddress, city: currentShipping.shippingCity,
+                state: currentShipping.shippingState, pincode: currentShipping.shippingPincode,
+                postOffice: currentShipping.shippingPostOffice,
+                postOfficeType: shippingMetadata.shippingPostOfficeType,
+                postOfficeDeliveryStatus: shippingMetadata.shippingPostOfficeDeliveryStatus,
+                postOfficeCircle: shippingMetadata.shippingPostOfficeCircle,
+                postOfficeRegion: shippingMetadata.shippingPostOfficeRegion,
+                postOfficeDivision: shippingMetadata.shippingPostOfficeDivision,
+                codAmount: targetCodAmount,
+                updatedAt: serverTimestamp(), updatedBy: uid,
+                lastInvoiceEditHistoryId: auditRef.id
+              };
+              dispatchAudit = {
+                dispatchOrderId: String(sale.id),
+                before: {
+                  status: dispatchStatus, recipientName: dispatch.recipientName ?? '',
+                  recipientMobile: dispatch.recipientMobile ?? '', addressLine: dispatch.addressLine ?? '',
+                  city: dispatch.city ?? '', state: dispatch.state ?? '', pincode: dispatch.pincode ?? '',
+                  postOffice: dispatch.postOffice ?? '', codAmount: dispatch.codAmount ?? 0
+                },
+                after: {
+                  status: dispatchStatus, recipientName: currentName, recipientMobile: currentMobile,
+                  addressLine: currentShipping.shippingAddress, city: currentShipping.shippingCity,
+                  state: currentShipping.shippingState, pincode: currentShipping.shippingPincode,
+                  postOffice: currentShipping.shippingPostOffice, codAmount: targetCodAmount
+                }
+              };
+            }
+          }
+        }
+
         const before = {
           invoiceNo: current.invoiceNo, createdBy: current.createdBy,
           sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? '',
@@ -793,7 +864,8 @@
         tx.set(auditRef, {
           saleId: String(sale.id), invoiceNo: String(current.invoiceNo),
           reason: invoiceEditReason.trim(), before, after: afterAudit,
-          stockMovementIds, createdAt: serverTimestamp(), createdBy: uid
+          stockMovementIds, dispatchChange: dispatchAudit,
+          createdAt: serverTimestamp(), createdBy: uid
         });
         tx.update(saleRef, {
           ...after,
@@ -804,54 +876,14 @@
           lastEditHistoryId: auditRef.id,
           updatedAt: serverTimestamp(), updatedBy: uid
         });
-
-        if (dispatchSnapshot?.exists()) {
-          const dispatch = dispatchSnapshot.data();
-          const dispatchStatus = String(dispatch.status ?? 'pending');
-          if (String(current.channel ?? 'store') === 'online' && currentChannel !== 'online') {
-            if (!['pending', 'packed', 'cancelled'].includes(dispatchStatus) || String(dispatch.trackingNumber ?? '').trim()) {
-              throw new Error('This online order has entered fulfilment or has a tracking number. Cancel or resolve the shipment in Fulfilment before changing its sales channel.');
-            }
-            if (dispatchStatus !== 'cancelled') {
-              const dispatchHistoryRef = doc(collection(db!, 'dispatchOrders', String(sale.id), 'statusHistory'));
-              tx.update(dispatchRef, { status: 'cancelled', updatedAt: serverTimestamp(), updatedBy: uid });
-              tx.set(dispatchHistoryRef, {
-                eventType: 'status', status: 'cancelled', previousStatus: dispatchStatus,
-                message: 'Cancelled because the invoice sales channel was corrected away from Online.',
-                actorUid: uid, actorName: auth?.currentUser?.displayName || auth?.currentUser?.email || 'Management',
-                createdAt: serverTimestamp(), invoiceNo: String(current.invoiceNo)
-              });
-            }
-          } else if (String(current.channel ?? 'store') === 'online' && currentChannel === 'online' && dispatchStatus !== 'cancelled') {
-            const dispatchAddressChanged =
-              String(dispatch.recipientName ?? '') !== currentName
-              || String(dispatch.recipientMobile ?? '') !== currentMobile
-              || String(dispatch.addressLine ?? '') !== currentShipping.shippingAddress
-              || String(dispatch.city ?? '') !== currentShipping.shippingCity
-              || String(dispatch.state ?? '') !== currentShipping.shippingState
-              || String(dispatch.pincode ?? '') !== currentShipping.shippingPincode
-              || String(dispatch.postOffice ?? '') !== currentShipping.shippingPostOffice;
-            if (['dispatched', 'in_transit', 'delivered', 'returned'].includes(dispatchStatus)
-              && (dispatchAddressChanged || Math.abs(Number(current.total ?? 0) - revisedTotal) > 0.009 || currentPaymentMode !== String(current.paymentMode ?? ''))) {
-              throw new Error('This order has already progressed through dispatch. Recipient, delivery address and COD amount cannot be changed here; resolve the shipment with the courier/dispatch team first.');
-            }
-            if (dispatchAddressChanged || Math.abs(Number(dispatch.codAmount ?? 0) - (currentPaymentMode.toLowerCase() === 'cod' && paid === 0 ? revisedTotal : Number(dispatch.codAmount ?? 0))) > 0.009) {
-              tx.update(dispatchRef, {
-                recipientName: currentName, recipientMobile: currentMobile,
-                addressLine: currentShipping.shippingAddress, city: currentShipping.shippingCity,
-                state: currentShipping.shippingState, pincode: currentShipping.shippingPincode,
-                postOffice: currentShipping.shippingPostOffice,
-                postOfficeType: shippingMetadata.shippingPostOfficeType,
-                postOfficeDeliveryStatus: shippingMetadata.shippingPostOfficeDeliveryStatus,
-                postOfficeCircle: shippingMetadata.shippingPostOfficeCircle,
-                postOfficeRegion: shippingMetadata.shippingPostOfficeRegion,
-                postOfficeDivision: shippingMetadata.shippingPostOfficeDivision,
-                codAmount: currentPaymentMode.toLowerCase() === 'cod' && paid === 0 ? revisedTotal : Number(dispatch.codAmount ?? 0),
-                updatedAt: serverTimestamp(), updatedBy: uid
-              });
-            }
-          }
-        }
+        if (dispatchUpdate) tx.update(dispatchRef, dispatchUpdate);
+        if (dispatchHistoryRef) tx.set(dispatchHistoryRef, {
+          eventType: 'status', status: 'cancelled',
+          previousStatus: String(dispatchSnapshot?.data().status ?? 'pending'),
+          message: 'Cancelled because the invoice sales channel was corrected away from Online.',
+          actorUid: uid, actorName: auth?.currentUser?.displayName || auth?.currentUser?.email || 'Management',
+          createdAt: serverTimestamp(), invoiceNo: String(current.invoiceNo)
+        });
 
         if (customerRef && customerSnapshot?.exists()) {
           const savedCustomer = customerSnapshot.data();
