@@ -151,6 +151,7 @@ service cloud.firestore {
       return isSuperAdmin()
         && movement.type == 'invoice_delete_reversal'
         && movement.batchId == batchId
+        && request.resource.data.lastSaleId == movement.sourceId
         && movement.quantity == newQty - oldQty
         && newQty > oldQty
         && nextStatus in ['active', 'expired']
