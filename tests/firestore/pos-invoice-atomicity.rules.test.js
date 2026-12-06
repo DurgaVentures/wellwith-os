@@ -47,13 +47,22 @@ async function createSaleWithNextInvoice(db, saleId, options = {}) {
     tx.set(saleRef, {
       invoiceSequenceId: 'store_2026_27', invoiceSequenceNumber: next,
       invoiceNo, channel: 'store', createdBy: options.createdBy ?? actorUid,
-      total: 100, paymentMode: 'UPI', paymentStatus: 'paid'
+      total: 100, paymentMode: options.paymentMode ?? 'UPI', paymentStatus: 'paid'
     });
     return invoiceNo;
   });
 }
 
 describe('POS invoice sequence transaction atomicity', () => {
+  it('allows a cashier to complete a cash sale without opening a cashier shift', async () => {
+    const db = testEnv.authenticatedContext('cashier_test').firestore();
+    await createSaleWithNextInvoice(db, 'sale_cash_without_shift', { paymentMode: 'Cash' });
+    const sale = await getDoc(doc(db, 'sales', 'sale_cash_without_shift'));
+    assert.equal(sale.exists(), true);
+    assert.equal(sale.data().paymentMode, 'Cash');
+    assert.equal('cashierShiftId' in sale.data(), false);
+  });
+
   it('serializes two simultaneous cashiers against one sequence without duplicate invoices', async () => {
     const dbA = testEnv.authenticatedContext('cashier_test').firestore();
     const db = dbA;
