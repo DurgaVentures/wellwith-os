@@ -277,17 +277,17 @@
       invoiceEditSale = sale;
       editingExistingInvoice = true;
       channel = (['store', 'b2b', 'online', 'exhibition'].includes(String(sale.channel)) ? sale.channel : 'store') as Channel;
-      customerName = String(sale.customerName ?? '');
-      customerMobile = String(sale.customerMobile ?? '');
-      customerAlternateMobile = String(sale.customerAlternateMobile ?? '');
+      customerName = String(sale.customerName ?? savedCustomer?.name ?? '');
+      customerMobile = String(sale.customerMobile ?? savedCustomer?.mobile ?? '');
+      customerAlternateMobile = String(sale.customerAlternateMobile ?? savedCustomer?.alternateMobile ?? '');
       selectedCustomerId = String(sale.customerId ?? '');
       const savedCustomer = customers.find(customer => customer.id === selectedCustomerId);
       customerSearch = savedCustomer?.name ?? customerName;
       showCustomerDetails = !selectedCustomerId;
-      invoiceEditCustomerAddress = String(sale.customerAddress ?? '');
-      invoiceEditCustomerState = String(sale.customerState ?? '');
-      invoiceEditCustomerStateCode = String(sale.customerStateCode ?? '');
-      invoiceEditCustomerGstin = String(sale.customerGstin ?? '');
+      invoiceEditCustomerAddress = String(sale.customerAddress ?? savedCustomer?.billingAddress ?? '');
+      invoiceEditCustomerState = String(sale.customerState ?? savedCustomer?.state ?? '');
+      invoiceEditCustomerStateCode = String(sale.customerStateCode ?? savedCustomer?.stateCode ?? '');
+      invoiceEditCustomerGstin = String(sale.customerGstin ?? savedCustomer?.gstin ?? '');
       shippingAddress = String(sale.shippingAddress ?? '');
       shippingCity = String(sale.shippingCity ?? '');
       shippingState = String(sale.shippingState ?? '');
@@ -808,8 +808,13 @@
               || String(dispatch.city ?? '') !== currentShipping.shippingCity
               || String(dispatch.state ?? '') !== currentShipping.shippingState
               || String(dispatch.pincode ?? '') !== currentShipping.shippingPincode
-              || String(dispatch.postOffice ?? '') !== currentShipping.shippingPostOffice;
-            const targetCodAmount = currentPaymentMode.toLowerCase() === 'cod' && paid === 0 ? revisedTotal : Number(dispatch.codAmount ?? 0);
+              || String(dispatch.postOffice ?? '') !== currentShipping.shippingPostOffice
+              || String(dispatch.postOfficeType ?? '') !== String(shippingMetadata.shippingPostOfficeType ?? '')
+              || String(dispatch.postOfficeDeliveryStatus ?? '') !== String(shippingMetadata.shippingPostOfficeDeliveryStatus ?? '')
+              || String(dispatch.postOfficeCircle ?? '') !== String(shippingMetadata.shippingPostOfficeCircle ?? '')
+              || String(dispatch.postOfficeRegion ?? '') !== String(shippingMetadata.shippingPostOfficeRegion ?? '')
+              || String(dispatch.postOfficeDivision ?? '') !== String(shippingMetadata.shippingPostOfficeDivision ?? '');
+            const targetCodAmount = paid > 0 ? Number(dispatch.codAmount ?? 0) : currentPaymentMode.toLowerCase() === 'cod' ? revisedTotal : 0;
             const codAmountChanged = Math.abs(Number(dispatch.codAmount ?? 0) - targetCodAmount) > 0.009;
             const financialChange = Math.abs(Number(current.total ?? 0) - revisedTotal) > 0.009
               || currentPaymentMode !== String(current.paymentMode ?? '');
