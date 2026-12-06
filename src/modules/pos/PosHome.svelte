@@ -966,10 +966,14 @@
             if (currentCustomerStateCode) customerPatch.stateCode = currentCustomerStateCode;
           }
           if (!originalCustomerId) {
-            customerPatch.totalOrders = Number(savedCustomer.totalOrders ?? 0) + 1;
+            if (String(savedCustomer.lastInvoiceNo ?? '') !== String(current.invoiceNo)) {
+              customerPatch.totalOrders = Number(savedCustomer.totalOrders ?? 0) + 1;
+            }
             if (!savedCustomer.lastInvoiceNo) {
               customerPatch.lastPurchaseAt = current.createdAt ?? serverTimestamp();
               customerPatch.lastInvoiceNo = current.invoiceNo;
+              customerPatch.lastPurchaseChannel = currentChannel;
+            } else if (String(savedCustomer.lastInvoiceNo) === String(current.invoiceNo)) {
               customerPatch.lastPurchaseChannel = currentChannel;
             }
           } else if (String(savedCustomer.lastInvoiceNo ?? '') === String(current.invoiceNo)) {
