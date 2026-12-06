@@ -1045,30 +1045,6 @@ service cloud.firestore {
                 && request.resource.data.sourceLeadCampaignName == lead.get('campaignName', ''))));
       }
 
-      // Non-cash sales do not depend on cashier-shift documents. Keep the
-      // shift reads inside a separate helper so UPI/card/credit sales do not
-      // spend rule-evaluation budget on irrelevant lookups.
-      function validCashierShiftSale() {
-        let mode = request.resource.data.get('paymentMode', '');
-        return !(mode in ['Cash', 'cash']) || validCashierShiftPayment();
-      }
-      function validCashierShiftPayment() {
-        let shiftId = request.resource.data.get('cashierShiftId', '');
-        let shiftPath = /databases/$(database)/documents/cashierShifts/$(shiftId is string && shiftId.size() > 0 ? shiftId : '__missing__');
-        let shiftExists = shiftId is string && shiftId.size() > 0 && exists(shiftPath);
-        let shift = shiftExists ? get(shiftPath).data : {};
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let controlExists = exists(controlPath);
-        let control = controlExists ? get(controlPath).data : {};
-        return shiftId is string
-          && request.resource.data.get('cashierShiftCashierUid', '') == request.auth.uid
-          && shiftExists
-          && shift.status == 'open'
-          && shift.cashierUid == request.auth.uid
-          && controlExists
-          && control.status == 'open'
-          && control.activeShiftId == shiftId;
-      }
       function canReadAttributedCrmSale() {
         return isTelecaller()
           && resource.data.get('channel', '') == 'online'
@@ -1080,7 +1056,6 @@ service cloud.firestore {
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
       allow create: if validInvoiceSequence()
         && validCrmSalesAttribution()
-        && validCashierShiftSale()
         && isAllActiveStaff();
 
       allow update: if isFinanceLeadership()
