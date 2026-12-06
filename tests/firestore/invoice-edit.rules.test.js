@@ -1,0 +1,184 @@
+import { after, before, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
+import { doc, runTransaction, setDoc, Timestamp } from 'firebase/firestore';
+
+const projectId = 'wellwith-os-rules-test';
+const rulesPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../firestore.rules');
+let testEnv;
+const createdAt = Timestamp.fromMillis(1_780_000_000_000);
+const updatedAt = Timestamp.fromMillis(1_780_000_100_000);
+const nextUpdatedAt = Timestamp.fromMillis(1_780_000_200_000);
+const invoiceNo = 'INV-2026-27/000031';
+
+const originalSale = (paid = false) => ({
+  invoiceNo,
+  invoiceSequenceId: 'store_2026_27',
+  invoiceSequenceNumber: 31,
+  channel: 'store',
+  transactionChannel: 'store',
+  status: 'completed',
+  paymentMode: paid ? 'UPI' : 'Credit',
+  paymentStatus: paid ? 'paid' : 'unpaid',
+  paidAmount: paid ? 100 : 0,
+  balanceDue: paid ? 0 : 100,
+  netBalanceDue: paid ? 0 : 100,
+  dueDate: paid ? '' : '2026-12-31',
+  customerId: 'customer_1',
+  customerName: 'Original Customer',
+  customerMobile: '9876543210',
+  customerAlternateMobile: '',
+  customerAddress: 'Original address',
+  customerState: 'Karnataka',
+  customerStateCode: '29',
+  customerGstin: '',
+  items: [{ productId: 'product_1', sku: 'P-1', productName: 'Product One', quantity: 2, stockQuantity: 2, saleUnit: 'pack', unitPrice: 50, masterUnitPrice: 50, gstRate: 5, lineTotal: 100 }],
+  subtotal: 100,
+  total: 100,
+  gstSnapshot: { version: 1, calculation: 'inclusive', placeOfSupplyStateCode: '29', taxableValue: 95.24, cgst: 2.38, sgst: 2.38, igst: 0, totalTax: 4.76, grossValue: 100 },
+  saleDate: '2026-12-06',
+  createdAt,
+  createdBy: 'cashier_test',
+  updatedAt,
+  updatedBy: 'cashier_test',
+  lastEditHistoryId: ''
+});
+
+before(async () => {
+  testEnv = await initializeTestEnvironment({
+    projectId,
+    firestore: { rules: fs.readFileSync(rulesPath, 'utf8'), host: '127.0.0.1', port: 8080 }
+  });
+});
+after(async () => { await testEnv?.cleanup(); });
+
+beforeEach(async () => {
+  await testEnv.clearFirestore();
+  await testEnv.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'users', 'manager_test'), { role: 'manager', status: 'active' });
+    await setDoc(doc(db, 'users', 'cashier_test'), { role: 'cashier', status: 'active' });
+    await setDoc(doc(db, 'sales', 'sale_test'), originalSale(false));
+    await setDoc(doc(db, 'inventoryBatches', 'batch_1'), {
+      productId: 'product_1', productName: 'Product One', sku: 'P-1',
+      batchNo: 'B-001', quantityReceived: 10, remainingQty: 8,
+      status: 'active', expiryDate: '2099-12-31', receivedDate: '2026-01-01',
+      initialMovementId: 'purchase_1', lastMovementId: 'sale_out_1',
+      lastSaleId: 'sale_test', updatedBy: 'cashier_test'
+    });
+    await setDoc(doc(db, 'posStockBatches', 'batch_1'), {
+      productId: 'product_1', productName: 'Product One', sku: 'P-1',
+      batchNo: 'B-001', remainingQty: 8, status: 'active',
+      lastMovementId: 'sale_out_1', lastSaleId: 'sale_test'
+    });
+    await setDoc(doc(db, 'inventoryMovements', 'sale_out_1'), {
+      type: 'sales_out', batchId: 'batch_1', productId: 'product_1',
+      quantity: 2, referenceNo: invoiceNo, sourceType: 'pos_sale',
+      sourceId: 'sale_test', createdBy: 'cashier_test'
+    });
+  });
+});
+
+async function editInvoice(db, { paid = false, stockDelta = -1, includeAudit = true } = {}) {
+  const saleRef = doc(db, 'sales', 'sale_test');
+  const auditRef = doc(db, 'salesEditHistory', 'edit_1');
+  const inventoryRef = doc(db, 'inventoryBatches', 'batch_1');
+  const posRef = doc(db, 'posStockBatches', 'batch_1');
+  const movementRef = doc(db, 'inventoryMovements', 'edit_movement_1');
+  const revisedTotal = paid ? 90 : 90;
+  const revisedItems = [{ productId: 'product_1', sku: 'P-1', productName: 'Product One', quantity: 1, stockQuantity: 1, saleUnit: 'pack', unitPrice: 90, masterUnitPrice: 90, gstRate: 5, lineTotal: 90 }];
+  return runTransaction(db, async tx => {
+    const [saleSnap, inventorySnap, posSnap] = await Promise.all([
+      tx.get(saleRef), tx.get(inventoryRef), tx.get(posRef)
+    ]);
+    const current = saleSnap.data();
+    const before = {
+      invoiceNo: current.invoiceNo, createdBy: current.createdBy,
+      channel: current.channel, total: current.total, items: current.items,
+      lastEditHistoryId: current.lastEditHistoryId ?? '', updatedAt: current.updatedAt,
+      sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? ''
+    };
+    const after = {
+      channel: 'store', transactionChannel: 'store',
+      customerName: 'Corrected Customer', customerMobile: '9876543210',
+      customerAlternateMobile: '', customerAddress: 'Corrected address',
+      customerState: 'Karnataka', customerStateCode: '29', customerGstin: '',
+      customerType: 'retail', customerId: 'customer_1',
+      items: revisedItems, subtotal: revisedTotal, total: revisedTotal,
+      gstSnapshot: { version: 1, calculation: 'inclusive', placeOfSupplyStateCode: '29', taxableValue: 85.71, cgst: 2.14, sgst: 2.15, igst: 0, totalTax: 4.29, grossValue: 90 },
+      paymentMode: paid ? 'UPI' : 'Credit', dueDate: paid ? '' : '2026-12-31',
+      shippingAddress: '', shippingCity: '', shippingState: '', shippingPincode: '', shippingPostOffice: '',
+      exhibitionId: '', exhibitionName: '', exhibitionVenue: '', exhibitionCity: '',
+      exhibitionState: '', exhibitionPincode: '', exhibitionStartDate: '', exhibitionEndDate: ''
+    };
+    const stockMovementIds = stockDelta === 0 ? [] : [movementRef.id];
+    if (includeAudit) {
+      tx.set(auditRef, {
+        saleId: 'sale_test', invoiceNo, reason: 'Correct wrong invoice quantity',
+        before, after: { ...after, lastEditHistoryId: auditRef.id },
+        stockMovementIds, createdBy: 'manager_test'
+      });
+    }
+    tx.update(saleRef, {
+      ...after,
+      ...(paid ? {} : { balanceDue: revisedTotal, netBalanceDue: revisedTotal, paymentStatus: 'unpaid' }),
+      lastEditHistoryId: auditRef.id, updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+    });
+    if (stockDelta !== 0) {
+      const nextQty = Number(inventorySnap.data().remainingQty) + stockDelta;
+      const movementType = stockDelta > 0 ? 'sales_edit_in' : 'sales_edit_out';
+      tx.set(movementRef, {
+        type: movementType, channel: 'store', batchId: 'batch_1',
+        productId: 'product_1', productName: 'Product One', sku: 'P-1',
+        batchNo: 'B-001', quantity: Math.abs(stockDelta),
+        movementDate: '2026-12-06', referenceNo: invoiceNo,
+        sourceType: 'pos_invoice_edit', sourceId: 'sale_test',
+        sourceDocumentNo: invoiceNo, editHistoryId: auditRef.id,
+        note: 'Invoice correction', createdAt: nextUpdatedAt, createdBy: 'manager_test'
+      });
+      tx.update(inventoryRef, {
+        remainingQty: nextQty, status: nextQty <= 0 ? 'depleted' : 'active',
+        lastMovementId: movementRef.id, lastSaleId: 'sale_test',
+        updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+      });
+      tx.update(posRef, {
+        remainingQty: nextQty, status: nextQty <= 0 ? 'depleted' : 'active',
+        lastMovementId: movementRef.id, lastSaleId: 'sale_test',
+        updatedAt: nextUpdatedAt
+      });
+    }
+  });
+}
+
+describe('Full POS invoice editing rules', () => {
+  it('allows a manager to correct an unpaid invoice with matching audit and stock delta atomically', async () => {
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertSucceeds(editInvoice(db, { stockDelta: -1 }));
+  });
+
+  it('allows an audited restoration to the original invoice batch', async () => {
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertSucceeds(editInvoice(db, { stockDelta: 1 }));
+  });
+
+  it('rejects invoice edits without the append-only correction audit', async () => {
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertFails(editInvoice(db, { stockDelta: -1, includeAudit: false }));
+  });
+
+  it('rejects a cashier attempting to use the management-only invoice edit path', async () => {
+    const db = testEnv.authenticatedContext('cashier_test').firestore();
+    await assertFails(editInvoice(db, { stockDelta: -1 }));
+  });
+
+  it('rejects financial line changes on a paid invoice', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'sales', 'sale_test'), originalSale(true));
+    });
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertFails(editInvoice(db, { paid: true, stockDelta: 0 }));
+  });
+});
