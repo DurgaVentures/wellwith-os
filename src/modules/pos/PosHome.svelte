@@ -613,9 +613,12 @@
         if (!originalCustomerId && customerSnapshot?.exists() && String(customerSnapshot.data().status ?? 'active') !== 'active') {
           throw new Error('Only active Customer Master records can be linked to an unpaid invoice.');
         }
-        billingStep = 'reading linked dispatch order';
-        const dispatchSnapshot = (String(current.channel ?? 'store') === 'online' || currentChannel === 'online')
-          ? await tx.get(dispatchRef) : null;
+        const originalSaleChannel = String(current.channel ?? 'store');
+        const needsDispatchRead = originalSaleChannel === 'online' || currentChannel === 'online';
+        billingStep = needsDispatchRead
+          ? 'reading linked dispatch order (original channel: ' + originalSaleChannel + ', edited channel: ' + currentChannel + ', document: dispatchOrders/' + String(sale.id) + ')'
+          : 'skipping dispatch read for non-online invoice';
+        const dispatchSnapshot = needsDispatchRead ? await tx.get(dispatchRef) : null;
 
         const batchData = new Map<string, Record<string, any>>();
         const posData = new Map<string, Record<string, any>>();
