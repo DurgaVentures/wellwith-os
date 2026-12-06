@@ -639,9 +639,12 @@
                 if (take <= 0) continue;
                 if (!batchData.has(batchId) || !posData.has(batchId)) throw new Error('Original batch ' + batchId + ' is missing from inventory or POS stock. Cannot safely restore it.');
                 const originalBatch = batchData.get(batchId)!;
+                const originalPosBatch = posData.get(batchId)!;
                 const originalExpiry = String(originalBatch.expiryDate ?? '');
-                if (String(originalBatch.status ?? 'active') === 'expired' || (originalExpiry && originalExpiry < today)) {
-                  throw new Error('Original batch ' + String(originalBatch.batchNo ?? batchId) + ' has expired. Its quantity cannot be returned to saleable stock; use the expired/quarantine inventory workflow.');
+                const originalStatus = String(originalBatch.status ?? 'active');
+                const originalPosStatus = String(originalPosBatch.status ?? originalStatus);
+                if (!['active', 'depleted'].includes(originalStatus) || !['active', 'depleted'].includes(originalPosStatus) || (originalExpiry && originalExpiry < today)) {
+                  throw new Error('Original batch ' + String(originalBatch.batchNo ?? batchId) + ' is expired, quarantined or unavailable. Its quantity cannot be returned to saleable stock; use the inventory adjustment workflow.');
                 }
                 addBatchDelta(batchId, productId, take, productName, sku);
                 restore -= take;
@@ -662,7 +665,7 @@
                 const currentQty = Number(inventory.remainingQty ?? 0);
                 if (String(inventory.productId ?? '') !== productId || String(pos.productId ?? '') !== productId) continue;
                 if (Math.abs(currentQty - Number(pos.remainingQty ?? 0)) > 0.0000001) throw new Error('Inventory and POS stock disagree for batch ' + candidate.id + '. Reconcile the batch before editing this invoice.');
-                if (currentQty <= 0 || String(inventory.status ?? 'active') === 'expired' || (expiry && expiry < today)) continue;
+                if (currentQty <= 0 || String(inventory.status ?? 'active') !== 'active' || String(pos.status ?? inventory.status ?? 'active') !== 'active' || (expiry && expiry < today)) continue;
                 const take = Math.min(currentQty, needed);
                 if (take > 0) {
                   addBatchDelta(candidate.id, productId, -take, productName, sku);
