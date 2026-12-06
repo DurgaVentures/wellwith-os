@@ -363,6 +363,7 @@
 
   function cancelExistingInvoiceEdit() {
     editingExistingInvoice = false;
+    void refreshNextInvoicePreview();
     invoiceEditSale = null;
     cart = [];
     selectedCustomerId = '';
