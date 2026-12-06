@@ -16,8 +16,7 @@ service cloud.firestore {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
-      return signedIn()
-        && profile.role == 'super_admin'
+      return profile.role == 'super_admin'
         && profile.status == 'active';
     }
 
@@ -27,8 +26,7 @@ service cloud.firestore {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
-      return signedIn()
-        && profile.status == 'active'
+      return profile.status == 'active'
         && profile.role in roles;
     }
 
@@ -921,8 +919,7 @@ service cloud.firestore {
           && history.after.total == request.resource.data.total
           && history.after.items == request.resource.data.items
           && history.stockMovementIds is list;
-        return isManagementTeam()
-          && auditMatches
+        return auditMatches
           && request.resource.data.channel in ['store','b2b','online','exhibition']
           && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
           && request.resource.data.get('updatedBy', '') == request.auth.uid
