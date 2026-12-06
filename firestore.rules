@@ -931,7 +931,7 @@ service cloud.firestore {
             request.resource.data.get('customerId', null) == resource.data.get('customerId', null)
             || (
               paid == 0
-              && resource.data.get('customerId', null) in [null, '']
+              && (resource.data.get('customerId', null) == null || resource.data.get('customerId', '') == '')
               && request.resource.data.get('customerId', '') is string
               && request.resource.data.get('customerId', '').size() > 0
               && exists(/databases/$(database)/documents/customers/$(request.resource.data.customerId))
