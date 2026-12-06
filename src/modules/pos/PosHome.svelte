@@ -173,7 +173,11 @@
   const channelPaymentMethods = $derived(channel === 'online' ? [...paymentMethods.filter(m => m.toLowerCase() !== 'cod'), 'COD'] : paymentMethods.filter(m => m.toLowerCase() !== 'cod'));
 
   const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
-  const invoiceEditPaid = $derived(editingExistingInvoice && invoiceEditSale ? Number(invoiceEditSale.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale.total ?? 0)) > 0 : false);
+  const invoiceEditPaid = $derived(editingExistingInvoice && invoiceEditSale ? (
+    Number(invoiceEditSale.paidAmount ?? 0) > 0
+    || ['paid', 'partial', 'partially_paid'].includes(String(invoiceEditSale.paymentStatus ?? '').toLowerCase())
+    || !['credit', 'cod'].includes(String(invoiceEditSale.paymentMode ?? '').toLowerCase())
+  ) : false);
   function openCheckout() {
     if (!editingExistingInvoice && paymentMode.toLowerCase() === 'cash' && !cashShiftReady) { error = 'Open a cashier shift assigned to your login before accepting cash payments.'; return; }
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
@@ -424,7 +428,9 @@
     const stockChanged = stockSignature(originalItems) !== stockSignature(nextItemsForCompare);
     const oldTotal = Number(sale.total ?? sale.subtotal ?? 0);
     const newTotal = Math.round(cart.reduce((sum, row) => sum + row.qty * row.unitPrice, 0) * 100) / 100;
-    const paid = Number(sale.paidAmount ?? (['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase()) ? 0 : oldTotal));
+    const paidStatus = ['paid', 'partial', 'partially_paid'].includes(String(sale.paymentStatus ?? '').toLowerCase());
+    const paidAmount = Number(sale.paidAmount ?? 0);
+    const paid = paidAmount > 0 ? paidAmount : paidStatus || !['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase()) ? oldTotal : 0;
     if (paymentMode === 'Credit' && paid === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(creditDueDate)) { invoiceEditError = 'Enter a valid credit due date.'; return; }
     const originalPaymentMode = String(sale.paymentMode ?? 'Credit');
     if (paid > 0 && (lineChanged || Math.abs(newTotal - oldTotal) > 0.009)) {
