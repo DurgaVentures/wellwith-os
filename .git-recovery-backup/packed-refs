@@ -1,0 +1,24 @@
+# pack-refs with: peeled fully-peeled sorted 
+0142d3b1b748be30b9343024b9cee4b5ef8b8646 refs/heads/main
+0558d006377a95948b35528944930cafb442fcfa refs/remotes/origin/audit/firestore-rules-compiled-size
+de9ce926cff46698655d2e14c3b9bc588303da04 refs/remotes/origin/chore/deploy-firestore-rules
+a8db35ed6eb6646129dd70ff6edc2fc0c6f97d04 refs/remotes/origin/debug/firestore-rules-release-update
+715a2cc50cb48ce76e41122b98efd1d835cf2760 refs/remotes/origin/feat/pwa-install-ios-android
+17cc33bfc5add0d6647af1d74b6f0e5b9fe5faf7 refs/remotes/origin/feature/full-pos-invoice-edit-reconciliation
+6f10372c823cd860104a91373a52959214f502e9 refs/remotes/origin/feature/invoice-edit-through-pos
+26642a7ca3884eff4a6d82468cd7a0475dfd455d refs/remotes/origin/feature/pos-next-invoice-number-settings
+eb9daffcf379bba1ac43c30c744a013ef5f58344 refs/remotes/origin/feature/pos-phase1-transaction-integrity
+7153a657d0ecb7497278096c552051d1acb74534 refs/remotes/origin/feature/sales-channel-invoice-correction
+85a043bb11ebf30712b0cf50332684786d90e62b refs/remotes/origin/feature/superadmin-permanent-invoice-delete
+6e59dde13fe35b207f3af987720b205ca63738c0 refs/remotes/origin/fix/firebase-product-document-identity
+6d51263d31b853eed8dafcd0af3dbd636ac6b1cd refs/remotes/origin/fix/firebase-product-document-ids
+61cf4fadfff588e746a11a6c5ac9816f02f7a58b refs/remotes/origin/fix/firestore-compiled-rules-size
+3444d96b75f08d2d1677cd63bcce05495ad3c5d6 refs/remotes/origin/fix/firestore-compiled-size-purchase-audit
+0d36582914693f0c041e536237f0bab7c0f9015f refs/remotes/origin/fix/firestore-rules-source-size
+8ca0dd0792222bd8a424817918532ccc358f8bbe refs/remotes/origin/fix/gst-snapshot-reduce-type
+a6a6face324bba13c2366014159abc64de6a657f refs/remotes/origin/fix/invoice-correction-build
+da082ac0c3a5d45ee67030d191e3b66d0da632a2 refs/remotes/origin/fix/invoice-delete-query-transaction-types
+58e78c668fa5b1736f79439e06bd8ed67ea37e47 refs/remotes/origin/fix/pos-invoice-correction-layout
+f9a1171c33419f44591a63d79c6331ede3c50515 refs/remotes/origin/fix/restore-firestore-rules-and-sequence-adjustment
+f3a7397f03f2696ed412445bffd24d9485e9ec57 refs/remotes/origin/fix/use-standard-pos-for-invoice-edit
+6204d6647b7fbc1d90965897bf2869579b41c2ae refs/remotes/origin/main

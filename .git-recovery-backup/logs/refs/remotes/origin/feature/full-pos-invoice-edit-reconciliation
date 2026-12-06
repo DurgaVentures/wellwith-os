@@ -1,0 +1,2 @@
+0000000000000000000000000000000000000000 17cc33bfc5add0d6647af1d74b6f0e5b9fe5faf7 DurgaVentures <durgaventuresindia@gmail.com> 1796499968 +0530	fetch --progress --prune --recurse-submodules=on-demand -- origin: storing head
+17cc33bfc5add0d6647af1d74b6f0e5b9fe5faf7 462378318752c24013c75233e31bc1bdf5cbfb0e DurgaVentures <durgaventuresindia@gmail.com> 1796538100 +0530	fetch --progress --prune --recurse-submodules=on-demand -- origin: fast-forward

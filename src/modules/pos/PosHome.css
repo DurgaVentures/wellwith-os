@@ -843,8 +843,10 @@
 .pos-home-module .invoice-edit-line .cart-line-info{flex:1;min-width:0}
 .pos-home-module .invoice-edit-line-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;max-width:420px;margin-top:10px}
 .pos-home-module .invoice-edit-line-fields label{display:grid;gap:5px;font-size:10px;color:var(--muted)}
-.pos-home-module .invoice-edit-line-fields input{width:100%;min-width:0;border:1px solid var(--line);border-radius:7px;padding:9px;background:#fff;color:#203027;font:inherit;font-size:12px}
-.pos-home-module .invoice-edit-line-fields input:disabled{background:#f3f5f3;color:#748078}
+.pos-home-module .invoice-edit-line-fields input,
+.pos-home-module .invoice-edit-line-fields select{width:100%;min-width:0;border:1px solid var(--line);border-radius:7px;padding:9px;background:#fff;color:#203027;font:inherit;font-size:12px}
+.pos-home-module .invoice-edit-line-fields input:disabled,
+.pos-home-module .invoice-edit-line-fields select:disabled{background:#f3f5f3;color:#748078}
 .pos-home-module .invoice-edit-reason{display:grid;gap:6px;margin:12px 0;font-size:11px;color:var(--muted)}
 .pos-home-module .invoice-edit-reason textarea{width:100%;min-height:72px;resize:vertical;border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;font-size:12px}
 .pos-home-module .invoice-edit-actions{display:grid;grid-template-columns:.8fr 1.2fr;gap:9px;margin-top:10px}
@@ -867,4 +869,10 @@
 .pos-home-module .next-invoice-preview span{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
 .pos-home-module .next-invoice-preview strong{font-size:15px;color:#24543a;font-variant-numeric:tabular-nums}
 .pos-home-module .next-invoice-preview small{grid-column:1/-1;font-size:9px;color:#7b887e}
+.pos-home-module .invoice-edit-preview{display:block}
+.pos-home-module .invoice-preview-pair{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:3px 12px}
+.pos-home-module .invoice-preview-pair+.invoice-preview-pair{border-top:1px solid #dce8de;margin-top:8px;padding-top:8px}
+.pos-home-module .invoice-preview-pair small{grid-column:1/-1}
+@media(max-width:560px){.pos-home-module .invoice-preview-pair{grid-template-columns:1fr;gap:4px}}
+
 @media(max-width:560px){.pos-home-module .next-invoice-preview{grid-template-columns:1fr;gap:4px}.pos-home-module .next-invoice-preview strong{font-size:14px}}
