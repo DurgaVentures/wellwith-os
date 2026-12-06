@@ -65,7 +65,7 @@ beforeEach(async () => {
   });
 });
 
-async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false, staleVersion = false, changePaymentMode = false, changePaidAmount = false, customerLinking = false, linkCustomerId = 'customer_1' } = {}) {
+async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false, staleVersion = false, changePaymentMode = false, changePaidAmount = false, customerLinking = false, linkCustomerId = 'customer_1', changeSalesChannel = false } = {}) {
   const saleRef = doc(db, 'sales', 'sale_test');
   const auditRef = doc(db, 'salesEditHistory', 'edit_1');
   const inventoryRef = doc(db, 'inventoryBatches', 'batch_1');
@@ -88,7 +88,7 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
       sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? ''
     };
     const after = {
-      channel: 'store', transactionChannel: 'store',
+      channel: changeSalesChannel ? 'online' : 'store', transactionChannel: changeSalesChannel ? 'online' : 'store',
       customerName: 'Corrected Customer', customerMobile: '9876543210',
       customerAlternateMobile: '', customerAddress: 'Corrected address',
       customerState: 'Karnataka', customerStateCode: '29', customerGstin: '',
@@ -180,6 +180,16 @@ describe('Full POS invoice editing rules', () => {
   it('rejects an edit based on a stale invoice version', async () => {
     const db = testEnv.authenticatedContext('manager_test').firestore();
     await assertFails(editInvoice(db, { stockDelta: 0, staleVersion: true }));
+  });
+
+  it('allows a sales-channel correction while preserving the original invoice number and sequence', async () => {
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertSucceeds(editInvoice(db, { stockDelta: 0, changeSalesChannel: true }));
+    const updated = await getDoc(doc(db, 'sales', 'sale_test'));
+    assert.equal(updated.data()?.channel, 'online');
+    assert.equal(updated.data()?.transactionChannel, 'online');
+    assert.equal(updated.data()?.invoiceNo, invoiceNo);
+    assert.equal(updated.data()?.invoiceSequenceNumber, 31);
   });
 
   it('never allows an invoice edit to change the issued invoice number', async () => {
