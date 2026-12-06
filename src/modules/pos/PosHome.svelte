@@ -399,6 +399,7 @@
         return;
       }
       if (!resolveStateCode(shippingState)) { invoiceEditError = 'Enter a recognised Indian state for GST place-of-supply.'; return; }
+      if (!selectedShippingPostOffice) { invoiceEditError = 'Select a valid India Post office returned for the current PIN code.'; return; }
     }
     const exhibition = channel === 'exhibition' ? (invoiceEditExhibition ?? activeExhibition) : null;
     if (channel === 'exhibition' && !exhibition) { invoiceEditError = 'Select an active exhibition before changing this invoice to the Exhibition channel.'; return; }
@@ -710,15 +711,15 @@
           ? [currentShipping.shippingAddress, currentShipping.shippingCity, currentShipping.shippingState, currentShipping.shippingPincode].filter(Boolean).join(', ')
           : currentChannel === 'exhibition' && currentExhibition
             ? [currentExhibition.venue, currentExhibition.city, currentExhibition.state, currentExhibition.pincode].filter(Boolean).join(', ')
-            : currentAddress || String(current.customerAddress ?? '');
+            : currentAddress;
         const after = {
           channel: currentChannel, transactionChannel: currentChannel,
           customerName: currentName, customerMobile: currentMobile,
           customerAlternateMobile: currentAlternateMobile,
           customerAddress: customerAddressValue,
           customerState: currentState, customerStateCode: currentStateCode,
-          customerGstin: currentGstin || String(current.customerGstin ?? ''),
-          customerType: currentChannel === 'b2b' ? 'b2b' : currentChannel === 'online' ? 'online' : String(current.customerType ?? 'retail'),
+          customerGstin: currentGstin,
+          customerType: currentChannel === 'b2b' ? 'b2b' : currentChannel === 'online' ? 'online' : String(customerSnapshot?.data()?.type ?? current.customerType ?? 'retail'),
           customerId: current.customerId ?? null,
           items: revisedItems, subtotal: revisedTotal, total: revisedTotal, gstSnapshot,
           paymentMode: paid > 0 ? current.paymentMode : currentPaymentMode,
@@ -903,7 +904,7 @@
             name: currentName, mobile: currentMobile,
             mobileNormalized: normalizedMobile || String(savedCustomer.mobileNormalized ?? ''),
             alternateMobile: currentAlternateMobile,
-            gstin: currentGstin || String(savedCustomer.gstin ?? ''),
+            gstin: currentGstin,
             updatedAt: serverTimestamp(), updatedBy: uid
           };
           if (currentChannel === 'online') {
@@ -914,7 +915,7 @@
             customerPatch.pincode = currentShipping.shippingPincode;
             customerPatch.postOffice = currentShipping.shippingPostOffice;
           } else {
-            if (currentAddress) customerPatch.billingAddress = currentAddress;
+            customerPatch.billingAddress = currentAddress;
             if (currentState) customerPatch.state = currentState;
             if (currentStateCode) customerPatch.stateCode = currentStateCode;
           }
