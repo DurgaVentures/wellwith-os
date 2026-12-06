@@ -546,6 +546,13 @@
         const freshPaid = Number(current.paidAmount ?? (['credit', 'cod'].includes(String(current.paymentMode ?? '').toLowerCase()) ? 0 : current.total ?? 0));
         if (freshPaid !== paid || (freshPaid > 0 && (lineChanged || Math.abs(newTotal - Number(current.total ?? 0)) > 0.009))) throw new Error('Payment state changed or this paid invoice cannot accept financial edits. Reopen it and use the formal adjustment workflow.');
 
+        const [salesReturnsSnapshot, creditNotesSnapshot] = await Promise.all([
+          tx.get(query(collection(db!, 'salesReturns'), where('saleId', '==', String(sale.id)))),
+          tx.get(query(collection(db!, 'customerCreditNotes'), where('saleId', '==', String(sale.id))))
+        ]);
+        if (!salesReturnsSnapshot.empty || !creditNotesSnapshot.empty) {
+          throw new Error('This invoice already has a sales return or credit note. Use the Returns / Credit Note workflow; editing the original bill is blocked to protect GST and stock history.');
+        }
         const movementSnapshots = await Promise.all(movementRefs.map(ref => tx.get(ref)));
         const batchIds = [...inventoryRefs.keys()];
         const inventorySnapshots = await Promise.all(batchIds.map(id => tx.get(inventoryRefs.get(id)!)));
