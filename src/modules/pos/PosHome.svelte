@@ -530,6 +530,13 @@
       const currentPaymentMode = paymentMode;
       const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
       const currentExhibition = exhibition;
+      const [existingReturnsSnapshot, existingCreditNotesSnapshot] = await Promise.all([
+        getDocs(query(collection(db!, 'salesReturns'), where('saleId', '==', String(sale.id)))),
+        getDocs(query(collection(db!, 'customerCreditNotes'), where('saleId', '==', String(sale.id))))
+      ]);
+      if (!existingReturnsSnapshot.empty || !existingCreditNotesSnapshot.empty) {
+        throw new Error('This invoice already has a sales return or credit note. Use the Returns / Credit Note workflow; editing the original bill is blocked to protect GST and stock history.');
+      }
 
       await runTransaction(db, async tx => {
         billingStep = 'checking the original invoice and audit version';
@@ -537,6 +544,7 @@
         if (!freshSaleSnapshot.exists()) throw new Error('Invoice no longer exists. Refresh Sales Register.');
         const current = freshSaleSnapshot.data();
         if (String(current.invoiceNo ?? '') !== String(sale.invoiceNo) || String(current.status ?? '') !== 'completed') throw new Error('Only the original completed invoice can be edited.');
+        if (Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId) throw new Error('This invoice has an existing credit note or return balance. Use the Returns / Credit Note workflow instead of editing it.');
         const versionValue = (value: any) => value && typeof value.toMillis === 'function' ? value.toMillis() : value == null ? '' : String(value);
         if (String(current.lastEditHistoryId ?? '') !== String(sale.lastEditHistoryId ?? '')
           || versionValue(current.updatedAt ?? current.createdAt ?? null) !== versionValue(sale.updatedAt ?? sale.createdAt ?? null)) {
@@ -546,13 +554,6 @@
         const freshPaid = Number(current.paidAmount ?? (['credit', 'cod'].includes(String(current.paymentMode ?? '').toLowerCase()) ? 0 : current.total ?? 0));
         if (freshPaid !== paid || (freshPaid > 0 && (lineChanged || Math.abs(newTotal - Number(current.total ?? 0)) > 0.009))) throw new Error('Payment state changed or this paid invoice cannot accept financial edits. Reopen it and use the formal adjustment workflow.');
 
-        const [salesReturnsSnapshot, creditNotesSnapshot] = await Promise.all([
-          tx.get(query(collection(db!, 'salesReturns'), where('saleId', '==', String(sale.id)))),
-          tx.get(query(collection(db!, 'customerCreditNotes'), where('saleId', '==', String(sale.id))))
-        ]);
-        if (!salesReturnsSnapshot.empty || !creditNotesSnapshot.empty) {
-          throw new Error('This invoice already has a sales return or credit note. Use the Returns / Credit Note workflow; editing the original bill is blocked to protect GST and stock history.');
-        }
         const movementSnapshots = await Promise.all(movementRefs.map(ref => tx.get(ref)));
         const batchIds = [...inventoryRefs.keys()];
         const inventorySnapshots = await Promise.all(batchIds.map(id => tx.get(inventoryRefs.get(id)!)));
