@@ -869,4 +869,10 @@
 .pos-home-module .next-invoice-preview span{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
 .pos-home-module .next-invoice-preview strong{font-size:15px;color:#24543a;font-variant-numeric:tabular-nums}
 .pos-home-module .next-invoice-preview small{grid-column:1/-1;font-size:9px;color:#7b887e}
+.pos-home-module .invoice-edit-preview{display:block}
+.pos-home-module .invoice-preview-pair{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:3px 12px}
+.pos-home-module .invoice-preview-pair+.invoice-preview-pair{border-top:1px solid #dce8de;margin-top:8px;padding-top:8px}
+.pos-home-module .invoice-preview-pair small{grid-column:1/-1}
+@media(max-width:560px){.pos-home-module .invoice-preview-pair{grid-template-columns:1fr;gap:4px}}
+
 @media(max-width:560px){.pos-home-module .next-invoice-preview{grid-template-columns:1fr;gap:4px}.pos-home-module .next-invoice-preview strong{font-size:14px}}
