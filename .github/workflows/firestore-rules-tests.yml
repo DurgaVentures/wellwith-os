@@ -40,3 +40,30 @@ jobs:
       - name: Run Firestore rules tests in Emulator
         working-directory: tests/firestore
         run: npm run test:emulator
+
+  invoice-edit-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java for Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/firestore/package-lock.json
+
+      - name: Install rules test dependencies
+        working-directory: tests/firestore
+        run: npm ci
+
+      - name: Run focused invoice edit rules tests
+        working-directory: tests/firestore
+        run: npm run test:invoice-edit:emulator
