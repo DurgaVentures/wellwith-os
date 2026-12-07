@@ -46,6 +46,7 @@
   let transferExhibition = $state<{ id: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string } | null>(null);
   let transferFinancialYear = $state('');
   let transferPrefix = $state('EX-');
+  let transferStartNumber = $state(0);
   let transferProgress = $state('');
   const selectedStoreSales = $derived(sales.filter(sale => selectedTransferIds.includes(sale.id) && sale.channel === 'store' && sale.status === 'completed'));
   function invoiceFinancialYear(dateValue: string) {
@@ -88,6 +89,7 @@
       const sequenceSnap = await getDoc(doc(db, 'invoiceSequences', sequenceId));
       const lastNumber = sequenceSnap.exists() ? Number(sequenceSnap.data().lastNumber ?? 0) : 0;
       if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error('The Exhibition invoice sequence is invalid. Ask Super Admin to review it.');
+      transferStartNumber = lastNumber;
       const ordered = [...selectedStoreSales].sort((a,b) => (a.saleDate || '').localeCompare(b.saleDate || '') || a.id.localeCompare(b.id));
       transferProgress = ordered.map((sale,index) => sale.invoiceNo + ' → ' + transferPrefix + transferFinancialYear + '/' + String(lastNumber + index + 1).padStart(6,'0')).join('\n');
       showTransferModal = true;
