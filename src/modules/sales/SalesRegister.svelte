@@ -11,7 +11,7 @@
   let { onEditInvoiceInPos = () => {} }: { onEditInvoiceInPos?: (sale: Sale) => void } = $props();
   type Sale = {
     id: string; invoiceNo: string; channel: string; status: string; paymentMode: string;
-    customerName: string; customerMobile: string; customerAddress?: string; customerState?: string; customerStateCode?: string; customerGstin?: string; items: SaleItem[];
+    customerName: string; customerMobile: string; customerId?: string; customerAddress?: string; customerState?: string; customerStateCode?: string; customerGstin?: string; items: SaleItem[];
     subtotal: number; total: number; currency: string; saleDate: string;
     createdAt?: unknown; createdBy: string;
     paymentTerminal?: { provider?: string; integrationStatus?: string; transactionReference?: string; rrn?: string; approvalCode?: string; cardLast4?: string; recordedAt?: unknown; recordedBy?: string };
@@ -166,6 +166,9 @@
           if (auditSnap.exists()) throw new Error(sale.invoiceNo + ': a channel-transfer audit already exists. Manual review is required.');
           const current = saleSnap.data(), sequence = sequenceSnap.data();
           if (current.channel !== 'store' || current.status !== 'completed' || String(current.invoiceNo ?? '') !== sale.invoiceNo) throw new Error(sale.invoiceNo + ': it is no longer an unchanged completed Store invoice.');
+          const customerKey = String(current.customerId ?? '').trim() || ('mobile_' + String(current.customerMobile ?? '').replace(/\\D/g, '').replace(/^91(?=\\d{10}$)/, '').replace(/^0(?=\\d{10}$)/, ''));
+          const customerRef = customerKey && customerKey !== 'mobile_' ? doc(firestore, 'customers', customerKey) : null;
+          const customerSnap = customerRef ? await tx.get(customerRef) : null;
           if (current.lastCreditNoteId || current.lastSalesReturnId || Number(current.creditNoteAmount ?? 0) > 0) throw new Error(sale.invoiceNo + ': payment receipt, return or credit-note adjustments require manual review.');
           if (sequence.series !== 'exhibition' || sequence.financialYear !== transferFinancialYear || !Number.isSafeInteger(Number(sequence.lastNumber)) || Number(sequence.lastNumber) < 0) throw new Error('The Exhibition sequence is invalid. Refresh and retry.');
           const nextNumber = Number(sequence.lastNumber) + 1;
@@ -196,6 +199,20 @@
             stockMovementIds: [], createdAt: serverTimestamp(), createdBy: uid
           });
           tx.update(saleRef, { ...after, lastEditHistoryId: auditRef.id, updatedAt: serverTimestamp(), updatedBy: uid });
+          if (customerRef && customerSnap?.exists()) {
+            const customer = customerSnap.data();
+            const saleTime = current.createdAt && typeof current.createdAt.toMillis === 'function' ? current.createdAt.toMillis() : 0;
+            const lastTime = customer.lastPurchaseAt && typeof customer.lastPurchaseAt.toMillis === 'function' ? customer.lastPurchaseAt.toMillis() : 0;
+            if (!lastTime || (saleTime && saleTime >= lastTime)) {
+              tx.update(customerRef, {
+                lastPurchaseChannel: 'exhibition',
+                lastInvoiceNo: nextInvoiceNo,
+                ...(current.createdAt ? { lastPurchaseAt: current.createdAt } : {}),
+                updatedAt: serverTimestamp(),
+                updatedBy: uid
+              });
+            }
+          }
           tx.update(sequenceRef, { lastNumber: nextNumber, lastInvoiceNo: nextInvoiceNo, lastSaleId: sale.id, updatedAt: serverTimestamp(), updatedBy: uid });
         });
         successful.push(sale.invoiceNo);
