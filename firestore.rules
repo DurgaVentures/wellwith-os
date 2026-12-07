@@ -3486,6 +3486,27 @@ service cloud.firestore {
         && request.resource.data.updatedBy == request.auth.uid
         && (isCrmManagement() || resource.data.assignedToUid == request.auth.uid);
       allow delete: if false;
+
+      match /activities/{activityId} {
+        function parentTaskPath() { return /databases/$(database)/documents/crmTasks/$(taskId); }
+        function canReadTaskActivity() {
+          return isCrmManagement()
+            || (hasAnyRole(['telecaller'])
+              && exists(parentTaskPath())
+              && get(parentTaskPath()).data.assignedToUid == request.auth.uid);
+        }
+        allow read: if canReadTaskActivity();
+        allow create: if canReadTaskActivity()
+          && request.resource.data.keys().hasOnly(['type','outcome','notes','callbackAt','actorUid','actorName','createdAt'])
+          && request.resource.data.type == 'call'
+          && request.resource.data.outcome in ['answered','interested','not_interested','no_answer','busy','switched_off','callback']
+          && request.resource.data.notes is string
+          && request.resource.data.actorUid == request.auth.uid
+          && request.resource.data.actorName is string
+          && request.resource.data.createdAt is timestamp
+          && (!('callbackAt' in request.resource.data) || request.resource.data.callbackAt is timestamp);
+        allow update, delete: if false;
+      }
     }
 
     // ==========================================
