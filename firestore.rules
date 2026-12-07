@@ -2990,7 +2990,9 @@ service cloud.firestore {
       allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid))) || (hasAnyRole(['dispatch']) && (resource == null || (resource.data.leadNo is string && resource.data.leadNo.matches('^PS-'))));
       allow create: if canCreateLead()
         && request.resource.data.leadNo is string
-        && (!request.resource.data.leadNo.matches('^LD-[0-9]+
+        && (!request.resource.data.leadNo.matches('^LD-[0-9]+$') || leadNumberSequenceUnlocked())
+        && validPostSaleTaskLeadCreate()
+        && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.mobile is string
         && request.resource.data.mobile.matches('^[0-9]{10}$')
