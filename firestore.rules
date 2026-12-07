@@ -3459,13 +3459,18 @@ service cloud.firestore {
           && ((sale.channel == 'exhibition'
               && request.resource.data.sourceChannel == 'exhibition'
               && !('deliveredAt' in request.resource.data)
+              && request.resource.data.dueAt >= request.time + duration.value(23, 'h')
+              && request.resource.data.dueAt <= request.time + duration.value(25, 'h')
               && assignedUid == (assignment.get('enabled', false) == true ? assignment.get('defaultAssigneeUid', request.auth.uid) : request.auth.uid))
             || (sale.channel == 'online'
               && request.resource.data.sourceChannel == 'online'
               && dispatchExists && dispatch.status == 'delivered'
               && request.resource.data.deliveredBy == request.auth.uid
               && request.resource.data.deliveredAt is timestamp
+              && request.resource.data.dueAt >= request.time + duration.value(47, 'h')
+              && request.resource.data.dueAt <= request.time + duration.value(49, 'h')
               && assignedUid == (assignment.get('enabled', false) == true ? assignment.get('defaultAssigneeUid', request.auth.uid) : request.auth.uid)));
+      }
       }
       allow read: if canReadTask();
       allow create: if isAllActiveStaff() && validPostSaleTaskCreate();
