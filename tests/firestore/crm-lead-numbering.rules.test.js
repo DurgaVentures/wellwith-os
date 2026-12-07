@@ -48,6 +48,26 @@ function initialSequence(uid) {
 }
 
 describe('Permanent CRM lead numbering', () => {
+  it('allows an active cashier to create a POS-originated follow-up lead assigned to themselves', async () => {
+    const uid = 'cashier_1';
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'users', uid), { role: 'cashier', status: 'active' });
+    });
+    const db = testEnv.authenticatedContext(uid).firestore();
+    const payload = { ...leadPayload(uid, 'POS-INV-2026-000001'), source: 'POS Store', customerId: 'mobile_9876543210', estimatedValue: 305 };
+    await assertSucceeds(setDoc(doc(db, 'leads', 'pos_mobile_9876543210'), payload));
+  });
+
+  it('rejects POS follow-up lead creation when assigned to another staff member', async () => {
+    const uid = 'cashier_1';
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'users', uid), { role: 'cashier', status: 'active' });
+    });
+    const db = testEnv.authenticatedContext(uid).firestore();
+    const payload = { ...leadPayload(uid, 'POS-INV-2026-000001'), source: 'POS Store', assignedToUid: 'telecaller_1' };
+    await assertFails(setDoc(doc(db, 'leads', 'pos_mobile_9876543210'), payload));
+  });
+
   it('allows sequence initialization, number allocation, and first lead creation in the application workflow', async () => {
     const uid = 'owner_1';
     const db = testEnv.authenticatedContext(uid).firestore();
