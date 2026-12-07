@@ -10,6 +10,7 @@
   import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
   import { normalizeIndianMobile, acquisitionChannelForLead } from '../../services/customerIdentity';
   import CrmWorkspaceNav from './components/CrmWorkspaceNav.svelte';
+  import PostSaleTasks from './components/PostSaleTasks.svelte';
 
   type Stage = 'new' | 'contacted' | 'follow_up' | 'converted' | 'lost';
   type CallOutcome = 'answered' | 'no_answer' | 'busy' | 'switched_off' | 'interested' | 'not_interested' | 'callback';
@@ -180,7 +181,7 @@
   let callSaveNotice = $state('');
   let workbenchFilter = $state<'all'|'today'|'overdue'|'upcoming'|'uncontacted'>('all');
   let followUpQueueFilter = $state<'all'|'overdue'|'today'|'upcoming'|'unscheduled'>('all');
-  let crmWorkspaceTab = $state<'leads'|'followups'|'telecaller'|'team'|'manager'|'reports'>('leads');
+  let crmWorkspaceTab = $state<'leads'|'followups'|'post_sale'|'telecaller'|'team'|'manager'|'reports'>('leads');
   let managerQuickFilter = $state<'all'|'open_pipeline'|'new_today'|'converted_today'|'unassigned'>('all');
   let calendarMonth = $state(today().slice(0,7));
   let calendarSelectedDate = $state(today());
@@ -1780,6 +1781,8 @@ Reason: ${reason}`;
         <h1>Leads</h1><p class="muted">Capture enquiries, manage your pipeline and convert prospects.</p>
       {:else if crmWorkspaceTab === 'followups'}
         <h1>Follow-ups</h1><p class="muted">Prioritise callbacks and keep every customer conversation moving.</p>
+      {:else if crmWorkspaceTab === 'post_sale'}
+        <h1>Post-Sale Follow-ups</h1><p class="muted">Invoice-linked customer care after delivered Online orders and Exhibition purchases.</p>
       {:else if crmWorkspaceTab === 'telecaller'}
         <h1>My Workbench</h1><p class="muted">Your calling queue, callbacks and daily execution.</p>
       {:else if crmWorkspaceTab === 'team'}
@@ -1807,6 +1810,9 @@ Reason: ${reason}`;
       showManagement={isManagerView}
       onSelect={(tab) => crmWorkspaceTab = tab}
     />
+  {/if}
+  {#if authorized && !loading && crmWorkspaceTab === 'post_sale'}
+    <PostSaleTasks />
   {/if}
 {/if}
 {#if selectedLead}
