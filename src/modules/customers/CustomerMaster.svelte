@@ -110,11 +110,12 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     if (!db || !auth?.currentUser || !authorized || syncingSales) return;
     syncingSales = true; error = ''; notice = '';
     try {
-      const [salesSnap, customerSnap, transferHistorySnap] = await Promise.all([
+      const [salesSnap, customerSnap] = await Promise.all([
         getDocs(collection(db, 'sales')),
-        getDocs(collection(db, 'customers')),
-        getDocs(collection(db, 'salesEditHistory'))
+        getDocs(collection(db, 'customers'))
       ]);
+      // Invoice-transfer history is restricted to management roles by Firestore rules.
+      const transferHistorySnap = canReconcileChannels ? await getDocs(collection(db, 'salesEditHistory')) : null;
       const existingByMobile = new Map<string, string>();
       for (const d of customerSnap.docs) {
         const v = d.data();
@@ -196,7 +197,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
           if (mobile.length === 10 && !customersByMobile.has(mobile)) customersByMobile.set(mobile, d);
         }
         const transferredCustomerIds = new Set<string>();
-        for (const historyDoc of transferHistorySnap.docs) {
+        for (const historyDoc of transferHistorySnap?.docs ?? []) {
           const h = historyDoc.data();
           if (String(h.transferType ?? '') !== 'store_to_exhibition') continue;
           const saleId = String(h.saleId ?? '');
