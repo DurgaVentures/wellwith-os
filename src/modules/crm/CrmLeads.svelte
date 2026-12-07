@@ -650,12 +650,13 @@
         const leadRef = doc(db, 'leads', `pos_mobile_${mobile}`);
         const alreadyExists = await getDoc(leadRef);
         if (alreadyExists.exists()) { skipped++; existingMobileLeads.add(mobile); continue; }
+        const assignmentRef = doc(db, 'businessSettings', 'crmAssignment');
         await runTransaction(db, async tx => {
           const current = await tx.get(leadRef);
           if (current.exists()) return;
           const uid = auth!.currentUser!.uid;
           const source = data.channel === 'exhibition' ? 'POS Exhibition' : data.channel === 'online' ? 'POS Online' : data.channel === 'b2b' ? 'POS B2B' : 'POS Store';
-          const assignmentSnap = await tx.get(doc(db!, 'businessSettings', 'crmAssignment'));
+          const assignmentSnap = await tx.get(assignmentRef);
           const assignment = assignmentSnap.exists() ? assignmentSnap.data() : {};
           const assignedUid = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid ? assignment.defaultAssigneeUid : uid;
           const assignedName = assignedUid !== uid ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (userName || 'CRM Manager');
