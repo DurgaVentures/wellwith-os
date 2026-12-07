@@ -419,9 +419,6 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   .segment-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
   .profile-grid{grid-template-columns:1fr}
 }
-</style>
-
-
 /* v6.6.6 — compact Customer CRM controls on mobile.
    Keep these selectors page-specific so POS and other modules are unaffected. */
 @media(max-width:650px){
@@ -466,3 +463,4 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     font-size:11px;
   }
 }
+</style>
