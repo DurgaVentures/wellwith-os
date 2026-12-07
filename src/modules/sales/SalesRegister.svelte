@@ -175,8 +175,13 @@
             customerIdRef ? tx.get(customerIdRef) : Promise.resolve(null),
             customerMobileRef && customerMobileRef.id !== customerIdRef?.id ? tx.get(customerMobileRef) : Promise.resolve(null)
           ]);
-          const customerRef = customerIdSnap?.exists() ? customerIdRef : customerMobileRef;
-          const customerSnap = customerIdSnap?.exists() ? customerIdSnap : customerMobileSnap;
+          const idCustomerMobile = customerIdSnap?.exists()
+            ? normalizeIndianMobile(customerIdSnap.data().mobileNormalized ?? customerIdSnap.data().mobile ?? '')
+            : '';
+          const idCustomerMatchesSale = Boolean(customerIdSnap?.exists())
+            && (!customerMobile || !idCustomerMobile || idCustomerMobile === customerMobile);
+          const customerRef = idCustomerMatchesSale ? customerIdRef : customerMobileRef;
+          const customerSnap = idCustomerMatchesSale ? customerIdSnap : customerMobileSnap;
           if (current.lastCreditNoteId || current.lastSalesReturnId || Number(current.creditNoteAmount ?? 0) > 0) throw new Error(sale.invoiceNo + ': payment receipt, return or credit-note adjustments require manual review.');
           if (sequence.series !== 'exhibition' || sequence.financialYear !== transferFinancialYear || !Number.isSafeInteger(Number(sequence.lastNumber)) || Number(sequence.lastNumber) < 0) throw new Error('The Exhibition sequence is invalid. Refresh and retry.');
           const nextNumber = Number(sequence.lastNumber) + 1;
