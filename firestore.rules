@@ -2982,6 +2982,7 @@ service cloud.firestore {
         && request.resource.data.customerType in ['retail', 'b2b', 'online']
         && request.resource.data.estimatedValue is number
         && request.resource.data.estimatedValue >= 0
+        && (!request.resource.data.leadNo.matches('^PS-') || (request.resource.data.postSaleTaskStatus == 'pending' && request.resource.data.postSaleDueAt is timestamp))
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.updatedBy == request.auth.uid
         && request.resource.data.keys().hasOnly([
@@ -3053,6 +3054,8 @@ service cloud.firestore {
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedBy == request.auth.uid
+        && (!('postSaleTaskStatus' in request.resource.data) || request.resource.data.postSaleTaskStatus in ['pending','completed'])
+        && (!('postSaleDueAt' in request.resource.data) || request.resource.data.postSaleDueAt is timestamp)
         && (canManageAllLeads() || request.resource.data.assignedToUid == resource.data.get('assignedToUid', ''))
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
