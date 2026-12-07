@@ -75,8 +75,32 @@
       ]);
       const active = eventsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
         .filter((event: Record<string, any>) => event.status === 'active' && String(event.startDate ?? '') <= todayIndia && String(event.endDate ?? '') >= todayIndia);
-      if (active.length !== 1) throw new Error(active.length ? 'More than one exhibition is active today. Close the incorrect event before transferring invoices.' : 'No active exhibition is configured for today. Activate the correct exhibition first.');
-      const event = active[0] as Record<string, any>;
+      if (active.length > 1) throw new Error('More than one exhibition is active today. Close the incorrect event before transferring invoices.');
+      let event: Record<string, any>;
+      if (active.length === 1) {
+        event = active[0] as Record<string, any>;
+      } else {
+        // Match POS behaviour: when no exhibitionEvents record is active, use the
+        // legacy Settings > Exhibition configuration stored in businessSettings/invoice.
+        const cfg = settingsSnap.exists() ? settingsSnap.data() : {};
+        const legacy = cfg.activeExhibition && typeof cfg.activeExhibition === 'object'
+          ? cfg.activeExhibition as Record<string, any> : null;
+        const startDate = String(legacy?.startDate ?? '');
+        const endDate = String(legacy?.endDate ?? '');
+        if (legacy?.enabled !== true || !startDate || !endDate || todayIndia < startDate || todayIndia > endDate) {
+          throw new Error('No active exhibition is configured for today. Check Settings > Exhibition and ensure it is enabled and today is within its dates.');
+        }
+        event = {
+          id: 'settings_active_exhibition',
+          eventName: legacy.name,
+          venue: legacy.venue,
+          city: legacy.city,
+          state: legacy.state,
+          pincode: legacy.pincode,
+          startDate,
+          endDate
+        };
+      }
       if (!String(event.eventName ?? '').trim() || !String(event.state ?? '').trim()) throw new Error('The active exhibition is missing its name or state. Complete the exhibition details first.');
       const years = [...new Set(selectedStoreSales.map(sale => invoiceFinancialYear(sale.saleDate)))];
       if (years.length !== 1) throw new Error('Selected invoices belong to different financial years. Transfer them in separate batches.');
