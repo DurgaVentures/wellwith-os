@@ -149,3 +149,24 @@
   .inventory-module .form-hint, .inventory-module .count-guidance, .inventory-module .table-footer{font-size:9px;line-height:1.35}
   .inventory-module .inventory-note{padding:9px}.inventory-module .inventory-note p{font-size:9px;line-height:1.4}
 }
+
+
+/* v6.7.0 — compact, button-led inventory workspace */
+.inventory-module .inventory-heading{align-items:flex-start;flex-direction:column;gap:8px;margin-bottom:10px}
+.inventory-module .inventory-heading>div:first-child p:last-child{margin:4px 0 0;font-size:11px;line-height:1.4}
+.inventory-module .inventory-nav{display:flex;align-items:center;gap:6px;width:100%;max-width:100%;overflow-x:auto;overflow-y:hidden;padding:2px 0 8px;margin:0 0 10px;white-space:nowrap;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.inventory-module .inventory-nav button{flex:0 0 auto;border:1px solid var(--line);border-radius:7px;background:#fff;color:#425348;padding:7px 10px;min-height:32px;font-size:10px;font-weight:600;cursor:pointer}
+.inventory-module .inventory-nav button.active{background:#eaf2eb;border-color:#6d9a7a;color:#24583b;box-shadow:inset 0 0 0 1px #6d9a7a}
+.inventory-module .inventory-nav button:disabled{opacity:.45;cursor:not-allowed}
+.inventory-module .inventory-metrics{gap:7px;margin-bottom:10px}
+.inventory-module .inventory-metrics>div{padding:9px;border-radius:8px;min-width:0}
+.inventory-module .inventory-metrics strong{font-size:17px;margin-top:5px}
+.inventory-module .inventory-audit-panel,.inventory-module .rto-reconcile-panel{margin:0 0 10px;padding:12px}
+@media(max-width:650px){
+ .inventory-module .inventory-nav{gap:5px;margin-bottom:8px;padding-bottom:7px}
+ .inventory-module .inventory-nav button{padding:7px 9px;min-height:32px;font-size:10px}
+ .inventory-module .inventory-heading h1{font-size:20px}
+ .inventory-module .inventory-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ .inventory-module .inventory-metrics>div{padding:8px}
+ .inventory-module .inventory-metrics strong{font-size:16px}
+}
