@@ -21,6 +21,15 @@
   let suppliers = $state<SupplierOption[]>([]);
   let batches = $state<Batch[]>([]);
   let movements = $state<Movement[]>([]);
+  let intelligenceSales = $state<IntelligenceSale[]>([]);
+  let intelligencePurchases = $state<IntelligencePurchase[]>([]);
+  let intelligenceLoaded = $state(false);
+  let intelligenceLoading = $state(false);
+  let intelligenceError = $state('');
+  type IntelligenceSaleItem = { productId?:string; quantity?:number; stockQuantity?:number; saleUnit?:string; piecesPerPack?:number };
+  type IntelligenceSale = { id:string; saleDate:string; status:string; items:IntelligenceSaleItem[] };
+  type IntelligencePurchaseItem = { productId?:string; unitCost?:number; quantity?:number };
+  type IntelligencePurchase = { id:string; invoiceDate:string; supplierId:string; supplierName:string; status:string; items:IntelligencePurchaseItem[] };
   type PosStockProjection = { id:string; productId:string; batchNo:string; remainingQty:number; status:string };
   let posStockProjection = $state<PosStockProjection[]>([]);
   type RtoOrder = { id:string; saleId:string; invoiceNo:string; recipientName:string; rtoReason:string; rtoStatus:string; rtoReceivedCondition:string; rtoStockDisposition:string };
@@ -104,6 +113,11 @@
     const matchesTerm = !term || [m.productName,m.sku,m.batchNo,m.referenceNo,m.note,m.createdBy].some(v => v.toLowerCase().includes(term));
     return matchesTerm && (movementTypeFilter === 'all' || m.type === movementTypeFilter);
   }).slice(0, 250));
+  function dateBeforeDays(days:number) {
+    const date=new Date(`${today}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate()-days);
+    return date.toISOString().slice(0,10);
+  }
   function daysSince(dateValue: string) {
     if (!dateValue) return null;
     const parsed = new Date(`${dateValue}T00:00:00`);
@@ -137,6 +151,101 @@
   const expiredStockUnits = $derived(batches.filter(b => b.remainingQty > 0 && b.expiryDate && b.expiryDate < today).reduce((sum,b) => sum + b.remainingQty,0));
   const expiring30Units = $derived(batches.filter(b => b.remainingQty > 0 && b.expiryDate && b.expiryDate >= today && b.expiryDate <= new Date(Date.now()+30*86400000).toISOString().slice(0,10)).reduce((sum,b) => sum + b.remainingQty,0));
   const aged90Units = $derived(batches.filter(b => b.remainingQty > 0 && (daysSince(b.receivedDate) ?? -1) > 90).reduce((sum,b) => sum + b.remainingQty,0));
+  const salesDemandByProduct = $derived.by(() => {
+    const from30 = dateBeforeDays(30), from90 = dateBeforeDays(90);
+    const totals = new Map<string,{gross30:number;gross90:number;returned30:number;returned90:number;lastSaleDate:string}>();
+    for (const sale of intelligenceSales) {
+      if (String(sale.status).toLowerCase() !== 'completed' || !sale.saleDate || sale.saleDate < from90 || sale.saleDate > today) continue;
+      for (const item of sale.items ?? []) {
+        const productId = String(item.productId ?? '');
+        const quantity = Number(item.stockQuantity ?? (Number(item.quantity ?? 0) * (item.saleUnit === 'piece' ? 1 / Math.max(1,Number(item.piecesPerPack ?? 1)) : 1)));
+        if (!productId || !Number.isFinite(quantity) || quantity <= 0) continue;
+        const row = totals.get(productId) ?? {gross30:0,gross90:0,returned30:0,returned90:0,lastSaleDate:''};
+        row.gross90 += quantity;
+        if (sale.saleDate >= from30) row.gross30 += quantity;
+        if (sale.saleDate > row.lastSaleDate) row.lastSaleDate = sale.saleDate;
+        totals.set(productId,row);
+      }
+    }
+    for (const movement of movements) {
+      if (!['customer_return_in','customer_return_quarantine'].includes(movement.type) || !movement.movementDate || movement.movementDate < from90 || movement.movementDate > today) continue;
+      const productId = String(movement.productId ?? '');
+      const quantity = Number(movement.quantity ?? 0);
+      if (!productId || !Number.isFinite(quantity) || quantity <= 0) continue;
+      const row = totals.get(productId) ?? {gross30:0,gross90:0,returned30:0,returned90:0,lastSaleDate:''};
+      row.returned90 += quantity;
+      if (movement.movementDate >= from30) row.returned30 += quantity;
+      totals.set(productId,row);
+    }
+    return totals;
+  });
+  const salesVelocityRows = $derived.by(() => products.map(product => {
+    const totals = salesDemandByProduct.get(product.id) ?? {gross30:0,gross90:0,returned30:0,returned90:0,lastSaleDate:''};
+    const sold30 = Math.max(0,totals.gross30-totals.returned30);
+    const sold90 = Math.max(0,totals.gross90-totals.returned90);
+    const dailyVelocity = sold90/90;
+    const available = availableForReorder(product.id);
+    const targetStock = Math.max(Math.max(0,product.reorderLevel),dailyVelocity*30);
+    return {
+      ...product, sold30, sold90, dailyVelocity, available,
+      daysCover:dailyVelocity>0 ? available/dailyVelocity : null,
+      recommendedQty:Math.max(0,Math.ceil(targetStock-available)),
+      lastSaleDate:totals.lastSaleDate
+    };
+  }).filter(row => row.sold90>0 || (row.reorderLevel>0 && row.available<=row.reorderLevel))
+    .sort((a,b) => (a.daysCover ?? 999999)-(b.daysCover ?? 999999) || b.sold90-a.sold90)
+    .slice(0,30));
+  const deadStockRows = $derived.by(() => products.map(product => {
+    const totals = salesDemandByProduct.get(product.id) ?? {gross30:0,gross90:0,returned30:0,returned90:0,lastSaleDate:''};
+    const agedBatches = batches.filter(batch => batch.productId===product.id && batch.remainingQty>0 && (daysSince(batch.receivedDate) ?? -1)>90);
+    const agedUnits = agedBatches.reduce((sum,batch)=>sum+batch.remainingQty,0);
+    const agedValue = agedBatches.reduce((sum,batch)=>sum+batch.remainingQty*batch.unitCost,0);
+    return {id:product.id,name:product.name,sku:product.sku,unit:product.unit,agedUnits,agedValue,lastSaleDate:totals.lastSaleDate};
+  }).filter(row => row.agedUnits>0 && (salesDemandByProduct.get(row.id)?.gross90 ?? 0)===0)
+    .sort((a,b)=>b.agedValue-a.agedValue));
+  const purchaseCostTrendRows = $derived.by(() => {
+    const cutoff = dateBeforeDays(365);
+    const grouped = new Map<string,Batch[]>();
+    for (const batch of batches) {
+      if (!batch.productId || !batch.receivedDate || batch.receivedDate<cutoff || !(batch.unitCost>0)) continue;
+      const rows=grouped.get(batch.productId) ?? [];
+      rows.push(batch); grouped.set(batch.productId,rows);
+    }
+    return products.flatMap(product => {
+      const rows=(grouped.get(product.id) ?? []).sort((a,b)=>b.receivedDate.localeCompare(a.receivedDate));
+      if (rows.length<2) return [];
+      const latest=rows[0], previous=rows[1];
+      const change=latest.unitCost-previous.unitCost;
+      return [{id:product.id,name:product.name,sku:product.sku,latestCost:latest.unitCost,previousCost:previous.unitCost,change,changePct:previous.unitCost>0?change/previous.unitCost*100:0,latestDate:latest.receivedDate,latestSupplier:latest.supplier||'Not recorded',latestBatch:latest.batchNo,previousDate:previous.receivedDate}];
+    }).sort((a,b)=>Math.abs(b.changePct)-Math.abs(a.changePct));
+  });
+  const supplierPriceComparisonRows = $derived.by(() => {
+    const cutoff=dateBeforeDays(365);
+    const grouped=new Map<string,Map<string,{supplierId:string;supplierName:string;unitCost:number;invoiceDate:string;invoiceNo:string}>>();
+    for (const invoice of intelligencePurchases) {
+      if (invoice.status!=='active' || !invoice.invoiceDate || invoice.invoiceDate<cutoff) continue;
+      for (const item of invoice.items ?? []) {
+        const productId=String(item.productId??'');
+        const unitCost=Number(item.unitCost??0);
+        const supplierId=String(invoice.supplierId||invoice.supplierName||'');
+        if(!productId||!supplierId||!Number.isFinite(unitCost)||unitCost<=0) continue;
+        const suppliersForProduct=grouped.get(productId)??new Map();
+        const existing=suppliersForProduct.get(supplierId);
+        if(!existing||invoice.invoiceDate>existing.invoiceDate) suppliersForProduct.set(supplierId,{supplierId,supplierName:invoice.supplierName||'Supplier',unitCost,invoiceDate:invoice.invoiceDate,invoiceNo:invoice.id});
+        grouped.set(productId,suppliersForProduct);
+      }
+    }
+    return products.flatMap(product=>{
+      const entries=[...(grouped.get(product.id)?.values()??[])].sort((a,b)=>a.unitCost-b.unitCost);
+      if(entries.length<2) return [];
+      const low=entries[0], high=entries[entries.length-1];
+      return [{id:product.id,name:product.name,sku:product.sku,low,high,supplierCount:entries.length,spread:high.unitCost-low.unitCost,spreadPct:low.unitCost>0?(high.unitCost-low.unitCost)/low.unitCost*100:0,entries}];
+    }).sort((a,b)=>b.spreadPct-a.spreadPct);
+  });
+  const intelligenceMoney=(value:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(Number.isFinite(value)?value:0);
+  const deadStockValue=$derived(deadStockRows.reduce((sum,row)=>sum+row.agedValue,0));
+  const velocityProductsAtRisk=$derived(salesVelocityRows.filter(row=>row.daysCover!==null&&row.daysCover<=14).length);
+
   const filtered = $derived(batches.filter(b => {
     const term = search.trim().toLowerCase();
     const matches = !term || [b.productName,b.sku,b.batchNo,b.supplier,b.referenceNo].some(v => v.toLowerCase().includes(term));
@@ -325,6 +434,31 @@
       selectedRto=null; await loadData();
     } catch(e){error=e instanceof Error?e.message:'Unable to reconcile RTO stock.';}
     finally{rtoSaving=false;}
+  }
+
+
+  async function loadStockIntelligence(force=false) {
+    setInventoryPanel('intelligence');
+    if (intelligenceLoading || (intelligenceLoaded && !force)) return;
+    if (!db || !auth?.currentUser) { intelligenceError='Sign in before loading inventory intelligence.'; return; }
+    if (!['super_admin','owner','manager','inventory_manager','accounts'].includes(currentRole)) {
+      intelligenceError='Your role can view stock availability but cannot access sales and purchase-cost intelligence.';
+      return;
+    }
+    intelligenceLoading=true; intelligenceError='';
+    try {
+      const [salesSnap,purchaseSnap]=await Promise.all([
+        getDocs(query(collection(db!,'sales'),where('saleDate','>=',dateBeforeDays(90)))),
+        getDocs(query(collection(db!,'purchaseInvoices'),where('invoiceDate','>=',dateBeforeDays(365))))
+      ]);
+      intelligenceSales=salesSnap.docs.map(d=>{const v=d.data();return{id:d.id,saleDate:String(v.saleDate??''),status:String(v.status??''),items:Array.isArray(v.items)?v.items as IntelligenceSaleItem[]:[]};});
+      intelligencePurchases=purchaseSnap.docs.map(d=>{const v=d.data();return{id:d.id,invoiceDate:String(v.invoiceDate??''),supplierId:String(v.supplierId??''),supplierName:String(v.supplierName??''),status:String(v.status??''),items:Array.isArray(v.items)?v.items as IntelligencePurchaseItem[]:[]};});
+      intelligenceLoaded=true;
+    } catch (loadError) {
+      intelligenceError=loadError instanceof Error?loadError.message:'Unable to load sales and purchase history for inventory intelligence.';
+    } finally {
+      intelligenceLoading=false;
+    }
   }
 
   function setInventoryPanel(panel: string) {
@@ -549,6 +683,9 @@
       <button class:active={activeInventoryPanel==='receive'} onclick={openReceive} disabled={!authorized || products.length===0}>＋ Receive</button>
       <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0}>− Issue</button>
       <button class:active={activeInventoryPanel==='reorder'} onclick={()=>toggleInventoryPanel('reorder')}>Reorder</button>
+      {#if ['super_admin','owner','manager','inventory_manager','accounts'].includes(currentRole)}
+        <button class:active={activeInventoryPanel==='intelligence'} onclick={()=>void loadStockIntelligence()} disabled={!authorized || loading}>Intelligence</button>
+      {/if}
       <button class:active={activeInventoryPanel==='expiry'} onclick={()=>toggleInventoryPanel('expiry')}>Expiry & ageing</button>
       <button class:active={activeInventoryPanel==='history'} onclick={()=>toggleInventoryPanel('history')}>History</button>
       <button class:active={activeInventoryPanel==='count'} onclick={startPhysicalCount}>Stock count</button>
@@ -622,8 +759,85 @@
         {/each}
       </tbody></table></div>
     {/if}
+
     <div class="table-footer">Uses active batch quantities and excludes expired stock. This view does not create purchase orders or change inventory.</div>
   </section>
+{/if}
+
+{#if activeInventoryPanel==='intelligence' && authorized && !isReadOnlyStockViewer}
+<section class="panel intelligence-panel">
+  <div class="panel-title">
+    <div><h2>Inventory & purchase intelligence</h2><p>Read-only analysis of completed sales, customer-return movements, stock batches and recorded purchase invoices.</p></div>
+    <div class="intelligence-actions"><button class="secondary-action" onclick={()=>void loadStockIntelligence(true)} disabled={intelligenceLoading}>{intelligenceLoading?'Refreshing…':'Refresh data'}</button><button class="text-button" onclick={()=>setInventoryPanel('')}>Close</button></div>
+  </div>
+  {#if intelligenceLoading}
+    <div class="empty-state">Loading the last 90 days of completed sales and 12 months of purchase-cost history…</div>
+  {:else if intelligenceError}
+    <div class="message error-message">{intelligenceError}</div>
+  {:else if !intelligenceLoaded}
+    <div class="empty-state">Select Refresh data to load sales and purchase history.</div>
+  {:else}
+    <div class="intelligence-summary">
+      <div><span>Products with ≤14 days' cover</span><strong>{velocityProductsAtRisk}</strong></div>
+      <div><span>90-day net units sold</span><strong>{Math.round(salesVelocityRows.reduce((sum,row)=>sum+row.sold90,0)*100)/100}</strong></div>
+      <div><span>Aged dead-stock value</span><strong>{intelligenceMoney(deadStockValue)}</strong></div>
+      <div><span>Products with supplier comparisons</span><strong>{supplierPriceComparisonRows.length}</strong></div>
+    </div>
+
+    <section class="intelligence-section">
+      <div class="intelligence-section-head"><div><h3>Sales velocity & reorder recommendations</h3><p>90-day average daily demand; suggested quantity targets the greater of the configured reorder level or 30 days of demand.</p></div><span>30 / 90 days</span></div>
+      {#if salesVelocityRows.length===0}
+        <div class="empty-state">No recent sales or configured reorder exceptions were found.</div>
+      {:else}
+        <div class="table-wrap"><table><thead><tr><th>Product</th><th>Sold · 30d</th><th>Sold · 90d</th><th>Available</th><th>Days of cover</th><th>Suggested top-up</th></tr></thead><tbody>
+          {#each salesVelocityRows as row (row.id)}
+            <tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{Math.round(row.sold30*100)/100}</td><td>{Math.round(row.sold90*100)/100}</td><td>{row.available} {row.unit}</td><td>{row.daysCover===null?'No recent demand':Math.round(row.daysCover*10)/10+' days'}</td><td><strong>{row.recommendedQty} {row.unit}</strong></td></tr>
+          {/each}
+        </tbody></table></div>
+      {/if}
+    </section>
+
+    <section class="intelligence-section">
+      <div class="intelligence-section-head"><div><h3>Dead-stock watch</h3><p>Stock received over 90 days ago with no recorded completed sale for that product in the last 90 days. Value uses remaining batch quantity × recorded unit cost.</p></div><span>{deadStockRows.length} products</span></div>
+      {#if deadStockRows.length===0}
+        <div class="empty-state">No aged stock without recent sales was identified.</div>
+      {:else}
+        <div class="table-wrap"><table><thead><tr><th>Product</th><th>Aged stock</th><th>Stock value at cost</th><th>Last sale</th></tr></thead><tbody>
+          {#each deadStockRows as row (row.id)}
+            <tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.agedUnits} {row.unit}</td><td><strong>{intelligenceMoney(row.agedValue)}</strong></td><td>{row.lastSaleDate||'No sale in 90 days'}</td></tr>
+          {/each}
+        </tbody></table></div>
+      {/if}
+    </section>
+
+    <section class="intelligence-section">
+      <div class="intelligence-section-head"><div><h3>Batch-wise purchase-cost trend</h3><p>Latest two recorded batch unit costs received within the last 12 months. This is a historical comparison, not a price recommendation.</p></div><span>{purchaseCostTrendRows.length} products</span></div>
+      {#if purchaseCostTrendRows.length===0}
+        <div class="empty-state">At least two recorded batch costs per product are needed to show a trend.</div>
+      {:else}
+        <div class="table-wrap"><table><thead><tr><th>Product</th><th>Previous cost</th><th>Latest cost</th><th>Change</th><th>Latest batch / supplier</th><th>Received</th></tr></thead><tbody>
+          {#each purchaseCostTrendRows as row (row.id)}
+            <tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{intelligenceMoney(row.previousCost)}</td><td>{intelligenceMoney(row.latestCost)}</td><td class:cost-up={row.change>0} class:cost-down={row.change<0}>{row.change>0?'+':''}{intelligenceMoney(row.change)} ({row.changePct>0?'+':''}{row.changePct.toFixed(1)}%)</td><td>{row.latestBatch||'—'}<small>{row.latestSupplier}</small></td><td>{row.latestDate}</td></tr>
+          {/each}
+        </tbody></table></div>
+      {/if}
+    </section>
+
+    <section class="intelligence-section">
+      <div class="intelligence-section-head"><div><h3>Supplier price comparison</h3><p>Latest recorded purchase-invoice unit cost per supplier, for each product, over the last 12 months.</p></div><span>{supplierPriceComparisonRows.length} products</span></div>
+      {#if supplierPriceComparisonRows.length===0}
+        <div class="empty-state">No products have purchase invoices from at least two suppliers in the last 12 months.</div>
+      {:else}
+        <div class="table-wrap"><table><thead><tr><th>Product</th><th>Lowest supplier cost</th><th>Highest supplier cost</th><th>Price spread</th><th>Suppliers compared</th></tr></thead><tbody>
+          {#each supplierPriceComparisonRows as row (row.id)}
+            <tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.low.supplierName}<small>{intelligenceMoney(row.low.unitCost)} · {row.low.invoiceDate}</small></td><td>{row.high.supplierName}<small>{intelligenceMoney(row.high.unitCost)} · {row.high.invoiceDate}</small></td><td>{intelligenceMoney(row.spread)}<small>{row.spreadPct.toFixed(1)}% above lowest</small></td><td>{row.supplierCount}</td></tr>
+          {/each}
+        </tbody></table></div>
+      {/if}
+    </section>
+    <p class="intelligence-footnote">Sales velocity subtracts recorded customer returns (restocked and quarantined) within the same period. Purchase-cost comparisons use the unit costs recorded on batch and purchase-invoice lines. No stock, invoice, supplier or purchase-order records are changed by this report.</p>
+  {/if}
+</section>
 {/if}
 
 {#if showStockCount}
