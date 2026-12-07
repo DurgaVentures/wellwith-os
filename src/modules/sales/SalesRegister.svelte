@@ -42,13 +42,12 @@
   let transferringInvoices = $state(false);
   let transferError = $state('');
   let transferNotice = $state('');
-  let transferReason = 'Corrected sales channel: exhibition sale was mistakenly billed as store sale.';
-  let transferExhibition: { id: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string } | null = null;
-  let transferFinancialYear = '';
-  let transferPrefix = 'EX-';
-  let transferProgress = '';
+  let transferReason = $state('Corrected sales channel: exhibition sale was mistakenly billed as store sale.');
+  let transferExhibition = $state<{ id: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string } | null>(null);
+  let transferFinancialYear = $state('');
+  let transferPrefix = $state('EX-');
+  let transferProgress = $state('');
   const selectedStoreSales = $derived(sales.filter(sale => selectedTransferIds.includes(sale.id) && sale.channel === 'store' && sale.status === 'completed'));
-  const eligibleStoreSales = $derived(filteredSales.filter(sale => sale.channel === 'store' && sale.status === 'completed'));
   function invoiceFinancialYear(dateValue: string) {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(dateValue) ? new Date(dateValue + 'T12:00:00+05:30') : new Date();
     const year = date.getFullYear(), month = date.getMonth() + 1;
@@ -100,6 +99,8 @@
     if (!db || !auth?.currentUser || !canEditInvoices || transferringInvoices || !transferExhibition || selectedStoreSales.length === 0) return;
     if (transferReason.trim().length < 8) { transferError = 'Enter a correction reason of at least 8 characters.'; return; }
     const firestore = db, uid = auth.currentUser.uid;
+    const exhibition = transferExhibition;
+    if (!exhibition) { transferError = 'Select an active exhibition before transferring invoices.'; return; }
     const ordered = [...selectedStoreSales].sort((a,b) => (a.saleDate || '').localeCompare(b.saleDate || '') || a.id.localeCompare(b.id));
     const sequenceId = 'exhibition_' + transferFinancialYear.replace('-', '_');
     const sequenceRef = doc(firestore, 'invoiceSequences', sequenceId);
@@ -130,14 +131,15 @@
           if (current.lastReceiptId || current.lastCreditNoteId || current.lastSalesReturnId || Number(current.creditNoteAmount ?? 0) > 0) throw new Error(sale.invoiceNo + ': payment receipt, return or credit-note adjustments require manual review.');
           if (sequence.series !== 'exhibition' || sequence.financialYear !== transferFinancialYear || !Number.isSafeInteger(Number(sequence.lastNumber)) || Number(sequence.lastNumber) < 0) throw new Error('The Exhibition sequence is invalid. Refresh and retry.');
           const nextNumber = Number(sequence.lastNumber) + 1;
+          if (nextNumber !== transferStartNumber + index + 1) throw new Error('The Exhibition sequence changed after preview. Reopen the transfer preview and confirm the updated numbers.');
           const nextInvoiceNo = transferPrefix + transferFinancialYear + '/' + String(nextNumber).padStart(6,'0');
           const after = {
             channel: 'exhibition', transactionChannel: 'exhibition',
             invoiceNo: nextInvoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextNumber,
-            exhibitionId: transferExhibition.id, exhibitionName: transferExhibition.name,
-            exhibitionVenue: transferExhibition.venue, exhibitionCity: transferExhibition.city,
-            exhibitionState: transferExhibition.state, exhibitionPincode: transferExhibition.pincode,
-            exhibitionStartDate: transferExhibition.startDate, exhibitionEndDate: transferExhibition.endDate,
+            exhibitionId: exhibition.id, exhibitionName: exhibition.name,
+            exhibitionVenue: exhibition.venue, exhibitionCity: exhibition.city,
+            exhibitionState: exhibition.state, exhibitionPincode: exhibition.pincode,
+            exhibitionStartDate: exhibition.startDate, exhibitionEndDate: exhibition.endDate,
             lastChannelTransferAuditId: sale.id
           };
           tx.set(auditRef, {
@@ -147,7 +149,7 @@
             originalSequenceId: String(current.invoiceSequenceId ?? ''),
             originalSequenceNumber: Number(current.invoiceSequenceNumber ?? 0),
             newSequenceId: sequenceId, newSequenceNumber: nextNumber,
-            exhibitionId: transferExhibition.id, exhibitionName: transferExhibition.name,
+            exhibitionId: exhibition.id, exhibitionName: exhibition.name,
             reason: transferReason.trim(), before: {
               invoiceNo: String(current.invoiceNo), channel: String(current.channel),
               invoiceSequenceId: String(current.invoiceSequenceId ?? ''),
@@ -196,6 +198,7 @@
     const matchesTo = !toDate || date <= toDate;
     return matchesSearch && matchesChannel && matchesPayment && matchesStatus && matchesFrom && matchesTo;
   }));
+  const eligibleStoreSales = $derived(filteredSales.filter(sale => sale.channel === 'store' && sale.status === 'completed'));
   const totalSales = $derived(filteredSales.reduce((sum, sale) => sum + Number(sale.total ?? sale.subtotal ?? 0), 0));
   const totalUnits = $derived(filteredSales.reduce((sum, sale) => sum + sale.items.reduce((n, item) => n + Number(item.quantity ?? 0), 0), 0));
   const completedCount = $derived(filteredSales.filter(sale => sale.status === 'completed').length);
@@ -568,7 +571,6 @@
   }
 
   .invoice-edit-toolbar{
-  .bulk-transfer-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 12px;margin-bottom:12px;border:1px solid #dfe8df;border-radius:9px;background:#f8fbf8;font-size:11px;color:#526458}.bulk-transfer-toolbar label{display:flex;align-items:center;gap:7px}.bulk-transfer-toolbar span{font-weight:700}.bulk-transfer-toolbar button{margin-left:auto}.sr-transfer-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px 0}.sr-transfer-summary span,.sr-transfer-summary strong{display:block}.sr-transfer-summary span{font-size:10px;color:#849087;margin-bottom:4px}.sr-transfer-summary strong{font-size:12px;color:#2c3b31}.sr-transfer-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid #e4eae4;border-radius:8px;background:#f8faf7;font:11px/1.8 ui-monospace,monospace;color:#344239}.sr-transfer-warning{padding:11px;border-radius:8px;background:#fff6e9;color:#76521e;font-size:10px;line-height:1.5}.sr-transfer-dialog{max-width:680px}.sr-mobile-sale-wrap{display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid #edf0ec}.sr-mobile-sale-wrap .sr-mobile-sale-row{border-bottom:0}
 display:flex;justify-content:flex-end;margin:10px 0}
   .invoice-edit-button,.invoice-edit-save{border:1px solid #315d45;border-radius:8px;background:#315d45;color:#fff;padding:9px 13px;font-size:12px;font-weight:700}
   .invoice-edit-form{display:grid;gap:12px;padding:12px;border:1px solid #dfe8df;border-radius:11px;background:#fbfdfb}
@@ -581,4 +583,6 @@ display:flex;justify-content:flex-end;margin:10px 0}
   .invoice-edit-line>strong{font-size:11px}.invoice-edit-line small{color:#879188;font-weight:400}
   .invoice-edit-warning{display:grid;gap:4px;padding:10px;border-radius:8px;background:#fff6e9;color:#76521e;font-size:10px;line-height:1.45}
   .invoice-edit-actions{display:flex;justify-content:flex-end;gap:8px}
+  .bulk-transfer-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 12px;margin-bottom:12px;border:1px solid #dfe8df;border-radius:9px;background:#f8fbf8;font-size:11px;color:#526458}.bulk-transfer-toolbar label{display:flex;align-items:center;gap:7px}.bulk-transfer-toolbar span{font-weight:700}.bulk-transfer-toolbar button{margin-left:auto}.sr-transfer-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px 0}.sr-transfer-summary span,.sr-transfer-summary strong{display:block}.sr-transfer-summary span{font-size:10px;color:#849087;margin-bottom:4px}.sr-transfer-summary strong{font-size:12px;color:#2c3b31}.sr-transfer-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid #e4eae4;border-radius:8px;background:#f8faf7;font:11px/1.8 ui-monospace,monospace;color:#344239}.sr-transfer-warning{padding:11px;border-radius:8px;background:#fff6e9;color:#76521e;font-size:10px;line-height:1.5}.sr-transfer-dialog{max-width:680px}.sr-mobile-sale-wrap{display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid #edf0ec}.sr-mobile-sale-wrap .sr-mobile-sale-row{border-bottom:0}
+
 </style>
