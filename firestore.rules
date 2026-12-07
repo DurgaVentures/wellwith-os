@@ -52,31 +52,6 @@ service cloud.firestore {
         && a <= b + 0.01;
     }
 
-    function validStaffRole(role) {
-      return role in [
-        'owner',
-        'manager',
-        'cashier',
-        'inventory_manager',
-        'accounts',
-        'dispatch',
-        'hr',
-        'marketing',
-        'telecaller'
-      ];
-    }
-
-    function matchingUserAudit(userId, auditId, action) {
-      let auditPath = /databases/$(database)/documents/auditLogs/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
-      return auditExists
-        && audit.entityType == 'user'
-        && audit.entityId == userId
-        && audit.action == action
-        && audit.actorUid == request.auth.uid;
-    }
-
 
     // Shared invoice-deletion checks keep the append-only audit and exact stock
     // reversal guarantees consistent without duplicating expensive document lookups.
@@ -94,23 +69,6 @@ service cloud.firestore {
         && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
     }
 
-    function validSalesDeletionAudit(saleId, saleData) {
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
-      let auditExists = existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
-      return auditExists && validSalesDeletionAuditRecord(saleId, saleData, audit);
-    }
-
-    function validSalesDeletionAuditCreate(saleId) {
-      let salePath = /databases/$(database)/documents/sales/$(saleId);
-      let saleExists = exists(salePath);
-      let sale = saleExists ? get(salePath).data : {};
-      return isSuperAdmin()
-        && saleExists
-        && !existsAfter(salePath)
-        && validSalesDeletionAuditRecord(saleId, sale, request.resource.data);
-    }
-
     function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
       let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
       let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
@@ -120,26 +78,6 @@ service cloud.firestore {
         && audit.invoiceNo == invoiceNo
         && audit.sourceMovementIds.hasAny([sourceMovementId])
         && audit.reversalMovementIds.hasAny([movementId]);
-    }
-
-    function validInvoiceDeleteReversalMovement(movementId) {
-      let movement = request.resource.data;
-      let sourcePath = /databases/$(database)/documents/inventoryMovements/$(movement.reversalOfMovementId is string ? movement.reversalOfMovementId : '__missing__');
-      let sourceExists = movement.reversalOfMovementId is string && exists(sourcePath);
-      let source = sourceExists ? get(sourcePath).data : {};
-      return isSuperAdmin()
-        && movement.type == 'invoice_delete_reversal'
-        && movement.sourceType == 'invoice_delete'
-        && movement.deletionAuditId is string
-        && movement.sourceId == movement.deletionAuditId
-        && sourceExists
-        && source.type == 'sales_out'
-        && source.sourceId == movement.sourceId
-        && source.batchId == movement.batchId
-        && source.quantity == movement.quantity
-        && source.referenceNo == movement.referenceNo
-        && validInvoiceDeletionReversalAudit(movement.deletionAuditId, movement.sourceId, movementId, movement.reversalOfMovementId, movement.referenceNo)
-        && movement.createdBy == request.auth.uid;
     }
 
     function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
@@ -176,6 +114,22 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
+      // Profile-only validation stays scoped to user documents.
+      function validStaffRole(role) {
+        return role in ['owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller'];
+      }
+
+      function matchingUserAudit(userId, auditId, action) {
+        let auditPath = /databases/$(database)/documents/auditLogs/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
+        let audit = auditExists ? getAfter(auditPath).data : {};
+        return auditExists
+          && audit.entityType == 'user'
+          && audit.entityId == userId
+          && audit.action == action
+          && audit.actorUid == request.auth.uid;
+      }
+
 
       // A user may read their own profile.
       // Super Admin may read and list all profiles.
@@ -573,6 +527,26 @@ service cloud.firestore {
     // ==========================================
 
     match /inventoryMovements/{movementId} {
+      // This validation is used only for invoice-deletion reversal movements.
+      function validInvoiceDeleteReversalMovement(movementId) {
+        let movement = request.resource.data;
+        let sourcePath = /databases/$(database)/documents/inventoryMovements/$(movement.reversalOfMovementId is string ? movement.reversalOfMovementId : '__missing__');
+        let sourceExists = movement.reversalOfMovementId is string && exists(sourcePath);
+        let source = sourceExists ? get(sourcePath).data : {};
+        return isSuperAdmin()
+          && movement.type == 'invoice_delete_reversal'
+          && movement.sourceType == 'invoice_delete'
+          && movement.deletionAuditId is string
+          && movement.sourceId == movement.deletionAuditId
+          && sourceExists
+          && source.type == 'sales_out'
+          && source.sourceId == movement.sourceId
+          && source.batchId == movement.batchId
+          && source.quantity == movement.quantity
+          && source.referenceNo == movement.referenceNo
+          && validInvoiceDeletionReversalAudit(movement.deletionAuditId, movement.sourceId, movementId, movement.reversalOfMovementId, movement.referenceNo)
+          && movement.createdBy == request.auth.uid;
+      }
       allow read: if isInventoryAccountsLeadership();
       allow create: if ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
           || (isAllActiveStaff() && request.resource.data.type == 'sales_out')
@@ -791,6 +765,13 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
+      // Sale-deletion audit lookup is relevant only to the sales collection.
+      function validSalesDeletionAudit(saleId, saleData) {
+        let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
+        let auditExists = existsAfter(auditPath);
+        let audit = auditExists ? getAfter(auditPath).data : {};
+        return auditExists && validSalesDeletionAuditRecord(saleId, saleData, audit);
+      }
 
       function validInvoiceSequence() {
         let sequenceId = request.resource.data.get('invoiceSequenceId', '');
@@ -1084,6 +1065,16 @@ service cloud.firestore {
     // APPEND-ONLY PERMANENT INVOICE DELETION AUDIT
     // ==========================================
     match /salesDeletionAudits/{saleId} {
+      // Audit creation validation is scoped to append-only deletion audit records.
+      function validSalesDeletionAuditCreate(saleId) {
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let saleExists = exists(salePath);
+        let sale = saleExists ? get(salePath).data : {};
+        return isSuperAdmin()
+          && saleExists
+          && !existsAfter(salePath)
+          && validSalesDeletionAuditRecord(saleId, sale, request.resource.data);
+      }
       allow read: if isFinanceLeadership();
       allow create: if validSalesDeletionAuditCreate(saleId);
       allow update, delete: if false;
