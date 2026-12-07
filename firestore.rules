@@ -632,7 +632,6 @@ service cloud.firestore {
 
     match /invoiceSequences/{sequenceId} {
       function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-      function validLinkedSale() {
       function validLinkedChannelTransfer() {
         let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
         let saleExists = request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0 && existsAfter(salePath);
@@ -652,6 +651,7 @@ service cloud.firestore {
           && audit.newSequenceNumber == request.resource.data.lastNumber
           && audit.createdBy == request.auth.uid;
       }
+      function validLinkedSale() {
 
 
         let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
@@ -863,7 +863,6 @@ service cloud.firestore {
           && closeTo(receipt.amount, nextPaid - oldPaid);
       }
 
-      function validInvoiceEdit() {
       function validInvoiceChannelTransfer() {
         let auditId = request.resource.data.get('lastChannelTransferAuditId', '');
         let auditPath = /databases/$(database)/documents/invoiceChannelTransferAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
@@ -896,6 +895,7 @@ service cloud.firestore {
           && audit.createdBy == request.auth.uid
           && audit.reason is string && audit.reason.size() >= 8;
       }
+      function validInvoiceEdit() {
 
 
         return request.resource.data.get('lastEditHistoryId', '') != resource.data.get('lastEditHistoryId', '')
