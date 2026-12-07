@@ -205,7 +205,9 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
           const customerId = String(h.after?.customerId ?? h.before?.customerId ?? sale?.customerId ?? '').trim();
           const direct = customerId ? customersById.get(customerId) : undefined;
           const mobile = normalizedMobile(String(sale?.customerMobile ?? ''));
-          const matched = direct ?? (mobile.length === 10 ? customersByMobile.get(mobile) : undefined);
+          const directMobile = direct ? normalizedMobile(String(direct.data().mobileNormalized ?? direct.data().mobile ?? '')) : '';
+          const directMatchesSale = Boolean(direct) && (mobile.length !== 10 || directMobile.length !== 10 || directMobile === mobile);
+          const matched = directMatchesSale ? direct : (mobile.length === 10 ? customersByMobile.get(mobile) : direct);
           if (matched) transferredCustomerIds.add(matched.id);
         }
         for (const customerId of transferredCustomerIds) {
