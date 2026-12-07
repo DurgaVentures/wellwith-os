@@ -42,8 +42,6 @@
   let search = $state('');
   let statusFilter = $state('all');
   let activeInventoryPanel = $state('');
-  let showAuditPanel = $state(false);
-  let showOperationsPanel = $state(false);
   let showMovementHistory = $state(false);
   let showStockHealth = $state(false);
   let showReorderPlanner = $state(false);
@@ -333,7 +331,6 @@
     showReceive = panel === 'receive'; showIssue = panel === 'issue';
     showReorderPlanner = panel === 'reorder'; showStockHealth = panel === 'expiry';
     showMovementHistory = panel === 'history'; showStockCount = panel === 'count';
-    showAuditPanel = panel === 'audit'; showOperationsPanel = panel === 'operations';
   }
   function toggleInventoryPanel(panel: string) { setInventoryPanel(activeInventoryPanel === panel ? '' : panel); }
 
@@ -555,7 +552,7 @@
       <button class:active={activeInventoryPanel==='history'} onclick={()=>toggleInventoryPanel('history')}>History</button>
       <button class:active={activeInventoryPanel==='count'} onclick={startPhysicalCount}>Stock count</button>
       <button class:active={activeInventoryPanel==='audit'} onclick={()=>toggleInventoryPanel('audit')}>Audit</button>
-      {#if canApproveStockCount || canReconcileRto}<button class:active={activeInventoryPanel==='operations'} onclick={()=>toggleInventoryPanel('operations')}>Returns & approvals</button>{/if}
+      {#if (canApproveStockCount && pendingStockCounts.length>0) || (canReconcileRto && rtoOrders.length>0)}<button class:active={activeInventoryPanel==='operations'} onclick={()=>toggleInventoryPanel('operations')}>Returns & approvals</button>{/if}
     {/if}
   </div>
 </div>
