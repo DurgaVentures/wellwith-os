@@ -5,8 +5,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { auth, db } from '../../services/firebase/client';
 
-  type SaleItem = { productName: string; sku: string; quantity: number; lineTotal: number; unitPrice: number };
-  type Sale = { id: string; invoiceNo: string; channel: string; status: string; paymentMode: string; customerName: string; total: number; saleDate: string; createdAt?: unknown; items: SaleItem[] };
+  type SaleItem = { productId: string; productName: string; sku: string; quantity: number; lineTotal: number; unitPrice: number; saleUnit: string; piecesPerPack: number; costSnapshot?: { unitCost?: number; lineCost?: number; source?: string } };
+  type Sale = { id: string; invoiceNo: string; channel: string; status: string; paymentMode: string; paymentStatus: string; paidAmount: number; customerName: string; total: number; saleDate: string; createdAt?: unknown; items: SaleItem[] };
   type Aggregate = { label: string; amount: number; count: number; units?: number };
 
   const today = () => {
@@ -28,6 +28,7 @@
   const saleDate = (s: Sale) => s.saleDate?.slice(0, 10) || (timestampDate(s.createdAt) ? localDate(timestampDate(s.createdAt)!) : '');
 
   let sales = $state<Sale[]>([]);
+  let currentProductCosts = $state<Record<string, { purchaseCost: number; piecesPerPack: number }>>({});
   let loading = $state(true);
   let authorized = $state(false);
   let error = $state('');
@@ -39,6 +40,32 @@
   const grossSales = $derived(round(completedSales.reduce((sum, s) => sum + s.total, 0)));
   const totalUnits = $derived(completedSales.reduce((sum, s) => sum + s.items.reduce((n, i) => n + i.quantity, 0), 0));
   const averageBill = $derived(completedSales.length ? grossSales / completedSales.length : 0);
+  const profitRows = $derived(completedSales.map(sale => {
+    let cost = 0, hasUnknownCost = false, estimated = false;
+    for (const item of sale.items) {
+      const snapshot = item.costSnapshot;
+      if (snapshot && Number.isFinite(Number(snapshot.lineCost))) cost += Number(snapshot.lineCost);
+      else {
+        const current = currentProductCosts[item.productId];
+        if (!current || !Number.isFinite(current.purchaseCost) || current.purchaseCost <= 0) { hasUnknownCost = true; continue; }
+        const divisor = item.saleUnit === 'piece' ? Math.max(1, item.piecesPerPack || current.piecesPerPack || 1) : 1;
+        cost += item.quantity * current.purchaseCost / divisor;
+        estimated = true;
+      }
+    }
+    cost = round(cost);
+    const profit = round(sale.total - cost);
+    const mode = sale.paymentMode.toLowerCase();
+    const paid = sale.paidAmount > 0 ? Math.min(sale.total, sale.paidAmount)
+      : (['credit', 'cod'].includes(mode) || sale.paymentStatus.toLowerCase() === 'unpaid' ? 0 : sale.total);
+    const ratio = sale.total > 0 ? paid / sale.total : 0;
+    return { ...sale, cost, profit, margin: sale.total > 0 ? profit / sale.total * 100 : 0, estimated, hasUnknownCost, paid, balance: round(Math.max(0, sale.total - paid)), realisedProfit: round(profit * ratio), costStatus: hasUnknownCost ? 'Incomplete cost' : estimated ? 'Estimated' : 'Recorded' };
+  }));
+  const totalCost = $derived(round(profitRows.filter(r => !r.hasUnknownCost).reduce((sum, r) => sum + r.cost, 0)));
+  const totalProfit = $derived(round(profitRows.filter(r => !r.hasUnknownCost).reduce((sum, r) => sum + r.profit, 0)));
+  const realisedProfit = $derived(round(profitRows.filter(r => !r.hasUnknownCost).reduce((sum, r) => sum + r.realisedProfit, 0)));
+  const estimatedBills = $derived(profitRows.filter(r => r.estimated).length);
+  const incompleteCostBills = $derived(profitRows.filter(r => r.hasUnknownCost).length);
   const channels = $derived.by(() => aggregate(completedSales, s => s.channel || 'Other'));
   const payments = $derived.by(() => aggregate(completedSales, s => s.paymentMode || 'Not recorded'));
   const products = $derived.by(() => {
@@ -94,16 +121,26 @@
         throw new Error('Your assigned role does not have access to Sales Analytics.');
       }
       authorized = true;
-      const snapshot = await getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'desc'), limit(500)));
+      const [snapshot, productSnapshot] = await Promise.all([
+        getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'desc'), limit(500))),
+        getDocs(collection(db, 'products'))
+      ]);
+      currentProductCosts = Object.fromEntries(productSnapshot.docs.map(d => {
+        const p = d.data();
+        return [d.id, { purchaseCost: Number(p.purchaseCost ?? 0), piecesPerPack: Number(p.piecesPerPack ?? 0) }];
+      }));
       sales = snapshot.docs.map(d => {
         const v = d.data();
         const items = Array.isArray(v.items) ? v.items.map((item: Record<string, unknown>) => ({
-          productName: String(item.productName ?? ''), sku: String(item.sku ?? ''),
-          quantity: Number(item.quantity ?? 0), lineTotal: Number(item.lineTotal ?? 0), unitPrice: Number(item.unitPrice ?? 0)
+          productId: String(item.productId ?? ''), productName: String(item.productName ?? ''), sku: String(item.sku ?? ''),
+          quantity: Number(item.quantity ?? 0), lineTotal: Number(item.lineTotal ?? 0), unitPrice: Number(item.unitPrice ?? 0),
+          saleUnit: String(item.saleUnit ?? 'pack'), piecesPerPack: Number(item.piecesPerPack ?? 0),
+          costSnapshot: item.costSnapshot && typeof item.costSnapshot === 'object' ? item.costSnapshot as SaleItem['costSnapshot'] : undefined
         })) : [];
         return {
           id: d.id, invoiceNo: String(v.invoiceNo ?? d.id), channel: String(v.channel ?? 'other'),
           status: String(v.status ?? 'unknown'), paymentMode: String(v.paymentMode ?? 'Not recorded'),
+          paymentStatus: String(v.paymentStatus ?? ''), paidAmount: Number(v.paidAmount ?? 0),
           customerName: String(v.customerName ?? ''), total: Number(v.total ?? v.subtotal ?? 0),
           saleDate: String(v.saleDate ?? ''), createdAt: v.createdAt, items
         };
@@ -125,8 +162,8 @@
   }
   function clearDates() { fromDate = ''; toDate = ''; }
   function exportCsv() {
-    const rows = [['Invoice', 'Date', 'Channel', 'Payment mode', 'Customer', 'Status', 'Units', 'Total']];
-    for (const sale of completedSales) rows.push([sale.invoiceNo, saleDate(sale), sale.channel, sale.paymentMode, sale.customerName, sale.status, String(sale.items.reduce((n, i) => n + i.quantity, 0)), String(sale.total)]);
+    const rows = [['Invoice', 'Date', 'Channel', 'Payment mode', 'Customer', 'Status', 'Units', 'Sales', 'Product cost', 'Gross profit', 'Gross margin %', 'Paid', 'Balance', 'Realised profit', 'Cost status']];
+    for (const sale of profitRows) rows.push([sale.invoiceNo, saleDate(sale), sale.channel, sale.paymentMode, sale.customerName, sale.status, String(sale.items.reduce((n, i) => n + i.quantity, 0)), String(sale.total), sale.hasUnknownCost ? '' : String(sale.cost), sale.hasUnknownCost ? '' : String(sale.profit), sale.hasUnknownCost ? '' : String(round(sale.margin)), String(sale.paid), String(sale.balance), sale.hasUnknownCost ? '' : String(sale.realisedProfit), sale.costStatus]);
     const blob = new Blob([`\uFEFF${rows.map(row => row.map(csvCell).join(',')).join('\r\n')}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -146,7 +183,7 @@
 
 <div class="sa-page">
   <header class="sa-heading">
-    <div><p class="sa-eyebrow">SALES & CUSTOMERS</p><h1>Sales Analytics</h1><p>Understand revenue, sales channels, payment mix and product movement.</p></div>
+    <div><p class="sa-eyebrow">SALES & CUSTOMERS</p><h1>Bill-wise Profit & Sales Analytics</h1><p>Review product cost, gross profit, margin and payment-realised profit for every invoice.</p></div>
     <div class="sa-actions"><button class="sa-secondary" onclick={loadSales} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</button><button class="sa-primary" onclick={exportCsv} disabled={!completedSales.length}>Export CSV</button></div>
   </header>
 
@@ -167,6 +204,22 @@
         <article><span>Average bill value</span><strong>{money(averageBill)}</strong><small>Sales value ÷ invoices</small></article>
       </section>
 
+      <section class="sa-kpis sa-profit-kpis">
+        <article><span>Product cost</span><strong>{money(totalCost)}</strong><small>Invoices with complete cost data</small></article>
+        <article><span>Gross profit</span><strong>{money(totalProfit)}</strong><small>Sales less product cost</small></article>
+        <article><span>Realised gross profit</span><strong>{money(realisedProfit)}</strong><small>Profit proportionate to payments received</small></article>
+        <article><span>Estimated / incomplete bills</span><strong>{integer(estimatedBills)} / {integer(incompleteCostBills)}</strong><small>Estimates use today's Product Master cost</small></article>
+      </section>
+      <section class="sa-panel sa-wide">
+        <div class="sa-panel-title"><div><h2>Bill-wise profit</h2><p>Historical invoices without cost snapshots use current Product Master purchase cost and are marked Estimated</p></div></div>
+        <div class="sa-table-wrap"><table class="sa-profit-table"><thead><tr><th>Invoice / date</th><th>Channel</th><th>Sales</th><th>Product cost</th><th>Gross profit</th><th>Margin</th><th>Paid / balance</th><th>Realised profit</th><th>Cost basis</th></tr></thead><tbody>
+          {#each profitRows as row}
+            <tr><td><b>{row.invoiceNo}</b><small>{saleDate(row)} · {row.customerName || 'Walk-in'}</small></td><td>{row.channel}</td><td>{money(row.total)}</td><td>{row.hasUnknownCost ? '—' : money(row.cost)}</td><td>{row.hasUnknownCost ? '—' : money(row.profit)}</td><td>{row.hasUnknownCost ? '—' : row.margin.toFixed(1) + '%'}</td><td>{money(row.paid)}<small>Due {money(row.balance)}</small></td><td>{row.hasUnknownCost ? '—' : money(row.realisedProfit)}</td><td><span class:sa-estimated={row.estimated} class:sa-incomplete={row.hasUnknownCost}>{row.costStatus}</span></td></tr>
+          {/each}
+          {#if !profitRows.length}<tr><td colspan="9" class="sa-empty">No completed invoices in this date range.</td></tr>{/if}
+        </tbody></table></div>
+        <p class="sa-footnote">Gross profit = invoice sales value − product cost. Realised gross profit allocates gross profit in proportion to payment received. Operating expenses (rent, salaries, advertising, delivery and packaging) are excluded. Historical estimated values can change if Product Master costs are edited.</p>
+      </section>
       <section class="sa-grid">
         <article class="sa-panel sa-wide"><div class="sa-panel-title"><div><h2>Daily sales trend</h2><p>Revenue by invoice date · latest 14 active days</p></div></div>
           {#if daily.length}<div class="sa-trend">{#each daily as point}<div class="sa-trend-col"><strong>{money(point.amount)}</strong><div class="sa-trend-track"><i style={`height:${Math.max(4, point.amount / maxDaily * 100)}%`}></i></div><small>{point.label}</small></div>{/each}</div>{:else}<div class="sa-empty">No completed sales in this date range.</div>{/if}
@@ -187,5 +240,5 @@
 </div>
 
 <style>
-  .sa-page{display:grid;gap:16px;color:#25312b}.sa-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:16px}.sa-eyebrow{font-size:10px;letter-spacing:1.3px;font-weight:800;color:#a45d32;margin:0 0 6px}.sa-heading h1{font-size:25px;margin:0;color:#26362c}.sa-heading p:not(.sa-eyebrow){margin:5px 0 0;color:#778179;font-size:12px}.sa-actions{display:flex;gap:8px}.sa-actions button,.sa-presets button{border:1px solid #dfe6df;background:#fff;border-radius:8px;padding:9px 12px;font-size:11px;font-weight:700;color:#425348;cursor:pointer}.sa-actions button:disabled{opacity:.5;cursor:not-allowed}.sa-actions .sa-primary{background:#304b3b;color:white;border-color:#304b3b}.sa-filter{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fff;border:1px solid #e5ebe5;border-radius:11px;padding:11px}.sa-presets{display:flex;gap:5px;flex-wrap:wrap}.sa-presets button{padding:7px 9px;font-size:10px}.sa-filter label{display:flex;align-items:center;gap:6px;font-size:10px;color:#6e7b71;font-weight:700}.sa-filter input{border:1px solid #dfe6df;border-radius:7px;padding:7px;font:inherit;color:#34483a}.sa-updated{margin-left:auto;font-size:10px;color:#8a958c}.sa-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.sa-kpis article,.sa-panel{background:#fff;border:1px solid #e5ebe5;border-radius:12px;padding:14px;min-width:0}.sa-kpis article{display:grid;gap:6px}.sa-kpis span{font-size:10px;color:#77837a;font-weight:700}.sa-kpis strong{font-size:22px;letter-spacing:-.4px;color:#293b30}.sa-kpis small{font-size:10px;color:#9aa39b}.sa-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.sa-panel-title{display:flex;justify-content:space-between;align-items:center;margin-bottom:15px}.sa-panel-title h2{font-size:13px;margin:0;color:#314438}.sa-panel-title p{font-size:10px;margin:4px 0 0;color:#89948b}.sa-wide{grid-column:span 2}.sa-trend{display:flex;align-items:stretch;gap:9px;min-height:180px;padding-top:8px}.sa-trend-col{flex:1;min-width:0;display:grid;grid-template-rows:18px 1fr 16px;gap:5px;text-align:center}.sa-trend-col>strong{font-size:9px;color:#68766c;white-space:nowrap}.sa-trend-col>small{font-size:9px;color:#89948b}.sa-trend-track{height:125px;display:flex;align-items:flex-end;justify-content:center;background:#f5f7f4;border-radius:6px 6px 2px 2px;overflow:hidden}.sa-trend-track i{display:block;width:65%;min-height:4px;background:linear-gradient(180deg,#8aa88d,#3f684d);border-radius:5px 5px 0 0}.sa-bar-row{display:grid;gap:6px;margin:13px 0}.sa-bar-row>div:first-child{display:flex;justify-content:space-between;gap:8px}.sa-bar-row b{font-size:10px;color:#405247}.sa-bar-row span{font-size:9px;color:#879188;text-align:right}.sa-bar{height:7px;background:#f0f3ef;border-radius:9px;overflow:hidden}.sa-bar i{display:block;height:100%;background:#6e9274;border-radius:9px}.sa-bar.payment i{background:#c38a5c}.sa-products{display:grid;gap:12px}.sa-product-row{display:grid;grid-template-columns:24px minmax(100px,1fr) 70px 100px;align-items:center;gap:10px}.sa-rank{width:22px;height:22px;display:grid;place-items:center;border-radius:7px;background:#f1f5f0;color:#5d765f;font-size:10px;font-weight:800}.sa-product-info{display:grid;gap:6px;min-width:0}.sa-product-info b{font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sa-product-row>strong,.sa-product-row>span:last-child{text-align:right;font-size:10px;color:#69766d}.sa-footnote{font-size:10px;line-height:1.5;color:#8b968d;margin:0}.sa-empty{padding:28px 12px;text-align:center;color:#89948b;font-size:11px}.sa-alert{padding:12px;border:1px solid #f0d5c9;background:#fff7f3;color:#9b4c32;border-radius:9px;font-size:11px}@media(max-width:900px){.sa-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sa-grid{grid-template-columns:1fr}.sa-wide{grid-column:auto}}@media(max-width:600px){.sa-heading{align-items:flex-start;flex-direction:column}.sa-actions{width:100%}.sa-actions button{flex:1}.sa-filter{align-items:flex-start}.sa-updated{width:100%;margin-left:0}.sa-trend{gap:4px}.sa-trend-col>strong{font-size:8px}.sa-product-row{grid-template-columns:22px minmax(70px,1fr) 55px 75px;gap:6px}.sa-product-row>strong,.sa-product-row>span:last-child{font-size:9px}}
+  .sa-page{display:grid;gap:16px;color:#25312b}.sa-table-wrap{overflow-x:auto}.sa-profit-table{width:100%;border-collapse:collapse;min-width:950px;font-size:10px}.sa-profit-table th,.sa-profit-table td{padding:10px 9px;border-bottom:1px solid #edf0ec;text-align:right;white-space:nowrap}.sa-profit-table th:first-child,.sa-profit-table td:first-child{text-align:left}.sa-profit-table th{color:#78857b;font-size:9px;background:#f8faf7}.sa-profit-table td b{display:block;color:#33473a}.sa-profit-table td small{display:block;color:#909a91;font-size:9px;margin-top:3px}.sa-profit-table td span{padding:4px 6px;border-radius:5px;background:#eef3ed;color:#48634e}.sa-profit-table td span.sa-estimated{background:#fff4df;color:#96651f}.sa-profit-table td span.sa-incomplete{background:#fff0ed;color:#a64b39}.sa-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:16px}.sa-eyebrow{font-size:10px;letter-spacing:1.3px;font-weight:800;color:#a45d32;margin:0 0 6px}.sa-heading h1{font-size:25px;margin:0;color:#26362c}.sa-heading p:not(.sa-eyebrow){margin:5px 0 0;color:#778179;font-size:12px}.sa-actions{display:flex;gap:8px}.sa-actions button,.sa-presets button{border:1px solid #dfe6df;background:#fff;border-radius:8px;padding:9px 12px;font-size:11px;font-weight:700;color:#425348;cursor:pointer}.sa-actions button:disabled{opacity:.5;cursor:not-allowed}.sa-actions .sa-primary{background:#304b3b;color:white;border-color:#304b3b}.sa-filter{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fff;border:1px solid #e5ebe5;border-radius:11px;padding:11px}.sa-presets{display:flex;gap:5px;flex-wrap:wrap}.sa-presets button{padding:7px 9px;font-size:10px}.sa-filter label{display:flex;align-items:center;gap:6px;font-size:10px;color:#6e7b71;font-weight:700}.sa-filter input{border:1px solid #dfe6df;border-radius:7px;padding:7px;font:inherit;color:#34483a}.sa-updated{margin-left:auto;font-size:10px;color:#8a958c}.sa-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.sa-kpis article,.sa-panel{background:#fff;border:1px solid #e5ebe5;border-radius:12px;padding:14px;min-width:0}.sa-kpis article{display:grid;gap:6px}.sa-kpis span{font-size:10px;color:#77837a;font-weight:700}.sa-kpis strong{font-size:22px;letter-spacing:-.4px;color:#293b30}.sa-kpis small{font-size:10px;color:#9aa39b}.sa-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.sa-panel-title{display:flex;justify-content:space-between;align-items:center;margin-bottom:15px}.sa-panel-title h2{font-size:13px;margin:0;color:#314438}.sa-panel-title p{font-size:10px;margin:4px 0 0;color:#89948b}.sa-wide{grid-column:span 2}.sa-trend{display:flex;align-items:stretch;gap:9px;min-height:180px;padding-top:8px}.sa-trend-col{flex:1;min-width:0;display:grid;grid-template-rows:18px 1fr 16px;gap:5px;text-align:center}.sa-trend-col>strong{font-size:9px;color:#68766c;white-space:nowrap}.sa-trend-col>small{font-size:9px;color:#89948b}.sa-trend-track{height:125px;display:flex;align-items:flex-end;justify-content:center;background:#f5f7f4;border-radius:6px 6px 2px 2px;overflow:hidden}.sa-trend-track i{display:block;width:65%;min-height:4px;background:linear-gradient(180deg,#8aa88d,#3f684d);border-radius:5px 5px 0 0}.sa-bar-row{display:grid;gap:6px;margin:13px 0}.sa-bar-row>div:first-child{display:flex;justify-content:space-between;gap:8px}.sa-bar-row b{font-size:10px;color:#405247}.sa-bar-row span{font-size:9px;color:#879188;text-align:right}.sa-bar{height:7px;background:#f0f3ef;border-radius:9px;overflow:hidden}.sa-bar i{display:block;height:100%;background:#6e9274;border-radius:9px}.sa-bar.payment i{background:#c38a5c}.sa-products{display:grid;gap:12px}.sa-product-row{display:grid;grid-template-columns:24px minmax(100px,1fr) 70px 100px;align-items:center;gap:10px}.sa-rank{width:22px;height:22px;display:grid;place-items:center;border-radius:7px;background:#f1f5f0;color:#5d765f;font-size:10px;font-weight:800}.sa-product-info{display:grid;gap:6px;min-width:0}.sa-product-info b{font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sa-product-row>strong,.sa-product-row>span:last-child{text-align:right;font-size:10px;color:#69766d}.sa-footnote{font-size:10px;line-height:1.5;color:#8b968d;margin:0}.sa-empty{padding:28px 12px;text-align:center;color:#89948b;font-size:11px}.sa-alert{padding:12px;border:1px solid #f0d5c9;background:#fff7f3;color:#9b4c32;border-radius:9px;font-size:11px}@media(max-width:900px){.sa-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sa-grid{grid-template-columns:1fr}.sa-wide{grid-column:auto}}@media(max-width:600px){.sa-heading{align-items:flex-start;flex-direction:column}.sa-actions{width:100%}.sa-actions button{flex:1}.sa-filter{align-items:flex-start}.sa-updated{width:100%;margin-left:0}.sa-trend{gap:4px}.sa-trend-col>strong{font-size:8px}.sa-product-row{grid-template-columns:22px minmax(70px,1fr) 55px 75px;gap:6px}.sa-product-row>strong,.sa-product-row>span:last-child{font-size:9px}}
 </style>
