@@ -36,7 +36,6 @@
   let toDate = $state(today());
   let lastLoadedAt = $state('');
   let selectedInvoiceId = $state('');
-  const selectedProfitRow = $derived(profitRows.find(row => row.id === selectedInvoiceId) ?? null);
 
   const completedSales = $derived(sales.filter(s => s.status.toLowerCase() === 'completed' && saleDate(s) && saleDate(s) >= fromDate && saleDate(s) <= toDate));
   const grossSales = $derived(round(completedSales.reduce((sum, s) => sum + s.total, 0)));
@@ -63,6 +62,7 @@
     const ratio = sale.total > 0 ? paid / sale.total : 0;
     return { ...sale, cost, profit, margin: sale.total > 0 ? profit / sale.total * 100 : 0, estimated, hasUnknownCost, paid, balance: round(Math.max(0, sale.total - paid)), realisedProfit: round(profit * ratio), costStatus: hasUnknownCost ? 'Incomplete cost' : estimated ? 'Estimated' : 'Recorded' };
   }));
+  const selectedProfitRow = $derived(profitRows.find(row => row.id === selectedInvoiceId) ?? null);
   const totalCost = $derived(round(profitRows.filter(r => !r.hasUnknownCost).reduce((sum, r) => sum + r.cost, 0)));
   const totalProfit = $derived(round(profitRows.filter(r => !r.hasUnknownCost).reduce((sum, r) => sum + r.profit, 0)));
   const realisedProfit = $derived(round(profitRows.filter(r => !r.hasUnknownCost).reduce((sum, r) => sum + r.realisedProfit, 0)));
