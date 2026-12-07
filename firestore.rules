@@ -3471,7 +3471,7 @@ service cloud.firestore {
               && request.resource.data.dueAt <= request.time + duration.value(49, 'h')
               && assignedUid == (assignment.get('enabled', false) == true ? assignment.get('defaultAssigneeUid', request.auth.uid) : request.auth.uid)));
       }
-      allow get: if canReadTask() || (hasAnyRole(['dispatch','inventory_manager']) && resource.data.sourceChannel == 'online');
+      allow get: if canReadTask() || (hasAnyRole(['dispatch','inventory_manager']) && (resource == null || resource.data.sourceChannel == 'online'));
       allow list: if canReadTask();
       allow create: if isAllActiveStaff() && validPostSaleTaskCreate();
       allow update: if canReadTask()
