@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, getDoc, runTransaction, setDoc, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, runTransaction, setDoc, Timestamp } from 'firebase/firestore';
 
 const projectId = 'wellwith-os-rules-test';
 const rulesPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../firestore.rules');
@@ -195,6 +195,65 @@ describe('Full POS invoice editing rules', () => {
     assert.equal(updated.data()?.invoiceNo, invoiceNo);
     assert.equal(updated.data()?.invoiceSequenceNumber, 31);
     assert.equal(sequence.data()?.lastNumber, 31);
+  });
+
+  it('allows a manager to transfer a Store invoice to Exhibition with a new EX sequence and append-only audit', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'sales', 'sale_test'), originalSale(false));
+      await setDoc(doc(db, 'invoiceSequences', 'exhibition_2026_27'), {
+        series: 'exhibition', financialYear: '2026-27', lastNumber: 4,
+        lastInvoiceNo: 'EX-2026-27/000004', lastSaleId: 'previous_sale'
+      });
+    });
+    const db = testEnv.authenticatedContext('manager_test').firestore();
+    await assertSucceeds(runTransaction(db, async tx => {
+      const saleRef = doc(db, 'sales', 'sale_test');
+      const sequenceRef = doc(db, 'invoiceSequences', 'exhibition_2026_27');
+      const auditRef = doc(collection(db, 'salesEditHistory'));
+      const [saleSnap, sequenceSnap] = await Promise.all([tx.get(saleRef), tx.get(sequenceRef)]);
+      const current = saleSnap.data();
+      const nextNumber = Number(sequenceSnap.data().lastNumber) + 1;
+      const nextInvoiceNo = 'EX-2026-27/' + String(nextNumber).padStart(6, '0');
+      const after = {
+        channel: 'exhibition', transactionChannel: 'exhibition',
+        invoiceNo: nextInvoiceNo, invoiceSequenceId: 'exhibition_2026_27',
+        invoiceSequenceNumber: nextNumber,
+        exhibitionId: 'event_1', exhibitionName: 'Test Exhibition',
+        exhibitionVenue: 'Test Venue', exhibitionCity: 'Mysuru',
+        exhibitionState: 'Karnataka', exhibitionPincode: '570001',
+        exhibitionStartDate: '2026-12-01', exhibitionEndDate: '2026-12-10'
+      };
+      tx.set(auditRef, {
+        saleId: 'sale_test', invoiceNo: current.invoiceNo,
+        transferType: 'store_to_exhibition',
+        reason: 'Corrected Store channel to Exhibition',
+        before: {
+          invoiceNo: current.invoiceNo, customerId: current.customerId ?? null,
+          lastEditHistoryId: current.lastEditHistoryId ?? '',
+          updatedAt: current.updatedAt ?? current.createdAt ?? null
+        },
+        after: {
+          ...after, total: current.total, items: current.items,
+          customerId: current.customerId ?? null, lastEditHistoryId: auditRef.id
+        },
+        stockMovementIds: [], createdAt: nextUpdatedAt, createdBy: 'manager_test'
+      });
+      tx.update(saleRef, {
+        ...after, lastEditHistoryId: auditRef.id,
+        updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+      });
+      tx.update(sequenceRef, {
+        lastNumber: nextNumber, lastInvoiceNo: nextInvoiceNo,
+        lastSaleId: 'sale_test', updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+      });
+    }));
+    const updated = await getDoc(doc(db, 'sales', 'sale_test'));
+    const sequence = await getDoc(doc(db, 'invoiceSequences', 'exhibition_2026_27'));
+    assert.equal(updated.data()?.channel, 'exhibition');
+    assert.equal(updated.data()?.invoiceNo, 'EX-2026-27/000005');
+    assert.equal(updated.data()?.invoiceSequenceNumber, 5);
+    assert.equal(sequence.data()?.lastNumber, 5);
   });
 
   it('never allows an invoice edit to change the issued invoice number', async () => {
