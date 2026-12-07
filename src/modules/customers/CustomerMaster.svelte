@@ -315,7 +315,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
    <div class="customer-list">{#each filtered as c (c.id)}<button class="customer-row" class:selected={selectedId===c.id} onclick={()=>selectCustomer(c.id)}><span class="initial">{c.name.slice(0,1).toUpperCase()}</span><span class="customer-copy"><strong>{c.name}</strong><small>{c.mobile} · {segmentOf(c).toUpperCase()}</small></span><span class="row-arrow">›</span></button>{/each}</div>
   {/if}
  </section>
- <section class="panel detail-panel">
+ <section class="panel detail-panel" class:empty-profile={!selected}>
   {#if selected}
    <div class="detail-head"><div><p class="eyebrow">CUSTOMER PROFILE</p><h2>{selected.name}</h2><p class="muted">{selected.mobile} · {segmentOf(selected).toUpperCase()}</p></div><button class="secondary" onclick={()=>editCustomer(selected)}>Edit</button></div>
    <div class="stats inner-stats customer-360-stats"><div class="stat"><span>Completed orders</span><strong>{completedPurchases.length}</strong></div><div class="stat"><span>Lifetime sales</span><strong>{fmt(lifetimeValue)}</strong></div><div class="stat"><span>Average order value</span><strong>{fmt(averageOrderValue)}</strong></div><div class="stat"><span>Last purchase</span><strong>{lastPurchaseDate}</strong></div></div>
@@ -463,4 +463,52 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     font-size:11px;
   }
 }
+
+/* v6.6.7 — tighter mobile CRM layout; selectors match the rendered CustomerMaster markup */
+@media(max-width:650px){
+  .page-heading{gap:8px;margin-bottom:10px}
+  .page-heading h1{font-size:24px;line-height:1.1;margin:3px 0 5px}
+  .page-heading .muted{font-size:11px;line-height:1.35;margin:0 0 8px}
+  .page-heading .heading-actions{display:flex;flex-wrap:nowrap;gap:6px;width:100%;margin-top:5px}
+  .page-heading .heading-actions button{
+    flex:1 1 0;min-width:0;min-height:32px;height:32px;
+    padding:5px 7px;font-size:10px;line-height:1.1;border-radius:7px;
+    white-space:nowrap
+  }
+  .stats{gap:5px;margin:0 0 7px}
+  .stat{padding:6px 8px;border-radius:7px}
+  .stat span{font-size:9px;line-height:1.15}
+  .stat strong{font-size:15px;margin-top:2px;line-height:1.15}
+  .segment-tabs{gap:5px;margin:0 0 7px}
+  .segment-tabs button{min-height:32px;height:32px;padding:4px 7px;gap:4px;font-size:9px;line-height:1.1;border-radius:7px}
+  .segment-tabs span{font-size:8px;padding:2px 5px}
+  .master-layout{gap:6px}
+  .panel{padding:8px;margin-bottom:6px;border-radius:8px}
+  .list-head{gap:5px}
+  .list-head h2,.detail-head h2{font-size:12px}
+  .list-head input{min-height:34px;padding:6px 8px;font-size:11px}
+  .empty{padding:14px 8px;font-size:10px;line-height:1.3}
+  .empty.compact{padding:10px 7px}
+  .customer-list{margin-top:4px;max-height:210px}
+  .customer-row{min-height:40px;padding:5px 4px;gap:6px}
+  .initial{width:25px;height:25px;flex-basis:25px;font-size:10px}
+  .customer-copy strong{font-size:10px}
+  .customer-copy small{font-size:8px;margin-top:1px}
+  .detail-head{gap:5px}
+  .detail-head .muted{font-size:10px;margin-top:3px}
+  .detail-head>.secondary{min-height:30px;height:30px;padding:4px 9px;font-size:10px}
+  .inner-stats{gap:5px;margin:6px 0}
+  .inner-stats .stat{padding:6px}
+  .inner-stats .stat span{font-size:8px}
+  .inner-stats .stat strong,.customer-360-stats .stat strong{font-size:11px}
+  .profile-grid{gap:6px;padding:7px 0}
+  .profile-grid span{font-size:8px}
+  .profile-grid b{font-size:9px}
+  .history-head{margin-top:6px;padding-bottom:5px}
+  .history-head h3{font-size:10px}
+  .history-head span{font-size:8px}
+  .table-wrap th,.table-wrap td{padding:6px 5px;font-size:8px}
+  .detail-panel.empty-profile{display:none}
+}
+
 </style>
