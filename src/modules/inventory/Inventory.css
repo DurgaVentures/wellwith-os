@@ -170,3 +170,45 @@
  .inventory-module .inventory-metrics>div{padding:8px}
  .inventory-module .inventory-metrics strong{font-size:16px}
 }
+
+
+/* v10.3.0 — Inventory & Purchase Intelligence */
+.inventory-module .intelligence-panel{padding:15px}
+.inventory-module .intelligence-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.inventory-module .intelligence-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0 16px}
+.inventory-module .intelligence-summary>div{min-width:0;padding:11px;border:1px solid var(--line);border-radius:8px;background:#f8faf7}
+.inventory-module .intelligence-summary span,.inventory-module .intelligence-summary strong{display:block}
+.inventory-module .intelligence-summary span{font-size:9px;color:var(--muted);line-height:1.35}
+.inventory-module .intelligence-summary strong{font-size:17px;color:var(--text);margin-top:6px;overflow-wrap:anywhere}
+.inventory-module .intelligence-section{border-top:1px solid var(--line);padding-top:13px;margin-top:14px}
+.inventory-module .intelligence-section-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:9px}
+.inventory-module .intelligence-section-head h3{font-size:13px;margin:0;color:var(--text)}
+.inventory-module .intelligence-section-head p{font-size:10px;line-height:1.45;color:var(--muted);margin:4px 0 0}
+.inventory-module .intelligence-section-head>span{flex:0 0 auto;padding:5px 7px;border-radius:6px;background:#edf4ee;color:#45694f;font-size:9px;font-weight:700}
+.inventory-module .intelligence-panel .table-wrap{max-width:100%;overflow:auto;overscroll-behavior-x:contain}
+.inventory-module .intelligence-panel table{min-width:720px}
+.inventory-module .intelligence-panel th,.inventory-module .intelligence-panel td{padding:8px 7px;font-size:9px}
+.inventory-module .intelligence-panel td small{display:block;margin-top:3px;color:var(--muted);font-size:8px}
+.inventory-module .intelligence-panel .cost-up{color:#a45a24;font-weight:700}
+.inventory-module .intelligence-panel .cost-down{color:#287447;font-weight:700}
+.inventory-module .intelligence-footnote{margin:14px 0 0;padding:10px;border-radius:7px;background:#f6f8f5;color:var(--muted);font-size:9px;line-height:1.5}
+@media(max-width:700px){
+  .inventory-module .intelligence-panel{padding:10px;border-radius:9px}
+  .inventory-module .intelligence-panel>.panel-title{gap:7px;margin-bottom:9px;flex-wrap:wrap}
+  .inventory-module .intelligence-panel>.panel-title h2{font-size:12px}
+  .inventory-module .intelligence-panel>.panel-title p{font-size:9px;line-height:1.4}
+  .inventory-module .intelligence-actions{width:100%;justify-content:flex-start}
+  .inventory-module .intelligence-actions button{min-height:30px;padding:6px 8px;font-size:9px}
+  .inventory-module .intelligence-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:9px 0 12px}
+  .inventory-module .intelligence-summary>div{padding:8px}
+  .inventory-module .intelligence-summary span{font-size:8px}
+  .inventory-module .intelligence-summary strong{font-size:14px;margin-top:4px}
+  .inventory-module .intelligence-section{padding-top:10px;margin-top:10px}
+  .inventory-module .intelligence-section-head{gap:6px;flex-direction:column}
+  .inventory-module .intelligence-section-head h3{font-size:11px}
+  .inventory-module .intelligence-section-head p{font-size:8px}
+  .inventory-module .intelligence-section-head>span{font-size:8px;padding:4px 6px}
+  .inventory-module .intelligence-panel th,.inventory-module .intelligence-panel td{padding:7px 6px;font-size:8px}
+  .inventory-module .intelligence-panel td small{font-size:7px}
+  .inventory-module .intelligence-footnote{padding:8px;font-size:8px}
+}
