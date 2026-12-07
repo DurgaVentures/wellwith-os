@@ -420,3 +420,49 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   .profile-grid{grid-template-columns:1fr}
 }
 </style>
+
+
+/* v6.6.6 — compact Customer CRM controls on mobile.
+   Keep these selectors page-specific so POS and other modules are unaffected. */
+@media(max-width:650px){
+  .page-heading .heading-actions{
+    display:flex;
+    flex-wrap:nowrap;
+    align-items:center;
+    gap:7px;
+    width:100%;
+  }
+  .page-heading .heading-actions .primary,
+  .page-heading .heading-actions .secondary{
+    min-height:38px;
+    height:38px;
+    padding:7px 10px;
+    font-size:10px;
+    line-height:1.15;
+    border-radius:8px;
+    white-space:nowrap;
+    flex:1 1 0;
+  }
+  .page-heading .heading-actions .primary{min-width:0}
+  .page-heading .heading-actions .secondary{min-width:0}
+  .detail-head > .secondary{
+    min-height:36px;
+    height:36px;
+    padding:6px 14px;
+    font-size:11px;
+    align-self:flex-start;
+  }
+  .segment-tabs button{
+    min-height:36px;
+    padding:6px 8px;
+    font-size:10px;
+    line-height:1.2;
+  }
+  .panel .primary,.panel .secondary,
+  .form-actions .primary,.form-actions .secondary{
+    min-height:36px;
+    height:36px;
+    padding:6px 12px;
+    font-size:11px;
+  }
+}
