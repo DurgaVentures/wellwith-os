@@ -1885,16 +1885,19 @@ service cloud.firestore {
     match /businessSettings/{settingId} {
       allow get: if isAllActiveStaff();
       allow list: if false;
-      allow create, update: if hasAnyRole(['super_admin', 'owner'])
-        || (settingId == 'crmAssignment' && hasAnyRole(['manager'])
-          && request.resource.data.keys().hasOnly(['enabled', 'defaultAssigneeUid', 'defaultAssigneeName', 'updatedAt', 'updatedBy'])
+      function validCrmAssignmentSetting() {
+        let uid = request.resource.data.defaultAssigneeUid;
+        let userPath = /databases/$(database)/documents/users/$(uid);
+        let user = uid == '' ? {} : get(userPath).data;
+        return request.resource.data.keys().hasOnly(['enabled', 'defaultAssigneeUid', 'defaultAssigneeName', 'updatedAt', 'updatedBy'])
           && request.resource.data.enabled is bool
-          && request.resource.data.defaultAssigneeUid is string
+          && uid is string
           && request.resource.data.defaultAssigneeName is string
           && request.resource.data.updatedBy == request.auth.uid
-          && (request.resource.data.defaultAssigneeUid == '' || (exists(/databases/$(database)/documents/users/$(request.resource.data.defaultAssigneeUid))
-            && get(/databases/$(database)/documents/users/$(request.resource.data.defaultAssigneeUid)).data.role == 'telecaller'
-            && get(/databases/$(database)/documents/users/$(request.resource.data.defaultAssigneeUid)).data.status == 'active')));
+          && (uid == '' || (user.role == 'telecaller' && user.status == 'active'));
+      }
+      allow create, update: if hasAnyRole(['super_admin', 'owner'])
+        || (settingId == 'crmAssignment' && hasAnyRole(['manager']) && validCrmAssignmentSetting());
       allow delete: if false;
     }
 
@@ -2880,17 +2883,15 @@ service cloud.firestore {
           && request.resource.data.assignedToUid == request.auth.uid;
         let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
         let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
-        let defaultAssignmentEnabled = assignment.get('enabled', false) == true
-          && assignment.get('defaultAssigneeUid', '') is string
-          && assignment.get('defaultAssigneeUid', '') != '';
-        let expectedAssignee = defaultAssignmentEnabled ? assignment.defaultAssigneeUid : request.auth.uid;
-        let posFollowUp = isAllActiveStaff()
+        let posAssignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
+        let posAssignment = exists(posAssignmentPath) ? get(posAssignmentPath).data : {};
+        let posDefaultUid = posAssignment.get('enabled', false) == true ? posAssignment.get('defaultAssigneeUid', '') : request.auth.uid;
+        let posFollowUp = profile.role in ['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']
           && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
-          && request.resource.data.assignedToUid == expectedAssignee;
+          && request.resource.data.assignedToUid == posDefaultUid;
         return signedIn()
           && profile.status == 'active'
-          && (managementRole || telecallerRole || cashierExhibition || posFollowUp)
-          && (managementRole || request.resource.data.assignedToUid == expectedAssignee);
+          && (managementRole || (telecallerRole && request.resource.data.assignedToUid == request.auth.uid) || cashierExhibition || posFollowUp);
       }
       function leadNumberSequenceUnlocked() {
         let sequence = get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data;
