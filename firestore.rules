@@ -3471,7 +3471,6 @@ service cloud.firestore {
               && request.resource.data.dueAt <= request.time + duration.value(49, 'h')
               && assignedUid == (assignment.get('enabled', false) == true ? assignment.get('defaultAssigneeUid', request.auth.uid) : request.auth.uid)));
       }
-      }
       allow read: if canReadTask();
       allow create: if isAllActiveStaff() && validPostSaleTaskCreate();
       allow update: if canReadTask()
