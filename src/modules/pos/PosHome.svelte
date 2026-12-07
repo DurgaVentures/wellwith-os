@@ -1779,8 +1779,7 @@ authorized = true;
             costSnapshot: {
               unitCost: Math.round((Number(row.product.purchaseCost || 0) / (row.saleUnit === 'piece' ? Math.max(1, Number(row.product.piecesPerPack || 1)) : 1)) * 10000) / 10000,
               lineCost: Math.round((row.qty * Number(row.product.purchaseCost || 0) / (row.saleUnit === 'piece' ? Math.max(1, Number(row.product.piecesPerPack || 1)) : 1)) * 100) / 100,
-              source: 'product_master_at_sale',
-              capturedAt: serverTimestamp()
+              source: 'product_master_at_sale'
             },
             gstSnapshot: {
               calculation: 'inclusive',
