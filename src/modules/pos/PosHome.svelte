@@ -1583,7 +1583,7 @@ authorized = true;
       const resolvedCustomerId = customerRef?.id ?? null;
       // Every identifiable POS customer gets one persistent CRM follow-up lead.
       // The deterministic ID prevents repeat invoices from creating duplicate leads.
-      const posLeadRef = resolvedCustomerId ? doc(db, 'leads', `pos_${resolvedCustomerId}`) : null;
+      const posLeadRef = normalizedMobile.length === 10 ? doc(db, 'leads', `pos_mobile_${normalizedMobile}`) : null;
 
       billingStep = 'initializing the invoice sequence';
       // Create an empty counter before checkout if this channel/FY is used for
