@@ -2933,6 +2933,18 @@ service cloud.firestore {
           && history.leadId == leadId
           && history.changedBy == request.auth.uid;
       }
+      function validPosExhibitionFollowUpPreparation() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return canManageAllLeads()
+          && resource.data.get('source', '') == 'POS Exhibition'
+          && request.resource.data.get('source', '') == 'POS Exhibition'
+          && resource.data.get('stage', '') == 'new'
+          && request.resource.data.stage == 'follow_up'
+          && request.resource.data.get('customerId', '') == resource.data.get('customerId', '')
+          && request.resource.data.mobile == resource.data.mobile
+          && changed.hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy'])
+          && request.resource.data.updatedBy == request.auth.uid;
+      }
       function matchingLeadConversion() {
         let customerId = request.resource.data.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
@@ -3034,6 +3046,7 @@ service cloud.firestore {
           || (canManageAllLeads() && matchingDataCorrectionHistory())
           || matchingCallActivity()
           || (request.resource.data.stage == 'converted' && matchingLeadConversion())
+          || validPosExhibitionFollowUpPreparation()
           || validSuperAdminExhibitionReconciliation())
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
           || matchingCallActivity())
