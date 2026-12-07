@@ -1631,6 +1631,8 @@ authorized = true;
         billingStep = 'reading the customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
         const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
+        const appliedCrmLeadRef = appliedCrmLeadId ? doc(db!, 'leads', appliedCrmLeadId) : null;
+        const appliedCrmLeadSnapshot = appliedCrmLeadRef ? await tx.get(appliedCrmLeadRef) : null;
         const crmAssignmentSnapshot = await tx.get(crmAssignmentRef);
         const crmAssignment = crmAssignmentSnapshot.exists() ? crmAssignmentSnapshot.data() : {};
         const defaultAssigneeUid = crmAssignment.enabled === true && typeof crmAssignment.defaultAssigneeUid === 'string' ? crmAssignment.defaultAssigneeUid : '';
@@ -1706,6 +1708,21 @@ authorized = true;
             tx.set(customerRef, { ...customerData, createdAt: serverTimestamp(), createdBy: uid });
           }
         }
+        // Close a CRM opportunity only in the same atomic transaction that records
+        // its invoice and stock deductions. Invoice channel and telecaller attribution
+        // remain separate from the customer's original acquisition channel.
+        if (appliedCrmLeadRef && appliedCrmLeadSnapshot?.exists()) {
+          const crmLead = appliedCrmLeadSnapshot.data();
+          if (!['converted', 'lost'].includes(String(crmLead.stage ?? ''))) {
+            const convertedInvoices = Array.isArray(crmLead.convertedInvoiceNos) ? crmLead.convertedInvoiceNos.map(String) : [];
+            tx.update(appliedCrmLeadRef, {
+              stage:'converted', convertedAt:serverTimestamp(), convertedBy:auth!.currentUser!.uid,
+              convertedInvoiceNos:convertedInvoices.includes(invoiceNo) ? convertedInvoices : [...convertedInvoices, invoiceNo],
+              latestInvoiceNo:invoiceNo, updatedAt:serverTimestamp(), updatedBy:auth!.currentUser!.uid
+            });
+          }
+        }
+
         // Create the CRM follow-up lead in the same atomic transaction as the
         // invoice, customer update and stock deductions. Existing leads are never
         // overwritten; repeat POS purchases remain on the same customer identity.
@@ -1726,11 +1743,11 @@ authorized = true;
             customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : 'retail',
             interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
             source: channel === 'exhibition' ? 'POS Exhibition' : channel === 'online' ? 'POS Online' : channel === 'b2b' ? 'POS B2B' : 'POS Store',
-            stage: 'new', priority: 'normal',
+            stage: channel === 'exhibition' ? 'follow_up' : 'new', priority: 'normal',
             assignedTo: defaultAssigneeUid ? defaultAssigneeName : (auth!.currentUser!.displayName || 'POS Team'),
             assignedToUid: defaultAssigneeUid || uid,
             followUpDate: '', estimatedValue: subtotal,
-            notes: `Customer purchased through POS. First invoice: ${invoiceNo}. Assign to a telecaller for repeat-purchase follow-up.`,
+            notes: channel === 'exhibition' ? `Exhibition purchase already completed. First invoice: ${invoiceNo}. Telecaller task: thank the customer, check product experience and work toward a repeat order.` : `Customer purchased through POS. First invoice: ${invoiceNo}. Assign to a telecaller for repeat-purchase follow-up.`,
             customerId: resolvedCustomerId,
             lostReason: '', campaignId: '', campaignCode: '', campaignName: '',
             createdAt: serverTimestamp(), createdBy: uid,
