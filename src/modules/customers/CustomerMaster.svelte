@@ -190,7 +190,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
         // audit, not by guessing from the customer's latest sale. This makes the
         // migration idempotent and leaves unrelated customers untouched.
         const customersById = new Map(customerSnap.docs.map(d => [d.id, d]));
-        const customersByMobile = new Map<string, typeof customerSnap.docs[number]>();
+        const customersByMobile = new Map<string, (typeof customerSnap.docs)[number]>();
         for (const d of customerSnap.docs) {
           const v = d.data();
           const mobile = normalizedMobile(String(v.mobileNormalized ?? v.mobile ?? ''));
