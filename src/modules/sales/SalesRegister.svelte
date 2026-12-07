@@ -118,7 +118,7 @@
         });
         else if (snap.data().series !== 'exhibition' || snap.data().financialYear !== transferFinancialYear) throw new Error('The Exhibition invoice sequence metadata is inconsistent.');
       });
-      const adjustmentChecks = await Promise.all(ordered.map(async sale => {
+      await Promise.all(ordered.map(async sale => {
         const [returns, creditNotes] = await Promise.all([
           getDocs(query(collection(firestore, 'salesReturns'), where('saleId', '==', sale.id))),
           getDocs(query(collection(firestore, 'customerCreditNotes'), where('saleId', '==', sale.id)))
