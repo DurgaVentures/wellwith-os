@@ -374,7 +374,7 @@
             const followUpDate = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(dueAt.toMillis()));
             const products = Array.isArray(sale.items) ? sale.items.map((item:any)=>String(item.productName ?? '')).filter(Boolean).join(', ').slice(0,500) : '';
             transaction.set(postSaleLeadRef,{
-              leadNo:`PS-${selected!.invoiceNo}`,name:String(sale.customerName ?? draft!.recipientName).trim(),mobile,
+              leadNo:`PS-${selected!.invoiceNo}`,postSaleSaleId:selected!.id,name:String(sale.customerName ?? draft!.recipientName).trim(),mobile,
               alternateMobile:String(sale.customerAlternateMobile ?? ''),email:'',
               address:String(sale.shippingAddress ?? ''),city:String(sale.shippingCity ?? ''),state:String(sale.shippingState ?? 'Karnataka'),
               pincode:String(sale.shippingPincode ?? ''),postOffice:String(sale.shippingPostOffice ?? ''),
