@@ -630,6 +630,7 @@
         }
         billingStep = 'reading linked customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
+        const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
         if (customerRef && !customerSnapshot?.exists()) throw new Error('The selected Customer Master record no longer exists. Refresh the customer list and try again.');
         if (!originalCustomerId && customerSnapshot?.exists() && String(customerSnapshot.data().status ?? 'active') !== 'active') {
           throw new Error('Only active Customer Master records can be linked to an unpaid invoice.');
@@ -1581,6 +1582,9 @@ authorized = true;
         ? doc(db, 'customers', matchedCustomer?.id ?? `mobile_${normalizedMobile}`)
         : null;
       const resolvedCustomerId = customerRef?.id ?? null;
+      // Every identifiable POS customer gets one persistent CRM follow-up lead.
+      // The deterministic ID prevents repeat invoices from creating duplicate leads.
+      const posLeadRef = resolvedCustomerId ? doc(db, 'leads', `pos_${resolvedCustomerId}`) : null;
 
       billingStep = 'initializing the invoice sequence';
       // Create an empty counter before checkout if this channel/FY is used for
@@ -1697,6 +1701,38 @@ authorized = true;
             tx.set(customerRef, { ...customerData, createdAt: serverTimestamp(), createdBy: uid });
           }
         }
+        // Create the CRM follow-up lead in the same atomic transaction as the
+        // invoice, customer update and stock deductions. Existing leads are never
+        // overwritten; repeat POS purchases remain on the same customer identity.
+        if (posLeadRef && !posLeadSnapshot?.exists() && normalizedMobile.length === 10 && customerName.trim()) {
+          billingStep = 'creating the CRM customer follow-up';
+          const uid = auth!.currentUser!.uid;
+          tx.set(posLeadRef, {
+            leadNo: `POS-${invoiceNo}`,
+            name: customerName.trim(),
+            mobile: normalizedMobile,
+            alternateMobile: customerAlternateMobile.trim(),
+            email: '',
+            address: channel === 'online' ? shippingAddress.trim() : (matchedCustomer?.billingAddress ?? ''),
+            city: channel === 'online' ? shippingCity.trim() : (matchedCustomer?.city ?? ''),
+            state: channel === 'online' ? shippingState.trim() : (matchedCustomer?.state ?? 'Karnataka'),
+            pincode: channel === 'online' ? shippingPincode.trim() : (matchedCustomer?.pincode ?? ''),
+            postOffice: channel === 'online' ? shippingPostOffice.trim() : (matchedCustomer?.postOffice ?? ''),
+            customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : 'retail',
+            interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
+            source: channel === 'exhibition' ? 'Exhibition' : channel === 'online' ? 'POS Online' : channel === 'b2b' ? 'POS B2B' : 'POS Store',
+            stage: 'new', priority: 'normal',
+            assignedTo: auth!.currentUser!.displayName || 'POS Team',
+            assignedToUid: uid,
+            followUpDate: '', estimatedValue: subtotal,
+            notes: `Customer purchased through POS. First invoice: ${invoiceNo}. Assign to a telecaller for repeat-purchase follow-up.`,
+            customerId: resolvedCustomerId,
+            lostReason: '', campaignId: '', campaignCode: '', campaignName: '',
+            createdAt: serverTimestamp(), createdBy: uid,
+            updatedAt: serverTimestamp(), updatedBy: uid
+          });
+        }
+
         for (const allocation of allocations) {
           billingStep = `deducting stock for ${allocation.row.product.name}`;
           const current = Number(allocation.batch.data.remainingQty ?? 0);
