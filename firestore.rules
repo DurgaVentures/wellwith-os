@@ -2869,9 +2869,12 @@ service cloud.firestore {
         let cashierExhibition = profile.role == 'cashier'
           && request.resource.data.source == 'Exhibition'
           && request.resource.data.assignedToUid == request.auth.uid;
+        let posFollowUp = isAllActiveStaff()
+          && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
+          && request.resource.data.assignedToUid == request.auth.uid;
         return signedIn()
           && profile.status == 'active'
-          && (managementRole || telecallerRole || cashierExhibition)
+          && (managementRole || telecallerRole || cashierExhibition || posFollowUp)
           && (managementRole || request.resource.data.assignedToUid == request.auth.uid);
       }
       function leadNumberSequenceUnlocked() {

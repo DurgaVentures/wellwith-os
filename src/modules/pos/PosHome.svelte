@@ -23,7 +23,7 @@
     expiryDate: string; receivedDate: string; status: string;
   };
   type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' };
-  type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; status: string };
+  type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; pincode?: string; postOffice?: string; status: string };
   type CrmLeadOption = { id:string; leadNo:string; assignedToUid:string; assignedToName:string; campaignId:string; campaignCode:string; campaignName:string; customerId:string; name:string; mobile:string; alternateMobile:string; email:string; customerType:string; source:string; interest:string; address:string; city:string; state:string; pincode:string; postOffice:string; stage:string };
   type Channel = 'store' | 'b2b' | 'online' | 'exhibition';
   type SplitTender = { method: 'Cash' | 'UPI' | 'Card' | 'Bank transfer'; amount: number; reference: string };
@@ -1581,6 +1581,9 @@ authorized = true;
         ? doc(db, 'customers', matchedCustomer?.id ?? `mobile_${normalizedMobile}`)
         : null;
       const resolvedCustomerId = customerRef?.id ?? null;
+      // Every identifiable POS customer gets one persistent CRM follow-up lead.
+      // The deterministic ID prevents repeat invoices from creating duplicate leads.
+      const posLeadRef = normalizedMobile.length === 10 ? doc(db, 'leads', `pos_mobile_${normalizedMobile}`) : null;
 
       billingStep = 'initializing the invoice sequence';
       // Create an empty counter before checkout if this channel/FY is used for
@@ -1626,6 +1629,7 @@ authorized = true;
         }
         billingStep = 'reading the customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
+        const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
         const candidatesByProduct = new Map<string, Array<{ id: string; ref: DocumentReference; data: Record<string, unknown> }>>();
         for (const row of cart) {
           billingStep = `rechecking stock for ${row.product.name}`;
@@ -1697,6 +1701,38 @@ authorized = true;
             tx.set(customerRef, { ...customerData, createdAt: serverTimestamp(), createdBy: uid });
           }
         }
+        // Create the CRM follow-up lead in the same atomic transaction as the
+        // invoice, customer update and stock deductions. Existing leads are never
+        // overwritten; repeat POS purchases remain on the same customer identity.
+        if (posLeadRef && !posLeadSnapshot?.exists() && normalizedMobile.length === 10 && customerName.trim()) {
+          billingStep = 'creating the CRM customer follow-up';
+          const uid = auth!.currentUser!.uid;
+          tx.set(posLeadRef, {
+            leadNo: `POS-${invoiceNo}`,
+            name: customerName.trim(),
+            mobile: normalizedMobile,
+            alternateMobile: customerAlternateMobile.trim(),
+            email: '',
+            address: channel === 'online' ? shippingAddress.trim() : (matchedCustomer?.billingAddress ?? ''),
+            city: channel === 'online' ? shippingCity.trim() : (matchedCustomer?.city ?? ''),
+            state: channel === 'online' ? shippingState.trim() : (matchedCustomer?.state ?? 'Karnataka'),
+            pincode: channel === 'online' ? shippingPincode.trim() : (matchedCustomer?.pincode ?? ''),
+            postOffice: channel === 'online' ? shippingPostOffice.trim() : (matchedCustomer?.postOffice ?? ''),
+            customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : 'retail',
+            interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
+            source: channel === 'exhibition' ? 'POS Exhibition' : channel === 'online' ? 'POS Online' : channel === 'b2b' ? 'POS B2B' : 'POS Store',
+            stage: 'new', priority: 'normal',
+            assignedTo: auth!.currentUser!.displayName || 'POS Team',
+            assignedToUid: uid,
+            followUpDate: '', estimatedValue: subtotal,
+            notes: `Customer purchased through POS. First invoice: ${invoiceNo}. Assign to a telecaller for repeat-purchase follow-up.`,
+            customerId: resolvedCustomerId,
+            lostReason: '', campaignId: '', campaignCode: '', campaignName: '',
+            createdAt: serverTimestamp(), createdBy: uid,
+            updatedAt: serverTimestamp(), updatedBy: uid
+          });
+        }
+
         for (const allocation of allocations) {
           billingStep = `deducting stock for ${allocation.row.product.name}`;
           const current = Number(allocation.batch.data.remainingQty ?? 0);

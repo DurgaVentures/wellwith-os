@@ -13,7 +13,7 @@
 
   type Stage = 'new' | 'contacted' | 'follow_up' | 'converted' | 'lost';
   type CallOutcome = 'answered' | 'no_answer' | 'busy' | 'switched_off' | 'interested' | 'not_interested' | 'callback';
-  type Source = 'WhatsApp' | 'Instagram' | 'Facebook' | 'Website' | 'Phone call' | 'Walk-in' | 'Referral' | 'Exhibition' | 'Other';
+  type Source = 'WhatsApp' | 'Instagram' | 'Facebook' | 'Website' | 'Phone call' | 'Walk-in' | 'Referral' | 'Exhibition' | 'POS Store' | 'POS Online' | 'POS B2B' | 'POS Exhibition' | 'Other';
   type Lead = {
     id: string; leadNo: string; assignedToUid: string; name: string; mobile: string; alternateMobile: string; email: string;
     address: string; city: string; state: string; pincode: string; postOffice: string;
@@ -39,7 +39,7 @@
   const digits = (v: string) => v.replace(/\D/g, '');
   const money = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number.isFinite(v) ? v : 0);
   const stageName = (s: Stage) => ({ new: 'New', contacted: 'Contacted', follow_up: 'Follow-up', converted: 'Converted', lost: 'Lost' }[s]);
-  const sources: Source[] = ['WhatsApp','Instagram','Facebook','Website','Phone call','Walk-in','Referral','Exhibition','Other'];
+  const sources: Source[] = ['WhatsApp','Instagram','Facebook','Website','Phone call','Walk-in','Referral','Exhibition','POS Store','POS Online','POS B2B','POS Exhibition','Other'];
 
   let leads = $state<Lead[]>([]);
   let selectedLead = $state<Lead | null>(null);
@@ -131,6 +131,9 @@
   let exhibitionSyncBusy = $state(false);
   let exhibitionSyncNotice = $state('');
   let exhibitionSyncError = $state('');
+  let posSalesSyncBusy = $state(false);
+  let posSalesSyncNotice = $state('');
+  let posSalesSyncError = $state('');
   let activityHistory = $state<Record<string, {id:string; outcome:string; notes:string; createdByName:string; createdBy:string; createdAt:unknown; nextFollowUpDate:string; completedFollowUpDate:string}[]>>({});
   let historyLead = $state<Lead | null>(null);
   let historyLoading = $state(false);
@@ -562,6 +565,85 @@
       crmPerformanceError = '';
     } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load CRM leads.'; }
     finally { loading = false; }
+  }
+
+  async function syncHistoricalPosSalesToLeads() {
+    if (!db || !auth?.currentUser || !isManagerView || posSalesSyncBusy) return;
+    const confirmed = window.confirm('Create one CRM follow-up lead for each existing POS customer with a valid mobile number? Existing leads with the same mobile will be preserved. This does not change invoices, customers or stock.');
+    if (!confirmed) return;
+    posSalesSyncBusy = true; posSalesSyncError = ''; posSalesSyncNotice = '';
+    try {
+      const [salesSnap, customerSnap] = await Promise.all([
+        getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'asc'))),
+        getDocs(collection(db, 'customers'))
+      ]);
+      const customerByMobile = new Map<string, string>();
+      for (const customerDoc of customerSnap.docs) {
+        const customer = customerDoc.data();
+        const mobile = normalizeIndianMobile(customer.mobileNormalized ?? customer.mobile);
+        if (mobile.length === 10 && !customerByMobile.has(mobile)) customerByMobile.set(mobile, customerDoc.id);
+      }
+      const grouped = new Map<string, { name:string; mobile:string; alternateMobile:string; customerId:string; channel:string; firstInvoice:string; firstAt:unknown; latestInvoice:string; latestAt:number; total:number; products:Set<string>; invoices:Set<string> }>();
+      for (const saleDoc of salesSnap.docs) {
+        const sale = saleDoc.data();
+        if (String(sale.status ?? '').toLowerCase() !== 'completed') continue;
+        const mobile = normalizeIndianMobile(sale.customerMobile);
+        const name = String(sale.customerName ?? '').trim();
+        if (mobile.length !== 10 || !name) continue;
+        const invoiceNo = String(sale.invoiceNo ?? saleDoc.id);
+        const at = sale.createdAt && typeof sale.createdAt === 'object' && 'seconds' in sale.createdAt ? Number((sale.createdAt as {seconds:number}).seconds) : 0;
+        const existing = grouped.get(mobile) ?? {
+          name, mobile, alternateMobile:String(sale.customerAlternateMobile ?? ''),
+          customerId:String(sale.customerId ?? '') || customerByMobile.get(mobile) || '',
+          channel:String(sale.channel ?? 'store'), firstInvoice:invoiceNo, firstAt:sale.createdAt ?? null,
+          latestInvoice:invoiceNo, latestAt:at, total:0, products:new Set<string>(), invoices:new Set<string>()
+        };
+        if (!existing.invoices.has(invoiceNo)) {
+          existing.invoices.add(invoiceNo);
+          existing.total += Math.max(0, Number(sale.total ?? sale.subtotal ?? 0));
+        }
+        if (at >= existing.latestAt) {
+          existing.latestAt = at; existing.latestInvoice = invoiceNo;
+          existing.name = name; existing.channel = String(sale.channel ?? existing.channel);
+          existing.customerId = String(sale.customerId ?? '') || existing.customerId;
+        }
+        for (const item of Array.isArray(sale.items) ? sale.items : []) {
+          const productName = String((item as Record<string,unknown>).productName ?? '').trim();
+          if (productName) existing.products.add(productName);
+        }
+        grouped.set(mobile, existing);
+      }
+      const existingMobileLeads = new Set(leads.map(lead => normalizeIndianMobile(lead.mobile)).filter(mobile => mobile.length === 10));
+      let created = 0, skipped = 0;
+      for (const [mobile, data] of grouped) {
+        if (existingMobileLeads.has(mobile)) { skipped++; continue; }
+        const leadRef = doc(db, 'leads', `pos_mobile_${mobile}`);
+        const alreadyExists = await getDoc(leadRef);
+        if (alreadyExists.exists()) { skipped++; existingMobileLeads.add(mobile); continue; }
+        await runTransaction(db, async tx => {
+          const current = await tx.get(leadRef);
+          if (current.exists()) return;
+          const uid = auth!.currentUser!.uid;
+          const source = data.channel === 'exhibition' ? 'POS Exhibition' : data.channel === 'online' ? 'POS Online' : data.channel === 'b2b' ? 'POS B2B' : 'POS Store';
+          tx.set(leadRef, {
+            leadNo: `POS-${data.firstInvoice}`, name:data.name, mobile, alternateMobile:data.alternateMobile,
+            email:'', address:'', city:'', state:'', pincode:'', postOffice:'',
+            customerType:data.channel === 'b2b' ? 'b2b' : data.channel === 'online' ? 'online' : 'retail',
+            interest:[...data.products].join(', ').slice(0,500), source, stage:'new', priority:'normal',
+            assignedTo:userName || 'CRM Manager', assignedToUid:uid, followUpDate:'',
+            estimatedValue:Math.round(data.total*100)/100,
+            notes:`Imported from historical POS sales. ${data.invoices.size} invoice(s); first: ${data.firstInvoice}; latest: ${data.latestInvoice}. Assign to a telecaller for repeat-purchase follow-up.`,
+            customerId:data.customerId, lostReason:'', campaignId:'', campaignCode:'', campaignName:'',
+            createdAt:serverTimestamp(), createdBy:uid, updatedAt:serverTimestamp(), updatedBy:uid
+          });
+        });
+        existingMobileLeads.add(mobile); created++;
+      }
+      posSalesSyncNotice = `Historical POS sync complete: ${created} follow-up lead(s) created; ${skipped} customer(s) already had a CRM lead.`;
+      await load();
+    } catch (e) {
+      posSalesSyncError = e instanceof Error ? e.message : 'Unable to sync historical POS sales into CRM leads.';
+    } finally { posSalesSyncBusy = false; }
   }
 
   async function syncExhibitionConversions() {
@@ -1661,11 +1743,13 @@ Reason: ${reason}`;
       {/if}
     </div>
     {#if crmWorkspaceTab === 'leads'}
-      <div class="actions">{#if userRole === 'super_admin'}<button class="secondary" onclick={syncExhibitionConversions} disabled={exhibitionSyncBusy}>{exhibitionSyncBusy ? 'Syncing exhibition sales…' : 'Sync exhibition conversions'}</button>{/if}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button><button class="primary" onclick={openNew} disabled={!authorized}>＋ Add lead</button></div>
+      <div class="actions">{#if isManagerView}<button class="secondary" onclick={syncHistoricalPosSalesToLeads} disabled={posSalesSyncBusy || loading}>{posSalesSyncBusy ? 'Syncing POS customers…' : 'Sync past POS customers'}</button>{/if}{#if userRole === 'super_admin'}<button class="secondary" onclick={syncExhibitionConversions} disabled={exhibitionSyncBusy}>{exhibitionSyncBusy ? 'Syncing exhibition sales…' : 'Sync exhibition conversions'}</button>{/if}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button><button class="primary" onclick={openNew} disabled={!authorized}>＋ Add lead</button></div>
     {/if}
   </div>
   {#if exhibitionSyncError}<div class="message error">{exhibitionSyncError}</div>{/if}
   {#if exhibitionSyncNotice}<div class="message success">{exhibitionSyncNotice}</div>{/if}
+  {#if posSalesSyncError}<div class="message error">{posSalesSyncError}</div>{/if}
+  {#if posSalesSyncNotice}<div class="message success">{posSalesSyncNotice}</div>{/if}
   {#if authorized && !loading}
     <CrmWorkspaceNav
       activeTab={crmWorkspaceTab}
