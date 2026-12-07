@@ -2,7 +2,7 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc,
+    collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc,
     where, limit, runTransaction
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
@@ -34,6 +34,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let purchases = $state<SaleSummary[]>([]);
   let linkedLeads = $state<LeadSummary[]>([]);
   let crmAccess = $state(false);
+  let canReconcileChannels = $state(false);
   let loading = $state(true);
   let saving = $state(false);
   let syncingSales = $state(false);
@@ -43,6 +44,8 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 
   const selected = $derived(customers.find(c => c.id === selectedId) ?? null);
   function segmentOf(c: Customer): CustomerSegment {
+    const latest = String(c.lastPurchaseChannel ?? '').trim().toLowerCase();
+    if (latest === 'store' || latest === 'online' || latest === 'b2b' || latest === 'exhibition') return latest;
     return customerAcquisitionSegment({ acquisitionChannel:c.acquisitionChannel, type:c.type, lastInvoiceNo:c.lastInvoiceNo });
   }
   const segmentCounts = $derived({ store: customers.filter(c => segmentOf(c) === 'store').length, online: customers.filter(c => segmentOf(c) === 'online').length, b2b: customers.filter(c => segmentOf(c) === 'b2b').length, exhibition: customers.filter(c => segmentOf(c) === 'exhibition').length });
@@ -93,6 +96,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       if(!profile.exists()||!canAccessModule(profile.data().role, 'customers')||profile.data().status!=='active') throw new Error('Your assigned role does not have access to this module.');
       authorized=true;
       crmAccess=canAccessModule(profile.data().role, 'crm');
+      canReconcileChannels=['super_admin','owner','manager'].includes(String(profile.data().role??'').toLowerCase());
       const snap=await getDocs(collection(db,'customers'));
       customers=snap.docs.map(d=>{const v=d.data();return {id:d.id,name:String(v.name??''),mobile:String(v.mobile??''),mobileNormalized:String(v.mobileNormalized??normalizedMobile(String(v.mobile??''))),acquisitionChannel:String(v.acquisitionChannel || v.acquisitionSource || ''),lastPurchaseChannel:String(v.lastPurchaseChannel ?? ''),lastInvoiceNo:String(v.lastInvoiceNo ?? ''),type:(v.type??'retail') as CustomerType,email:String(v.email??''),gstin:String(v.gstin??''),billingAddress:String(v.billingAddress??''),shippingAddress:String(v.shippingAddress??''),city:String(v.city??''),state:String(v.state??''),stateCode:String(v.stateCode??''),pincode:String(v.pincode??''),notes:String(v.notes??''),status:String(v.status??'active')};}).sort((a,b)=>a.name.localeCompare(b.name));
       if(selectedId && !customers.some(c=>c.id===selectedId)) selectedId='';
@@ -136,13 +140,50 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
           updatedAt: serverTimestamp(), updatedBy: auth.currentUser.uid
         });
       }
+      // Reconcile each existing customer's latest transaction channel from the
+      // actual completed sales ledger. Original acquisitionChannel is never changed.
+      let reconciled = 0;
+      if (canReconcileChannels) {
+        const latestByCustomer = new Map<string, { data: Record<string, any>; sortKey: number }>();
+        for (const sale of salesSnap.docs) {
+          const v = sale.data();
+          if (String(v.status ?? '').toLowerCase() !== 'completed') continue;
+          const channel = String(v.channel ?? '').toLowerCase();
+          if (!['store','online','b2b','exhibition'].includes(channel)) continue;
+          const mobile = normalizedMobile(String(v.customerMobile ?? ''));
+          const key = String(v.customerId ?? '').trim() || (mobile.length === 10 ? 'mobile_' + mobile : '');
+          if (!key) continue;
+          const createdMs = typeof v.createdAt?.toMillis === 'function' ? v.createdAt.toMillis() : 0;
+          const sortKey = createdMs || (Date.parse(String(v.saleDate ?? '')) || 0);
+          const prior = latestByCustomer.get(key);
+          if (!prior || sortKey >= prior.sortKey) latestByCustomer.set(key, { data: v, sortKey });
+        }
+        for (const customerDoc of customerSnap.docs) {
+          const customer = customerDoc.data();
+          const mobile = normalizedMobile(String(customer.mobileNormalized ?? customer.mobile ?? ''));
+          const latest = latestByCustomer.get(customerDoc.id) || (mobile.length === 10 ? latestByCustomer.get('mobile_' + mobile) : undefined);
+          if (!latest) continue;
+          const sale = latest.data;
+          const channel = String(sale.channel ?? '').toLowerCase();
+          const invoiceNo = String(sale.invoiceNo ?? '');
+          if (String(customer.lastPurchaseChannel ?? '').toLowerCase() === channel && String(customer.lastInvoiceNo ?? '') === invoiceNo) continue;
+          await updateDoc(doc(db, 'customers', customerDoc.id), {
+            lastPurchaseChannel: channel,
+            lastInvoiceNo: invoiceNo,
+            ...(sale.createdAt ? { lastPurchaseAt: sale.createdAt } : {}),
+            updatedAt: serverTimestamp(),
+            updatedBy: auth.currentUser.uid
+          });
+          reconciled += 1;
+        }
+      }
       let created = 0;
       for (const [mobile, data] of candidates) {
         const ref = doc(db, 'customers', `mobile_${mobile}`);
         const current = await getDoc(ref);
         if (!current.exists()) { await setDoc(ref, data); created += 1; }
       }
-      notice = `Historical sales sync complete. ${created} customer record(s) added; existing customer records were preserved.`;
+      notice = `Historical sales sync complete. ${created} customer record(s) added; ${reconciled} existing customer record(s) reconciled to their latest completed sale. Original acquisition channels were preserved.`;
       await load();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to sync historical sales customers.';
