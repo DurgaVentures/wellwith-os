@@ -406,6 +406,7 @@
         <span>{selectedStoreSales.length} selected</span>
         <button class="invoice-edit-button" onclick={openBulkTransfer} disabled={!selectedStoreSales.length || transferringInvoices}>Transfer selected to Exhibition</button>
       </div>
+    {/if}
 
     <button class="sr-mobile-filter-toggle" aria-expanded={showMobileFilters} onclick={() => showMobileFilters = !showMobileFilters}>
       <span>⌕</span> Filters {#if [channelFilter, paymentFilter, statusFilter].some(value => value !== 'all') || fromDate || toDate}<i class="sr-filter-active-dot"></i>{/if}
@@ -414,7 +415,7 @@
     <div class:sr-filters-expanded={showMobileFilters} class="sr-filter-area">
     <div class="sr-toolbar">
       <input aria-label="Search sales" bind:value={searchText} placeholder="Search invoice, customer, mobile, product or SKU…" />
-      <select aria-label="Sales channel" bind:value={channelFilter}><option value="all">All channels</option><option value="store">Store</option><option value="b2b">B2B</option><option value="online">Online</option></select>
+      <select aria-label="Sales channel" bind:value={channelFilter}><option value="all">All channels</option><option value="store">Store</option><option value="b2b">B2B</option><option value="online">Online</option><option value="exhibition">Exhibition</option></select>
       <select aria-label="Payment mode" bind:value={paymentFilter}><option value="all">All payments</option><option>UPI</option><option>Cash</option><option>Card</option><option>Bank transfer</option></select>
       <select aria-label="Status" bind:value={statusFilter}><option value="all">All statuses</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="refunded">Refunded</option></select>
     </div>
@@ -471,7 +472,6 @@
   </section>
 {/if}
 
-{#if showDetails && selectedSale}
 {#if showTransferModal && transferExhibition}
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget && !transferringInvoices) showTransferModal = false; }}>
     <dialog class="sr-drawer sr-transfer-dialog" open aria-label="Transfer Store invoices to Exhibition">
@@ -481,6 +481,9 @@
       <p class="sr-transfer-warning">Each invoice is transferred in its own atomic Firestore transaction. Payment evidence, GST values and stock movements remain unchanged. Original Store invoice numbers are retained in an append-only audit. The Store sequence is never decremented. Invoices with return or credit-note adjustments require manual review.</p>
       <label class="delete-reason-label">Correction reason<textarea bind:value={transferReason} rows="3" disabled={transferringInvoices}></textarea></label>
       {#if transferError}<div class="sr-message error">{transferError}</div>{/if}
+
+{#if showDetails && selectedSale}
+
       <div class="invoice-edit-actions"><button class="subtle-button" onclick={() => { if (!transferringInvoices) showTransferModal = false; }} disabled={transferringInvoices}>Cancel</button><button class="invoice-edit-save" onclick={transferSelectedInvoices} disabled={transferringInvoices || !selectedStoreSales.length}>{transferringInvoices ? 'Transferring…' : 'Confirm transfer (' + selectedStoreSales.length + ')'}</button></div>
     </dialog>
   </div>
