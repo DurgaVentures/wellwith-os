@@ -14,7 +14,7 @@
 
   type Product = {
     id: string; sku: string; name: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
-    retailPrice: number; b2bPrice: number; onlinePrice: number; purchaseCost: number;
+    retailPrice: number; b2bPrice: number; onlinePrice: number; purchaseCost?: number;
     piecesPerPack: number; piecePrice: number;
     barcode: string; status: string;
   };
