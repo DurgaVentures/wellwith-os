@@ -528,3 +528,51 @@
 
   .crm-leads-module .crm-delete-lead-button{color:#a23b32;border-color:#e7c8c4;background:#fff8f7}
   .crm-leads-module .crm-delete-lead-button:hover{background:#fff0ed;border-color:#d9aaa4}
+
+
+/* Compact CRM command bar and mobile-first workspace controls */
+.crm-leads-module .crm-page-heading{align-items:center;gap:8px;margin-bottom:10px}
+.crm-leads-module .crm-page-heading h1{font-size:22px;line-height:1.1}
+.crm-leads-module .crm-page-heading>.muted,
+.crm-leads-module .crm-page-heading p.muted{font-size:10px;line-height:1.35;margin-top:4px}
+.crm-leads-module .crm-page-heading .actions{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;max-width:100%;overflow-x:auto;padding:2px 0 5px;scrollbar-width:thin}
+.crm-leads-module .crm-page-heading .actions button{flex:0 0 auto;white-space:nowrap;padding:7px 9px;border-radius:7px;font-size:9px;line-height:1.2}
+.crm-leads-module .crm-workspace-tabs-full{display:flex;flex-wrap:nowrap;align-items:center;gap:5px;width:100%;max-width:100%;margin:8px 0 10px;padding:5px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior-x:contain}
+.crm-leads-module .crm-workspace-tabs-full>button{flex:0 0 auto;min-width:0;min-height:34px;gap:6px;padding:6px 9px;white-space:nowrap}
+.crm-leads-module .crm-workspace-tabs-full .tab-icon{width:22px;height:22px;flex-basis:22px;border-radius:6px;font-size:12px}
+.crm-leads-module .crm-workspace-tabs-full .tab-copy{display:block}
+.crm-leads-module .crm-workspace-tabs-full strong{font-size:10px;line-height:1.1}
+.crm-leads-module .crm-workspace-tabs-full small{display:none}
+.crm-leads-module .crm-lead-filters{grid-template-columns:minmax(0,1.7fr) repeat(4,minmax(105px,1fr)) auto;gap:6px;padding:8px;margin-bottom:8px;border-radius:9px}
+.crm-leads-module .crm-lead-filters input,
+.crm-leads-module .crm-lead-filters select{height:34px;min-height:34px;padding:6px 8px;font-size:10px;border-radius:7px}
+.crm-leads-module .crm-lead-filters button{height:34px;padding:6px 9px;font-size:9px;white-space:nowrap}
+.crm-leads-module .crm-lead-filter-summary{gap:8px;margin:7px 2px 9px;font-size:10px}
+.crm-leads-module .crm-lead-filter-summary>span strong{font-size:12px}
+.crm-leads-module .crm-lead-filter-summary>div{display:flex;flex-wrap:nowrap;gap:5px;max-width:100%;overflow-x:auto;padding:1px 0 4px;scrollbar-width:thin}
+.crm-leads-module .crm-lead-filter-summary button{flex:0 0 auto;min-height:27px;padding:4px 8px;font-size:9px;white-space:nowrap}
+.crm-leads-module .crm-lead-filter-summary button b{font-size:9px}
+.crm-leads-module .crm-leads-module .mobile-bulk-tools{margin:8px 0}
+@media(max-width:700px){
+  .crm-leads-module .crm-page-heading{align-items:stretch;flex-direction:column;gap:7px;margin-bottom:8px}
+  .crm-leads-module .crm-page-heading h1{font-size:21px}
+  .crm-leads-module .crm-page-heading .actions{width:100%;gap:5px}
+  .crm-leads-module .crm-page-heading .actions button{padding:7px 8px;font-size:8.5px}
+  .crm-leads-module .crm-workspace-tabs-full{display:flex;flex-wrap:nowrap;gap:4px;width:100%;margin:7px 0 9px}
+  .crm-leads-module .crm-workspace-tabs-full>button{min-width:max-content;min-height:32px;padding:5px 8px}
+  .crm-leads-module .crm-workspace-tabs-full .tab-icon{display:none}
+  .crm-leads-module .crm-workspace-tabs-full strong{font-size:9px}
+  .crm-leads-module .crm-lead-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:8px}
+  .crm-leads-module .crm-lead-filters input{grid-column:1/-1;min-width:0}
+  .crm-leads-module .crm-lead-filters select{min-width:0;width:100%;height:33px;padding:6px 7px;font-size:9px}
+  .crm-leads-module .crm-lead-filters button{width:100%;height:33px;padding:6px;font-size:9px}
+  .crm-leads-module .crm-lead-filter-summary{align-items:center;flex-direction:column;gap:5px;margin:7px 2px 9px}
+  .crm-leads-module .crm-lead-filter-summary>span{align-self:flex-start}
+  .crm-leads-module .crm-lead-filter-summary>div{width:100%;gap:5px}
+  .crm-leads-module .crm-lead-filter-summary button{flex:0 0 auto;min-height:27px;padding:4px 8px}
+}
+@media(prefers-reduced-motion:reduce){
+  .crm-leads-module .crm-workspace-tabs-full,
+  .crm-leads-module .crm-page-heading .actions,
+  .crm-leads-module .crm-lead-filter-summary>div{scroll-behavior:auto}
+}
