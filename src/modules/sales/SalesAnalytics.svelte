@@ -31,7 +31,8 @@
     const explicitPaid = Number(sale.paidAmount ?? 0);
     if (Number.isFinite(explicitPaid) && explicitPaid > 0) return round(Math.min(Number(sale.total) || 0, explicitPaid));
     const mode = String(sale.paymentMode ?? '').toLowerCase();
-    return ['credit', 'cod'].includes(mode) || String(sale.paymentStatus ?? '').toLowerCase() === 'unpaid' ? 0 : round(Number(sale.total) || 0);
+    const status = String(sale.paymentStatus ?? '').toLowerCase();
+    return ['credit', 'cod'].includes(mode) || ['unpaid', 'partial', 'partially_paid'].includes(status) ? 0 : round(Number(sale.total) || 0);
   };
 
   let sales = $state<Sale[]>([]);
@@ -188,7 +189,7 @@
           status: String(v.status ?? 'unknown'), paymentMode: String(v.paymentMode ?? 'Not recorded'),
           paymentStatus: String(v.paymentStatus ?? ''), paidAmount: Number(v.paidAmount ?? 0),
           paymentBreakdown: Array.isArray(v.paymentBreakdown) ? v.paymentBreakdown
-            .filter((entry: unknown) => Boolean(entry) && typeof entry === 'object')
+            .filter((entry: unknown): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
             .map((entry: Record<string, unknown>) => ({ method: String(entry.method ?? ''), amount: Number(entry.amount ?? 0), reference: String(entry.reference ?? '') }))
             .filter((entry: PaymentAllocation) => entry.method.trim() && Number.isFinite(entry.amount) && entry.amount > 0) : [],
           customerName: String(v.customerName ?? ''), total: Number(v.total ?? v.subtotal ?? 0),
