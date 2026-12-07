@@ -2887,12 +2887,6 @@ service cloud.firestore {
         let posFollowUp = isAllActiveStaff()
           && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
           && request.resource.data.assignedToUid == expectedAssignee;
-        let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
-        let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
-        let defaultAssignmentEnabled = assignment.get('enabled', false) == true
-          && assignment.get('defaultAssigneeUid', '') is string
-          && assignment.get('defaultAssigneeUid', '') != '';
-        let expectedAssignee = defaultAssignmentEnabled ? assignment.defaultAssigneeUid : request.auth.uid;
         return signedIn()
           && profile.status == 'active'
           && (managementRole || telecallerRole || cashierExhibition || posFollowUp)
