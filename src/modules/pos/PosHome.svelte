@@ -1584,6 +1584,7 @@ authorized = true;
       // Every identifiable POS customer gets one persistent CRM follow-up lead.
       // The deterministic ID prevents repeat invoices from creating duplicate leads.
       const posLeadRef = normalizedMobile.length === 10 ? doc(db, 'leads', `pos_mobile_${normalizedMobile}`) : null;
+      const postSaleLeadRef = channel === 'exhibition' && resolvedCustomerId && normalizedMobile.length === 10 ? doc(db, 'leads', `post_sale_${saleRef.id}`) : null;
       const crmAssignmentRef = doc(db, 'businessSettings', 'crmAssignment');
 
       billingStep = 'initializing the invoice sequence';
@@ -1749,16 +1750,18 @@ authorized = true;
             customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : 'retail',
             interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
             source: channel === 'exhibition' ? 'POS Exhibition' : channel === 'online' ? 'POS Online' : channel === 'b2b' ? 'POS B2B' : 'POS Store',
-            stage: channel === 'exhibition' ? 'follow_up' : 'new', priority: 'normal',
+            stage: 'converted', priority: 'normal',
             assignedTo: defaultAssigneeUid ? defaultAssigneeName : (auth!.currentUser!.displayName || 'POS Team'),
             assignedToUid: defaultAssigneeUid || uid,
             followUpDate: '', estimatedValue: subtotal,
             notes: channel === 'exhibition' ? `Exhibition purchase already completed. First invoice: ${invoiceNo}. Telecaller task: thank the customer, check product experience and work toward a repeat order.` : `Customer purchased through POS. First invoice: ${invoiceNo}. Assign to a telecaller for repeat-purchase follow-up.`,
             customerId: resolvedCustomerId,
             lostReason: '', campaignId: '', campaignCode: '', campaignName: '',
-            createdAt: serverTimestamp(), createdBy: uid,
+            createdAt: serverTimestamp(), createdBy: uid, convertedAt:serverTimestamp(), convertedBy:uid,
             updatedAt: serverTimestamp(), updatedBy: uid
           });
+        } else if (posLeadRef && posLeadSnapshot?.exists() && resolvedCustomerId && String(posLeadSnapshot.data().stage ?? '') !== 'converted') {
+          tx.update(posLeadRef,{stage:'converted',customerId:resolvedCustomerId,convertedAt:serverTimestamp(),convertedBy:auth!.currentUser!.uid,updatedAt:serverTimestamp(),updatedBy:auth!.currentUser!.uid});
         }
 
         for (const allocation of allocations) {
@@ -1881,17 +1884,25 @@ authorized = true;
             ...saleGstSummary, grossValue: subtotal, capturedAt: serverTimestamp()
           },
           ...(appliedCrmLeadId ? { source: 'crm', sourceLeadId: appliedCrmLeadId, sourceLeadNo: appliedCrmLeadNo, sourceLeadAssignedToUid: appliedCrmAssignedToUid, sourceLeadAssignedToName: appliedCrmAssignedToName, sourceLeadAttributionCapturedAt: serverTimestamp(), ...(appliedCrmCampaignId ? {sourceLeadCampaignId:appliedCrmCampaignId,sourceLeadCampaignCode:appliedCrmCampaignCode,sourceLeadCampaignName:appliedCrmCampaignName} : {}) } : {}),
-          ...(channel === 'exhibition' && resolvedCustomerId && normalizedMobile.length === 10 && customerName.trim() ? {
-            crmFollowUp: {
-              sourceChannel:'exhibition', dueAt:Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000),
-              status:'pending', assignedToUid:defaultAssigneeUid || auth!.currentUser!.uid,
-              assignedToName:defaultAssigneeUid ? defaultAssigneeName : (auth!.currentUser!.displayName || 'POS Team'),
-              productSummary:cart.map(row => row.product.name).join(', ').slice(0, 500),
-              saleTotal:subtotal, createdAt:serverTimestamp(), createdBy:auth!.currentUser!.uid, callHistory:[]
-            }
-          } : {}),
           saleDate: today, createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
         });
+        if (postSaleLeadRef && customerName.trim()) {
+          const dueAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
+          const followUpDate = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(dueAt.toMillis()));
+          tx.set(postSaleLeadRef,{
+            leadNo:`PS-${invoiceNo}`,name:customerName.trim(),mobile:normalizedMobile,
+            alternateMobile:customerAlternateMobile.trim(),email:'',
+            address:matchedCustomer?.billingAddress??'',city:matchedCustomer?.city??'',
+            state:matchedCustomer?.state??'Karnataka',pincode:matchedCustomer?.pincode??'',postOffice:matchedCustomer?.postOffice??'',
+            customerType:'retail',interest:cart.map(row=>row.product.name).join(', ').slice(0,500),
+            source:'POS Exhibition',stage:'follow_up',priority:'normal',
+            assignedTo:defaultAssigneeUid?defaultAssigneeName:(auth!.currentUser!.displayName||'POS Team'),
+            assignedToUid:defaultAssigneeUid||auth!.currentUser!.uid,followUpDate,postSaleDueAt:dueAt,postSaleTaskStatus:'pending',
+            estimatedValue:subtotal,notes:`Post-sale follow-up for invoice ${invoiceNo}. Thank the customer, check product experience, explain usage and answer questions. Products: ${cart.map(row=>row.product.name).join(', ')}`,
+            customerId:resolvedCustomerId,lostReason:'',createdAt:serverTimestamp(),createdBy:auth!.currentUser!.uid,
+            updatedAt:serverTimestamp(),updatedBy:auth!.currentUser!.uid
+          });
+        }
       });
 
       billingStep = 'refreshing POS after the sale';
