@@ -32,18 +32,12 @@ service cloud.firestore {
 
     // Named role groups reduce repeated compiled role-array expressions.
     function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-    function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
-    function isCashier() { return hasAnyRole(['cashier']); }
-    function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-    function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
     function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
     function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
     function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
     function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
     function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-    function isTelecaller() { return hasAnyRole(['telecaller']); }
     function isAccounts() { return hasAnyRole(['accounts']); }
-    function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
 
     function closeTo(a, b) {
       return a is number
@@ -637,6 +631,7 @@ service cloud.firestore {
     // ==========================================
 
     match /invoiceSequences/{sequenceId} {
+      function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
       function validLinkedSale() {
         let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
         let saleExists = request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0 && existsAfter(salePath);
@@ -765,6 +760,7 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
+      function isTelecaller() { return hasAnyRole(['telecaller']); }
       // Sale-deletion audit lookup is relevant only to the sales collection.
       function validSalesDeletionAudit(saleId, saleData) {
         let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
@@ -1692,6 +1688,7 @@ service cloud.firestore {
     // ==========================================
 
     match /supplierPayments/{paymentId} {
+      function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isFinanceLeadership();
 
@@ -1897,6 +1894,7 @@ service cloud.firestore {
     // ==========================================
 
     match /expenses/{expenseId} {
+      function isCashier() { return hasAnyRole(['cashier']); }
       function cashierPettyCashForOwnOpenShift() {
         return isCashier()
           && request.resource.data.keys().hasOnly([
@@ -1957,6 +1955,7 @@ service cloud.firestore {
     // ==========================================
 
     match /journalEntries/{journalId} {
+      function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isOwnerAccountsLeadership();
 
@@ -2826,6 +2825,9 @@ service cloud.firestore {
     // ==========================================
 
     match /leads/{leadId} {
+      function isCashier() { return hasAnyRole(['cashier']); }
+      function isTelecaller() { return hasAnyRole(['telecaller']); }
+      function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
       function canManageAllLeads() {
         return isManagementMarketing();
       }
@@ -3128,6 +3130,7 @@ service cloud.firestore {
     // ==========================================
 
     match /marketingCampaigns/{campaignId} {
+      function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'accounts']);
       allow create, update: if isManagementMarketing();
       allow delete: if false;
@@ -3216,6 +3219,7 @@ service cloud.firestore {
     }
 
     match /staffWalletTransactions/{transactionId} {
+      function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
       function canViewAllStaffWallets() {
         return isOwnerOrHr();
       }
@@ -3264,6 +3268,8 @@ service cloud.firestore {
     // ==========================================
 
     match /dispatchOrders/{saleId} {
+      function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+      function isTelecaller() { return hasAnyRole(['telecaller']); }
       function validDispatchStatus(status) {
         return status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled'];
       }
@@ -3394,6 +3400,7 @@ service cloud.firestore {
     // CRM TELECALLER DAILY TARGETS
     // ==========================================
     match /crmDailyTargets/{staffUid} {
+      function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
       function canManageCrmTargets() {
         return isManagementMarketing();
       }
