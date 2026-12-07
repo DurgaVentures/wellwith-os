@@ -1632,7 +1632,6 @@ authorized = true;
         billingStep = 'reading the customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
         const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
-        const postSaleTaskSnapshot = postSaleTaskRef ? await tx.get(postSaleTaskRef) : null;
         const appliedCrmLeadRef = appliedCrmLeadId ? doc(db!, 'leads', appliedCrmLeadId) : null;
         const appliedCrmLeadSnapshot = appliedCrmLeadRef ? await tx.get(appliedCrmLeadRef) : null;
         if (appliedCrmLeadId && (!appliedCrmLeadSnapshot?.exists()
@@ -1885,7 +1884,7 @@ authorized = true;
           ...(appliedCrmLeadId ? { source: 'crm', sourceLeadId: appliedCrmLeadId, sourceLeadNo: appliedCrmLeadNo, sourceLeadAssignedToUid: appliedCrmAssignedToUid, sourceLeadAssignedToName: appliedCrmAssignedToName, sourceLeadAttributionCapturedAt: serverTimestamp(), ...(appliedCrmCampaignId ? {sourceLeadCampaignId:appliedCrmCampaignId,sourceLeadCampaignCode:appliedCrmCampaignCode,sourceLeadCampaignName:appliedCrmCampaignName} : {}) } : {}),
           saleDate: today, createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
         });
-        if (postSaleTaskRef && !postSaleTaskSnapshot?.exists() && resolvedCustomerId && normalizedMobile.length === 10 && customerName.trim()) {
+        if (postSaleTaskRef && resolvedCustomerId && normalizedMobile.length === 10 && customerName.trim()) {
           const taskDueAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
           tx.set(postSaleTaskRef, {
             taskType: 'post_sale_follow_up', saleId: saleRef.id, invoiceNo, customerId: resolvedCustomerId,
