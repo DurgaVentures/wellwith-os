@@ -1585,7 +1585,6 @@ authorized = true;
       // The deterministic ID prevents repeat invoices from creating duplicate leads.
       const posLeadRef = normalizedMobile.length === 10 ? doc(db, 'leads', `pos_mobile_${normalizedMobile}`) : null;
       const crmAssignmentRef = doc(db, 'businessSettings', 'crmAssignment');
-      const postSaleTaskRef = channel === 'exhibition' && resolvedCustomerId ? doc(db, 'crmTasks', saleRef.id) : null;
 
       billingStep = 'initializing the invoice sequence';
       // Create an empty counter before checkout if this channel/FY is used for
@@ -1882,21 +1881,17 @@ authorized = true;
             ...saleGstSummary, grossValue: subtotal, capturedAt: serverTimestamp()
           },
           ...(appliedCrmLeadId ? { source: 'crm', sourceLeadId: appliedCrmLeadId, sourceLeadNo: appliedCrmLeadNo, sourceLeadAssignedToUid: appliedCrmAssignedToUid, sourceLeadAssignedToName: appliedCrmAssignedToName, sourceLeadAttributionCapturedAt: serverTimestamp(), ...(appliedCrmCampaignId ? {sourceLeadCampaignId:appliedCrmCampaignId,sourceLeadCampaignCode:appliedCrmCampaignCode,sourceLeadCampaignName:appliedCrmCampaignName} : {}) } : {}),
+          ...(channel === 'exhibition' && resolvedCustomerId && normalizedMobile.length === 10 && customerName.trim() ? {
+            crmFollowUp: {
+              sourceChannel:'exhibition', dueAt:Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000),
+              status:'pending', assignedToUid:defaultAssigneeUid || auth!.currentUser!.uid,
+              assignedToName:defaultAssigneeUid ? defaultAssigneeName : (auth!.currentUser!.displayName || 'POS Team'),
+              productSummary:cart.map(row => row.product.name).join(', ').slice(0, 500),
+              saleTotal:subtotal, createdAt:serverTimestamp(), createdBy:auth!.currentUser!.uid, callHistory:[]
+            }
+          } : {}),
           saleDate: today, createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
         });
-        if (postSaleTaskRef && resolvedCustomerId && normalizedMobile.length === 10 && customerName.trim()) {
-          const taskDueAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
-          tx.set(postSaleTaskRef, {
-            taskType: 'post_sale_follow_up', saleId: saleRef.id, invoiceNo, customerId: resolvedCustomerId,
-            customerName: customerName.trim(), customerMobile: normalizedMobile,
-            sourceChannel: 'exhibition', dueAt: taskDueAt, status: 'pending',
-            assignedToUid: defaultAssigneeUid || auth!.currentUser!.uid,
-            assignedToName: defaultAssigneeUid ? defaultAssigneeName : (auth!.currentUser!.displayName || 'POS Team'),
-            productSummary: cart.map(row => row.product.name).join(', ').slice(0, 500),
-            saleTotal: subtotal, createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid,
-            updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid
-          });
-        }
       });
 
       billingStep = 'refreshing POS after the sale';
