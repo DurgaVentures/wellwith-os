@@ -5,7 +5,7 @@
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule } from '../../permissions/rbac';
 
-  type Event = { id:string; eventName:string; venue:string; city:string; startDate:string; endDate:string; status:string; dailySalesTarget?:number };
+  type Event = { id:string; eventName:string; venue:string; city:string; startDate:string; endDate:string; status:string; dailySalesTarget?:number; isPosConfig?:boolean };
   type Sale = { id:string; invoiceNo:string; exhibitionId?:string; exhibitionName?:string; channel:string; status:string; saleDate:string; createdAt?:any; total:number; paidAmount?:number; paymentMode:string; paymentStatus?:string; paymentBreakdown?:{method:string;amount:number}[]; items:{productId?:string;productName?:string;sku?:string;quantity?:number;lineTotal?:number;isFree?:boolean}[] };
   let events = $state<Event[]>([]);
   let sales = $state<Sale[]>([]);
@@ -19,6 +19,9 @@
   let notice = $state('');
   let unsubEvents:(()=>void)|null = null;
   let unsubSales:(()=>void)|null = null;
+  let unsubInvoiceSettings:(()=>void)|null = null;
+  let deskEvents:Event[] = [];
+  let posEvent:Event|null = null;
   let currentRole = '';
 
   const money = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format(Number.isFinite(n)?n:0);
@@ -30,7 +33,9 @@
   const eventSales = $derived(sales.filter(s => {
     if (!selectedEvent || s.status?.toLowerCase()!=='completed') return false;
     const eventId=String(s.exhibitionId??'');
-    const matches=eventId ? eventId===selectedEvent.id : String(s.exhibitionName??'').trim().toLowerCase()===selectedEvent.eventName.trim().toLowerCase();
+    const saleName=String(s.exhibitionName??'').trim().toLowerCase();
+    const eventName=selectedEvent.eventName.trim().toLowerCase();
+    const matches=selectedEvent.isPosConfig ? saleName===eventName : (eventId ? eventId===selectedEvent.id : saleName===eventName);
     const d=dateOf(s);
     return matches && d>=selectedEvent.startDate && d<=selectedEvent.endDate;
   }));
@@ -65,17 +70,30 @@
   const dailyRows = $derived(eventSales.reduce((rows,s)=>{
     const d=dateOf(s);const found=rows.find(x=>x.date===d);if(found){found.revenue+=Number(s.total)||0;found.bills++;}else rows.push({date:d,revenue:Number(s.total)||0,bills:1});return rows;
   },[] as {date:string;revenue:number;bills:number}[]).sort((a,b)=>a.date.localeCompare(b.date)));
-  const canSetTarget = $derived(['super_admin','owner','manager'].includes(currentRole));
+  const canSetTarget = $derived(['super_admin','owner','manager'].includes(currentRole) && !selectedEvent?.isPosConfig);
 
   function subscribe() {
     if(!db||!auth?.currentUser)return;
     loading=true;error='';
-    unsubEvents?.();unsubSales?.();
-    unsubEvents=onSnapshot(collection(db,'exhibitionEvents'),snap=>{
-      events=snap.docs.map(d=>({id:d.id,...d.data()} as Event)).sort((a,b)=>b.startDate.localeCompare(a.startDate));
+    unsubEvents?.();unsubSales?.();unsubInvoiceSettings?.();
+    const refreshEvents=()=>{
+      const merged=[...deskEvents];
+      if(posEvent && !deskEvents.some(e=>e.eventName.trim().toLowerCase()===posEvent!.eventName.trim().toLowerCase() && e.startDate===posEvent!.startDate && e.endDate===posEvent!.endDate)) merged.push(posEvent);
+      events=merged.sort((a,b)=>b.startDate.localeCompare(a.startDate));
       if(!events.some(e=>e.id===selectedEventId)) selectedEventId=events.find(e=>e.status==='active')?.id??events[0]?.id??'';
       targetDraft=String(events.find(e=>e.id===selectedEventId)?.dailySalesTarget??'');
       loading=false;
+    };
+    unsubEvents=onSnapshot(collection(db,'exhibitionEvents'),snap=>{
+      deskEvents=snap.docs.map(d=>({id:d.id,...d.data()} as Event));
+      refreshEvents();
+    },e=>{error=e.message;loading=false;});
+    unsubInvoiceSettings=onSnapshot(doc(db,'businessSettings','invoice'),snap=>{
+      const raw=snap.exists()?snap.data().activeExhibition as Record<string,any>|undefined:undefined;
+      if(raw?.enabled===true && String(raw.name??'').trim() && String(raw.startDate??'') && String(raw.endDate??'')){
+        posEvent={id:'__pos_active_exhibition__',eventName:String(raw.name).trim(),venue:String(raw.venue??''),city:String(raw.city??''),startDate:String(raw.startDate),endDate:String(raw.endDate),status:'active',isPosConfig:true};
+      }else posEvent=null;
+      refreshEvents();
     },e=>{error=e.message;loading=false;});
     unsubSales=onSnapshot(query(collection(db,'sales'),where('channel','==','exhibition')),snap=>{
       sales=snap.docs.map(d=>({id:d.id,...d.data()} as Sale));
@@ -101,7 +119,7 @@
   }
   if(auth) observeComponentAuth(auth,()=>void init());
   else { loading=false; error='Firebase Authentication is not configured.'; }
-  onDestroy(()=>{unsubEvents?.();unsubSales?.();});
+  onDestroy(()=>{unsubEvents?.();unsubSales?.();unsubInvoiceSettings?.();});
 </script>
 
 <svelte:head><title>Exhibition Performance · WELLWITH OS</title></svelte:head>
@@ -116,13 +134,13 @@
       <article class="metric"><span>Average bill value</span><strong>{money(averageBill)}</strong><small>Revenue ÷ completed bills</small></article>
       <article class="metric"><span>Units sold</span><strong>{units.toLocaleString('en-IN')}</strong><small>{productRows.length} different products sold</small></article>
     </div>
-    <section class="panel target-panel"><div><p class="eyebrow">DAILY SALES TARGET</p><h2>{target?money(todayRevenue)+' / '+money(target):'Set a daily target'}</h2><p class="muted">{target?targetPct+'% achieved · '+money(Math.max(0,target-todayRevenue))+' remaining':'Configure a target to track daily progress.'}</p></div>{#if canSetTarget}<form onsubmit={(e)=>{e.preventDefault();void saveTarget();}}><label>Target (₹)<input type="number" min="0" step="500" bind:value={targetDraft} placeholder="e.g. 25000"/></label><button disabled={savingTarget}>{savingTarget?'Saving…':'Save target'}</button></form>{/if}</section>
+    <section class="panel target-panel"><div><p class="eyebrow">DAILY SALES TARGET</p><h2>{target?money(todayRevenue)+' / '+money(target):'Set a daily target'}</h2><p class="muted">{target?targetPct+'% achieved · '+money(Math.max(0,target-todayRevenue))+' remaining':'Configure a target to track daily progress.'}</p></div>{#if canSetTarget}<form onsubmit={(e)=>{e.preventDefault();void saveTarget();}}><label>Target (₹)<input type="number" min="0" step="500" bind:value={targetDraft} placeholder="e.g. 25000"/></label><button disabled={savingTarget}>{savingTarget?'Saving…':'Save target'}</button></form>{:else if selectedEvent?.isPosConfig}<p class="muted">Daily target editing is available for events created in Exhibition Desk.</p>{/if}</section>
     {#if target}<div class="progress"><div style={'width:'+targetPct+'%'}></div></div>{/if}
     <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">PRODUCT MIX</p><h2>Best-selling products</h2></div><span>{productRows.length} SKUs</span></div>{#if productRows.length}<div class="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Sales</th></tr></thead><tbody>{#each productRows.slice(0,12) as row (row.key)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.qty}</td><td>{money(row.revenue)}</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No completed exhibition sales yet.</p>{/if}</section>
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">PAYMENT COLLECTIONS</p><h2>Payment method split</h2></div></div>{#if paymentRows.length}{#each paymentRows as row (row.method)}<div class="payment-row"><span>{row.method}</span><strong>{money(row.amount)}</strong><div class="bar"><i style={'width:'+(revenue?Math.min(100,row.amount/revenue*100):0)+'%'}></i></div></div>{/each}{:else}<p class="muted">No payment data yet.</p>{/if}</section></div>
     <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">INTRADAY ACTIVITY</p><h2>Today's bills by hour</h2></div></div>{#if hourlyRows.length}{#each hourlyRows as row (row.hour)}<div class="hour-row"><span>{row.hour}</span><div class="bar"><i style={'width:'+Math.max(4,row.count/Math.max(...hourlyRows.map(x=>x.count))*100)+'%'}></i></div><strong>{row.count}</strong></div>{/each}{:else}<p class="muted">No timestamped sales today.</p>{/if}</section>
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">EVENT TREND</p><h2>Daily sales</h2></div></div>{#if dailyRows.length}{#each dailyRows as row (row.date)}<div class="daily-row"><span>{row.date}</span><strong>{money(row.revenue)}</strong><small>{row.bills} bills</small></div>{/each}{:else}<p class="muted">No completed sales recorded for this event.</p>{/if}</section></div>
-    <p class="footnote">Sales are sourced from completed POS invoices tagged to this exhibition. Payment method totals use saved payment breakdowns where available. Historical records without timestamps cannot appear in the hourly view. This dashboard does not include operating expenses or estimate net profit.</p>
+    <p class="footnote">Sales are sourced from completed POS invoices tagged to this exhibition. Events configured in POS Billing Settings are also recognised automatically. Payment method totals use saved payment breakdowns where available. Historical records without timestamps cannot appear in the hourly view. This dashboard does not include operating expenses or estimate net profit.</p>
   {/if}
 {/if}
 
