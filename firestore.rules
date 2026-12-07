@@ -632,37 +632,28 @@ service cloud.firestore {
 
     match /invoiceSequences/{sequenceId} {
       function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-      function validLinkedChannelTransfer() {
-        let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
-        let saleExists = request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0 && existsAfter(salePath);
-        let sale = saleExists ? getAfter(salePath).data : {};
-        let auditPath = /databases/$(database)/documents/invoiceChannelTransferAudits/$(request.resource.data.get('lastSaleId', '__missing__'));
-        let auditExists = request.resource.data.lastSaleId is string && existsAfter(auditPath);
-        let audit = auditExists ? getAfter(auditPath).data : {};
-        return saleExists && auditExists
-          && sale.lastChannelTransferAuditId == request.resource.data.lastSaleId
-          && sale.invoiceSequenceId == sequenceId
-          && sale.invoiceSequenceNumber == request.resource.data.lastNumber
-          && sale.invoiceNo == request.resource.data.lastInvoiceNo
-          && sale.channel == 'exhibition'
-          && audit.saleId == request.resource.data.lastSaleId
-          && audit.newInvoiceNo == request.resource.data.lastInvoiceNo
-          && audit.newSequenceId == sequenceId
-          && audit.newSequenceNumber == request.resource.data.lastNumber
-          && audit.createdBy == request.auth.uid;
-      }
       function validLinkedSale() {
-
-
         let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
         let saleExists = request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0 && existsAfter(salePath);
         let sale = saleExists ? getAfter(salePath).data : {};
+        let historyId = saleExists ? sale.get('lastEditHistoryId', '') : '';
+        let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
+        let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
+        let history = historyExists ? getAfter(historyPath).data : {};
         return saleExists
           && sale.invoiceSequenceId == sequenceId
           && sale.invoiceSequenceNumber == request.resource.data.lastNumber
           && sale.invoiceNo == request.resource.data.lastInvoiceNo
           && sale.channel == request.resource.data.series
-          && sale.createdBy == request.auth.uid;
+          && (sale.createdBy == request.auth.uid
+            || (request.resource.data.series == 'exhibition'
+              && historyExists
+              && history.transferType == 'store_to_exhibition'
+              && history.saleId == request.resource.data.lastSaleId
+              && history.after.invoiceNo == request.resource.data.lastInvoiceNo
+              && history.after.invoiceSequenceId == sequenceId
+              && history.after.invoiceSequenceNumber == request.resource.data.lastNumber
+              && history.createdBy == request.auth.uid));
       }
 
       allow read: if isAllActiveStaff();
@@ -764,7 +755,7 @@ service cloud.firestore {
           && request.resource.data.lastNumber is int
           && request.resource.data.lastNumber == resource.data.lastNumber + 1
           && request.resource.data.updatedBy == request.auth.uid
-          && (validLinkedSale() || validLinkedChannelTransfer()))
+          && validLinkedSale())
         || (isMarketingLeadTeam()
           && sequenceId == 'crm_leads_permanent'
           && resource.data.series == 'crm_leads'
@@ -863,38 +854,6 @@ service cloud.firestore {
           && closeTo(receipt.amount, nextPaid - oldPaid);
       }
 
-      function validInvoiceChannelTransfer() {
-        let auditId = request.resource.data.get('lastChannelTransferAuditId', '');
-        let auditPath = /databases/$(database)/documents/invoiceChannelTransferAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-        let audit = auditExists ? getAfter(auditPath).data : {};
-        return isManagementTeam()
-          && resource.data.channel == 'store'
-          && request.resource.data.channel == 'exhibition'
-          && request.resource.data.transactionChannel == 'exhibition'
-          && request.resource.data.invoiceNo is string
-          && request.resource.data.invoiceSequenceId is string
-          && request.resource.data.invoiceSequenceNumber is int
-          && request.resource.data.lastChannelTransferAuditId == saleId
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'channel','transactionChannel','invoiceNo','invoiceSequenceId','invoiceSequenceNumber',
-            'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
-            'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
-            'lastChannelTransferAuditId','updatedAt','updatedBy'
-          ])
-          && request.resource.data.updatedBy == request.auth.uid
-          && auditExists
-          && audit.saleId == saleId
-          && audit.transferType == 'store_to_exhibition'
-          && audit.fromChannel == 'store'
-          && audit.toChannel == 'exhibition'
-          && audit.originalInvoiceNo == resource.data.invoiceNo
-          && audit.newInvoiceNo == request.resource.data.invoiceNo
-          && audit.newSequenceId == request.resource.data.invoiceSequenceId
-          && audit.newSequenceNumber == request.resource.data.invoiceSequenceNumber
-          && audit.createdBy == request.auth.uid
-          && audit.reason is string && audit.reason.size() >= 8;
-      }
       function validInvoiceEdit() {
 
 
@@ -950,7 +909,13 @@ service cloud.firestore {
           && history.after.channel == request.resource.data.channel
           && history.after.total == request.resource.data.total
           && history.after.items == request.resource.data.items
-          && history.stockMovementIds is list;
+          && history.stockMovementIds is list
+          && (history.get('transferType', '') != 'store_to_exhibition'
+            || (resource.data.channel == 'store'
+              && request.resource.data.channel == 'exhibition'
+              && history.after.invoiceNo == request.resource.data.invoiceNo
+              && history.after.invoiceSequenceId == request.resource.data.invoiceSequenceId
+              && history.after.invoiceSequenceNumber == request.resource.data.invoiceSequenceNumber));
         return auditMatches
           && request.resource.data.channel in ['store','b2b','online','exhibition']
           && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
@@ -968,7 +933,9 @@ service cloud.firestore {
           )
           && (
             (paid == 0
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
+              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
+                || (history.get('transferType', '') == 'store_to_exhibition'
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber']))))
               && request.resource.data.total is number
               && request.resource.data.total >= 0
               && request.resource.data.subtotal == request.resource.data.total
@@ -981,7 +948,9 @@ service cloud.firestore {
                 ? request.resource.data.dueDate is string
                 : request.resource.data.dueDate == ''))
             || (paid > 0
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys))
+              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys)
+                || (history.get('transferType', '') == 'store_to_exhibition'
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'])))))
           );
       }
 
@@ -1093,7 +1062,7 @@ service cloud.firestore {
       allow update: if isFinanceLeadership()
         && (
           validInvoiceEdit()
-          || validInvoiceChannelTransfer()
+
           || validCustomerReceiptUpdate()
           || validSalesReturnUpdate()
         );
@@ -1134,41 +1103,6 @@ service cloud.firestore {
 
     // ==========================================
     // APPEND-ONLY INVOICE EDIT AUDIT
-    // ==========================================
-    // APPEND-ONLY STORE → EXHIBITION CHANNEL TRANSFER AUDIT
-    // ==========================================
-    match /invoiceChannelTransferAudits/{saleId} {
-      allow read: if isFinanceLeadership();
-      allow create: if isManagementTeam()
-        && request.resource.data.saleId == saleId
-        && request.resource.data.transferType == 'store_to_exhibition'
-        && request.resource.data.fromChannel == 'store'
-        && request.resource.data.toChannel == 'exhibition'
-        && request.resource.data.originalInvoiceNo is string
-        && request.resource.data.newInvoiceNo is string
-        && request.resource.data.newSequenceId is string
-        && request.resource.data.newSequenceNumber is int
-        && request.resource.data.reason is string
-        && request.resource.data.reason.size() >= 8
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.actorUid == request.auth.uid
-        && request.resource.data.before is map
-        && request.resource.data.after is map
-        && request.resource.data.before.channel == 'store'
-        && request.resource.data.before.invoiceNo == request.resource.data.originalInvoiceNo
-        && request.resource.data.after.channel == 'exhibition'
-        && request.resource.data.after.transactionChannel == 'exhibition'
-        && request.resource.data.after.invoiceNo == request.resource.data.newInvoiceNo
-        && request.resource.data.after.invoiceSequenceId == request.resource.data.newSequenceId
-        && request.resource.data.after.invoiceSequenceNumber == request.resource.data.newSequenceNumber
-        && request.resource.data.after.lastChannelTransferAuditId == saleId
-        && exists(/databases/$(database)/documents/sales/$(saleId))
-        && get(/databases/$(database)/documents/sales/$(saleId)).data.channel == 'store'
-        && get(/databases/$(database)/documents/sales/$(saleId)).data.invoiceNo == request.resource.data.originalInvoiceNo;
-      allow update, delete: if false;
-    }
-
-
     // ==========================================
     match /salesEditHistory/{historyId} {
       allow read: if isFinanceLeadership();

@@ -122,7 +122,7 @@
         const sale = ordered[index];
         transferProgress = 'Transferring ' + (index + 1) + ' of ' + ordered.length + ': ' + sale.invoiceNo;
         const saleRef = doc(firestore, 'sales', sale.id);
-        const auditRef = doc(firestore, 'invoiceChannelTransferAudits', sale.id);
+        const auditRef = doc(collection(firestore, 'salesEditHistory'));
         await runTransaction(firestore, async tx => {
           const [saleSnap, sequenceSnap, auditSnap] = await Promise.all([tx.get(saleRef), tx.get(sequenceRef), tx.get(auditRef)]);
           if (!saleSnap.exists()) throw new Error(sale.invoiceNo + ': invoice no longer exists.');
@@ -142,23 +142,24 @@
             exhibitionVenue: exhibition.venue, exhibitionCity: exhibition.city,
             exhibitionState: exhibition.state, exhibitionPincode: exhibition.pincode,
             exhibitionStartDate: exhibition.startDate, exhibitionEndDate: exhibition.endDate,
-            lastChannelTransferAuditId: sale.id
+            lastEditHistoryId: auditRef.id
           };
           tx.set(auditRef, {
-            saleId: sale.id, transferType: 'store_to_exhibition',
-            fromChannel: 'store', toChannel: 'exhibition',
-            originalInvoiceNo: String(current.invoiceNo), newInvoiceNo: nextInvoiceNo,
-            originalSequenceId: String(current.invoiceSequenceId ?? ''),
-            originalSequenceNumber: Number(current.invoiceSequenceNumber ?? 0),
-            newSequenceId: sequenceId, newSequenceNumber: nextNumber,
-            exhibitionId: exhibition.id, exhibitionName: exhibition.name,
-            reason: transferReason.trim(), before: {
-              invoiceNo: String(current.invoiceNo), channel: String(current.channel),
-              invoiceSequenceId: String(current.invoiceSequenceId ?? ''),
-              invoiceSequenceNumber: Number(current.invoiceSequenceNumber ?? 0)
-            }, after, createdAt: serverTimestamp(), createdBy: uid, actorUid: uid
+            saleId: sale.id, invoiceNo: String(current.invoiceNo),
+            transferType: 'store_to_exhibition', reason: transferReason.trim(),
+            before: {
+              invoiceNo: String(current.invoiceNo), customerId: current.customerId ?? null,
+              lastEditHistoryId: current.lastEditHistoryId ?? '',
+              updatedAt: current.updatedAt ?? current.createdAt ?? null
+            },
+            after: {
+              ...after, total: current.total ?? current.subtotal ?? 0,
+              items: current.items ?? [], customerId: current.customerId ?? null,
+              lastEditHistoryId: auditRef.id
+            },
+            stockMovementIds: [], createdAt: serverTimestamp(), createdBy: uid
           });
-          tx.update(saleRef, { ...after, updatedAt: serverTimestamp(), updatedBy: uid });
+          tx.update(saleRef, { ...after, lastEditHistoryId: auditRef.id, updatedAt: serverTimestamp(), updatedBy: uid });
           tx.update(sequenceRef, { lastNumber: nextNumber, lastInvoiceNo: nextInvoiceNo, lastSaleId: sale.id, updatedAt: serverTimestamp(), updatedBy: uid });
         });
         successful.push(sale.invoiceNo);
