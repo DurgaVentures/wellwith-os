@@ -1997,28 +1997,28 @@ service cloud.firestore {
 
     match /hrRecords/{recordId} {
       function payrollRunBefore() {
-        return payrollRunBefore();
+        return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data;
       }
       function payrollRunAfter() {
-        return payrollRunAfter();
+        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data;
       }
       function payrollEntryBefore() {
-        return payrollEntryBefore();
+        return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)).data;
       }
       function payrollEntryAfter() {
-        return payrollEntryAfter();
+        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)).data;
       }
       function paymentReversalAfter() {
-        return paymentReversalAfter();
+        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId)).data;
       }
       function salaryPaymentBefore() {
-        return salaryPaymentBefore();
+        return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data;
       }
       function salaryPaymentAfter() {
-        return salaryPaymentAfter();
+        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data;
       }
       function voidRecordAfter() {
-        return voidRecordAfter();
+        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastVoidRecordId)).data;
       }
 
       function validAttendanceStatus(status) {
