@@ -1154,15 +1154,17 @@ service cloud.firestore {
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.before is map
         && request.resource.data.after is map
+        && request.resource.data.before.channel == 'store'
+        && request.resource.data.before.invoiceNo == request.resource.data.originalInvoiceNo
+        && request.resource.data.after.channel == 'exhibition'
+        && request.resource.data.after.transactionChannel == 'exhibition'
+        && request.resource.data.after.invoiceNo == request.resource.data.newInvoiceNo
+        && request.resource.data.after.invoiceSequenceId == request.resource.data.newSequenceId
+        && request.resource.data.after.invoiceSequenceNumber == request.resource.data.newSequenceNumber
+        && request.resource.data.after.lastChannelTransferAuditId == saleId
         && exists(/databases/$(database)/documents/sales/$(saleId))
         && get(/databases/$(database)/documents/sales/$(saleId)).data.channel == 'store'
-        && get(/databases/$(database)/documents/sales/$(saleId)).data.invoiceNo == request.resource.data.originalInvoiceNo
-        && existsAfter(/databases/$(database)/documents/sales/$(saleId))
-        && getAfter(/databases/$(database)/documents/sales/$(saleId)).data.channel == 'exhibition'
-        && getAfter(/databases/$(database)/documents/sales/$(saleId)).data.invoiceNo == request.resource.data.newInvoiceNo
-        && getAfter(/databases/$(database)/documents/sales/$(saleId)).data.invoiceSequenceId == request.resource.data.newSequenceId
-        && getAfter(/databases/$(database)/documents/sales/$(saleId)).data.invoiceSequenceNumber == request.resource.data.newSequenceNumber
-        && getAfter(/databases/$(database)/documents/sales/$(saleId)).data.lastChannelTransferAuditId == saleId;
+        && get(/databases/$(database)/documents/sales/$(saleId)).data.invoiceNo == request.resource.data.originalInvoiceNo;
       allow update, delete: if false;
     }
 
