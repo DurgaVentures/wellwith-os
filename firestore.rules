@@ -1996,6 +1996,9 @@ service cloud.firestore {
     // ==========================================
 
     match /hrRecords/{recordId} {
+      function validAttendanceStatus(status) {
+        return status in ['Present', 'Half day', 'Paid leave', 'Unpaid leave', 'Absent', 'Weekly off', 'Holiday'];
+      }
 
       // Cache related documents once per rule evaluation. Repeated getAfter()
       // expressions against the same path inflate rule evaluation complexity.
@@ -2112,19 +2115,18 @@ service cloud.firestore {
         let mappingChanged = request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'linkedAuthUid', 'linkedAuthName', 'linkedAuthEmail', 'mappingUpdatedAt', 'mappingUpdatedBy'
         ]);
+        let linkedUid = request.resource.data.linkedAuthUid;
+        let linkedPath = /databases/$(database)/documents/users/$(linkedUid is string && linkedUid != '' ? linkedUid : '__missing__');
+        let linkedExists = linkedUid is string && linkedUid != '' && exists(linkedPath);
+        let linkedUser = linkedExists ? get(linkedPath).data : {};
         return !mappingChanged || (
-          request.resource.data.linkedAuthUid is string
+          linkedUid is string
           && request.resource.data.linkedAuthName is string
           && request.resource.data.linkedAuthEmail is string
           && request.resource.data.mappingUpdatedBy == request.auth.uid
-          && (
-            request.resource.data.linkedAuthUid == ''
-            || (
-              exists(/databases/$(database)/documents/users/$(request.resource.data.linkedAuthUid))
-              && get(/databases/$(database)/documents/users/$(request.resource.data.linkedAuthUid)).data.role in ['owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller']
-              && get(/databases/$(database)/documents/users/$(request.resource.data.linkedAuthUid)).data.status == 'active'
-            )
-          )
+          && (linkedUid == '' || (linkedExists
+            && linkedUser.role in ['owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller']
+            && linkedUser.status == 'active'))
         );
       }
 
@@ -2142,7 +2144,7 @@ service cloud.firestore {
         && request.resource.data.employeeCode is string
         && request.resource.data.date is string
         && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && request.resource.data.requestedStatus in ['Present','Half day','Paid leave','Unpaid leave','Absent','Weekly off','Holiday']
+        && validAttendanceStatus(request.resource.data.requestedStatus)
         && request.resource.data.requestedCheckIn is string
         && request.resource.data.requestedCheckOut is string
         && request.resource.data.reason is string
@@ -2269,8 +2271,8 @@ service cloud.firestore {
             && request.resource.data.employeeCode is string
             && request.resource.data.employeeName is string
             && request.resource.data.date is string
-            && request.resource.data.oldStatus in ['Present','Half day','Paid leave','Unpaid leave','Absent','Weekly off','Holiday']
-            && request.resource.data.newStatus in ['Present','Half day','Paid leave','Unpaid leave','Absent','Weekly off','Holiday']
+            && validAttendanceStatus(request.resource.data.oldStatus)
+            && validAttendanceStatus(request.resource.data.newStatus)
             && request.resource.data.oldCheckIn is string
             && request.resource.data.newCheckIn is string
             && request.resource.data.oldCheckOut is string
@@ -2883,14 +2885,11 @@ service cloud.firestore {
           && request.resource.data.assignedToUid == request.auth.uid;
         let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
         let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
-        let posAssignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
-        let posAssignment = exists(posAssignmentPath) ? get(posAssignmentPath).data : {};
-        let posDefaultUid = posAssignment.get('enabled', false) == true ? posAssignment.get('defaultAssigneeUid', '') : request.auth.uid;
+        let posDefaultUid = assignment.get('enabled', false) == true ? assignment.get('defaultAssigneeUid', '') : request.auth.uid;
         let posFollowUp = profile.role in ['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']
           && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
           && request.resource.data.assignedToUid == posDefaultUid;
-        return signedIn()
-          && profile.status == 'active'
+        return profile.status == 'active'
           && (managementRole || (telecallerRole && request.resource.data.assignedToUid == request.auth.uid) || cashierExhibition || posFollowUp);
       }
       function leadNumberSequenceUnlocked() {
@@ -3287,6 +3286,10 @@ service cloud.firestore {
     // ==========================================
 
     match /dispatchOrders/{saleId} {
+      function validDispatchStatus(status) {
+        return status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled'];
+      }
+
       function canManageDispatch() {
         return isDispatchInventoryLeadership();
       }
@@ -3324,7 +3327,7 @@ service cloud.firestore {
         && linkedOnlineSale()
         && request.resource.data.saleId == saleId
         && request.resource.data.invoiceNo is string
-        && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
+        && validDispatchStatus(request.resource.data.status)
         && request.resource.data.recipientName is string
         && request.resource.data.recipientMobile is string
         && request.resource.data.addressLine is string
