@@ -653,6 +653,7 @@ service cloud.firestore {
           && audit.createdBy == request.auth.uid;
       }
 
+
         let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
         let saleExists = request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0 && existsAfter(salePath);
         let sale = saleExists ? getAfter(salePath).data : {};
@@ -895,6 +896,7 @@ service cloud.firestore {
           && audit.createdBy == request.auth.uid
           && audit.reason is string && audit.reason.size() >= 8;
       }
+
 
         return request.resource.data.get('lastEditHistoryId', '') != resource.data.get('lastEditHistoryId', '')
           && isManagementTeam()
