@@ -147,6 +147,8 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       // acquisitionChannel remains the immutable original acquisition channel.
       let reconciled = 0;
       let transferredSegments = 0;
+      let ambiguousTransferMatches = 0;
+      let unmatchedTransferAudits = 0;
       if (canReconcileChannels) {
         const latestByCustomer = new Map<string, { data: Record<string, any>; sortKey: number }>();
         for (const sale of salesSnap.docs) {
@@ -190,25 +192,32 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
         // audit, not by guessing from the customer's latest sale. This makes the
         // migration idempotent and leaves unrelated customers untouched.
         const customersById = new Map(customerSnap.docs.map(d => [d.id, d]));
-        const customersByMobile = new Map<string, (typeof customerSnap.docs)[number]>();
+        const customersByMobile = new Map<string, (typeof customerSnap.docs)[number][]>();
         for (const d of customerSnap.docs) {
           const v = d.data();
           const mobile = normalizedMobile(String(v.mobileNormalized ?? v.mobile ?? ''));
-          if (mobile.length === 10 && !customersByMobile.has(mobile)) customersByMobile.set(mobile, d);
+          if (mobile.length !== 10) continue;
+          const matches = customersByMobile.get(mobile) ?? [];
+          matches.push(d);
+          customersByMobile.set(mobile, matches);
         }
+        const salesById = new Map(salesSnap.docs.map(d => [d.id, d.data()]));
         const transferredCustomerIds = new Set<string>();
         for (const historyDoc of transferHistorySnap?.docs ?? []) {
           const h = historyDoc.data();
           if (String(h.transferType ?? '') !== 'store_to_exhibition') continue;
           const saleId = String(h.saleId ?? '');
-          const sale = salesSnap.docs.find(d => d.id === saleId)?.data();
+          const sale = salesById.get(saleId);
           const customerId = String(h.after?.customerId ?? h.before?.customerId ?? sale?.customerId ?? '').trim();
           const direct = customerId ? customersById.get(customerId) : undefined;
           const mobile = normalizedMobile(String(sale?.customerMobile ?? ''));
           const directMobile = direct ? normalizedMobile(String(direct.data().mobileNormalized ?? direct.data().mobile ?? '')) : '';
           const directMatchesSale = Boolean(direct) && (mobile.length !== 10 || directMobile.length !== 10 || directMobile === mobile);
-          const matched = directMatchesSale ? direct : (mobile.length === 10 ? customersByMobile.get(mobile) : direct);
+          const mobileMatches = mobile.length === 10 ? (customersByMobile.get(mobile) ?? []) : [];
+          if (!directMatchesSale && mobileMatches.length > 1) ambiguousTransferMatches += 1;
+          const matched = directMatchesSale ? direct : (mobileMatches.length === 1 ? mobileMatches[0] : (mobile.length !== 10 ? direct : undefined));
           if (matched) transferredCustomerIds.add(matched.id);
+          else unmatchedTransferAudits += 1;
         }
         for (const customerId of transferredCustomerIds) {
           const customerDoc = customersById.get(customerId);
@@ -227,7 +236,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
         const current = await getDoc(ref);
         if (!current.exists()) { await setDoc(ref, data); created += 1; }
       }
-      notice = `Historical sales sync complete. ${created} customer record(s) added; ${reconciled} latest-sale record(s) reconciled; ${transferredSegments} customer CRM segment(s) corrected from exhibition-transfer history. Original acquisition channels were preserved.`;
+      notice = `Historical sales sync complete. ${created} customer record(s) added; ${reconciled} latest-sale record(s) reconciled; ${transferredSegments} customer CRM segment(s) corrected from exhibition-transfer history; ${ambiguousTransferMatches} ambiguous and ${unmatchedTransferAudits} unmatched transfer audit(s) require manual review. Original acquisition channels were preserved.`;
       await load();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to sync historical sales customers.';
