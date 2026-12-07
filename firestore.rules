@@ -1055,18 +1055,61 @@ service cloud.firestore {
               && exists(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId))
               && get(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId)).data.get('assignedToUid', '') == request.auth.uid));
       }
-      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
+      function canReadPostSaleTaskSale() {
+        return isTelecaller()
+          && resource.data.get('crmFollowUp', {}).get('assignedToUid', '') == request.auth.uid;
+      }
+      function postSaleTaskAssigneeUid() {
+        let path = /databases/$(database)/documents/businessSettings/crmAssignment;
+        let assignment = exists(path) ? get(path).data : {};
+        let configuredUid = assignment.get('defaultAssigneeUid', '');
+        return assignment.get('enabled', false) == true && configuredUid is string && configuredUid.size() > 0
+          ? configuredUid : request.auth.uid;
+      }
+      function validExhibitionPostSaleTaskCreate() {
+        return !('crmFollowUp' in request.resource.data)
+          || (request.resource.data.channel == 'exhibition'
+            && request.resource.data.crmFollowUp.sourceChannel == 'exhibition'
+            && request.resource.data.crmFollowUp.status == 'pending'
+            && request.resource.data.crmFollowUp.assignedToUid == postSaleTaskAssigneeUid()
+            && request.resource.data.crmFollowUp.createdBy == request.auth.uid);
+      }
+      function validPostSaleTaskUpdate() {
+        let previous = resource.data.get('crmFollowUp', null);
+        let next = request.resource.data.get('crmFollowUp', null);
+        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
+        let dispatchExists = existsAfter(dispatchPath);
+        let dispatch = dispatchExists ? getAfter(dispatchPath).data : {};
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['crmFollowUp','updatedAt','updatedBy'])
+          && request.resource.data.updatedBy == request.auth.uid
+          && next is map
+          && ((previous == null
+              && hasAnyRole(['dispatch','inventory_manager'])
+              && resource.data.channel == 'online'
+              && dispatchExists && dispatch.status == 'delivered'
+              && next.sourceChannel == 'online' && next.status == 'pending'
+              && next.assignedToUid == postSaleTaskAssigneeUid()
+              && next.createdBy == request.auth.uid)
+            || (previous is map
+              && (hasAnyRole(['super_admin','owner','manager','marketing'])
+                || (isTelecaller() && previous.get('assignedToUid', '') == request.auth.uid))
+              && next.sourceChannel == previous.sourceChannel
+              && next.assignedToUid == previous.assignedToUid
+              && next.status in ['pending','in_progress','completed']));
+      }
+      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || canReadPostSaleTaskSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
       allow create: if validInvoiceSequence()
         && validCrmSalesAttribution()
+        && validExhibitionPostSaleTaskCreate()
         && isAllActiveStaff();
 
-      allow update: if isFinanceLeadership()
+      allow update: if validPostSaleTaskUpdate() || (isFinanceLeadership()
         && (
           validInvoiceEdit()
 
           || validCustomerReceiptUpdate()
           || validSalesReturnUpdate()
-        );
+        ));
 
       allow delete: if isSuperAdmin()
         && resource.data.status == 'completed'
@@ -3419,51 +3462,6 @@ service cloud.firestore {
           && request.resource.data.message is string;
         allow update, delete: if false;
       }
-    }
-
-    // Invoice-linked post-sale CRM tasks.
-    match /crmTasks/{taskId} {
-      function isCrmManagement() { return hasAnyRole(['manager','marketing','owner','super_admin']); }
-      function canReadTask() {
-        return isCrmManagement()
-          || (hasAnyRole(['telecaller']) && resource.data.assignedToUid == request.auth.uid);
-      }
-      function validPostSaleTaskCreate() {
-        let salePath = /databases/$(database)/documents/sales/$(taskId);
-        let saleExists = existsAfter(salePath);
-        let sale = saleExists ? getAfter(salePath).data : {};
-        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(taskId);
-        let dispatchExists = existsAfter(dispatchPath);
-        let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
-        let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
-        let configuredUid = assignment.get('defaultAssigneeUid', '');
-        let expectedUid = assignment.get('enabled', false) == true && configuredUid is string && configuredUid != '' ? configuredUid : request.auth.uid;
-        return request.resource.data.saleId == taskId
-          && saleExists && sale.status == 'completed'
-          && request.resource.data.taskType == 'post_sale_follow_up'
-          && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.assignedToUid == expectedUid
-          && request.resource.data.invoiceNo == sale.invoiceNo
-          && request.resource.data.customerId == sale.customerId
-          && request.resource.data.dueAt is timestamp
-          && ((sale.channel == 'exhibition' && request.resource.data.sourceChannel == 'exhibition')
-            || (sale.channel == 'online' && request.resource.data.sourceChannel == 'online'
-              && dispatchExists && getAfter(dispatchPath).data.status == 'delivered'));
-      }
-      allow get: if canReadTask()
-        || (hasAnyRole(['dispatch','inventory_manager']) && (resource == null || resource.data.sourceChannel == 'online'));
-      allow list: if canReadTask();
-      allow create: if isAllActiveStaff() && validPostSaleTaskCreate();
-      allow update: if canReadTask()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status','lastCallOutcome','lastCallNotes','lastContactAt','callbackAt',
-          'dueAt','updatedAt','updatedBy','completedAt','completedBy','callHistory'
-        ])
-        && (!('callHistory' in request.resource.data) || request.resource.data.callHistory is list)
-        && request.resource.data.status in ['pending','in_progress','completed']
-        && request.resource.data.updatedBy == request.auth.uid;
-      allow delete: if false;
-
     }
 
     // ==========================================
