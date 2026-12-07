@@ -1890,7 +1890,7 @@ authorized = true;
           const dueAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
           const followUpDate = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(dueAt.toMillis()));
           tx.set(postSaleLeadRef,{
-            leadNo:`PS-${invoiceNo}`,name:customerName.trim(),mobile:normalizedMobile,
+            leadNo:`PS-${invoiceNo}`,postSaleSaleId:saleRef.id,name:customerName.trim(),mobile:normalizedMobile,
             alternateMobile:customerAlternateMobile.trim(),email:'',
             address:matchedCustomer?.billingAddress??'',city:matchedCustomer?.city??'',
             state:matchedCustomer?.state??'Karnataka',pincode:matchedCustomer?.pincode??'',postOffice:matchedCustomer?.postOffice??'',
