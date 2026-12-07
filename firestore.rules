@@ -1892,9 +1892,9 @@ service cloud.firestore {
           && request.resource.data.defaultAssigneeUid is string
           && request.resource.data.defaultAssigneeName is string
           && request.resource.data.updatedBy == request.auth.uid
-          && (request.resource.data.defaultAssigneeUid == '' || (exists(/databases/$(database)/documents/users/$(request.resource.data.defaultAssigneeUid))
-            && get(/databases/$(database)/documents/users/$(request.resource.data.defaultAssigneeUid)).data.role == 'telecaller'
-            && get(/databases/$(database)/documents/users/$(request.resource.data.defaultAssigneeUid)).data.status == 'active')));
+          && (request.resource.data.defaultAssigneeUid == ''
+            || get(/databases/$(database)/documents/users/$(request.resource.data.defaultAssigneeUid)).data.role == 'telecaller'
+              && get(/databases/$(database)/documents/users/$(request.resource.data.defaultAssigneeUid)).data.status == 'active'));
       allow delete: if false;
     }
 
@@ -2884,7 +2884,7 @@ service cloud.firestore {
           && assignment.get('defaultAssigneeUid', '') is string
           && assignment.get('defaultAssigneeUid', '') != '';
         let expectedAssignee = defaultAssignmentEnabled ? assignment.defaultAssigneeUid : request.auth.uid;
-        let posFollowUp = isAllActiveStaff()
+        let posFollowUp = profile.role in ['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']
           && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
           && request.resource.data.assignedToUid == expectedAssignee;
         return signedIn()
