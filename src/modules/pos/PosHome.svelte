@@ -23,7 +23,7 @@
     expiryDate: string; receivedDate: string; status: string;
   };
   type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' };
-  type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; status: string };
+  type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; pincode?: string; postOffice?: string; status: string };
   type CrmLeadOption = { id:string; leadNo:string; assignedToUid:string; assignedToName:string; campaignId:string; campaignCode:string; campaignName:string; customerId:string; name:string; mobile:string; alternateMobile:string; email:string; customerType:string; source:string; interest:string; address:string; city:string; state:string; pincode:string; postOffice:string; stage:string };
   type Channel = 'store' | 'b2b' | 'online' | 'exhibition';
   type SplitTender = { method: 'Cash' | 'UPI' | 'Card' | 'Bank transfer'; amount: number; reference: string };
@@ -630,7 +630,6 @@
         }
         billingStep = 'reading linked customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
-        const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
         if (customerRef && !customerSnapshot?.exists()) throw new Error('The selected Customer Master record no longer exists. Refresh the customer list and try again.');
         if (!originalCustomerId && customerSnapshot?.exists() && String(customerSnapshot.data().status ?? 'active') !== 'active') {
           throw new Error('Only active Customer Master records can be linked to an unpaid invoice.');
@@ -1630,6 +1629,7 @@ authorized = true;
         }
         billingStep = 'reading the customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
+        const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
         const candidatesByProduct = new Map<string, Array<{ id: string; ref: DocumentReference; data: Record<string, unknown> }>>();
         for (const row of cart) {
           billingStep = `rechecking stock for ${row.product.name}`;
