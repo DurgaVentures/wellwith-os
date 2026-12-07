@@ -3429,17 +3429,16 @@ service cloud.firestore {
           || (hasAnyRole(['telecaller']) && resource.data.assignedToUid == request.auth.uid);
       }
       function validPostSaleTaskCreate() {
-        let saleId = request.resource.data.saleId;
-        let salePath = /databases/$(database)/documents/sales/$(saleId is string ? saleId : '__missing__');
-        let saleExists = saleId is string && existsAfter(salePath);
+        let salePath = /databases/$(database)/documents/sales/$(taskId);
+        let saleExists = existsAfter(salePath);
         let sale = saleExists ? getAfter(salePath).data : {};
-        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId is string ? saleId : '__missing__');
+        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(taskId);
         let dispatchExists = existsAfter(dispatchPath);
         let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
         let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
         let configuredUid = assignment.get('defaultAssigneeUid', '');
         let expectedUid = assignment.get('enabled', false) == true && configuredUid is string && configuredUid != '' ? configuredUid : request.auth.uid;
-        return taskId == 'sale_' + saleId
+        return request.resource.data.saleId == taskId
           && saleExists && sale.status == 'completed'
           && request.resource.data.taskType == 'post_sale_follow_up'
           && request.resource.data.createdBy == request.auth.uid

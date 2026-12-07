@@ -332,7 +332,7 @@
       const historyRef = statusChanged ? doc(collection(db,'dispatchOrders',selected.id,'statusHistory')) : null;
       const walletRef = nextStatus === 'dispatched' && previousStatus !== 'dispatched'
         ? doc(db,'staffWalletTransactions',`dispatch_${selected.id}`) : null;
-      const postSaleTaskRef = nextStatus === 'delivered' ? doc(db,'crmTasks',`sale_${selected.id}`) : null;
+      const postSaleTaskRef = nextStatus === 'delivered' ? doc(db,'crmTasks',selected.id) : null;
       const dispatchPayload = {
         saleId:selected.id, invoiceNo:selected.invoiceNo, recipientName:draft.recipientName.trim(), recipientMobile:draft.recipientMobile.trim(),
         addressLine:draft.addressLine.trim(), city:draft.city.trim(), state:draft.state.trim(), pincode:draft.pincode.trim(),
