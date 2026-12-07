@@ -99,7 +99,8 @@
     catch(e){error=e instanceof Error?e.message:'Unable to save target.';}
     finally{savingTarget=false;}
   }
-  observeComponentAuth(auth,()=>void init());
+  if(auth) observeComponentAuth(auth,()=>void init());
+  else { loading=false; error='Firebase Authentication is not configured.'; }
   onDestroy(()=>{unsubEvents?.();unsubSales?.();});
 </script>
 
