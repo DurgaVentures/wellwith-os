@@ -1055,61 +1055,18 @@ service cloud.firestore {
               && exists(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId))
               && get(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId)).data.get('assignedToUid', '') == request.auth.uid));
       }
-      function canReadPostSaleTaskSale() {
-        return (isTelecaller() && resource.data.get('crmFollowUp', {}).get('assignedToUid', '') == request.auth.uid)
-          || (hasAnyRole(['marketing']) && resource.data.get('crmFollowUp', null) is map);
-      }
-      function postSaleTaskAssigneeUid() {
-        let path = /databases/$(database)/documents/businessSettings/crmAssignment;
-        let assignment = exists(path) ? get(path).data : {};
-        let configuredUid = assignment.get('defaultAssigneeUid', '');
-        return assignment.get('enabled', false) == true && configuredUid is string && configuredUid.size() > 0
-          ? configuredUid : request.auth.uid;
-      }
-      function validExhibitionPostSaleTaskCreate() {
-        return !('crmFollowUp' in request.resource.data)
-          || (request.resource.data.channel == 'exhibition'
-            && request.resource.data.crmFollowUp.sourceChannel == 'exhibition'
-            && request.resource.data.crmFollowUp.status == 'pending'
-            && request.resource.data.crmFollowUp.assignedToUid == postSaleTaskAssigneeUid()
-            && request.resource.data.crmFollowUp.createdBy == request.auth.uid);
-      }
-      function validPostSaleTaskUpdate() {
-        let previous = resource.data.get('crmFollowUp', null);
-        let next = request.resource.data.get('crmFollowUp', null);
-        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
-        let dispatchExists = existsAfter(dispatchPath);
-        let dispatch = dispatchExists ? getAfter(dispatchPath).data : {};
-        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['crmFollowUp','updatedAt','updatedBy'])
-          && request.resource.data.updatedBy == request.auth.uid
-          && next is map
-          && ((previous == null
-              && hasAnyRole(['dispatch','inventory_manager'])
-              && resource.data.channel == 'online'
-              && dispatchExists && dispatch.status == 'delivered'
-              && next.sourceChannel == 'online' && next.status == 'pending'
-              && next.assignedToUid == postSaleTaskAssigneeUid()
-              && next.createdBy == request.auth.uid)
-            || (previous is map
-              && (hasAnyRole(['super_admin','owner','manager','marketing'])
-                || (isTelecaller() && previous.get('assignedToUid', '') == request.auth.uid))
-              && next.sourceChannel == previous.sourceChannel
-              && next.assignedToUid == previous.assignedToUid
-              && next.status in ['pending','in_progress','completed']));
-      }
-      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || canReadPostSaleTaskSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
+      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
       allow create: if validInvoiceSequence()
         && validCrmSalesAttribution()
-        && validExhibitionPostSaleTaskCreate()
         && isAllActiveStaff();
 
-      allow update: if validPostSaleTaskUpdate() || (isFinanceLeadership()
+      allow update: if isFinanceLeadership()
         && (
           validInvoiceEdit()
 
           || validCustomerReceiptUpdate()
           || validSalesReturnUpdate()
-        ));
+        );
 
       allow delete: if isSuperAdmin()
         && resource.data.status == 'completed'
@@ -3010,7 +2967,7 @@ service cloud.firestore {
           && request.resource.data.callCount == resource.data.get('callCount', 0) + 1;
       }
 
-      allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid)));
+      allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid))) || (hasAnyRole(['dispatch']) && (resource == null || (resource.data.leadNo is string && resource.data.leadNo.matches('^PS-'))));
       allow create: if canCreateLead()
         && request.resource.data.leadNo is string
         && (!request.resource.data.leadNo.matches('^LD-[0-9]+$')
@@ -3031,7 +2988,7 @@ service cloud.firestore {
           'leadNo', 'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest',
           'source', 'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate',
           'estimatedValue', 'notes', 'customerId', 'lostReason', 'createdAt', 'createdBy',
-          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm'
+          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'postSaleTaskStatus', 'postSaleDueAt', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm'
         ]);
 
       function validSuperAdminExhibitionReconciliation() {
@@ -3100,7 +3057,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
           'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate', 'estimatedValue',
-          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'lostAt', 'lostBy'
+          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'postSaleTaskStatus', 'postSaleDueAt', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'lostAt', 'lostBy'
         ]));
 
       // Only the root Super Admin may delete a lead document. Child history
