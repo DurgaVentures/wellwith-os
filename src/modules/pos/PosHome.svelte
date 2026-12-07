@@ -1720,7 +1720,7 @@ authorized = true;
             postOffice: channel === 'online' ? shippingPostOffice.trim() : (matchedCustomer?.postOffice ?? ''),
             customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : 'retail',
             interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
-            source: channel === 'exhibition' ? 'Exhibition' : channel === 'online' ? 'POS Online' : channel === 'b2b' ? 'POS B2B' : 'POS Store',
+            source: channel === 'exhibition' ? 'POS Exhibition' : channel === 'online' ? 'POS Online' : channel === 'b2b' ? 'POS B2B' : 'POS Store',
             stage: 'new', priority: 'normal',
             assignedTo: auth!.currentUser!.displayName || 'POS Team',
             assignedToUid: uid,
