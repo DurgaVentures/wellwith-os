@@ -41,6 +41,7 @@
   let notice = $state('');
   let search = $state('');
   let statusFilter = $state('all');
+  let activeInventoryPanel = $state('');
   let showMovementHistory = $state(false);
   let showStockHealth = $state(false);
   let showReorderPlanner = $state(false);
@@ -325,7 +326,16 @@
     finally{rtoSaving=false;}
   }
 
+  function setInventoryPanel(panel: string) {
+    activeInventoryPanel = panel;
+    showReceive = panel === 'receive'; showIssue = panel === 'issue';
+    showReorderPlanner = panel === 'reorder'; showStockHealth = panel === 'expiry';
+    showMovementHistory = panel === 'history'; showStockCount = panel === 'count';
+  }
+  function toggleInventoryPanel(panel: string) { setInventoryPanel(activeInventoryPanel === panel ? '' : panel); }
+
   function openReceive() {
+    setInventoryPanel('receive');
     error = ''; notice = '';
     const p = products.find(p => p.id === form.productId) ?? products[0];
     form = {
@@ -378,7 +388,7 @@
         createdAt: serverTimestamp(), createdBy: auth.currentUser.uid
       });
       await writes.commit();
-      showReceive = false;
+      setInventoryPanel('');
       notice = `Received ${form.quantity} ${p.unit} of ${p.name} into batch ${form.batchNo.trim()}.`;
       await loadData();
     } catch (e) {
@@ -387,6 +397,7 @@
   }
 
   function openIssue() {
+    setInventoryPanel('issue');
     error = ''; notice = '';
     issueForm = { productId: products[0]?.id ?? '', quantity: 1, movementDate: today, channel: 'store', referenceNo: '', note: '' };
     showIssue = true;
@@ -440,7 +451,7 @@
           });
         }
       });
-      showIssue = false;
+      setInventoryPanel('');
       notice = `Issued ${qty} ${product.unit} of ${product.name} using FEFO batch allocation.`;
       await loadData();
     } catch (e) { error = e instanceof Error ? e.message : 'Could not issue stock.'; }
@@ -451,6 +462,7 @@
   function startPhysicalCount() {
     error=''; notice=''; stockCountSessionId=''; stockCountSessionStatus='draft'; stockCountRemarks='';
     stockCountRows=batches.filter(b=>b.remainingQty>0).map(b=>({batchId:b.id,productId:b.productId,productName:b.productName,sku:b.sku,batchNo:b.batchNo,expectedQty:b.remainingQty,countedQty:''}));
+    setInventoryPanel('count');
     showStockCount=true;
     if(!stockCountRows.length) error='There are no positive-quantity batches to count.';
   }
@@ -530,13 +542,25 @@
 <div class="inventory-module">
 <div class="page-heading inventory-heading">
   <div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Inventory</h1><p class="muted">{isDispatch ? 'Read-only stock availability for dispatch planning. Stock adjustments and financial details are restricted.' : isTelecaller ? 'Read-only stock availability for customer enquiries and online orders.' : 'Batch-wise stock, inward receipts and expiry visibility.'}</p></div>
-  <div class="heading-actions"><button class="secondary-action" onclick={() => showReorderPlanner = !showReorderPlanner}>{showReorderPlanner ? 'Hide reorder planner' : 'Reorder planner'}</button><button class="secondary-action" onclick={() => showStockHealth = !showStockHealth}>{showStockHealth ? 'Hide stock health' : 'Expiry & ageing'}</button>{#if !isReadOnlyStockViewer}<button class="secondary-action" onclick={() => showMovementHistory = !showMovementHistory}>{showMovementHistory ? 'Hide stock history' : 'Stock history'}</button><button class="secondary-action" onclick={startPhysicalCount}>Physical stock count</button><button class="secondary-action" onclick={openIssue} disabled={!authorized || products.length === 0}>− Issue stock</button><button class="primary-action" onclick={openReceive} disabled={!authorized || products.length === 0}>＋ Receive stock</button>{/if}</div>
+  <div class="inventory-nav" aria-label="Inventory sections">
+    <button class:active={activeInventoryPanel===''} onclick={()=>setInventoryPanel('')}>Stock</button>
+    {#if !isReadOnlyStockViewer}
+      <button class:active={activeInventoryPanel==='receive'} onclick={openReceive} disabled={!authorized || products.length===0}>＋ Receive</button>
+      <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0}>− Issue</button>
+      <button class:active={activeInventoryPanel==='reorder'} onclick={()=>toggleInventoryPanel('reorder')}>Reorder</button>
+      <button class:active={activeInventoryPanel==='expiry'} onclick={()=>toggleInventoryPanel('expiry')}>Expiry & ageing</button>
+      <button class:active={activeInventoryPanel==='history'} onclick={()=>toggleInventoryPanel('history')}>History</button>
+      <button class:active={activeInventoryPanel==='count'} onclick={startPhysicalCount}>Stock count</button>
+      <button class:active={activeInventoryPanel==='audit'} onclick={()=>toggleInventoryPanel('audit')}>Audit</button>
+      {#if (canApproveStockCount && pendingStockCounts.length>0) || (canReconcileRto && rtoOrders.length>0)}<button class:active={activeInventoryPanel==='operations'} onclick={()=>toggleInventoryPanel('operations')}>Returns & approvals</button>{/if}
+    {/if}
+  </div>
 </div>
 
-{#if authorized && canApproveStockCount && pendingStockCounts.length>0}
+{#if activeInventoryPanel==='operations' && authorized && canApproveStockCount && pendingStockCounts.length>0}
 <section class="panel"><div class="panel-title"><div><h2>Pending physical counts</h2><p>Submitted counts awaiting manager review and approval</p></div></div><div class="table-wrap"><table><thead><tr><th>Count date</th><th>Batch lines</th><th>Remarks</th><th></th></tr></thead><tbody>{#each pendingStockCounts as session (session.id)}<tr><td>{session.countDate}</td><td>{session.lines.length}</td><td>{session.remarks||'—'}</td><td><button class="secondary-action" onclick={()=>reviewPendingStockCount(session)}>Review count</button></td></tr>{/each}</tbody></table></div></section>
 {/if}
-{#if authorized && canReconcileRto && rtoOrders.length > 0}
+{#if activeInventoryPanel==='operations' && authorized && canReconcileRto && rtoOrders.length > 0}
   <section class="panel rto-reconcile-panel">
     <div class="section-head"><div><h2>RTO stock reconciliation</h2><p class="muted">Returned shipments marked Received at store or later. Stock changes only after an authorized receipt.</p></div><span class="rto-count">{rtoOrders.length} eligible</span></div>
     {#if rtoOrders.length===0}<div class="empty">No eligible RTO shipments awaiting stock reconciliation.</div>
@@ -566,7 +590,7 @@
 </div>
 
 
-{#if authorized && !isReadOnlyStockViewer}
+{#if activeInventoryPanel==='audit' && authorized && !isReadOnlyStockViewer}
 <section class="panel inventory-audit-panel">
   <div class="panel-title"><div><h2>Inventory consistency checks</h2><p>Read-only comparison of the inventory batch ledger, POS stock projection and movement references. This does not recalculate stock from historical movements.</p></div><span class="status-pill" class:danger={projectionDriftRows.length+orphanPosProjectionRows.length+movementIntegrityRows.length>0}>{projectionDriftRows.length+orphanPosProjectionRows.length+movementIntegrityRows.length===0?'No detected exceptions':'Review required'}</span></div>
   <div class="stock-health-summary"><div><span>Batch / POS quantity mismatches</span><strong>{projectionDriftRows.length}</strong></div><div><span>Orphan POS projections</span><strong>{orphanPosProjectionRows.length}</strong></div><div><span>Movement record exceptions</span><strong>{movementIntegrityRows.length}</strong></div><div><span>Movements inspected</span><strong>{movements.length}</strong></div></div>
@@ -581,7 +605,7 @@
 
 {#if showReorderPlanner}
   <section class="panel reorder-panel">
-    <div class="panel-title"><div><h2>Low-stock reorder planner</h2><p>Products at or below their configured reorder threshold. Suggested top-up restores stock to the threshold only; it is not a sales forecast or purchase order.</p></div><button class="text-button" onclick={() => showReorderPlanner = false}>Close</button></div>
+    <div class="panel-title"><div><h2>Low-stock reorder planner</h2><p>Products at or below their configured reorder threshold. Suggested top-up restores stock to the threshold only; it is not a sales forecast or purchase order.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close</button></div>
     <div class="stock-health-summary">
       <div><span>Products requiring review</span><strong>{reorderProductCount}</strong></div>
       <div><span>Total top-up to threshold</span><strong>{reorderTopUpUnits.toLocaleString('en-IN')} units</strong></div>
@@ -603,7 +627,7 @@
 
 {#if showStockCount}
 <section class="panel stock-count-panel">
-  <div class="panel-title"><div><h2>Physical stock count</h2><p>Count each batch physically. Expected stock is a snapshot; no inventory changes occur until an authorized manager approves the submitted count.</p></div><button class="text-button" onclick={()=>showStockCount=false}>Close</button></div>
+  <div class="panel-title"><div><h2>Physical stock count</h2><p>Count each batch physically. Expected stock is a snapshot; no inventory changes occur until an authorized manager approves the submitted count.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close</button></div>
   <div class="stock-count-progress" aria-label={`Count progress ${stockCountProgress}%`}><div class="stock-count-progress-label"><strong>{stockCountedLines} of {stockCountRows.length} batches counted</strong><span>{stockCountProgress}% complete</span></div><div class="stock-count-progress-track"><span style={`width:${stockCountProgress}%`}></span></div></div>
   <div class="stock-health-summary stock-count-kpis"><div><span>Batch lines</span><strong>{stockCountRows.length}</strong></div><div><span>Counted</span><strong>{stockCountedLines}</strong></div><div><span>Still to count</span><strong>{stockCountIncompleteLines}</strong></div><div><span>Variance lines</span><strong>{stockCountRows.filter(r=>r.countedQty.trim()!==''&&Number(r.countedQty)!==r.expectedQty).length}</strong></div><div><span>Net unit variance</span><strong class:count-positive={stockCountNetVariance>0} class:count-negative={stockCountNetVariance<0}>{stockCountNetVariance>0?'+':''}{stockCountNetVariance}</strong><small>{stockCountAbsoluteVariance} total units difference</small></div></div>
   {#if stockCountIncompleteLines>0 && stockCountSessionStatus==='draft'}<p class="count-guidance">Enter a physical quantity for every batch before submitting. Blank values are not treated as zero.</p>{/if}
@@ -618,7 +642,7 @@
 
 {#if showIssue}
   <section class="panel receive-panel">
-    <div class="panel-title"><div><h2>Issue stock</h2><p>Stock is deducted from earliest-expiry eligible batches first (FEFO).</p></div><button class="text-button" onclick={() => showIssue = false}>Close</button></div>
+    <div class="panel-title"><div><h2>Issue stock</h2><p>Stock is deducted from earliest-expiry eligible batches first (FEFO).</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close</button></div>
     <div class="inventory-form-grid">
       <label><span>Product *</span><select bind:value={issueForm.productId}><option value="">Select product</option>{#each products as p}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
       <label><span>Quantity to issue *</span><input type="number" min="1" step="1" bind:value={issueForm.quantity} /></label>
@@ -628,13 +652,13 @@
       <label><span>Note</span><input bind:value={issueForm.note} placeholder="Optional reason / note" /></label>
     </div>
     <p class="form-hint">Expired stock is excluded. If the requested quantity spans multiple batches, each deduction is recorded separately in movement history. This is a manual issue workflow and is not yet connected to POS invoices.</p>
-    <div class="form-actions"><button class="secondary-action" onclick={() => showIssue = false}>Cancel</button><button class="primary-action" onclick={issueStock} disabled={issuing}>{issuing ? 'Issuing…' : 'Confirm stock issue'}</button></div>
+    <div class="form-actions"><button class="secondary-action" onclick={()=>setInventoryPanel('')}>Cancel</button><button class="primary-action" onclick={issueStock} disabled={issuing}>{issuing ? 'Issuing…' : 'Confirm stock issue'}</button></div>
   </section>
 {/if}
 
 {#if showReceive}
   <section class="panel receive-panel">
-    <div class="panel-title"><div><h2>Receive new batch</h2><p>Each batch is recorded separately. Existing batches are not overwritten.</p></div><button class="text-button" onclick={() => showReceive = false}>Close</button></div>
+    <div class="panel-title"><div><h2>Receive new batch</h2><p>Each batch is recorded separately. Existing batches are not overwritten.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close</button></div>
     <div class="inventory-form-grid">
       <label><span>Product *</span><select bind:value={form.productId} onchange={() => { const p = selectedProduct; if (p) form.unitCost = p.purchaseCost; }}><option value="">Select product</option>{#each products as p}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
       <label><span>Batch number *</span><input bind:value={form.batchNo} placeholder="Enter manufacturer batch number" /></label>
@@ -647,13 +671,13 @@
       <label><span>Invoice / reference number</span><input bind:value={form.referenceNo} placeholder="Supplier invoice number" /></label>
     </div>
     {#if selectedProduct}<p class="form-hint">Unit: {selectedProduct.unit} · Product reorder level: {selectedProduct.reorderLevel} · Batch tracking: {selectedProduct.batchTracking ? 'On' : 'Off'} · Expiry tracking: {selectedProduct.expiryTracking ? 'On' : 'Off'}</p>{/if}
-    <div class="form-actions"><button class="secondary-action" onclick={() => showReceive = false}>Cancel</button><button class="primary-action" onclick={receiveStock} disabled={saving}>{saving ? 'Recording…' : 'Save inward stock'}</button></div>
+    <div class="form-actions"><button class="secondary-action" onclick={()=>setInventoryPanel('')}>Cancel</button><button class="primary-action" onclick={receiveStock} disabled={saving}>{saving ? 'Recording…' : 'Save inward stock'}</button></div>
   </section>
 {/if}
 
 {#if showStockHealth}
 <section class="panel batch-panel stock-health-panel">
-  <div class="panel-title"><div><h2>Stock expiry & ageing report</h2><p>Read-only risk view based on remaining quantity, expiry date and received date. No stock is changed by this report.</p></div><button class="text-button" onclick={() => showStockHealth = false}>Close report</button></div>
+  <div class="panel-title"><div><h2>Stock expiry & ageing report</h2><p>Read-only risk view based on remaining quantity, expiry date and received date. No stock is changed by this report.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close report</button></div>
   <div class="stock-health-summary">
     <div><span>Expired stock · units</span><strong class:danger-text={expiredStockUnits > 0}>{expiredStockUnits}</strong></div>
     <div><span>Expiring in 30 days · units</span><strong>{expiring30Units}</strong></div>
@@ -703,7 +727,7 @@
   <div class="table-footer">Showing {filtered.length} of {batches.length} batches · Firestore-backed</div>
 </section>
 {#if !isReadOnlyStockViewer && showMovementHistory}<section class="panel batch-panel movement-history-panel">
-  <div class="panel-title"><div><h2>Inventory timeline & history</h2><p>Search and review recorded stock movements, including receipts, issues, sales and RTO reconciliation.</p></div><button class="text-button" onclick={() => showMovementHistory = false}>Close history</button></div>
+  <div class="panel-title"><div><h2>Inventory timeline & history</h2><p>Search and review recorded stock movements, including receipts, issues, sales and RTO reconciliation.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close history</button></div>
   <div class="movement-toolbar">
     <input class="product-search" bind:value={movementSearch} placeholder="Search product, SKU, batch, invoice or remarks…" />
     <select bind:value={movementTypeFilter}><option value="all">All movement types</option>{#each [...new Set(movements.map(m => m.type).filter(Boolean))].sort() as t}<option value={t}>{t.replace(/_/g,' ')}</option>{/each}</select>
