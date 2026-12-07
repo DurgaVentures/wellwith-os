@@ -1996,6 +1996,31 @@ service cloud.firestore {
     // ==========================================
 
     match /hrRecords/{recordId} {
+      function payrollRunBefore() {
+        return payrollRunBefore();
+      }
+      function payrollRunAfter() {
+        return payrollRunAfter();
+      }
+      function payrollEntryBefore() {
+        return payrollEntryBefore();
+      }
+      function payrollEntryAfter() {
+        return payrollEntryAfter();
+      }
+      function paymentReversalAfter() {
+        return paymentReversalAfter();
+      }
+      function salaryPaymentBefore() {
+        return salaryPaymentBefore();
+      }
+      function salaryPaymentAfter() {
+        return salaryPaymentAfter();
+      }
+      function voidRecordAfter() {
+        return voidRecordAfter();
+      }
+
       function validAttendanceStatus(status) {
         return status in ['Present', 'Half day', 'Paid leave', 'Unpaid leave', 'Absent', 'Weekly off', 'Holiday'];
       }
@@ -2228,9 +2253,9 @@ service cloud.firestore {
             && request.resource.data.runNo is string
             && request.resource.data.createdBy == request.auth.uid
             && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId))
-            && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data.recordType == 'payrollRun'
-            && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data.month == request.resource.data.month
-            && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data.runNo == request.resource.data.runNo
+            && payrollRunAfter().recordType == 'payrollRun'
+            && payrollRunAfter().month == request.resource.data.month
+            && payrollRunAfter().runNo == request.resource.data.runNo
           )
 
           ||
@@ -2311,12 +2336,8 @@ service cloud.firestore {
             && existsAfter(
               /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
             )
-            && getAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.recordType == 'payrollRun'
-            && getAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.month == request.resource.data.month
+            && payrollRunAfter().recordType == 'payrollRun'
+            && payrollRunAfter().month == request.resource.data.month
           )
 
           ||
@@ -2340,24 +2361,12 @@ service cloud.firestore {
             && exists(
               /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
             )
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.recordType == 'payrollRun'
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.status in ['pending_review', 'processed_unpaid']
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.runNo == request.resource.data.runNo
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.month == request.resource.data.month
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.employeeCount == request.resource.data.entryCount
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.get('paidAmount', 0) == 0
+            && payrollRunBefore().recordType == 'payrollRun'
+            && payrollRunBefore().status in ['pending_review', 'processed_unpaid']
+            && payrollRunBefore().runNo == request.resource.data.runNo
+            && payrollRunBefore().month == request.resource.data.month
+            && payrollRunBefore().employeeCount == request.resource.data.entryCount
+            && payrollRunBefore().get('paidAmount', 0) == 0
           )
 
           ||
@@ -2398,51 +2407,29 @@ service cloud.firestore {
             && exists(
               /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
             )
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)
-            ).data.recordType == 'payrollEntry'
-            && get(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)).data.get('testMode', false) != true
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.recordType == 'payrollRun'
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.status == 'processed_unpaid'
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)
-            ).data.runId == request.resource.data.runId
-            && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)
-            ).data.employeeId == request.resource.data.employeeId
+            && payrollEntryBefore().recordType == 'payrollEntry'
+            && payrollEntryBefore().get('testMode', false) != true
+            && payrollRunBefore().recordType == 'payrollRun'
+            && payrollRunBefore().status == 'processed_unpaid'
+            && payrollEntryBefore().runId == request.resource.data.runId
+            && payrollEntryBefore().employeeId == request.resource.data.employeeId
             && existsAfter(
               /databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)
             )
             && existsAfter(
               /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
             )
-            && getAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)
-            ).data.lastPaymentId == recordId
-            && getAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            ).data.lastSalaryPaymentId == recordId
+            && payrollEntryAfter().lastPaymentId == recordId
+            && payrollRunAfter().lastSalaryPaymentId == recordId
             && closeTo(
               request.resource.data.amount,
-              getAfter(
-                /databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)
-              ).data.paidAmount
-              - get(
-                /databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)
-              ).data.get('paidAmount', 0)
+              payrollEntryAfter().paidAmount
+              - payrollEntryBefore().get('paidAmount', 0)
             )
             && closeTo(
               request.resource.data.amount,
-              getAfter(
-                /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-              ).data.paidAmount
-              - get(
-                /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-              ).data.get('paidAmount', 0)
+              payrollRunAfter().paidAmount
+              - payrollRunBefore().get('paidAmount', 0)
             )
           )
 
@@ -2463,17 +2450,17 @@ service cloud.firestore {
             && request.resource.data.reversedBy == request.auth.uid
             && request.resource.data.createdBy == request.auth.uid
             && exists(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId))
-            && get(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data.recordType == 'salaryPayment'
-            && get(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data.payrollEntryId == request.resource.data.payrollEntryId
-            && get(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data.runId == request.resource.data.runId
-            && closeTo(request.resource.data.amount, get(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data.amount)
+            && salaryPaymentBefore().recordType == 'salaryPayment'
+            && salaryPaymentBefore().payrollEntryId == request.resource.data.payrollEntryId
+            && salaryPaymentBefore().runId == request.resource.data.runId
+            && closeTo(request.resource.data.amount, salaryPaymentBefore().amount)
             && !exists(/databases/$(database)/documents/hrRecords/$(recordId))
             && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId))
             && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId))
-            && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)).data.lastPaymentReversalId == recordId
-            && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data.lastPaymentReversalId == recordId
-            && closeTo(request.resource.data.amount, get(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)).data.get('paidAmount', 0) - getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)).data.paidAmount)
-            && closeTo(request.resource.data.amount, get(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data.get('paidAmount', 0) - getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data.paidAmount)
+            && payrollEntryAfter().lastPaymentReversalId == recordId
+            && payrollRunAfter().lastPaymentReversalId == recordId
+            && closeTo(request.resource.data.amount, payrollEntryBefore().get('paidAmount', 0) - payrollEntryAfter().paidAmount)
+            && closeTo(request.resource.data.amount, payrollRunBefore().get('paidAmount', 0) - payrollRunAfter().paidAmount)
           )
         );
 
@@ -2610,8 +2597,8 @@ service cloud.firestore {
           && request.resource.data.lastVoidRecordId == 'payrollVoid_' + resource.data.runId
           && request.resource.data.updatedBy == request.auth.uid
           && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastVoidRecordId))
-          && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastVoidRecordId)).data.recordType == 'payrollVoid'
-          && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastVoidRecordId)).data.runId == resource.data.runId
+          && voidRecordAfter().recordType == 'payrollVoid'
+          && voidRecordAfter().runId == resource.data.runId
         )
 
         ||
@@ -2631,9 +2618,9 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId)).data.recordType == 'payrollVoid'
           && get(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId)).data.runId == resource.data.runId
           && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId))
-          && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data.recordType == 'payrollRun'
-          && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data.month == resource.data.month
-          && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data.runNo == request.resource.data.runNo
+          && payrollRunAfter().recordType == 'payrollRun'
+          && payrollRunAfter().month == resource.data.month
+          && payrollRunAfter().runNo == request.resource.data.runNo
         )
 
         ||
@@ -2699,9 +2686,9 @@ service cloud.firestore {
           && request.resource.data.lastPaymentReversalId is string
           && request.resource.data.updatedBy == request.auth.uid
           && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId))
-          && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId)).data.recordType == 'salaryPaymentReversal'
-          && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId)).data.payrollEntryId == recordId
-          && closeTo(getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId)).data.amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
+          && paymentReversalAfter().recordType == 'salaryPaymentReversal'
+          && paymentReversalAfter().payrollEntryId == recordId
+          && closeTo(paymentReversalAfter().amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
         )
 
         ||
@@ -2764,9 +2751,9 @@ service cloud.firestore {
           && request.resource.data.lastPaymentReversalId is string
           && request.resource.data.updatedBy == request.auth.uid
           && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId))
-          && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId)).data.recordType == 'salaryPaymentReversal'
-          && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId)).data.runId == recordId
-          && closeTo(getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId)).data.amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
+          && paymentReversalAfter().recordType == 'salaryPaymentReversal'
+          && paymentReversalAfter().runId == recordId
+          && closeTo(paymentReversalAfter().amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
         )
       );
 
@@ -2786,9 +2773,9 @@ service cloud.firestore {
         && request.resource.data.paymentId is string
         && request.resource.data.createdBy == request.auth.uid
         && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId))
-        && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data.recordType == 'salaryPayment'
-        && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data.referenceIndexId == referenceId
-        && getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data.referenceNormalized == request.resource.data.referenceNormalized;
+        && salaryPaymentAfter().recordType == 'salaryPayment'
+        && salaryPaymentAfter().referenceIndexId == referenceId
+        && salaryPaymentAfter().referenceNormalized == request.resource.data.referenceNormalized;
       allow update, delete: if false;
     }
 
