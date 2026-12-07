@@ -3437,16 +3437,13 @@ service cloud.firestore {
         let dispatchExists = existsAfter(dispatchPath);
         let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
         let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
-        let configuredUid = assignment.get('defaultAssigneeUid', '');
-        let expectedUid = assignment.get('enabled', false) == true && configuredUid is string && configuredUid != '' ? configuredUid : request.auth.uid;
         return taskId == 'sale_' + saleId
           && saleExists && sale.status == 'completed'
           && request.resource.data.taskType == 'post_sale_follow_up'
           && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.assignedToUid == expectedUid
+          && request.resource.data.assignedToUid == (assignment.get('enabled', false) == true ? assignment.get('defaultAssigneeUid', '') : request.auth.uid)
           && request.resource.data.invoiceNo == sale.invoiceNo
           && request.resource.data.customerId == sale.customerId
-          && request.resource.data.dueAt is timestamp
           && ((sale.channel == 'exhibition' && request.resource.data.sourceChannel == 'exhibition')
             || (sale.channel == 'online' && request.resource.data.sourceChannel == 'online'
               && dispatchExists && getAfter(dispatchPath).data.status == 'delivered'));
@@ -3472,9 +3469,7 @@ service cloud.firestore {
         }
         allow read: if canAccessActivity();
         allow create: if canAccessActivity()
-          && request.resource.data.keys().hasOnly(['type','outcome','notes','callbackAt','actorUid','actorName','createdAt'])
           && request.resource.data.type == 'call'
-          && request.resource.data.outcome in ['answered','interested','not_interested','no_answer','busy','switched_off','callback']
           && request.resource.data.actorUid == request.auth.uid;
         allow update, delete: if false;
       }
