@@ -3422,6 +3422,99 @@ service cloud.firestore {
     }
 
     // ==========================================
+    // INVOICE-LINKED POST-SALE CRM TASKS
+    // ==========================================
+    match /crmTasks/{taskId} {
+      function isCrmManagement() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
+      function canReadTask() { return isCrmManagement() || (hasAnyRole(['telecaller']) && resource.data.assignedToUid == request.auth.uid); }
+      function validPostSaleTaskCreate() {
+        let saleId = request.resource.data.get('saleId', '');
+        let salePath = /databases/$(database)/documents/sales/$(saleId is string && saleId.size() > 0 ? saleId : '__missing__');
+        let saleExists = saleId is string && existsAfter(salePath);
+        let sale = saleExists ? getAfter(salePath).data : {};
+        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId is string && saleId.size() > 0 ? saleId : '__missing__');
+        let dispatchExists = existsAfter(dispatchPath);
+        let dispatch = dispatchExists ? getAfter(dispatchPath).data : {};
+        let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
+        let assignmentExists = exists(assignmentPath);
+        let assignment = assignmentExists ? get(assignmentPath).data : {};
+        let assignedUid = request.resource.data.get('assignedToUid', '');
+        return taskId == 'sale_' + saleId
+          && request.resource.data.taskType == 'post_sale_follow_up'
+          && request.resource.data.status == 'pending'
+          && request.resource.data.customerId is string
+          && request.resource.data.invoiceNo == sale.get('invoiceNo', '')
+          && request.resource.data.customerId == sale.get('customerId', '')
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt is timestamp
+          && request.resource.data.dueAt is timestamp
+          && request.resource.data.assignedToUid is string
+          && request.resource.data.assignedToName is string
+          && request.resource.data.keys().hasOnly([
+            'taskType','saleId','invoiceNo','customerId','customerName','customerMobile',
+            'sourceChannel','dueAt','deliveredAt','deliveredBy','status','assignedToUid',
+            'assignedToName','productSummary','saleTotal','createdAt','createdBy','updatedAt','updatedBy'
+          ])
+          && saleExists && sale.status == 'completed'
+          && ((sale.channel == 'exhibition'
+              && request.resource.data.sourceChannel == 'exhibition'
+              && !('deliveredAt' in request.resource.data)
+              && request.resource.data.dueAt >= request.time + duration.value(23, 'h')
+              && request.resource.data.dueAt <= request.time + duration.value(25, 'h')
+              && assignedUid == (assignment.get('enabled', false) == true && assignment.get('defaultAssigneeUid', '') is string && assignment.get('defaultAssigneeUid', '') != '' ? assignment.get('defaultAssigneeUid', '') : request.auth.uid))
+            || (sale.channel == 'online'
+              && request.resource.data.sourceChannel == 'online'
+              && dispatchExists && dispatch.status == 'delivered'
+              && request.resource.data.deliveredBy == request.auth.uid
+              && request.resource.data.deliveredAt is timestamp
+              && request.resource.data.dueAt >= request.time + duration.value(47, 'h')
+              && request.resource.data.dueAt <= request.time + duration.value(49, 'h')
+              && assignedUid == (assignment.get('enabled', false) == true && assignment.get('defaultAssigneeUid', '') is string && assignment.get('defaultAssigneeUid', '') != '' ? assignment.get('defaultAssigneeUid', '') : request.auth.uid)));
+      }
+      allow get: if canReadTask() || (hasAnyRole(['dispatch','inventory_manager']) && (resource == null || resource.data.sourceChannel == 'online'));
+      allow list: if canReadTask();
+      allow create: if isAllActiveStaff() && validPostSaleTaskCreate();
+      allow update: if canReadTask()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status','lastCallOutcome','lastCallNotes','lastContactAt','callbackAt',
+          'dueAt','updatedAt','updatedBy','completedAt','completedBy'
+        ])
+        && request.resource.data.saleId == resource.data.saleId
+        && request.resource.data.invoiceNo == resource.data.invoiceNo
+        && request.resource.data.customerId == resource.data.customerId
+        && request.resource.data.assignedToUid == resource.data.assignedToUid
+        && request.resource.data.status in ['pending','in_progress','completed']
+        && (!('lastCallOutcome' in request.resource.data) || request.resource.data.lastCallOutcome in ['answered','interested','not_interested','no_answer','busy','switched_off','callback'])
+        && (!('lastCallNotes' in request.resource.data) || request.resource.data.lastCallNotes is string)
+        && (!('callbackAt' in request.resource.data) || request.resource.data.callbackAt is timestamp)
+        && (!('dueAt' in request.resource.data) || request.resource.data.dueAt is timestamp)
+        && request.resource.data.updatedBy == request.auth.uid
+        && (isCrmManagement() || resource.data.assignedToUid == request.auth.uid);
+      allow delete: if false;
+
+      match /activities/{activityId} {
+        function parentTaskPath() { return /databases/$(database)/documents/crmTasks/$(taskId); }
+        function canReadTaskActivity() {
+          return isCrmManagement()
+            || (hasAnyRole(['telecaller'])
+              && exists(parentTaskPath())
+              && get(parentTaskPath()).data.assignedToUid == request.auth.uid);
+        }
+        allow read: if canReadTaskActivity();
+        allow create: if canReadTaskActivity()
+          && request.resource.data.keys().hasOnly(['type','outcome','notes','callbackAt','actorUid','actorName','createdAt'])
+          && request.resource.data.type == 'call'
+          && request.resource.data.outcome in ['answered','interested','not_interested','no_answer','busy','switched_off','callback']
+          && request.resource.data.notes is string
+          && request.resource.data.actorUid == request.auth.uid
+          && request.resource.data.actorName is string
+          && request.resource.data.createdAt is timestamp
+          && (!('callbackAt' in request.resource.data) || request.resource.data.callbackAt is timestamp);
+        allow update, delete: if false;
+      }
+    }
+
+    // ==========================================
     // CRM TELECALLER DAILY TARGETS
     // ==========================================
     match /crmDailyTargets/{staffUid} {
