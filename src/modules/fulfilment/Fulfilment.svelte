@@ -349,10 +349,12 @@
         ...(draft.status === 'returned' ? { rtoUpdatedAt:serverTimestamp() } : {}),
         ...(exists ? {} : { createdAt:serverTimestamp(), createdBy:currentUid }), updatedAt:serverTimestamp(), updatedBy:currentUid
       };
+      const postSaleLeadRef = nextStatus === 'delivered' ? doc(db,'leads',`post_sale_${selected.id}`) : null;
       await runTransaction(db, async (transaction) => {
         const walletSnapshot = walletRef ? await transaction.get(walletRef) : null;
         const saleSnapshot = nextStatus === 'delivered' ? await transaction.get(doc(db!,'sales',selected!.id)) : null;
         const assignmentSnapshot = nextStatus === 'delivered' ? await transaction.get(doc(db!,'businessSettings','crmAssignment')) : null;
+        const taskLeadSnapshot = postSaleLeadRef ? await transaction.get(postSaleLeadRef) : null;
         transaction.set(ref, dispatchPayload, { merge:true });
         if (historyRef) transaction.set(historyRef, {
           eventType:'status', status:nextStatus, previousStatus:previousStatus || null,
@@ -362,21 +364,27 @@
           createdAt:serverTimestamp(), invoiceNo:selected!.invoiceNo,
           courier:draft!.courier.trim(), trackingNumber:draft!.trackingNumber.trim()
         });
-        if (nextStatus === 'delivered' && saleSnapshot?.exists() && !saleSnapshot.data().crmFollowUp) {
+        if (postSaleLeadRef && taskLeadSnapshot && !taskLeadSnapshot.exists() && saleSnapshot?.exists()) {
           const sale = saleSnapshot.data();
-          if (String(sale.channel ?? '') === 'online' && String(sale.status ?? '') === 'completed') {
+          const mobile = String(sale.customerMobile ?? draft!.recipientMobile).replace(/\\D/g,'').slice(-10);
+          if (String(sale.channel ?? '') === 'online' && String(sale.status ?? '') === 'completed' && mobile.length === 10 && String(sale.customerName ?? draft!.recipientName).trim()) {
             const assignment = assignmentSnapshot?.exists() ? assignmentSnapshot.data() : {};
             const useDefault = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid.trim();
-            transaction.update(doc(db!,'sales',selected!.id), {
-              crmFollowUp: {
-                sourceChannel:'online', dueAt:Timestamp.fromMillis(Date.now() + 48 * 60 * 60 * 1000),
-                deliveredAt:serverTimestamp(), deliveredBy:currentUid, status:'pending',
-                assignedToUid:useDefault ? String(assignment.defaultAssigneeUid) : currentUid,
-                assignedToName:useDefault ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (auth?.currentUser?.displayName || 'Dispatch Team'),
-                productSummary:Array.isArray(sale.items) ? sale.items.map((item:any)=>String(item.productName ?? '')).filter(Boolean).join(', ').slice(0,500) : '',
-                saleTotal:Number(sale.total ?? 0), createdAt:serverTimestamp(), createdBy:currentUid, callHistory:[]
-              },
-              updatedAt:serverTimestamp(), updatedBy:currentUid
+            const dueAt = Timestamp.fromMillis(Date.now() + 48 * 60 * 60 * 1000);
+            const followUpDate = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(dueAt.toMillis()));
+            const products = Array.isArray(sale.items) ? sale.items.map((item:any)=>String(item.productName ?? '')).filter(Boolean).join(', ').slice(0,500) : '';
+            transaction.set(postSaleLeadRef,{
+              leadNo:`PS-${selected!.invoiceNo}`,name:String(sale.customerName ?? draft!.recipientName).trim(),mobile,
+              alternateMobile:String(sale.customerAlternateMobile ?? ''),email:'',
+              address:String(sale.shippingAddress ?? ''),city:String(sale.shippingCity ?? ''),state:String(sale.shippingState ?? 'Karnataka'),
+              pincode:String(sale.shippingPincode ?? ''),postOffice:String(sale.shippingPostOffice ?? ''),
+              customerType:'online',interest:products,source:'POS Online',stage:'follow_up',priority:'normal',
+              assignedTo:useDefault?String(assignment.defaultAssigneeName ?? 'Telecaller'):(auth?.currentUser?.displayName || 'Dispatch Team'),
+              assignedToUid:useDefault?String(assignment.defaultAssigneeUid):currentUid,
+              followUpDate,postSaleDueAt:dueAt,postSaleTaskStatus:'pending',estimatedValue:Number(sale.total ?? 0),
+              notes:`Delivered order follow-up for invoice ${selected!.invoiceNo}. Check product experience, explain usage, answer questions and ask the customer to save the Wellwith contact. Products: ${products}`,
+              customerId:String(sale.customerId ?? ''),lostReason:'',createdAt:serverTimestamp(),createdBy:currentUid,
+              updatedAt:serverTimestamp(),updatedBy:currentUid
             });
           }
         }
