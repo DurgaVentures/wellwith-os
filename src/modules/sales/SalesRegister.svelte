@@ -118,6 +118,15 @@
         });
         else if (snap.data().series !== 'exhibition' || snap.data().financialYear !== transferFinancialYear) throw new Error('The Exhibition invoice sequence metadata is inconsistent.');
       });
+      const adjustmentChecks = await Promise.all(ordered.map(async sale => {
+        const [returns, creditNotes] = await Promise.all([
+          getDocs(query(collection(firestore, 'salesReturns'), where('saleId', '==', sale.id))),
+          getDocs(query(collection(firestore, 'customerCreditNotes'), where('saleId', '==', sale.id)))
+        ]);
+        if (returns.size > 0 || creditNotes.size > 0) {
+          throw new Error(sale.invoiceNo + ': return or credit-note history exists. This invoice requires manual review.');
+        }
+      }));
       for (let index = 0; index < ordered.length; index += 1) {
         const sale = ordered[index];
         transferProgress = 'Transferring ' + (index + 1) + ' of ' + ordered.length + ': ' + sale.invoiceNo;
@@ -130,7 +139,7 @@
           if (auditSnap.exists()) throw new Error(sale.invoiceNo + ': a channel-transfer audit already exists. Manual review is required.');
           const current = saleSnap.data(), sequence = sequenceSnap.data();
           if (current.channel !== 'store' || current.status !== 'completed' || String(current.invoiceNo ?? '') !== sale.invoiceNo) throw new Error(sale.invoiceNo + ': it is no longer an unchanged completed Store invoice.');
-          if (current.lastReceiptId || current.lastCreditNoteId || current.lastSalesReturnId || Number(current.creditNoteAmount ?? 0) > 0) throw new Error(sale.invoiceNo + ': payment receipt, return or credit-note adjustments require manual review.');
+          if (current.lastCreditNoteId || current.lastSalesReturnId || Number(current.creditNoteAmount ?? 0) > 0) throw new Error(sale.invoiceNo + ': payment receipt, return or credit-note adjustments require manual review.');
           if (sequence.series !== 'exhibition' || sequence.financialYear !== transferFinancialYear || !Number.isSafeInteger(Number(sequence.lastNumber)) || Number(sequence.lastNumber) < 0) throw new Error('The Exhibition sequence is invalid. Refresh and retry.');
           const nextNumber = Number(sequence.lastNumber) + 1;
           if (nextNumber !== transferStartNumber + index + 1) throw new Error('The Exhibition sequence changed after preview. Reopen the transfer preview and confirm the updated numbers.');
