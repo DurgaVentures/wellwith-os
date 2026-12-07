@@ -13,7 +13,7 @@
 
   type Stage = 'new' | 'contacted' | 'follow_up' | 'converted' | 'lost';
   type CallOutcome = 'answered' | 'no_answer' | 'busy' | 'switched_off' | 'interested' | 'not_interested' | 'callback';
-  type Source = 'WhatsApp' | 'Instagram' | 'Facebook' | 'Website' | 'Phone call' | 'Walk-in' | 'Referral' | 'Exhibition' | 'Other';
+  type Source = 'WhatsApp' | 'Instagram' | 'Facebook' | 'Website' | 'Phone call' | 'Walk-in' | 'Referral' | 'Exhibition' | 'POS Store' | 'POS Online' | 'POS B2B' | 'POS Exhibition' | 'Other';
   type Lead = {
     id: string; leadNo: string; assignedToUid: string; name: string; mobile: string; alternateMobile: string; email: string;
     address: string; city: string; state: string; pincode: string; postOffice: string;
@@ -39,7 +39,7 @@
   const digits = (v: string) => v.replace(/\D/g, '');
   const money = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number.isFinite(v) ? v : 0);
   const stageName = (s: Stage) => ({ new: 'New', contacted: 'Contacted', follow_up: 'Follow-up', converted: 'Converted', lost: 'Lost' }[s]);
-  const sources: Source[] = ['WhatsApp','Instagram','Facebook','Website','Phone call','Walk-in','Referral','Exhibition','Other'];
+  const sources: Source[] = ['WhatsApp','Instagram','Facebook','Website','Phone call','Walk-in','Referral','Exhibition','POS Store','POS Online','POS B2B','POS Exhibition','Other'];
 
   let leads = $state<Lead[]>([]);
   let selectedLead = $state<Lead | null>(null);
