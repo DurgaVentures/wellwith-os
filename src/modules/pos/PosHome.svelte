@@ -1633,6 +1633,12 @@ authorized = true;
         const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
         const appliedCrmLeadRef = appliedCrmLeadId ? doc(db!, 'leads', appliedCrmLeadId) : null;
         const appliedCrmLeadSnapshot = appliedCrmLeadRef ? await tx.get(appliedCrmLeadRef) : null;
+        if (appliedCrmLeadId && (!appliedCrmLeadSnapshot?.exists()
+          || String(appliedCrmLeadSnapshot.data().stage ?? '') === 'lost'
+          || String(appliedCrmLeadSnapshot.data().stage ?? '') === 'converted'
+          || (isTelecaller && appliedCrmLeadSnapshot.data().assignedToUid !== auth!.currentUser!.uid))) {
+          throw new Error('This CRM opportunity is no longer open or assigned to you. Refresh CRM and select an active opportunity before billing.');
+        }
         const crmAssignmentSnapshot = await tx.get(crmAssignmentRef);
         const crmAssignment = crmAssignmentSnapshot.exists() ? crmAssignmentSnapshot.data() : {};
         const defaultAssigneeUid = crmAssignment.enabled === true && typeof crmAssignment.defaultAssigneeUid === 'string' ? crmAssignment.defaultAssigneeUid : '';
