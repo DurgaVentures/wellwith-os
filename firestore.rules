@@ -32,49 +32,18 @@ service cloud.firestore {
 
     // Named role groups reduce repeated compiled role-array expressions.
     function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-    function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
-    function isCashier() { return hasAnyRole(['cashier']); }
-    function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-    function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
     function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
     function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
     function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
     function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
     function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-    function isTelecaller() { return hasAnyRole(['telecaller']); }
     function isAccounts() { return hasAnyRole(['accounts']); }
-    function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
 
     function closeTo(a, b) {
       return a is number
         && b is number
         && a >= b - 0.01
         && a <= b + 0.01;
-    }
-
-    function validStaffRole(role) {
-      return role in [
-        'owner',
-        'manager',
-        'cashier',
-        'inventory_manager',
-        'accounts',
-        'dispatch',
-        'hr',
-        'marketing',
-        'telecaller'
-      ];
-    }
-
-    function matchingUserAudit(userId, auditId, action) {
-      let auditPath = /databases/$(database)/documents/auditLogs/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
-      return auditExists
-        && audit.entityType == 'user'
-        && audit.entityId == userId
-        && audit.action == action
-        && audit.actorUid == request.auth.uid;
     }
 
 
@@ -94,23 +63,6 @@ service cloud.firestore {
         && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
     }
 
-    function validSalesDeletionAudit(saleId, saleData) {
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
-      let auditExists = existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
-      return auditExists && validSalesDeletionAuditRecord(saleId, saleData, audit);
-    }
-
-    function validSalesDeletionAuditCreate(saleId) {
-      let salePath = /databases/$(database)/documents/sales/$(saleId);
-      let saleExists = exists(salePath);
-      let sale = saleExists ? get(salePath).data : {};
-      return isSuperAdmin()
-        && saleExists
-        && !existsAfter(salePath)
-        && validSalesDeletionAuditRecord(saleId, sale, request.resource.data);
-    }
-
     function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
       let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
       let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
@@ -120,26 +72,6 @@ service cloud.firestore {
         && audit.invoiceNo == invoiceNo
         && audit.sourceMovementIds.hasAny([sourceMovementId])
         && audit.reversalMovementIds.hasAny([movementId]);
-    }
-
-    function validInvoiceDeleteReversalMovement(movementId) {
-      let movement = request.resource.data;
-      let sourcePath = /databases/$(database)/documents/inventoryMovements/$(movement.reversalOfMovementId is string ? movement.reversalOfMovementId : '__missing__');
-      let sourceExists = movement.reversalOfMovementId is string && exists(sourcePath);
-      let source = sourceExists ? get(sourcePath).data : {};
-      return isSuperAdmin()
-        && movement.type == 'invoice_delete_reversal'
-        && movement.sourceType == 'invoice_delete'
-        && movement.deletionAuditId is string
-        && movement.sourceId == movement.deletionAuditId
-        && sourceExists
-        && source.type == 'sales_out'
-        && source.sourceId == movement.sourceId
-        && source.batchId == movement.batchId
-        && source.quantity == movement.quantity
-        && source.referenceNo == movement.referenceNo
-        && validInvoiceDeletionReversalAudit(movement.deletionAuditId, movement.sourceId, movementId, movement.reversalOfMovementId, movement.referenceNo)
-        && movement.createdBy == request.auth.uid;
     }
 
     function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
@@ -176,6 +108,22 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
+      // Profile-only validation stays scoped to user documents.
+      function validStaffRole(role) {
+        return role in ['owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller'];
+      }
+
+      function matchingUserAudit(userId, auditId, action) {
+        let auditPath = /databases/$(database)/documents/auditLogs/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
+        let audit = auditExists ? getAfter(auditPath).data : {};
+        return auditExists
+          && audit.entityType == 'user'
+          && audit.entityId == userId
+          && audit.action == action
+          && audit.actorUid == request.auth.uid;
+      }
+
 
       // A user may read their own profile.
       // Super Admin may read and list all profiles.
@@ -573,6 +521,26 @@ service cloud.firestore {
     // ==========================================
 
     match /inventoryMovements/{movementId} {
+      // This validation is used only for invoice-deletion reversal movements.
+      function validInvoiceDeleteReversalMovement(movementId) {
+        let movement = request.resource.data;
+        let sourcePath = /databases/$(database)/documents/inventoryMovements/$(movement.reversalOfMovementId is string ? movement.reversalOfMovementId : '__missing__');
+        let sourceExists = movement.reversalOfMovementId is string && exists(sourcePath);
+        let source = sourceExists ? get(sourcePath).data : {};
+        return isSuperAdmin()
+          && movement.type == 'invoice_delete_reversal'
+          && movement.sourceType == 'invoice_delete'
+          && movement.deletionAuditId is string
+          && movement.sourceId == movement.deletionAuditId
+          && sourceExists
+          && source.type == 'sales_out'
+          && source.sourceId == movement.sourceId
+          && source.batchId == movement.batchId
+          && source.quantity == movement.quantity
+          && source.referenceNo == movement.referenceNo
+          && validInvoiceDeletionReversalAudit(movement.deletionAuditId, movement.sourceId, movementId, movement.reversalOfMovementId, movement.referenceNo)
+          && movement.createdBy == request.auth.uid;
+      }
       allow read: if isInventoryAccountsLeadership();
       allow create: if ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
           || (isAllActiveStaff() && request.resource.data.type == 'sales_out')
@@ -663,6 +631,7 @@ service cloud.firestore {
     // ==========================================
 
     match /invoiceSequences/{sequenceId} {
+      function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
       function validLinkedSale() {
         let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
         let saleExists = request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0 && existsAfter(salePath);
@@ -791,6 +760,14 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
+      function isTelecaller() { return hasAnyRole(['telecaller']); }
+      // Sale-deletion audit lookup is relevant only to the sales collection.
+      function validSalesDeletionAudit(saleId, saleData) {
+        let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
+        let auditExists = existsAfter(auditPath);
+        let audit = auditExists ? getAfter(auditPath).data : {};
+        return auditExists && validSalesDeletionAuditRecord(saleId, saleData, audit);
+      }
 
       function validInvoiceSequence() {
         let sequenceId = request.resource.data.get('invoiceSequenceId', '');
@@ -1084,6 +1061,16 @@ service cloud.firestore {
     // APPEND-ONLY PERMANENT INVOICE DELETION AUDIT
     // ==========================================
     match /salesDeletionAudits/{saleId} {
+      // Audit creation validation is scoped to append-only deletion audit records.
+      function validSalesDeletionAuditCreate(saleId) {
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let saleExists = exists(salePath);
+        let sale = saleExists ? get(salePath).data : {};
+        return isSuperAdmin()
+          && saleExists
+          && !existsAfter(salePath)
+          && validSalesDeletionAuditRecord(saleId, sale, request.resource.data);
+      }
       allow read: if isFinanceLeadership();
       allow create: if validSalesDeletionAuditCreate(saleId);
       allow update, delete: if false;
@@ -1701,6 +1688,7 @@ service cloud.firestore {
     // ==========================================
 
     match /supplierPayments/{paymentId} {
+      function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isFinanceLeadership();
 
@@ -1906,6 +1894,7 @@ service cloud.firestore {
     // ==========================================
 
     match /expenses/{expenseId} {
+      function isCashier() { return hasAnyRole(['cashier']); }
       function cashierPettyCashForOwnOpenShift() {
         return isCashier()
           && request.resource.data.keys().hasOnly([
@@ -1966,6 +1955,7 @@ service cloud.firestore {
     // ==========================================
 
     match /journalEntries/{journalId} {
+      function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isOwnerAccountsLeadership();
 
@@ -2835,6 +2825,9 @@ service cloud.firestore {
     // ==========================================
 
     match /leads/{leadId} {
+      function isCashier() { return hasAnyRole(['cashier']); }
+      function isTelecaller() { return hasAnyRole(['telecaller']); }
+      function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
       function canManageAllLeads() {
         return isManagementMarketing();
       }
@@ -3137,6 +3130,7 @@ service cloud.firestore {
     // ==========================================
 
     match /marketingCampaigns/{campaignId} {
+      function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'accounts']);
       allow create, update: if isManagementMarketing();
       allow delete: if false;
@@ -3225,6 +3219,7 @@ service cloud.firestore {
     }
 
     match /staffWalletTransactions/{transactionId} {
+      function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
       function canViewAllStaffWallets() {
         return isOwnerOrHr();
       }
@@ -3273,6 +3268,8 @@ service cloud.firestore {
     // ==========================================
 
     match /dispatchOrders/{saleId} {
+      function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+      function isTelecaller() { return hasAnyRole(['telecaller']); }
       function validDispatchStatus(status) {
         return status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled'];
       }
@@ -3403,6 +3400,7 @@ service cloud.firestore {
     // CRM TELECALLER DAILY TARGETS
     // ==========================================
     match /crmDailyTargets/{staffUid} {
+      function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
       function canManageCrmTargets() {
         return isManagementMarketing();
       }
