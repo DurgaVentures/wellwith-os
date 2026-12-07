@@ -64,11 +64,12 @@
     const d=s.createdAt?.toDate?s.createdAt.toDate():null;
     if(!d || dateOf(s)!==today)return rows;
     const hour=new Intl.DateTimeFormat('en-IN',{hour:'numeric',hour12:true,timeZone:'Asia/Kolkata'}).format(d);
-    const found=rows.find(x=>x.hour===hour);
+    const hourSort=Number(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hour12:false,timeZone:'Asia/Kolkata'}).format(d));
+    const found=rows.find(x=>x.hourSort===hourSort);
     if(found){found.bills++;found.revenue+=Number(s.total)||0;}
-    else rows.push({hour,bills:1,revenue:Number(s.total)||0});
+    else rows.push({hour,hourSort,bills:1,revenue:Number(s.total)||0});
     return rows;
-  },[] as {hour:string;bills:number;revenue:number}[]).sort((a,b)=>a.hour.localeCompare(b.hour)));
+  },[] as {hour:string;hourSort:number;bills:number;revenue:number}[]).sort((a,b)=>a.hourSort-b.hourSort));
   const dailyRows = $derived(eventSales.reduce((rows,s)=>{
     const d=dateOf(s);const found=rows.find(x=>x.date===d);if(found){found.revenue+=Number(s.total)||0;found.bills++;}else rows.push({date:d,revenue:Number(s.total)||0,bills:1});return rows;
   },[] as {date:string;revenue:number;bills:number}[]).sort((a,b)=>a.date.localeCompare(b.date)));
