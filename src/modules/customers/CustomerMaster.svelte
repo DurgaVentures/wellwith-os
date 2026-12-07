@@ -11,7 +11,7 @@
   type CustomerType = 'retail' | 'b2b' | 'online';
 type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   type Customer = {
-    id: string; name: string; mobile: string; mobileNormalized: string; acquisitionChannel: string; lastPurchaseChannel: string; lastInvoiceNo: string;
+    id: string; name: string; mobile: string; mobileNormalized: string; acquisitionChannel: string; crmSegmentChannel: string; lastPurchaseChannel: string; lastInvoiceNo: string;
     type: CustomerType; email: string; gstin: string; billingAddress: string;
     shippingAddress: string; city: string; state: string; stateCode: string;
     pincode: string; notes: string; status: string;
@@ -44,8 +44,8 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 
   const selected = $derived(customers.find(c => c.id === selectedId) ?? null);
   function segmentOf(c: Customer): CustomerSegment {
-    const latest = String(c.lastPurchaseChannel ?? '').trim().toLowerCase();
-    if (latest === 'store' || latest === 'online' || latest === 'b2b' || latest === 'exhibition') return latest;
+    const assigned = String(c.crmSegmentChannel ?? '').trim().toLowerCase();
+    if (assigned === 'store' || assigned === 'online' || assigned === 'b2b' || assigned === 'exhibition') return assigned;
     return customerAcquisitionSegment({ acquisitionChannel:c.acquisitionChannel, type:c.type, lastInvoiceNo:c.lastInvoiceNo });
   }
   const segmentCounts = $derived({ store: customers.filter(c => segmentOf(c) === 'store').length, online: customers.filter(c => segmentOf(c) === 'online').length, b2b: customers.filter(c => segmentOf(c) === 'b2b').length, exhibition: customers.filter(c => segmentOf(c) === 'exhibition').length });
@@ -98,7 +98,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       crmAccess=canAccessModule(profile.data().role, 'crm');
       canReconcileChannels=['super_admin','owner','manager'].includes(String(profile.data().role??'').toLowerCase());
       const snap=await getDocs(collection(db,'customers'));
-      customers=snap.docs.map(d=>{const v=d.data();return {id:d.id,name:String(v.name??''),mobile:String(v.mobile??''),mobileNormalized:String(v.mobileNormalized??normalizedMobile(String(v.mobile??''))),acquisitionChannel:String(v.acquisitionChannel || v.acquisitionSource || ''),lastPurchaseChannel:String(v.lastPurchaseChannel ?? ''),lastInvoiceNo:String(v.lastInvoiceNo ?? ''),type:(v.type??'retail') as CustomerType,email:String(v.email??''),gstin:String(v.gstin??''),billingAddress:String(v.billingAddress??''),shippingAddress:String(v.shippingAddress??''),city:String(v.city??''),state:String(v.state??''),stateCode:String(v.stateCode??''),pincode:String(v.pincode??''),notes:String(v.notes??''),status:String(v.status??'active')};}).sort((a,b)=>a.name.localeCompare(b.name));
+      customers=snap.docs.map(d=>{const v=d.data();return {id:d.id,name:String(v.name??''),mobile:String(v.mobile??''),mobileNormalized:String(v.mobileNormalized??normalizedMobile(String(v.mobile??''))),acquisitionChannel:String(v.acquisitionChannel || v.acquisitionSource || ''),crmSegmentChannel:String(v.crmSegmentChannel ?? ''),lastPurchaseChannel:String(v.lastPurchaseChannel ?? ''),lastInvoiceNo:String(v.lastInvoiceNo ?? ''),type:(v.type??'retail') as CustomerType,email:String(v.email??''),gstin:String(v.gstin??''),billingAddress:String(v.billingAddress??''),shippingAddress:String(v.shippingAddress??''),city:String(v.city??''),state:String(v.state??''),stateCode:String(v.stateCode??''),pincode:String(v.pincode??''),notes:String(v.notes??''),status:String(v.status??'active')};}).sort((a,b)=>a.name.localeCompare(b.name));
       if(selectedId && !customers.some(c=>c.id===selectedId)) selectedId='';
       const segmentCustomers = customers.filter(c => segmentOf(c) === activeSegment);
       if(selectedId && !segmentCustomers.some(c => c.id === selectedId)) selectedId='';
@@ -110,9 +110,10 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     if (!db || !auth?.currentUser || !authorized || syncingSales) return;
     syncingSales = true; error = ''; notice = '';
     try {
-      const [salesSnap, customerSnap] = await Promise.all([
+      const [salesSnap, customerSnap, transferHistorySnap] = await Promise.all([
         getDocs(collection(db, 'sales')),
-        getDocs(collection(db, 'customers'))
+        getDocs(collection(db, 'customers')),
+        getDocs(collection(db, 'salesEditHistory'))
       ]);
       const existingByMobile = new Map<string, string>();
       for (const d of customerSnap.docs) {
@@ -140,9 +141,11 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
           updatedAt: serverTimestamp(), updatedBy: auth.currentUser.uid
         });
       }
-      // Reconcile each existing customer's latest transaction channel from the
-      // actual completed sales ledger. Original acquisitionChannel is never changed.
+      // Reconcile latest transaction metadata independently from the CRM segment.
+      // A completed invoice transfer explicitly changes the CRM segment, while
+      // acquisitionChannel remains the immutable original acquisition channel.
       let reconciled = 0;
+      let transferredSegments = 0;
       if (canReconcileChannels) {
         const latestByCustomer = new Map<string, { data: Record<string, any>; sortKey: number }>();
         for (const sale of salesSnap.docs) {
@@ -181,6 +184,39 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
           });
           reconciled += 1;
         }
+
+        // Repair existing customer segments from the append-only invoice-transfer
+        // audit, not by guessing from the customer's latest sale. This makes the
+        // migration idempotent and leaves unrelated customers untouched.
+        const customersById = new Map(customerSnap.docs.map(d => [d.id, d]));
+        const customersByMobile = new Map<string, typeof customerSnap.docs[number]>();
+        for (const d of customerSnap.docs) {
+          const v = d.data();
+          const mobile = normalizedMobile(String(v.mobileNormalized ?? v.mobile ?? ''));
+          if (mobile.length === 10 && !customersByMobile.has(mobile)) customersByMobile.set(mobile, d);
+        }
+        const transferredCustomerIds = new Set<string>();
+        for (const historyDoc of transferHistorySnap.docs) {
+          const h = historyDoc.data();
+          if (String(h.transferType ?? '') !== 'store_to_exhibition') continue;
+          const saleId = String(h.saleId ?? '');
+          const sale = salesSnap.docs.find(d => d.id === saleId)?.data();
+          const customerId = String(h.after?.customerId ?? h.before?.customerId ?? sale?.customerId ?? '').trim();
+          const direct = customerId ? customersById.get(customerId) : undefined;
+          const mobile = normalizedMobile(String(sale?.customerMobile ?? ''));
+          const matched = direct ?? (mobile.length === 10 ? customersByMobile.get(mobile) : undefined);
+          if (matched) transferredCustomerIds.add(matched.id);
+        }
+        for (const customerId of transferredCustomerIds) {
+          const customerDoc = customersById.get(customerId);
+          if (!customerDoc || String(customerDoc.data().crmSegmentChannel ?? '').toLowerCase() === 'exhibition') continue;
+          await updateDoc(doc(db, 'customers', customerId), {
+            crmSegmentChannel: 'exhibition',
+            updatedAt: serverTimestamp(),
+            updatedBy: auth.currentUser.uid
+          });
+          transferredSegments += 1;
+        }
       }
       let created = 0;
       for (const [mobile, data] of candidates) {
@@ -188,7 +224,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
         const current = await getDoc(ref);
         if (!current.exists()) { await setDoc(ref, data); created += 1; }
       }
-      notice = `Historical sales sync complete. ${created} customer record(s) added; ${reconciled} existing customer record(s) reconciled to their latest completed sale. Original acquisition channels were preserved.`;
+      notice = `Historical sales sync complete. ${created} customer record(s) added; ${reconciled} latest-sale record(s) reconciled; ${transferredSegments} customer CRM segment(s) corrected from exhibition-transfer history. Original acquisition channels were preserved.`;
       await load();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to sync historical sales customers.';
@@ -251,7 +287,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 </script>
 
 <svelte:head><title>Customer Master · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by latest completed sales channel. Original acquisition source is retained in customer history.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={syncingSales || loading || !authorized}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm}>＋ Add customer</button></div></div>
+<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by its CRM channel. Original acquisition source and latest purchase channel are retained separately.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={syncingSales || loading || !authorized}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm}>＋ Add customer</button></div></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading customer records…</div>{:else if !authorized}<div class="panel empty">Customer access is unavailable. Check your account and Firestore permissions.</div>{:else}
 <div class="stats"><div class="stat"><span>Total customers</span><strong>{customers.length}</strong></div><div class="stat"><span>Store</span><strong>{segmentCounts.store}</strong></div><div class="stat"><span>Online</span><strong>{segmentCounts.online}</strong></div><div class="stat"><span>B2B</span><strong>{segmentCounts.b2b}</strong></div></div>
