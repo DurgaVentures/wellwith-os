@@ -14,7 +14,7 @@
 
   type Product = {
     id: string; sku: string; name: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
-    retailPrice: number; b2bPrice: number; onlinePrice: number;
+    retailPrice: number; b2bPrice: number; onlinePrice: number; purchaseCost: number;
     piecesPerPack: number; piecePrice: number;
     barcode: string; status: string;
   };
@@ -1166,7 +1166,7 @@ authorized = true;
           id: d.id, sku: String(v.sku ?? ''), name: String(v.name ?? ''), imageUrl: String(v.imageUrl ?? ''),
           unit: String(v.unit ?? 'pcs'), gstRate: Number(v.gstRate ?? 0), hsn: String(v.hsnCode ?? v.hsn ?? ''),
           retailPrice: Number(v.retailPrice ?? 0), b2bPrice: Number(v.b2bPrice ?? 0),
-          onlinePrice: Number(v.onlinePrice ?? 0), piecesPerPack: Number(v.piecesPerPack ?? 0), piecePrice: Number(v.piecePrice ?? 0), barcode: String(v.barcode ?? ''),
+          onlinePrice: Number(v.onlinePrice ?? 0), purchaseCost: Number(v.purchaseCost ?? 0), piecesPerPack: Number(v.piecesPerPack ?? 0), piecePrice: Number(v.piecePrice ?? 0), barcode: String(v.barcode ?? ''),
           status: String(v.status ?? 'active')
         };
       }).filter(p => p.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
@@ -1775,6 +1775,13 @@ authorized = true;
             unit: row.saleUnit === 'piece' ? 'piece' : row.product.unit, quantity: row.qty, stockQuantity: row.qty * stockFactor(row), saleUnit: row.saleUnit, piecesPerPack: row.saleUnit === 'piece' ? row.product.piecesPerPack : null, masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
             isFree: row.isFree === true, lineType: row.isFree === true ? 'free_item' : 'sale',
             lineTotal: lineGross, gstRate,
+            // Immutable bill-time product-cost snapshot for historical profit reporting.
+            costSnapshot: {
+              unitCost: Math.round((Number(row.product.purchaseCost || 0) / (row.saleUnit === 'piece' ? Math.max(1, Number(row.product.piecesPerPack || 1)) : 1)) * 10000) / 10000,
+              lineCost: Math.round((row.qty * Number(row.product.purchaseCost || 0) / (row.saleUnit === 'piece' ? Math.max(1, Number(row.product.piecesPerPack || 1)) : 1)) * 100) / 100,
+              source: 'product_master_at_sale',
+              capturedAt: serverTimestamp()
+            },
             gstSnapshot: {
               calculation: 'inclusive',
               placeOfSupplyStateCode: salePlaceStateCode,
