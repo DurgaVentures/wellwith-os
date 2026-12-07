@@ -2030,9 +2030,6 @@ service cloud.firestore {
       function salaryPaymentBefore() {
         return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data;
       }
-      function salaryPaymentAfter() {
-        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data;
-      }
       function voidRecordAfter() {
         return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastVoidRecordId)).data;
       }
@@ -2938,9 +2935,7 @@ service cloud.firestore {
           && resource.data.get('source', '') == 'POS Exhibition'
           && resource.data.get('stage', '') == 'new'
           && request.resource.data.stage == 'follow_up'
-          // This allowlist also protects source, customer identity and assignment.
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy'])
-          && request.resource.data.updatedBy == request.auth.uid;
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy']);
       }
       function matchingLeadConversion() {
         let customerId = request.resource.data.get('customerId', '');
@@ -2951,8 +2946,7 @@ service cloud.firestore {
           && customerExists
           && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
           && request.resource.data.convertedBy == request.auth.uid
-          && request.resource.data.convertedAt is timestamp
-          && request.resource.data.updatedBy == request.auth.uid;
+          && request.resource.data.convertedAt is timestamp;
       }
 
       function matchingCallActivity() {
@@ -2970,8 +2964,7 @@ service cloud.firestore {
           && request.resource.data.stage == (activity.outcome in ['interested', 'callback']
             ? 'follow_up'
             : (activity.outcome == 'answered' && oldStage == 'new' ? 'contacted' : oldStage))
-          && request.resource.data.callCount == resource.data.get('callCount', 0) + 1
-          && request.resource.data.updatedBy == request.auth.uid;
+          && request.resource.data.callCount == resource.data.get('callCount', 0) + 1;
       }
 
       allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid)));
@@ -3001,9 +2994,6 @@ service cloud.firestore {
       function validSuperAdminExhibitionReconciliation() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         return isSuperAdmin()
-          && resource.data.get('source', '') == 'Exhibition'
-          && request.resource.data.get('source', '') == 'Exhibition'
-          && request.resource.data.get('customerId', '') == resource.data.get('customerId', '')
           && request.resource.data.stage == 'converted'
           && request.resource.data.estimatedValue is number
           && request.resource.data.estimatedValue >= 0
@@ -3013,7 +3003,6 @@ service cloud.firestore {
           && request.resource.data.latestInvoiceNo.size() > 0
           && request.resource.data.convertedAt is timestamp
           && request.resource.data.convertedBy == request.auth.uid
-          && request.resource.data.updatedBy == request.auth.uid
           && changed.hasOnly([
             'stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo',
             'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy'
