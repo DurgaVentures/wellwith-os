@@ -1585,7 +1585,7 @@ authorized = true;
       // The deterministic ID prevents repeat invoices from creating duplicate leads.
       const posLeadRef = normalizedMobile.length === 10 ? doc(db, 'leads', `pos_mobile_${normalizedMobile}`) : null;
       const crmAssignmentRef = doc(db, 'businessSettings', 'crmAssignment');
-      const postSaleTaskRef = channel === 'exhibition' && resolvedCustomerId ? doc(db, 'crmTasks', `sale_${saleRef.id}`) : null;
+      const postSaleTaskRef = channel === 'exhibition' && resolvedCustomerId ? doc(db, 'crmTasks', saleRef.id) : null;
 
       billingStep = 'initializing the invoice sequence';
       // Create an empty counter before checkout if this channel/FY is used for
