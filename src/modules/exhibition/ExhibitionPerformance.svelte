@@ -23,7 +23,7 @@
   let deskEvents:Event[] = [];
   let posEvent:Event|null = null;
   let currentRole = '';
-  let periodPreset = $state('today');
+  let periodPreset = $state('event');
   let customStart = $state(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date()));
   let customEnd = $state(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date()));
 
@@ -44,8 +44,11 @@
   }));
   const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
   const shiftDate = (value:string,days:number) => { const d=new Date(value+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()+days); return d.toISOString().slice(0,10); };
-  const rangeStart = $derived(periodPreset==='custom'?customStart:periodPreset==='today'?today:periodPreset==='yesterday'?shiftDate(today,-1):periodPreset==='last2'?shiftDate(today,-1):periodPreset==='last7'?shiftDate(today,-6):today.slice(0,8)+'01');
-  const rangeEnd = $derived(periodPreset==='custom'?customEnd:periodPreset==='yesterday'?shiftDate(today,-1):today);
+  const eventStart = $derived(selectedEvent?.startDate ?? today);
+  const eventEnd = $derived(selectedEvent?.endDate ?? today);
+  const yesterday = $derived(shiftDate(today,-1));
+  const rangeStart = $derived(periodPreset==='event'?eventStart:periodPreset==='custom'?customStart:periodPreset==='today'?today:periodPreset==='yesterday'?yesterday:shiftDate(today,-1));
+  const rangeEnd = $derived(periodPreset==='event'?eventEnd:periodPreset==='custom'?customEnd:periodPreset==='yesterday'?yesterday:today);
   const reportSales = $derived(eventSales.filter(s=>{const d=dateOf(s);return d>=rangeStart && d<=rangeEnd;}));
   const todaySales = $derived(eventSales.filter(s=>dateOf(s)===today));
   const revenue = $derived(reportSales.reduce((n,s)=>n+(Number(s.total)||0),0));
@@ -73,12 +76,12 @@
     const saleDate=dateOf(s);
     const hour=new Intl.DateTimeFormat('en-IN',{hour:'numeric',hour12:true,timeZone:'Asia/Kolkata'}).format(d);
     const hourSort=Number(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hour12:false,timeZone:'Asia/Kolkata'}).format(d));
-    const groupKey=periodPreset==='month'?'month':saleDate;
+    const groupKey=saleDate;
     const found=rows.find(x=>x.groupKey===groupKey && x.hourSort===hourSort);
     if(found){found.bills++;found.revenue+=Number(s.total)||0;}
     else rows.push({groupKey,date:saleDate,hour,hourSort,bills:1,revenue:Number(s.total)||0});
     return rows;
-  },[] as {groupKey:string;date:string;hour:string;hourSort:number;bills:number;revenue:number}[]).sort((a,b)=>periodPreset==='month'?a.hourSort-b.hourSort:a.date.localeCompare(b.date)||a.hourSort-b.hourSort));
+  },[] as {groupKey:string;date:string;hour:string;hourSort:number;bills:number;revenue:number}[]).sort((a,b)=>a.date.localeCompare(b.date)||a.hourSort-b.hourSort));
   const dailyRows = $derived(reportSales.reduce((rows,s)=>{
     const d=dateOf(s);const found=rows.find(x=>x.date===d);if(found){found.revenue+=Number(s.total)||0;found.bills++;}else rows.push({date:d,revenue:Number(s.total)||0,bills:1});return rows;
   },[] as {date:string;revenue:number;bills:number}[]).sort((a,b)=>a.date.localeCompare(b.date)));
@@ -139,7 +142,7 @@
 {#if error}<div class="alert" role="alert">{error}</div>{/if}{#if notice}<div class="notice" role="status">{notice}</div>{/if}
 {#if loading}<section class="panel">Loading exhibition performance…</section>{:else if !authorized}<section class="panel">Exhibition dashboard access is unavailable.</section>{:else if !events.length}<section class="panel empty"><h2>No exhibitions configured</h2><p>Create an exhibition in Exhibition Desk to start tracking its sales.</p></section>{:else}
   <section class="toolbar panel"><label>Exhibition<select bind:value={selectedEventId}>{#each events as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select></label><div class="event-meta"><strong>{selectedEvent?.venue}</strong><span>{selectedEvent?.status?.toUpperCase()} · {selectedEvent?.city}</span></div></section>
-  <section class="panel period-panel"><div class="period-heading"><div><p class="eyebrow">REPORTING PERIOD</p><strong>Filter exhibition performance</strong></div><span>{rangeStart} to {rangeEnd}</span></div><div class="period-controls"><label>Quick range<select bind:value={periodPreset}><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last2">Last 2 days</option><option value="last7">Last 7 days</option><option value="month">This month</option><option value="custom">Custom period</option></select></label>{#if periodPreset==='custom'}<label>From<input type="date" bind:value={customStart} max={customEnd||undefined}/></label><label>To<input type="date" bind:value={customEnd} min={customStart||undefined}/></label>{/if}</div></section>
+  <section class="panel period-panel"><div class="period-heading"><div><p class="eyebrow">REPORTING PERIOD</p><strong>Filter this exhibition</strong></div><span>{rangeStart} to {rangeEnd}</span></div><div class="period-controls"><label>Period<select bind:value={periodPreset}><option value="event">Entire exhibition</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last2">Last 2 days</option><option value="custom">Custom date range</option></select></label>{#if periodPreset==='custom'}<label>From<input type="date" bind:value={customStart} min={eventStart} max={eventEnd}/></label><label>To<input type="date" bind:value={customEnd} min={customStart>eventStart?customStart:eventStart} max={eventEnd}/></label>{/if}</div></section>
   {#if selectedEvent}
     <div class="metrics">
       <article class="metric primary"><span>Revenue in selected period</span><strong>{money(revenue)}</strong><small>{bills} completed bills · {rangeStart} to {rangeEnd}</small></article>
@@ -151,7 +154,7 @@
     {#if target}<div class="progress"><div style={'width:'+targetPct+'%'}></div></div>{/if}
     <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">PRODUCT MIX</p><h2>Best-selling products</h2></div><span>{productRows.length} SKUs</span></div>{#if productRows.length}<div class="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Sales</th></tr></thead><tbody>{#each productRows.slice(0,12) as row (row.key)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.qty}</td><td>{money(row.revenue)}</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No completed exhibition sales yet.</p>{/if}</section>
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">PAYMENT COLLECTIONS</p><h2>Payment method split</h2></div></div>{#if paymentRows.length}{#each paymentRows as row (row.method)}<div class="payment-row"><span>{row.method}</span><strong>{money(row.amount)}</strong><div class="bar"><i style={'width:'+(revenue?Math.min(100,row.amount/revenue*100):0)+'%'}></i></div></div>{/each}{:else}<p class="muted">No payment data yet.</p>{/if}</section></div>
-    <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">INTRADAY ACTIVITY</p><h2>{periodPreset==='month'?'Monthly revenue by hour':'Revenue by hour'}</h2></div></div>{#if hourlyRows.length}{#each hourlyRows as row (row.groupKey+'-'+row.hourSort)}<div class="hour-row"><span>{periodPreset==='today'||periodPreset==='month'?row.hour:row.date+' · '+row.hour}</span><div class="hour-detail"><div class="bar"><i style={'width:'+Math.max(4,row.revenue/Math.max(1,...hourlyRows.map(x=>x.revenue))*100)+'%'}></i></div><small>{row.bills} {row.bills===1?'bill':'bills'}</small></div><strong>{money(row.revenue)}</strong></div>{/each}{:else}<p class="muted">No timestamped sales in this period.</p>{/if}</section>
+    <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">INTRADAY ACTIVITY</p><h2>Revenue by hour</h2></div></div>{#if hourlyRows.length}{#each hourlyRows as row (row.groupKey+'-'+row.hourSort)}<div class="hour-row"><span>{periodPreset==='today'?row.hour:row.date+' · '+row.hour}</span><div class="hour-detail"><div class="bar"><i style={'width:'+Math.max(4,row.revenue/Math.max(1,...hourlyRows.map(x=>x.revenue))*100)+'%'}></i></div><small>{row.bills} {row.bills===1?'bill':'bills'}</small></div><strong>{money(row.revenue)}</strong></div>{/each}{:else}<p class="muted">No timestamped sales in this period.</p>{/if}</section>
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">EVENT TREND</p><h2>Daily sales</h2></div></div>{#if dailyRows.length}{#each dailyRows as row (row.date)}<div class="daily-row"><span>{row.date}</span><strong>{money(row.revenue)}</strong><small>{row.bills} bills</small></div>{/each}{:else}<p class="muted">No completed sales recorded for this event.</p>{/if}</section></div>
     <p class="footnote">Sales are sourced from completed POS invoices tagged to this exhibition. Events configured in POS Billing Settings are also recognised automatically. Payment method totals use saved payment breakdowns where available. Historical records without timestamps cannot appear in the hourly view. This dashboard does not include operating expenses or estimate net profit.</p>
   {/if}
