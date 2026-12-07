@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { collection, doc, getDoc, getDocs, query, where, updateDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
   import { auth, db } from '../../../services/firebase/client';
   type Task={id:string;saleId:string;invoiceNo:string;customerId:string;customerName:string;customerMobile:string;sourceChannel:string;dueAt:any;deliveredAt?:any;status:string;assignedToUid:string;assignedToName:string;productSummary:string;saleTotal:number;lastCallOutcome?:string;lastCallNotes?:string};
@@ -27,7 +28,7 @@
     saving=true;error='';
     try{const done=!missed&&outcome!=='callback';await updateDoc(doc(db,'crmTasks',selected.id),{status:done?'completed':'pending',lastCallOutcome:outcome,lastCallNotes:notes.trim(),lastContactAt:serverTimestamp(),...(callback?{callbackAt:Timestamp.fromDate(new Date(callback)),dueAt:Timestamp.fromDate(new Date(callback))}:{}),...(done?{completedAt:serverTimestamp(),completedBy:uid}:{}),updatedAt:serverTimestamp(),updatedBy:uid});notice=done?'Call logged and task completed.':outcome==='callback'?'Callback scheduled.':'Call attempt recorded; task remains open.';selected=null;await load()}catch(e){error=e instanceof Error?e.message:'Unable to save call outcome.'}finally{saving=false}
   }
-  if(auth)auth.onAuthStateChanged(()=>{void load()});else loading=false;
+  onMount(()=>{ if(auth) return auth.onAuthStateChanged(()=>{void load()}); loading=false; });
 </script>
 <section class="post-sale-workspace">
   {#if error}<p class="message error">{error}</p>{/if}{#if notice}<p class="message success">{notice}</p>{/if}
