@@ -1,4 +1,3 @@
-
 name: Deploy WELLWITH OS to GitHub Pages
 
 on:
@@ -50,6 +49,50 @@ jobs:
         with:
           path: dist
 
+  validate-firestore-rules:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java for Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/firestore/package-lock.json
+
+      - name: Enforce Firestore rules source-size budget
+        run: |
+          node -e "const fs=require('node:fs'); const bytes=fs.statSync('firestore.rules').size; const budget=200000; console.log('firestore.rules: '+bytes+' bytes / '+budget+' byte source budget'); if(bytes>budget) process.exit(1);"
+
+      - name: Install rules test dependencies
+        working-directory: tests/firestore
+        run: npm ci
+
+      - name: Run complete Firestore Emulator rules suite
+        working-directory: tests/firestore
+        run: npm run test:emulator
+
+      - name: Run focused invoice-edit rules suite
+        working-directory: tests/firestore
+        run: npm run test:invoice-edit:emulator
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@15.38.1
+
+      - name: Compile production rules without releasing
+        run: firebase deploy --only firestore:rules --project wellwithosnew --non-interactive --dry-run
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+
   deploy:
     environment:
       name: github-pages
@@ -64,7 +107,9 @@ jobs:
 
   deploy-firestore-rules:
     runs-on: ubuntu-latest
-    needs: build
+    needs:
+      - build
+      - validate-firestore-rules
 
     steps:
       - name: Checkout repository
