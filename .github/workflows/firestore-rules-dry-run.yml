@@ -6,6 +6,7 @@ on:
       - 'firestore.rules'
       - 'firebase.json'
       - '.github/workflows/firestore-rules-dry-run.yml'
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
 permissions:
