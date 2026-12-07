@@ -655,12 +655,16 @@
           if (current.exists()) return;
           const uid = auth!.currentUser!.uid;
           const source = data.channel === 'exhibition' ? 'POS Exhibition' : data.channel === 'online' ? 'POS Online' : data.channel === 'b2b' ? 'POS B2B' : 'POS Store';
+          const assignmentSnap = await tx.get(doc(db, 'businessSettings', 'crmAssignment'));
+          const assignment = assignmentSnap.exists() ? assignmentSnap.data() : {};
+          const assignedUid = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid ? assignment.defaultAssigneeUid : uid;
+          const assignedName = assignedUid !== uid ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (userName || 'CRM Manager');
           tx.set(leadRef, {
             leadNo: `POS-${data.firstInvoice}`, name:data.name, mobile, alternateMobile:data.alternateMobile,
             email:'', address:'', city:'', state:'', pincode:'', postOffice:'',
             customerType:data.channel === 'b2b' ? 'b2b' : data.channel === 'online' ? 'online' : 'retail',
             interest:[...data.products].join(', ').slice(0,500), source, stage:'new', priority:'normal',
-            assignedTo:userName || 'CRM Manager', assignedToUid:uid, followUpDate:'',
+            assignedTo:assignedName, assignedToUid:assignedUid, followUpDate:'',
             estimatedValue:Math.round(data.total*100)/100,
             notes:`Imported from historical POS sales. ${data.invoices.size} invoice(s); first: ${data.firstInvoice}; latest: ${data.latestInvoice}. Assign to a telecaller for repeat-purchase follow-up.`,
             customerId:data.customerId, lostReason:'', campaignId:'', campaignCode:'', campaignName:'',
