@@ -175,7 +175,8 @@
 
   const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
   const splitPaidTotal = $derived(Math.round(splitTenders.reduce((sum, tender) => sum + (Number(tender.amount) || 0), 0) * 100) / 100);
-  const splitIsBalanced = $derived(Math.round(splitPaidTotal * 100) === Math.round(subtotal * 100));
+  const splitHasValidRows = $derived(splitTenders.length >= 2 && splitTenders.every(t => Number.isFinite(Number(t.amount)) && Number(t.amount) > 0));
+  const splitIsBalanced = $derived(splitHasValidRows && Math.round(splitPaidTotal * 100) === Math.round(subtotal * 100));
   function setSplitPayment(enabled: boolean) {
     paymentMode = enabled ? 'Split' : 'UPI';
     splitTenders = [{ method: 'Cash', amount: enabled ? Math.round(subtotal * 100) / 100 : 0, reference: '' }, { method: 'UPI', amount: 0, reference: '' }];
@@ -2201,9 +2202,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
               {/each}
               <div class="split-payment-footer">
                 <button type="button" onclick={addSplitTender} disabled={splitTenders.length >= 4}>＋ Add payment method</button>
-                <strong class:split-balanced={splitIsBalanced} class:split-unbalanced={!splitIsBalanced}>{splitIsBalanced ? 'Fully allocated' : 'Difference: ' + money(subtotal - splitPaidTotal)}</strong>
+                <strong class:split-balanced={splitIsBalanced} class:split-unbalanced={!splitIsBalanced}>{splitIsBalanced ? 'Fully allocated' : !splitHasValidRows ? 'Enter both amounts' : 'Difference: ' + money(subtotal - splitPaidTotal)}</strong>
               </div>
-              <p>Allocate the full bill across two or more methods. Card payments require a terminal reference or RRN.</p>
+              <p class="split-payment-hint">Divide the bill between payment methods. The total must match the bill exactly. Card payments need a terminal reference or RRN.</p>
             </div>
           {/if}
           {#if paymentMode === 'Credit'}
@@ -2301,9 +2302,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
               {/each}
               <div class="split-payment-footer">
                 <button type="button" onclick={addSplitTender} disabled={splitTenders.length >= 4}>＋ Add payment method</button>
-                <strong class:split-balanced={splitIsBalanced} class:split-unbalanced={!splitIsBalanced}>{splitIsBalanced ? 'Fully allocated' : 'Difference: ' + money(subtotal - splitPaidTotal)}</strong>
+                <strong class:split-balanced={splitIsBalanced} class:split-unbalanced={!splitIsBalanced}>{splitIsBalanced ? 'Fully allocated' : !splitHasValidRows ? 'Enter both amounts' : 'Difference: ' + money(subtotal - splitPaidTotal)}</strong>
               </div>
-              <p>Allocate the full bill across two or more methods. Card payments require a terminal reference or RRN.</p>
+              <p class="split-payment-hint">Divide the bill between payment methods. The total must match the bill exactly. Card payments need a terminal reference or RRN.</p>
             </div>
           {/if}
         {#if paymentIsUnpaid}

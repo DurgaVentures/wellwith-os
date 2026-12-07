@@ -879,3 +879,44 @@
 
 /* Split tender checkout */
 .split-payment-editor{margin-top:12px;padding:14px;border:1px solid #dce7df;border-radius:14px;background:#f7faf7;display:grid;gap:12px}.split-payment-heading,.split-payment-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.split-payment-heading span{font-weight:700;color:#245d42}.split-payment-row{display:grid;grid-template-columns:minmax(100px,1fr) minmax(100px,1fr);gap:9px;align-items:end}.split-payment-row label{display:grid;gap:5px;font-size:12px;font-weight:650}.split-payment-row input,.split-payment-row select{width:100%;min-width:0}.split-payment-row .split-reference{grid-column:1/-1}.split-remove{justify-self:end;border:0;background:#fcebea;color:#9b3028;border-radius:8px;padding:5px 12px}.split-payment-footer button{border:1px solid #b8d2c2;background:#fff;color:#17683f;border-radius:9px;padding:9px 12px;font-weight:650}.split-balanced{color:#167344}.split-unbalanced{color:#a33b2f}.split-payment-editor p{margin:0;color:#68766e;font-size:12px}@media(max-width:520px){.split-payment-row{grid-template-columns:1fr 1fr}.split-payment-row .split-reference{grid-column:1/-1}}
+
+
+/* Refined split-payment layout: clear hierarchy, aligned fields and mobile-safe sizing. */
+.pos-home-module .split-payment-editor{
+  box-sizing:border-box;width:100%;min-width:0;margin:12px 0 4px;padding:16px;
+  display:grid;gap:13px;border:1px solid #dce8de;border-radius:14px;
+  background:linear-gradient(180deg,#fbfdfb 0%,#f5f9f5 100%);
+}
+.pos-home-module .split-payment-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:10px;border-bottom:1px solid #e3ebe3}
+.pos-home-module .split-payment-heading strong{font-size:13px;font-weight:800;color:#234331}
+.pos-home-module .split-payment-heading span{flex:0 0 auto;padding:6px 9px;border-radius:8px;background:#e9f3eb;color:#176b3c;font-size:12px;font-weight:800;font-variant-numeric:tabular-nums}
+.pos-home-module .split-payment-row{
+  box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:10px 12px;align-items:end;min-width:0;padding:12px;
+  border:1px solid #e3eae3;border-radius:11px;background:#fff;
+}
+.pos-home-module .split-payment-row label{display:grid;gap:6px;min-width:0;color:#58695d;font-size:10px;font-weight:750;letter-spacing:.015em}
+.pos-home-module .split-payment-row input,.pos-home-module .split-payment-row select{
+  box-sizing:border-box;display:block;width:100%;min-width:0;max-width:100%;height:40px;
+  padding:0 10px;border:1px solid #d7e1d8;border-radius:8px;background:#fff;
+  color:#20372a;font:inherit;font-size:13px;font-weight:600;outline:none;
+}
+.pos-home-module .split-payment-row input:focus,.pos-home-module .split-payment-row select:focus{border-color:#37845a;box-shadow:0 0 0 3px rgba(55,132,90,.12)}
+.pos-home-module .split-payment-row .split-reference{grid-column:1/-1}
+.pos-home-module .split-payment-row .split-reference input{font-weight:500}
+.pos-home-module .split-payment-row .split-remove{grid-column:1/-1;justify-self:end;min-height:30px;padding:4px 11px;border:1px solid #f0d6d3;border-radius:7px;background:#fff7f6;color:#a33b2f;font-size:12px;font-weight:700}
+.pos-home-module .split-payment-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.pos-home-module .split-payment-footer button{min-height:38px;padding:0 12px;border:1px solid #bfd5c4;border-radius:9px;background:#fff;color:#176b3c;font-size:11px;font-weight:800}
+.pos-home-module .split-payment-footer strong{font-size:11px;font-weight:800}
+.pos-home-module .split-balanced{color:#167344}
+.pos-home-module .split-unbalanced{color:#a33b2f}
+.pos-home-module .split-payment-hint{margin:0;color:#758278;font-size:10px;line-height:1.5}
+@media(max-width:760px){
+  .pos-home-module .mobile-cart-drawer .split-payment-editor{padding:13px;gap:11px}
+  .pos-home-module .mobile-cart-drawer .split-payment-row{padding:10px;gap:9px}
+  .pos-home-module .mobile-cart-drawer .split-payment-row input,.pos-home-module .mobile-cart-drawer .split-payment-row select{height:42px;font-size:14px}
+}
+@media(max-width:380px){
+  .pos-home-module .split-payment-row{grid-template-columns:minmax(0,1fr)}
+  .pos-home-module .split-payment-row .split-reference{grid-column:1}
+}
