@@ -613,7 +613,7 @@
         const mobile = normalizeIndianMobile(customer.mobileNormalized ?? customer.mobile);
         if (mobile.length === 10 && !customerByMobile.has(mobile)) customerByMobile.set(mobile, customerDoc.id);
       }
-      const grouped = new Map<string, { name:string; mobile:string; alternateMobile:string; customerId:string; channel:string; firstInvoice:string; firstAt:unknown; latestInvoice:string; latestAt:number; total:number; products:Set<string>; invoices:Set<string> }>();
+      const grouped = new Map<string, { name:string; mobile:string; alternateMobile:string; customerId:string; channel:string; firstChannel:string; firstInvoice:string; firstAt:unknown; latestInvoice:string; latestAt:number; total:number; products:Set<string>; invoices:Set<string> }>();
       for (const saleDoc of salesSnap.docs) {
         const sale = saleDoc.data();
         if (String(sale.status ?? '').toLowerCase() !== 'completed') continue;
@@ -625,7 +625,7 @@
         const existing = grouped.get(mobile) ?? {
           name, mobile, alternateMobile:String(sale.customerAlternateMobile ?? ''),
           customerId:String(sale.customerId ?? '') || customerByMobile.get(mobile) || '',
-          channel:String(sale.channel ?? 'store'), firstInvoice:invoiceNo, firstAt:sale.createdAt ?? null,
+          channel:String(sale.channel ?? 'store'), firstChannel:String(sale.channel ?? 'store'), firstInvoice:invoiceNo, firstAt:sale.createdAt ?? null,
           latestInvoice:invoiceNo, latestAt:at, total:0, products:new Set<string>(), invoices:new Set<string>()
         };
         if (!existing.invoices.has(invoiceNo)) {
@@ -644,12 +644,25 @@
         grouped.set(mobile, existing);
       }
       const existingMobileLeads = new Set(leads.map(lead => normalizeIndianMobile(lead.mobile)).filter(mobile => mobile.length === 10));
-      let created = 0, skipped = 0;
+      let created = 0, prepared = 0, skipped = 0;
       for (const [mobile, data] of grouped) {
-        if (existingMobileLeads.has(mobile)) { skipped++; continue; }
         const leadRef = doc(db, 'leads', `pos_mobile_${mobile}`);
         const alreadyExists = await getDoc(leadRef);
-        if (alreadyExists.exists()) { skipped++; existingMobileLeads.add(mobile); continue; }
+        if (alreadyExists.exists()) {
+          const current = alreadyExists.data();
+          if (data.firstChannel === 'exhibition' && String(current.source ?? '') === 'POS Exhibition' && String(current.stage ?? '') === 'new' && String(current.customerId ?? '') === data.customerId) {
+            await runTransaction(db, async tx => {
+              const latest = await tx.get(leadRef);
+              if (!latest.exists()) return;
+              const lead = latest.data();
+              if (String(lead.source ?? '') !== 'POS Exhibition' || String(lead.stage ?? '') !== 'new' || String(lead.customerId ?? '') !== data.customerId) return;
+              tx.update(leadRef, { stage:'follow_up', notes:`${String(lead.notes ?? '').trim()} Exhibition purchase already completed (${data.firstInvoice}). Telecaller task: thank the customer, check product experience and work toward a repeat order.`, updatedAt:serverTimestamp(), updatedBy:auth!.currentUser!.uid });
+            });
+            prepared++;
+          } else skipped++;
+          existingMobileLeads.add(mobile);
+          continue;
+        }
         const assignmentRef = doc(db, 'businessSettings', 'crmAssignment');
         await runTransaction(db, async tx => {
           const current = await tx.get(leadRef);
@@ -664,17 +677,17 @@
             leadNo: `POS-${data.firstInvoice}`, name:data.name, mobile, alternateMobile:data.alternateMobile,
             email:'', address:'', city:'', state:'', pincode:'', postOffice:'',
             customerType:data.channel === 'b2b' ? 'b2b' : data.channel === 'online' ? 'online' : 'retail',
-            interest:[...data.products].join(', ').slice(0,500), source, stage:'new', priority:'normal',
+            interest:[...data.products].join(', ').slice(0,500), source, stage:data.firstChannel === 'exhibition' ? 'follow_up' : 'new', priority:'normal',
             assignedTo:assignedName, assignedToUid:assignedUid, followUpDate:'',
             estimatedValue:Math.round(data.total*100)/100,
-            notes:`Imported from historical POS sales. ${data.invoices.size} invoice(s); first: ${data.firstInvoice}; latest: ${data.latestInvoice}. Assign to a telecaller for repeat-purchase follow-up.`,
+            notes:data.firstChannel === 'exhibition' ? `Exhibition purchase already completed (${data.firstInvoice}). Imported ${data.invoices.size} invoice(s); latest: ${data.latestInvoice}. Telecaller task: thank the customer, check product experience and work toward a repeat order.` : `Imported from historical POS sales. ${data.invoices.size} invoice(s); first: ${data.firstInvoice}; latest: ${data.latestInvoice}. Assign to a telecaller for repeat-purchase follow-up.`,
             customerId:data.customerId, lostReason:'', campaignId:'', campaignCode:'', campaignName:'',
             createdAt:serverTimestamp(), createdBy:uid, updatedAt:serverTimestamp(), updatedBy:uid
           });
         });
         existingMobileLeads.add(mobile); created++;
       }
-      posSalesSyncNotice = `Historical POS sync complete: ${created} follow-up lead(s) created; ${skipped} customer(s) already had a CRM lead.`;
+      posSalesSyncNotice = `Historical POS sync complete: ${created} follow-up lead(s) created; ${prepared} existing exhibition follow-up lead(s) corrected; ${skipped} customer(s) already had a CRM lead or needed no change.`;
       await load();
     } catch (e) {
       posSalesSyncError = e instanceof Error ? e.message : 'Unable to sync historical POS sales into CRM leads.';
