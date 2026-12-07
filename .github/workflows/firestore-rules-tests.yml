@@ -8,6 +8,7 @@ on:
       - 'firestore.rules'
       - 'tests/firestore/**'
       - '.github/workflows/firestore-rules-tests.yml'
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
 permissions:
