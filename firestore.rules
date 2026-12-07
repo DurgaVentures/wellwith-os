@@ -2870,7 +2870,7 @@ service cloud.firestore {
           && request.resource.data.source == 'Exhibition'
           && request.resource.data.assignedToUid == request.auth.uid;
         let posFollowUp = isAllActiveStaff()
-          && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'Exhibition']
+          && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
           && request.resource.data.assignedToUid == request.auth.uid;
         return signedIn()
           && profile.status == 'active'
