@@ -1056,8 +1056,8 @@ service cloud.firestore {
               && get(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId)).data.get('assignedToUid', '') == request.auth.uid));
       }
       function canReadPostSaleTaskSale() {
-        return isTelecaller()
-          && resource.data.get('crmFollowUp', {}).get('assignedToUid', '') == request.auth.uid;
+        return (isTelecaller() && resource.data.get('crmFollowUp', {}).get('assignedToUid', '') == request.auth.uid)
+          || (hasAnyRole(['marketing']) && resource.data.get('crmFollowUp', null) is map);
       }
       function postSaleTaskAssigneeUid() {
         let path = /databases/$(database)/documents/businessSettings/crmAssignment;
