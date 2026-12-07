@@ -481,13 +481,12 @@
       <p class="sr-transfer-warning">Each invoice is transferred in its own atomic Firestore transaction. Payment evidence, GST values and stock movements remain unchanged. Original Store invoice numbers are retained in an append-only audit. The Store sequence is never decremented. Invoices with return or credit-note adjustments require manual review.</p>
       <label class="delete-reason-label">Correction reason<textarea bind:value={transferReason} rows="3" disabled={transferringInvoices}></textarea></label>
       {#if transferError}<div class="sr-message error">{transferError}</div>{/if}
-
-{#if showDetails && selectedSale}
-
       <div class="invoice-edit-actions"><button class="subtle-button" onclick={() => { if (!transferringInvoices) showTransferModal = false; }} disabled={transferringInvoices}>Cancel</button><button class="invoice-edit-save" onclick={transferSelectedInvoices} disabled={transferringInvoices || !selectedStoreSales.length}>{transferringInvoices ? 'Transferring…' : 'Confirm transfer (' + selectedStoreSales.length + ')'}</button></div>
     </dialog>
   </div>
 {/if}
+
+{#if showDetails && selectedSale}
 
 
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
