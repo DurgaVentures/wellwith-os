@@ -26,6 +26,7 @@
   type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; status: string };
   type CrmLeadOption = { id:string; leadNo:string; assignedToUid:string; assignedToName:string; campaignId:string; campaignCode:string; campaignName:string; customerId:string; name:string; mobile:string; alternateMobile:string; email:string; customerType:string; source:string; interest:string; address:string; city:string; state:string; pincode:string; postOffice:string; stage:string };
   type Channel = 'store' | 'b2b' | 'online' | 'exhibition';
+  type SplitTender = { method: 'Cash' | 'UPI' | 'Card' | 'Bank transfer'; amount: number; reference: string };
 
   let products = $state<Product[]>([]);
   let batches = $state<Batch[]>([]);
@@ -67,6 +68,7 @@
   let shippingPincode = $state('');
   let shippingPostOffice = $state('');
   let paymentMode = $state('UPI');
+  let splitTenders = $state<SplitTender[]>([{ method: 'Cash', amount: 0, reference: '' }, { method: 'UPI', amount: 0, reference: '' }]);
   let cardTerminalProvider = $state('Paytm EDC');
   let cardTerminalTxnRef = $state('');
   let cardTerminalRrn = $state('');
@@ -172,6 +174,27 @@
   const channelPaymentMethods = $derived(channel === 'online' ? [...paymentMethods.filter(m => m.toLowerCase() !== 'cod'), 'COD'] : paymentMethods.filter(m => m.toLowerCase() !== 'cod'));
 
   const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
+  const splitPaidTotal = $derived(Math.round(splitTenders.reduce((sum, tender) => sum + (Number(tender.amount) || 0), 0) * 100) / 100);
+  const splitIsBalanced = $derived(Math.round(splitPaidTotal * 100) === Math.round(subtotal * 100));
+  function setSplitPayment(enabled: boolean) {
+    paymentMode = enabled ? 'Split' : 'UPI';
+    splitTenders = [{ method: 'Cash', amount: enabled ? Math.round(subtotal * 100) / 100 : 0, reference: '' }, { method: 'UPI', amount: 0, reference: '' }];
+    paymentConfirmed = false;
+    cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = '';
+  }
+  function updateSplitTender(index: number, patch: Partial<SplitTender>) {
+    splitTenders = splitTenders.map((tender, i) => i === index ? { ...tender, ...patch } : tender);
+    paymentConfirmed = false;
+  }
+  function addSplitTender() {
+    if (splitTenders.length >= 4) return;
+    splitTenders = [...splitTenders, { method: 'UPI', amount: 0, reference: '' }];
+  }
+  function removeSplitTender(index: number) {
+    if (splitTenders.length <= 2) return;
+    splitTenders = splitTenders.filter((_, i) => i !== index);
+    paymentConfirmed = false;
+  }
   const invoiceEditPaid = $derived(editingExistingInvoice && invoiceEditSale ? (
     Number(invoiceEditSale.paidAmount ?? 0) > 0
     || ['paid', 'partial', 'partially_paid'].includes(String(invoiceEditSale.paymentStatus ?? '').toLowerCase())
@@ -1485,6 +1508,11 @@ authorized = true;
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     if (!paymentIsUnpaid && !paymentConfirmed) { error = 'Confirm that the customer payment has actually been received before completing this sale.'; return; }
     if (paymentMode.toLowerCase() === 'card' && !cardTerminalTxnRef.trim() && !cardTerminalRrn.trim()) { error = 'Enter the Paytm EDC transaction reference or RRN from the terminal receipt before recording this card payment.'; return; }
+    if (paymentMode === 'Split') {
+      if (splitTenders.length < 2 || splitTenders.some(t => !Number.isFinite(Number(t.amount)) || Number(t.amount) <= 0)) { error = 'Enter a positive amount for each split payment method.'; return; }
+      if (!splitIsBalanced) { error = 'Split payments must total exactly ' + money(subtotal) + '. Current allocation: ' + money(splitPaidTotal) + '.'; return; }
+      if (splitTenders.some(t => t.method === 'Card' && !t.reference.trim())) { error = 'Enter the card terminal transaction reference or RRN for each card payment.'; return; }
+    }
     if (paymentMode.toLowerCase() === 'card' && cardTerminalLast4.trim() && !/^\d{4}$/.test(cardTerminalLast4.trim())) { error = 'Enter only the last four digits of the card, or leave the field blank.'; return; }
     if (cart.some(row => row.qty <= 0 || row.unitPrice < 0 || !Number.isFinite(row.unitPrice) || (row.unitPrice === 0 && row.isFree !== true))) { error = 'Check product quantities and selling prices. Zero-price lines must be marked as free items.'; return; }
     if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) { error = 'Enter a valid customer mobile number or leave it blank.'; return; }
@@ -1743,6 +1771,7 @@ authorized = true;
         tx.set(saleRef, {
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
+          ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
           ...(paymentMode.toLowerCase() === 'card' ? { paymentTerminal: { provider: cardTerminalProvider, integrationStatus: 'manual_terminal_confirmation', transactionReference: cardTerminalTxnRef.trim(), rrn: cardTerminalRrn.trim(), approvalCode: cardTerminalApprovalCode.trim(), cardLast4: cardTerminalLast4.trim(), recordedAt: serverTimestamp(), recordedBy: auth!.currentUser!.uid } } : {}),
           ...(channel === 'exhibition' && activeExhibition ? { acquisitionSource: 'exhibition', exhibitionId: activeExhibition.id ?? '', exhibitionName: activeExhibition.name, exhibitionVenue: activeExhibition.venue, exhibitionCity: activeExhibition.city, exhibitionState: activeExhibition.state, exhibitionPincode: activeExhibition.pincode, exhibitionStartDate: activeExhibition.startDate, exhibitionEndDate: activeExhibition.endDate } : {}),
           paymentStatus: paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod' ? 'unpaid' : 'paid',
@@ -1791,6 +1820,7 @@ authorized = true;
       checkoutOpen = false;
       paymentConfirmed = false;
       cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = '';
+      splitTenders = [{ method: 'Cash', amount: 0, reference: '' }, { method: 'UPI', amount: 0, reference: '' }];
 
       // Exhibition sales are completed conversions, not open prospects.
       // One lead per customer/event; repeat invoices update the same lead once per invoice.
@@ -2146,8 +2176,36 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             {/each}
           </div>
           <label class="cart-payment-select">Other payment / settlement
-            <select value={paymentMode} onchange={(e) => changePaymentMode(e.currentTarget.value)}>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
+            <select value={paymentMode} onchange={(e) => { if (e.currentTarget.value === 'Split') setSplitPayment(true); else changePaymentMode(e.currentTarget.value); }}><option value="Split">Split payment</option>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
           </label>
+          {#if paymentMode === 'Split'}
+            <div class="split-payment-editor">
+              <div class="split-payment-heading"><strong>Split payment allocation</strong><span>{money(splitPaidTotal)} / {money(subtotal)}</span></div>
+              {#each splitTenders as tender, i}
+                <div class="split-payment-row">
+                  <label>Method
+                    <select value={tender.method} onchange={(e) => updateSplitTender(i, { method: e.currentTarget.value as SplitTender['method'], reference: '' })}>
+                      <option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Card">Card</option><option value="Bank transfer">Bank transfer</option>
+                    </select>
+                  </label>
+                  <label>Amount (₹)
+                    <input type="number" min="0.01" step="0.01" value={tender.amount || ''} oninput={(e) => updateSplitTender(i, { amount: Number(e.currentTarget.value) })} />
+                  </label>
+                  {#if tender.method === 'Card' || tender.method === 'UPI' || tender.method === 'Bank transfer'}
+                    <label class="split-reference">Reference {tender.method === 'Card' ? '*' : '(optional)'}
+                      <input value={tender.reference} maxlength="64" oninput={(e) => updateSplitTender(i, { reference: e.currentTarget.value })} placeholder={tender.method === 'Card' ? 'Terminal transaction ID / RRN' : 'Transaction reference'} />
+                    </label>
+                  {/if}
+                  {#if splitTenders.length > 2}<button type="button" class="split-remove" onclick={() => removeSplitTender(i)} aria-label="Remove payment row">×</button>{/if}
+                </div>
+              {/each}
+              <div class="split-payment-footer">
+                <button type="button" onclick={addSplitTender} disabled={splitTenders.length >= 4}>＋ Add payment method</button>
+                <strong class:split-balanced={splitIsBalanced} class:split-unbalanced={!splitIsBalanced}>{splitIsBalanced ? 'Fully allocated' : 'Difference: ' + money(subtotal - splitPaidTotal)}</strong>
+              </div>
+              <p>Allocate the full bill across two or more methods. Card payments require a terminal reference or RRN.</p>
+            </div>
+          {/if}
           {#if paymentMode === 'Credit'}
             <label class="cart-payment-select">Credit due date
               <input type="date" bind:value={creditDueDate} min={today} />
@@ -2218,8 +2276,36 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           {/each}
         </div>
         <label class="cart-payment-select mobile-payment-select">Other payment / settlement
-          <select value={paymentMode} onchange={(e) => changePaymentMode(e.currentTarget.value)}>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
+          <select value={paymentMode} onchange={(e) => { if (e.currentTarget.value === 'Split') setSplitPayment(true); else changePaymentMode(e.currentTarget.value); }}><option value="Split">Split payment</option>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
         </label>
+        {#if paymentMode === 'Split'}
+            <div class="split-payment-editor">
+              <div class="split-payment-heading"><strong>Split payment allocation</strong><span>{money(splitPaidTotal)} / {money(subtotal)}</span></div>
+              {#each splitTenders as tender, i}
+                <div class="split-payment-row">
+                  <label>Method
+                    <select value={tender.method} onchange={(e) => updateSplitTender(i, { method: e.currentTarget.value as SplitTender['method'], reference: '' })}>
+                      <option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Card">Card</option><option value="Bank transfer">Bank transfer</option>
+                    </select>
+                  </label>
+                  <label>Amount (₹)
+                    <input type="number" min="0.01" step="0.01" value={tender.amount || ''} oninput={(e) => updateSplitTender(i, { amount: Number(e.currentTarget.value) })} />
+                  </label>
+                  {#if tender.method === 'Card' || tender.method === 'UPI' || tender.method === 'Bank transfer'}
+                    <label class="split-reference">Reference {tender.method === 'Card' ? '*' : '(optional)'}
+                      <input value={tender.reference} maxlength="64" oninput={(e) => updateSplitTender(i, { reference: e.currentTarget.value })} placeholder={tender.method === 'Card' ? 'Terminal transaction ID / RRN' : 'Transaction reference'} />
+                    </label>
+                  {/if}
+                  {#if splitTenders.length > 2}<button type="button" class="split-remove" onclick={() => removeSplitTender(i)} aria-label="Remove payment row">×</button>{/if}
+                </div>
+              {/each}
+              <div class="split-payment-footer">
+                <button type="button" onclick={addSplitTender} disabled={splitTenders.length >= 4}>＋ Add payment method</button>
+                <strong class:split-balanced={splitIsBalanced} class:split-unbalanced={!splitIsBalanced}>{splitIsBalanced ? 'Fully allocated' : 'Difference: ' + money(subtotal - splitPaidTotal)}</strong>
+              </div>
+              <p>Allocate the full bill across two or more methods. Card payments require a terminal reference or RRN.</p>
+            </div>
+          {/if}
         {#if paymentIsUnpaid}
           <div class="mobile-payment-status unpaid">
             <strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong>
@@ -2324,7 +2410,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           {/if}
         {:else}
           <div class="checkout-payment-row"><span>Payment method</span><strong>{paymentMode}</strong></div>
-          {#if paymentIsUnpaid}
+          {#if paymentMode === 'Split'}
+            <div class="checkout-payment-status paid"><strong>Split payment · {money(splitPaidTotal)} received</strong>{#each splitTenders as tender}<span>{tender.method}: {money(tender.amount)}{tender.reference ? ' · ' + tender.reference : ''}</span>{/each}</div>
+          {:else if paymentIsUnpaid}
             <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
           {:else}
             <div class="checkout-payment-status paid"><strong>Record as paid</strong><span>Verify receipt of {money(subtotal)} through {paymentMode} before confirming.</span></div>
@@ -2350,7 +2438,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div class="checkout-actions">
         <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving || invoiceEditSaving}>Back to bill</button>
         <button type="button" class="checkout-confirm" onclick={editingExistingInvoice ? saveExistingInvoiceEdit : completeSale}
-          disabled={saving || invoiceEditSaving || (!editingExistingInvoice && !paymentIsUnpaid && !paymentConfirmed)}>
+          disabled={saving || invoiceEditSaving || (!editingExistingInvoice && !paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
           {editingExistingInvoice ? (invoiceEditSaving ? 'Saving correction…' : 'Save correction to original invoice') : (saving ? 'Saving sale…' : 'Confirm & complete sale')}
         </button>
       </div>
