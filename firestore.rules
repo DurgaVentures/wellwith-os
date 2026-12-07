@@ -2900,28 +2900,62 @@ service cloud.firestore {
         let sequence = get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data;
         return sequence.get('renumbering', false) != true;
       }
-      function validOnlinePostSaleTaskLeadCreate(saleId) {
-        let salePath = /databases/$(database)/documents/sales/$(saleId);
-        let saleExists = existsAfter(salePath);
-        let sale = saleExists ? getAfter(salePath).data : {};
+      function validOnlinePostSaleDispatch(saleId) {
         let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
         let dispatchExists = existsAfter(dispatchPath);
         let dispatch = dispatchExists ? getAfter(dispatchPath).data : {};
-        return saleExists && dispatchExists
-          && sale.channel == 'online' && sale.status == 'completed'
-          && request.resource.data.leadNo == 'PS-' + sale.invoiceNo
-          && request.resource.data.customerId == sale.customerId
-          && dispatch.status == 'delivered';
+        return dispatchExists && dispatch.status == 'delivered'
+          && dispatch.saleId == saleId
+          && request.resource.data.leadNo == 'PS-' + dispatch.invoiceNo;
       }
-      function validPostSaleTaskLeadCreate() {
+      function canCreatePostSaleTaskLead() {
         let saleId = request.resource.data.get('postSaleSaleId', '');
-        return !request.resource.data.leadNo.matches('^PS-.*$')
-          || (saleId is string && saleId.size() > 0
-            && leadId == 'post_sale_' + saleId
-            && request.resource.data.postSaleTaskStatus == 'pending'
-            && request.resource.data.postSaleDueAt is timestamp
-            && (request.resource.data.source == 'POS Exhibition'
-              || (request.resource.data.source == 'POS Online' && validOnlinePostSaleTaskLeadCreate(saleId))));
+        let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
+        let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
+        let configuredUid = assignment.get('defaultAssigneeUid', '');
+        let expectedUid = assignment.get('enabled', false) == true && configuredUid is string && configuredUid.size() > 0
+          ? configuredUid : request.auth.uid;
+        return isAllActiveStaff()
+          && saleId is string && saleId.size() > 0
+          && leadId == 'post_sale_' + saleId
+          && request.resource.data.postSaleTaskStatus == 'pending'
+          && request.resource.data.postSaleDueAt is timestamp
+          && request.resource.data.assignedToUid == expectedUid
+          && request.resource.data.stage == 'follow_up'
+          && request.resource.data.source in ['POS Exhibition','POS Online']
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.name is string && request.resource.data.name.size() > 0
+          && request.resource.data.mobile.matches('^[0-9]{10}$')
+          && request.resource.data.customerId is string
+          && request.resource.data.estimatedValue is number
+          && request.resource.data.followUpDate is string
+          && (request.resource.data.source == 'POS Exhibition'
+            || (request.resource.data.source == 'POS Online' && validOnlinePostSaleDispatch(saleId)));
+      }
+      function validPostSaleTaskCallUpdate() {
+        let activityId = request.resource.data.get('lastCallActivityId', '');
+        let activityPath = /databases/$(database)/documents/leads/$(leadId)/activities/$(activityId is string && activityId.size() > 0 ? activityId : '__missing__');
+        let activityExists = activityId is string && activityId.size() > 0 && existsAfter(activityPath);
+        let activity = activityExists ? getAfter(activityPath).data : {};
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return resource.data.get('leadNo', '').matches('^PS-.*$')
+          && canReadLead()
+          && changed.hasOnly(['followUpDate','postSaleTaskStatus','postSaleDueAt','lastContactAt','lastCallOutcome','lastCallActivityId','callCount','updatedAt','updatedBy'])
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.assignedToUid == resource.data.assignedToUid
+          && request.resource.data.source == resource.data.source
+          && request.resource.data.stage == resource.data.stage
+          && request.resource.data.postSaleTaskStatus in ['pending','completed']
+          && request.resource.data.postSaleDueAt is timestamp
+          && request.resource.data.followUpDate is string
+          && request.resource.data.lastCallOutcome in ['answered','interested','not_interested','no_answer','busy','switched_off','callback']
+          && request.resource.data.lastContactAt is timestamp
+          && request.resource.data.callCount == resource.data.get('callCount', 0) + 1
+          && activityExists && activity.type == 'call'
+          && activity.createdBy == request.auth.uid
+          && activity.outcome == request.resource.data.lastCallOutcome
+          && activity.nextFollowUpDate == request.resource.data.followUpDate;
       }
       function validAssignmentTarget() {
         let assignedUid = request.resource.data.get('assignedToUid', '');
@@ -2992,49 +3026,27 @@ service cloud.firestore {
       }
 
       allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid))) || (hasAnyRole(['dispatch']) && (resource == null || (resource.data.leadNo is string && resource.data.leadNo.matches('^PS-.*$'))));
-      allow create: if canCreateLead()
-        && request.resource.data.leadNo is string
-        && (!request.resource.data.leadNo.matches('^LD-[0-9]+$') || leadNumberSequenceUnlocked())
-        && validPostSaleTaskLeadCreate()
-        && request.resource.data.name is string
-        && request.resource.data.name.size() > 0
-        && request.resource.data.mobile is string
-        && request.resource.data.mobile.matches('^[0-9]{10}$')
-        && validLeadStage(request.resource.data.stage)
-        && validLeadCampaign()
-        && (request.resource.data.stage != 'lost' || (request.resource.data.lostReason is string && request.resource.data.lostReason.size() > 0))
-        && request.resource.data.customerType in ['retail', 'b2b', 'online']
-        && request.resource.data.estimatedValue is number
-        && request.resource.data.estimatedValue >= 0
-        && (!request.resource.data.leadNo.matches('^PS-') || (request.resource.data.postSaleTaskStatus == 'pending' && request.resource.data.postSaleDueAt is timestamp))
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.updatedBy == request.auth.uid
-        && request.resource.data.keys().hasOnly([
-          'leadNo', 'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest',
-          'source', 'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate',
-          'estimatedValue', 'notes', 'customerId', 'lostReason', 'createdAt', 'createdBy',
-          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'postSaleTaskStatus', 'postSaleDueAt', 'postSaleSaleId', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm'
-        ]);
-
-      function validSuperAdminExhibitionReconciliation() {
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
-        return isSuperAdmin()
-          && request.resource.data.stage == 'converted'
+      allow create: if (request.resource.data.leadNo is string
+          && request.resource.data.leadNo.matches('^PS-.*$')
+          && canCreatePostSaleTaskLead())
+        || (!request.resource.data.leadNo.matches('^PS-.*$')
+          && canCreateLead()
+          && request.resource.data.leadNo is string
+          && request.resource.data.leadNo.size() > 0
+          && (!request.resource.data.leadNo.matches('^LD-[0-9]+$') || leadNumberSequenceUnlocked())
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.mobile is string
+          && request.resource.data.mobile.size() >= 8
+          && request.resource.data.mobile.size() <= 15
+          && request.resource.data.source in ['Instagram', 'Facebook', 'WhatsApp', 'Website', 'Referral', 'Walk-in', 'POS Store', 'POS Online', 'POS B2B', 'POS Exhibition', 'Exhibition', 'Other']
+          && validLeadStage()
+          && validLeadCampaign()
           && request.resource.data.estimatedValue is number
           && request.resource.data.estimatedValue >= 0
-          && request.resource.data.convertedInvoiceNos is list
-          && request.resource.data.convertedInvoiceNos.size() > 0
-          && request.resource.data.latestInvoiceNo is string
-          && request.resource.data.latestInvoiceNo.size() > 0
-          && request.resource.data.convertedAt is timestamp
-          && request.resource.data.convertedBy == request.auth.uid
-          && changed.hasOnly([
-            'stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo',
-            'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy'
-          ]);
-      }
-
-      allow update: if ((isSuperAdmin()
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.updatedBy == request.auth.uid);
+      allow update: if validPostSaleTaskCallUpdate() || ((isSuperAdmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'leadNo', 'leadNoBeforeRenumbering', 'leadNoRenumberedAt', 'leadNoRenumberedBy', 'leadNoMigrationId'
           ])
@@ -3084,7 +3096,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
           'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate', 'estimatedValue',
-          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'postSaleTaskStatus', 'postSaleDueAt', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'lostAt', 'lostBy'
+          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'lostAt', 'lostBy'
         ]));
 
       // Only the root Super Admin may delete a lead document. Child history
