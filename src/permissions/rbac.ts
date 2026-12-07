@@ -63,7 +63,7 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
     'customerLedger', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
     'fulfilment', 'expenses', 'marketing', 'reports', 'crm', 'exhibition', 'wallet'
   ],
-  cashier: ['dashboard', 'staffAttendance', 'attendanceCorrections', 'pos', 'sales', 'gstInvoice', 'wallet'],
+  cashier: ['dashboard', 'staffAttendance', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet'],
   inventory_manager: [
     'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'exhibitionAnalytics', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet'
   ],
