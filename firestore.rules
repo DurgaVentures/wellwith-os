@@ -2991,7 +2991,7 @@ service cloud.firestore {
           && request.resource.data.callCount == resource.data.get('callCount', 0) + 1;
       }
 
-      allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid))) || (hasAnyRole(['dispatch']) && (resource == null || (resource.data.leadNo is string && resource.data.leadNo.matches('^PS-.*)));
+      allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid))) || (hasAnyRole(['dispatch']) && (resource == null || (resource.data.leadNo is string && resource.data.leadNo.matches('^PS-.*$'))));
       allow create: if canCreateLead()
         && request.resource.data.leadNo is string
         && (!request.resource.data.leadNo.matches('^LD-[0-9]+$') || leadNumberSequenceUnlocked())
