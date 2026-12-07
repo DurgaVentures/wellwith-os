@@ -84,7 +84,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     if (crmAccess) {
       try {
         const leadSnap = await getDocs(query(collection(db,'leads'), where('customerId','==',customer.id), limit(20)));
-        linkedLeads = leadSnap.docs.map(d=>({id:d.id,leadNo:String(d.data().leadNo??d.id.slice(0,8)),source:String(d.data().source??'Other'),stage:String(d.data().stage??'new'),followUpDate:String(d.data().followUpDate??''),assignedTo:String(d.data().assignedTo??''),createdAt:String(d.data().createdAt?.toDate?.()?.toLocaleDateString('en-IN')??''),estimatedValue:Number(d.data().estimatedValue??0)})).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+        linkedLeads = leadSnap.docs.filter(d=>!String(d.data().leadNo??'').startsWith('PS-')).map(d=>({id:d.id,leadNo:String(d.data().leadNo??d.id.slice(0,8)),source:String(d.data().source??'Other'),stage:String(d.data().stage??'new'),followUpDate:String(d.data().followUpDate??''),assignedTo:String(d.data().assignedTo??''),createdAt:String(d.data().createdAt?.toDate?.()?.toLocaleDateString('en-IN')??''),estimatedValue:Number(d.data().estimatedValue??0)})).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
       } catch { linkedLeads = []; }
     }
   }
