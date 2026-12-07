@@ -602,7 +602,8 @@ service cloud.firestore {
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedBy == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'updatedBy']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'dailySalesTarget', 'updatedAt', 'updatedBy'])
+        && (!('dailySalesTarget' in request.resource.data) || (request.resource.data.dailySalesTarget is number && request.resource.data.dailySalesTarget >= 0 && request.resource.data.dailySalesTarget <= 100000000));
       allow delete: if false;
     }
 
