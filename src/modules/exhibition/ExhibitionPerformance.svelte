@@ -76,12 +76,13 @@
     const saleDate=dateOf(s);
     const hour=new Intl.DateTimeFormat('en-IN',{hour:'numeric',hour12:true,timeZone:'Asia/Kolkata'}).format(d);
     const hourSort=Number(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hour12:false,timeZone:'Asia/Kolkata'}).format(d));
-    const groupKey=saleDate;
+    const singleDay=rangeStart===rangeEnd;
+    const groupKey=singleDay?saleDate:'all-days';
     const found=rows.find(x=>x.groupKey===groupKey && x.hourSort===hourSort);
     if(found){found.bills++;found.revenue+=Number(s.total)||0;}
     else rows.push({groupKey,date:saleDate,hour,hourSort,bills:1,revenue:Number(s.total)||0});
     return rows;
-  },[] as {groupKey:string;date:string;hour:string;hourSort:number;bills:number;revenue:number}[]).sort((a,b)=>a.date.localeCompare(b.date)||a.hourSort-b.hourSort));
+  },[] as {groupKey:string;date:string;hour:string;hourSort:number;bills:number;revenue:number}[]).sort((a,b)=>rangeStart===rangeEnd?a.hourSort-b.hourSort:a.hourSort-b.hourSort));
   const dailyRows = $derived(reportSales.reduce((rows,s)=>{
     const d=dateOf(s);const found=rows.find(x=>x.date===d);if(found){found.revenue+=Number(s.total)||0;found.bills++;}else rows.push({date:d,revenue:Number(s.total)||0,bills:1});return rows;
   },[] as {date:string;revenue:number;bills:number}[]).sort((a,b)=>a.date.localeCompare(b.date)));
@@ -154,7 +155,7 @@
     {#if target}<div class="progress"><div style={'width:'+targetPct+'%'}></div></div>{/if}
     <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">PRODUCT MIX</p><h2>Best-selling products</h2></div><span>{productRows.length} SKUs</span></div>{#if productRows.length}<div class="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Sales</th></tr></thead><tbody>{#each productRows.slice(0,12) as row (row.key)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.qty}</td><td>{money(row.revenue)}</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No completed exhibition sales yet.</p>{/if}</section>
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">PAYMENT COLLECTIONS</p><h2>Payment method split</h2></div></div>{#if paymentRows.length}{#each paymentRows as row (row.method)}<div class="payment-row"><span>{row.method}</span><strong>{money(row.amount)}</strong><div class="bar"><i style={'width:'+(revenue?Math.min(100,row.amount/revenue*100):0)+'%'}></i></div></div>{/each}{:else}<p class="muted">No payment data yet.</p>{/if}</section></div>
-    <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">INTRADAY ACTIVITY</p><h2>Revenue by hour</h2></div></div>{#if hourlyRows.length}{#each hourlyRows as row (row.groupKey+'-'+row.hourSort)}<div class="hour-row"><span>{periodPreset==='today'?row.hour:row.date+' · '+row.hour}</span><div class="hour-detail"><div class="bar"><i style={'width:'+Math.max(4,row.revenue/Math.max(1,...hourlyRows.map(x=>x.revenue))*100)+'%'}></i></div><small>{row.bills} {row.bills===1?'bill':'bills'}</small></div><strong>{money(row.revenue)}</strong></div>{/each}{:else}<p class="muted">No timestamped sales in this period.</p>{/if}</section>
+    <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">INTRADAY ACTIVITY</p><h2>Revenue by hour</h2></div></div>{#if hourlyRows.length}{#each hourlyRows as row (row.groupKey+'-'+row.hourSort)}<div class="hour-row"><span>{row.hour}</span><div class="hour-detail"><div class="bar"><i style={'width:'+Math.max(4,row.revenue/Math.max(1,...hourlyRows.map(x=>x.revenue))*100)+'%'}></i></div><small>{row.bills} {row.bills===1?'bill':'bills'}</small></div><strong>{money(row.revenue)}</strong></div>{/each}{:else}<p class="muted">No timestamped sales in this period.</p>{/if}</section>
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">EVENT TREND</p><h2>Daily sales</h2></div></div>{#if dailyRows.length}{#each dailyRows as row (row.date)}<div class="daily-row"><span>{row.date}</span><strong>{money(row.revenue)}</strong><small>{row.bills} bills</small></div>{/each}{:else}<p class="muted">No completed sales recorded for this event.</p>{/if}</section></div>
     <p class="footnote">Sales are sourced from completed POS invoices tagged to this exhibition. Events configured in POS Billing Settings are also recognised automatically. Payment method totals use saved payment breakdowns where available. Historical records without timestamps cannot appear in the hourly view. This dashboard does not include operating expenses or estimate net profit.</p>
   {/if}
