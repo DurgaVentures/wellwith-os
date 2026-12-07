@@ -151,12 +151,17 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
           const channel = String(v.channel ?? '').toLowerCase();
           if (!['store','online','b2b','exhibition'].includes(channel)) continue;
           const mobile = normalizedMobile(String(v.customerMobile ?? ''));
-          const key = String(v.customerId ?? '').trim() || (mobile.length === 10 ? 'mobile_' + mobile : '');
-          if (!key) continue;
+          const keys = [
+            String(v.customerId ?? '').trim(),
+            mobile.length === 10 ? 'mobile_' + mobile : ''
+          ].filter(Boolean);
+          if (!keys.length) continue;
           const createdMs = typeof v.createdAt?.toMillis === 'function' ? v.createdAt.toMillis() : 0;
           const sortKey = createdMs || (Date.parse(String(v.saleDate ?? '')) || 0);
-          const prior = latestByCustomer.get(key);
-          if (!prior || sortKey >= prior.sortKey) latestByCustomer.set(key, { data: v, sortKey });
+          for (const key of keys) {
+            const prior = latestByCustomer.get(key);
+            if (!prior || sortKey >= prior.sortKey) latestByCustomer.set(key, { data: v, sortKey });
+          }
         }
         for (const customerDoc of customerSnap.docs) {
           const customer = customerDoc.data();
@@ -246,7 +251,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 </script>
 
 <svelte:head><title>Customer Master · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by original acquisition channel: Store, Online, B2B and Exhibition.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={syncingSales || loading || !authorized}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm}>＋ Add customer</button></div></div>
+<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by latest completed sales channel. Original acquisition source is retained in customer history.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={syncingSales || loading || !authorized}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm}>＋ Add customer</button></div></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading customer records…</div>{:else if !authorized}<div class="panel empty">Customer access is unavailable. Check your account and Firestore permissions.</div>{:else}
 <div class="stats"><div class="stat"><span>Total customers</span><strong>{customers.length}</strong></div><div class="stat"><span>Store</span><strong>{segmentCounts.store}</strong></div><div class="stat"><span>Online</span><strong>{segmentCounts.online}</strong></div><div class="stat"><span>B2B</span><strong>{segmentCounts.b2b}</strong></div></div>
