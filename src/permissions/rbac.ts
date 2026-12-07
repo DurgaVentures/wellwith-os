@@ -68,13 +68,13 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
     'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'exhibitionAnalytics', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet'
   ],
   accounts: [
-    'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'sales', 'salesReturns', 'customers', 'gstInvoice', 'customerLedger',
+    'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'customerLedger',
     'supplierMaster', 'supplierLedger', 'purchases', 'purchaseOrders', 'returns', 'books', 'gstReports',
     'expenses', 'reports', 'wallet'
   ],
   dispatch: ['dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'fulfilment', 'inventory', 'wallet'],
   hr: ['dashboard', 'pos', 'hr', 'staffAttendance', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview', 'wallet'],
-  marketing: ['dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'exhibitionAnalytics', 'marketing', 'crm', 'customers', 'wallet'],
+  marketing: ['dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'wallet'],
   telecaller: ['dashboard', 'staffAttendance', 'attendanceCorrections', 'crm', 'pos', 'inventory', 'fulfilment', 'wallet']
 };
 
