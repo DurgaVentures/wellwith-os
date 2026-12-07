@@ -18,7 +18,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   };
   type SaleSummary = { id: string; invoiceNo: string; saleDate: string; total: number; status: string; channel: string; paymentMode: string };
   type LeadSummary = { id:string; leadNo:string; source:string; stage:string; followUpDate:string; assignedTo:string; createdAt:string; estimatedValue:number };
-  type CustomerForm = Omit<Customer, 'id' | 'mobileNormalized' | 'status' | 'acquisitionChannel' | 'lastPurchaseChannel' | 'lastInvoiceNo'>;
+  type CustomerForm = Omit<Customer, 'id' | 'mobileNormalized' | 'status' | 'acquisitionChannel' | 'crmSegmentChannel' | 'lastPurchaseChannel' | 'lastInvoiceNo'>;
 
   const emptyForm = (): CustomerForm => ({
     name: '', mobile: '', type: 'retail', email: '', gstin: '', billingAddress: '',
