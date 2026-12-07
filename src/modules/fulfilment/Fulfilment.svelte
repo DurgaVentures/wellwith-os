@@ -1,6 +1,6 @@
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { addDoc, collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, runTransaction } from 'firebase/firestore';
+  import { addDoc, collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
   import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
@@ -332,6 +332,7 @@
       const historyRef = statusChanged ? doc(collection(db,'dispatchOrders',selected.id,'statusHistory')) : null;
       const walletRef = nextStatus === 'dispatched' && previousStatus !== 'dispatched'
         ? doc(db,'staffWalletTransactions',`dispatch_${selected.id}`) : null;
+      const postSaleTaskRef = nextStatus === 'delivered' && previousStatus !== 'delivered' ? doc(db,'crmTasks',`sale_${selected.id}`) : null;
       const dispatchPayload = {
         saleId:selected.id, invoiceNo:selected.invoiceNo, recipientName:draft.recipientName.trim(), recipientMobile:draft.recipientMobile.trim(),
         addressLine:draft.addressLine.trim(), city:draft.city.trim(), state:draft.state.trim(), pincode:draft.pincode.trim(),
@@ -351,6 +352,9 @@
       };
       await runTransaction(db, async (transaction) => {
         const walletSnapshot = walletRef ? await transaction.get(walletRef) : null;
+        const saleSnapshot = postSaleTaskRef ? await transaction.get(doc(db,'sales',selected!.id)) : null;
+        const assignmentSnapshot = postSaleTaskRef ? await transaction.get(doc(db,'businessSettings','crmAssignment')) : null;
+        const postSaleTaskSnapshot = postSaleTaskRef ? await transaction.get(postSaleTaskRef) : null;
         transaction.set(ref, dispatchPayload, { merge:true });
         if (historyRef) transaction.set(historyRef, {
           eventType:'status', status:nextStatus, previousStatus:previousStatus || null,
@@ -360,6 +364,25 @@
           createdAt:serverTimestamp(), invoiceNo:selected!.invoiceNo,
           courier:draft!.courier.trim(), trackingNumber:draft!.trackingNumber.trim()
         });
+        if (postSaleTaskRef && saleSnapshot?.exists() && !postSaleTaskSnapshot?.exists()) {
+          const sale = saleSnapshot.data();
+          if (String(sale.channel ?? '') === 'online' && String(sale.status ?? '') === 'completed') {
+            const assignment = assignmentSnapshot?.exists() ? assignmentSnapshot.data() : {};
+            const useDefault = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid;
+            const dueAt = Timestamp.fromMillis(Date.now() + 48 * 60 * 60 * 1000);
+            transaction.set(postSaleTaskRef, {
+              taskType:'post_sale_follow_up', saleId:selected!.id, invoiceNo:selected!.invoiceNo,
+              customerId:String(sale.customerId ?? ''), customerName:String(sale.customerName ?? draft!.recipientName),
+              customerMobile:String(sale.customerMobile ?? draft!.recipientMobile).replace(/\\D/g,''),
+              sourceChannel:'online', dueAt, deliveredAt:serverTimestamp(), deliveredBy:currentUid,
+              status:'pending', assignedToUid:useDefault ? String(assignment.defaultAssigneeUid) : currentUid,
+              assignedToName:useDefault ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (auth?.currentUser?.displayName || 'Dispatch Team'),
+              productSummary:Array.isArray(sale.items) ? sale.items.map((item:any)=>String(item.productName ?? '')).filter(Boolean).join(', ').slice(0,500) : '',
+              saleTotal:Number(sale.total ?? 0), createdAt:serverTimestamp(), createdBy:currentUid,
+              updatedAt:serverTimestamp(), updatedBy:currentUid
+            });
+          }
+        }
         if (walletRef && walletSnapshot && !walletSnapshot.exists() && historyRef) {
           transaction.set(walletRef, {
             staffUid:currentUid,
