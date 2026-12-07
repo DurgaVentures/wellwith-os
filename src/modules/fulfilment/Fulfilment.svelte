@@ -352,8 +352,8 @@
       };
       await runTransaction(db, async (transaction) => {
         const walletSnapshot = walletRef ? await transaction.get(walletRef) : null;
-        const saleSnapshot = postSaleTaskRef ? await transaction.get(doc(db,'sales',selected!.id)) : null;
-        const assignmentSnapshot = postSaleTaskRef ? await transaction.get(doc(db,'businessSettings','crmAssignment')) : null;
+        const saleSnapshot = postSaleTaskRef ? await transaction.get(doc(db!,'sales',selected!.id)) : null;
+        const assignmentSnapshot = postSaleTaskRef ? await transaction.get(doc(db!,'businessSettings','crmAssignment')) : null;
         const postSaleTaskSnapshot = postSaleTaskRef ? await transaction.get(postSaleTaskRef) : null;
         transaction.set(ref, dispatchPayload, { merge:true });
         if (historyRef) transaction.set(historyRef, {
