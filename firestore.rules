@@ -882,7 +882,7 @@ service cloud.firestore {
           'shippingPostOfficeType','shippingPostOfficeDeliveryStatus','shippingPostOfficeCircle','shippingPostOfficeRegion','shippingPostOfficeDivision',
           'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
           'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
-          'invoiceNo','invoiceSequenceId','invoiceSequenceNumber','lastEditHistoryId','updatedAt','updatedBy'
+          'lastEditHistoryId','updatedAt','updatedBy'
         ];
         let unpaidEditKeys = [
           'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
@@ -892,7 +892,7 @@ service cloud.firestore {
           'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
           'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
           'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus','customerId',
-          'paymentMode','dueDate','invoiceNo','invoiceSequenceId','invoiceSequenceNumber','lastEditHistoryId','updatedAt','updatedBy'
+          'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
         ];
         let auditMatches = historyExists
           && history.saleId == saleId
@@ -933,7 +933,9 @@ service cloud.firestore {
           )
           && (
             (paid == 0
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
+              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
+                || (history.get('transferType', '') == 'store_to_exhibition'
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber']))))
               && request.resource.data.total is number
               && request.resource.data.total >= 0
               && request.resource.data.subtotal == request.resource.data.total
@@ -946,7 +948,9 @@ service cloud.firestore {
                 ? request.resource.data.dueDate is string
                 : request.resource.data.dueDate == ''))
             || (paid > 0
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys))
+              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys)
+                || (history.get('transferType', '') == 'store_to_exhibition'
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'])))))
           );
       }
 
