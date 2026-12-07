@@ -62,8 +62,11 @@
     selectedTransferIds = checked ? [...new Set([...selectedTransferIds, ...ids])] : selectedTransferIds.filter(id => !ids.includes(id));
   }
   async function openBulkTransfer() {
-    if (!db || !auth?.currentUser || !canEditInvoices || !selectedStoreSales.length) return;
     transferError = ''; transferNotice = ''; transferProgress = '';
+    if (!db) { transferError = 'Firebase is not connected. Refresh the Sales Register and try again.'; return; }
+    if (!auth?.currentUser) { transferError = 'Your sign-in session is not active. Sign in again and retry.'; return; }
+    if (!canEditInvoices) { transferError = 'Your role does not have permission to transfer invoices.'; return; }
+    if (!selectedStoreSales.length) { transferError = 'Select at least one completed Store invoice before starting the transfer.'; return; }
     try {
       const todayIndia = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
       const [eventsSnap, settingsSnap] = await Promise.all([
@@ -405,6 +408,7 @@
 {#if error}<div class="sr-message error">{error}</div>{/if}
 {#if deleteNotice}<div class="sr-message success">{deleteNotice}</div>{/if}
 {#if transferNotice}<div class="sr-message success">{transferNotice}</div>{/if}
+{#if transferError && !showTransferModal}<div class="sr-message error" role="alert">{transferError}</div>{/if}
 
 {#if authorized}
   <div class="sr-metrics">
