@@ -3458,26 +3458,13 @@ service cloud.firestore {
       allow update: if canReadTask()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'status','lastCallOutcome','lastCallNotes','lastContactAt','callbackAt',
-          'dueAt','updatedAt','updatedBy','completedAt','completedBy'
+          'dueAt','updatedAt','updatedBy','completedAt','completedBy','callHistory'
         ])
+        && (!('callHistory' in request.resource.data) || request.resource.data.callHistory is list)
         && request.resource.data.status in ['pending','in_progress','completed']
         && request.resource.data.updatedBy == request.auth.uid;
       allow delete: if false;
 
-      match /activities/{activityId} {
-        function canAccessActivity() {
-          return isCrmManagement()
-            || (hasAnyRole(['telecaller'])
-              && get(/databases/$(database)/documents/crmTasks/$(taskId)).data.assignedToUid == request.auth.uid);
-        }
-        allow read: if canAccessActivity();
-        allow create: if canAccessActivity()
-          && request.resource.data.keys().hasOnly(['type','outcome','notes','callbackAt','actorUid','actorName','createdAt'])
-          && request.resource.data.type == 'call'
-          && request.resource.data.outcome in ['answered','interested','not_interested','no_answer','busy','switched_off','callback']
-          && request.resource.data.actorUid == request.auth.uid;
-        allow update, delete: if false;
-      }
     }
 
     // ==========================================
