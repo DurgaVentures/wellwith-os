@@ -26,6 +26,10 @@
   type CustomerOption = { id: string; name: string; mobile: string };
   type CampaignOption = { id:string; campaignCode:string; name:string; platform:string; status:string };
   let campaignOptions = $state<CampaignOption[]>([]);
+  let defaultLeadAssignmentUid = $state('');
+  let defaultLeadAssignmentName = $state('');
+  let defaultLeadAssignmentEnabled = $state(false);
+  let savingDefaultLeadAssignment = $state(false);
   // Calling campaigns reuse existing marketingCampaigns and lead attribution; no duplicate campaign collection.
   let autoDistributing = $state(false);
   let showAutoAssignPreview = $state(false);
@@ -544,6 +548,15 @@
       const leadSnap = await getDocs(leadQuery);
       leads = leadSnap.docs.map(d => mapLead(d.id,d.data())).sort((a,b) => timestampValue(b.createdAt) - timestampValue(a.createdAt) || b.leadNo.localeCompare(a.leadNo));
       if (!isTelecaller) {
+        const [assignmentSnap, staffSnap] = await Promise.all([
+          getDoc(doc(db, 'businessSettings', 'crmAssignment')),
+          getDocs(query(collection(db, 'users'), where('role', '==', 'telecaller'), where('status', '==', 'active'), limit(250)))
+        ]);
+        const assignment = assignmentSnap.exists() ? assignmentSnap.data() : {};
+        defaultLeadAssignmentEnabled = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid.length > 0;
+        defaultLeadAssignmentUid = defaultLeadAssignmentEnabled ? String(assignment.defaultAssigneeUid) : '';
+        defaultLeadAssignmentName = defaultLeadAssignmentEnabled ? String(assignment.defaultAssigneeName ?? '') : '';
+        assignableStaff = staffSnap.docs.map(d => ({uid:d.id,name:String(d.data().displayName || d.data().name || d.data().email || 'Telecaller'),email:String(d.data().email || '')})).sort((a,b)=>a.name.localeCompare(b.name));
         const campaignSnap = await getDocs(collection(db,'marketingCampaigns'));
         campaignOptions = campaignSnap.docs.map(d=>({id:d.id,campaignCode:String(d.data().campaignCode ?? d.id.slice(0,8).toUpperCase()),name:String(d.data().name ?? ''),platform:String(d.data().platform ?? 'Other'),status:String(d.data().status ?? 'draft')})).sort((a,b)=>a.name.localeCompare(b.name));
         // Customer options are loaded once for lead-to-customer linking. The
@@ -554,7 +567,7 @@
           .filter(d => String(d.data().status ?? 'active') === 'active')
           .map(d => ({ id:d.id, name:String(d.data().name ?? ''), mobile:String(d.data().mobile ?? '') }))
           .sort((a,b) => a.name.localeCompare(b.name));
-      } else { customers = []; campaignOptions = []; }
+      } else { customers = []; campaignOptions = []; defaultLeadAssignmentEnabled = false; defaultLeadAssignmentUid = ''; defaultLeadAssignmentName = ''; }
       // CRM workspace loading intentionally stops at core lead data. Attributed
       // sales, dispatch lookups and activity history are expensive N+1 reads and
       // are now fetched only when a user explicitly opens performance reporting.
@@ -565,6 +578,23 @@
       crmPerformanceError = '';
     } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load CRM leads.'; }
     finally { loading = false; }
+  }
+
+  async function saveDefaultLeadAssignment() {
+    if (!db || !uid || !isManagerView || savingDefaultLeadAssignment) return;
+    const staff = assignableStaff.find(item => item.uid === defaultLeadAssignmentUid);
+    if (defaultLeadAssignmentUid && !staff) { error = 'Select an active telecaller from the list.'; return; }
+    savingDefaultLeadAssignment = true; error = ''; success = '';
+    try {
+      await setDoc(doc(db, 'businessSettings', 'crmAssignment'), {
+        enabled: Boolean(staff), defaultAssigneeUid: staff?.uid ?? '', defaultAssigneeName: staff?.name ?? '',
+        updatedAt: serverTimestamp(), updatedBy: uid
+      });
+      defaultLeadAssignmentEnabled = Boolean(staff);
+      defaultLeadAssignmentName = staff?.name ?? '';
+      success = staff ? `Default lead assignment enabled. New CRM and POS leads will go to ${staff.name}.` : 'Default lead assignment disabled. New leads will use the normal creator assignment.';
+    } catch (e) { error = firebaseErrorMessage(e, 'Unable to save the default lead assignment.'); }
+    finally { savingDefaultLeadAssignment = false; }
   }
 
   async function syncHistoricalPosSalesToLeads() {
@@ -620,17 +650,22 @@
         const leadRef = doc(db, 'leads', `pos_mobile_${mobile}`);
         const alreadyExists = await getDoc(leadRef);
         if (alreadyExists.exists()) { skipped++; existingMobileLeads.add(mobile); continue; }
+        const assignmentRef = doc(db, 'businessSettings', 'crmAssignment');
         await runTransaction(db, async tx => {
           const current = await tx.get(leadRef);
           if (current.exists()) return;
           const uid = auth!.currentUser!.uid;
           const source = data.channel === 'exhibition' ? 'POS Exhibition' : data.channel === 'online' ? 'POS Online' : data.channel === 'b2b' ? 'POS B2B' : 'POS Store';
+          const assignmentSnap = await tx.get(assignmentRef);
+          const assignment = assignmentSnap.exists() ? assignmentSnap.data() : {};
+          const assignedUid = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid ? assignment.defaultAssigneeUid : uid;
+          const assignedName = assignedUid !== uid ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (userName || 'CRM Manager');
           tx.set(leadRef, {
             leadNo: `POS-${data.firstInvoice}`, name:data.name, mobile, alternateMobile:data.alternateMobile,
             email:'', address:'', city:'', state:'', pincode:'', postOffice:'',
             customerType:data.channel === 'b2b' ? 'b2b' : data.channel === 'online' ? 'online' : 'retail',
             interest:[...data.products].join(', ').slice(0,500), source, stage:'new', priority:'normal',
-            assignedTo:userName || 'CRM Manager', assignedToUid:uid, followUpDate:'',
+            assignedTo:assignedName, assignedToUid:assignedUid, followUpDate:'',
             estimatedValue:Math.round(data.total*100)/100,
             notes:`Imported from historical POS sales. ${data.invoices.size} invoice(s); first: ${data.firstInvoice}; latest: ${data.latestInvoice}. Assign to a telecaller for repeat-purchase follow-up.`,
             customerId:data.customerId, lostReason:'', campaignId:'', campaignCode:'', campaignName:'',
@@ -831,7 +866,7 @@
       // contain conversion/loss audit fields; mapLead intentionally keeps those
       // optional fields undefined when absent. Omit only undefined properties so
       // existing audit values remain untouched by unrelated lead edits.
-      const rawPayload = { ...form, campaignId:selectedCampaign?.id ?? '', campaignCode:selectedCampaign?.campaignCode ?? '', campaignName:selectedCampaign?.name ?? '', utmSource:form.utmSource.trim(), utmMedium:form.utmMedium.trim(), utmCampaign:form.utmCampaign.trim(), utmContent:form.utmContent.trim(), utmTerm:form.utmTerm.trim(), name, mobile, alternateMobile, pincode:digits(form.pincode).slice(0,6), postOffice:form.postOffice.trim(), email:form.email.trim(), interest:form.interest.trim(), assignedTo:form.assignedTo.trim(), assignedToUid:form.assignedToUid?.trim() || uid, notes:form.notes.trim(), lostReason:form.stage === 'lost' ? form.lostReason.trim() : '', estimatedValue:Number(form.estimatedValue), ...(enteredConverted ? {convertedAt:serverTimestamp(),convertedBy:uid} : {}), ...(enteredLost ? {lostAt:serverTimestamp(),lostBy:uid} : {}), updatedAt:serverTimestamp(), updatedBy:uid };
+      const rawPayload = { ...form, campaignId:selectedCampaign?.id ?? '', campaignCode:selectedCampaign?.campaignCode ?? '', campaignName:selectedCampaign?.name ?? '', utmSource:form.utmSource.trim(), utmMedium:form.utmMedium.trim(), utmCampaign:form.utmCampaign.trim(), utmContent:form.utmContent.trim(), utmTerm:form.utmTerm.trim(), name, mobile, alternateMobile, pincode:digits(form.pincode).slice(0,6), postOffice:form.postOffice.trim(), email:form.email.trim(), interest:form.interest.trim(), assignedTo:!editingId && defaultLeadAssignmentEnabled ? defaultLeadAssignmentName : form.assignedTo.trim(), assignedToUid:!editingId && defaultLeadAssignmentEnabled ? defaultLeadAssignmentUid : (form.assignedToUid?.trim() || uid), notes:form.notes.trim(), lostReason:form.stage === 'lost' ? form.lostReason.trim() : '', estimatedValue:Number(form.estimatedValue), ...(enteredConverted ? {convertedAt:serverTimestamp(),convertedBy:uid} : {}), ...(enteredLost ? {lostAt:serverTimestamp(),lostBy:uid} : {}), updatedAt:serverTimestamp(), updatedBy:uid };
       const payload = Object.fromEntries(Object.entries(rawPayload).filter(([, value]) => value !== undefined)) as DocumentData;
       const leadForLinking: Lead = { ...form, id:editingId || 'pending', leadNo:editingId ? (leads.find(l=>l.id===editingId)?.leadNo ?? '') : 'CRM', name, mobile, email:form.email.trim(), createdAt:undefined, updatedAt:undefined };
       // Link a lead to an existing customer as soon as the mobile matches.
@@ -1984,6 +2019,7 @@ Reason: ${reason}`;
           <div class="crm-assignment-preview-actions"><button class="secondary" onclick={()=>showAutoAssignPreview=false} disabled={autoDistributing}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing}>{autoDistributing?'Assigning…':'Confirm distribution'}</button></div>
         </section>
       {/if}
+      <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p></div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Telecaller workload</h3><p class="muted">Current workload from the CRM records visible to your manager account.</p></div></div>{#if telecallerPerformance.length}<div class="crm-team-list">{#each telecallerPerformance as staff (staff.staffUid)}<article><div><strong>{staff.name}</strong><small>{staff.leads} open / assigned leads · {staff.calls} calls</small></div><b>{staff.score}/100</b></article>{/each}</div>{:else}<div class="empty">No telecaller workload is available.</div>{/if}</section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Neglected lead recovery</h3><p class="muted">Open leads with no contact for at least 7 days. Review the lead before transferring ownership; every transfer requires a reason and is written to assignment history.</p></div><span class="tab-count">{managerLeadAgeing.total}</span></div>
         {#if managerLeadAgeing.rows.length}

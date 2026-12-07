@@ -1584,6 +1584,7 @@ authorized = true;
       // Every identifiable POS customer gets one persistent CRM follow-up lead.
       // The deterministic ID prevents repeat invoices from creating duplicate leads.
       const posLeadRef = normalizedMobile.length === 10 ? doc(db, 'leads', `pos_mobile_${normalizedMobile}`) : null;
+      const crmAssignmentRef = doc(db, 'businessSettings', 'crmAssignment');
 
       billingStep = 'initializing the invoice sequence';
       // Create an empty counter before checkout if this channel/FY is used for
@@ -1630,6 +1631,10 @@ authorized = true;
         billingStep = 'reading the customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
         const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
+        const crmAssignmentSnapshot = await tx.get(crmAssignmentRef);
+        const crmAssignment = crmAssignmentSnapshot.exists() ? crmAssignmentSnapshot.data() : {};
+        const defaultAssigneeUid = crmAssignment.enabled === true && typeof crmAssignment.defaultAssigneeUid === 'string' ? crmAssignment.defaultAssigneeUid : '';
+        const defaultAssigneeName = crmAssignment.enabled === true ? String(crmAssignment.defaultAssigneeName ?? '') : '';
         const candidatesByProduct = new Map<string, Array<{ id: string; ref: DocumentReference; data: Record<string, unknown> }>>();
         for (const row of cart) {
           billingStep = `rechecking stock for ${row.product.name}`;
@@ -1722,8 +1727,8 @@ authorized = true;
             interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
             source: channel === 'exhibition' ? 'POS Exhibition' : channel === 'online' ? 'POS Online' : channel === 'b2b' ? 'POS B2B' : 'POS Store',
             stage: 'new', priority: 'normal',
-            assignedTo: auth!.currentUser!.displayName || 'POS Team',
-            assignedToUid: uid,
+            assignedTo: defaultAssigneeUid ? defaultAssigneeName : (auth!.currentUser!.displayName || 'POS Team'),
+            assignedToUid: defaultAssigneeUid || uid,
             followUpDate: '', estimatedValue: subtotal,
             notes: `Customer purchased through POS. First invoice: ${invoiceNo}. Assign to a telecaller for repeat-purchase follow-up.`,
             customerId: resolvedCustomerId,
