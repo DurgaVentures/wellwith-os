@@ -1,0 +1,131 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { collection, doc, onSnapshot, query, where, updateDoc, serverTimestamp } from 'firebase/firestore';
+  import { auth, db } from '../../services/firebase/client';
+  import { observeComponentAuth } from '../../services/firebase/componentAuth';
+  import { canAccessModule } from '../../permissions/rbac';
+
+  type Event = { id:string; eventName:string; venue:string; city:string; startDate:string; endDate:string; status:string; dailySalesTarget?:number };
+  type Sale = { id:string; invoiceNo:string; exhibitionId?:string; exhibitionName?:string; channel:string; status:string; saleDate:string; createdAt?:any; total:number; paidAmount?:number; paymentMode:string; paymentStatus?:string; paymentBreakdown?:{method:string;amount:number}[]; items:{productId?:string;productName?:string;sku?:string;quantity?:number;lineTotal?:number;isFree?:boolean}[] };
+  let events = $state<Event[]>([]);
+  let sales = $state<Sale[]>([]);
+  let selectedEventId = $state('');
+  let loading = $state(true);
+  let authorized = $state(false);
+  let error = $state('');
+  let lastUpdated = $state('');
+  let targetDraft = $state('');
+  let savingTarget = $state(false);
+  let notice = $state('');
+  let unsubEvents:(()=>void)|null = null;
+  let unsubSales:(()=>void)|null = null;
+  let currentRole = '';
+
+  const money = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format(Number.isFinite(n)?n:0);
+  const dateOf = (s:Sale) => {
+    if (s.saleDate) return String(s.saleDate).slice(0,10);
+    try { return s.createdAt?.toDate ? s.createdAt.toDate().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'}) : ''; } catch { return ''; }
+  };
+  const selectedEvent = $derived(events.find(e=>e.id===selectedEventId) ?? null);
+  const eventSales = $derived(sales.filter(s => {
+    if (!selectedEvent || s.status?.toLowerCase()!=='completed') return false;
+    const eventId=String(s.exhibitionId??'');
+    const matches=eventId ? eventId===selectedEvent.id : String(s.exhibitionName??'').trim().toLowerCase()===selectedEvent.eventName.trim().toLowerCase();
+    const d=dateOf(s);
+    return matches && d>=selectedEvent.startDate && d<=selectedEvent.endDate;
+  }));
+  const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
+  const todaySales = $derived(eventSales.filter(s=>dateOf(s)===today));
+  const revenue = $derived(eventSales.reduce((n,s)=>n+(Number(s.total)||0),0));
+  const todayRevenue = $derived(todaySales.reduce((n,s)=>n+(Number(s.total)||0),0));
+  const bills = $derived(eventSales.length);
+  const units = $derived(eventSales.reduce((n,s)=>n+(s.items??[]).reduce((q,i)=>q+(Number(i.quantity)||0),0),0));
+  const averageBill = $derived(bills?revenue/bills:0);
+  const target = $derived(Math.max(0,Number(selectedEvent?.dailySalesTarget)||0));
+  const targetPct = $derived(target?Math.min(100,Math.round(todayRevenue/target*100)):0);
+  const productRows = $derived(eventSales.flatMap(s=>s.items??[]).reduce((rows,item)=>{
+    const key=String(item.productId||item.sku||item.productName||'unknown');
+    const existing=rows.find(r=>r.key===key);
+    if(existing){existing.qty+=Number(item.quantity)||0;existing.revenue+=Number(item.lineTotal)||0;}
+    else rows.push({key,name:String(item.productName||'Unknown product'),sku:String(item.sku||''),qty:Number(item.quantity)||0,revenue:Number(item.lineTotal)||0});
+    return rows;
+  },[] as {key:string;name:string;sku:string;qty:number;revenue:number}[]).sort((a,b)=>b.qty-a.qty));
+  const paymentRows = $derived(eventSales.reduce((rows,s)=>{
+    const parts=Array.isArray(s.paymentBreakdown)&&s.paymentBreakdown.length?s.paymentBreakdown:[{method:s.paymentMode||'Unspecified',amount:Number(s.paidAmount??(s.paymentStatus==='unpaid'?0:s.total))||0}];
+    for(const p of parts){const key=String(p.method||'Other');const found=rows.find(x=>x.method===key);if(found)found.amount+=Number(p.amount)||0;else rows.push({method:key,amount:Number(p.amount)||0});}
+    return rows;
+  },[] as {method:string;amount:number}[]).sort((a,b)=>b.amount-a.amount));
+  const hourlyRows = $derived(eventSales.reduce((rows,s)=>{
+    const d=s.createdAt?.toDate?s.createdAt.toDate():null;
+    if(!d || dateOf(s)!==today)return rows;
+    const hour=new Intl.DateTimeFormat('en-IN',{hour:'numeric',hour12:true,timeZone:'Asia/Kolkata'}).format(d);
+    const found=rows.find(x=>x.hour===hour);if(found)found.count++;else rows.push({hour,count:1});
+    return rows;
+  },[] as {hour:string;count:number}[]));
+  const dailyRows = $derived(eventSales.reduce((rows,s)=>{
+    const d=dateOf(s);const found=rows.find(x=>x.date===d);if(found){found.revenue+=Number(s.total)||0;found.bills++;}else rows.push({date:d,revenue:Number(s.total)||0,bills:1});return rows;
+  },[] as {date:string;revenue:number;bills:number}[]).sort((a,b)=>a.date.localeCompare(b.date)));
+  const canSetTarget = $derived(['super_admin','owner','manager'].includes(currentRole));
+
+  function subscribe() {
+    if(!db||!auth?.currentUser)return;
+    loading=true;error='';
+    unsubEvents?.();unsubSales?.();
+    unsubEvents=onSnapshot(collection(db,'exhibitionEvents'),snap=>{
+      events=snap.docs.map(d=>({id:d.id,...d.data()} as Event)).sort((a,b)=>b.startDate.localeCompare(a.startDate));
+      if(!events.some(e=>e.id===selectedEventId)) selectedEventId=events.find(e=>e.status==='active')?.id??events[0]?.id??'';
+      targetDraft=String(events.find(e=>e.id===selectedEventId)?.dailySalesTarget??'');
+      loading=false;
+    },e=>{error=e.message;loading=false;});
+    unsubSales=onSnapshot(query(collection(db,'sales'),where('channel','==','exhibition')),snap=>{
+      sales=snap.docs.map(d=>({id:d.id,...d.data()} as Sale));
+      lastUpdated=new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    },e=>{error=e.message;});
+  }
+  async function init(){
+    if(!db||!auth?.currentUser){loading=false;error='Sign in to view exhibition performance.';return;}
+    try{
+      const profile=await import('firebase/firestore').then(m=>m.getDoc(doc(db!,'users',auth!.currentUser!.uid)));
+      if(!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'exhibitionAnalytics'))throw new Error('Your role does not have access to Exhibition Performance.');
+      currentRole=String(profile.data().role??'');authorized=true;subscribe();
+    }catch(e){error=e instanceof Error?e.message:'Unable to load exhibition dashboard.';loading=false;}
+  }
+  async function saveTarget(){
+    if(!db||!selectedEvent||!canSetTarget||savingTarget)return;
+    const value=Number(targetDraft);
+    if(!Number.isFinite(value)||value<0||value>100000000){error='Enter a valid daily target amount.';return;}
+    savingTarget=true;error='';notice='';
+    try{await updateDoc(doc(db,'exhibitionEvents',selectedEvent.id),{dailySalesTarget:value,updatedAt:serverTimestamp(),updatedBy:auth!.currentUser!.uid});notice='Daily target saved.';}
+    catch(e){error=e instanceof Error?e.message:'Unable to save target.';}
+    finally{savingTarget=false;}
+  }
+  if(auth) observeComponentAuth(auth,()=>void init());
+  else { loading=false; error='Firebase Authentication is not configured.'; }
+  onDestroy(()=>{unsubEvents?.();unsubSales?.();});
+</script>
+
+<svelte:head><title>Exhibition Performance · WELLWITH OS</title></svelte:head>
+<div class="heading"><div><p class="eyebrow">FIELD SALES INTELLIGENCE</p><h1>Exhibition Performance</h1><p class="muted">Live sales performance for each configured exhibition.</p></div><div class="live"><i></i> LIVE {#if lastUpdated}<small>Updated {lastUpdated}</small>{/if}</div></div>
+{#if error}<div class="alert" role="alert">{error}</div>{/if}{#if notice}<div class="notice" role="status">{notice}</div>{/if}
+{#if loading}<section class="panel">Loading exhibition performance…</section>{:else if !authorized}<section class="panel">Exhibition dashboard access is unavailable.</section>{:else if !events.length}<section class="panel empty"><h2>No exhibitions configured</h2><p>Create an exhibition in Exhibition Desk to start tracking its sales.</p></section>{:else}
+  <section class="toolbar panel"><label>Exhibition<select bind:value={selectedEventId}>{#each events as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select></label><div class="event-meta"><strong>{selectedEvent?.venue}</strong><span>{selectedEvent?.status?.toUpperCase()} · {selectedEvent?.city}</span></div></section>
+  {#if selectedEvent}
+    <div class="metrics">
+      <article class="metric primary"><span>Total exhibition revenue</span><strong>{money(revenue)}</strong><small>{bills} completed bills across the event</small></article>
+      <article class="metric"><span>Today's revenue</span><strong>{money(todayRevenue)}</strong><small>{todaySales.length} bills today</small></article>
+      <article class="metric"><span>Average bill value</span><strong>{money(averageBill)}</strong><small>Revenue ÷ completed bills</small></article>
+      <article class="metric"><span>Units sold</span><strong>{units.toLocaleString('en-IN')}</strong><small>{productRows.length} different products sold</small></article>
+    </div>
+    <section class="panel target-panel"><div><p class="eyebrow">DAILY SALES TARGET</p><h2>{target?money(todayRevenue)+' / '+money(target):'Set a daily target'}</h2><p class="muted">{target?targetPct+'% achieved · '+money(Math.max(0,target-todayRevenue))+' remaining':'Configure a target to track daily progress.'}</p></div>{#if canSetTarget}<form onsubmit={(e)=>{e.preventDefault();void saveTarget();}}><label>Target (₹)<input type="number" min="0" step="500" bind:value={targetDraft} placeholder="e.g. 25000"/></label><button disabled={savingTarget}>{savingTarget?'Saving…':'Save target'}</button></form>{/if}</section>
+    {#if target}<div class="progress"><div style={'width:'+targetPct+'%'}></div></div>{/if}
+    <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">PRODUCT MIX</p><h2>Best-selling products</h2></div><span>{productRows.length} SKUs</span></div>{#if productRows.length}<div class="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Sales</th></tr></thead><tbody>{#each productRows.slice(0,12) as row (row.key)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.qty}</td><td>{money(row.revenue)}</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No completed exhibition sales yet.</p>{/if}</section>
+    <section class="panel"><div class="panel-title"><div><p class="eyebrow">PAYMENT COLLECTIONS</p><h2>Payment method split</h2></div></div>{#if paymentRows.length}{#each paymentRows as row (row.method)}<div class="payment-row"><span>{row.method}</span><strong>{money(row.amount)}</strong><div class="bar"><i style={'width:'+(revenue?Math.min(100,row.amount/revenue*100):0)+'%'}></i></div></div>{/each}{:else}<p class="muted">No payment data yet.</p>{/if}</section></div>
+    <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">INTRADAY ACTIVITY</p><h2>Today's bills by hour</h2></div></div>{#if hourlyRows.length}{#each hourlyRows as row (row.hour)}<div class="hour-row"><span>{row.hour}</span><div class="bar"><i style={'width:'+Math.max(4,row.count/Math.max(...hourlyRows.map(x=>x.count))*100)+'%'}></i></div><strong>{row.count}</strong></div>{/each}{:else}<p class="muted">No timestamped sales today.</p>{/if}</section>
+    <section class="panel"><div class="panel-title"><div><p class="eyebrow">EVENT TREND</p><h2>Daily sales</h2></div></div>{#if dailyRows.length}{#each dailyRows as row (row.date)}<div class="daily-row"><span>{row.date}</span><strong>{money(row.revenue)}</strong><small>{row.bills} bills</small></div>{/each}{:else}<p class="muted">No completed sales recorded for this event.</p>{/if}</section></div>
+    <p class="footnote">Sales are sourced from completed POS invoices tagged to this exhibition. Payment method totals use saved payment breakdowns where available. Historical records without timestamps cannot appear in the hourly view. This dashboard does not include operating expenses or estimate net profit.</p>
+  {/if}
+{/if}
+
+<style>
+.heading{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;margin-bottom:18px}.heading h1{margin:0;color:#263a2e;font-size:25px}.eyebrow{font-size:9px;letter-spacing:1.1px;font-weight:800;color:#718477;margin:0 0 6px}.muted{font-size:11px;color:#829087}.live{display:flex;align-items:center;gap:7px;color:#267348;font-size:10px;font-weight:800}.live i{width:7px;height:7px;background:#36a269;border-radius:50%;box-shadow:0 0 0 4px #e5f3e9}.live small{color:#89948d;font-weight:500}.panel{background:#fff;border:1px solid #e5ebe5;border-radius:12px;padding:16px;min-width:0}.alert,.notice{padding:11px 13px;border-radius:9px;margin-bottom:12px;font-size:11px}.alert{background:#fff1ef;color:#a43b2f}.notice{background:#edf7ef;color:#28683e}.toolbar{display:flex;align-items:end;justify-content:space-between;gap:14px;margin-bottom:14px}.toolbar label,.target-panel label{display:grid;gap:6px;font-size:10px;color:#536157;font-weight:700}.toolbar select,.target-panel input{min-width:230px;border:1px solid #dce4dc;border-radius:8px;padding:10px;background:#fff;color:#27382d}.event-meta{display:grid;text-align:right;gap:4px;font-size:10px;color:#738075}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px;margin-bottom:13px}.metric{background:#fff;border:1px solid #e5ebe5;border-radius:12px;padding:15px;display:grid;gap:7px;min-width:0}.metric.primary{background:#f0f6f1;border-color:#dce9de}.metric span{font-size:10px;color:#6d7b70}.metric strong{font-size:22px;color:#2b4934;overflow-wrap:anywhere}.metric small{font-size:9px;color:#89948b}.target-panel{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:8px}.target-panel h2{font-size:18px;margin:0;color:#294332}.target-panel p{margin:5px 0 0}.target-panel form{display:flex;align-items:end;gap:8px}.target-panel button{background:#315d43;color:#fff;border:0;border-radius:8px;padding:10px 13px;font-size:10px;font-weight:700}.progress{height:7px;border-radius:9px;background:#e9eee9;overflow:hidden;margin:0 0 14px}.progress div{height:100%;background:#4b8c5e;border-radius:9px}.columns{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-top:13px}.panel-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}.panel-title h2{font-size:15px;color:#304236;margin:0}.panel-title>span{font-size:10px;color:#839087}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:10px}th{text-align:left;color:#849087;font-size:9px;font-weight:700;padding:8px;border-bottom:1px solid #edf0ed}td{padding:10px 8px;border-bottom:1px solid #f0f3f0;color:#536057}td strong{display:block;color:#344338}td small{display:block;color:#929b94;font-size:9px;margin-top:3px}.payment-row{display:grid;grid-template-columns:1fr auto;gap:6px 10px;padding:9px 0;border-bottom:1px solid #f0f3f0;font-size:10px}.payment-row strong{color:#344b39}.bar{height:6px;background:#edf1ed;border-radius:8px;overflow:hidden}.payment-row .bar{grid-column:1/-1}.bar i{display:block;height:100%;background:#6d9b78;border-radius:8px}.hour-row{display:grid;grid-template-columns:58px 1fr 24px;align-items:center;gap:9px;padding:8px 0;font-size:10px;color:#667369}.hour-row strong{text-align:right}.daily-row{display:grid;grid-template-columns:1fr auto auto;gap:12px;padding:9px 0;border-bottom:1px solid #f0f3f0;font-size:10px;color:#667369}.daily-row strong{color:#344b39}.daily-row small{color:#8a958d}.footnote{font-size:9px;line-height:1.6;color:#8a958d;margin:13px 2px}.empty{text-align:center;padding:32px}.empty h2{font-size:17px;color:#344338}@media(max-width:760px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.columns{grid-template-columns:1fr}.toolbar,.target-panel{align-items:stretch;flex-direction:column}.toolbar select{width:100%;min-width:0}.event-meta{text-align:left}.target-panel form{align-items:stretch;flex-direction:column}.target-panel input{width:100%;min-width:0}.heading{align-items:flex-start;flex-direction:column}.metric strong{font-size:19px}}
+</style>

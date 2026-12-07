@@ -17,7 +17,7 @@ export type AppRole =
   | 'telecaller';
 
 export type ModuleKey =
-  | 'dashboard' | 'pos' | 'sales' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
+  | 'dashboard' | 'pos' | 'sales' | 'exhibitionAnalytics' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
   | 'customerLedger' | 'supplierMaster' | 'supplierLedger' | 'returns' | 'products' | 'crm' | 'books'
   | 'inventory' | 'fulfilment' | 'purchases' | 'purchaseOrders' | 'salesReturns' | 'expenses' | 'hr'
   | 'marketing' | 'reports' | 'settings' | 'admin' | 'exhibition' | 'wallet' | 'staffAttendance' | 'lunchAdmin' | 'attendanceCorrections' | 'attendancePeriodReview' | 'shiftSchedules' | 'shiftAttendanceReview';
@@ -49,7 +49,7 @@ export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
 };
 
 const allBusinessModules: ModuleKey[] = [
-  'dashboard', 'staffAttendance', 'attendanceCorrections', 'pos', 'sales', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+  'dashboard', 'staffAttendance', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
   'customerLedger', 'supplierMaster', 'supplierLedger', 'crm', 'products', 'inventory',
   'purchases', 'purchaseOrders', 'returns', 'fulfilment', 'books', 'gstReports', 'expenses', 'hr',
   'marketing', 'reports', 'settings', 'exhibition'
@@ -59,16 +59,16 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
   super_admin: [...allBusinessModules, 'admin', 'wallet', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
   owner: [...allBusinessModules, 'wallet', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
   manager: [
-    'dashboard', 'staffAttendance', 'pos', 'sales', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+    'dashboard', 'staffAttendance', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
     'customerLedger', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
     'fulfilment', 'expenses', 'marketing', 'reports', 'crm', 'exhibition', 'wallet'
   ],
-  cashier: ['dashboard', 'staffAttendance', 'attendanceCorrections', 'pos', 'sales', 'gstInvoice', 'wallet'],
+  cashier: ['dashboard', 'staffAttendance', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet'],
   inventory_manager: [
-    'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet'
+    'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'exhibitionAnalytics', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet'
   ],
   accounts: [
-    'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'sales', 'salesReturns', 'customers', 'gstInvoice', 'customerLedger',
+    'dashboard', 'pos', 'staffAttendance', 'attendanceCorrections', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'customerLedger',
     'supplierMaster', 'supplierLedger', 'purchases', 'purchaseOrders', 'returns', 'books', 'gstReports',
     'expenses', 'reports', 'wallet'
   ],
