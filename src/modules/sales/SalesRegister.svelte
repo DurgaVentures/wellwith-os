@@ -3,6 +3,7 @@
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, getDoc, getDocs, limit, orderBy, query, where, doc, runTransaction, serverTimestamp } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
+  import { normalizeIndianMobile } from '../../services/customerIdentity';
 
   type SaleItem = {
     productId?: string; sku?: string; productName?: string; unit?: string;
@@ -11,7 +12,7 @@
   let { onEditInvoiceInPos = () => {} }: { onEditInvoiceInPos?: (sale: Sale) => void } = $props();
   type Sale = {
     id: string; invoiceNo: string; channel: string; status: string; paymentMode: string;
-    customerName: string; customerMobile: string; customerAddress?: string; customerState?: string; customerStateCode?: string; customerGstin?: string; items: SaleItem[];
+    customerName: string; customerMobile: string; customerId?: string; customerAddress?: string; customerState?: string; customerStateCode?: string; customerGstin?: string; items: SaleItem[];
     subtotal: number; total: number; currency: string; saleDate: string;
     createdAt?: unknown; createdBy: string;
     paymentTerminal?: { provider?: string; integrationStatus?: string; transactionReference?: string; rrn?: string; approvalCode?: string; cardLast4?: string; recordedAt?: unknown; recordedBy?: string };
@@ -166,6 +167,21 @@
           if (auditSnap.exists()) throw new Error(sale.invoiceNo + ': a channel-transfer audit already exists. Manual review is required.');
           const current = saleSnap.data(), sequence = sequenceSnap.data();
           if (current.channel !== 'store' || current.status !== 'completed' || String(current.invoiceNo ?? '') !== sale.invoiceNo) throw new Error(sale.invoiceNo + ': it is no longer an unchanged completed Store invoice.');
+          const customerId = String(current.customerId ?? '').trim();
+          const customerMobile = normalizeIndianMobile(current.customerMobile ?? '');
+          const customerIdRef = customerId ? doc(firestore, 'customers', customerId) : null;
+          const customerMobileRef = customerMobile.length === 10 ? doc(firestore, 'customers', 'mobile_' + customerMobile) : null;
+          const [customerIdSnap, customerMobileSnap] = await Promise.all([
+            customerIdRef ? tx.get(customerIdRef) : Promise.resolve(null),
+            customerMobileRef && customerMobileRef.id !== customerIdRef?.id ? tx.get(customerMobileRef) : Promise.resolve(null)
+          ]);
+          const idCustomerMobile = customerIdSnap?.exists()
+            ? normalizeIndianMobile(customerIdSnap.data().mobileNormalized ?? customerIdSnap.data().mobile ?? '')
+            : '';
+          const idCustomerMatchesSale = Boolean(customerIdSnap?.exists())
+            && (!customerMobile || !idCustomerMobile || idCustomerMobile === customerMobile);
+          const customerRef = idCustomerMatchesSale ? customerIdRef : customerMobileRef;
+          const customerSnap = idCustomerMatchesSale ? customerIdSnap : customerMobileSnap;
           if (current.lastCreditNoteId || current.lastSalesReturnId || Number(current.creditNoteAmount ?? 0) > 0) throw new Error(sale.invoiceNo + ': payment receipt, return or credit-note adjustments require manual review.');
           if (sequence.series !== 'exhibition' || sequence.financialYear !== transferFinancialYear || !Number.isSafeInteger(Number(sequence.lastNumber)) || Number(sequence.lastNumber) < 0) throw new Error('The Exhibition sequence is invalid. Refresh and retry.');
           const nextNumber = Number(sequence.lastNumber) + 1;
@@ -196,6 +212,24 @@
             stockMovementIds: [], createdAt: serverTimestamp(), createdBy: uid
           });
           tx.update(saleRef, { ...after, lastEditHistoryId: auditRef.id, updatedAt: serverTimestamp(), updatedBy: uid });
+          if (customerRef && customerSnap?.exists()) {
+            const customer = customerSnap.data();
+            const saleTime = current.createdAt && typeof current.createdAt.toMillis === 'function' ? current.createdAt.toMillis() : 0;
+            const lastTime = customer.lastPurchaseAt && typeof customer.lastPurchaseAt.toMillis === 'function' ? customer.lastPurchaseAt.toMillis() : 0;
+            const isLatestPurchase = !lastTime || (saleTime && saleTime >= lastTime);
+            tx.update(customerRef, {
+              // CRM segment is an explicit operational assignment made by this
+              // transfer. Original acquisitionChannel remains unchanged.
+              crmSegmentChannel: 'exhibition',
+              ...(isLatestPurchase ? {
+                lastPurchaseChannel: 'exhibition',
+                lastInvoiceNo: nextInvoiceNo,
+                ...(current.createdAt ? { lastPurchaseAt: current.createdAt } : {})
+              } : {}),
+              updatedAt: serverTimestamp(),
+              updatedBy: uid
+            });
+          }
           tx.update(sequenceRef, { lastNumber: nextNumber, lastInvoiceNo: nextInvoiceNo, lastSaleId: sale.id, updatedAt: serverTimestamp(), updatedBy: uid });
         });
         successful.push(sale.invoiceNo);
