@@ -2934,15 +2934,12 @@ service cloud.firestore {
           && history.changedBy == request.auth.uid;
       }
       function validPosExhibitionFollowUpPreparation() {
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
         return canManageAllLeads()
           && resource.data.get('source', '') == 'POS Exhibition'
-          && request.resource.data.get('source', '') == 'POS Exhibition'
           && resource.data.get('stage', '') == 'new'
           && request.resource.data.stage == 'follow_up'
-          && request.resource.data.get('customerId', '') == resource.data.get('customerId', '')
-          && request.resource.data.mobile == resource.data.mobile
-          && changed.hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy'])
+          // This allowlist also protects source, customer identity and assignment.
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy'])
           && request.resource.data.updatedBy == request.auth.uid;
       }
       function matchingLeadConversion() {
