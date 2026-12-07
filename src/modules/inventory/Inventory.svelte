@@ -5,6 +5,7 @@
     addDoc, collection, doc, getDoc, getDocs, query, where, runTransaction, serverTimestamp, writeBatch, updateDoc
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
+  import { isValidStockMovementQuantity } from './stockMovementValidation.mjs';
 
   type Product = { id: string; sku: string; name: string; unit: string; purchaseCost: number; reorderLevel: number; batchTracking: boolean; expiryTracking: boolean; status: string };
   type SupplierOption = { id: string; name: string; supplierCode: string; status: string };
@@ -81,7 +82,7 @@
   const totalUnits = $derived(batches.reduce((sum, b) => sum + Math.max(0, b.remainingQty), 0));
   const projectionDriftRows = $derived(batches.flatMap(b => { const p=posStockProjection.find(x=>x.id===b.id); if(!p)return [{batch:b,reasons:['missing POS projection']}]; const reasons:string[]=[]; if(p.productId!==b.productId)reasons.push('product link'); if(p.batchNo!==b.batchNo)reasons.push('batch number'); if(p.remainingQty!==b.remainingQty)reasons.push(`quantity ${p.remainingQty} vs ${b.remainingQty}`); if(p.status!==b.status && !(b.remainingQty<=0 && p.status==='depleted'))reasons.push(`status ${p.status} vs ${b.status}`); return reasons.length?[{batch:b,reasons}]:[]; }));
   const orphanPosProjectionRows = $derived(posStockProjection.filter(p=>!batches.some(b=>b.id===p.id)));
-  const movementIntegrityRows = $derived(movements.flatMap(m => { const b=batches.find(x=>x.id===m.batchId); const reasons:string[]=[]; if(!m.batchId)reasons.push('missing batch link'); else if(!b)reasons.push('batch not found'); else if(m.productId && m.productId!==b.productId)reasons.push('product/batch mismatch'); if(!Number.isFinite(m.quantity)||!Number.isInteger(m.quantity)||m.quantity<=0)reasons.push('invalid quantity'); return reasons.length?[{movement:m,reasons}]:[]; }));
+  const movementIntegrityRows = $derived(movements.flatMap(m => { const b=batches.find(x=>x.id===m.batchId); const reasons:string[]=[]; if(!m.batchId)reasons.push('missing batch link'); else if(!b)reasons.push('batch not found'); else if(m.productId && m.productId!==b.productId)reasons.push('product/batch mismatch'); if(!isValidStockMovementQuantity(m.quantity))reasons.push('invalid quantity'); return reasons.length?[{movement:m,reasons}]:[]; }));
   const stockValue = $derived(batches.reduce((sum, b) => sum + Math.max(0, b.remainingQty) * b.unitCost, 0));
   const lowStock = $derived(products.filter(p => p.status === 'active' && p.reorderLevel > 0 &&
     batches.filter(b => b.productId === p.id && b.status !== 'expired').reduce((s,b) => s + Math.max(0,b.remainingQty),0) <= p.reorderLevel).length);

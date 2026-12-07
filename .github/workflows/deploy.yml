@@ -35,6 +35,9 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-online
 
+      - name: Test inventory movement quantity validation
+        run: npm run test:inventory
+
       - name: Build application
         run: npm run build
         env:
