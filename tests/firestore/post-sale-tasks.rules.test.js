@@ -29,30 +29,30 @@ function task(saleId,channel,uid,extra={}) {
 describe('invoice-linked post-sale tasks',()=>{
   it('allows an Exhibition sale to create one 24-hour task',async()=>{
     const db=env.authenticatedContext('manager_1').firestore();
-    await assertSucceeds(setDoc(doc(db,'crmTasks','sale_exhibition_sale'),task('exhibition_sale','exhibition','manager_1')));
+    await assertSucceeds(setDoc(doc(db,'crmTasks','exhibition_sale'),task('exhibition_sale','exhibition','manager_1')));
   });
   it('rejects an Online task until the linked dispatch order is Delivered',async()=>{
     const db=env.authenticatedContext('dispatch_1').firestore();
-    await assertFails(setDoc(doc(db,'crmTasks','sale_online_sale'),task('online_sale','online','dispatch_1',{deliveredAt:serverTimestamp(),deliveredBy:'dispatch_1'})));
+    await assertFails(setDoc(doc(db,'crmTasks','online_sale'),task('online_sale','online','dispatch_1',{deliveredAt:serverTimestamp(),deliveredBy:'dispatch_1'})));
   });
   it('creates the Online task atomically with the manual Delivered update',async()=>{
     const db=env.authenticatedContext('dispatch_1').firestore();
     const batch=writeBatch(db);
     batch.update(doc(db,'dispatchOrders','online_sale'),{status:'delivered',updatedBy:'dispatch_1',updatedAt:serverTimestamp()});
-    batch.set(doc(db,'crmTasks','sale_online_sale'),task('online_sale','online','dispatch_1',{deliveredAt:serverTimestamp(),deliveredBy:'dispatch_1'}));
+    batch.set(doc(db,'crmTasks','online_sale'),task('online_sale','online','dispatch_1',{deliveredAt:serverTimestamp(),deliveredBy:'dispatch_1'}));
     await assertSucceeds(batch.commit());
   });
   it('lets only the assigned telecaller read the task',async()=>{
-    await env.withSecurityRulesDisabled(async ctx=>{await setDoc(doc(ctx.firestore(),'crmTasks','sale_exhibition_sale'),task('exhibition_sale','exhibition','telecaller_1'));});
+    await env.withSecurityRulesDisabled(async ctx=>{await setDoc(doc(ctx.firestore(),'crmTasks','exhibition_sale'),task('exhibition_sale','exhibition','telecaller_1'));});
     const own=env.authenticatedContext('telecaller_1').firestore();
     const other=env.authenticatedContext('telecaller_2').firestore();
-    await assertSucceeds(getDoc(doc(own,'crmTasks','sale_exhibition_sale')));
-    await assertFails(getDoc(doc(other,'crmTasks','sale_exhibition_sale')));
+    await assertSucceeds(getDoc(doc(own,'crmTasks','exhibition_sale')));
+    await assertFails(getDoc(doc(other,'crmTasks','exhibition_sale')));
   });
   it('rejects a task for Store sales',async()=>{
     await env.withSecurityRulesDisabled(async ctx=>{await setDoc(doc(ctx.firestore(),'sales','store_sale'),{invoiceNo:'INV-1',channel:'store',status:'completed',customerId:'customer_1'});});
     const db=env.authenticatedContext('manager_1').firestore();
     const t={...task('store_sale','exhibition','manager_1'),invoiceNo:'INV-1'};
-    await assertFails(setDoc(doc(db,'crmTasks','sale_store_sale'),t));
+    await assertFails(setDoc(doc(db,'crmTasks','store_sale'),t));
   });
 });
