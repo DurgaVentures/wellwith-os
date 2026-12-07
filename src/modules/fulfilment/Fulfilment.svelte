@@ -332,7 +332,6 @@
       const historyRef = statusChanged ? doc(collection(db,'dispatchOrders',selected.id,'statusHistory')) : null;
       const walletRef = nextStatus === 'dispatched' && previousStatus !== 'dispatched'
         ? doc(db,'staffWalletTransactions',`dispatch_${selected.id}`) : null;
-      const postSaleTaskRef = nextStatus === 'delivered' ? doc(db,'crmTasks',selected.id) : null;
       const dispatchPayload = {
         saleId:selected.id, invoiceNo:selected.invoiceNo, recipientName:draft.recipientName.trim(), recipientMobile:draft.recipientMobile.trim(),
         addressLine:draft.addressLine.trim(), city:draft.city.trim(), state:draft.state.trim(), pincode:draft.pincode.trim(),
@@ -352,9 +351,8 @@
       };
       await runTransaction(db, async (transaction) => {
         const walletSnapshot = walletRef ? await transaction.get(walletRef) : null;
-        const saleSnapshot = postSaleTaskRef ? await transaction.get(doc(db!,'sales',selected!.id)) : null;
-        const assignmentSnapshot = postSaleTaskRef ? await transaction.get(doc(db!,'businessSettings','crmAssignment')) : null;
-        const postSaleTaskSnapshot = postSaleTaskRef ? await transaction.get(postSaleTaskRef) : null;
+        const saleSnapshot = nextStatus === 'delivered' ? await transaction.get(doc(db!,'sales',selected!.id)) : null;
+        const assignmentSnapshot = nextStatus === 'delivered' ? await transaction.get(doc(db!,'businessSettings','crmAssignment')) : null;
         transaction.set(ref, dispatchPayload, { merge:true });
         if (historyRef) transaction.set(historyRef, {
           eventType:'status', status:nextStatus, previousStatus:previousStatus || null,
@@ -364,21 +362,20 @@
           createdAt:serverTimestamp(), invoiceNo:selected!.invoiceNo,
           courier:draft!.courier.trim(), trackingNumber:draft!.trackingNumber.trim()
         });
-        if (postSaleTaskRef && saleSnapshot?.exists() && !postSaleTaskSnapshot?.exists()) {
+        if (nextStatus === 'delivered' && saleSnapshot?.exists() && !saleSnapshot.data().crmFollowUp) {
           const sale = saleSnapshot.data();
           if (String(sale.channel ?? '') === 'online' && String(sale.status ?? '') === 'completed') {
             const assignment = assignmentSnapshot?.exists() ? assignmentSnapshot.data() : {};
-            const useDefault = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid;
-            const dueAt = Timestamp.fromMillis(Date.now() + 48 * 60 * 60 * 1000);
-            transaction.set(postSaleTaskRef, {
-              taskType:'post_sale_follow_up', saleId:selected!.id, invoiceNo:selected!.invoiceNo,
-              customerId:String(sale.customerId ?? ''), customerName:String(sale.customerName ?? draft!.recipientName),
-              customerMobile:String(sale.customerMobile ?? draft!.recipientMobile).replace(/\\D/g,''),
-              sourceChannel:'online', dueAt, deliveredAt:serverTimestamp(), deliveredBy:currentUid,
-              status:'pending', assignedToUid:useDefault ? String(assignment.defaultAssigneeUid) : currentUid,
-              assignedToName:useDefault ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (auth?.currentUser?.displayName || 'Dispatch Team'),
-              productSummary:Array.isArray(sale.items) ? sale.items.map((item:any)=>String(item.productName ?? '')).filter(Boolean).join(', ').slice(0,500) : '',
-              saleTotal:Number(sale.total ?? 0), createdAt:serverTimestamp(), createdBy:currentUid,
+            const useDefault = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid.trim();
+            transaction.update(doc(db!,'sales',selected!.id), {
+              crmFollowUp: {
+                sourceChannel:'online', dueAt:Timestamp.fromMillis(Date.now() + 48 * 60 * 60 * 1000),
+                deliveredAt:serverTimestamp(), deliveredBy:currentUid, status:'pending',
+                assignedToUid:useDefault ? String(assignment.defaultAssigneeUid) : currentUid,
+                assignedToName:useDefault ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (auth?.currentUser?.displayName || 'Dispatch Team'),
+                productSummary:Array.isArray(sale.items) ? sale.items.map((item:any)=>String(item.productName ?? '')).filter(Boolean).join(', ').slice(0,500) : '',
+                saleTotal:Number(sale.total ?? 0), createdAt:serverTimestamp(), createdBy:currentUid, callHistory:[]
+              },
               updatedAt:serverTimestamp(), updatedBy:currentUid
             });
           }
