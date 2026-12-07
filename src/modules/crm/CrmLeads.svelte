@@ -547,7 +547,7 @@
         ? query(collection(db,'leads'), where('assignedToUid','==',uid))
         : query(collection(db,'leads'));
       const leadSnap = await getDocs(leadQuery);
-      leads = leadSnap.docs.map(d => mapLead(d.id,d.data())).sort((a,b) => timestampValue(b.createdAt) - timestampValue(a.createdAt) || b.leadNo.localeCompare(a.leadNo));
+      leads = leadSnap.docs.filter(d => !String(d.data().leadNo ?? '').startsWith('PS-')).map(d => mapLead(d.id,d.data())).sort((a,b) => timestampValue(b.createdAt) - timestampValue(a.createdAt) || b.leadNo.localeCompare(a.leadNo));
       if (!isTelecaller) {
         const [assignmentSnap, staffSnap] = await Promise.all([
           getDoc(doc(db, 'businessSettings', 'crmAssignment')),
