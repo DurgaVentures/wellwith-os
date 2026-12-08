@@ -2063,6 +2063,15 @@ service cloud.firestore {
           && schedule.notes.size() <= 500;
       }
 
+      function matchesEmployeeScheduleSnapshot(snapshot, schedule) {
+        return snapshot.shiftName == schedule.shiftName
+          && snapshot.startTime == schedule.startTime
+          && snapshot.endTime == schedule.endTime
+          && snapshot.weeklyOffDays == schedule.weeklyOffDays
+          && snapshot.effectiveFrom == schedule.effectiveFrom
+          && snapshot.notes == schedule.get('notes', '');
+      }
+
       function scheduleCreateIsValid() {
         let employeePath = /databases/$(database)/documents/hrRecords/$(request.resource.data.employeeId);
         let auditPath = /databases/$(database)/documents/hrRecords/$(request.resource.data.lastAuditId);
@@ -2082,12 +2091,7 @@ service cloud.firestore {
           && auditDoc.data.employeeId == request.resource.data.employeeId
           && auditDoc.data.action == 'created'
           && auditDoc.data.createdBy == request.auth.uid
-          && auditDoc.data.nextSnapshot.shiftName == request.resource.data.shiftName
-          && auditDoc.data.nextSnapshot.startTime == request.resource.data.startTime
-          && auditDoc.data.nextSnapshot.endTime == request.resource.data.endTime
-          && auditDoc.data.nextSnapshot.weeklyOffDays == request.resource.data.weeklyOffDays
-          && auditDoc.data.nextSnapshot.effectiveFrom == request.resource.data.effectiveFrom
-          && auditDoc.data.nextSnapshot.notes == request.resource.data.notes;
+          && matchesEmployeeScheduleSnapshot(auditDoc.data.nextSnapshot, request.resource.data);
       }
 
       function scheduleAuditCreateIsValid() {
@@ -2127,18 +2131,8 @@ service cloud.firestore {
           && auditDoc.data.employeeId == resource.data.employeeId
           && auditDoc.data.action == 'updated'
           && auditDoc.data.createdBy == request.auth.uid
-          && auditDoc.data.previousSnapshot.shiftName == resource.data.shiftName
-          && auditDoc.data.previousSnapshot.startTime == resource.data.startTime
-          && auditDoc.data.previousSnapshot.endTime == resource.data.endTime
-          && auditDoc.data.previousSnapshot.weeklyOffDays == resource.data.weeklyOffDays
-          && auditDoc.data.previousSnapshot.effectiveFrom == resource.data.effectiveFrom
-          && auditDoc.data.previousSnapshot.notes == resource.data.get('notes', '')
-          && auditDoc.data.nextSnapshot.shiftName == request.resource.data.shiftName
-          && auditDoc.data.nextSnapshot.startTime == request.resource.data.startTime
-          && auditDoc.data.nextSnapshot.endTime == request.resource.data.endTime
-          && auditDoc.data.nextSnapshot.weeklyOffDays == request.resource.data.weeklyOffDays
-          && auditDoc.data.nextSnapshot.effectiveFrom == request.resource.data.effectiveFrom
-          && auditDoc.data.nextSnapshot.notes == request.resource.data.notes;
+          && matchesEmployeeScheduleSnapshot(auditDoc.data.previousSnapshot, resource.data)
+          && matchesEmployeeScheduleSnapshot(auditDoc.data.nextSnapshot, request.resource.data);
       }
 
       function employeeMappingUpdateIsValid() {
