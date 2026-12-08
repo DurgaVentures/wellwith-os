@@ -2980,16 +2980,135 @@ service cloud.firestore {
           && request.resource.data.stage == 'follow_up'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy']);
       }
+      function validPosExhibitionLeadCreate() {
+        return request.resource.data.source == 'Exhibition'
+          && request.resource.data.stage == 'converted'
+          && request.resource.data.get('latestSaleId', '') is string
+          && request.resource.data.get('latestSaleId', '').size() > 0
+          && validPosExhibitionLeadCreateEvidence();
+      }
+
+      function validPosExhibitionLeadCreateEvidence() {
+        let saleId = request.resource.data.get('latestSaleId', '');
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let saleExists = exists(salePath);
+        let sale = saleExists ? get(salePath).data : {};
+        let invoiceNo = sale.get('invoiceNo', '');
+        let customerId = request.resource.data.get('customerId', '');
+        let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
+        let customerExists = customerId is string && customerId.size() > 0 && exists(customerPath);
+        return saleExists
+          && sale.get('channel', '') == 'exhibition'
+          && sale.get('status', '') == 'completed'
+          && customerExists
+          && sale.get('customerId', '') == customerId
+          && sale.get('total', -1) == request.resource.data.estimatedValue
+          && sale.get('exhibitionId', '') == request.resource.data.get('exhibitionId', '')
+          && sale.get('exhibitionName', '') == request.resource.data.get('exhibitionName', '')
+          && sale.get('exhibitionVenue', '') == request.resource.data.get('exhibitionVenue', '')
+          && sale.get('exhibitionCity', '') == request.resource.data.get('exhibitionCity', '')
+          && invoiceNo is string && invoiceNo.size() > 0
+          && request.resource.data.get('latestInvoiceNo', '') == invoiceNo
+          && request.resource.data.get('convertedInvoiceNos', []).hasAny([invoiceNo])
+          && request.resource.data.get('convertedInvoiceNos', []).size() == 1
+          && sale.get('createdBy', '') == request.auth.uid
+          && request.resource.data.convertedBy == request.auth.uid
+          && request.resource.data.convertedAt is timestamp;
+      }
+
       function matchingLeadConversion() {
         let customerId = request.resource.data.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
         let customerExists = customerId is string && customerId.size() > 0 && existsAfter(customerPath);
         let customer = customerExists ? getAfter(customerPath).data : {};
+        let saleId = 'crm_' + leadId;
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let saleExistsBefore = exists(salePath);
+        let saleExists = existsAfter(salePath);
+        let sale = saleExists ? getAfter(salePath).data : {};
+        let invoiceNo = sale.get('invoiceNo', '');
         return request.resource.data.stage == 'converted'
           && customerExists
           && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
+          && saleExists
+          && (resource.data.get('stage', 'new') == 'converted' || !saleExistsBefore)
+          && sale.get('sourceLeadId', '') == leadId
+          && sale.get('status', '') == 'completed'
+          && invoiceNo is string && invoiceNo.size() > 0
+          && sale.get('customerId', '') == customerId
+          && sale.get('createdBy', '') == request.auth.uid
+          && sale.get('sourceLeadAssignedToUid', '') == resource.data.get('assignedToUid', '')
+          && sale.get('sourceLeadAssignedToName', '') == resource.data.get('assignedTo', '')
+          && request.resource.data.get('latestInvoiceNo', '') == invoiceNo
+          && request.resource.data.get('convertedInvoiceNos', []).hasAny([invoiceNo])
           && request.resource.data.convertedBy == request.auth.uid
           && request.resource.data.convertedAt is timestamp;
+      }
+
+      function validPosExhibitionLeadRepeatSaleUpdate() {
+        return resource.data.get('source', '') == 'Exhibition'
+          && request.resource.data.stage == 'converted'
+          && request.resource.data.get('latestSaleId', '') is string
+          && request.resource.data.get('latestSaleId', '').size() > 0
+          && isAllActiveStaff()
+          && validPosExhibitionLeadRepeatSaleEvidence();
+      }
+
+      function validPosExhibitionLeadRepeatSaleEvidence() {
+        return validPosExhibitionLeadRepeatSaleIdentity()
+          && validPosExhibitionLeadRepeatSaleTotals();
+      }
+
+      function validPosExhibitionLeadRepeatSaleIdentity() {
+        let saleId = request.resource.data.get('latestSaleId', '');
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let saleExists = exists(salePath);
+        let sale = saleExists ? get(salePath).data : {};
+        let invoiceNo = sale.get('invoiceNo', '');
+        let customerId = resource.data.get('customerId', '');
+        let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
+        let customerExists = customerId is string && customerId.size() > 0 && exists(customerPath);
+        return request.resource.data.customerId == customerId
+          && customerExists
+          && saleExists
+          && sale.get('channel', '') == 'exhibition'
+          && sale.get('status', '') == 'completed'
+          && sale.get('customerId', '') == customerId
+          && (resource.data.get('exhibitionId', '') == '' || sale.get('exhibitionId', '') == resource.data.get('exhibitionId', ''))
+          && (resource.data.get('exhibitionName', '') == '' || sale.get('exhibitionName', '') == resource.data.get('exhibitionName', ''))
+          && (resource.data.get('exhibitionVenue', '') == '' || sale.get('exhibitionVenue', '') == resource.data.get('exhibitionVenue', ''))
+          && (resource.data.get('exhibitionCity', '') == '' || sale.get('exhibitionCity', '') == resource.data.get('exhibitionCity', ''))
+          && sale.get('createdBy', '') == request.auth.uid
+          && invoiceNo is string && invoiceNo.size() > 0
+          && request.resource.data.latestInvoiceNo == invoiceNo
+          && request.resource.data.latestSaleId == saleId;
+      }
+
+      function validPosExhibitionLeadRepeatSaleTotals() {
+        let saleId = request.resource.data.get('latestSaleId', '');
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let sale = exists(salePath) ? get(salePath).data : {};
+        let invoiceNo = sale.get('invoiceNo', '');
+        let oldInvoices = resource.data.get('convertedInvoiceNos', []) is list ? resource.data.get('convertedInvoiceNos', []) : [];
+        let alreadyCounted = oldInvoices.hasAny([invoiceNo]);
+        let previousValue = resource.data.get('estimatedValue', 0);
+        let safePreviousValue = previousValue is number ? previousValue : 0;
+        let expectedValue = alreadyCounted ? safePreviousValue : safePreviousValue + sale.get('total', 0);
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return request.resource.data.convertedInvoiceNos is list
+          && request.resource.data.convertedInvoiceNos.hasAny([invoiceNo])
+          && request.resource.data.convertedInvoiceNos.hasAll(oldInvoices)
+          && request.resource.data.convertedInvoiceNos.size() == (alreadyCounted ? oldInvoices.size() : oldInvoices.size() + 1)
+          && sale.get('total', -1) is number
+          && sale.get('total', -1) >= 0
+          && safePreviousValue >= 0
+          && expectedValue >= 0
+          && request.resource.data.estimatedValue == expectedValue
+          && request.resource.data.convertedBy == resource.data.get('convertedBy', request.auth.uid)
+          && request.resource.data.convertedAt is timestamp
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt is timestamp
+          && changed.hasOnly(['stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
       }
 
       function matchingCallActivity() {
@@ -3020,6 +3139,7 @@ service cloud.firestore {
         && request.resource.data.mobile is string
         && request.resource.data.mobile.matches('^[0-9]{10}$')
         && validLeadStage(request.resource.data.stage)
+        && (request.resource.data.stage != 'converted' || validPosExhibitionLeadCreate())
         && validLeadCampaign()
         && (request.resource.data.stage != 'lost' || (request.resource.data.lostReason is string && request.resource.data.lostReason.size() > 0))
         && request.resource.data.customerType in ['retail', 'b2b', 'online']
@@ -3031,12 +3151,13 @@ service cloud.firestore {
           'leadNo', 'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest',
           'source', 'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate',
           'estimatedValue', 'notes', 'customerId', 'lostReason', 'createdAt', 'createdBy',
-          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm'
+          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'exhibitionId', 'exhibitionName', 'exhibitionVenue', 'exhibitionCity', 'latestInvoiceNo', 'convertedInvoiceNos', 'latestSaleId'
         ]);
 
       function validSuperAdminExhibitionReconciliation() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         return isSuperAdmin()
+          && resource.data.get('source', '') == 'Exhibition'
           && request.resource.data.stage == 'converted'
           && request.resource.data.estimatedValue is number
           && request.resource.data.estimatedValue >= 0
@@ -3052,7 +3173,7 @@ service cloud.firestore {
           ]);
       }
 
-      allow update: if ((isSuperAdmin()
+      allow update: if validPosExhibitionLeadRepeatSaleUpdate() || ((isSuperAdmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'leadNo', 'leadNoBeforeRenumbering', 'leadNoRenumberedAt', 'leadNoRenumberedBy', 'leadNoMigrationId'
           ])
@@ -3071,12 +3192,14 @@ service cloud.firestore {
         || (canManageAllLeads() || isAssignedTelecaller())
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['source', 'priority'])
           || (canManageAllLeads() && matchingDataCorrectionHistory()))
+        && (resource.data.get('stage', 'new') != 'converted' || request.resource.data.stage == 'converted')
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['followUpDate', 'stage'])
-          || (canManageAllLeads() && matchingDataCorrectionHistory())
-          || matchingCallActivity()
-          || (request.resource.data.stage == 'converted' && matchingLeadConversion())
-          || validPosExhibitionFollowUpPreparation()
-          || validSuperAdminExhibitionReconciliation())
+          || (request.resource.data.stage == 'converted'
+            ? (matchingLeadConversion() || validSuperAdminExhibitionReconciliation())
+            : ((canManageAllLeads() && matchingDataCorrectionHistory())
+              || matchingCallActivity()
+              || validPosExhibitionFollowUpPreparation()
+              || validSuperAdminExhibitionReconciliation())))
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
           || matchingCallActivity())
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['assignedToUid', 'assignedTo'])
@@ -3100,7 +3223,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
           'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate', 'estimatedValue',
-          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'lostAt', 'lostBy'
+          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'lostAt', 'lostBy'
         ]));
 
       // Only the root Super Admin may delete a lead document. Child history

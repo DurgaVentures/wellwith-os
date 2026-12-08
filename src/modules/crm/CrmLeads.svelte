@@ -2,13 +2,13 @@
   import { onMount } from 'svelte';
   import { onAuthStateChanged } from 'firebase/auth';
   import {
-    addDoc, arrayUnion, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, orderBy, limit, startAfter, writeBatch, increment, runTransaction,
+    addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, orderBy, limit, startAfter, writeBatch, increment, runTransaction,
     type DocumentData, type QueryDocumentSnapshot
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
   import { canAccessModule } from '../../permissions/rbac';
   import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
-  import { normalizeIndianMobile, acquisitionChannelForLead } from '../../services/customerIdentity';
+  import { normalizeIndianMobile } from '../../services/customerIdentity';
   import CrmWorkspaceNav from './components/CrmWorkspaceNav.svelte';
   import PostSaleTasks from './components/PostSaleTasks.svelte';
 
@@ -21,7 +21,7 @@
     customerType: 'retail' | 'b2b' | 'online'; interest: string; source: Source;
     stage: Stage; priority: 'low' | 'normal' | 'high'; assignedTo: string;
     followUpDate: string; estimatedValue: number; notes: string;
-    customerId: string; lostReason: string; campaignId?:string; campaignCode?:string; campaignName?:string; utmSource:string; utmMedium:string; utmCampaign:string; utmContent:string; utmTerm:string; convertedAt?: unknown; convertedBy?: string; lostAt?: unknown; lostBy?: string; callCount?: number; lastCallOutcome?: string; lastContactAt?: unknown; createdAt?: unknown; updatedAt?: unknown;
+    customerId: string; lostReason: string; latestInvoiceNo?: string; convertedInvoiceNos?: string[]; campaignId?:string; campaignCode?:string; campaignName?:string; utmSource:string; utmMedium:string; utmCampaign:string; utmContent:string; utmTerm:string; convertedAt?: unknown; convertedBy?: string; lostAt?: unknown; lostBy?: string; callCount?: number; lastCallOutcome?: string; lastContactAt?: unknown; createdAt?: unknown; updatedAt?: unknown;
   };
   type LeadForm = Omit<Lead, 'id' | 'leadNo' | 'createdAt' | 'updatedAt'>;
   type CustomerOption = { id: string; name: string; mobile: string };
@@ -523,7 +523,7 @@
       priority: d.priority === 'high' || d.priority === 'low' ? d.priority : 'normal',
       assignedTo: String(d.assignedTo ?? ''), assignedToUid: String(d.assignedToUid ?? ''), followUpDate: String(d.followUpDate ?? ''),
       estimatedValue: Math.max(0, Number(d.estimatedValue ?? 0)), notes: String(d.notes ?? ''),
-      customerId: String(d.customerId ?? ''), lostReason: String(d.lostReason ?? ''), convertedAt:d.convertedAt, convertedBy:String(d.convertedBy ?? ''), lostAt:d.lostAt, lostBy:String(d.lostBy ?? ''), callCount: Math.max(0, Number(d.callCount ?? 0)), lastCallOutcome: String(d.lastCallOutcome ?? ''), lastContactAt: d.lastContactAt, campaignId:String(d.campaignId ?? ''), campaignCode:String(d.campaignCode ?? ''), campaignName:String(d.campaignName ?? ''), utmSource:String(d.utmSource ?? ''), utmMedium:String(d.utmMedium ?? ''), utmCampaign:String(d.utmCampaign ?? ''), utmContent:String(d.utmContent ?? ''), utmTerm:String(d.utmTerm ?? ''), createdAt: d.createdAt, updatedAt: d.updatedAt
+      customerId: String(d.customerId ?? ''), lostReason: String(d.lostReason ?? ''), convertedAt:d.convertedAt, convertedBy:String(d.convertedBy ?? ''), latestInvoiceNo:String(d.latestInvoiceNo ?? ''), convertedInvoiceNos:Array.isArray(d.convertedInvoiceNos) ? d.convertedInvoiceNos.map(String) : [], lostAt:d.lostAt, lostBy:String(d.lostBy ?? ''), callCount: Math.max(0, Number(d.callCount ?? 0)), lastCallOutcome: String(d.lastCallOutcome ?? ''), lastContactAt: d.lastContactAt, campaignId:String(d.campaignId ?? ''), campaignCode:String(d.campaignCode ?? ''), campaignName:String(d.campaignName ?? ''), utmSource:String(d.utmSource ?? ''), utmMedium:String(d.utmMedium ?? ''), utmCampaign:String(d.utmCampaign ?? ''), utmContent:String(d.utmContent ?? ''), utmTerm:String(d.utmTerm ?? ''), createdAt: d.createdAt, updatedAt: d.updatedAt
     };
   }
 
@@ -836,6 +836,7 @@
   async function saveLead() {
     if (!db || !uid || !authorized) return;
     const name=form.name.trim(); const mobile=normalizeIndianMobile(form.mobile); const alternateMobile=form.alternateMobile.trim()?normalizeIndianMobile(form.alternateMobile):'';
+    const existingLead = editingId ? leads.find(l=>l.id===editingId) : undefined;
     if (!name) { error='Enter the lead/customer name.'; return; }
     if (mobile.length !== 10) { error='Enter a valid 10-digit Indian mobile number.'; return; }
     if (alternateMobile && alternateMobile.length !== 10) { error='Alternate mobile must be a valid 10-digit number.'; return; }
@@ -844,6 +845,9 @@
     if (form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) { error='Enter a valid email address.'; return; }
     if (!Number.isFinite(Number(form.estimatedValue)) || Number(form.estimatedValue)<0) { error='Lead value cannot be negative.'; return; }
     if (form.stage === 'lost' && !form.lostReason.trim()) { error='Select or enter a reason before marking this lead as lost.'; return; }
+    if (form.stage === 'converted' && existingLead?.stage !== 'converted') { error='A lead can only be marked Converted after a successful POS invoice. Open the lead details and use Create POS / online bill.'; return; }
+    if (existingLead?.stage === 'converted' && form.stage !== 'converted') { error='A converted lead cannot be reopened. Create a new lead for a new sales opportunity.'; return; }
+    if (existingLead?.stage === 'converted' && normalizeIndianMobile(existingLead.mobile) !== mobile) { error='The mobile number on a converted lead is linked to its completed invoice and cannot be changed here.'; return; }
     if (form.followUpDate && form.followUpDate < today() && form.stage !== 'converted' && form.stage !== 'lost') { error='Follow-up date cannot be in the past. Update the date or close the lead.'; return; }
     saving=true; error=''; success='';
     try {
@@ -872,17 +876,14 @@
         }).join(', ');
         throw new Error(`A lead already uses the primary or alternate mobile number${refs ? ` (${refs})` : ''}. Review the existing record instead of creating a duplicate.`);
       }
-      const existingLead = editingId ? leads.find(l=>l.id===editingId) : undefined;
-      const enteredConverted = form.stage === 'converted' && existingLead?.stage !== 'converted';
       const enteredLost = form.stage === 'lost' && existingLead?.stage !== 'lost';
       const selectedCampaign = campaignOptions.find(c=>c.id===form.campaignId);
       // Firestore rejects undefined values. Older/legacy lead documents may not
       // contain conversion/loss audit fields; mapLead intentionally keeps those
       // optional fields undefined when absent. Omit only undefined properties so
       // existing audit values remain untouched by unrelated lead edits.
-      const rawPayload = { ...form, campaignId:selectedCampaign?.id ?? '', campaignCode:selectedCampaign?.campaignCode ?? '', campaignName:selectedCampaign?.name ?? '', utmSource:form.utmSource.trim(), utmMedium:form.utmMedium.trim(), utmCampaign:form.utmCampaign.trim(), utmContent:form.utmContent.trim(), utmTerm:form.utmTerm.trim(), name, mobile, alternateMobile, pincode:digits(form.pincode).slice(0,6), postOffice:form.postOffice.trim(), email:form.email.trim(), interest:form.interest.trim(), assignedTo:!editingId && defaultLeadAssignmentEnabled ? defaultLeadAssignmentName : form.assignedTo.trim(), assignedToUid:!editingId && defaultLeadAssignmentEnabled ? defaultLeadAssignmentUid : (form.assignedToUid?.trim() || uid), notes:form.notes.trim(), lostReason:form.stage === 'lost' ? form.lostReason.trim() : '', estimatedValue:Number(form.estimatedValue), ...(enteredConverted ? {convertedAt:serverTimestamp(),convertedBy:uid} : {}), ...(enteredLost ? {lostAt:serverTimestamp(),lostBy:uid} : {}), updatedAt:serverTimestamp(), updatedBy:uid };
+      const rawPayload = { ...form, campaignId:selectedCampaign?.id ?? '', campaignCode:selectedCampaign?.campaignCode ?? '', campaignName:selectedCampaign?.name ?? '', utmSource:form.utmSource.trim(), utmMedium:form.utmMedium.trim(), utmCampaign:form.utmCampaign.trim(), utmContent:form.utmContent.trim(), utmTerm:form.utmTerm.trim(), name, mobile, alternateMobile, pincode:digits(form.pincode).slice(0,6), postOffice:form.postOffice.trim(), email:form.email.trim(), interest:form.interest.trim(), assignedTo:!editingId && defaultLeadAssignmentEnabled ? defaultLeadAssignmentName : form.assignedTo.trim(), assignedToUid:!editingId && defaultLeadAssignmentEnabled ? defaultLeadAssignmentUid : (form.assignedToUid?.trim() || uid), notes:form.notes.trim(), lostReason:form.stage === 'lost' ? form.lostReason.trim() : '', estimatedValue:Number(form.estimatedValue), ...(enteredLost ? {lostAt:serverTimestamp(),lostBy:uid} : {}), updatedAt:serverTimestamp(), updatedBy:uid };
       const payload = Object.fromEntries(Object.entries(rawPayload).filter(([, value]) => value !== undefined)) as DocumentData;
-      const leadForLinking: Lead = { ...form, id:editingId || 'pending', leadNo:editingId ? (leads.find(l=>l.id===editingId)?.leadNo ?? '') : 'CRM', name, mobile, email:form.email.trim(), createdAt:undefined, updatedAt:undefined };
       // Link a lead to an existing customer as soon as the mobile matches.
       // Do not create a permanent customer until the lead is actually converted.
       const matchedCustomerId = await findCustomerIdByMobile(mobile);
@@ -890,13 +891,16 @@
       if (matchedCustomerId) payload.customerId = matchedCustomerId;
       else if (manuallySelectedCustomer) payload.customerId = manuallySelectedCustomer.id;
       else payload.customerId = '';
-      if (form.stage === 'converted' && editingId) {
-        payload.customerId = await ensureCustomerForLead(leadForLinking, payload);
-        success='Lead converted and linked to Customer Master.';
+      if (existingLead?.stage === 'converted') {
+        const resolvedCustomerId = matchedCustomerId || manuallySelectedCustomer?.id || '';
+        if (existingLead.customerId && resolvedCustomerId && existingLead.customerId !== resolvedCustomerId) {
+          throw new Error('This converted lead is linked to a different Customer Master record. Resolve the customer identity before editing.');
+        }
+        payload.customerId = existingLead.customerId || resolvedCustomerId;
       }
       if (editingId) {
-        if (form.stage !== 'converted') await updateDoc(doc(db,'leads',editingId),payload);
-        success ||= 'Lead updated.';
+        await updateDoc(doc(db,'leads',editingId),payload);
+        success = existingLead?.stage === 'converted' ? 'Converted lead details updated.' : 'Lead updated.';
       } else {
         // Permanent, transaction-safe lead sequence. This reuses the existing
         // invoiceSequences collection; no new collection or lead document IDs
@@ -920,13 +924,7 @@
           return next;
         });
         const leadNo=`LD-${String(allocatedNumber).padStart(6,'0')}`;
-        const createPayload = form.stage === 'converted'
-          ? Object.fromEntries(Object.entries({...payload,stage:'new'}).filter(([key]) => !['convertedAt','convertedBy','customerId'].includes(key))) as DocumentData
-          : payload;
-        const ref=await addDoc(collection(db,'leads'),{...createPayload,leadNo,createdAt:serverTimestamp(),createdBy:uid});
-        if (form.stage === 'converted') {
-          await ensureCustomerForLead({ ...leadForLinking, id:ref.id, leadNo }, payload);
-        }
+        const ref=await addDoc(collection(db,'leads'),{...payload,leadNo,createdAt:serverTimestamp(),createdBy:uid});
         leads=[mapLead(ref.id,{...payload,leadNo}),...leads];
         success=`Lead ${leadNo} created.`;
       }
@@ -955,90 +953,23 @@
     return deterministic.exists() ? deterministic.id : '';
   }
 
-  async function ensureCustomerForLead(lead: Lead, leadPatch: DocumentData = {}): Promise<string> {
-    if (!db) throw new Error('Firebase is not configured.');
-    const mobile = normalizeIndianMobile(lead.mobile);
-    if (mobile.length !== 10) throw new Error('A valid 10-digit mobile number is required to convert a lead.');
-    if (!lead.id || lead.id === 'pending') throw new Error('Save the lead before converting it.');
-    const channel = acquisitionChannelForLead(lead.source, lead.customerType);
-    // Resolve legacy customer IDs outside the transaction, then re-read every
-    // candidate inside it. The transaction commits Customer Master + lead link
-    // together, so a lead cannot be marked converted without its customer link.
-    const existingId = await findCustomerIdByMobile(mobile);
-    const canonicalRef = doc(db,'customers',`mobile_${mobile}`);
-    const matchedRef = existingId && existingId !== canonicalRef.id ? doc(db,'customers',existingId) : null;
-    const leadRef = doc(db,'leads',lead.id);
-    let resolvedCustomerId = canonicalRef.id;
-    await runTransaction(db,async tx=>{
-      const leadSnap = await tx.get(leadRef);
-      const canonicalSnap = await tx.get(canonicalRef);
-      const matchedSnap = matchedRef ? await tx.get(matchedRef) : null;
-      if (!leadSnap.exists()) throw new Error('Lead no longer exists. Refresh the CRM and try again.');
-      if (canonicalSnap.exists() && matchedSnap?.exists()) {
-        throw new Error('Two Customer Master records match this mobile number. Resolve the duplicate records before conversion.');
-      }
-      const customerRef = matchedSnap?.exists() && matchedRef ? matchedRef : canonicalRef;
-      const customerSnap = customerRef.id === canonicalRef.id ? canonicalSnap : matchedSnap!;
-      resolvedCustomerId = customerRef.id;
-      const currentLead = leadSnap.data();
-      if (String(currentLead.customerId ?? '') && String(currentLead.customerId) !== customerRef.id) {
-        throw new Error('This lead is already linked to a different Customer Master record. Review the identity link before converting.');
-      }
-      if (customerSnap.exists()) {
-        const data=customerSnap.data();
-        const storedMobile = normalizeIndianMobile(data.mobileNormalized || data.mobile);
-        if (storedMobile && storedMobile !== mobile) {
-          throw new Error('The matched Customer Master record has a different mobile number. Conversion stopped to protect customer identity.');
-        }
-        const patch:DocumentData={
-          linkedLeadIds:arrayUnion(lead.id),lastLeadId:lead.id,lastLeadSource:lead.source,
-          updatedAt:serverTimestamp(),updatedBy:uid
-        };
-        if(!String(data.acquisitionChannel??data.acquisitionSource??'').trim()){
-          patch.acquisitionChannel=channel;patch.acquisitionSource=`crm_lead:${lead.source}`;
-        }
-        if(!String(data.name??'').trim()&&lead.name)patch.name=lead.name;
-        if(!String(data.mobileNormalized??'').trim())patch.mobileNormalized=mobile;
-        if(!String(data.email??'').trim()&&lead.email)patch.email=lead.email;
-        if(!String(data.shippingAddress??'').trim()&&lead.address)patch.shippingAddress=lead.address;
-        if(!String(data.city??'').trim()&&lead.city)patch.city=lead.city;
-        if(!String(data.state??'').trim()&&lead.state)patch.state=lead.state;
-        if(!String(data.pincode??'').trim()&&lead.pincode)patch.pincode=lead.pincode;
-        tx.update(customerRef,patch);
-      } else {
-        tx.set(customerRef,{
-          name:lead.name,mobile,mobileNormalized:mobile,alternateMobile:lead.alternateMobile||'',type:lead.customerType,
-          email:lead.email,gstin:'',billingAddress:'',shippingAddress:lead.address||'',city:lead.city||'',
-          state:lead.state||'',stateCode:'',pincode:lead.pincode||'',postOffice:lead.postOffice||'',notes:`Converted from CRM lead ${lead.leadNo}.`,
-          status:'active',acquisitionChannel:channel,acquisitionSource:`crm_lead:${lead.source}`,
-          linkedLeadIds:[lead.id],sourceLeadId:lead.id,sourceLeadIds:[lead.id],lastLeadId:lead.id,lastLeadSource:lead.source,
-          lastPurchaseChannel:'',totalOrders:0,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid
-        });
-      }
-      tx.update(leadRef,{
-        ...leadPatch,stage:'converted',customerId:customerRef.id,
-        ...(currentLead.stage === 'converted' && currentLead.convertedAt && currentLead.convertedBy ? {} : {convertedAt:serverTimestamp(),convertedBy:uid}),
-        updatedAt:serverTimestamp(),updatedBy:uid
-      });
-    });
-    return resolvedCustomerId;
-  }
-
   async function quickStage(l: Lead, stage: Stage) {
     if (!db || !uid || updatingLeadStage) return;
+    if (l.stage === 'converted' && stage !== 'converted') { error='A converted lead cannot be reopened. Create a new lead for a new sales opportunity.'; return; }
     if (stage === 'lost') { openEdit(l); form.stage='lost'; error='Add a lost reason before saving this lead as lost.'; return; }
+    if (stage === 'converted' && l.stage !== 'converted') {
+      createImmediateBill(l);
+      success=`Opening POS for ${l.leadNo}. The lead will be marked Converted only after the invoice is saved.`;
+      return;
+    }
     if (stage === l.stage) return;
     error=''; success=''; updatingLeadStage=true;
     try {
-      let customerId = l.customerId;
-      const stageAudit = stage === 'converted' && l.stage !== 'converted' ? {convertedAt:serverTimestamp(),convertedBy:uid} : {};
-      if (stage === 'converted') customerId = await ensureCustomerForLead(l);
-      else await updateDoc(doc(db,'leads',l.id),{stage,updatedAt:serverTimestamp(),updatedBy:uid});
-      const updatedLead = {...l,stage,customerId,...(stageAudit as object)} as Lead;
+      await updateDoc(doc(db,'leads',l.id),{stage,updatedAt:serverTimestamp(),updatedBy:uid});
+      const updatedLead = {...l,stage} as Lead;
       leads=leads.map(x=>x.id===l.id?updatedLead:x);
       if (selectedLead?.id === l.id) selectedLead=updatedLead;
-      success=stage === 'converted' ? `${l.name} converted and linked to Customer Master.` : `${l.name} moved to ${stageName(stage)}.`;
-      if (stage === 'converted') await load();
+      success=`${l.name} moved to ${stageName(stage)}.`;
       if (selectedLead?.id === l.id) await loadLeadTimeline(selectedLead);
     } catch(e) { error=e instanceof Error?e.message:'Unable to update lead stage.'; }
     finally { updatingLeadStage=false; }
@@ -1664,6 +1595,8 @@ Reason: ${reason}`;
     if (!bulkCorrectionFields.length) { error = 'Select at least one field to correct.'; return; }
     if (bulkCorrectionReason.trim().length < 3) { error = 'Enter a correction reason (at least 3 characters).'; return; }
     if (bulkCorrectionTargets.length > 200) { error = 'A maximum of 200 leads can be corrected per operation.'; return; }
+    if (bulkCorrectionStageEnabled && bulkCorrectionTargets.some(lead => lead.stage === 'converted' && bulkCorrectionStage !== 'converted')) { error = 'Converted leads cannot be reopened through bulk correction. Create a new lead for a new sales opportunity.'; return; }
+    if (bulkCorrectionStageEnabled && bulkCorrectionStage === 'converted' && bulkCorrectionTargets.some(lead => lead.stage !== 'converted')) { error = 'A lead can only become Converted after a successful POS invoice.'; return; }
     bulkCorrectionPreviewed = true;
     error = '';
   }
@@ -1756,6 +1689,8 @@ Reason: ${reason}`;
   }
 
   function createImmediateBill(l: Lead) {
+    if (l.stage === 'converted') { error=`${l.leadNo} is already converted${l.latestInvoiceNo ? ` (${l.latestInvoiceNo})` : ''}. Duplicate billing is blocked.`; return; }
+    if (l.stage === 'lost') { error='A Lost lead cannot be billed. Create a new lead for a new sales opportunity.'; return; }
     window.dispatchEvent(new CustomEvent('wellwith:crm-immediate-bill', { detail: {
       leadId: l.id, leadNo: l.leadNo, assignedToUid: l.assignedToUid, assignedToName: l.assignedTo, campaignId:l.campaignId ?? '', campaignCode:l.campaignCode ?? '', campaignName:l.campaignName ?? '', customerId: l.customerId, name: l.name, mobile: l.mobile, alternateMobile:l.alternateMobile,
       email: l.email, customerType: l.customerType, source: l.source, interest: l.interest,
@@ -1826,16 +1761,16 @@ Reason: ${reason}`;
     <div class="crm-detail-layout">
       <div class="crm-detail-main-column">
         <div class="crm-detail-grid">
-          <article class="panel crm-detail-section"><h3>Lead information</h3><dl><div><dt>Lead number</dt><dd>{selectedLead.leadNo}</dd></div><div><dt>Interest</dt><dd>{selectedLead.interest || 'Not recorded'}</dd></div><div><dt>Source</dt><dd>{selectedLead.source}</dd></div><div><dt>Customer type</dt><dd>{selectedLead.customerType.toUpperCase()}</dd></div><div><dt>Priority</dt><dd>{selectedLead.priority.toUpperCase()}</dd></div><div><dt>Lead value</dt><dd>{money(selectedLead.estimatedValue)}</dd></div><div><dt>Assigned telecaller</dt><dd>{selectedLead.assignedTo || 'Unassigned'}</dd></div><div><dt>Call attempts</dt><dd>{selectedLead.callCount || 0}{selectedLead.lastCallOutcome ? ` · ${selectedLead.lastCallOutcome.replaceAll('_',' ')}` : ''}</dd></div><div><dt>Created</dt><dd>{formatTimestamp(selectedLead.createdAt)}</dd></div><div><dt>Last contact</dt><dd>{formatTimestamp(selectedLead.lastContactAt)}</dd></div></dl></article>
+          <article class="panel crm-detail-section"><h3>Lead information</h3><dl><div><dt>Lead number</dt><dd>{selectedLead.leadNo}</dd></div><div><dt>Interest</dt><dd>{selectedLead.interest || 'Not recorded'}</dd></div><div><dt>Source</dt><dd>{selectedLead.source}</dd></div><div><dt>Customer type</dt><dd>{selectedLead.customerType.toUpperCase()}</dd></div><div><dt>Priority</dt><dd>{selectedLead.priority.toUpperCase()}</dd></div><div><dt>Lead value</dt><dd>{money(selectedLead.estimatedValue)}</dd></div>{#if selectedLead.latestInvoiceNo}<div><dt>Latest POS invoice</dt><dd>{selectedLead.latestInvoiceNo}</dd></div>{/if}<div><dt>Assigned telecaller</dt><dd>{selectedLead.assignedTo || 'Unassigned'}</dd></div><div><dt>Call attempts</dt><dd>{selectedLead.callCount || 0}{selectedLead.lastCallOutcome ? ` · ${selectedLead.lastCallOutcome.replaceAll('_',' ')}` : ''}</dd></div><div><dt>Created</dt><dd>{formatTimestamp(selectedLead.createdAt)}</dd></div><div><dt>Last contact</dt><dd>{formatTimestamp(selectedLead.lastContactAt)}</dd></div></dl></article>
           <article class="panel crm-detail-section"><h3>Address & contact</h3><p>{selectedLead.address || 'Address not recorded'}</p><p>{[selectedLead.city,selectedLead.state,selectedLead.pincode].filter(Boolean).join(', ') || 'Location not recorded'}</p>{#if selectedLead.postOffice}<p>Post office: {selectedLead.postOffice}</p>{/if}{#if selectedLead.alternateMobile}<p>Alternate: {selectedLead.alternateMobile}</p>{/if}</article>
           <article class="panel crm-detail-section crm-detail-context"><h3>Customer context</h3><p>{selectedLead.notes || 'No customer notes recorded.'}</p>{#if selectedLead.lostReason}<p>Lost reason: {selectedLead.lostReason.replaceAll('_',' ')}</p>{/if}</article>
         </div>
-        <section class="panel crm-detail-tools"><div class="crm-detail-tools-head"><div><p class="eyebrow">WORKSPACE ACTIONS</p><h3>Lead actions</h3></div><div class="row-actions"><button class="secondary" onclick={()=>openEdit(selectedLead!)}>Edit lead</button>{#if userRole === 'super_admin'}<button class="secondary crm-delete-lead-button" onclick={()=>requestLeadDeletion(selectedLead!)}>Delete lead</button>{/if}</div></div><div class="crm-detail-tool-grid"><button class="secondary" onclick={()=>openCallHistory(selectedLead!)}>Call history</button><button class="secondary" onclick={()=>openInternalNotes(selectedLead!)}>Internal notes</button>{#if isManagerView}<button class="secondary" onclick={()=>openAssignmentHistory(selectedLead!)}>Assignment history</button><button class="secondary" onclick={()=>reassignLead(selectedLead!)}>Reassign telecaller</button>{/if}<button class="secondary" onclick={()=>createImmediateBill(selectedLead!)}>Create POS / online bill</button><button class="secondary" onclick={()=>copyLeadMobile(selectedLead!.mobile)}>Copy mobile number</button></div></section>
+        <section class="panel crm-detail-tools"><div class="crm-detail-tools-head"><div><p class="eyebrow">WORKSPACE ACTIONS</p><h3>Lead actions</h3></div><div class="row-actions"><button class="secondary" onclick={()=>openEdit(selectedLead!)}>Edit lead</button>{#if userRole === 'super_admin'}<button class="secondary crm-delete-lead-button" onclick={()=>requestLeadDeletion(selectedLead!)}>Delete lead</button>{/if}</div></div><div class="crm-detail-tool-grid"><button class="secondary" onclick={()=>openCallHistory(selectedLead!)}>Call history</button><button class="secondary" onclick={()=>openInternalNotes(selectedLead!)}>Internal notes</button>{#if isManagerView}<button class="secondary" onclick={()=>openAssignmentHistory(selectedLead!)}>Assignment history</button><button class="secondary" onclick={()=>reassignLead(selectedLead!)}>Reassign telecaller</button>{/if}{#if selectedLead.stage !== 'converted' && selectedLead.stage !== 'lost'}<button class="secondary" onclick={()=>createImmediateBill(selectedLead!)}>Create POS / online bill</button>{:else if selectedLead.stage === 'converted'}<span class="muted">Converted · {selectedLead.latestInvoiceNo || 'POS invoice linked'}</span>{/if}<button class="secondary" onclick={()=>copyLeadMobile(selectedLead!.mobile)}>Copy mobile number</button></div></section>
         <section class="panel crm-detail-timeline"><div class="crm-detail-timeline-head"><div><p class="eyebrow">RECENT HISTORY</p><h3>Activity timeline</h3></div><button class="text-button" onclick={()=>loadLeadTimeline(selectedLead!)} disabled={leadTimelineLoading}>↻ Refresh</button></div>
           {#if leadTimelineLoading}<p class="muted">Loading recorded activity…</p>{:else if leadTimelineError}<p class="message error">{leadTimelineError}</p>{:else if !leadTimeline.length}<p class="muted">No recorded calls, notes or assignment changes are available for this lead yet.</p>{:else}<ol class="crm-timeline-list">{#each leadTimeline as item (item.id + item.kind)}<li class={`crm-timeline-item ${item.kind}`}><span class="crm-timeline-marker"></span><div><div class="crm-timeline-row"><strong>{item.title}</strong><time>{formatTimestamp(item.createdAt)}</time></div>{#if item.detail}<p>{item.detail}</p>{/if}<small>{item.actor ? `By ${item.actor}` : 'Recorded activity'}</small></div></li>{/each}</ol>{/if}
         </section>
       </div>
-      <aside class="panel crm-detail-followup-panel"><p class="eyebrow">PIPELINE CONTROL</p><h3>Follow-up & status</h3><div class="crm-detail-followup"><strong>{selectedLead.followUpDate || 'No follow-up scheduled'}</strong><span class:overdue={selectedLead.followUpDate && selectedLead.followUpDate < today() && !['converted','lost'].includes(selectedLead.stage)}>{selectedLead.followUpDate && selectedLead.followUpDate < today() && !['converted','lost'].includes(selectedLead.stage) ? 'Overdue' : selectedLead.followUpDate===today() ? 'Due today' : 'Next follow-up'}</span></div><label class="crm-detail-stage">Lead stage<select value={selectedLead.stage} disabled={updatingLeadStage} aria-label="Update lead stage" onchange={(e)=>quickStage(selectedLead!, (e.currentTarget as HTMLSelectElement).value as Stage)}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted</option><option value="lost">Lost</option></select>{#if updatingLeadStage}<small class="crm-stage-saving" role="status">Saving stage…</small>{/if}</label><button class="primary crm-followup-cta" onclick={()=>openCallLog(selectedLead!)}>Schedule / update follow-up</button><div class="crm-followup-divider"></div><div class="crm-followup-fact"><span>Current stage</span><strong>{stageName(selectedLead.stage)}</strong></div><div class="crm-followup-fact"><span>Assigned to</span><strong>{selectedLead.assignedTo || 'Unassigned'}</strong></div><div class="crm-followup-fact"><span>Last call outcome</span><strong>{selectedLead.lastCallOutcome ? selectedLead.lastCallOutcome.replaceAll('_',' ') : 'Not recorded'}</strong></div><div class="crm-followup-fact"><span>Call attempts</span><strong>{selectedLead.callCount || 0}</strong></div></aside>
+      <aside class="panel crm-detail-followup-panel"><p class="eyebrow">PIPELINE CONTROL</p><h3>Follow-up & status</h3><div class="crm-detail-followup"><strong>{selectedLead.followUpDate || 'No follow-up scheduled'}</strong><span class:overdue={selectedLead.followUpDate && selectedLead.followUpDate < today() && !['converted','lost'].includes(selectedLead.stage)}>{selectedLead.followUpDate && selectedLead.followUpDate < today() && !['converted','lost'].includes(selectedLead.stage) ? 'Overdue' : selectedLead.followUpDate===today() ? 'Due today' : 'Next follow-up'}</span></div><label class="crm-detail-stage">Lead stage<select value={selectedLead.stage} disabled={updatingLeadStage || selectedLead.stage === 'converted'} aria-label="Update lead stage" onchange={(e)=>quickStage(selectedLead!, (e.currentTarget as HTMLSelectElement).value as Stage)}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted · complete POS invoice</option><option value="lost">Lost</option></select>{#if updatingLeadStage}<small class="crm-stage-saving" role="status">Saving stage…</small>{/if}</label><button class="primary crm-followup-cta" onclick={()=>openCallLog(selectedLead!)}>Schedule / update follow-up</button><div class="crm-followup-divider"></div><div class="crm-followup-fact"><span>Current stage</span><strong>{stageName(selectedLead.stage)}</strong></div><div class="crm-followup-fact"><span>Assigned to</span><strong>{selectedLead.assignedTo || 'Unassigned'}</strong></div><div class="crm-followup-fact"><span>Last call outcome</span><strong>{selectedLead.lastCallOutcome ? selectedLead.lastCallOutcome.replaceAll('_',' ') : 'Not recorded'}</strong></div><div class="crm-followup-fact"><span>Call attempts</span><strong>{selectedLead.callCount || 0}</strong></div></aside>
     </div>
   </section>
 {/if}
@@ -2196,7 +2131,7 @@ Reason: ${reason}`;
           <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionSourceEnabled}/> Correct lead source</span><select bind:value={bulkCorrectionSource} disabled={!bulkCorrectionSourceEnabled}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>
           <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionPriorityEnabled}/> Correct priority</span><select bind:value={bulkCorrectionPriority} disabled={!bulkCorrectionPriorityEnabled}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
           <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionFollowUpEnabled}/> Correct follow-up date</span><input type="date" bind:value={bulkCorrectionFollowUpDate} disabled={!bulkCorrectionFollowUpEnabled}/><small class="muted">Leave the date empty to clear the follow-up date.</small></label>
-          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionStageEnabled}/> Correct lead stage</span><select bind:value={bulkCorrectionStage} disabled={!bulkCorrectionStageEnabled}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted</option><option value="lost">Lost</option></select></label>
+          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionStageEnabled}/> Correct lead stage</span><select bind:value={bulkCorrectionStage} disabled={!bulkCorrectionStageEnabled}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="lost">Lost</option></select><small class="muted">Converted is recorded automatically after a successful POS invoice.</small></label>
           <label class="wide">Reason for correction <em>Required</em><textarea bind:value={bulkCorrectionReason} rows="3" maxlength="500" placeholder="Explain why these lead records need correction…"></textarea></label>
         </div>
         <p class="kpi-note">Maximum 200 leads. Preview is required. Each changed lead receives its own immutable audit record. A Lost-stage correction requires an existing lost reason.</p>
@@ -2352,7 +2287,7 @@ Reason: ${reason}`;
         </div></section>
         <section class="form-section"><div class="section-title"><span class="section-icon">03</span><div><h3>Lead qualification</h3><p>Track the enquiry and next action.</p></div></div><div class="form-grid">
           <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<select bind:value={form.source}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>{#if userRole !== 'telecaller'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
-          <label>Pipeline stage<select bind:value={form.stage}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted</option><option value="lost">Lost</option></select></label><label>Priority<select bind:value={form.priority}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
+          <label>Pipeline stage<select bind:value={form.stage} disabled={editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<option value="converted" disabled>Converted · POS invoice linked</option>{/if}<option value="lost">Lost</option></select>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<small>Conversion is locked to the completed POS invoice.</small>{/if}</label><label>Priority<select bind:value={form.priority}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
           {#if form.stage === 'lost'}<label>Reason for lost <em>Required</em><select bind:value={form.lostReason}><option value="">Select reason</option><option value="price">Price concern</option><option value="not_interested">Not interested</option><option value="competitor">Purchased competitor product</option><option value="no_response">Unable to reach</option><option value="invalid">Invalid enquiry</option><option value="other">Other</option></select></label>{/if}<label>Follow-up date<input type="date" bind:value={form.followUpDate} min={today()}/></label><label>Estimated order value <span class="input-prefix"><b>₹</b><input type="number" min="0" step="1" bind:value={form.estimatedValue} placeholder="0"/></span></label>
           <label>Assigned telecaller<input bind:value={form.assignedTo} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
         </div></section>

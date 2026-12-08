@@ -1921,41 +1921,58 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             const invoiceNos = Array.isArray(previous.convertedInvoiceNos) ? previous.convertedInvoiceNos.map(String) : [];
             const alreadyCounted = invoiceNos.includes(invoiceNo);
             const previousValue = Number(previous.estimatedValue ?? 0);
-            tx.set(exhibitionLeadRef, {
-              leadNo,
-              name: customerName.trim(),
-              mobile: normalizedLeadMobile,
-              alternateMobile: customerAlternateMobile.trim(),
-              email: previous.email ?? '',
-              address: previous.address ?? '',
-              city: previous.city ?? '',
-              state: previous.state ?? '',
-              pincode: previous.pincode ?? '',
-              postOffice: previous.postOffice ?? '',
-              customerType: 'retail',
-              interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
-              source: 'Exhibition',
-              stage: 'converted',
-              priority: previous.priority ?? 'normal',
-              assignedTo: previous.assignedTo ?? (auth!.currentUser!.displayName || 'Exhibition Team'),
-              assignedToUid: previous.assignedToUid ?? uid,
-              followUpDate: '',
-              estimatedValue: alreadyCounted ? previousValue : previousValue + subtotal,
-              notes: `Exhibition customer converted. Event: ${exhibition.name}; Venue: ${exhibition.venue}.`,
-              customerId: resolvedCustomerId,
-              exhibitionId: exhibition.id ?? '',
-              exhibitionName: exhibition.name,
-              exhibitionVenue: exhibition.venue,
-              exhibitionCity: exhibition.city,
-              latestInvoiceNo: invoiceNo,
-              convertedInvoiceNos: alreadyCounted ? invoiceNos : [...invoiceNos, invoiceNo],
-              convertedAt: previous.convertedAt ?? serverTimestamp(),
-              convertedBy: uid,
-              createdAt: previous.createdAt ?? serverTimestamp(),
-              createdBy: previous.createdBy ?? uid,
-              updatedAt: serverTimestamp(),
-              updatedBy: uid
-            }, { merge: true });
+            if (existing.exists()) {
+              // Keep the original lead/customer identity intact. A repeat POS
+              // purchase only appends invoice evidence and reconciles value.
+              tx.update(exhibitionLeadRef, {
+                stage: 'converted',
+                estimatedValue: alreadyCounted ? previousValue : previousValue + subtotal,
+                latestInvoiceNo: invoiceNo,
+                latestSaleId: saleRef.id,
+                convertedInvoiceNos: alreadyCounted ? invoiceNos : [...invoiceNos, invoiceNo],
+                convertedAt: previous.convertedAt ?? serverTimestamp(),
+                convertedBy: previous.convertedBy ?? uid,
+                updatedAt: serverTimestamp(),
+                updatedBy: uid
+              });
+            } else {
+              tx.set(exhibitionLeadRef, {
+                leadNo,
+                name: customerName.trim(),
+                mobile: normalizedLeadMobile,
+                alternateMobile: customerAlternateMobile.trim(),
+                email: previous.email ?? '',
+                address: previous.address ?? '',
+                city: previous.city ?? '',
+                state: previous.state ?? '',
+                pincode: previous.pincode ?? '',
+                postOffice: previous.postOffice ?? '',
+                customerType: 'retail',
+                interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
+                source: 'Exhibition',
+                stage: 'converted',
+                priority: previous.priority ?? 'normal',
+                assignedTo: previous.assignedTo ?? (auth!.currentUser!.displayName || 'Exhibition Team'),
+                assignedToUid: previous.assignedToUid ?? uid,
+                followUpDate: '',
+                estimatedValue: alreadyCounted ? previousValue : previousValue + subtotal,
+                notes: `Exhibition customer converted. Event: ${exhibition.name}; Venue: ${exhibition.venue}.`,
+                customerId: resolvedCustomerId,
+                exhibitionId: exhibition.id ?? '',
+                exhibitionName: exhibition.name,
+                exhibitionVenue: exhibition.venue,
+                exhibitionCity: exhibition.city,
+                latestInvoiceNo: invoiceNo,
+                latestSaleId: saleRef.id,
+                convertedInvoiceNos: alreadyCounted ? invoiceNos : [...invoiceNos, invoiceNo],
+                convertedAt: previous.convertedAt ?? serverTimestamp(),
+                convertedBy: uid,
+                createdAt: serverTimestamp(),
+                createdBy: uid,
+                updatedAt: serverTimestamp(),
+                updatedBy: uid
+              });
+            }
           });
           exhibitionLeadMessage = ' CRM lead marked Converted and lead value updated.';
         } catch (leadError) {
