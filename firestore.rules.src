@@ -3522,6 +3522,12 @@ service cloud.firestore {
         && event.actorUid == request.auth.uid;
       }
 
+      function validStaffWalletDispatchCredit() {
+        let dispatch = afterDocDispatchOrders(request.resource.data.sourceId);
+        let event = getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data;
+        return validStaffWalletDispatchCredit();
+      }
+
       allow create: if validStaffWalletDispatchCredit();
       allow update, delete: if false;
     }
