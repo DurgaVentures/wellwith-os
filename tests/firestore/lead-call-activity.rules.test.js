@@ -68,7 +68,7 @@ describe('CRM call activity transaction permissions', () => {
 });
 
 describe('CRM lead conversion permissions', () => {
-  it('allows an assigned telecaller to convert a lead only with a matching Customer Master write in the same batch', async () => {
+  it('rejects manual conversion even when a matching Customer Master record is written', async () => {
     const db = testEnv.authenticatedContext('telecaller_1').firestore();
     const batch = writeBatch(db);
     const customerId = 'mobile_9876543210';
@@ -80,6 +80,34 @@ describe('CRM lead conversion permissions', () => {
     });
     batch.update(doc(db, 'leads', 'lead_1'), {
       stage: 'converted', customerId, convertedAt: serverTimestamp(), convertedBy: 'telecaller_1',
+      updatedAt: serverTimestamp(), updatedBy: 'telecaller_1'
+    });
+    await assertFails(batch.commit());
+  });
+
+  it('allows conversion only when a completed POS invoice is linked to the lead', async () => {
+    const db = testEnv.authenticatedContext('telecaller_1').firestore();
+    const invoiceNo = 'ONL-2026-27/000001';
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, 'sales', 'crm_lead_1'), {
+        invoiceNo, invoiceSequenceId: 'online_2026_27', invoiceSequenceNumber: 1,
+        channel: 'online', status: 'completed', createdBy: 'telecaller_1',
+        sourceLeadId: 'lead_1', sourceLeadAssignedToUid: 'telecaller_1',
+        sourceLeadAssignedToName: 'Telecaller One', customerId: 'mobile_9876543210'
+      });
+    });
+    const batch = writeBatch(db);
+    const customerId = 'mobile_9876543210';
+    batch.set(doc(db, 'customers', customerId), {
+      name: 'Test Customer', mobile: '9876543210', mobileNormalized: '9876543210',
+      status: 'active', acquisitionChannel: 'online', acquisitionSource: 'crm_lead:WhatsApp',
+      linkedLeadIds: ['lead_1'], createdBy: 'telecaller_1', updatedBy: 'telecaller_1',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+    });
+    batch.update(doc(db, 'leads', 'lead_1'), {
+      stage: 'converted', customerId, convertedAt: serverTimestamp(), convertedBy: 'telecaller_1',
+      convertedInvoiceNos: [invoiceNo], latestInvoiceNo: invoiceNo,
       updatedAt: serverTimestamp(), updatedBy: 'telecaller_1'
     });
     await assertSucceeds(batch.commit());
