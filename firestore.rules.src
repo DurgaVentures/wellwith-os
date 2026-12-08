@@ -2303,7 +2303,6 @@ service cloud.firestore {
           ||
 
           // PAYROLL MONTH LOCK — one active run per calendar month
-          // PAYROLL MONTH LOCK — one active run per calendar month
           (
             request.resource.data.recordType == 'payrollMonthLock'
             && recordId == 'payrollMonthLock_' + request.resource.data.month
@@ -2316,8 +2315,6 @@ service cloud.firestore {
             && payrollRunAfter().month == request.resource.data.month
             && payrollRunAfter().runNo == request.resource.data.runNo
           )
-
-          ||
 
           ||
 
@@ -2401,8 +2398,6 @@ service cloud.firestore {
             && payrollRunAfter().recordType == 'payrollRun'
             && payrollRunAfter().month == request.resource.data.month
           )
-
-          ||
 
           ||
 
