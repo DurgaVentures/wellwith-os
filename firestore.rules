@@ -3045,6 +3045,9 @@ service cloud.firestore {
         let saleExists = saleId is string && saleId.size() > 0 && exists(salePath);
         let sale = saleExists ? get(salePath).data : {};
         let invoiceNo = sale.get('invoiceNo', '');
+        let customerId = resource.data.get('customerId', '');
+        let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
+        let customerExists = customerId is string && customerId.size() > 0 && exists(customerPath);
         let rawOldInvoices = resource.data.get('convertedInvoiceNos', []);
         let oldInvoices = rawOldInvoices is list ? rawOldInvoices : [];
         let alreadyCounted = oldInvoices.hasAny([invoiceNo]);
@@ -3055,7 +3058,8 @@ service cloud.firestore {
         return isAllActiveStaff()
           && resource.data.get('source', '') == 'Exhibition'
           && request.resource.data.stage == 'converted'
-          && request.resource.data.customerId == resource.data.get('customerId', '')
+          && request.resource.data.customerId == customerId
+          && customerExists
           && saleExists
           && sale.get('channel', '') == 'exhibition'
           && sale.get('status', '') == 'completed'
