@@ -1404,7 +1404,6 @@ service cloud.firestore {
         && request.resource.data.disposition in ['saleable', 'quarantine']
         && request.resource.data.inventoryMovementId is string
         && request.resource.data.createdBy == request.auth.uid
-        && 
         && dispatch.status == 'returned'
         && dispatch.rtoStatus in ['received', 'inspected', 'closed']
         && dispatch.saleId == request.resource.data.saleId
@@ -1412,21 +1411,17 @@ service cloud.firestore {
         && (request.resource.data.disposition != 'saleable'
           || (dispatch.rtoStockDisposition == 'restock_after_check'
             && request.resource.data.condition in ['sealed_intact', 'opened_intact']))
-        && 
         && sale.invoiceNo == request.resource.data.invoiceNo
         && sale.channel == 'online'
         && sale.status == 'completed'
-        && 
         && sourceMovement.type == 'sales_out'
         && sourceMovement.referenceNo == request.resource.data.invoiceNo
         && sourceMovement.batchId == request.resource.data.batchId
         && sourceMovement.productId == request.resource.data.productId
-        && 
         && inventoryMovement.type == (request.resource.data.disposition == 'saleable' ? 'customer_return_in' : 'customer_return_quarantine')
         && inventoryMovement.rtoReceiptId == receiptId
         && inventoryMovement.batchId == request.resource.data.batchId
         && inventoryMovement.quantity == request.resource.data.quantity
-        && 
         && progress.lastReceiptId == receiptId
         && progress.lastReceiptQty == request.resource.data.quantity
         && request.resource.data.condition in ['sealed_intact', 'opened_intact', 'damaged', 'missing_items'];
