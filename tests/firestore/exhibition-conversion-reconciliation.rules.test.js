@@ -71,7 +71,6 @@ describe('POS Exhibition invoice-backed lead creation', () => {
   });
 
   it('allows POS to append a repeat Exhibition invoice to the same customer-event lead', async () => {
-    const oldInvoice = 'EX-20261207-0001';
     const nextInvoice = 'EX-20261208-0002';
     await testEnv.withSecurityRulesDisabled(async ctx => {
       const adminDb = ctx.firestore();
