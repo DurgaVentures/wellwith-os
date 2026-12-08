@@ -1687,8 +1687,15 @@ service cloud.firestore {
           && audit.data.reason == request.resource.data.lastEditReason;
       }
 
+      function supplierPaymentAfter(paymentId) {
+        return getAfter(/databases/$(database)/documents/supplierPayments/$(paymentId)).data;
+      }
+
+      function supplierDebitNoteAfter(debitNoteId) {
+        return getAfter(/databases/$(database)/documents/supplierDebitNotes/$(debitNoteId)).data;
+      }
+
       function validSupplierPaymentUpdate() {
-        let payment = getAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId)).data;
         return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'paidAmount', 'balanceDue', 'netBalanceDue', 'paymentStatus',
             'lastPaymentId', 'updatedAt', 'updatedBy'
@@ -1702,13 +1709,13 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastPaymentId is string
           && request.resource.data.updatedBy == request.auth.uid
-          && payment.purchaseInvoiceId == purchaseId
-          && payment.supplierId == resource.data.supplierId
-          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.paidAmount);
+          && existsAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId))
+          && supplierPaymentAfter(request.resource.data.lastPaymentId).purchaseInvoiceId == purchaseId
+          && supplierPaymentAfter(request.resource.data.lastPaymentId).supplierId == resource.data.supplierId
+          && closeTo(supplierPaymentAfter(request.resource.data.lastPaymentId).amount, request.resource.data.paidAmount - resource.data.paidAmount);
       }
 
       function validSupplierDebitNoteUpdate() {
-        let debitNote = getAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId)).data;
         return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'purchaseReturnAmount', 'netBalanceDue', 'lastDebitNoteId',
             'lastPurchaseReturnId', 'updatedAt', 'updatedBy'
@@ -1722,9 +1729,10 @@ service cloud.firestore {
           && request.resource.data.lastDebitNoteId is string
           && request.resource.data.lastPurchaseReturnId is string
           && request.resource.data.updatedBy == request.auth.uid
-          && debitNote.purchaseInvoiceId == purchaseId
-          && debitNote.purchaseReturnId == request.resource.data.lastPurchaseReturnId
-          && closeTo(debitNote.totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
+          && existsAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId))
+          && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseInvoiceId == purchaseId
+          && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseReturnId == request.resource.data.lastPurchaseReturnId
+          && closeTo(supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
       }
 
       allow update: if isInventoryAccountsLeadership()
