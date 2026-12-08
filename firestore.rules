@@ -3004,6 +3004,7 @@ service cloud.firestore {
           && invoiceNo is string && invoiceNo.size() > 0
           && request.resource.data.get('latestInvoiceNo', '') == invoiceNo
           && request.resource.data.get('convertedInvoiceNos', []).hasAny([invoiceNo])
+          && request.resource.data.get('convertedInvoiceNos', []).size() == 1
           && sale.get('createdBy', '') == request.auth.uid
           && request.resource.data.convertedBy == request.auth.uid
           && request.resource.data.convertedAt is timestamp;
@@ -3070,7 +3071,11 @@ service cloud.firestore {
           && request.resource.data.convertedInvoiceNos.hasAll(oldInvoices)
           && request.resource.data.convertedInvoiceNos.size() == (alreadyCounted ? oldInvoices.size() : oldInvoices.size() + 1)
           && sale.get('total', -1) is number
+          && sale.get('total', -1) >= 0
+          && resource.data.get('estimatedValue', -1) is number
           && request.resource.data.estimatedValue == expectedValue
+          && request.resource.data.convertedBy == resource.data.get('convertedBy', request.auth.uid)
+          && request.resource.data.convertedAt is timestamp
           && request.resource.data.updatedBy == request.auth.uid
           && changed.hasOnly(['interest', 'notes', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
       }
