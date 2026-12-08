@@ -13,11 +13,7 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      let profile = signedIn()
-        ? beforeDocUsers(request.auth.uid)
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
+      return hasAnyRole(['super_admin']);
     }
 
     // A missing profile makes the field checks fail closed. Cache the profile
@@ -97,9 +93,7 @@ service cloud.firestore {
       let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
       let control = get(controlPath);
       let handover = get(handoverPath);
-      return exists(controlPath)
-        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && exists(handoverPath)
+      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
         && handover.data.status == 'reviewed'
         && handover.data.closingCash == request.resource.data.openingCash
         && request.resource.data.handoverConfirmed == true
