@@ -386,8 +386,7 @@ service cloud.firestore {
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
         && request.resource.data.lastMovementId is string
-        && existsAfterDocInventoryMovements(request.resource.data.lastMovementId)
-        && stockMovementAfter().batchId == batchId
+                && stockMovementAfter().batchId == batchId
         && stockMovementAfter().createdBy == request.auth.uid
         && (
           (isInventoryLeadership()
@@ -395,8 +394,7 @@ service cloud.firestore {
           || (isAllActiveStaff()
             && stockMovementAfter().type == 'sales_out'
             && request.resource.data.lastSaleId is string
-            && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId))
-            && stockSaleAfter().invoiceNo == stockMovementAfter().referenceNo
+                        && stockSaleAfter().invoiceNo == stockMovementAfter().referenceNo
             && stockSaleAfter().createdBy == request.auth.uid)
           || validInvoiceDeleteReversalBatch(batchId, resource.data.remainingQty, request.resource.data.remainingQty, request.resource.data.status)
         );
@@ -518,10 +516,7 @@ service cloud.firestore {
             && request.resource.data.status == 'active'
             && isManagementTeam()
             && request.resource.data.lastSalesReturnId is string
-            && existsAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)
-            )
-            && salesReturnAfter().batchId == batchId
+                        && salesReturnAfter().batchId == batchId
             && salesReturnAfter().restockStatus == 'restocked'
             && salesReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
             && movementAfter().type == 'customer_return_in'
@@ -535,8 +530,7 @@ service cloud.firestore {
             && request.resource.data.status == 'active'
             && isInventoryLeadership()
             && request.resource.data.lastRtoReceiptId is string
-            && existsAfterDocRtoStockReceipts(request.resource.data.lastRtoReceiptId)
-            && rtoReceiptAfter().batchId == batchId
+                        && rtoReceiptAfter().batchId == batchId
             && rtoReceiptAfter().disposition == 'saleable'
             && rtoReceiptAfter().inventoryMovementId == request.resource.data.lastMovementId
             && rtoReceiptAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
@@ -1396,11 +1390,9 @@ service cloud.firestore {
         && request.resource.data.receivedQty >= request.resource.data.lastReceiptQty
         && request.resource.data.receivedQty <= request.resource.data.sourceQuantity
         && request.resource.data.lastReceiptId is string
-        && existsAfterDocInventoryMovements(sourceMovementId)
-        && afterDocInventoryMovements(sourceMovementId).type == 'sales_out'
+                && afterDocInventoryMovements(sourceMovementId).type == 'sales_out'
         && afterDocInventoryMovements(sourceMovementId).quantity == request.resource.data.sourceQuantity
-        && existsAfterDocRtoStockReceipts(request.resource.data.lastReceiptId)
-        && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
+                && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
@@ -1411,8 +1403,7 @@ service cloud.firestore {
         && request.resource.data.lastReceiptQty is number
         && request.resource.data.lastReceiptQty > 0
         && request.resource.data.lastReceiptId is string
-        && existsAfterDocRtoStockReceipts(request.resource.data.lastReceiptId)
-        && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
+                && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
         && request.resource.data.updatedBy == request.auth.uid;
       allow delete: if false;
     }
@@ -2335,8 +2326,7 @@ service cloud.firestore {
             && request.resource.data.runId is string
             && request.resource.data.runNo is string
             && request.resource.data.createdBy == request.auth.uid
-            && existsAfterDocHrRecords(request.resource.data.runId)
-            && payrollRunAfter().recordType == 'payrollRun'
+                        && payrollRunAfter().recordType == 'payrollRun'
             && payrollRunAfter().month == request.resource.data.month
             && payrollRunAfter().runNo == request.resource.data.runNo
           )
@@ -2460,9 +2450,7 @@ service cloud.firestore {
             && salaryPaymentBefore().runId == request.resource.data.runId
             && closeTo(request.resource.data.amount, salaryPaymentBefore().amount)
             && !exists(/databases/$(database)/documents/hrRecords/$(recordId))
-            && existsAfterDocHrRecords(request.resource.data.payrollEntryId)
-            && existsAfterDocHrRecords(request.resource.data.runId)
-            && payrollEntryAfter().lastPaymentReversalId == recordId
+                                    && payrollEntryAfter().lastPaymentReversalId == recordId
             && payrollRunAfter().lastPaymentReversalId == recordId
             && closeTo(request.resource.data.amount, payrollEntryBefore().get('paidAmount', 0) - payrollEntryAfter().paidAmount)
             && closeTo(request.resource.data.amount, payrollRunBefore().get('paidAmount', 0) - payrollRunAfter().paidAmount)
@@ -2601,8 +2589,7 @@ service cloud.firestore {
           && request.resource.data.lastVoidRecordId is string
           && request.resource.data.lastVoidRecordId == 'payrollVoid_' + resource.data.runId
           && request.resource.data.updatedBy == request.auth.uid
-          && existsAfterDocHrRecords(request.resource.data.lastVoidRecordId)
-          && voidRecordAfter().recordType == 'payrollVoid'
+                    && voidRecordAfter().recordType == 'payrollVoid'
           && voidRecordAfter().runId == resource.data.runId
         )
 
@@ -2622,8 +2609,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId))
           && beforeDocHrRecords(resource.data.lastVoidRecordId).recordType == 'payrollVoid'
           && beforeDocHrRecords(resource.data.lastVoidRecordId).runId == resource.data.runId
-          && existsAfterDocHrRecords(request.resource.data.runId)
-          && payrollRunAfter().recordType == 'payrollRun'
+                    && payrollRunAfter().recordType == 'payrollRun'
           && payrollRunAfter().month == resource.data.month
           && payrollRunAfter().runNo == request.resource.data.runNo
         )
@@ -2690,8 +2676,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['unpaid','partial','paid']
           && request.resource.data.lastPaymentReversalId is string
           && request.resource.data.updatedBy == request.auth.uid
-          && existsAfterDocHrRecords(request.resource.data.lastPaymentReversalId)
-          && paymentReversalAfter().recordType == 'salaryPaymentReversal'
+                    && paymentReversalAfter().recordType == 'salaryPaymentReversal'
           && paymentReversalAfter().payrollEntryId == recordId
           && closeTo(paymentReversalAfter().amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
         )
@@ -2755,8 +2740,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['unpaid','partial','paid']
           && request.resource.data.lastPaymentReversalId is string
           && request.resource.data.updatedBy == request.auth.uid
-          && existsAfterDocHrRecords(request.resource.data.lastPaymentReversalId)
-          && paymentReversalAfter().recordType == 'salaryPaymentReversal'
+                    && paymentReversalAfter().recordType == 'salaryPaymentReversal'
           && paymentReversalAfter().runId == recordId
           && closeTo(paymentReversalAfter().amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
         )
@@ -2777,8 +2761,7 @@ service cloud.firestore {
         && referenceId == request.resource.data.referenceNormalized
         && request.resource.data.paymentId is string
         && request.resource.data.createdBy == request.auth.uid
-        && existsAfterDocHrRecords(request.resource.data.paymentId)
-        && salaryPaymentAfter().recordType == 'salaryPayment'
+                && salaryPaymentAfter().recordType == 'salaryPayment'
         && salaryPaymentAfter().referenceIndexId == referenceId
         && salaryPaymentAfter().referenceNormalized == request.resource.data.referenceNormalized;
       allow update, delete: if false;
