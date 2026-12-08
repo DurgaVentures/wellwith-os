@@ -1385,7 +1385,13 @@ service cloud.firestore {
 
     match /rtoStockReceipts/{receiptId} {
       allow read: if isInventoryAccountsLeadership();
-      allow create: if isInventoryLeadership()
+      function validRtoStockReceiptCreate() {
+        let dispatch = afterDocDispatchOrders(request.resource.data.dispatchId);
+        let sale = afterDocSales(request.resource.data.saleId);
+        let sourceMovement = afterDocInventoryMovements(request.resource.data.sourceMovementId);
+        let inventoryMovement = afterDocInventoryMovements(request.resource.data.inventoryMovementId);
+        let progress = getAfter(/databases/$(database)/documents/rtoStockReceiptProgress/$(request.resource.data.sourceMovementId)).data;
+        return isInventoryLeadership()
         && request.resource.data.saleId is string
         && request.resource.data.invoiceNo is string
         && request.resource.data.dispatchId is string
@@ -1398,32 +1404,30 @@ service cloud.firestore {
         && request.resource.data.disposition in ['saleable', 'quarantine']
         && request.resource.data.inventoryMovementId is string
         && request.resource.data.createdBy == request.auth.uid
-        && existsAfterDocDispatchOrders(request.resource.data.dispatchId)
-        && afterDocDispatchOrders(request.resource.data.dispatchId).status == 'returned'
-        && afterDocDispatchOrders(request.resource.data.dispatchId).rtoStatus in ['received', 'inspected', 'closed']
-        && afterDocDispatchOrders(request.resource.data.dispatchId).saleId == request.resource.data.saleId
-        && afterDocDispatchOrders(request.resource.data.dispatchId).rtoReceivedCondition == request.resource.data.condition
+        && dispatch.status == 'returned'
+        && dispatch.rtoStatus in ['received', 'inspected', 'closed']
+        && dispatch.saleId == request.resource.data.saleId
+        && dispatch.rtoReceivedCondition == request.resource.data.condition
         && (request.resource.data.disposition != 'saleable'
-          || (afterDocDispatchOrders(request.resource.data.dispatchId).rtoStockDisposition == 'restock_after_check'
+          || (dispatch.rtoStockDisposition == 'restock_after_check'
             && request.resource.data.condition in ['sealed_intact', 'opened_intact']))
-        && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId))
-        && afterDocSales(request.resource.data.saleId).invoiceNo == request.resource.data.invoiceNo
-        && afterDocSales(request.resource.data.saleId).channel == 'online'
-        && afterDocSales(request.resource.data.saleId).status == 'completed'
-        && existsAfterDocInventoryMovements(request.resource.data.sourceMovementId)
-        && afterDocInventoryMovements(request.resource.data.sourceMovementId).type == 'sales_out'
-        && afterDocInventoryMovements(request.resource.data.sourceMovementId).referenceNo == request.resource.data.invoiceNo
-        && afterDocInventoryMovements(request.resource.data.sourceMovementId).batchId == request.resource.data.batchId
-        && afterDocInventoryMovements(request.resource.data.sourceMovementId).productId == request.resource.data.productId
-        && existsAfterDocInventoryMovements(request.resource.data.inventoryMovementId)
-        && afterDocInventoryMovements(request.resource.data.inventoryMovementId).type == (request.resource.data.disposition == 'saleable' ? 'customer_return_in' : 'customer_return_quarantine')
-        && afterDocInventoryMovements(request.resource.data.inventoryMovementId).rtoReceiptId == receiptId
-        && afterDocInventoryMovements(request.resource.data.inventoryMovementId).batchId == request.resource.data.batchId
-        && afterDocInventoryMovements(request.resource.data.inventoryMovementId).quantity == request.resource.data.quantity
-        && existsAfter(/databases/$(database)/documents/rtoStockReceiptProgress/$(request.resource.data.sourceMovementId))
-        && getAfter(/databases/$(database)/documents/rtoStockReceiptProgress/$(request.resource.data.sourceMovementId)).data.lastReceiptId == receiptId
-        && getAfter(/databases/$(database)/documents/rtoStockReceiptProgress/$(request.resource.data.sourceMovementId)).data.lastReceiptQty == request.resource.data.quantity
+        && sale.invoiceNo == request.resource.data.invoiceNo
+        && sale.channel == 'online'
+        && sale.status == 'completed'
+        && sourceMovement.type == 'sales_out'
+        && sourceMovement.referenceNo == request.resource.data.invoiceNo
+        && sourceMovement.batchId == request.resource.data.batchId
+        && sourceMovement.productId == request.resource.data.productId
+        && inventoryMovement.type == (request.resource.data.disposition == 'saleable' ? 'customer_return_in' : 'customer_return_quarantine')
+        && inventoryMovement.rtoReceiptId == receiptId
+        && inventoryMovement.batchId == request.resource.data.batchId
+        && inventoryMovement.quantity == request.resource.data.quantity
+        && progress.lastReceiptId == receiptId
+        && progress.lastReceiptQty == request.resource.data.quantity
         && request.resource.data.condition in ['sealed_intact', 'opened_intact', 'damaged', 'missing_items'];
+      }
+
+      allow create: if validRtoStockReceiptCreate();
       allow update, delete: if false;
     }
 
