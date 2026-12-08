@@ -3111,6 +3111,8 @@ service cloud.firestore {
           && changed.hasOnly(['stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
       }
 
+      // Exhibition post-sale completion is separate from lead conversion.
+      // Only a same-batch successful call activity can complete it; the lead stage is retained.
       function matchingCallActivity() {
         let activityId = request.resource.data.get('lastCallActivityId', '');
         let activityPath = /databases/$(database)/documents/leads/$(leadId)/activities/$(activityId is string && activityId.size() > 0 ? activityId : '__missing__');
