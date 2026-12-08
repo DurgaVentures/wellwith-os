@@ -2985,9 +2985,24 @@ service cloud.firestore {
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
         let customerExists = customerId is string && customerId.size() > 0 && existsAfter(customerPath);
         let customer = customerExists ? getAfter(customerPath).data : {};
+        let saleId = 'crm_' + leadId;
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let saleExists = existsAfter(salePath);
+        let sale = saleExists ? getAfter(salePath).data : {};
+        let invoiceNo = sale.get('invoiceNo', '');
         return request.resource.data.stage == 'converted'
           && customerExists
           && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
+          && saleExists
+          && sale.get('sourceLeadId', '') == leadId
+          && sale.get('status', '') == 'completed'
+          && invoiceNo is string && invoiceNo.size() > 0
+          && sale.get('customerId', '') == customerId
+          && sale.get('createdBy', '') == request.auth.uid
+          && sale.get('sourceLeadAssignedToUid', '') == resource.data.get('assignedToUid', '')
+          && sale.get('sourceLeadAssignedToName', '') == resource.data.get('assignedTo', '')
+          && request.resource.data.get('latestInvoiceNo', '') == invoiceNo
+          && request.resource.data.get('convertedInvoiceNos', []).hasAny([invoiceNo])
           && request.resource.data.convertedBy == request.auth.uid
           && request.resource.data.convertedAt is timestamp;
       }
@@ -3020,6 +3035,7 @@ service cloud.firestore {
         && request.resource.data.mobile is string
         && request.resource.data.mobile.matches('^[0-9]{10}$')
         && validLeadStage(request.resource.data.stage)
+        && request.resource.data.stage != 'converted'
         && validLeadCampaign()
         && (request.resource.data.stage != 'lost' || (request.resource.data.lostReason is string && request.resource.data.lostReason.size() > 0))
         && request.resource.data.customerType in ['retail', 'b2b', 'online']
@@ -3071,12 +3087,14 @@ service cloud.firestore {
         || (canManageAllLeads() || isAssignedTelecaller())
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['source', 'priority'])
           || (canManageAllLeads() && matchingDataCorrectionHistory()))
+        && (resource.data.get('stage', 'new') != 'converted' || request.resource.data.stage == 'converted')
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['followUpDate', 'stage'])
-          || (canManageAllLeads() && matchingDataCorrectionHistory())
-          || matchingCallActivity()
-          || (request.resource.data.stage == 'converted' && matchingLeadConversion())
-          || validPosExhibitionFollowUpPreparation()
-          || validSuperAdminExhibitionReconciliation())
+          || (request.resource.data.stage == 'converted'
+            ? (matchingLeadConversion() || validSuperAdminExhibitionReconciliation())
+            : ((canManageAllLeads() && matchingDataCorrectionHistory())
+              || matchingCallActivity()
+              || validPosExhibitionFollowUpPreparation()
+              || validSuperAdminExhibitionReconciliation())))
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
           || matchingCallActivity())
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['assignedToUid', 'assignedTo'])
