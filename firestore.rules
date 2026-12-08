@@ -1,14 +1,14 @@
+
 rules_version = '2';
 
 service cloud.firestore {
-
-  // Scoped rules group 1: users
   match /databases/{database}/documents {
-function signedIn() {
+    // Identity and inventory: only the shared checks used by this domain are in scope.
+    function signedIn() {
       return request.auth != null;
     }
 
-function isSuperAdmin() {
+    function isSuperAdmin() {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
@@ -16,13 +16,30 @@ function isSuperAdmin() {
         && profile.status == 'active';
     }
 
-function hasAnyRole(roles) {
+    function hasAnyRole(roles) {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
       return profile.status == 'active'
         && profile.role in roles;
     }
+
+    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+
+    function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
+
+    
+
+    function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
+
+    
+
+    
+
+    
+
+    
+
 
     match /users/{userId} {
       // Profile-only validation stays scoped to user documents.
@@ -146,21 +163,10 @@ function hasAnyRole(roles) {
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 1: auditLogs
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
+    // ==========================================
+    // ADMINISTRATIVE AUDIT LOGS
+    // ==========================================
 
     match /auditLogs/{auditId} {
 
@@ -215,25 +221,10 @@ function isSuperAdmin() {
       allow update, delete: if false;
     }
 
-  }
 
-  // Scoped rules group 1: products
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
+    // ==========================================
+    // PRODUCT MASTER
+    // ==========================================
 
     match /products/{productId} {
       allow read: if isAllActiveStaff();
@@ -241,60 +232,40 @@ function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'mana
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 1: posStockBatches
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
-      return auditExists
-        && audit.saleId == saleId
-        && audit.invoiceNo == invoiceNo
-        && audit.sourceMovementIds.hasAny([sourceMovementId])
-        && audit.reversalMovementIds.hasAny([movementId]);
-    }
-
-function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
-      let movementId = request.resource.data.lastMovementId;
-      let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
-      let auditId = movement.get('deletionAuditId', '');
-      return isSuperAdmin()
-        && movement.type == 'invoice_delete_reversal'
-        && movement.batchId == batchId
-        && request.resource.data.lastSaleId == movement.sourceId
-        && movement.quantity == newQty - oldQty
-        && newQty > oldQty
-        && nextStatus in ['active', 'expired']
-        && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
-    }
+    // ==========================================
+    // POS-SAFE STOCK PROJECTION
+    // Contains only saleable quantity and FEFO fields. POS staff do not read
+    // the underlying inventory batch or movement history collections.
+    // ==========================================
 
     match /posStockBatches/{batchId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
+        let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
+        let audit = auditExists ? getAfter(auditPath).data : {};
+        return auditExists
+          && audit.saleId == saleId
+          && audit.invoiceNo == invoiceNo
+          && audit.sourceMovementIds.hasAny([sourceMovementId])
+          && audit.reversalMovementIds.hasAny([movementId]);
+      }
+
+      function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
+        let movementId = request.resource.data.lastMovementId;
+        let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
+        let auditId = movement.get('deletionAuditId', '');
+        return isSuperAdmin()
+          && movement.type == 'invoice_delete_reversal'
+          && movement.batchId == batchId
+          && request.resource.data.lastSaleId == movement.sourceId
+          && movement.quantity == newQty - oldQty
+          && newQty > oldQty
+          && nextStatus in ['active', 'expired']
+          && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
+      }
+
       function stockMovementAfter() {
         return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data;
       }
@@ -331,62 +302,41 @@ function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 1: inventoryBatches
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
-function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
-      return auditExists
-        && audit.saleId == saleId
-        && audit.invoiceNo == invoiceNo
-        && audit.sourceMovementIds.hasAny([sourceMovementId])
-        && audit.reversalMovementIds.hasAny([movementId]);
-    }
-
-function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
-      let movementId = request.resource.data.lastMovementId;
-      let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
-      let auditId = movement.get('deletionAuditId', '');
-      return isSuperAdmin()
-        && movement.type == 'invoice_delete_reversal'
-        && movement.batchId == batchId
-        && request.resource.data.lastSaleId == movement.sourceId
-        && movement.quantity == newQty - oldQty
-        && newQty > oldQty
-        && nextStatus in ['active', 'expired']
-        && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
-    }
+    // ==========================================
+    // INVENTORY BATCHES
+    // POS checkout uses the POS-safe projection. Inventory batch reads remain
+    // reserved for management, inventory and accounts roles. All staff writes
+    // are limited to the separately validated sales_out path.
+    // ==========================================
 
     match /inventoryBatches/{batchId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
+        let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
+        let audit = auditExists ? getAfter(auditPath).data : {};
+        return auditExists
+          && audit.saleId == saleId
+          && audit.invoiceNo == invoiceNo
+          && audit.sourceMovementIds.hasAny([sourceMovementId])
+          && audit.reversalMovementIds.hasAny([movementId]);
+      }
+
+      function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
+        let movementId = request.resource.data.lastMovementId;
+        let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
+        let auditId = movement.get('deletionAuditId', '');
+        return isSuperAdmin()
+          && movement.type == 'invoice_delete_reversal'
+          && movement.batchId == batchId
+          && request.resource.data.lastSaleId == movement.sourceId
+          && movement.quantity == newQty - oldQty
+          && newQty > oldQty
+          && nextStatus in ['active', 'expired']
+          && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
+      }
+
 
       // Reuse document lookups in the inventory transaction validation.
       // This keeps every existing linkage and authorization check intact.
@@ -533,41 +483,26 @@ function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 1: inventoryCounts
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
-function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return exists(controlPath)
-        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && exists(handoverPath)
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
+    // ==========================================
+    // PHYSICAL INVENTORY COUNT SESSIONS
+    // ==========================================
     match /inventoryCounts/{countId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function validCashierHandover() {
+        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
+        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
+        let control = get(controlPath);
+        let handover = get(handoverPath);
+        return exists(controlPath)
+          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
+          && exists(handoverPath)
+          && handover.data.status == 'reviewed'
+          && handover.data.closingCash == request.resource.data.openingCash
+          && request.resource.data.handoverConfirmed == true
+          && request.resource.data.handoverConfirmedBy == request.auth.uid;
+      }
+
       allow read: if isInventoryLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.status in ['draft','submitted']
@@ -587,50 +522,28 @@ function validCashierHandover() {
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 1: inventoryMovements
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function isAccounts() { return hasAnyRole(['accounts']); }
-
-function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
-      return auditExists
-        && audit.saleId == saleId
-        && audit.invoiceNo == invoiceNo
-        && audit.sourceMovementIds.hasAny([sourceMovementId])
-        && audit.reversalMovementIds.hasAny([movementId]);
-    }
+    // ==========================================
+    // INVENTORY MOVEMENTS
+    // ==========================================
 
     match /inventoryMovements/{movementId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+
+      function isAccounts() { return hasAnyRole(['accounts']); }
+
+      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
+        let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
+        let audit = auditExists ? getAfter(auditPath).data : {};
+        return auditExists
+          && audit.saleId == saleId
+          && audit.invoiceNo == invoiceNo
+          && audit.sourceMovementIds.hasAny([sourceMovementId])
+          && audit.reversalMovementIds.hasAny([movementId]);
+      }
+
       // This validation is used only for invoice-deletion reversal movements.
       function validInvoiceDeleteReversalMovement(movementId) {
         let movement = request.resource.data;
@@ -659,25 +572,10 @@ function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMo
       allow update, delete: if false;
     }
 
-  }
 
-  // Scoped rules group 1: customers, exhibitionEvents
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
+    // ==========================================
+    // CUSTOMER MASTER
+    // ==========================================
 
     match /customers/{customerId} {
       allow read: if isAllActiveStaff();
@@ -713,6 +611,8 @@ function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admi
       allow delete: if false;
     }
 
+
+    // Exhibition events are configured before the event by management. Staff can only read active/history records.
     match /exhibitionEvents/{eventId} {
       allow read: if isAllActiveStaff();
       allow create: if isManagementTeam()
@@ -732,22 +632,8 @@ function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admi
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 1: exhibitionCaptures
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
+    // Exhibition visitor captures are append-only acquisition records.
     match /exhibitionCaptures/{captureId} {
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'marketing', 'accounts']);
       allow create: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'marketing'])
@@ -763,31 +649,14 @@ function hasAnyRole(roles) {
       allow update, delete: if false;
     }
 
-  }
 
-  // Scoped rules group 1: invoiceSequences
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
+    // ==========================================
+    // SALES
+    // ==========================================
 
-function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+    // ==========================================
+    // TRANSACTION-SAFE INVOICE SEQUENCES
+    // ==========================================
 
     match /invoiceSequences/{sequenceId} {
       function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
@@ -854,37 +723,16 @@ function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatc
           ])
           && request.resource.data.renumbering is bool
           && request.resource.data.leadNumberMigration is map
-          && request.resource.data.updatedBy == request.auth.uid
-          && ((request.resource.data.renumbering == true
-              && request.resource.data.lastNumber == resource.data.lastNumber
-              && request.resource.data.leadNumberMigration.status == 'running')
-            || (resource.data.get('renumbering', false) == true
+          && request.resource.data.updatedBy == request.autresource.data.get('renumbering', false) == true
               && request.resource.data.renumbering == false
               && request.resource.data.leadNumberMigration.status == 'completed'
-              && request.resource.data.lastNumber is int
-              && request.resource.data.lastNumber >= 0)))
-        || (isSuperAdmin()
-          && sequenceId == 'crm_leads_permanent'
-          && resource.data.series == 'crm_leads'
-          && resource.data.financialYear == 'PERMANENT'
-          && request.resource.data.series == 'crm_leads'
-          && request.resource.data.financialYear == 'PERMANENT'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              && request.resource.data.lastNumber is inm_leads'
+   sOnly([
             'lastNumber', 'updatedAt', 'updatedBy',
             'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
             'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
           ])
-          && resource.data.get('renumbering', false) != true
-          && request.resource.data.lastNumber is int
-          && request.resource.data.lastNumber > resource.data.lastNumber
-          && request.resource.data.lastManualAdjustmentAt is timestamp
-          && request.resource.data.lastManualAdjustmentBy == request.auth.uid
-          && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
-          && request.resource.data.lastManualAdjustmentTo is int
-          && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
-          && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
-          && request.resource.data.updatedBy == request.auth.uid)
-        || (isSuperAdmin()
+           & requ)
           && sequenceId == resource.data.series + '_' + resource.data.financialYear.replace('-', '_')
           && resource.data.series in ['store', 'b2b', 'online', 'exhibition']
           && resource.data.financialYear is string
@@ -932,13 +780,13 @@ function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatc
 
   }
 
-  // Scoped rules group 2: sales
   match /databases/{database}/documents {
-function signedIn() {
+    // Sales and returns: only the shared checks used by this domain are in scope.
+    function signedIn() {
       return request.auth != null;
     }
 
-function isSuperAdmin() {
+    function isSuperAdmin() {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
@@ -946,7 +794,7 @@ function isSuperAdmin() {
         && profile.status == 'active';
     }
 
-function hasAnyRole(roles) {
+    function hasAnyRole(roles) {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
@@ -954,20 +802,26 @@ function hasAnyRole(roles) {
         && profile.role in roles;
     }
 
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
 
-function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
+    function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
 
-function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
+    function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
 
-function closeTo(a, b) {
+    function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
+
+    function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
+
+    function isAccounts() { return hasAnyRole(['accounts']); }
+
+    function closeTo(a, b) {
       return a is number
         && b is number
         && a >= b - 0.01
         && a <= b + 0.01;
     }
 
-function validSalesDeletionAuditRecord(saleId, saleData, audit) {
+    function validSalesDeletionAuditRecord(saleId, saleData, audit) {
       return audit.saleId == saleId
         && audit.invoiceNo == saleData.invoiceNo
         && audit.saleSnapshot == saleData
@@ -981,7 +835,54 @@ function validSalesDeletionAuditRecord(saleId, saleData, audit) {
         && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
     }
 
+    function validCashierHandover() {
+      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
+      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
+      let control = get(controlPath);
+      let handover = get(handoverPath);
+      return exists(controlPath)
+        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
+        && exists(handoverPath)
+        && handover.data.status == 'reviewed'
+        && handover.data.closingCash == request.resource.data.openingCash
+        && request.resource.data.handoverConfirmed == true
+        && request.resource.data.handoverConfirmedBy == request.auth.uid;
+    }
+
+
     match /sales/{saleId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isSuperAdmin() {
+        let profile = signedIn()
+          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+          : {};
+        return profile.role == 'super_admin'
+          && profile.status == 'active';
+      }
+
+      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+
+      function closeTo(a, b) {
+        return a is number
+          && b is number
+          && a >= b - 0.01
+          && a <= b + 0.01;
+      }
+
+      function validSalesDeletionAuditRecord(saleId, saleData, audit) {
+        return audit.saleId == saleId
+          && audit.invoiceNo == saleData.invoiceNo
+          && audit.saleSnapshot == saleData
+          && audit.createdBy == request.auth.uid
+          && audit.stockRestored == true
+          && audit.reason is string
+          && audit.reason.size() >= 8
+          && audit.sourceMovementIds is list
+          && audit.sourceMovementIds.size() > 0
+          && audit.reversalMovementIds is list
+          && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
+      }
+
       function isTelecaller() { return hasAnyRole(['telecaller']); }
       // Sale-deletion audit lookup is relevant only to the sales collection.
       function validSalesDeletionAudit(saleId, saleData) {
@@ -1335,47 +1236,34 @@ function validSalesDeletionAuditRecord(saleId, saleData, audit) {
         && validSalesDeletionAudit(saleId, resource.data);
     }
 
-  }
 
-  // Scoped rules group 2: salesDeletionAudits
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-function validSalesDeletionAuditRecord(saleId, saleData, audit) {
-      return audit.saleId == saleId
-        && audit.invoiceNo == saleData.invoiceNo
-        && audit.saleSnapshot == saleData
-        && audit.createdBy == request.auth.uid
-        && audit.stockRestored == true
-        && audit.reason is string
-        && audit.reason.size() >= 8
-        && audit.sourceMovementIds is list
-        && audit.sourceMovementIds.size() > 0
-        && audit.reversalMovementIds is list
-        && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
-    }
-
+    // ==========================================
+    // APPEND-ONLY PERMANENT INVOICE DELETION AUDIT
+    // ==========================================
     match /salesDeletionAudits/{saleId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isSuperAdmin() {
+        let profile = signedIn()
+          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+          : {};
+        return profile.role == 'super_admin'
+          && profile.status == 'active';
+      }
+
+      function validSalesDeletionAuditRecord(saleId, saleData, audit) {
+        return audit.saleId == saleId
+          && audit.invoiceNo == saleData.invoiceNo
+          && audit.saleSnapshot == saleData
+          && audit.createdBy == request.auth.uid
+          && audit.stockRestored == true
+          && audit.reason is string
+          && audit.reason.size() >= 8
+          && audit.sourceMovementIds is list
+          && audit.sourceMovementIds.size() > 0
+          && audit.reversalMovementIds is list
+          && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
+      }
+
       // Audit creation validation is scoped to append-only deletion audit records.
       function validSalesDeletionAuditCreate(saleId) {
         let salePath = /databases/$(database)/documents/sales/$(saleId);
@@ -1391,26 +1279,10 @@ function validSalesDeletionAuditRecord(saleId, saleData, audit) {
       allow update, delete: if false;
     }
 
-  }
 
-  // Scoped rules group 2: salesEditHistory
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
+    // ==========================================
+    // APPEND-ONLY INVOICE EDIT AUDIT
+    // ==========================================
     match /salesEditHistory/{historyId} {
       allow read: if isFinanceLeadership();
       allow create: if isManagementTeam()
@@ -1427,32 +1299,20 @@ function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admi
       allow update, delete: if false;
     }
 
-  }
 
-  // Scoped rules group 2: customerReceipts
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-function closeTo(a, b) {
-      return a is number
-        && b is number
-        && a >= b - 0.01
-        && a <= b + 0.01;
-    }
+    // ==========================================
+    // CUSTOMER PAYMENT RECEIPTS
+    // ==========================================
 
     match /customerReceipts/{receiptId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function closeTo(a, b) {
+        return a is number
+          && b is number
+          && a >= b - 0.01
+          && a <= b + 0.01;
+      }
+
 
       allow read: if isFinanceLeadership();
 
@@ -1489,43 +1349,15 @@ function closeTo(a, b) {
       allow update, delete: if false;
     }
 
-  }
 
-  // Scoped rules group 2: customerCreditNotes, salesReturnProgress, salesReturns
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
-function isAccounts() { return hasAnyRole(['accounts']); }
-
-function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return exists(controlPath)
-        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && exists(handoverPath)
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
+    // ==========================================
+    // CUSTOMER CREDIT NOTES
+    // ==========================================
 
     match /customerCreditNotes/{creditNoteId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isAccounts() { return hasAnyRole(['accounts']); }
+
 
       allow read: if isFinanceLeadership();
 
@@ -1545,7 +1377,15 @@ function validCashierHandover() {
       allow update, delete: if false;
     }
 
+
+    // ==========================================
+    // SALES RETURN PROGRESS
+    // ==========================================
+
     match /salesReturnProgress/{progressId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isAccounts() { return hasAnyRole(['accounts']); }
+
 
       allow read: if isFinanceLeadership();
 
@@ -1622,54 +1462,18 @@ function validCashierHandover() {
       allow delete: if false;
     }
 
-    match /salesReturns/{returnId} {
 
-      allow read: if isFinanceLeadership();
-
-      allow create: if (isManagementTeam()
-          || (isAccounts() && request.resource.data.restockStatus == 'quarantined'))
-        && request.resource.data.saleId is string
-        && request.resource.data.invoiceNo is string
-        && request.resource.data.sourceMovementId is string
-        && request.resource.data.batchId is string
-        && request.resource.data.productId is string
-        && request.resource.data.quantity is number
-        && request.resource.data.quantity > 0
-        && request.resource.data.totalAmount is number
-        && request.resource.data.totalAmount > 0
-        && request.resource.data.creditNoteId is string
-        && request.resource.data.progressId is string
-        && request.resource.data.inventoryMovementId is string
-        && request.resource.data.restockStatus
-          in ['restocked', 'quarantined']
-        && request.resource.data.createdBy == request.auth.uid
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
-
-      allow update, delete: if false;
-    }
-
-  }
-
-  // Scoped rules group 2: rtoStockReceipts
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+    // ==========================================
+    // RTO STOCK RECEIPTS — APPEND-ONLY RECONCILIATION
+    // Only management / inventory roles may reconcile returned online orders.
+    // ==========================================
 
     match /rtoStockReceipts/{receiptId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
+
+      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.saleId is string
@@ -1683,12 +1487,9 @@ function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inven
         && request.resource.data.receivedDate is string
         && request.resource.data.disposition in ['saleable', 'quarantine']
         && request.resource.data.inventoryMovementId is string
-        && request.resource.data.createdBy == request.auth.uid
-        && existsAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId))
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.status == 'returned'
+        && requesttabases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.status == 'returned'
         && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.rtoStatus in ['received', 'inspected', 'closed']
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.saleId == request.resource.data.saleId
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.rtoReceivedCondition == request.resource.data.condition
+        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).e.data.dispatchId)).data.rtoReceivedCondition == request.resource.data.condition
         && (request.resource.data.disposition != 'saleable'
           || (getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.rtoStockDisposition == 'restock_after_check'
             && request.resource.data.condition in ['sealed_intact', 'opened_intact']))
@@ -1713,41 +1514,13 @@ function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inven
       allow update, delete: if false;
     }
 
-  }
-
-  // Scoped rules group 2: rtoStockReceiptProgress
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return exists(controlPath)
-        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && exists(handoverPath)
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
 
     match /rtoStockReceiptProgress/{sourceMovementId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
+
+      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.sourceMovementId == sourceMovementId
@@ -1779,15 +1552,50 @@ function validCashierHandover() {
       allow delete: if false;
     }
 
+
+    // ==========================================
+    // SALES RETURNS
+    // ==========================================
+
+    match /salesReturns/{returnId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isAccounts() { return hasAnyRole(['accounts']); }
+
+
+      allow read: if isFinanceLeadership();
+
+      allow create: if (isManagementTeam()
+          || (isAccounts() && request.resource.data.restockStatus == 'quarantined'))
+        && request.resource.data.saleId is string
+        && request.resource.data.invoiceNo is string
+        && request.resource.data.sourceMovementId is string
+        && request.resource.data.batchId is string
+        && request.resource.data.productId is string
+        && request.resource.data.quantity is number
+        && request.resource.data.quantity > 0
+        && request.resource.data.totalAmount is number
+        && request.resource.data.totalAmount > 0
+        && request.resource.data.creditNoteId is string
+        && request.resource.data.progressId is string
+        && request.resource.data.inventoryMovementId is string
+        && request.resource.data.restockStatus
+          in ['restocked', 'quarantined']
+        && request.resource.data.createdBy == request.auth.uid
+          && (request.resource.data.handoverFromShiftId == null
+            || validCashierHandover());
+
+      allow update, delete: if false;
+    }
+
   }
 
-  // Scoped rules group 3: suppliers
   match /databases/{database}/documents {
-function signedIn() {
+    // Purchasing and finance: only the shared checks used by this domain are in scope.
+    function signedIn() {
       return request.auth != null;
     }
 
-function hasAnyRole(roles) {
+    function hasAnyRole(roles) {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
@@ -1795,32 +1603,49 @@ function hasAnyRole(roles) {
         && profile.role in roles;
     }
 
-function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+
+    function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
+
+    function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+
+    function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
+
+    function closeTo(a, b) {
+      return a is number
+        && b is number
+        && a >= b - 0.01
+        && a <= b + 0.01;
+    }
+
+    function validCashierHandover() {
+      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
+      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
+      let control = get(controlPath);
+      let handover = get(handoverPath);
+      return exists(controlPath)
+        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
+        && exists(handoverPath)
+        && handover.data.status == 'reviewed'
+        && handover.data.closingCash == request.resource.data.openingCash
+        && request.resource.data.handoverConfirmed == true
+        && request.resource.data.handoverConfirmedBy == request.auth.uid;
+    }
+
+
+    // ==========================================
+    // SUPPLIERS
+    // ==========================================
 
     match /suppliers/{supplierId} {
       allow read, create, update: if isInventoryAccountsLeadership();
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 3: purchaseOrders, purchaseOrderLineProgress, purchaseOrderReceipts, purchaseOrderGoodsReceiptProgress, purchaseReceiptProgress, purchaseGoodsReceipts
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+    // ==========================================
+    // PURCHASE ORDERS (NO APPROVAL WORKFLOW)
+    // ==========================================
 
     match /purchaseOrders/{poId} {
       allow read: if isInventoryAccountsLeadership();
@@ -1858,6 +1683,7 @@ function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inven
       allow delete: if false;
     }
 
+
     match /purchaseOrderLineProgress/{progressId} {
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
@@ -1881,6 +1707,7 @@ function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inven
       allow delete: if false;
     }
 
+
     match /purchaseOrderReceipts/{receiptId} {
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
@@ -1892,6 +1719,11 @@ function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inven
         && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId));
       allow update, delete: if false;
     }
+
+
+    // ==========================================
+    // PO-LINKED GOODS RECEIPT RECONCILIATION
+    // ==========================================
 
     match /purchaseOrderGoodsReceiptProgress/{progressId} {
       allow read: if isInventoryAccountsLeadership();
@@ -1926,109 +1758,9 @@ function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inven
       allow delete: if false;
     }
 
-    match /purchaseReceiptProgress/{progressId} {
 
-      allow read: if isInventoryAccountsLeadership();
 
-      allow create: if isInventoryLeadership()
-        && request.resource.data.purchaseInvoiceId is string
-        && request.resource.data.productId is string
-        && request.resource.data.orderedQty is number
-        && request.resource.data.receivedQty is number
-        && request.resource.data.lastReceiptQty is number
-        && request.resource.data.receivedQty > 0
-        && request.resource.data.lastReceiptQty
-          == request.resource.data.receivedQty
-        && request.resource.data.receivedQty
-          <= request.resource.data.orderedQty
-        && request.resource.data.lastReceiptId is string
-        && request.resource.data.createdBy == request.auth.uid
-        && existsAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        )
-        && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        ).data.progressId == progressId;
-
-      allow update: if isInventoryLeadership()
-        && request.resource.data.diff(resource.data)
-          .affectedKeys()
-          .hasOnly([
-            'receivedQty',
-            'lastReceiptId',
-            'lastReceiptQty',
-            'lastReceiptDate',
-            'updatedAt',
-            'updatedBy'
-          ])
-        && request.resource.data.orderedQty == resource.data.orderedQty
-        && request.resource.data.purchaseInvoiceId == resource.data.purchaseInvoiceId
-        && request.resource.data.productId == resource.data.productId
-        && request.resource.data.receivedQty
-          == resource.data.receivedQty + request.resource.data.lastReceiptQty
-        && request.resource.data.receivedQty
-          <= resource.data.orderedQty
-        && request.resource.data.lastReceiptQty > 0
-        && request.resource.data.updatedBy == request.auth.uid
-        && existsAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        )
-        && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        ).data.progressId == progressId;
-
-      allow delete: if false;
-    }
-
-    match /purchaseGoodsReceipts/{receiptId} {
-
-      allow read: if isInventoryAccountsLeadership();
-
-      allow create: if isInventoryLeadership()
-        && request.resource.data.quantity is number
-        && request.resource.data.quantity > 0
-        && request.resource.data.progressId is string
-        && request.resource.data.purchaseInvoiceId is string
-        && request.resource.data.productId is string
-        && request.resource.data.supplierId is string
-        && request.resource.data.createdBy == request.auth.uid
-        && exists(
-          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
-        )
-        && get(
-          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
-        ).data.supplierId == request.resource.data.supplierId
-        && existsAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
-        )
-        && getAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
-        ).data.lastReceiptId == receiptId
-        && getAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
-        ).data.lastReceiptQty == request.resource.data.quantity;
-
-      allow update, delete: if false;
-    }
-
-  }
-
-  // Scoped rules group 3: purchaseInvoiceAudit, expenses
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
+    // Server-written immutable audit trail for supplier invoice corrections/cancellations.
     match /purchaseInvoiceAudit/{auditId} {
       allow read: if isFinanceLeadership();
       // Client-created audit entries are permitted only in the same atomic batch as the matching invoice edit.
@@ -2048,91 +1780,20 @@ function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owne
       allow update, delete: if false;
     }
 
-    match /expenses/{expenseId} {
-      function isCashier() { return hasAnyRole(['cashier']); }
-      function cashierPettyCashForOwnOpenShift() {
-        return isCashier()
-          && request.resource.data.keys().hasOnly([
-            'expenseNo', 'expenseDate', 'category', 'description', 'vendorName', 'vendorGstin', 'vendorStateCode',
-            'supplierInvoiceNo', 'amountEntered', 'amountIncludesGst', 'taxableAmount', 'gstRate', 'gstAmount',
-            'cgstAmount', 'sgstAmount', 'igstAmount', 'itcEligible', 'itcAmount', 'totalAmount', 'paymentMode',
-            'paymentReference', 'attachmentUrl', 'attachments', 'reviewStatus', 'reviewNote', 'notes', 'status', 'recordedFrom', 'cashierShiftId',
-            'createdAt', 'createdBy', 'createdByName'
-          ])
-          && request.resource.data.recordedFrom == 'cashier_shift'
-          && request.resource.data.paymentMode == 'Cash'
-          && request.resource.data.status == 'paid'
-          && request.resource.data.reviewStatus == 'awaiting_document'
-          && request.resource.data.attachments is list
-          && request.resource.data.attachments.size() == 0
-          && request.resource.data.gstRate == 0
-          && request.resource.data.gstAmount == 0
-          && request.resource.data.itcEligible == false
-          && request.resource.data.cashierShiftId is string
-          && request.resource.data.expenseDate is string
-          && request.resource.data.description is string
-          && request.resource.data.description.size() > 0
-          && request.resource.data.totalAmount is number
-          && request.resource.data.totalAmount > 0
-          && request.resource.data.totalAmount <= 100000
-          && request.resource.data.amountEntered == request.resource.data.totalAmount
-          && request.resource.data.taxableAmount == request.resource.data.totalAmount
-          && request.resource.data.category in ['Travel & conveyance', 'Fuel', 'Office supplies', 'Repairs & maintenance', 'Courier & delivery', 'Food & staff welfare', 'Other']
-          && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.createdAt == request.time
-          && exists(/databases/$(database)/documents/cashierShifts/active-control)
-          && get(/databases/$(database)/documents/cashierShifts/active-control).data.status == 'open'
-          && get(/databases/$(database)/documents/cashierShifts/active-control).data.activeShiftId == request.resource.data.cashierShiftId
-          && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId))
-          && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId)).data.status == 'open'
-          && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId)).data.cashierUid == request.auth.uid;
-      }
-      function canReviewExpense() { return isFinanceLeadership(); }
-      function validExpenseReviewUpdate() {
-        return canReviewExpense()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reviewStatus','reviewNote','reviewedAt','reviewedBy','updatedAt','updatedBy'])
-          && request.resource.data.reviewStatus in ['approved','rejected']
-          && resource.data.get('reviewStatus', 'legacy_unreviewed') in ['pending_review','awaiting_document','legacy_unreviewed']
-          && request.resource.data.reviewedBy == request.auth.uid
-          && request.resource.data.reviewedAt == request.time
-          && request.resource.data.updatedBy == request.auth.uid
-          && (request.resource.data.reviewStatus != 'approved' || ((resource.data.get('attachmentUrl', '') is string && resource.data.get('attachmentUrl', '').size() > 0) || (resource.data.get('supplierInvoiceNo', '') is string && resource.data.get('supplierInvoiceNo', '').size() > 0) || (resource.data.get('paymentReference', '') is string && resource.data.get('paymentReference', '').size() > 0)))
-          && (request.resource.data.reviewStatus != 'rejected' || (request.resource.data.reviewNote is string && request.resource.data.reviewNote.size() > 0));
-      }
-      allow read: if isFinanceLeadership();
-      allow create: if isFinanceLeadership() || cashierPettyCashForOwnOpenShift();
-      allow update: if validExpenseReviewUpdate();
-      allow delete: if false;
-    }
 
-  }
-
-  // Scoped rules group 3: purchaseInvoices
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-function closeTo(a, b) {
-      return a is number
-        && b is number
-        && a >= b - 0.01
-        && a <= b + 0.01;
-    }
+    // ==========================================
+    // PURCHASE INVOICES
+    // ==========================================
 
     match /purchaseInvoices/{purchaseId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function closeTo(a, b) {
+        return a is number
+          && b is number
+          && a >= b - 0.01
+          && a <= b + 0.01;
+      }
+
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -2316,32 +1977,20 @@ function closeTo(a, b) {
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 3: supplierPayments
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-function closeTo(a, b) {
-      return a is number
-        && b is number
-        && a >= b - 0.01
-        && a <= b + 0.01;
-    }
+    // ==========================================
+    // SUPPLIER PAYMENTS
+    // ==========================================
 
     match /supplierPayments/{paymentId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function closeTo(a, b) {
+        return a is number
+          && b is number
+          && a >= b - 0.01
+          && a <= b + 0.01;
+      }
+
       function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isFinanceLeadership();
@@ -2378,39 +2027,10 @@ function closeTo(a, b) {
       allow update, delete: if false;
     }
 
-  }
 
-  // Scoped rules group 3: supplierDebitNotes, purchaseReturns
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return exists(controlPath)
-        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && exists(handoverPath)
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
+    // ==========================================
+    // SUPPLIER DEBIT NOTES
+    // ==========================================
 
     match /supplierDebitNotes/{debitNoteId} {
 
@@ -2431,6 +2051,11 @@ function validCashierHandover() {
 
       allow update, delete: if false;
     }
+
+
+    // ==========================================
+    // PURCHASE RETURNS
+    // ==========================================
 
     match /purchaseReturns/{returnId} {
 
@@ -2453,25 +2078,110 @@ function validCashierHandover() {
       allow update, delete: if false;
     }
 
-  }
 
-  // Scoped rules group 3: businessSettings
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
+    // ==========================================
+    // PURCHASE RECEIPT PROGRESS
+    // ==========================================
+
+    match /purchaseReceiptProgress/{progressId} {
+
+      allow read: if isInventoryAccountsLeadership();
+
+      allow create: if isInventoryLeadership()
+        && request.resource.data.purchaseInvoiceId is string
+        && request.resource.data.productId is string
+        && request.resource.data.orderedQty is number
+        && request.resource.data.receivedQty is number
+        && request.resource.data.lastReceiptQty is number
+        && request.resource.data.receivedQty > 0
+        && request.resource.data.lastReceiptQty
+          == request.resource.data.receivedQty
+        && request.resource.data.receivedQty
+          <= request.resource.data.orderedQty
+        && request.resource.data.lastReceiptId is string
+        && request.resource.data.createdBy == request.auth.uid
+        && existsAfter(
+          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
+        )
+        && getAfter(
+          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
+        ).data.progressId == progressId;
+
+      allow update: if isInventoryLeadership()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            'receivedQty',
+            'lastReceiptId',
+            'lastReceiptQty',
+            'lastReceiptDate',
+            'updatedAt',
+            'updatedBy'
+          ])
+        && request.resource.data.orderedQty == resource.data.orderedQty
+        && request.resource.data.purchaseInvoiceId == resource.data.purchaseInvoiceId
+        && request.resource.data.productId == resource.data.productId
+        && request.resource.data.receivedQty
+          == resource.data.receivedQty + request.resource.data.lastReceiptQty
+        && request.resource.data.receivedQty
+          <= resource.data.orderedQty
+        && request.resource.data.lastReceiptQty > 0
+        && request.resource.data.updatedBy == request.auth.uid
+        && existsAfter(
+          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
+        )
+        && getAfter(
+          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
+        ).data.progressId == progressId;
+
+      allow delete: if false;
     }
 
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
+
+    // ==========================================
+    // PURCHASE GOODS RECEIPTS
+    // ==========================================
+
+    match /purchaseGoodsReceipts/{receiptId} {
+
+      allow read: if isInventoryAccountsLeadership();
+
+      allow create: if isInventoryLeadership()
+        && request.resource.data.quantity is number
+        && request.resource.data.quantity > 0
+        && request.resource.data.progressId is string
+        && request.resource.data.purchaseInvoiceId is string
+        && request.resource.data.productId is string
+        && request.resource.data.supplierId is string
+        && request.resource.data.createdBy == request.auth.uid
+        && exists(
+          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
+        )
+        && get(
+          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
+        ).data.supplierId == request.resource.data.supplierId
+        && existsAfter(
+          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
+        )
+        && getAfter(
+          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
+        ).data.lastReceiptId == receiptId
+        && getAfter(
+          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
+        ).data.lastReceiptQty == request.resource.data.quantity;
+
+      allow update, delete: if false;
     }
 
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+
+    // ==========================================
+    // BUSINESS SETTINGS
+    // ==========================================
 
     match /businessSettings/{settingId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+
       allow get: if isAllActiveStaff();
       allow list: if false;
       function validCrmAssignmentSetting() {
@@ -2490,44 +2200,71 @@ function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatc
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 3: journalEntries
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
+    // ==========================================
+    // EXPENSES — APPEND ONLY
+    // ==========================================
 
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function closeTo(a, b) {
-      return a is number
-        && b is number
-        && a >= b - 0.01
-        && a <= b + 0.01;
-    }
-
-function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return exists(controlPath)
-        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && exists(handoverPath)
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
+    match /expenses/{expenseId} {
+      function isCashier() { return hasAnyRole(['cashier']); }
+      function cashierPettyCashForOwnOpenShift() {
+        return isCashier()
+          && request.resource.data.keys().hasOnly([
+            'expenseNo', 'expenseDate', 'category', 'description', 'vendorName', 'vendorGstin', 'vendorStateCode',
+            'supplierInvoiceNo', 'amountEntered', 'amountIncludesGst', 'taxableAmount', 'gstRate', 'gstAmount',
+            'cgstAmount', 'sgstAmount', 'igstAmount', 'itcEligible', 'itcAmount', 'totalAmount', 'paymentMode',
+            'paymentReference', 'attachmentUrl', 'attachments', 'reviewStatus', 'reviewNote', 'notes', 'status', 'recordedFrom', 'cashierShiftId',
+            'createdAt', 'createdBy', 'createdByName'
+          ])
+          && request.resource.data.recordedFrom == 'cashier_shift'
+          && request.resource.data.paymentMode == 'Cash'
+          && request.resource.data.status == 'paid'
+          && request.resource.data.reviewStatus == 'awaiting_document'
+          && request.resource.data.attachments is list
+          && request.resource.data.attachments.size() == 0
+          && request.resource.data.gstRate == 0
+          && request.resource.data.gstAmount == 0
+          && request.resource.data.itcEligible == false
+          && request.resource.data.cashierShiftId is string
+          && request.resource.data.expenseDate is string
+          && request.resource.data.description is string
+          && request.resource.data.description.size() > 0
+          && request.resource.data.totalAmount is number
+          && request.resource.data.totalAmount > 0
+          && request.resource.data.totalAmount <= 100000
+          && request.resource.data.amountEntered == request.resource.data.totalAmount
+          && request.resource.data.taxableAmount == request.resource.data.totalAmount
+          && request.resource.data.category in ['Travel & conveyance', 'Fuel', 'Office supplies', 'Repairs & maintenance', 'Courier & delivery', 'Food & staff welfare', 'Other']
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && exists(/databases/$(database)/documents/cashierShifts/active-control)
+          && get(/databases/$(database)/documents/cashierShifts/active-control).data.status == 'open'
+          && get(/databases/$(database)/documents/cashierShifts/active-control).data.activeShiftId == request.resource.data.cashierShiftId
+          && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId))
+          && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId)).data.status == 'open'
+          && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId)).data.cashierUid == request.auth.uid;
+      }
+      function canReviewExpense() { return isFinanceLeadership(); }
+      function validExpenseReviewUpdate() {
+        return canReviewExpense()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reviewStatus','reviewNote','reviewedAt','reviewedBy','updatedAt','updatedBy'])
+          && request.resource.data.reviewStatus in ['approved','rejected']
+          && resource.data.get('reviewStatus', 'legacy_unreviewed') in ['pending_review','awaiting_document','legacy_unreviewed']
+          && request.resource.data.reviewedBy == request.auth.uid
+          && request.resource.data.reviewedAt == request.time
+          && request.resource.data.updatedBy == request.auth.uid
+          && (request.resource.data.reviewStatus != 'approved' || ((resource.data.get('attachmentUrl', '') is string && resource.data.get('attachmentUrl', '').size() > 0) || (resource.data.get('supplierInvoiceNos != 'rejected' || (request.resource.data.reviewNote is string && request.resource.data.reviewNote.size() > 0));
+      }
+      allow read: if isFinanceLeadership();
+      allow create: if isFinanceLeadership() || cashierPettyCashForOwnOpenShift // ==========================================
 
     match /journalEntries/{journalId} {
+ 
+          && b is number
+          && a >= b - 0.01
+          && a <= b + 0.01;
+      }
+
       function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isOwnerAccountsLeadership();
@@ -2554,41 +2291,14 @@ function validCashierHandover() {
       allow update, delete: if false;
     }
 
-  }
 
-  // Scoped rules group 3: cashierShifts
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return exists(controlPath)
-        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && exists(handoverPath)
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
+    // ==========================================
+    // CASHIER SHIFT CONTROL & RECONCILIATION
+    // ==========================================
     match /cashierShifts/{shiftId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+
       function canRunPosShift() {
         return isAllActiveStaff();
       }
@@ -2696,13 +2406,21 @@ function validCashierHandover() {
 
   }
 
-  // Scoped rules group 4: hrRecords
   match /databases/{database}/documents {
-function signedIn() {
+    // HR and staff: only the shared checks used by this domain are in scope.
+    function signedIn() {
       return request.auth != null;
     }
 
-function hasAnyRole(roles) {
+    function isSuperAdmin() {
+      let profile = signedIn()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : {};
+      return profile.role == 'super_admin'
+        && profile.status == 'active';
+    }
+
+    function hasAnyRole(roles) {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
@@ -2710,18 +2428,33 @@ function hasAnyRole(roles) {
         && profile.role in roles;
     }
 
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
 
-function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
+    function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
 
-function closeTo(a, b) {
+    function closeTo(a, b) {
       return a is number
         && b is number
         && a >= b - 0.01
         && a <= b + 0.01;
     }
 
+
+    // ==========================================
+    // HR & PAYROLL
+    // ==========================================
+
     match /hrRecords/{recordId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+
+      function closeTo(a, b) {
+        return a is number
+          && b is number
+          && a >= b - 0.01
+          && a <= b + 0.01;
+      }
+
       function payrollRunBefore() {
         return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data;
       }
@@ -3483,24 +3216,10 @@ function closeTo(a, b) {
       allow delete: if false;
     }
 
-  }
 
-  // Scoped rules group 4: salaryPaymentReferences, salaryStatementImports, staffAttendanceProfiles, staffWalletTransactions
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
-
+    // ==========================================
+    // SALARY PAYMENT REFERENCE INDEX
+    // ==========================================
     match /salaryPaymentReferences/{referenceId} {
       allow read: if isOwnerOrHr();
       allow create: if isOwnerOrHr()
@@ -3517,6 +3236,10 @@ function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
       allow update, delete: if false;
     }
 
+
+    // ==========================================
+    // SALARY STATEMENT IMPORTS
+    // ==========================================
     match /salaryStatementImports/{batchId} {
       allow read: if isOwnerOrHr();
       allow create: if isOwnerOrHr()
@@ -3540,18 +3263,10 @@ function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
       allow update, delete: if false;
 
       match /rows/{rowId} {
-        allow read: if isOwnerOrHr();
-        allow create: if isOwnerOrHr()
-          && request.resource.data.recordType == 'salaryStatementLine'
-          && request.resource.data.batchId == batchId
-          && request.resource.data.transactionDate is string
-          && request.resource.data.reference is string
+        allow read: if isOwnerOrHr()&& request.resource.data.reference is string
           && request.resource.data.reference.size() > 0
           && request.resource.data.reference.size() <= 120
           && request.resource.data.referenceNormalized is string
-          && request.resource.data.referenceNormalized.matches('^[A-Z0-9]+$')
-          && request.resource.data.amount is number
-          && request.resource.data.amount > 0
           && request.resource.data.description is string
           && request.resource.data.description.size() <= 300
           && request.resource.data.reconciliationStatus in ['matched','amount_mismatch','date_mismatch','duplicate_statement','duplicate_internal','unmatched']
@@ -3565,6 +3280,11 @@ function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
       }
     }
 
+
+
+    // ==========================================
+    // STAFF WALLET — APPEND-ONLY TRANSACTION LEDGER
+    // ==========================================
     match /staffAttendanceProfiles/{staffUid} {
       allow get: if signedIn() && (request.auth.uid == staffUid || isOwnerOrHr());
       allow list: if isOwnerOrHr();
@@ -3577,6 +3297,92 @@ function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
         && request.resource.data.status in ['active', 'inactive'];
       allow delete: if isOwnerOrHr();
     }
+
+
+    match /staffLunchSessions/{sessionId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isSuperAdmin() {
+        let profile = signedIn()
+          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+          : {};
+        return profile.role == 'super_admin'
+          && profile.status == 'active';
+      }
+
+      function linkedActiveEmployee() {
+        return exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
+          && get(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid)).data.employeeId == request.resource.data.employeeId
+          && get(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid)).data.status == 'active';
+      }
+      allow get, list: if signedIn() && (
+        resource.data.staffUid == request.auth.uid
+        || isOwnerOrHr()
+      );
+      allow create: if signedIn()
+        && sessionId == request.auth.uid + '_' + request.resource.data.date.replace('-', '').replace('-', '')
+        && request.resource.data.staffUid == request.auth.uid
+        && request.resource.data.status == 'on_break'
+        && request.resource.data.date is string
+        && request.resource.data.employeeId is string
+        && request.resource.data.employeeName is string
+        && request.resource.data.allowanceMinutes is number
+        && request.resource.data.allowanceMinutes >= 0
+        && request.resource.data.allowanceMinutes <= 180
+        && request.resource.data.startedBy == request.auth.uid
+        && request.resource.data.lunchStartedAt == request.time
+        && linkedActiveEmployee();
+      allow update: if (
+          signedIn()
+          && resource.data.staffUid == request.auth.uid
+          && resource.data.status == 'on_break'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lunchEndedAt', 'endedBy', 'status'])
+          && request.resource.data.status == 'completed'
+          && request.resource.data.endedBy == request.auth.uid
+          && request.resource.data.lunchEndedAt == request.time
+        ) || (
+          isSuperAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lunchStartedAt', 'lunchEndedAt', 'status', 'lastCorrectionId', 'correctedAt', 'correctedBy'])
+          && request.resource.data.correctedBy == request.auth.uid
+          && request.resource.data.correctedAt == request.time
+          && request.resource.data.lastCorrectionId is string
+          && existsAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId))
+          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.sessionId == sessionId
+          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.staffUid == resource.data.staffUid
+          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.correctedBy == request.auth.uid
+          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.newLunchStartedAt == request.resource.data.lunchStartedAt
+          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.newLunchEndedAt == request.resource.data.lunchEndedAt
+        );
+      allow delete: if false;
+    }
+
+
+    match /staffLunchCorrections/{correctionId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isSuperAdmin() {
+        let profile = signedIn()
+          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+          : {};
+        return profile.role == 'super_admin'
+          && profile.status == 'active';
+      }
+
+      allow get, list: if isOwnerOrHr();
+      allow create: if isSuperAdmin()
+        && request.resource.data.sessionId is string
+        && request.resource.data.staffUid is string
+        && request.resource.data.employeeId is string
+        && request.resource.data.date is string
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() > 0
+        && request.resource.data.correctedBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.newLunchStartedAt is timestamp
+        && (request.resource.data.newLunchEndedAt == null || request.resource.data.newLunchEndedAt is timestamp)
+        && existsAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId))
+        && getAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId)).data.lastCorrectionId == correctionId;
+      allow update, delete: if false;
+    }
+
 
     match /staffWalletTransactions/{transactionId} {
       function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
@@ -3625,13 +3431,13 @@ function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
 
   }
 
-  // Scoped rules group 4: staffLunchSessions, staffLunchCorrections
   match /databases/{database}/documents {
-function signedIn() {
+    // CRM and dispatch: only the shared checks used by this domain are in scope.
+    function signedIn() {
       return request.auth != null;
     }
 
-function isSuperAdmin() {
+    function isSuperAdmin() {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
@@ -3639,7 +3445,7 @@ function isSuperAdmin() {
         && profile.status == 'active';
     }
 
-function hasAnyRole(roles) {
+    function hasAnyRole(roles) {
       let profile = signedIn()
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
         : {};
@@ -3647,100 +3453,25 @@ function hasAnyRole(roles) {
         && profile.role in roles;
     }
 
-function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
+    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
 
-    match /staffLunchSessions/{sessionId} {
-      function linkedActiveEmployee() {
-        return exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
-          && get(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid)).data.employeeId == request.resource.data.employeeId
-          && get(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid)).data.status == 'active';
-      }
-      allow get, list: if signedIn() && (
-        resource.data.staffUid == request.auth.uid
-        || isOwnerOrHr()
-      );
-      allow create: if signedIn()
-        && sessionId == request.auth.uid + '_' + request.resource.data.date.replace('-', '').replace('-', '')
-        && request.resource.data.staffUid == request.auth.uid
-        && request.resource.data.status == 'on_break'
-        && request.resource.data.date is string
-        && request.resource.data.employeeId is string
-        && request.resource.data.employeeName is string
-        && request.resource.data.allowanceMinutes is number
-        && request.resource.data.allowanceMinutes >= 0
-        && request.resource.data.allowanceMinutes <= 180
-        && request.resource.data.startedBy == request.auth.uid
-        && request.resource.data.lunchStartedAt == request.time
-        && linkedActiveEmployee();
-      allow update: if (
-          signedIn()
-          && resource.data.staffUid == request.auth.uid
-          && resource.data.status == 'on_break'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lunchEndedAt', 'endedBy', 'status'])
-          && request.resource.data.status == 'completed'
-          && request.resource.data.endedBy == request.auth.uid
-          && request.resource.data.lunchEndedAt == request.time
-        ) || (
-          isSuperAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lunchStartedAt', 'lunchEndedAt', 'status', 'lastCorrectionId', 'correctedAt', 'correctedBy'])
-          && request.resource.data.correctedBy == request.auth.uid
-          && request.resource.data.correctedAt == request.time
-          && request.resource.data.lastCorrectionId is string
-          && existsAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId))
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.sessionId == sessionId
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.staffUid == resource.data.staffUid
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.correctedBy == request.auth.uid
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.newLunchStartedAt == request.resource.data.lunchStartedAt
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.newLunchEndedAt == request.resource.data.lunchEndedAt
-        );
-      allow delete: if false;
-    }
 
-    match /staffLunchCorrections/{correctionId} {
-      allow get, list: if isOwnerOrHr();
-      allow create: if isSuperAdmin()
-        && request.resource.data.sessionId is string
-        && request.resource.data.staffUid is string
-        && request.resource.data.employeeId is string
-        && request.resource.data.date is string
-        && request.resource.data.reason is string
-        && request.resource.data.reason.size() > 0
-        && request.resource.data.correctedBy == request.auth.uid
-        && request.resource.data.createdAt == request.time
-        && request.resource.data.newLunchStartedAt is timestamp
-        && (request.resource.data.newLunchEndedAt == null || request.resource.data.newLunchEndedAt is timestamp)
-        && existsAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId))
-        && getAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId)).data.lastCorrectionId == correctionId;
-      allow update, delete: if false;
-    }
-
-  }
-
-  // Scoped rules group 5: leads
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
-
-function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+    // ==========================================
+    // CRM LEADS
+    // ==========================================
 
     match /leads/{leadId} {
+      // Low-reuse helpers scoped only to collections that require them.
+      function isSuperAdmin() {
+        let profile = signedIn()
+          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+          : {};
+        return profile.role == 'super_admin'
+          && profile.status == 'active';
+      }
+
+      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+
       function isCashier() { return hasAnyRole(['cashier']); }
       function isTelecaller() { return hasAnyRole(['telecaller']); }
       function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
@@ -4166,21 +3897,10 @@ function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatc
       }
     }
 
-  }
 
-  // Scoped rules group 5: marketingCampaigns, dispatchOrders, crmDailyTargets
-  match /databases/{database}/documents {
-function signedIn() {
-      return request.auth != null;
-    }
-
-function hasAnyRole(roles) {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.status == 'active'
-        && profile.role in roles;
-    }
+    // ==========================================
+    // MARKETING CAMPAIGNS
+    // ==========================================
 
     match /marketingCampaigns/{campaignId} {
       function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
@@ -4188,6 +3908,11 @@ function hasAnyRole(roles) {
       allow create, update: if isManagementMarketing();
       allow delete: if false;
     }
+
+
+    // ==========================================
+    // FULFILMENT & DISPATCH
+    // ==========================================
 
     match /dispatchOrders/{saleId} {
       function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
@@ -4318,6 +4043,10 @@ function hasAnyRole(roles) {
       }
     }
 
+
+    // ==========================================
+    // CRM TELECALLER DAILY TARGETS
+    // ==========================================
     match /crmDailyTargets/{staffUid} {
       function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
       function canManageCrmTargets() {
@@ -4351,12 +4080,16 @@ function hasAnyRole(roles) {
 
   }
 
-  // Scoped rules group 6: 
   match /databases/{database}/documents {
+
+    // ==========================================
+    // DEFAULT DENY
+    // ==========================================
+
+
     match /{document=**} {
       allow read, write: if false;
     }
-
   }
 
 }
