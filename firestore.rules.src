@@ -1811,35 +1811,21 @@ service cloud.firestore {
 
       allow read: if isFinanceLeadership();
 
-      allow create: if isOwnerAccountsLeadership()
-        && request.resource.data.amount is number
-        && request.resource.data.amount > 0
-        && request.resource.data.purchaseInvoiceId is string
-        && request.resource.data.supplierId is string
-        && request.resource.data.createdBy == request.auth.uid
+      function validSupplierPaymentCreate(paymentId) {
+        let invoiceAfter = afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId);
+        let invoiceBefore = get(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)).data;
+        return isOwnerAccountsLeadership()
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
+          && request.resource.data.purchaseInvoiceId is string
+          && request.resource.data.supplierId is string
+          && request.resource.data.createdBy == request.auth.uid
+          && invoiceAfter.lastPaymentId == paymentId
+          && invoiceAfter.supplierId == request.resource.data.supplierId
+          && closeTo(request.resource.data.amount, invoiceAfter.paidAmount - invoiceBefore.paidAmount);
+      }
 
-        && existsAfter(
-          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
-        )
-
-        && getAfter(
-          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
-        ).data.lastPaymentId == paymentId
-
-        && getAfter(
-          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
-        ).data.supplierId == request.resource.data.supplierId
-
-        && closeTo(
-          request.resource.data.amount,
-          getAfter(
-            /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
-          ).data.paidAmount
-          - get(
-            /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
-          ).data.paidAmount
-        );
-
+      allow create: if validSupplierPaymentCreate(paymentId);
       allow update, delete: if false;
     }
 
