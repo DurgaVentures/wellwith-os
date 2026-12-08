@@ -1595,6 +1595,8 @@ Reason: ${reason}`;
     if (!bulkCorrectionFields.length) { error = 'Select at least one field to correct.'; return; }
     if (bulkCorrectionReason.trim().length < 3) { error = 'Enter a correction reason (at least 3 characters).'; return; }
     if (bulkCorrectionTargets.length > 200) { error = 'A maximum of 200 leads can be corrected per operation.'; return; }
+    if (bulkCorrectionStageEnabled && bulkCorrectionTargets.some(lead => lead.stage === 'converted' && bulkCorrectionStage !== 'converted')) { error = 'Converted leads cannot be reopened through bulk correction. Create a new lead for a new sales opportunity.'; return; }
+    if (bulkCorrectionStageEnabled && bulkCorrectionStage === 'converted' && bulkCorrectionTargets.some(lead => lead.stage !== 'converted')) { error = 'A lead can only become Converted after a successful POS invoice.'; return; }
     bulkCorrectionPreviewed = true;
     error = '';
   }
