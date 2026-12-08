@@ -175,6 +175,10 @@ service cloud.firestore {
       return existsAfter(/databases/$(database)/documents/hrRecords/$(id));
     }
 
+    function afterDocPurchaseInvoices(id) {
+      return getAfter(/databases/$(database)/documents/purchaseInvoices/$(id)).data;
+    }
+
     match /users/{userId} {
       // Profile-only validation stays scoped to user documents.
       function validStaffRole(role) {
@@ -1608,9 +1612,8 @@ service cloud.firestore {
         && request.resource.data.reason.size() <= 500
         && request.resource.data.before is map
         && request.resource.data.after is map
-        && existsAfter(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId))
-        && getAfter(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)).data.lastEditAuditId == auditId
-        && getAfter(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)).data.lastEditedBy == request.auth.uid;
+        && afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId).lastEditAuditId == auditId
+        && afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId).lastEditedBy == request.auth.uid;
       allow update, delete: if false;
     }
 
