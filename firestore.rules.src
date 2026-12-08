@@ -159,6 +159,22 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/staffAttendanceProfiles/$(id)).data;
     }
 
+    function existsAfterDocInventoryMovements(id) {
+      return existsAfter(/databases/$(database)/documents/inventoryMovements/$(id));
+    }
+
+    function existsAfterDocRtoStockReceipts(id) {
+      return existsAfter(/databases/$(database)/documents/rtoStockReceipts/$(id));
+    }
+
+    function existsAfterDocDispatchOrders(id) {
+      return existsAfter(/databases/$(database)/documents/dispatchOrders/$(id));
+    }
+
+    function existsAfterDocHrRecords(id) {
+      return existsAfter(/databases/$(database)/documents/hrRecords/$(id));
+    }
+
     match /users/{userId} {
       // Profile-only validation stays scoped to user documents.
       function validStaffRole(role) {
@@ -374,7 +390,7 @@ service cloud.firestore {
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
         && request.resource.data.lastMovementId is string
-        && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId))
+        && existsAfterDocInventoryMovements(request.resource.data.lastMovementId)
         && stockMovementAfter().batchId == batchId
         && stockMovementAfter().createdBy == request.auth.uid
         && (
@@ -523,7 +539,7 @@ service cloud.firestore {
             && request.resource.data.status == 'active'
             && isInventoryLeadership()
             && request.resource.data.lastRtoReceiptId is string
-            && existsAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastRtoReceiptId))
+            && existsAfterDocRtoStockReceipts(request.resource.data.lastRtoReceiptId)
             && rtoReceiptAfter().batchId == batchId
             && rtoReceiptAfter().disposition == 'saleable'
             && rtoReceiptAfter().inventoryMovementId == request.resource.data.lastMovementId
@@ -1174,7 +1190,7 @@ service cloud.firestore {
         && !('lastSalesReturnId' in resource.data)
         && !('sourceLeadId' in resource.data)
         && !('sourceLeadCampaignId' in resource.data)
-        && !existsAfter(/databases/$(database)/documents/dispatchOrders/$(saleId))
+        && !existsAfterDocDispatchOrders(saleId)
         && validSalesDeletionAudit(saleId, resource.data);
     }
 
@@ -1382,7 +1398,7 @@ service cloud.firestore {
         && request.resource.data.disposition in ['saleable', 'quarantine']
         && request.resource.data.inventoryMovementId is string
         && request.resource.data.createdBy == request.auth.uid
-        && existsAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId))
+        && existsAfterDocDispatchOrders(request.resource.data.dispatchId)
         && afterDocDispatchOrders(request.resource.data.dispatchId).status == 'returned'
         && afterDocDispatchOrders(request.resource.data.dispatchId).rtoStatus in ['received', 'inspected', 'closed']
         && afterDocDispatchOrders(request.resource.data.dispatchId).saleId == request.resource.data.saleId
@@ -1394,12 +1410,12 @@ service cloud.firestore {
         && afterDocSales(request.resource.data.saleId).invoiceNo == request.resource.data.invoiceNo
         && afterDocSales(request.resource.data.saleId).channel == 'online'
         && afterDocSales(request.resource.data.saleId).status == 'completed'
-        && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId))
+        && existsAfterDocInventoryMovements(request.resource.data.sourceMovementId)
         && afterDocInventoryMovements(request.resource.data.sourceMovementId).type == 'sales_out'
         && afterDocInventoryMovements(request.resource.data.sourceMovementId).referenceNo == request.resource.data.invoiceNo
         && afterDocInventoryMovements(request.resource.data.sourceMovementId).batchId == request.resource.data.batchId
         && afterDocInventoryMovements(request.resource.data.sourceMovementId).productId == request.resource.data.productId
-        && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.inventoryMovementId))
+        && existsAfterDocInventoryMovements(request.resource.data.inventoryMovementId)
         && afterDocInventoryMovements(request.resource.data.inventoryMovementId).type == (request.resource.data.disposition == 'saleable' ? 'customer_return_in' : 'customer_return_quarantine')
         && afterDocInventoryMovements(request.resource.data.inventoryMovementId).rtoReceiptId == receiptId
         && afterDocInventoryMovements(request.resource.data.inventoryMovementId).batchId == request.resource.data.batchId
@@ -1422,10 +1438,10 @@ service cloud.firestore {
         && request.resource.data.receivedQty >= request.resource.data.lastReceiptQty
         && request.resource.data.receivedQty <= request.resource.data.sourceQuantity
         && request.resource.data.lastReceiptId is string
-        && existsAfter(/databases/$(database)/documents/inventoryMovements/$(sourceMovementId))
+        && existsAfterDocInventoryMovements(sourceMovementId)
         && afterDocInventoryMovements(sourceMovementId).type == 'sales_out'
         && afterDocInventoryMovements(sourceMovementId).quantity == request.resource.data.sourceQuantity
-        && existsAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastReceiptId))
+        && existsAfterDocRtoStockReceipts(request.resource.data.lastReceiptId)
         && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
@@ -1437,7 +1453,7 @@ service cloud.firestore {
         && request.resource.data.lastReceiptQty is number
         && request.resource.data.lastReceiptQty > 0
         && request.resource.data.lastReceiptId is string
-        && existsAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastReceiptId))
+        && existsAfterDocRtoStockReceipts(request.resource.data.lastReceiptId)
         && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
         && request.resource.data.updatedBy == request.auth.uid;
       allow delete: if false;
@@ -2360,7 +2376,7 @@ service cloud.firestore {
             && request.resource.data.runId is string
             && request.resource.data.runNo is string
             && request.resource.data.createdBy == request.auth.uid
-            && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId))
+            && existsAfterDocHrRecords(request.resource.data.runId)
             && payrollRunAfter().recordType == 'payrollRun'
             && payrollRunAfter().month == request.resource.data.month
             && payrollRunAfter().runNo == request.resource.data.runNo
@@ -2563,8 +2579,8 @@ service cloud.firestore {
             && salaryPaymentBefore().runId == request.resource.data.runId
             && closeTo(request.resource.data.amount, salaryPaymentBefore().amount)
             && !exists(/databases/$(database)/documents/hrRecords/$(recordId))
-            && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId))
-            && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId))
+            && existsAfterDocHrRecords(request.resource.data.payrollEntryId)
+            && existsAfterDocHrRecords(request.resource.data.runId)
             && payrollEntryAfter().lastPaymentReversalId == recordId
             && payrollRunAfter().lastPaymentReversalId == recordId
             && closeTo(request.resource.data.amount, payrollEntryBefore().get('paidAmount', 0) - payrollEntryAfter().paidAmount)
@@ -2704,7 +2720,7 @@ service cloud.firestore {
           && request.resource.data.lastVoidRecordId is string
           && request.resource.data.lastVoidRecordId == 'payrollVoid_' + resource.data.runId
           && request.resource.data.updatedBy == request.auth.uid
-          && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastVoidRecordId))
+          && existsAfterDocHrRecords(request.resource.data.lastVoidRecordId)
           && voidRecordAfter().recordType == 'payrollVoid'
           && voidRecordAfter().runId == resource.data.runId
         )
@@ -2725,7 +2741,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId))
           && beforeDocHrRecords(resource.data.lastVoidRecordId).recordType == 'payrollVoid'
           && beforeDocHrRecords(resource.data.lastVoidRecordId).runId == resource.data.runId
-          && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId))
+          && existsAfterDocHrRecords(request.resource.data.runId)
           && payrollRunAfter().recordType == 'payrollRun'
           && payrollRunAfter().month == resource.data.month
           && payrollRunAfter().runNo == request.resource.data.runNo
@@ -2793,7 +2809,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['unpaid','partial','paid']
           && request.resource.data.lastPaymentReversalId is string
           && request.resource.data.updatedBy == request.auth.uid
-          && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId))
+          && existsAfterDocHrRecords(request.resource.data.lastPaymentReversalId)
           && paymentReversalAfter().recordType == 'salaryPaymentReversal'
           && paymentReversalAfter().payrollEntryId == recordId
           && closeTo(paymentReversalAfter().amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
@@ -2858,7 +2874,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['unpaid','partial','paid']
           && request.resource.data.lastPaymentReversalId is string
           && request.resource.data.updatedBy == request.auth.uid
-          && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId))
+          && existsAfterDocHrRecords(request.resource.data.lastPaymentReversalId)
           && paymentReversalAfter().recordType == 'salaryPaymentReversal'
           && paymentReversalAfter().runId == recordId
           && closeTo(paymentReversalAfter().amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
@@ -2880,7 +2896,7 @@ service cloud.firestore {
         && referenceId == request.resource.data.referenceNormalized
         && request.resource.data.paymentId is string
         && request.resource.data.createdBy == request.auth.uid
-        && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId))
+        && existsAfterDocHrRecords(request.resource.data.paymentId)
         && salaryPaymentAfter().recordType == 'salaryPayment'
         && salaryPaymentAfter().referenceIndexId == referenceId
         && salaryPaymentAfter().referenceNormalized == request.resource.data.referenceNormalized;
@@ -3495,10 +3511,10 @@ service cloud.firestore {
         && request.resource.data.invoiceNo is string
         && request.resource.data.description is string
         && request.resource.data.createdBy == request.auth.uid
-        && existsAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId))
+        && existsAfterDocDispatchOrders(request.resource.data.sourceId)
         && afterDocDispatchOrders(request.resource.data.sourceId).status == 'dispatched'
         && afterDocDispatchOrders(request.resource.data.sourceId).updatedBy == request.auth.uid
-        && existsAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId))
+        && existsAfterDocDispatchOrders(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)
         && afterDocDispatchOrders(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId).status == 'dispatched'
         && afterDocDispatchOrders(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId).previousStatus != 'dispatched'
         && afterDocDispatchOrders(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId).actorUid == request.auth.uid;
