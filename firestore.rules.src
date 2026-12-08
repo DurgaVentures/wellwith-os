@@ -1240,36 +1240,21 @@ service cloud.firestore {
 
       allow read: if isFinanceLeadership();
 
-      allow create: if isFinanceLeadership()
+      function validCustomerReceiptCreate(receiptId) {
+        let saleAfter = afterDocSales(request.resource.data.saleId);
+        let saleBefore = beforeDocSales(request.resource.data.saleId);
+        return isFinanceLeadership()
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
+          && request.resource.data.saleId is string
+          && request.resource.data.customerId is string
+          && request.resource.data.createdBy == request.auth.uid
+          && saleAfter.lastReceiptId == receiptId
+          && saleAfter.customerId == request.resource.data.customerId
+          && closeTo(request.resource.data.amount, saleAfter.paidAmount - saleBefore.get('paidAmount', 0));
+      }
 
-        && request.resource.data.amount is number
-        && request.resource.data.amount > 0
-        && request.resource.data.saleId is string
-        && request.resource.data.customerId is string
-        && request.resource.data.createdBy == request.auth.uid
-
-        && existsAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        )
-
-        && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        ).data.lastReceiptId == receiptId
-
-        && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        ).data.customerId == request.resource.data.customerId
-
-        && closeTo(
-          request.resource.data.amount,
-          getAfter(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-          ).data.paidAmount
-          - get(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-          ).data.get('paidAmount', 0)
-        );
-
+      allow create: if validCustomerReceiptCreate(receiptId);
       allow update, delete: if false;
     }
 
