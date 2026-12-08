@@ -918,8 +918,8 @@ service cloud.firestore {
             ? resource.data.get('total', 0)
             : 0
         );
-        let changedKeys = changedKeys;
-        let isTransfer = isTransfer;
+        let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
+        let isTransfer = history.get('transferType', '') == 'store_to_exhibition';
         let paidMetadataKeys = [
           'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
           'customerAddress','customerState','customerGstin','customerType',
