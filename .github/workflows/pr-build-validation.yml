@@ -33,6 +33,9 @@ jobs:
       - name: Test inventory movement quantity validation
         run: npm run test:inventory
 
+      - name: Test SKU sales intelligence calculations
+        run: npm run test:inventory-sales
+
       - name: Check and build application
         run: npm run build
         env:
