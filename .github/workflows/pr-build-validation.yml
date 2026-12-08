@@ -35,7 +35,9 @@ jobs:
 
       - name: Test SKU sales intelligence calculations
         run: npm run test:inventory-sales
-          npm run test:supplier-ledger
+
+      - name: Test supplier payment allocation
+        run: npm run test:supplier-ledger
 
       - name: Check and build application
         run: npm run build
