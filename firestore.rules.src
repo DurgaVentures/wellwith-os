@@ -3494,7 +3494,10 @@ service cloud.firestore {
       // A dispatch incentive is written only alongside the first status
       // transition to Dispatched. The deterministic ID prevents a second
       // credit for the same sale, even if the status is later edited.
-      allow create: if isDispatchInventoryLeadership()
+      function validStaffWalletDispatchCredit() {
+        let dispatch = afterDocDispatchOrders(request.resource.data.sourceId);
+        let event = getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data;
+        return isDispatchInventoryLeadership()
         && request.resource.data.sourceId is string
         && request.resource.data.historyEventId is string
         && transactionId == 'dispatch_' + request.resource.data.sourceId
@@ -3511,14 +3514,16 @@ service cloud.firestore {
         && request.resource.data.invoiceNo is string
         && request.resource.data.description is string
         && request.resource.data.createdBy == request.auth.uid
-        && existsAfterDocDispatchOrders(request.resource.data.sourceId)
-        && afterDocDispatchOrders(request.resource.data.sourceId).status == 'dispatched'
-        && afterDocDispatchOrders(request.resource.data.sourceId).updatedBy == request.auth.uid
-        && existsAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId))
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data.status == 'dispatched'
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data.previousStatus != 'dispatched'
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data.actorUid == request.auth.uid;
+        && 
+        && dispatch.status == 'dispatched'
+        && dispatch.updatedBy == request.auth.uid
+        && 
+        && event.status == 'dispatched'
+        && event.previousStatus != 'dispatched'
+        && event.actorUid == request.auth.uid;
+      }
 
+      allow create: if validStaffWalletDispatchCredit();
       allow update, delete: if false;
     }
 
