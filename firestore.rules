@@ -2980,6 +2980,30 @@ service cloud.firestore {
           && request.resource.data.stage == 'follow_up'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy']);
       }
+      function validPosExhibitionLeadCreate() {
+        let saleId = request.resource.data.get('latestSaleId', '');
+        let salePath = /databases/$(database)/documents/sales/$(saleId is string && saleId.size() > 0 ? saleId : '__missing__');
+        let saleExists = saleId is string && saleId.size() > 0 && exists(salePath);
+        let sale = saleExists ? get(salePath).data : {};
+        let invoiceNo = sale.get('invoiceNo', '');
+        return request.resource.data.source == 'Exhibition'
+          && request.resource.data.stage == 'converted'
+          && saleExists
+          && sale.get('channel', '') == 'exhibition'
+          && sale.get('status', '') == 'completed'
+          && sale.get('customerId', '') == request.resource.data.get('customerId', '')
+          && sale.get('exhibitionId', '') == request.resource.data.get('exhibitionId', '')
+          && sale.get('exhibitionName', '') == request.resource.data.get('exhibitionName', '')
+          && sale.get('exhibitionVenue', '') == request.resource.data.get('exhibitionVenue', '')
+          && sale.get('exhibitionCity', '') == request.resource.data.get('exhibitionCity', '')
+          && invoiceNo is string && invoiceNo.size() > 0
+          && request.resource.data.get('latestInvoiceNo', '') == invoiceNo
+          && request.resource.data.get('convertedInvoiceNos', []).hasAny([invoiceNo])
+          && sale.get('createdBy', '') == request.auth.uid
+          && request.resource.data.convertedBy == request.auth.uid
+          && request.resource.data.convertedAt is timestamp;
+      }
+
       function matchingLeadConversion() {
         let customerId = request.resource.data.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
@@ -3037,7 +3061,7 @@ service cloud.firestore {
         && request.resource.data.mobile is string
         && request.resource.data.mobile.matches('^[0-9]{10}$')
         && validLeadStage(request.resource.data.stage)
-        && request.resource.data.stage != 'converted'
+        && (request.resource.data.stage != 'converted' || validPosExhibitionLeadCreate())
         && validLeadCampaign()
         && (request.resource.data.stage != 'lost' || (request.resource.data.lostReason is string && request.resource.data.lostReason.size() > 0))
         && request.resource.data.customerType in ['retail', 'b2b', 'online']
@@ -3049,7 +3073,7 @@ service cloud.firestore {
           'leadNo', 'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest',
           'source', 'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate',
           'estimatedValue', 'notes', 'customerId', 'lostReason', 'createdAt', 'createdBy',
-          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm'
+          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'exhibitionId', 'exhibitionName', 'exhibitionVenue', 'exhibitionCity', 'latestInvoiceNo', 'convertedInvoiceNos', 'latestSaleId'
         ]);
 
       function validSuperAdminExhibitionReconciliation() {
@@ -3121,7 +3145,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
           'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate', 'estimatedValue',
-          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'lostAt', 'lostBy'
+          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'lostAt', 'lostBy'
         ]));
 
       // Only the root Super Admin may delete a lead document. Child history
