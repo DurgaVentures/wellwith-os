@@ -90,14 +90,18 @@ describe('CRM lead conversion permissions', () => {
     const invoiceNo = 'ONL-2026-27/000001';
     await testEnv.withSecurityRulesDisabled(async ctx => {
       const adminDb = ctx.firestore();
-      await setDoc(doc(adminDb, 'sales', 'crm_lead_1'), {
-        invoiceNo, invoiceSequenceId: 'online_2026_27', invoiceSequenceNumber: 1,
-        channel: 'online', status: 'completed', createdBy: 'telecaller_1',
-        sourceLeadId: 'lead_1', sourceLeadAssignedToUid: 'telecaller_1',
-        sourceLeadAssignedToName: 'Telecaller One', customerId: 'mobile_9876543210'
+      await setDoc(doc(adminDb, 'invoiceSequences', 'online_2026_27'), {
+        series: 'online', financialYear: '2026-27', lastNumber: 0,
+        lastInvoiceNo: '', lastSaleId: '', createdBy: 'telecaller_1', updatedBy: 'telecaller_1'
       });
     });
     const batch = writeBatch(db);
+    batch.set(doc(db, 'sales', 'crm_lead_1'), {
+      invoiceNo, invoiceSequenceId: 'online_2026_27', invoiceSequenceNumber: 1,
+      channel: 'online', status: 'completed', createdBy: 'telecaller_1',
+      sourceLeadId: 'lead_1', sourceLeadAssignedToUid: 'telecaller_1',
+      sourceLeadAssignedToName: 'Telecaller One', customerId: 'mobile_9876543210'
+    });
     const customerId = 'mobile_9876543210';
     batch.set(doc(db, 'customers', customerId), {
       name: 'Test Customer', mobile: '9876543210', mobileNormalized: '9876543210',
