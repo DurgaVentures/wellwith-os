@@ -910,16 +910,16 @@ service cloud.firestore {
 
       function validInvoiceEditWithAudit() {
         let historyId = request.resource.data.get('lastEditHistoryId', '');
-        let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-        let history = getAfter(historyPath).data;
+        let history = getAfter(/databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__')).data;
         let paymentMode = resource.data.get('paymentMode', 'Credit');
-        let paymentStatus = resource.data.get('paymentStatus', '');
         let paidAmount = resource.data.get('paidAmount', 0);
         let paid = paidAmount is number && paidAmount > 0 ? paidAmount : (
-          paymentStatus in ['paid', 'partial', 'partially_paid'] || !(paymentMode in ['Credit', 'COD', 'cod'])
+          resource.data.get('paymentStatus', '') in ['paid', 'partial', 'partially_paid'] || !(paymentMode in ['Credit', 'COD', 'cod'])
             ? resource.data.get('total', 0)
             : 0
         );
+        let changedKeys = changedKeys;
+        let isTransfer = isTransfer;
         let paidMetadataKeys = [
           'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
           'customerAddress','customerState','customerGstin','customerType',
@@ -949,7 +949,7 @@ service cloud.firestore {
           && history.after.total == request.resource.data.total
           && history.after.items == request.resource.data.items
           && history.stockMovementIds is list
-          && (history.get('transferType', '') != 'store_to_exhibition'
+          && (!isTransfer
             || (resource.data.channel == 'store'
               && request.resource.data.channel == 'exhibition'
               && history.after.invoiceNo == request.resource.data.invoiceNo
@@ -972,9 +972,9 @@ service cloud.firestore {
           )
           && (
             (paid == 0
-              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
-                || (history.get('transferType', '') == 'store_to_exhibition'
-                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber']))))
+              && (changedKeys.hasOnly(unpaidEditKeys)
+                || (isTransfer
+                  && changedKeys.hasOnly(unpaidEditKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber']))))
               && request.resource.data.total is number
               && request.resource.data.total >= 0
               && request.resource.data.subtotal == request.resource.data.total
@@ -987,9 +987,9 @@ service cloud.firestore {
                 ? request.resource.data.dueDate is string
                 : request.resource.data.dueDate == ''))
             || (paid > 0
-              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys)
-                || (history.get('transferType', '') == 'store_to_exhibition'
-                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'])))))
+              && (changedKeys.hasOnly(paidMetadataKeys)
+                || (isTransfer
+                  && changedKeys.hasOnly(paidMetadataKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'])))))
           );
       }
 
