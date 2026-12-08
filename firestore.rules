@@ -1055,61 +1055,18 @@ service cloud.firestore {
               && exists(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId))
               && get(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId)).data.get('assignedToUid', '') == request.auth.uid));
       }
-      function canReadPostSaleTaskSale() {
-        return (isTelecaller() && resource.data.get('crmFollowUp', {}).get('assignedToUid', '') == request.auth.uid)
-          || (hasAnyRole(['marketing']) && resource.data.get('crmFollowUp', null) is map);
-      }
-      function postSaleTaskAssigneeUid() {
-        let path = /databases/$(database)/documents/businessSettings/crmAssignment;
-        let assignment = exists(path) ? get(path).data : {};
-        let configuredUid = assignment.get('defaultAssigneeUid', '');
-        return assignment.get('enabled', false) == true && configuredUid is string && configuredUid.size() > 0
-          ? configuredUid : request.auth.uid;
-      }
-      function validExhibitionPostSaleTaskCreate() {
-        return !('crmFollowUp' in request.resource.data)
-          || (request.resource.data.channel == 'exhibition'
-            && request.resource.data.crmFollowUp.sourceChannel == 'exhibition'
-            && request.resource.data.crmFollowUp.status == 'pending'
-            && request.resource.data.crmFollowUp.assignedToUid == postSaleTaskAssigneeUid()
-            && request.resource.data.crmFollowUp.createdBy == request.auth.uid);
-      }
-      function validPostSaleTaskUpdate() {
-        let previous = resource.data.get('crmFollowUp', null);
-        let next = request.resource.data.get('crmFollowUp', null);
-        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
-        let dispatchExists = existsAfter(dispatchPath);
-        let dispatch = dispatchExists ? getAfter(dispatchPath).data : {};
-        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['crmFollowUp','updatedAt','updatedBy'])
-          && request.resource.data.updatedBy == request.auth.uid
-          && next is map
-          && ((previous == null
-              && hasAnyRole(['dispatch','inventory_manager'])
-              && resource.data.channel == 'online'
-              && dispatchExists && dispatch.status == 'delivered'
-              && next.sourceChannel == 'online' && next.status == 'pending'
-              && next.assignedToUid == postSaleTaskAssigneeUid()
-              && next.createdBy == request.auth.uid)
-            || (previous is map
-              && (hasAnyRole(['super_admin','owner','manager','marketing'])
-                || (isTelecaller() && previous.get('assignedToUid', '') == request.auth.uid))
-              && next.sourceChannel == previous.sourceChannel
-              && next.assignedToUid == previous.assignedToUid
-              && next.status in ['pending','in_progress','completed']));
-      }
-      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || canReadPostSaleTaskSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
+      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
       allow create: if validInvoiceSequence()
         && validCrmSalesAttribution()
-        && validExhibitionPostSaleTaskCreate()
         && isAllActiveStaff();
 
-      allow update: if validPostSaleTaskUpdate() || (isFinanceLeadership()
+      allow update: if isFinanceLeadership()
         && (
           validInvoiceEdit()
 
           || validCustomerReceiptUpdate()
           || validSalesReturnUpdate()
-        ));
+        );
 
       allow delete: if isSuperAdmin()
         && resource.data.status == 'completed'
@@ -2931,7 +2888,8 @@ service cloud.firestore {
           && request.resource.data.assignedToUid == request.auth.uid;
         let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
         let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
-        let posDefaultUid = assignment.get('enabled', false) == true ? assignment.get('defaultAssigneeUid', '') : request.auth.uid;
+        let configuredUid = assignment.get('defaultAssigneeUid', '');
+        let posDefaultUid = assignment.get('enabled', false) == true && configuredUid is string && configuredUid.size() > 0 ? configuredUid : request.auth.uid;
         let posFollowUp = profile.role in ['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']
           && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
           && request.resource.data.assignedToUid == posDefaultUid;
@@ -2941,6 +2899,63 @@ service cloud.firestore {
       function leadNumberSequenceUnlocked() {
         let sequence = get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data;
         return sequence.get('renumbering', false) != true;
+      }
+      function validOnlinePostSaleDispatch(saleId) {
+        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
+        let dispatchExists = existsAfter(dispatchPath);
+        let dispatch = dispatchExists ? getAfter(dispatchPath).data : {};
+        return dispatchExists && dispatch.status == 'delivered'
+          && dispatch.saleId == saleId
+          && request.resource.data.leadNo == 'PS-' + dispatch.invoiceNo;
+      }
+      function canCreatePostSaleTaskLead() {
+        let saleId = request.resource.data.get('postSaleSaleId', '');
+        let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
+        let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
+        let configuredUid = assignment.get('defaultAssigneeUid', '');
+        let expectedUid = assignment.get('enabled', false) == true && configuredUid is string && configuredUid.size() > 0
+          ? configuredUid : request.auth.uid;
+        return isAllActiveStaff()
+          && saleId is string && saleId.size() > 0
+          && leadId == 'post_sale_' + saleId
+          && request.resource.data.postSaleTaskStatus == 'pending'
+          && request.resource.data.postSaleDueAt is timestamp
+          && request.resource.data.assignedToUid == expectedUid
+          && request.resource.data.stage == 'follow_up'
+          && request.resource.data.source in ['POS Exhibition','POS Online']
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.name is string && request.resource.data.name.size() > 0
+          && request.resource.data.mobile.matches('^[0-9]{10}$')
+          && request.resource.data.customerId is string
+          && request.resource.data.estimatedValue is number
+          && request.resource.data.followUpDate is string
+          && (request.resource.data.source == 'POS Exhibition'
+            || (request.resource.data.source == 'POS Online' && validOnlinePostSaleDispatch(saleId)));
+      }
+      function validPostSaleTaskCallUpdate() {
+        let activityId = request.resource.data.get('lastCallActivityId', '');
+        let activityPath = /databases/$(database)/documents/leads/$(leadId)/activities/$(activityId is string && activityId.size() > 0 ? activityId : '__missing__');
+        let activityExists = activityId is string && activityId.size() > 0 && existsAfter(activityPath);
+        let activity = activityExists ? getAfter(activityPath).data : {};
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return resource.data.get('leadNo', '').matches('^PS-.*$')
+          && canReadLead()
+          && changed.hasOnly(['followUpDate','postSaleTaskStatus','postSaleDueAt','lastContactAt','lastCallOutcome','lastCallActivityId','callCount','updatedAt','updatedBy'])
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.assignedToUid == resource.data.assignedToUid
+          && request.resource.data.source == resource.data.source
+          && request.resource.data.stage == resource.data.stage
+          && request.resource.data.postSaleTaskStatus in ['pending','completed']
+          && request.resource.data.postSaleDueAt is timestamp
+          && request.resource.data.followUpDate is string
+          && request.resource.data.lastCallOutcome in ['answered','interested','not_interested','no_answer','busy','switched_off','callback']
+          && request.resource.data.lastContactAt is timestamp
+          && request.resource.data.callCount == resource.data.get('callCount', 0) + 1
+          && activityExists && activity.type == 'call'
+          && activity.createdBy == request.auth.uid
+          && activity.outcome == request.resource.data.lastCallOutcome
+          && activity.nextFollowUpDate == request.resource.data.followUpDate;
       }
       function validAssignmentTarget() {
         let assignedUid = request.resource.data.get('assignedToUid', '');
@@ -3010,49 +3025,28 @@ service cloud.firestore {
           && request.resource.data.callCount == resource.data.get('callCount', 0) + 1;
       }
 
-      allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid)));
-      allow create: if canCreateLead()
-        && request.resource.data.leadNo is string
-        && (!request.resource.data.leadNo.matches('^LD-[0-9]+$')
-          || leadNumberSequenceUnlocked())
-        && request.resource.data.name is string
-        && request.resource.data.name.size() > 0
-        && request.resource.data.mobile is string
-        && request.resource.data.mobile.matches('^[0-9]{10}$')
-        && validLeadStage(request.resource.data.stage)
-        && validLeadCampaign()
-        && (request.resource.data.stage != 'lost' || (request.resource.data.lostReason is string && request.resource.data.lostReason.size() > 0))
-        && request.resource.data.customerType in ['retail', 'b2b', 'online']
-        && request.resource.data.estimatedValue is number
-        && request.resource.data.estimatedValue >= 0
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.updatedBy == request.auth.uid
-        && request.resource.data.keys().hasOnly([
-          'leadNo', 'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest',
-          'source', 'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate',
-          'estimatedValue', 'notes', 'customerId', 'lostReason', 'createdAt', 'createdBy',
-          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm'
-        ]);
-
-      function validSuperAdminExhibitionReconciliation() {
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
-        return isSuperAdmin()
-          && request.resource.data.stage == 'converted'
+      allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid))) || (hasAnyRole(['dispatch']) && (resource == null || (resource.data.leadNo is string && resource.data.leadNo.matches('^PS-.*$'))));
+      allow create: if (request.resource.data.leadNo is string
+          && request.resource.data.leadNo.matches('^PS-.*$')
+          && canCreatePostSaleTaskLead())
+        || (!request.resource.data.leadNo.matches('^PS-.*$')
+          && canCreateLead()
+          && request.resource.data.leadNo is string
+          && request.resource.data.leadNo.size() > 0
+          && (!request.resource.data.leadNo.matches('^LD-[0-9]+$') || leadNumberSequenceUnlocked())
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.mobile is string
+          && request.resource.data.mobile.size() >= 8
+          && request.resource.data.mobile.size() <= 15
+          && request.resource.data.source in ['Instagram', 'Facebook', 'WhatsApp', 'Website', 'Referral', 'Walk-in', 'POS Store', 'POS Online', 'POS B2B', 'POS Exhibition', 'Exhibition', 'Other']
+          && validLeadStage()
+          && validLeadCampaign()
           && request.resource.data.estimatedValue is number
           && request.resource.data.estimatedValue >= 0
-          && request.resource.data.convertedInvoiceNos is list
-          && request.resource.data.convertedInvoiceNos.size() > 0
-          && request.resource.data.latestInvoiceNo is string
-          && request.resource.data.latestInvoiceNo.size() > 0
-          && request.resource.data.convertedAt is timestamp
-          && request.resource.data.convertedBy == request.auth.uid
-          && changed.hasOnly([
-            'stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo',
-            'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy'
-          ]);
-      }
-
-      allow update: if ((isSuperAdmin()
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.updatedBy == request.auth.uid);
+      allow update: if validPostSaleTaskCallUpdate() || ((isSuperAdmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'leadNo', 'leadNoBeforeRenumbering', 'leadNoRenumberedAt', 'leadNoRenumberedBy', 'leadNoMigrationId'
           ])
@@ -3096,6 +3090,8 @@ service cloud.firestore {
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedBy == request.auth.uid
+        && (!('postSaleTaskStatus' in request.resource.data) || request.resource.data.postSaleTaskStatus in ['pending','completed'])
+        && (!('postSaleDueAt' in request.resource.data) || request.resource.data.postSaleDueAt is timestamp)
         && (canManageAllLeads() || request.resource.data.assignedToUid == resource.data.get('assignedToUid', ''))
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
