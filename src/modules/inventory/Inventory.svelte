@@ -170,7 +170,7 @@
     const agedUnits = agedBatches.reduce((sum,batch)=>sum+batch.remainingQty,0);
     const agedValue = agedBatches.reduce((sum,batch)=>sum+batch.remainingQty*batch.unitCost,0);
     return {id:product.id,name:product.name,sku:product.sku,unit:product.unit,agedUnits,agedValue,lastSaleDate:totals.lastSaleDate};
-  }).filter(row => row.agedUnits>0 && (salesDemandByProduct.get(row.id)?.gross90 ?? 0)===0)
+  }).filter(row => row.agedUnits>0 && (salesDemandByProduct.get(row.id)?.paidGross90 ?? 0)===0)
     .sort((a,b)=>b.agedValue-a.agedValue));
   const purchaseCostTrendRows = $derived.by(() => {
     const cutoff = dateBeforeDays(365);
@@ -748,7 +748,7 @@
   {:else}
     <div class="intelligence-summary">
       <div><span>Products with ≤14 days' cover</span><strong>{velocityProductsAtRisk}</strong></div>
-      <div><span>90-day net units sold</span><strong>{Math.round(salesVelocityRows.reduce((sum,row)=>sum+row.sold90,0)*100)/100}</strong></div>
+      <div><span>90-day net units consumed</span><strong>{Math.round(salesVelocityRows.reduce((sum,row)=>sum+row.sold90,0)*100)/100}</strong></div>
       <div><span>Aged dead-stock value</span><strong>{intelligenceMoney(deadStockValue)}</strong></div>
       <div><span>Products with supplier comparisons</span><strong>{supplierPriceComparisonRows.length}</strong></div>
     </div>
@@ -757,7 +757,7 @@
       <div class="intelligence-section-head"><div><h3>SKU sales velocity & stock consumption</h3><p>Net stock-unit consumption by original invoice date. Returns are matched to their original completed invoice; free items are shown separately and included in stock consumption.</p></div><span>7 / 30 / 90 days</span></div>
       {#if salesVelocityRows.length===0}<div class="empty-state">No completed sales or configured reorder exceptions were found in the last 90 days.</div>
       {:else}
-        <div class="table-wrap"><table><thead><tr><th>Product / SKU</th><th>Net · 7d</th><th>Net · 30d</th><th>Net · 90d</th><th>Free · 90d</th><th>Returned · 90d</th><th>Stock</th><th>Daily avg.</th><th>Cover</th><th>Last sale</th></tr></thead><tbody>
+        <div class="table-wrap"><table><thead><tr><th>Product / SKU</th><th>Consumed · 7d</th><th>Consumed · 30d</th><th>Consumed · 90d</th><th>Free · 90d</th><th>Returned · 90d</th><th>Stock</th><th>Daily avg.</th><th>Cover</th><th>Last sale</th></tr></thead><tbody>
           {#each salesVelocityRows as row (row.id)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{Math.round(row.sold7*100)/100}</td><td>{Math.round(row.sold30*100)/100}</td><td>{Math.round(row.sold90*100)/100}</td><td>{Math.round(row.free90*100)/100}</td><td>{Math.round(row.returned90*100)/100}</td><td>{row.available} {row.unit}</td><td>{Math.round(row.dailyVelocity*100)/100}</td><td>{row.daysCover===null?'No demand':Math.round(row.daysCover*10)/10+' d'}</td><td>{row.lastSaleDate||'—'}</td></tr>{/each}
         </tbody></table></div>
       {/if}
@@ -769,7 +769,7 @@
       {#if salesVelocityRows.length===0}<div class="empty-state">No SKU-level daily activity is available for this period.</div>
       {:else}
         <div class="table-wrap"><table><thead><tr><th>Product / SKU</th><th>14-day net units</th><th>Daily detail</th></tr></thead><tbody>
-          {#each salesVelocityRows as row (row.id)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{Math.round(row.daily.reduce((sum,day)=>sum+day.net,0)*100)/100} {row.unit}</td><td><details class="daily-detail"><summary>View 14 days</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Net units</th><th>Free units</th><th>Returns</th></tr></thead><tbody>{#each row.daily as day (day.date)}<tr><td>{day.date}</td><td>{Math.round(day.net*100)/100}</td><td>{Math.round(day.free*100)/100}</td><td>{Math.round(day.returned*100)/100}</td></tr>{/each}</tbody></table></div></details></td></tr>{/each}
+          {#each salesVelocityRows as row (row.id)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{Math.round(row.daily.reduce((sum,day)=>sum+day.net,0)*100)/100} {row.unit}</td><td><details class="daily-detail"><summary>View 14 days</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Net consumed</th><th>Free units</th><th>Returns</th></tr></thead><tbody>{#each row.daily as day (day.date)}<tr><td>{day.date}</td><td>{Math.round(day.net*100)/100}</td><td>{Math.round(day.free*100)/100}</td><td>{Math.round(day.returned*100)/100}</td></tr>{/each}</tbody></table></div></details></td></tr>{/each}
         </tbody></table></div>
       {/if}
     </section>
