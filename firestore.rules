@@ -3055,6 +3055,11 @@ service cloud.firestore {
       }
 
       function validPosExhibitionLeadRepeatSaleEvidence() {
+        return validPosExhibitionLeadRepeatSaleIdentity()
+          && validPosExhibitionLeadRepeatSaleTotals();
+      }
+
+      function validPosExhibitionLeadRepeatSaleIdentity() {
         let saleId = request.resource.data.get('latestSaleId', '');
         let salePath = /databases/$(database)/documents/sales/$(saleId);
         let saleExists = exists(salePath);
@@ -3063,13 +3068,6 @@ service cloud.firestore {
         let customerId = resource.data.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
         let customerExists = customerId is string && customerId.size() > 0 && exists(customerPath);
-        let rawOldInvoices = resource.data.get('convertedInvoiceNos', []);
-        let oldInvoices = rawOldInvoices is list ? rawOldInvoices : [];
-        let alreadyCounted = oldInvoices.hasAny([invoiceNo]);
-        let previousValue = resource.data.get('estimatedValue', 0);
-        let safePreviousValue = previousValue is number ? previousValue : 0;
-        let expectedValue = alreadyCounted ? safePreviousValue : safePreviousValue + sale.get('total', 0);
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
         return request.resource.data.customerId == customerId
           && customerExists
           && saleExists
@@ -3083,8 +3081,21 @@ service cloud.firestore {
           && sale.get('createdBy', '') == request.auth.uid
           && invoiceNo is string && invoiceNo.size() > 0
           && request.resource.data.latestInvoiceNo == invoiceNo
-          && request.resource.data.latestSaleId == saleId
-          && request.resource.data.convertedInvoiceNos is list
+          && request.resource.data.latestSaleId == saleId;
+      }
+
+      function validPosExhibitionLeadRepeatSaleTotals() {
+        let saleId = request.resource.data.get('latestSaleId', '');
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let sale = exists(salePath) ? get(salePath).data : {};
+        let invoiceNo = sale.get('invoiceNo', '');
+        let oldInvoices = resource.data.get('convertedInvoiceNos', []) is list ? resource.data.get('convertedInvoiceNos', []) : [];
+        let alreadyCounted = oldInvoices.hasAny([invoiceNo]);
+        let previousValue = resource.data.get('estimatedValue', 0);
+        let safePreviousValue = previousValue is number ? previousValue : 0;
+        let expectedValue = alreadyCounted ? safePreviousValue : safePreviousValue + sale.get('total', 0);
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return request.resource.data.convertedInvoiceNos is list
           && request.resource.data.convertedInvoiceNos.hasAny([invoiceNo])
           && request.resource.data.convertedInvoiceNos.hasAll(oldInvoices)
           && request.resource.data.convertedInvoiceNos.size() == (alreadyCounted ? oldInvoices.size() : oldInvoices.size() + 1)
