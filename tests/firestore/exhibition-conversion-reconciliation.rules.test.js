@@ -25,6 +25,8 @@ beforeEach(async () => {
     await setDoc(doc(db, 'users', 'root_admin'), { role: 'super_admin', status: 'active' });
     await setDoc(doc(db, 'users', 'manager_1'), { role: 'manager', status: 'active' });
     await setDoc(doc(db, 'users', 'telecaller_1'), { role: 'telecaller', status: 'active' });
+    await setDoc(doc(db, 'users', 'cashier_1'), { role: 'cashier', status: 'active' });
+    await setDoc(doc(db, 'customers', 'customer_1'), { name: 'Exhibition Customer', mobile: '9876543210', mobileNormalized: '9876543210', status: 'active', acquisitionChannel: 'exhibition' });
     await setDoc(doc(db, 'leads', 'pos_mobile_9876543210'), {
       leadNo: 'POS-EX-20261204-0001', name: 'Exhibition Customer', mobile: '9876543210',
       assignedToUid: 'telecaller_1', assignedTo: 'Telecaller One', stage: 'new', priority: 'normal',
@@ -40,6 +42,48 @@ beforeEach(async () => {
       updatedBy: 'root_admin', createdAt: new Date('2026-12-04T00:00:00Z'),
       updatedAt: new Date('2026-12-04T00:00:00Z')
     });
+  });
+});
+
+describe('POS Exhibition invoice-backed lead creation', () => {
+  it('allows POS to create a converted Exhibition lead only from a completed matching invoice', async () => {
+    const invoiceNo = 'EX-20261208-0001';
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'sales', 'exhibition_sale_1'), {
+        invoiceNo, channel: 'exhibition', status: 'completed', customerId: 'customer_1',
+        exhibitionId: 'event_1', exhibitionName: 'Mangalore Expo',
+        exhibitionVenue: 'Forum Mall', exhibitionCity: 'Mangalore', createdBy: 'cashier_1'
+      });
+    });
+    const db = testEnv.authenticatedContext('cashier_1').firestore();
+    await assertSucceeds(setDoc(doc(db, 'leads', 'exh_event_customer_new'), {
+      leadNo: 'EXH-20261208-0001', name: 'Exhibition Customer', mobile: '9876543210',
+      assignedToUid: 'cashier_1', assignedTo: 'Cashier One', stage: 'converted',
+      priority: 'normal', source: 'Exhibition', customerType: 'retail', estimatedValue: 800,
+      customerId: 'customer_1', notes: 'Exhibition purchase.', followUpDate: '',
+      exhibitionId: 'event_1', exhibitionName: 'Mangalore Expo',
+      exhibitionVenue: 'Forum Mall', exhibitionCity: 'Mangalore',
+      latestInvoiceNo: invoiceNo, latestSaleId: 'exhibition_sale_1', convertedInvoiceNos: [invoiceNo],
+      convertedAt: new Date('2026-12-08T12:00:00Z'), convertedBy: 'cashier_1',
+      createdAt: new Date('2026-12-08T12:00:00Z'), createdBy: 'cashier_1',
+      updatedAt: new Date('2026-12-08T12:00:00Z'), updatedBy: 'cashier_1'
+    }));
+  });
+
+  it('rejects an Exhibition lead marked converted without a matching POS invoice', async () => {
+    const db = testEnv.authenticatedContext('root_admin').firestore();
+    await assertFails(setDoc(doc(db, 'leads', 'exh_without_invoice'), {
+      leadNo: 'EXH-20261208-0002', name: 'No Invoice Customer', mobile: '9000000000',
+      assignedToUid: 'root_admin', assignedTo: 'Root Admin', stage: 'converted',
+      priority: 'normal', source: 'Exhibition', customerType: 'retail', estimatedValue: 0,
+      customerId: 'customer_1', notes: '', followUpDate: '',
+      exhibitionId: 'event_1', exhibitionName: 'Mangalore Expo',
+      exhibitionVenue: 'Forum Mall', exhibitionCity: 'Mangalore',
+      latestInvoiceNo: 'EX-20261208-0002', latestSaleId: 'missing_sale', convertedInvoiceNos: ['EX-20261208-0002'],
+      convertedAt: new Date('2026-12-08T12:00:00Z'), convertedBy: 'root_admin',
+      createdAt: new Date('2026-12-08T12:00:00Z'), createdBy: 'root_admin',
+      updatedAt: new Date('2026-12-08T12:00:00Z'), updatedBy: 'root_admin'
+    }));
   });
 });
 
