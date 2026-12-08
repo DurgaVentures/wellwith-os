@@ -1,8 +1,10 @@
 const roundUp = value => Math.max(0, Math.ceil(Number.isFinite(value) ? value : 0));
 
 export function buildIncomingStockByProduct(purchaseOrders, deliveryProgress, goodsReceiptProgress) {
-  const delivery = new Map((Array.isArray(deliveryProgress) ? deliveryProgress : []).map(row => [String(row.id), Math.max(0, Number(row.receivedQty) || 0)]));
-  const goodsReceived = new Map((Array.isArray(goodsReceiptProgress) ? goodsReceiptProgress : []).map(row => [String(row.id), Math.max(0, Number(row.receivedQty) || 0)]));
+  const delivery = new Map();
+  for (const row of Array.isArray(deliveryProgress) ? deliveryProgress : []) delivery.set(String(row.id), Math.max(0, Number(row.receivedQty) || 0));
+  const goodsReceived = new Map();
+  for (const row of Array.isArray(goodsReceiptProgress) ? goodsReceiptProgress : []) goodsReceived.set(String(row.id), Math.max(0, Number(row.receivedQty) || 0));
   const totals = new Map();
   for (const po of Array.isArray(purchaseOrders) ? purchaseOrders : []) {
     if (!['issued', 'partially_received', 'received'].includes(String(po.status || '').toLowerCase())) continue;
