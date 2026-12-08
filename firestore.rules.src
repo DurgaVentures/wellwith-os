@@ -2241,6 +2241,34 @@ service cloud.firestore {
             );
       }
 
+      function validPayrollVoidCreate() {
+        return request.resource.data.recordType == 'payrollVoid'
+          && validPayrollVoidEvidence();
+      }
+
+      function validPayrollVoidEvidence() {
+        let run = payrollRunBefore();
+        return request.resource.data.status == 'voided'
+            && request.resource.data.runId is string
+            && request.resource.data.runNo is string
+            && request.resource.data.month is string
+            && request.resource.data.reason is string
+            && request.resource.data.reason.size() >= 8
+            && request.resource.data.reason.size() <= 500
+            && request.resource.data.entryCount is number
+            && request.resource.data.entryCount > 0
+            && request.resource.data.totalGross is number
+            && request.resource.data.totalDeductions is number
+            && request.resource.data.totalNet is number
+            && recordId == 'payrollVoid_' + request.resource.data.runId
+            && run.recordType == 'payrollRun'
+            && run.status in ['pending_review', 'processed_unpaid']
+            && run.runNo == request.resource.data.runNo
+            && run.month == request.resource.data.month
+            && run.employeeCount == request.resource.data.entryCount
+            && run.get('paidAmount', 0) == 0;
+      }
+
       allow create: if isAllActiveStaff()
         && request.resource.data.recordType == 'attendanceCorrectionRequest'
         && request.resource.data.createdBy == request.auth.uid
@@ -2425,31 +2453,7 @@ service cloud.firestore {
           ||
 
           // PAYROLL VOID AUDIT
-          (
-            request.resource.data.recordType == 'payrollVoid'
-            && request.resource.data.status == 'voided'
-            && request.resource.data.runId is string
-            && request.resource.data.runNo is string
-            && request.resource.data.month is string
-            && request.resource.data.reason is string
-            && request.resource.data.reason.size() >= 8
-            && request.resource.data.reason.size() <= 500
-            && request.resource.data.entryCount is number
-            && request.resource.data.entryCount > 0
-            && request.resource.data.totalGross is number
-            && request.resource.data.totalDeductions is number
-            && request.resource.data.totalNet is number
-            && recordId == 'payrollVoid_' + request.resource.data.runId
-            && exists(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            )
-            && payrollRunBefore().recordType == 'payrollRun'
-            && payrollRunBefore().status in ['pending_review', 'processed_unpaid']
-            && payrollRunBefore().runNo == request.resource.data.runNo
-            && payrollRunBefore().month == request.resource.data.month
-            && payrollRunBefore().employeeCount == request.resource.data.entryCount
-            && payrollRunBefore().get('paidAmount', 0) == 0
-          )
+          validPayrollVoidCreate()
 
           ||
 
