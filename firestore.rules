@@ -257,7 +257,7 @@ service cloud.firestore {
     // the underlying inventory batch or movement history collections.
     // ==========================================
 
-    match /posStockBatches/{
+    match /posStockBatches/{batchId} {
       // Scoped to collections that require this validation.
       function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
         let movementId = request.resource.data.lastMovementId;
@@ -272,7 +272,7 @@ service cloud.firestore {
           && nextStatus in ['active', 'expired']
           && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
       }
-batchId} {
+
       function stockMovementAfter() {
         return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data;
       }
@@ -316,7 +316,7 @@ batchId} {
     // are limited to the separately validated sales_out path.
     // ==========================================
 
-    match /inventoryBatches/{
+    match /inventoryBatches/{batchId} {
       // Scoped to collections that require this validation.
       function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
         let movementId = request.resource.data.lastMovementId;
@@ -331,7 +331,7 @@ batchId} {
           && nextStatus in ['active', 'expired']
           && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
       }
-batchId} {
+
 
       // Reuse document lookups in the inventory transaction validation.
       // This keeps every existing linkage and authorization check intact.
@@ -481,7 +481,7 @@ batchId} {
     // ==========================================
     // PHYSICAL INVENTORY COUNT SESSIONS
     // ==========================================
-    match /inventoryCounts/{
+    match /inventoryCounts/{countId} {
       // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -496,7 +496,7 @@ batchId} {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-countId} {
+
       allow read: if isInventoryLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.status in ['draft','submitted']
@@ -520,7 +520,7 @@ countId} {
     // INVENTORY MOVEMENTS
     // ==========================================
 
-    match /inventoryMovements/{
+    match /inventoryMovements/{movementId} {
       // Scoped to collections that require this validation.
       function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
         let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
@@ -532,7 +532,7 @@ countId} {
           && audit.sourceMovementIds.hasAny([sourceMovementId])
           && audit.reversalMovementIds.hasAny([movementId]);
       }
-movementId} {
+
       // This validation is used only for invoice-deletion reversal movements.
       function validInvoiceDeleteReversalMovement(movementId) {
         let movement = request.resource.data;
@@ -784,7 +784,7 @@ movementId} {
       allow delete: if false;
     }
 
-    match /sales/{
+    match /sales/{saleId} {
       // Scoped to collections that require this validation.
       function validSalesDeletionAuditRecord(saleId, saleData, audit) {
         return audit.saleId == saleId
@@ -799,7 +799,7 @@ movementId} {
           && audit.reversalMovementIds is list
           && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
       }
-saleId} {
+
       function isTelecaller() { return hasAnyRole(['telecaller']); }
       // Sale-deletion audit lookup is relevant only to the sales collection.
       function validSalesDeletionAudit(saleId, saleData) {
@@ -1156,7 +1156,7 @@ saleId} {
     // ==========================================
     // APPEND-ONLY PERMANENT INVOICE DELETION AUDIT
     // ==========================================
-    match /salesDeletionAudits/{
+    match /salesDeletionAudits/{saleId} {
       // Scoped to collections that require this validation.
       function validSalesDeletionAuditRecord(saleId, saleData, audit) {
         return audit.saleId == saleId
@@ -1171,7 +1171,7 @@ saleId} {
           && audit.reversalMovementIds is list
           && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
       }
-saleId} {
+
       // Audit creation validation is scoped to append-only deletion audit records.
       function validSalesDeletionAuditCreate(saleId) {
         let salePath = /databases/$(database)/documents/sales/$(saleId);
@@ -1251,7 +1251,7 @@ saleId} {
     // CUSTOMER CREDIT NOTES
     // ==========================================
 
-    match /customerCreditNotes/{
+    match /customerCreditNotes/{creditNoteId} {
       // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -1266,7 +1266,7 @@ saleId} {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-creditNoteId} {
+
 
       allow read: if isFinanceLeadership();
 
@@ -1290,7 +1290,7 @@ creditNoteId} {
     // SALES RETURN PROGRESS
     // ==========================================
 
-    match /salesReturnProgress/{
+    match /salesReturnProgress/{progressId} {
       // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -1305,7 +1305,7 @@ creditNoteId} {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-progressId} {
+
 
       allow read: if isFinanceLeadership();
 
@@ -1431,7 +1431,7 @@ progressId} {
       allow update, delete: if false;
     }
 
-    match /rtoStockReceiptProgress/{
+    match /rtoStockReceiptProgress/{sourceMovementId} {
       // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -1446,7 +1446,7 @@ progressId} {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-sourceMovementId} {
+
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.sourceMovementId == sourceMovementId
@@ -1482,7 +1482,7 @@ sourceMovementId} {
     // SALES RETURNS
     // ==========================================
 
-    match /salesReturns/{
+    match /salesReturns/{returnId} {
       // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -1497,7 +1497,7 @@ sourceMovementId} {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-returnId} {
+
 
       allow read: if isFinanceLeadership();
 
@@ -1899,7 +1899,7 @@ returnId} {
     // SUPPLIER DEBIT NOTES
     // ==========================================
 
-    match /supplierDebitNotes/{
+    match /supplierDebitNotes/{debitNoteId} {
       // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -1914,7 +1914,7 @@ returnId} {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-debitNoteId} {
+
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -1938,7 +1938,7 @@ debitNoteId} {
     // PURCHASE RETURNS
     // ==========================================
 
-    match /purchaseReturns/{
+    match /purchaseReturns/{returnId} {
       // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -1953,7 +1953,7 @@ debitNoteId} {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-returnId} {
+
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -2155,7 +2155,7 @@ returnId} {
     // MANUAL JOURNAL ENTRIES
     // ==========================================
 
-    match /journalEntries/{
+    match /journalEntries/{journalId} {
       // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -2170,7 +2170,7 @@ returnId} {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-journalId} {
+
       function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isOwnerAccountsLeadership();
@@ -3771,7 +3771,7 @@ journalId} {
     // ==========================================
     // CASHIER SHIFT CONTROL & RECONCILIATION
     // ==========================================
-    match /cashierShifts/{
+    match /cashierShifts/{shiftId} {
       // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -3786,7 +3786,7 @@ journalId} {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-shiftId} {
+
       function canRunPosShift() {
         return isAllActiveStaff();
       }
