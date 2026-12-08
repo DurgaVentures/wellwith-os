@@ -14,7 +14,8 @@
     "test:inventory-sales": "node --test tests/inventory-sales-intelligence.test.mjs",
     "test:supplier-ledger": "node --test tests/supplier-payment-allocation.test.mjs",
     "rules:build": "node scripts/build-firestore-rules.mjs",
-    "rules:check": "node scripts/build-firestore-rules.mjs --check"
+    "rules:check": "node scripts/build-firestore-rules.mjs --check",
+    "test:inventory-reorder": "node --test tests/inventory-reorder-planning.test.mjs"
   },
   "dependencies": {
     "firebase": "^12.5.0",
