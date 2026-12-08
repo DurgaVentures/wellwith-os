@@ -4,29 +4,65 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // ==========================================
+    // AUTHENTICATION AND COMMON VALIDATION
+    // ==========================================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      let profile = signedIn()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : {};
+      return profile.role == 'super_admin'
+        && profile.status == 'active';
+    }
+
+    // A missing profile makes the field checks fail closed. Cache the profile
+    // once per evaluation rather than repeating the same document expression.
+    function hasAnyRole(roles) {
+      let profile = signedIn()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : {};
+      return profile.status == 'active'
+        && profile.role in roles;
+    }
+
+    // Named role groups reduce repeated compiled role-array expressions.
+    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+    function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
+    function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
+    function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+    function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
+    function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
+    function isAccounts() { return hasAnyRole(['accounts']); }
+
+    function closeTo(a, b) {
+      return a is number
+        && b is number
+        && a >= b - 0.01
+        && a <= b + 0.01;
+    }
+
+
+    // Shared invoice-deletion checks keep the append-only audit and exact stock
+    // reversal guarantees consistent without duplicating expensive document lookups.
+    
+
+    
+
+    
+
+    // ==========================================
+    // USER PROFILES
+    // ==========================================
+
+    // Shared validation for opening a shift using a previously reviewed handover.
+    
+
     match /users/{userId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
       // Profile-only validation stays scoped to user documents.
       function validStaffRole(role) {
         return role in ['owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller'];
@@ -153,20 +189,6 @@ service cloud.firestore {
     // ==========================================
 
     match /auditLogs/{auditId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
 
       allow read: if isSuperAdmin();
 
@@ -224,24 +246,6 @@ service cloud.firestore {
     // ==========================================
 
     match /products/{productId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
       allow read: if isAllActiveStaff();
       allow create, update: if isInventoryLeadership();
       allow delete: if false;
@@ -253,44 +257,8 @@ service cloud.firestore {
     // the underlying inventory batch or movement history collections.
     // ==========================================
 
-    match /posStockBatches/{batchId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-        let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-        let audit = auditExists ? getAfter(auditPath).data : {};
-        return auditExists
-          && audit.saleId == saleId
-          && audit.invoiceNo == invoiceNo
-          && audit.sourceMovementIds.hasAny([sourceMovementId])
-          && audit.reversalMovementIds.hasAny([movementId]);
-      }
-
+    match /posStockBatches/{
+      // Scoped to collections that require this validation.
       function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
         let movementId = request.resource.data.lastMovementId;
         let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
@@ -304,7 +272,7 @@ service cloud.firestore {
           && nextStatus in ['active', 'expired']
           && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
       }
-
+batchId} {
       function stockMovementAfter() {
         return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data;
       }
@@ -348,46 +316,8 @@ service cloud.firestore {
     // are limited to the separately validated sales_out path.
     // ==========================================
 
-    match /inventoryBatches/{batchId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
-      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-        let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-        let audit = auditExists ? getAfter(auditPath).data : {};
-        return auditExists
-          && audit.saleId == saleId
-          && audit.invoiceNo == invoiceNo
-          && audit.sourceMovementIds.hasAny([sourceMovementId])
-          && audit.reversalMovementIds.hasAny([movementId]);
-      }
-
+    match /inventoryBatches/{
+      // Scoped to collections that require this validation.
       function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
         let movementId = request.resource.data.lastMovementId;
         let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
@@ -401,7 +331,7 @@ service cloud.firestore {
           && nextStatus in ['active', 'expired']
           && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
       }
-
+batchId} {
 
       // Reuse document lookups in the inventory transaction validation.
       // This keeps every existing linkage and authorization check intact.
@@ -551,25 +481,8 @@ service cloud.firestore {
     // ==========================================
     // PHYSICAL INVENTORY COUNT SESSIONS
     // ==========================================
-    match /inventoryCounts/{countId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
+    match /inventoryCounts/{
+      // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
@@ -583,7 +496,7 @@ service cloud.firestore {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-
+countId} {
       allow read: if isInventoryLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.status in ['draft','submitted']
@@ -607,37 +520,8 @@ service cloud.firestore {
     // INVENTORY MOVEMENTS
     // ==========================================
 
-    match /inventoryMovements/{movementId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isAccounts() { return hasAnyRole(['accounts']); }
-
+    match /inventoryMovements/{
+      // Scoped to collections that require this validation.
       function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
         let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
         let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
@@ -648,7 +532,7 @@ service cloud.firestore {
           && audit.sourceMovementIds.hasAny([sourceMovementId])
           && audit.reversalMovementIds.hasAny([movementId]);
       }
-
+movementId} {
       // This validation is used only for invoice-deletion reversal movements.
       function validInvoiceDeleteReversalMovement(movementId) {
         let movement = request.resource.data;
@@ -682,24 +566,6 @@ service cloud.firestore {
     // ==========================================
 
     match /customers/{customerId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-      function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
       allow read: if isAllActiveStaff();
       // Cashiers may create a customer record from the Exhibition Desk.
       allow create: if isAllActiveStaff();
@@ -735,24 +601,6 @@ service cloud.firestore {
 
     // Exhibition events are configured before the event by management. Staff can only read active/history records.
     match /exhibitionEvents/{eventId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-      function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
       allow read: if isAllActiveStaff();
       allow create: if isManagementTeam()
         && request.resource.data.eventName is string && request.resource.data.eventName.size() > 0
@@ -773,20 +621,6 @@ service cloud.firestore {
 
     // Exhibition visitor captures are append-only acquisition records.
     match /exhibitionCaptures/{captureId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'marketing', 'accounts']);
       allow create: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'marketing'])
         && request.resource.data.createdBy == request.auth.uid
@@ -810,30 +644,6 @@ service cloud.firestore {
     // ==========================================
 
     match /invoiceSequences/{sequenceId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
       function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
       function validLinkedSale() {
         let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
@@ -974,42 +784,8 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    match /sales/{saleId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-      function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
-      function closeTo(a, b) {
-        return a is number
-          && b is number
-          && a >= b - 0.01
-          && a <= b + 0.01;
-      }
-
+    match /sales/{
+      // Scoped to collections that require this validation.
       function validSalesDeletionAuditRecord(saleId, saleData, audit) {
         return audit.saleId == saleId
           && audit.invoiceNo == saleData.invoiceNo
@@ -1023,7 +799,7 @@ service cloud.firestore {
           && audit.reversalMovementIds is list
           && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
       }
-
+saleId} {
       function isTelecaller() { return hasAnyRole(['telecaller']); }
       // Sale-deletion audit lookup is relevant only to the sales collection.
       function validSalesDeletionAudit(saleId, saleData) {
@@ -1380,31 +1156,8 @@ service cloud.firestore {
     // ==========================================
     // APPEND-ONLY PERMANENT INVOICE DELETION AUDIT
     // ==========================================
-    match /salesDeletionAudits/{saleId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
+    match /salesDeletionAudits/{
+      // Scoped to collections that require this validation.
       function validSalesDeletionAuditRecord(saleId, saleData, audit) {
         return audit.saleId == saleId
           && audit.invoiceNo == saleData.invoiceNo
@@ -1418,7 +1171,7 @@ service cloud.firestore {
           && audit.reversalMovementIds is list
           && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
       }
-
+saleId} {
       // Audit creation validation is scoped to append-only deletion audit records.
       function validSalesDeletionAuditCreate(saleId) {
         let salePath = /databases/$(database)/documents/sales/$(saleId);
@@ -1438,24 +1191,6 @@ service cloud.firestore {
     // APPEND-ONLY INVOICE EDIT AUDIT
     // ==========================================
     match /salesEditHistory/{historyId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-      function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
       allow read: if isFinanceLeadership();
       allow create: if isManagementTeam()
         && request.resource.data.saleId is string
@@ -1476,29 +1211,6 @@ service cloud.firestore {
     // ==========================================
 
     match /customerReceipts/{receiptId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-      function closeTo(a, b) {
-        return a is number
-          && b is number
-          && a >= b - 0.01
-          && a <= b + 0.01;
-      }
-
 
       allow read: if isFinanceLeadership();
 
@@ -1539,27 +1251,8 @@ service cloud.firestore {
     // CUSTOMER CREDIT NOTES
     // ==========================================
 
-    match /customerCreditNotes/{creditNoteId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-      function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
-      function isAccounts() { return hasAnyRole(['accounts']); }
-
+    match /customerCreditNotes/{
+      // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
@@ -1573,7 +1266,7 @@ service cloud.firestore {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-
+creditNoteId} {
 
       allow read: if isFinanceLeadership();
 
@@ -1597,27 +1290,8 @@ service cloud.firestore {
     // SALES RETURN PROGRESS
     // ==========================================
 
-    match /salesReturnProgress/{progressId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-      function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
-      function isAccounts() { return hasAnyRole(['accounts']); }
-
+    match /salesReturnProgress/{
+      // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
@@ -1631,7 +1305,7 @@ service cloud.firestore {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-
+progressId} {
 
       allow read: if isFinanceLeadership();
 
@@ -1714,24 +1388,6 @@ service cloud.firestore {
     // ==========================================
 
     match /rtoStockReceipts/{receiptId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.saleId is string
@@ -1775,25 +1431,8 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    match /rtoStockReceiptProgress/{sourceMovementId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
+    match /rtoStockReceiptProgress/{
+      // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
@@ -1807,7 +1446,7 @@ service cloud.firestore {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-
+sourceMovementId} {
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.sourceMovementId == sourceMovementId
@@ -1843,27 +1482,8 @@ service cloud.firestore {
     // SALES RETURNS
     // ==========================================
 
-    match /salesReturns/{returnId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-      function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
-
-      function isAccounts() { return hasAnyRole(['accounts']); }
-
+    match /salesReturns/{
+      // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
@@ -1877,7 +1497,7 @@ service cloud.firestore {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-
+returnId} {
 
       allow read: if isFinanceLeadership();
 
@@ -1909,22 +1529,6 @@ service cloud.firestore {
     // ==========================================
 
     match /suppliers/{supplierId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
       allow read, create, update: if isInventoryAccountsLeadership();
       allow delete: if false;
     }
@@ -1934,24 +1538,6 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseOrders/{poId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.poNo is string
@@ -1988,24 +1574,6 @@ service cloud.firestore {
     }
 
     match /purchaseOrderLineProgress/{progressId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.purchaseOrderId is string
@@ -2029,24 +1597,6 @@ service cloud.firestore {
     }
 
     match /purchaseOrderReceipts/{receiptId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.purchaseOrderId is string
@@ -2063,24 +1613,6 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseOrderGoodsReceiptProgress/{progressId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.purchaseOrderId is string
@@ -2116,22 +1648,6 @@ service cloud.firestore {
 
     // Server-written immutable audit trail for supplier invoice corrections/cancellations.
     match /purchaseInvoiceAudit/{auditId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
       allow read: if isFinanceLeadership();
       // Client-created audit entries are permitted only in the same atomic batch as the matching invoice edit.
       allow create: if isFinanceLeadership()
@@ -2155,31 +1671,6 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseInvoices/{purchaseId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-      function closeTo(a, b) {
-        return a is number
-          && b is number
-          && a >= b - 0.01
-          && a <= b + 0.01;
-      }
-
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -2368,29 +1859,6 @@ service cloud.firestore {
     // ==========================================
 
     match /supplierPayments/{paymentId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
-      function closeTo(a, b) {
-        return a is number
-          && b is number
-          && a >= b - 0.01
-          && a <= b + 0.01;
-      }
-
       function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isFinanceLeadership();
@@ -2431,25 +1899,8 @@ service cloud.firestore {
     // SUPPLIER DEBIT NOTES
     // ==========================================
 
-    match /supplierDebitNotes/{debitNoteId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
+    match /supplierDebitNotes/{
+      // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
@@ -2463,7 +1914,7 @@ service cloud.firestore {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-
+debitNoteId} {
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -2487,25 +1938,8 @@ service cloud.firestore {
     // PURCHASE RETURNS
     // ==========================================
 
-    match /purchaseReturns/{returnId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
+    match /purchaseReturns/{
+      // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
@@ -2519,7 +1953,7 @@ service cloud.firestore {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-
+returnId} {
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -2545,24 +1979,6 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseReceiptProgress/{progressId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -2621,24 +2037,6 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseGoodsReceipts/{receiptId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
-
-      function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
-
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -2674,22 +2072,6 @@ service cloud.firestore {
     // ==========================================
 
     match /businessSettings/{settingId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
       allow get: if isAllActiveStaff();
       allow list: if false;
       function validCrmAssignmentSetting() {
@@ -2713,22 +2095,6 @@ service cloud.firestore {
     // ==========================================
 
     match /expenses/{expenseId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
       function isCashier() { return hasAnyRole(['cashier']); }
       function cashierPettyCashForOwnOpenShift() {
         return isCashier()
@@ -2789,28 +2155,8 @@ service cloud.firestore {
     // MANUAL JOURNAL ENTRIES
     // ==========================================
 
-    match /journalEntries/{journalId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function closeTo(a, b) {
-        return a is number
-          && b is number
-          && a >= b - 0.01
-          && a <= b + 0.01;
-      }
-
+    match /journalEntries/{
+      // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
@@ -2824,7 +2170,7 @@ service cloud.firestore {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-
+journalId} {
       function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isOwnerAccountsLeadership();
@@ -2856,31 +2202,6 @@ service cloud.firestore {
     // ==========================================
 
     match /hrRecords/{recordId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-      function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
-
-      function closeTo(a, b) {
-        return a is number
-          && b is number
-          && a >= b - 0.01
-          && a <= b + 0.01;
-      }
-
       function payrollRunBefore() {
         return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data;
       }
@@ -3646,22 +2967,6 @@ service cloud.firestore {
     // SALARY PAYMENT REFERENCE INDEX
     // ==========================================
     match /salaryPaymentReferences/{referenceId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
-
       allow read: if isOwnerOrHr();
       allow create: if isOwnerOrHr()
         && request.resource.data.recordType == 'salaryPaymentReference'
@@ -3681,22 +2986,6 @@ service cloud.firestore {
     // SALARY STATEMENT IMPORTS
     // ==========================================
     match /salaryStatementImports/{batchId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
-
       allow read: if isOwnerOrHr();
       allow create: if isOwnerOrHr()
         && request.resource.data.recordType == 'salaryStatementImport'
@@ -3749,30 +3038,6 @@ service cloud.firestore {
     // ==========================================
 
     match /leads/{leadId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
       function isCashier() { return hasAnyRole(['cashier']); }
       function isTelecaller() { return hasAnyRole(['telecaller']); }
       function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
@@ -4203,20 +3468,6 @@ service cloud.firestore {
     // ==========================================
 
     match /marketingCampaigns/{campaignId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
       function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'accounts']);
       allow create, update: if isManagementMarketing();
@@ -4228,22 +3479,6 @@ service cloud.firestore {
     // STAFF WALLET — APPEND-ONLY TRANSACTION LEDGER
     // ==========================================
     match /staffAttendanceProfiles/{staffUid} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
-
       allow get: if signedIn() && (request.auth.uid == staffUid || isOwnerOrHr());
       allow list: if isOwnerOrHr();
       allow create, update: if isOwnerOrHr()
@@ -4257,30 +3492,6 @@ service cloud.firestore {
     }
 
     match /staffLunchSessions/{sessionId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
-
       function linkedActiveEmployee() {
         return exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
           && get(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid)).data.employeeId == request.resource.data.employeeId
@@ -4328,30 +3539,6 @@ service cloud.firestore {
     }
 
     match /staffLunchCorrections/{correctionId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function isSuperAdmin() {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.role == 'super_admin'
-          && profile.status == 'active';
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
-
       allow get, list: if isOwnerOrHr();
       allow create: if isSuperAdmin()
         && request.resource.data.sessionId is string
@@ -4370,22 +3557,6 @@ service cloud.firestore {
     }
 
     match /staffWalletTransactions/{transactionId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
-
       function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
       function canViewAllStaffWallets() {
         return isOwnerOrHr();
@@ -4435,20 +3606,6 @@ service cloud.firestore {
     // ==========================================
 
     match /dispatchOrders/{saleId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
       function isDispatchInventoryLeadership() { return hasAnyRole(['dispatch', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
       function isTelecaller() { return hasAnyRole(['telecaller']); }
       function validDispatchStatus(status) {
@@ -4581,20 +3738,6 @@ service cloud.firestore {
     // CRM TELECALLER DAILY TARGETS
     // ==========================================
     match /crmDailyTargets/{staffUid} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
       function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
       function canManageCrmTargets() {
         return isManagementMarketing();
@@ -4628,25 +3771,8 @@ service cloud.firestore {
     // ==========================================
     // CASHIER SHIFT CONTROL & RECONCILIATION
     // ==========================================
-    match /cashierShifts/{shiftId} {
-      // Shared checks are scoped to this collection to avoid compiling
-      // unrelated helpers into every collection match.
-      function signedIn() {
-        return request.auth != null;
-      }
-
-      function hasAnyRole(roles) {
-        let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-          : {};
-        return profile.status == 'active'
-          && profile.role in roles;
-      }
-
-      function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
-
-      function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
-
+    match /cashierShifts/{
+      // Scoped to collections that require this validation.
       function validCashierHandover() {
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
@@ -4660,7 +3786,7 @@ service cloud.firestore {
           && request.resource.data.handoverConfirmed == true
           && request.resource.data.handoverConfirmedBy == request.auth.uid;
       }
-
+shiftId} {
       function canRunPosShift() {
         return isAllActiveStaff();
       }
