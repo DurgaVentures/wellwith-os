@@ -222,3 +222,22 @@
 .inventory-module .daily-detail th,.inventory-module .daily-detail td{white-space:nowrap}
 .inventory-module .intelligence-panel .warning-message{margin:10px 0;padding:10px 12px;border:1px solid #ead7a6;border-radius:7px;background:#fff8e8;color:#795b1d;font-size:10px;line-height:1.5}
 @media(max-width:700px){.inventory-module .daily-detail summary{min-height:36px;font-size:11px}.inventory-module .daily-detail .table-wrap{max-height:240px}}
+
+
+/* v10.4.0 — PO-aware demand reorder planner */
+.inventory-module .reorder-intelligence-section .reorder-horizon-control{display:flex;align-items:center;gap:7px;white-space:nowrap;color:var(--muted);font-size:10px;font-weight:700}
+.inventory-module .reorder-intelligence-section .reorder-horizon-control select{min-height:36px;padding:6px 9px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--text);font:inherit;font-size:11px}
+.inventory-module .reorder-plan-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0}
+.inventory-module .reorder-plan-summary>div{min-width:0;padding:10px;border:1px solid var(--line);border-radius:8px;background:#f8faf7}
+.inventory-module .reorder-plan-summary span,.inventory-module .reorder-plan-summary strong{display:block}
+.inventory-module .reorder-plan-summary span{font-size:9px;color:var(--muted);line-height:1.35}
+.inventory-module .reorder-plan-summary strong{margin-top:5px;font-size:15px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+@media(max-width:700px){
+ .inventory-module .reorder-intelligence-section .intelligence-section-head{flex-direction:column;align-items:stretch}
+ .inventory-module .reorder-intelligence-section .reorder-horizon-control{justify-content:space-between;font-size:10px}
+ .inventory-module .reorder-intelligence-section .reorder-horizon-control select{flex:1;max-width:180px;min-height:40px;font-size:14px}
+ .inventory-module .reorder-plan-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ .inventory-module .reorder-plan-summary>div{padding:8px}
+ .inventory-module .reorder-plan-summary span{font-size:8px}
+ .inventory-module .reorder-plan-summary strong{font-size:13px}
+}
