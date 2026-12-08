@@ -1664,7 +1664,6 @@ service cloud.firestore {
           && request.resource.data.lastEditedBy == request.auth.uid
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.lastEditAuditId is string
-          && existsAfter(auditPath)
           && audit.data.purchaseInvoiceId == purchaseId
           && audit.data.action == 'metadata_edit'
           && audit.data.changedBy == request.auth.uid
@@ -2081,7 +2080,6 @@ service cloud.firestore {
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.keys().hasOnly(['recordType','employeeId','employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','createdAt','createdBy','updatedAt','updatedBy'])
           && employeeDoc.data.recordType == 'employee'
-          && existsAfter(auditPath)
           && auditDoc.data.recordType == 'employeeScheduleAudit'
           && auditDoc.data.employeeId == request.resource.data.employeeId
           && auditDoc.data.action == 'created'
@@ -2110,7 +2108,6 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['recordType','scheduleId','employeeId','employeeName','action','reason','previousSnapshot','nextSnapshot','createdAt','createdBy'])
           && ((request.resource.data.action == 'created' && request.resource.data.previousSnapshot == null) || (request.resource.data.action == 'updated' && request.resource.data.previousSnapshot is map))
           && request.resource.data.nextSnapshot is map
-          && existsAfter(schedulePath)
           && scheduleDoc.data.lastAuditId == recordId
           && scheduleDoc.data.employeeId == request.resource.data.employeeId
           && scheduleDoc.data.updatedBy == request.auth.uid;
@@ -2142,7 +2139,6 @@ service cloud.firestore {
           && request.resource.data.lastAuditId is string
           && request.resource.data.lastAuditId != resource.data.lastAuditId
           && request.resource.data.updatedBy == request.auth.uid
-          && existsAfter(auditPath)
           && auditDoc.data.recordType == 'employeeScheduleAudit'
           && auditDoc.data.employeeId == resource.data.employeeId
           && auditDoc.data.action == 'updated'
