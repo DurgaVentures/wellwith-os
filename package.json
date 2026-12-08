@@ -11,7 +11,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test:rules": "npm --prefix tests/firestore test",
     "test:rules:emulator": "npm --prefix tests/firestore run test:emulator",
-    "test:inventory-sales": "node --test tests/inventory-sales-intelligence.test.mjs"
+    "test:inventory-sales": "node --test tests/inventory-sales-intelligence.test.mjs",
+    "test:supplier-ledger": "node --test tests/supplier-payment-allocation.test.mjs"
   },
   "dependencies": {
     "firebase": "^12.5.0",
