@@ -24,6 +24,10 @@ jobs:
         with:
           node-version: 22
 
+      - name: Enforce Firestore rules source-size budget
+        run: |
+          node -e "const fs=require('node:fs'); const bytes=Buffer.byteLength(fs.readFileSync('firestore.rules','utf8'),'utf8'); const budget=250000; const firebaseLimit=256*1024; console.log('firestore.rules source: '+bytes+' bytes / '+budget+' byte internal budget (Firebase hard limit: '+firebaseLimit+')'); if(bytes>budget) process.exit(1);"
+
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@15.38.1
 

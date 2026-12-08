@@ -80,7 +80,7 @@ jobs:
 
       - name: Enforce Firestore rules source-size budget
         run: |
-          node -e "const fs=require('node:fs'); const bytes=fs.statSync('firestore.rules').size; const budget=200000; console.log('firestore.rules: '+bytes+' bytes / '+budget+' byte source budget'); if(bytes>budget) process.exit(1);"
+          node -e "const fs=require('node:fs'); const bytes=Buffer.byteLength(fs.readFileSync('firestore.rules','utf8'),'utf8'); const budget=250000; const firebaseLimit=256*1024; console.log('firestore.rules source: '+bytes+' bytes / '+budget+' byte internal budget (Firebase hard limit: '+firebaseLimit+')'); if(bytes>budget) process.exit(1);"
 
       - name: Install rules test dependencies
         working-directory: tests/firestore
@@ -97,7 +97,11 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@15.38.1
 
-      - name: Compile production rules without releasing
+      # This non-releasing dry run validates syntax only. Firebase enforces the
+      # compiled executable limit when a ruleset is released. The release job
+      # therefore runs before Pages deployment and blocks the app rollout if
+      # the production ruleset is rejected.
+      - name: Validate production Firestore rules syntax without releasing
         run: firebase deploy --only firestore:rules --project wellwithosnew --non-interactive --dry-run
         env:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
@@ -107,7 +111,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: build
+    needs:
+      - build
+      - deploy-firestore-rules
 
     steps:
       - name: Deploy to GitHub Pages
