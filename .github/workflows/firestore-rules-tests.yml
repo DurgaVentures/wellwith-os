@@ -67,6 +67,9 @@ jobs:
           cache: npm
           cache-dependency-path: tests/firestore/package-lock.json
 
+      - name: Verify generated Firestore rules artifact
+        run: npm run rules:check
+
       - name: Install rules test dependencies
         working-directory: tests/firestore
         run: npm ci
