@@ -1250,7 +1250,7 @@ authorized = true;
     appliedCrmCampaignId = lead.campaignId;
     appliedCrmCampaignCode = lead.campaignCode;
     appliedCrmCampaignName = lead.campaignName;
-    channel = 'online';
+    if (isTelecaller) channel = 'online';
     selectedCustomerId = '';
     customerName = lead.name;
     customerMobile = lead.mobile;
@@ -1262,7 +1262,7 @@ authorized = true;
     shippingPincode = lead.pincode || '';
     shippingPostOffice = lead.postOffice || '';
     error = '';
-    notice = `CRM lead ${lead.leadNo} selected. Add products and confirm the delivery address.`;
+    notice = `CRM opportunity ${lead.leadNo} selected. Add products and complete the bill using the selected sales channel.`;
   }
 
   function clearCustomer() {
