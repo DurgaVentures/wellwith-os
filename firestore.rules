@@ -2987,6 +2987,7 @@ service cloud.firestore {
         let customer = customerExists ? getAfter(customerPath).data : {};
         let saleId = 'crm_' + leadId;
         let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let saleExistsBefore = exists(salePath);
         let saleExists = existsAfter(salePath);
         let sale = saleExists ? getAfter(salePath).data : {};
         let invoiceNo = sale.get('invoiceNo', '');
@@ -2994,6 +2995,7 @@ service cloud.firestore {
           && customerExists
           && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
           && saleExists
+          && (resource.data.get('stage', 'new') == 'converted' || !saleExistsBefore)
           && sale.get('sourceLeadId', '') == leadId
           && sale.get('status', '') == 'completed'
           && invoiceNo is string && invoiceNo.size() > 0
