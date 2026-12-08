@@ -6,6 +6,7 @@
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
   import { isValidStockMovementQuantity } from './stockMovementValidation.mjs';
+  import { buildSalesIntelligence } from './salesIntelligence.mjs';
 
   type Product = { id: string; sku: string; name: string; unit: string; purchaseCost: number; reorderLevel: number; batchTracking: boolean; expiryTracking: boolean; status: string };
   type SupplierOption = { id: string; name: string; supplierCode: string; status: string };
@@ -26,8 +27,8 @@
   let intelligenceLoaded = $state(false);
   let intelligenceLoading = $state(false);
   let intelligenceError = $state('');
-  type IntelligenceSaleItem = { productId?:string; quantity?:number; stockQuantity?:number; saleUnit?:string; piecesPerPack?:number };
-  type IntelligenceSale = { id:string; saleDate:string; status:string; items:IntelligenceSaleItem[] };
+  type IntelligenceSaleItem = { productId?:string; quantity?:number; stockQuantity?:number; saleUnit?:string; piecesPerPack?:number; isFree?:boolean; lineType?:string };
+  type IntelligenceSale = { id:string; invoiceNo:string; saleDate:string; status:string; items:IntelligenceSaleItem[] };
   type IntelligencePurchaseItem = { productId?:string; unitCost?:number; quantity?:number };
   type IntelligencePurchase = { id:string; invoiceDate:string; supplierId:string; supplierName:string; status:string; items:IntelligencePurchaseItem[] };
   type PosStockProjection = { id:string; productId:string; batchNo:string; remainingQty:number; status:string };
@@ -151,57 +152,25 @@
   const expiredStockUnits = $derived(batches.filter(b => b.remainingQty > 0 && b.expiryDate && b.expiryDate < today).reduce((sum,b) => sum + b.remainingQty,0));
   const expiring30Units = $derived(batches.filter(b => b.remainingQty > 0 && b.expiryDate && b.expiryDate >= today && b.expiryDate <= new Date(Date.now()+30*86400000).toISOString().slice(0,10)).reduce((sum,b) => sum + b.remainingQty,0));
   const aged90Units = $derived(batches.filter(b => b.remainingQty > 0 && (daysSince(b.receivedDate) ?? -1) > 90).reduce((sum,b) => sum + b.remainingQty,0));
-  const salesDemandByProduct = $derived.by(() => {
-    const from30 = dateBeforeDays(30), from90 = dateBeforeDays(90);
-    const totals = new Map<string,{gross30:number;gross90:number;returned30:number;returned90:number;lastSaleDate:string}>();
-    for (const sale of intelligenceSales) {
-      if (String(sale.status).toLowerCase() !== 'completed' || !sale.saleDate || sale.saleDate < from90 || sale.saleDate > today) continue;
-      for (const item of sale.items ?? []) {
-        const productId = String(item.productId ?? '');
-        const quantity = Number(item.stockQuantity ?? (Number(item.quantity ?? 0) * (item.saleUnit === 'piece' ? 1 / Math.max(1,Number(item.piecesPerPack ?? 1)) : 1)));
-        if (!productId || !Number.isFinite(quantity) || quantity <= 0) continue;
-        const row = totals.get(productId) ?? {gross30:0,gross90:0,returned30:0,returned90:0,lastSaleDate:''};
-        row.gross90 += quantity;
-        if (sale.saleDate >= from30) row.gross30 += quantity;
-        if (sale.saleDate > row.lastSaleDate) row.lastSaleDate = sale.saleDate;
-        totals.set(productId,row);
-      }
-    }
-    for (const movement of movements) {
-      if (!['customer_return_in','customer_return_quarantine'].includes(movement.type) || !movement.movementDate || movement.movementDate < from90 || movement.movementDate > today) continue;
-      const productId = String(movement.productId ?? '');
-      const quantity = Number(movement.quantity ?? 0);
-      if (!productId || !Number.isFinite(quantity) || quantity <= 0) continue;
-      const row = totals.get(productId) ?? {gross30:0,gross90:0,returned30:0,returned90:0,lastSaleDate:''};
-      row.returned90 += quantity;
-      if (movement.movementDate >= from30) row.returned30 += quantity;
-      totals.set(productId,row);
-    }
-    return totals;
-  });
+  const salesIntelligence = $derived.by(() => buildSalesIntelligence(intelligenceSales, movements, dateBeforeDays(89), today));
+  const salesDemandByProduct = $derived(salesIntelligence.byProduct);
   const salesVelocityRows = $derived.by(() => products.map(product => {
-    const totals = salesDemandByProduct.get(product.id) ?? {gross30:0,gross90:0,returned30:0,returned90:0,lastSaleDate:''};
-    const sold30 = Math.max(0,totals.gross30-totals.returned30);
-    const sold90 = Math.max(0,totals.gross90-totals.returned90);
-    const dailyVelocity = sold90/90;
+    const totals = salesDemandByProduct.get(product.id) ?? {gross7:0,gross30:0,gross90:0,paidGross90:0,freeGross90:0,returned7:0,returned30:0,returned90:0,net7:0,net30:0,net90:0,lastSaleDate:'',daily:[]};
+    const dailyVelocity = totals.net90/90;
     const available = availableForReorder(product.id);
     const targetStock = Math.max(Math.max(0,product.reorderLevel),dailyVelocity*30);
-    return {
-      ...product, sold30, sold90, dailyVelocity, available,
-      daysCover:dailyVelocity>0 ? available/dailyVelocity : null,
-      recommendedQty:Math.max(0,Math.ceil(targetStock-available)),
-      lastSaleDate:totals.lastSaleDate
-    };
-  }).filter(row => row.sold90>0 || (row.reorderLevel>0 && row.available<=row.reorderLevel))
-    .sort((a,b) => (a.daysCover ?? 999999)-(b.daysCover ?? 999999) || b.sold90-a.sold90)
-    .slice(0,30));
+    return {...product,sold7:totals.net7,sold30:totals.net30,sold90:totals.net90,free90:totals.freeGross90,returned90:totals.returned90,dailyVelocity,available,daysCover:dailyVelocity>0?available/dailyVelocity:null,recommendedQty:Math.max(0,Math.ceil(targetStock-available)),lastSaleDate:totals.lastSaleDate,daily:totals.daily};
+  }).filter(row=>row.sold90>0||row.free90>0||row.returned90>0||(row.reorderLevel>0&&row.available<=row.reorderLevel))
+    .sort((a,b)=>(a.daysCover??999999)-(b.daysCover??999999)||b.sold90-a.sold90).slice(0,100));
+  const dailySalesRows = $derived(salesIntelligence.dailyRows);
+  const unlinkedReturnMovements = $derived(salesIntelligence.unlinkedReturnMovements);
   const deadStockRows = $derived.by(() => products.map(product => {
     const totals = salesDemandByProduct.get(product.id) ?? {gross30:0,gross90:0,returned30:0,returned90:0,lastSaleDate:''};
     const agedBatches = batches.filter(batch => batch.productId===product.id && batch.remainingQty>0 && (daysSince(batch.receivedDate) ?? -1)>90);
     const agedUnits = agedBatches.reduce((sum,batch)=>sum+batch.remainingQty,0);
     const agedValue = agedBatches.reduce((sum,batch)=>sum+batch.remainingQty*batch.unitCost,0);
     return {id:product.id,name:product.name,sku:product.sku,unit:product.unit,agedUnits,agedValue,lastSaleDate:totals.lastSaleDate};
-  }).filter(row => row.agedUnits>0 && (salesDemandByProduct.get(row.id)?.gross90 ?? 0)===0)
+  }).filter(row => row.agedUnits>0 && (salesDemandByProduct.get(row.id)?.paidGross90 ?? 0)===0)
     .sort((a,b)=>b.agedValue-a.agedValue));
   const purchaseCostTrendRows = $derived.by(() => {
     const cutoff = dateBeforeDays(365);
@@ -448,10 +417,10 @@
     intelligenceLoading=true; intelligenceError='';
     try {
       const [salesSnap,purchaseSnap]=await Promise.all([
-        getDocs(query(collection(db!,'sales'),where('saleDate','>=',dateBeforeDays(90)))),
+        getDocs(query(collection(db!,'sales'),where('saleDate','>=',dateBeforeDays(89)))),
         getDocs(query(collection(db!,'purchaseInvoices'),where('invoiceDate','>=',dateBeforeDays(365))))
       ]);
-      intelligenceSales=salesSnap.docs.map(d=>{const v=d.data();return{id:d.id,saleDate:String(v.saleDate??''),status:String(v.status??''),items:Array.isArray(v.items)?v.items as IntelligenceSaleItem[]:[]};});
+      intelligenceSales=salesSnap.docs.map(d=>{const v=d.data();return{id:d.id,invoiceNo:String(v.invoiceNo??d.id),saleDate:String(v.saleDate??''),status:String(v.status??''),items:Array.isArray(v.items)?v.items as IntelligenceSaleItem[]:[]};});
       intelligencePurchases=purchaseSnap.docs.map(d=>{const v=d.data();return{id:d.id,invoiceDate:String(v.invoiceDate??''),supplierId:String(v.supplierId??''),supplierName:String(v.supplierName??''),status:String(v.status??''),items:Array.isArray(v.items)?v.items as IntelligencePurchaseItem[]:[]};});
       intelligenceLoaded=true;
     } catch (loadError) {
@@ -779,22 +748,36 @@
   {:else}
     <div class="intelligence-summary">
       <div><span>Products with ≤14 days' cover</span><strong>{velocityProductsAtRisk}</strong></div>
-      <div><span>90-day net units sold</span><strong>{Math.round(salesVelocityRows.reduce((sum,row)=>sum+row.sold90,0)*100)/100}</strong></div>
+      <div><span>90-day net units consumed</span><strong>{Math.round(salesVelocityRows.reduce((sum,row)=>sum+row.sold90,0)*100)/100}</strong></div>
       <div><span>Aged dead-stock value</span><strong>{intelligenceMoney(deadStockValue)}</strong></div>
       <div><span>Products with supplier comparisons</span><strong>{supplierPriceComparisonRows.length}</strong></div>
     </div>
 
     <section class="intelligence-section">
-      <div class="intelligence-section-head"><div><h3>Sales velocity & reorder recommendations</h3><p>90-day average daily demand; suggested quantity targets the greater of the configured reorder level or 30 days of demand.</p></div><span>30 / 90 days</span></div>
-      {#if salesVelocityRows.length===0}
-        <div class="empty-state">No recent sales or configured reorder exceptions were found.</div>
+      <div class="intelligence-section-head"><div><h3>SKU sales velocity & stock consumption</h3><p>Net stock-unit consumption by original invoice date. Returns are matched to their original completed invoice; free items are shown separately and included in stock consumption.</p></div><span>7 / 30 / 90 days</span></div>
+      {#if salesVelocityRows.length===0}<div class="empty-state">No completed sales or configured reorder exceptions were found in the last 90 days.</div>
       {:else}
-        <div class="table-wrap"><table><thead><tr><th>Product</th><th>Sold · 30d</th><th>Sold · 90d</th><th>Available</th><th>Days of cover</th><th>Suggested top-up</th></tr></thead><tbody>
-          {#each salesVelocityRows as row (row.id)}
-            <tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{Math.round(row.sold30*100)/100}</td><td>{Math.round(row.sold90*100)/100}</td><td>{row.available} {row.unit}</td><td>{row.daysCover===null?'No recent demand':Math.round(row.daysCover*10)/10+' days'}</td><td><strong>{row.recommendedQty} {row.unit}</strong></td></tr>
-          {/each}
+        <div class="table-wrap"><table><thead><tr><th>Product / SKU</th><th>Consumed · 7d</th><th>Consumed · 30d</th><th>Consumed · 90d</th><th>Free · 90d</th><th>Returned · 90d</th><th>Stock</th><th>Daily avg.</th><th>Cover</th><th>Last sale</th></tr></thead><tbody>
+          {#each salesVelocityRows as row (row.id)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{Math.round(row.sold7*100)/100}</td><td>{Math.round(row.sold30*100)/100}</td><td>{Math.round(row.sold90*100)/100}</td><td>{Math.round(row.free90*100)/100}</td><td>{Math.round(row.returned90*100)/100}</td><td>{row.available} {row.unit}</td><td>{Math.round(row.dailyVelocity*100)/100}</td><td>{row.daysCover===null?'No demand':Math.round(row.daysCover*10)/10+' d'}</td><td>{row.lastSaleDate||'—'}</td></tr>{/each}
         </tbody></table></div>
       {/if}
+      <p class="intelligence-footnote">Quantities use the product's inventory stock unit, including POS loose-piece conversions. The 7-, 30- and 90-day windows include today and contain exactly that number of calendar days. The 90-day average includes zero-sale days.</p>
+    </section>
+    <section class="intelligence-section">
+      <div class="intelligence-section-head"><div><h3>Daily sales by SKU · last 14 days</h3><p>Expand a product to inspect daily net units, free units and returns. Returns are assigned to the original invoice date.</p></div><span>14 days</span></div>
+      {#if unlinkedReturnMovements>0}<div class="message warning-message">{unlinkedReturnMovements} customer-return movement(s) could not be linked to a completed sales invoice and were excluded. Reconcile these before relying on reorder figures.</div>{/if}
+      {#if salesVelocityRows.length===0}<div class="empty-state">No SKU-level daily activity is available for this period.</div>
+      {:else}
+        <div class="table-wrap"><table><thead><tr><th>Product / SKU</th><th>14-day net units</th><th>Daily detail</th></tr></thead><tbody>
+          {#each salesVelocityRows as row (row.id)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{Math.round(row.daily.reduce((sum,day)=>sum+day.net,0)*100)/100} {row.unit}</td><td><details class="daily-detail"><summary>View 14 days</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Net consumed</th><th>Free units</th><th>Returns</th></tr></thead><tbody>{#each row.daily as day (day.date)}<tr><td>{day.date}</td><td>{Math.round(day.net*100)/100}</td><td>{Math.round(day.free*100)/100}</td><td>{Math.round(day.returned*100)/100}</td></tr>{/each}</tbody></table></div></details></td></tr>{/each}
+        </tbody></table></div>
+      {/if}
+    </section>
+    <section class="intelligence-section">
+      <div class="intelligence-section-head"><div><h3>Daily store consumption · last 14 days</h3><p>All active SKUs combined, including free items and net of matched customer returns.</p></div><span>14 days</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Date</th><th>Gross units</th><th>Free units</th><th>Returns</th><th>Net units consumed</th><th>Active SKUs</th></tr></thead><tbody>
+        {#each dailySalesRows as day (day.date)}<tr><td>{day.date}</td><td>{Math.round(day.gross*100)/100}</td><td>{Math.round(day.free*100)/100}</td><td>{Math.round(day.returned*100)/100}</td><td><strong>{Math.round(day.net*100)/100}</strong></td><td>{day.skuCount}</td></tr>{/each}
+      </tbody></table></div>
     </section>
 
     <section class="intelligence-section">

@@ -212,3 +212,13 @@
   .inventory-module .intelligence-panel td small{font-size:7px}
   .inventory-module .intelligence-footnote{padding:8px;font-size:8px}
 }
+
+/* v10.3.1 — SKU-level daily sales intelligence */
+.inventory-module .daily-detail{min-width:190px}
+.inventory-module .daily-detail summary{display:inline-flex;align-items:center;min-height:30px;padding:5px 9px;border:1px solid var(--line);border-radius:6px;background:#f8faf7;color:#315b3e;font-size:10px;font-weight:700;cursor:pointer}
+.inventory-module .daily-detail[open] summary{margin-bottom:8px}
+.inventory-module .daily-detail .table-wrap{max-height:280px;overflow:auto}
+.inventory-module .daily-detail table{min-width:340px}
+.inventory-module .daily-detail th,.inventory-module .daily-detail td{white-space:nowrap}
+.inventory-module .intelligence-panel .warning-message{margin:10px 0;padding:10px 12px;border:1px solid #ead7a6;border-radius:7px;background:#fff8e8;color:#795b1d;font-size:10px;line-height:1.5}
+@media(max-width:700px){.inventory-module .daily-detail summary{min-height:36px;font-size:11px}.inventory-module .daily-detail .table-wrap{max-height:240px}}

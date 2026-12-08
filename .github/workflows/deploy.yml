@@ -38,6 +38,9 @@ jobs:
       - name: Test inventory movement quantity validation
         run: npm run test:inventory
 
+      - name: Test SKU sales intelligence calculations
+        run: npm run test:inventory-sales
+
       - name: Build application
         run: npm run build
         env:
@@ -109,6 +112,8 @@ jobs:
         uses: actions/deploy-pages@v4
 
   deploy-firestore-rules:
+    # Avoid releasing unchanged rules on frontend-only pushes; this also prevents unrelated deploys from hitting the existing compiled-executable size limit.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.modified, 'firestore.rules') || contains(github.event.head_commit.added, 'firestore.rules') || contains(github.event.head_commit.removed, 'firestore.rules')
     runs-on: ubuntu-latest
     needs:
       - build
