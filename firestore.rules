@@ -2986,12 +2986,17 @@ service cloud.firestore {
         let saleExists = saleId is string && saleId.size() > 0 && exists(salePath);
         let sale = saleExists ? get(salePath).data : {};
         let invoiceNo = sale.get('invoiceNo', '');
+        let customerId = request.resource.data.get('customerId', '');
+        let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
+        let customerExists = customerId is string && customerId.size() > 0 && exists(customerPath);
         return request.resource.data.source == 'Exhibition'
           && request.resource.data.stage == 'converted'
           && saleExists
           && sale.get('channel', '') == 'exhibition'
           && sale.get('status', '') == 'completed'
-          && sale.get('customerId', '') == request.resource.data.get('customerId', '')
+          && customerExists
+          && sale.get('customerId', '') == customerId
+          && sale.get('total', -1) == request.resource.data.estimatedValue
           && sale.get('exhibitionId', '') == request.resource.data.get('exhibitionId', '')
           && sale.get('exhibitionName', '') == request.resource.data.get('exhibitionName', '')
           && sale.get('exhibitionVenue', '') == request.resource.data.get('exhibitionVenue', '')
@@ -3031,6 +3036,43 @@ service cloud.firestore {
           && request.resource.data.get('convertedInvoiceNos', []).hasAny([invoiceNo])
           && request.resource.data.convertedBy == request.auth.uid
           && request.resource.data.convertedAt is timestamp;
+      }
+
+      function validPosExhibitionLeadRepeatSaleUpdate() {
+        let saleId = request.resource.data.get('latestSaleId', '');
+        let salePath = /databases/$(database)/documents/sales/$(saleId is string && saleId.size() > 0 ? saleId : '__missing__');
+        let saleExists = saleId is string && saleId.size() > 0 && exists(salePath);
+        let sale = saleExists ? get(salePath).data : {};
+        let invoiceNo = sale.get('invoiceNo', '');
+        let oldInvoices = resource.data.get('convertedInvoiceNos', []);
+        let alreadyCounted = oldInvoices is list && oldInvoices.hasAny([invoiceNo]);
+        let expectedValue = alreadyCounted ? resource.data.get('estimatedValue', 0) : resource.data.get('estimatedValue', 0) + sale.get('total', 0);
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return isAllActiveStaff()
+          && resource.data.get('source', '') == 'Exhibition'
+          && resource.data.get('stage', '') == 'converted'
+          && request.resource.data.stage == 'converted'
+          && request.resource.data.customerId == resource.data.get('customerId', '')
+          && saleExists
+          && sale.get('channel', '') == 'exhibition'
+          && sale.get('status', '') == 'completed'
+          && sale.get('customerId', '') == resource.data.get('customerId', '')
+          && sale.get('exhibitionId', '') == resource.data.get('exhibitionId', '')
+          && sale.get('exhibitionName', '') == resource.data.get('exhibitionName', '')
+          && sale.get('exhibitionVenue', '') == resource.data.get('exhibitionVenue', '')
+          && sale.get('exhibitionCity', '') == resource.data.get('exhibitionCity', '')
+          && sale.get('createdBy', '') == request.auth.uid
+          && invoiceNo is string && invoiceNo.size() > 0
+          && request.resource.data.latestInvoiceNo == invoiceNo
+          && request.resource.data.latestSaleId == saleId
+          && request.resource.data.convertedInvoiceNos is list
+          && request.resource.data.convertedInvoiceNos.hasAny([invoiceNo])
+          && request.resource.data.convertedInvoiceNos.hasAll(oldInvoices)
+          && request.resource.data.convertedInvoiceNos.size() == (alreadyCounted ? oldInvoices.size() : oldInvoices.size() + 1)
+          && sale.get('total', -1) is number
+          && request.resource.data.estimatedValue == expectedValue
+          && request.resource.data.updatedBy == request.auth.uid
+          && changed.hasOnly(['interest', 'notes', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
       }
 
       function matchingCallActivity() {
@@ -3095,7 +3137,7 @@ service cloud.firestore {
           ]);
       }
 
-      allow update: if ((isSuperAdmin()
+      allow update: if validPosExhibitionLeadRepeatSaleUpdate() || ((isSuperAdmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'leadNo', 'leadNoBeforeRenumbering', 'leadNoRenumberedAt', 'leadNoRenumberedBy', 'leadNoMigrationId'
           ])
