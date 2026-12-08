@@ -573,15 +573,15 @@ service cloud.firestore {
       // This validation is used only for invoice-deletion reversal movements.
       function validInvoiceDeleteReversalMovement(movementId) {
         let movement = request.resource.data;
-        let sourcePath = /databases/$(database)/documents/inventoryMovements/$(movement.reversalOfMovementId is string ? movement.reversalOfMovementId : '__missing__');
-        let sourceExists = movement.reversalOfMovementId is string && exists(sourcePath);
-        let source = sourceExists ? get(sourcePath).data : {};
+        let sourcePath = /databases/$(database)/documents/inventoryMovements/$(movement.reversalOfMovementId is string && movement.reversalOfMovementId.size() > 0 ? movement.reversalOfMovementId : '__missing__');
+        let source = get(sourcePath).data;
         return isSuperAdmin()
           && movement.type == 'invoice_delete_reversal'
           && movement.sourceType == 'invoice_delete'
           && movement.deletionAuditId is string
           && movement.sourceId == movement.deletionAuditId
-          && sourceExists
+          && movement.reversalOfMovementId is string
+          && movement.reversalOfMovementId.size() > 0
           && source.type == 'sales_out'
           && source.sourceId == movement.sourceId
           && source.batchId == movement.batchId
@@ -1166,7 +1166,7 @@ service cloud.firestore {
     match /salesDeletionAudits/{saleId} {
       // Audit creation validation is scoped to append-only deletion audit records.
       function validSalesDeletionAuditCreate(saleId) {
-        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let salePath = /databases/$(database)/documents/sales/$(saleId is string && saleId.size() > 0 ? saleId : '__missing__');
         let sale = get(salePath).data;
         return isSuperAdmin()
           && !existsAfter(salePath)
