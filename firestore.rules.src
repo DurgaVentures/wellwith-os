@@ -1058,7 +1058,6 @@ service cloud.firestore {
           && request.resource.data.lastCreditNoteId is string
           && request.resource.data.updatedBy == request.auth.uid
 
-          && request.resource.data.lastCreditNoteId is string
           && creditNote.saleId == saleId
           && creditNote.createdBy == request.auth.uid
           && closeTo(creditNote.totalAmount, newCredit - oldCredit);
@@ -3354,7 +3353,6 @@ service cloud.firestore {
         && request.resource.data.type == 'credit'
         && request.resource.data.amount == 35
         && request.resource.data.source == 'dispatch'
-        && request.resource.data.sourceId is string
         && request.resource.data.invoiceNo is string
         && request.resource.data.description is string
         && request.resource.data.createdBy == request.auth.uid
