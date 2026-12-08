@@ -2269,55 +2269,6 @@ service cloud.firestore {
             && run.get('paidAmount', 0) == 0;
       }
 
-      function validPayrollMonthLockCreate() {
-        return request.resource.data.recordType == 'payrollMonthLock'
-          && validPayrollMonthLockCreateEvidence();
-      }
-
-      function validPayrollMonthLockCreateEvidence() {
-        let run = payrollRunAfter();
-        return recordId == 'payrollMonthLock_' + request.resource.data.month
-            && request.resource.data.month is string
-            && request.resource.data.month.matches('^[0-9]{4}-[0-9]{2}$')
-            && request.resource.data.runId is string
-            && request.resource.data.runNo is string
-            && request.resource.data.createdBy == request.auth.uid
-            && run.recordType == 'payrollRun'
-            && run.month == request.resource.data.month
-            && run.runNo == request.resource.data.runNo;
-      }
-
-      function validPayrollEntryCreate() {
-        return request.resource.data.recordType == 'payrollEntry'
-          && validPayrollEntryCreateEvidence();
-      }
-
-      function validPayrollEntryCreateEvidence() {
-        let run = payrollRunAfter();
-        return request.resource.data.runId is string
-            && request.resource.data.month is string
-            && request.resource.data.employeeId is string
-            && request.resource.data.employeeCode is string
-            && request.resource.data.employeeName is string
-            && request.resource.data.monthDays is number
-            && request.resource.data.paidDays is number
-            && request.resource.data.payableGross is number
-            && request.resource.data.deductions is number
-            && request.resource.data.netPayable is number
-            && request.resource.data.paidDays >= 0
-            && request.resource.data.paidDays <= request.resource.data.monthDays
-            && request.resource.data.deductions >= 0
-            && closeTo(
-              request.resource.data.netPayable,
-              request.resource.data.payableGross
-                - request.resource.data.deductions
-            )
-            && request.resource.data.paymentStatus == 'unpaid'
-            
-            && run.recordType == 'payrollRun'
-            && run.month == request.resource.data.month;
-      }
-
       allow create: if isAllActiveStaff()
         && request.resource.data.recordType == 'attendanceCorrectionRequest'
         && request.resource.data.createdBy == request.auth.uid
@@ -2403,7 +2354,22 @@ service cloud.firestore {
           ||
 
           // PAYROLL MONTH LOCK — one active run per calendar month
-          validPayrollMonthLockCreate()
+          // PAYROLL MONTH LOCK — one active run per calendar month
+          (
+            request.resource.data.recordType == 'payrollMonthLock'
+            && recordId == 'payrollMonthLock_' + request.resource.data.month
+            && request.resource.data.month is string
+            && request.resource.data.month.matches('^[0-9]{4}-[0-9]{2}$')
+            && request.resource.data.runId is string
+            && request.resource.data.runNo is string
+            && request.resource.data.createdBy == request.auth.uid
+            && existsAfterDocHrRecords(request.resource.data.runId)
+            && payrollRunAfter().recordType == 'payrollRun'
+            && payrollRunAfter().month == request.resource.data.month
+            && payrollRunAfter().runNo == request.resource.data.runNo
+          )
+
+          ||
 
           ||
 
@@ -2459,7 +2425,36 @@ service cloud.firestore {
           ||
 
           // PAYROLL ENTRY
-          validPayrollEntryCreate()
+          // PAYROLL ENTRY
+          (
+            request.resource.data.recordType == 'payrollEntry'
+            && request.resource.data.runId is string
+            && request.resource.data.month is string
+            && request.resource.data.employeeId is string
+            && request.resource.data.employeeCode is string
+            && request.resource.data.employeeName is string
+            && request.resource.data.monthDays is number
+            && request.resource.data.paidDays is number
+            && request.resource.data.payableGross is number
+            && request.resource.data.deductions is number
+            && request.resource.data.netPayable is number
+            && request.resource.data.paidDays >= 0
+            && request.resource.data.paidDays <= request.resource.data.monthDays
+            && request.resource.data.deductions >= 0
+            && closeTo(
+              request.resource.data.netPayable,
+              request.resource.data.payableGross
+                - request.resource.data.deductions
+            )
+            && request.resource.data.paymentStatus == 'unpaid'
+            && existsAfter(
+              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
+            )
+            && payrollRunAfter().recordType == 'payrollRun'
+            && payrollRunAfter().month == request.resource.data.month
+          )
+
+          ||
 
           ||
 
