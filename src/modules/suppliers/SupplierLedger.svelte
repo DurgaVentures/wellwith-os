@@ -399,7 +399,7 @@
       </details>
       {/if}
       {#if activeLedgerSection==='invoices'}
-      <details class="panel ledger-secondary" open={showInvoice}>
+      <details class="panel ledger-secondary" open>
         <summary>Purchase invoices <span>Record supplier bills and review invoice balances</span></summary>
         <div class="section-head"><div><h3>Purchase invoices</h3><p class="muted">Recording a purchase invoice creates a payable; physical stock is received separately in Inventory.</p></div><button class="primary" onclick={startInvoice}>＋ Record invoice</button></div>
         {#if showInvoice}
