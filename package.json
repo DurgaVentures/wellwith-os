@@ -12,7 +12,9 @@
     "test:rules": "npm --prefix tests/firestore test",
     "test:rules:emulator": "npm --prefix tests/firestore run test:emulator",
     "test:inventory-sales": "node --test tests/inventory-sales-intelligence.test.mjs",
-    "test:supplier-ledger": "node --test tests/supplier-payment-allocation.test.mjs"
+    "test:supplier-ledger": "node --test tests/supplier-payment-allocation.test.mjs",
+    "rules:build": "node scripts/build-firestore-rules.mjs",
+    "rules:check": "node scripts/build-firestore-rules.mjs --check"
   },
   "dependencies": {
     "firebase": "^12.5.0",
