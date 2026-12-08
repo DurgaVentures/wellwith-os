@@ -951,16 +951,10 @@ service cloud.firestore {
           'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
           'lastEditHistoryId','updatedAt','updatedBy'
         ];
-        let unpaidEditKeys = [
-          'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
-          'customerAddress','customerState','customerStateCode','customerGstin','customerType',
-          'shippingAddress','shippingCity','shippingState','shippingPincode','shippingPostOffice',
-          'shippingPostOfficeType','shippingPostOfficeDeliveryStatus','shippingPostOfficeCircle','shippingPostOfficeRegion','shippingPostOfficeDivision',
-          'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
-          'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
-          'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus','customerId',
-          'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
-        ];
+        let unpaidEditKeys = paidMetadataKeys.concat([
+          'customerStateCode','items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue',
+          'paymentStatus','customerId','paymentMode','dueDate'
+        ]);
         let auditMatches = historyId is string && historyId.size() > 0
           && history.saleId == saleId
           && history.invoiceNo == resource.data.invoiceNo
