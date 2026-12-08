@@ -77,12 +77,12 @@ describe('POS Exhibition invoice-backed lead creation', () => {
       const adminDb = ctx.firestore();
       await setDoc(doc(adminDb, 'leads', 'exh_repeat_customer'), {
         leadNo: 'EXH-20261207-0001', name: 'Exhibition Customer', mobile: '9876543210',
-        assignedToUid: 'cashier_1', assignedTo: 'Cashier One', stage: 'converted', priority: 'normal',
-        source: 'Exhibition', customerType: 'retail', estimatedValue: 800, customerId: 'customer_1',
-        notes: 'Exhibition purchase.', followUpDate: '', exhibitionId: 'event_1',
+        assignedToUid: 'cashier_1', assignedTo: 'Cashier One', stage: 'follow_up', priority: 'normal',
+        source: 'Exhibition', customerType: 'retail', estimatedValue: 0, customerId: 'customer_1',
+        notes: 'Exhibition enquiry.', followUpDate: '', exhibitionId: 'event_1',
         exhibitionName: 'Mangalore Expo', exhibitionVenue: 'Forum Mall', exhibitionCity: 'Mangalore',
-        latestInvoiceNo: oldInvoice, latestSaleId: 'exhibition_sale_old', convertedInvoiceNos: [oldInvoice],
-        convertedAt: new Date('2026-12-07T12:00:00Z'), convertedBy: 'cashier_1',
+        convertedInvoiceNos: [],
+        createdAt: new Date('2026-12-07T12:00:00Z'), createdBy: 'cashier_1',
         createdAt: new Date('2026-12-07T12:00:00Z'), createdBy: 'cashier_1',
         updatedAt: new Date('2026-12-07T12:00:00Z'), updatedBy: 'cashier_1'
       });
@@ -94,8 +94,8 @@ describe('POS Exhibition invoice-backed lead creation', () => {
     });
     const db = testEnv.authenticatedContext('cashier_1').firestore();
     await assertSucceeds(updateDoc(doc(db, 'leads', 'exh_repeat_customer'), {
-      estimatedValue: 1300, convertedInvoiceNos: [oldInvoice, nextInvoice],
-      latestInvoiceNo: nextInvoice, latestSaleId: 'exhibition_sale_2',
+      stage: 'converted', estimatedValue: 500, convertedInvoiceNos: [nextInvoice],
+      latestInvoiceNo: nextInvoice, latestSaleId: 'exhibition_sale_2', convertedAt: new Date('2026-12-08T12:00:00Z'), convertedBy: 'cashier_1',
       updatedAt: new Date('2026-12-08T12:00:00Z'), updatedBy: 'cashier_1'
     }));
   });
