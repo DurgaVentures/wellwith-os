@@ -35,3 +35,55 @@
 
 /* v6.6.8 compact mobile supplier ledger */
 @media(max-width:700px){.supplier-ledger-module .account-panel, .supplier-ledger-module .reconciliation-panel, .supplier-ledger-module .payment-box, .supplier-ledger-module .invoice-register, .supplier-ledger-module .due-forecast-panel{padding:10px;border-radius:9px;margin-top:9px}.supplier-ledger-module .section-head{gap:7px;align-items:flex-start}.supplier-ledger-module .section-head h2, .supplier-ledger-module .section-head h3{font-size:12px}.supplier-ledger-module .muted{font-size:9px}.supplier-ledger-module .account-stats, .supplier-ledger-module .recon-kpis, .supplier-ledger-module .forecast-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:9px 0}.supplier-ledger-module .account-stats>div, .supplier-ledger-module .recon-kpis>div, .supplier-ledger-module .forecast-kpis>div{padding:8px}.supplier-ledger-module .account-stats span, .supplier-ledger-module .recon-kpis span, .supplier-ledger-module .forecast-kpis span{font-size:8px}.supplier-ledger-module .account-stats b, .supplier-ledger-module .forecast-kpis b{font-size:13px}.supplier-ledger-module .payment-fields{gap:7px}.supplier-ledger-module .payment-fields label, .supplier-ledger-module .reconciliation-upload label{font-size:9px}.supplier-ledger-module .payment-box h3{font-size:12px}.supplier-ledger-module .payment-box p{font-size:9px;line-height:1.4}.supplier-ledger-module .payment-plan-summary{gap:6px;flex-wrap:wrap;font-size:9px}.supplier-ledger-module .date-filters{gap:6px}.supplier-ledger-module .statement-summary{gap:6px}.supplier-ledger-module .statement-summary>div{padding:8px}.supplier-ledger-module .table-wrap{max-width:100%;overscroll-behavior-x:contain}.supplier-ledger-module th, .supplier-ledger-module td{padding:7px 6px;font-size:9px}.supplier-ledger-module .recon-visible-summary{gap:5px;font-size:8px;flex-wrap:wrap}}
+
+
+/* v10.3.2 clean supplier payment register */
+.supplier-ledger-module .supplier-clean-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+.supplier-ledger-module .supplier-picker{margin:0 0 12px}
+.supplier-ledger-module .supplier-picker-fields{display:grid;grid-template-columns:minmax(180px,1fr) minmax(220px,2fr);gap:10px;margin-top:12px}
+.supplier-ledger-module .supplier-picker-fields .search{margin:0}
+.supplier-ledger-module .supplier-picker-fields select{box-sizing:border-box;width:100%;min-width:0;padding:10px;border:1px solid #dfe6df;border-radius:7px;background:#fff;color:#26352b;font:inherit;font-size:11px}
+.supplier-ledger-module .supplier-account-clean{margin-bottom:12px}
+.supplier-ledger-module .supplier-account-heading{display:flex;justify-content:space-between;align-items:center;gap:14px}
+.supplier-ledger-module .supplier-account-heading h2{font-size:20px;margin:4px 0}
+.supplier-ledger-module .supplier-balance{display:grid;gap:5px;text-align:right;padding:10px 14px;border:1px solid #e4ebe3;border-radius:9px;background:#f7faf6}
+.supplier-ledger-module .supplier-balance span{font-size:10px;color:#78857b}
+.supplier-ledger-module .supplier-balance strong{font-size:20px;color:#315d45}
+.supplier-ledger-module .supplier-clean-account-stats{grid-template-columns:repeat(5,minmax(0,1fr));margin-bottom:0}
+.supplier-ledger-module .supplier-payment-clean{margin-bottom:12px;background:#fbfdfb;border-color:#dce8dc}
+.supplier-ledger-module .supplier-payment-clean .section-head h2{font-size:16px}
+.supplier-ledger-module .payment-icon{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#eaf2e9;color:#315d45;font-size:17px;font-weight:800}
+.supplier-ledger-module .supplier-payment-fields{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:15px}
+.supplier-ledger-module .supplier-payment-fields input{min-height:40px;font-size:12px}
+.supplier-ledger-module .payment-allocation-note{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0;padding:10px 12px;border:1px solid #e5ece4;border-radius:8px;background:#fff}
+.supplier-ledger-module .payment-allocation-note>div{display:grid;gap:5px}
+.supplier-ledger-module .payment-allocation-note span{font-size:9px;color:#78857b}
+.supplier-ledger-module .payment-allocation-note b{font-size:13px;color:#293c30}
+.supplier-ledger-module .payment-allocation-note p{grid-column:1/-1;margin:2px 0 0;font-size:10px}
+.supplier-ledger-module .allocation-preview{margin:8px 0 12px;padding:9px 11px;border:1px solid #e5ece4;border-radius:8px;background:#fff}
+.supplier-ledger-module .allocation-preview summary,.supplier-ledger-module .ledger-secondary>summary{cursor:pointer;font-size:11px;font-weight:700;color:#315d45}
+.supplier-ledger-module .allocation-preview .table-wrap{margin-top:10px}
+.supplier-ledger-module .payment-submit-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}
+.supplier-ledger-module .payment-submit-row .hint{max-width:520px;margin:0}
+.supplier-ledger-module .clean-history{margin-bottom:12px}
+.supplier-ledger-module .clean-history .section-head h2{font-size:15px}
+.supplier-ledger-module .ledger-secondary{margin:10px 0}
+.supplier-ledger-module .ledger-secondary>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;list-style:none;padding:2px 0}
+.supplier-ledger-module .ledger-secondary>summary::-webkit-details-marker{display:none}
+.supplier-ledger-module .ledger-secondary>summary:after{content:'＋';font-size:15px;color:#718075}
+.supplier-ledger-module .ledger-secondary[open]>summary:after{content:'−'}
+.supplier-ledger-module .ledger-secondary>summary span{margin-left:auto;font-size:9px;font-weight:400;color:#78857b;text-align:right}
+.supplier-ledger-module .ledger-secondary[open]>summary{padding-bottom:12px;border-bottom:1px solid #edf1ec;margin-bottom:12px}
+.supplier-ledger-module .supplier-payment-clean .primary{min-width:190px}
+@media(max-width:760px){
+ .supplier-ledger-module .supplier-clean-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .supplier-ledger-module .supplier-picker-fields{grid-template-columns:1fr}
+ .supplier-ledger-module .supplier-account-heading{align-items:flex-start;flex-direction:column}
+ .supplier-ledger-module .supplier-balance{text-align:left;width:100%;box-sizing:border-box}
+ .supplier-ledger-module .supplier-clean-account-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .supplier-ledger-module .supplier-payment-fields{grid-template-columns:1fr}
+ .supplier-ledger-module .payment-allocation-note{grid-template-columns:1fr 1fr}
+ .supplier-ledger-module .payment-submit-row{align-items:stretch;flex-direction:column}
+ .supplier-ledger-module .payment-submit-row .primary{width:100%}
+ .supplier-ledger-module .ledger-secondary>summary{align-items:flex-start}
+}
