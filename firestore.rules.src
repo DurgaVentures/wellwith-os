@@ -14,7 +14,7 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        ? beforeDocUsers(request.auth.uid)
         : {};
       return profile.role == 'super_admin'
         && profile.status == 'active';
@@ -24,7 +24,7 @@ service cloud.firestore {
     // once per evaluation rather than repeating the same document expression.
     function hasAnyRole(roles) {
       let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        ? beforeDocUsers(request.auth.uid)
         : {};
       return profile.status == 'active'
         && profile.role in roles;
@@ -141,6 +141,22 @@ service cloud.firestore {
 
     function afterDocCashierShifts(id) {
       return getAfter(/databases/$(database)/documents/cashierShifts/$(id)).data;
+    }
+
+    function beforeDocUsers(id) {
+      return get(/databases/$(database)/documents/users/$(id)).data;
+    }
+
+    function beforeDocLeads(id) {
+      return get(/databases/$(database)/documents/leads/$(id)).data;
+    }
+
+    function beforeDocHrRecords(id) {
+      return get(/databases/$(database)/documents/hrRecords/$(id)).data;
+    }
+
+    function beforeDocStaffAttendanceProfiles(id) {
+      return get(/databases/$(database)/documents/staffAttendanceProfiles/$(id)).data;
     }
 
     match /users/{userId} {
@@ -1089,7 +1105,7 @@ service cloud.firestore {
           && (resource.data.get('sourceLeadAssignedToUid', '') == request.auth.uid
             || (resource.data.get('sourceLeadId', '') is string
               && exists(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId))
-              && get(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId)).data.get('assignedToUid', '') == request.auth.uid));
+              && beforeDocLeads(resource.data.sourceLeadId).get('assignedToUid', '') == request.auth.uid));
       }
       function canReadPostSaleTaskSale() {
         return (isTelecaller() && resource.data.get('crmFollowUp', {}).get('assignedToUid', '') == request.auth.uid)
@@ -2092,13 +2108,13 @@ service cloud.firestore {
 
     match /hrRecords/{recordId} {
       function payrollRunBefore() {
-        return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data;
+        return beforeDocHrRecords(request.resource.data.runId);
       }
       function payrollRunAfter() {
         return afterDocHrRecords(request.resource.data.runId);
       }
       function payrollEntryBefore() {
-        return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)).data;
+        return beforeDocHrRecords(request.resource.data.payrollEntryId);
       }
       function payrollEntryAfter() {
         return afterDocHrRecords(request.resource.data.payrollEntryId);
@@ -2107,7 +2123,7 @@ service cloud.firestore {
         return afterDocHrRecords(request.resource.data.lastPaymentReversalId);
       }
       function salaryPaymentBefore() {
-        return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data;
+        return beforeDocHrRecords(request.resource.data.paymentId);
       }
       function voidRecordAfter() {
         return afterDocHrRecords(request.resource.data.lastVoidRecordId);
@@ -2269,8 +2285,8 @@ service cloud.firestore {
         && request.resource.data.reason.size() <= 500
         && request.resource.data.status == 'pending'
         && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
-        && get(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid)).data.status == 'active'
-        && get(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid)).data.employeeId == request.resource.data.employeeId;
+        && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
+        && beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId == request.resource.data.employeeId;
 
       // EMPLOYEE, ATTENDANCE, PAYROLL AND AUDIT CREATION
       allow create: if isOwnerOrHr()
@@ -2707,8 +2723,8 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/hrRecords/$(resource.data.runId))
           && resource.data.get('lastVoidRecordId', '') == 'payrollVoid_' + resource.data.runId
           && exists(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId))
-          && get(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId)).data.recordType == 'payrollVoid'
-          && get(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId)).data.runId == resource.data.runId
+          && beforeDocHrRecords(resource.data.lastVoidRecordId).recordType == 'payrollVoid'
+          && beforeDocHrRecords(resource.data.lastVoidRecordId).runId == resource.data.runId
           && existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId))
           && payrollRunAfter().recordType == 'payrollRun'
           && payrollRunAfter().month == resource.data.month
@@ -2958,7 +2974,7 @@ service cloud.firestore {
       }
       function canCreateLead() {
         let profile = signedIn()
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+          ? beforeDocUsers(request.auth.uid)
           : {};
         let managementRole = profile.role in ['manager', 'marketing', 'owner', 'super_admin'];
         let telecallerRole = profile.role == 'telecaller';
@@ -3302,7 +3318,7 @@ service cloud.firestore {
         function canReadInternalLeadNote() {
           return canManageAllLeads()
             || (isTelecaller()
-              && get(/databases/$(database)/documents/leads/$(leadId)).data.get('assignedToUid', '') == request.auth.uid);
+              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
         }
         allow read: if canReadInternalLeadNote();
         allow create: if canReadInternalLeadNote()
@@ -3319,7 +3335,7 @@ service cloud.firestore {
         function canReadLeadCommunication() {
           return canManageAllLeads()
             || (isTelecaller()
-              && get(/databases/$(database)/documents/leads/$(leadId)).data.get('assignedToUid', '') == request.auth.uid);
+              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
         }
         allow read: if canReadLeadCommunication();
         // Manual WhatsApp activity only. These records are immutable and do not
@@ -3338,7 +3354,7 @@ service cloud.firestore {
 
       match /activities/{activityId} {
         function canReadLeadActivity() {
-          return canManageAllLeads() || (isTelecaller() && get(/databases/$(database)/documents/leads/$(leadId)).data.get('assignedToUid', '') == request.auth.uid);
+          return canManageAllLeads() || (isTelecaller() && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
         }
         allow read: if canReadLeadActivity();
         allow create: if canReadLeadActivity()
@@ -3383,8 +3399,8 @@ service cloud.firestore {
     match /staffLunchSessions/{sessionId} {
       function linkedActiveEmployee() {
         return exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
-          && get(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid)).data.employeeId == request.resource.data.employeeId
-          && get(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid)).data.status == 'active';
+          && beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId == request.resource.data.employeeId
+          && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active';
       }
       allow get, list: if signedIn() && (
         resource.data.staffUid == request.auth.uid
