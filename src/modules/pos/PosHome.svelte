@@ -1191,7 +1191,7 @@ authorized = true;
           customerId:String(v.customerId ?? ''), name:String(v.name ?? ''), mobile:String(v.mobile ?? ''), alternateMobile:String(v.alternateMobile ?? ''),
           email:String(v.email ?? ''), customerType:String(v.customerType ?? 'online'), source:String(v.source ?? ''), interest:String(v.interest ?? ''),
           address:String(v.address ?? ''), city:String(v.city ?? ''), state:String(v.state ?? ''), pincode:String(v.pincode ?? ''), postOffice:String(v.postOffice ?? ''), stage:String(v.stage ?? 'new') };
-      }).filter(l => l.stage === 'converted' || (isTelecaller && l.assignedToUid === currentUid && !['lost'].includes(l.stage)));
+      }).filter(l => !['converted', 'lost'].includes(l.stage) && (!isTelecaller || l.assignedToUid === currentUid));
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to load POS data.';
     } finally { loading = false; }
