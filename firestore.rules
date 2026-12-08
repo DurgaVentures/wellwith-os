@@ -723,16 +723,37 @@ service cloud.firestore {
           ])
           && request.resource.data.renumbering is bool
           && request.resource.data.leadNumberMigration is map
-          && request.resource.data.updatedBy == request.autresource.data.get('renumbering', false) == true
+          && request.resource.data.updatedBy == request.auth.uid
+          && ((request.resource.data.renumbering == true
+              && request.resource.data.lastNumber == resource.data.lastNumber
+              && request.resource.data.leadNumberMigration.status == 'running')
+            || (resource.data.get('renumbering', false) == true
               && request.resource.data.renumbering == false
               && request.resource.data.leadNumberMigration.status == 'completed'
-              && request.resource.data.lastNumber is inm_leads'
-   sOnly([
+              && request.resource.data.lastNumber is int
+              && request.resource.data.lastNumber >= 0)))
+        || (isSuperAdmin()
+          && sequenceId == 'crm_leads_permanent'
+          && resource.data.series == 'crm_leads'
+          && resource.data.financialYear == 'PERMANENT'
+          && request.resource.data.series == 'crm_leads'
+          && request.resource.data.financialYear == 'PERMANENT'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'lastNumber', 'updatedAt', 'updatedBy',
             'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
             'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
           ])
-           & requ)
+          && resource.data.get('renumbering', false) != true
+          && request.resource.data.lastNumber is int
+          && request.resource.data.lastNumber > resource.data.lastNumber
+          && request.resource.data.lastManualAdjustmentAt is timestamp
+          && request.resource.data.lastManualAdjustmentBy == request.auth.uid
+          && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
+          && request.resource.data.lastManualAdjustmentTo is int
+          && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
+          && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
+          && request.resource.data.updatedBy == request.auth.uid)
+        || (isSuperAdmin()
           && sequenceId == resource.data.series + '_' + resource.data.financialYear.replace('-', '_')
           && resource.data.series in ['store', 'b2b', 'online', 'exhibition']
           && resource.data.financialYear is string
@@ -786,13 +807,7 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
+    
 
     function hasAnyRole(roles) {
       let profile = signedIn()
@@ -802,38 +817,21 @@ service cloud.firestore {
         && profile.role in roles;
     }
 
-    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+    
 
-    function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
+    
 
-    function isInventoryAccountsLeadership() { return hasAnyRole(['accounts', 'inventory_manager', 'manager', 'owner', 'super_admin']); }
+    
 
     function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
 
     function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
 
-    function isAccounts() { return hasAnyRole(['accounts']); }
+    
 
-    function closeTo(a, b) {
-      return a is number
-        && b is number
-        && a >= b - 0.01
-        && a <= b + 0.01;
-    }
+    
 
-    function validSalesDeletionAuditRecord(saleId, saleData, audit) {
-      return audit.saleId == saleId
-        && audit.invoiceNo == saleData.invoiceNo
-        && audit.saleSnapshot == saleData
-        && audit.createdBy == request.auth.uid
-        && audit.stockRestored == true
-        && audit.reason is string
-        && audit.reason.size() >= 8
-        && audit.sourceMovementIds is list
-        && audit.sourceMovementIds.size() > 0
-        && audit.reversalMovementIds is list
-        && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
-    }
+    
 
     function validCashierHandover() {
       let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -1487,9 +1485,12 @@ service cloud.firestore {
         && request.resource.data.receivedDate is string
         && request.resource.data.disposition in ['saleable', 'quarantine']
         && request.resource.data.inventoryMovementId is string
-        && requesttabases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.status == 'returned'
+        && request.resource.data.createdBy == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId))
+        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.status == 'returned'
         && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.rtoStatus in ['received', 'inspected', 'closed']
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).e.data.dispatchId)).data.rtoReceivedCondition == request.resource.data.condition
+        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.saleId == request.resource.data.saleId
+        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.rtoReceivedCondition == request.resource.data.condition
         && (request.resource.data.disposition != 'saleable'
           || (getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.rtoStockDisposition == 'restock_after_check'
             && request.resource.data.condition in ['sealed_intact', 'opened_intact']))
@@ -1603,7 +1604,7 @@ service cloud.firestore {
         && profile.role in roles;
     }
 
-    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+    
 
     function isInventoryLeadership() { return hasAnyRole(['inventory_manager', 'manager', 'owner', 'super_admin']); }
 
@@ -1611,12 +1612,7 @@ service cloud.firestore {
 
     function isFinanceLeadership() { return hasAnyRole(['accounts', 'manager', 'owner', 'super_admin']); }
 
-    function closeTo(a, b) {
-      return a is number
-        && b is number
-        && a >= b - 0.01
-        && a <= b + 0.01;
-    }
+    
 
     function validCashierHandover() {
       let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -2253,13 +2249,24 @@ service cloud.firestore {
           && request.resource.data.reviewedBy == request.auth.uid
           && request.resource.data.reviewedAt == request.time
           && request.resource.data.updatedBy == request.auth.uid
-          && (request.resource.data.reviewStatus != 'approved' || ((resource.data.get('attachmentUrl', '') is string && resource.data.get('attachmentUrl', '').size() > 0) || (resource.data.get('supplierInvoiceNos != 'rejected' || (request.resource.data.reviewNote is string && request.resource.data.reviewNote.size() > 0));
+          && (request.resource.data.reviewStatus != 'approved' || ((resource.data.get('attachmentUrl', '') is string && resource.data.get('attachmentUrl', '').size() > 0) || (resource.data.get('supplierInvoiceNo', '') is string && resource.data.get('supplierInvoiceNo', '').size() > 0) || (resource.data.get('paymentReference', '') is string && resource.data.get('paymentReference', '').size() > 0)))
+          && (request.resource.data.reviewStatus != 'rejected' || (request.resource.data.reviewNote is string && request.resource.data.reviewNote.size() > 0));
       }
       allow read: if isFinanceLeadership();
-      allow create: if isFinanceLeadership() || cashierPettyCashForOwnOpenShift // ==========================================
+      allow create: if isFinanceLeadership() || cashierPettyCashForOwnOpenShift();
+      allow update: if validExpenseReviewUpdate();
+      allow delete: if false;
+    }
+
+
+    // ==========================================
+    // MANUAL JOURNAL ENTRIES
+    // ==========================================
 
     match /journalEntries/{journalId} {
- 
+      // Low-reuse helpers scoped only to collections that require them.
+      function closeTo(a, b) {
+        return a is number
           && b is number
           && a >= b - 0.01
           && a <= b + 0.01;
@@ -2412,13 +2419,7 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
+    
 
     function hasAnyRole(roles) {
       let profile = signedIn()
@@ -2428,16 +2429,11 @@ service cloud.firestore {
         && profile.role in roles;
     }
 
-    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+    
 
     function isOwnerOrHr() { return hasAnyRole(['hr', 'owner', 'super_admin']); }
 
-    function closeTo(a, b) {
-      return a is number
-        && b is number
-        && a >= b - 0.01
-        && a <= b + 0.01;
-    }
+    
 
 
     // ==========================================
@@ -3263,10 +3259,18 @@ service cloud.firestore {
       allow update, delete: if false;
 
       match /rows/{rowId} {
-        allow read: if isOwnerOrHr()&& request.resource.data.reference is string
+        allow read: if isOwnerOrHr();
+        allow create: if isOwnerOrHr()
+          && request.resource.data.recordType == 'salaryStatementLine'
+          && request.resource.data.batchId == batchId
+          && request.resource.data.transactionDate is string
+          && request.resource.data.reference is string
           && request.resource.data.reference.size() > 0
           && request.resource.data.reference.size() <= 120
           && request.resource.data.referenceNormalized is string
+          && request.resource.data.referenceNormalized.matches('^[A-Z0-9]+$')
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
           && request.resource.data.description is string
           && request.resource.data.description.size() <= 300
           && request.resource.data.reconciliationStatus in ['matched','amount_mismatch','date_mismatch','duplicate_statement','duplicate_internal','unmatched']
@@ -3437,13 +3441,7 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isSuperAdmin() {
-      let profile = signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : {};
-      return profile.role == 'super_admin'
-        && profile.status == 'active';
-    }
+    
 
     function hasAnyRole(roles) {
       let profile = signedIn()
@@ -3453,7 +3451,7 @@ service cloud.firestore {
         && profile.role in roles;
     }
 
-    function isAllActiveStaff() { return hasAnyRole(['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
+    
 
 
     // ==========================================
