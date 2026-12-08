@@ -1687,120 +1687,50 @@ service cloud.firestore {
           && audit.data.reason == request.resource.data.lastEditReason;
       }
 
-      allow update: if isInventoryAccountsLeadership() && (
-
-        // Metadata correction is isolated so the audit document is fetched once.
-        validPurchaseInvoiceMetadataEdit()
-        ||
-
-        // SUPPLIER PAYMENT
-        (
-          request.resource.data.diff(resource.data)
-            .affectedKeys()
-            .hasOnly([
-              'paidAmount',
-              'balanceDue',
-              'netBalanceDue',
-              'paymentStatus',
-              'lastPaymentId',
-              'updatedAt',
-              'updatedBy'
-            ])
-
+      function validSupplierPaymentUpdate() {
+        let payment = getAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId)).data;
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'paidAmount', 'balanceDue', 'netBalanceDue', 'paymentStatus',
+            'lastPaymentId', 'updatedAt', 'updatedBy'
+          ])
           && request.resource.data.paidAmount is number
           && request.resource.data.paidAmount > resource.data.paidAmount
           && request.resource.data.paidAmount <= resource.data.totalAmount
-
           && request.resource.data.balanceDue is number
-          && closeTo(
-            request.resource.data.balanceDue,
-            resource.data.totalAmount - request.resource.data.paidAmount
-          )
-
-          && closeTo(
-            request.resource.data.netBalanceDue,
-            request.resource.data.balanceDue
-              - resource.data.get('purchaseReturnAmount', 0)
-          )
-
+          && closeTo(request.resource.data.balanceDue, resource.data.totalAmount - request.resource.data.paidAmount)
+          && closeTo(request.resource.data.netBalanceDue, request.resource.data.balanceDue - resource.data.get('purchaseReturnAmount', 0))
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastPaymentId is string
           && request.resource.data.updatedBy == request.auth.uid
+          && payment.purchaseInvoiceId == purchaseId
+          && payment.supplierId == resource.data.supplierId
+          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.paidAmount);
+      }
 
-          && existsAfter(
-            /databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId)
-          )
-
-          && getAfter(
-            /databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId)
-          ).data.purchaseInvoiceId == purchaseId
-
-          && getAfter(
-            /databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId)
-          ).data.supplierId == resource.data.supplierId
-
-          && closeTo(
-            getAfter(
-              /databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId)
-            ).data.amount,
-            request.resource.data.paidAmount - resource.data.paidAmount
-          )
-        )
-
-        ||
-
-        // PURCHASE RETURN / SUPPLIER DEBIT NOTE
-        (
-          request.resource.data.diff(resource.data)
-            .affectedKeys()
-            .hasOnly([
-              'purchaseReturnAmount',
-              'netBalanceDue',
-              'lastDebitNoteId',
-              'lastPurchaseReturnId',
-              'updatedAt',
-              'updatedBy'
-            ])
-
+      function validSupplierDebitNoteUpdate() {
+        let debitNote = getAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId)).data;
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'purchaseReturnAmount', 'netBalanceDue', 'lastDebitNoteId',
+            'lastPurchaseReturnId', 'updatedAt', 'updatedBy'
+          ])
           && request.resource.data.purchaseReturnAmount is number
-          && request.resource.data.purchaseReturnAmount
-            > resource.data.get('purchaseReturnAmount', 0)
+          && request.resource.data.purchaseReturnAmount > resource.data.get('purchaseReturnAmount', 0)
           && request.resource.data.purchaseReturnAmount <= resource.data.totalAmount
-
           && request.resource.data.balanceDue == resource.data.balanceDue
           && request.resource.data.paidAmount == resource.data.paidAmount
-
-          && closeTo(
-            request.resource.data.netBalanceDue,
-            request.resource.data.balanceDue
-              - request.resource.data.purchaseReturnAmount
-          )
-
+          && closeTo(request.resource.data.netBalanceDue, request.resource.data.balanceDue - request.resource.data.purchaseReturnAmount)
           && request.resource.data.lastDebitNoteId is string
           && request.resource.data.lastPurchaseReturnId is string
           && request.resource.data.updatedBy == request.auth.uid
+          && debitNote.purchaseInvoiceId == purchaseId
+          && debitNote.purchaseReturnId == request.resource.data.lastPurchaseReturnId
+          && closeTo(debitNote.totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
+      }
 
-          && existsAfter(
-            /databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId)
-          )
-
-          && getAfter(
-            /databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId)
-          ).data.purchaseInvoiceId == purchaseId
-
-          && getAfter(
-            /databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId)
-          ).data.purchaseReturnId == request.resource.data.lastPurchaseReturnId
-
-          && closeTo(
-            getAfter(
-              /databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId)
-            ).data.totalAmount,
-            request.resource.data.purchaseReturnAmount
-              - resource.data.get('purchaseReturnAmount', 0)
-          )
-        )
-      );
+      allow update: if isInventoryAccountsLeadership()
+        && (validPurchaseInvoiceMetadataEdit()
+          || validSupplierPaymentUpdate()
+          || validSupplierDebitNoteUpdate());
 
       allow delete: if false;
     }
