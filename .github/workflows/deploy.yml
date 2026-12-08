@@ -125,7 +125,7 @@ jobs:
 
   deploy-firestore-rules:
     # Run after successful validation, then inspect the actual checked-out commit.
-    # The push event's head_commit file lists can be missing for squash merges.
+    # A rejected Firestore release blocks the Pages deployment job.
     if: needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success'
     runs-on: ubuntu-latest
     needs:
@@ -140,7 +140,8 @@ jobs:
         id: rules-change
         shell: bash
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || git show --format= --name-only HEAD | grep -Eq '^(firestore.rules|firestore.rules.src|scripts/build-firestore-rules.mjs)            echo "changed=true" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || git show --format= --name-only HEAD | grep -Eq '^(firestore.rules|firestore.rules.src|scripts/build-firestore-rules.mjs)$'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
@@ -154,27 +155,6 @@ jobs:
       - name: Verify generated Firestore rules artifact
         if: steps.rules-change.outputs.changed == 'true'
         run: npm run rules:check
-
-      - name: Install Firebase CLI
-        if: steps.rules-change.outputs.changed == 'true'
-        run: npm install --global firebase-tools@15.38.1
-
-      - name: Deploy Firestore security rules
-        if: steps.rules-change.outputs.changed == 'true'
-        run: firebase deploy --only firestore:rules --project wellwithosnew --non-interactive --debug
-        env:
-          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
-; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Setup Node.js
-        if: steps.rules-change.outputs.changed == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
 
       - name: Install Firebase CLI
         if: steps.rules-change.outputs.changed == 'true'
