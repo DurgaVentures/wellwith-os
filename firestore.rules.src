@@ -865,15 +865,16 @@ service cloud.firestore {
       }
 
       function validInvoiceEditWithAudit() {
-        let oldData = resource.data;
-        let newData = request.resource.data;
-        let historyId = newData.get('lastEditHistoryId', '');
+        let historyId = request.resource.data.get('lastEditHistoryId', '');
         let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-        let history = historyId is string && historyId.size() > 0 && existsAfter(historyPath) ? getAfter(historyPath).data : {};
-        let payment = {mode: oldData.get('paymentMode', 'Credit'), status: oldData.get('paymentStatus', ''), amount: oldData.get('paidAmount', 0)};
-        let paid = payment.amount is number && payment.amount > 0 ? payment.amount : (
-          payment.status in ['paid', 'partial', 'partially_paid'] || !(payment.mode in ['Credit', 'COD', 'cod'])
-            ? oldData.get('total', 0)
+        let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
+        let history = historyExists ? getAfter(historyPath).data : {};
+        let paymentMode = resource.data.get('paymentMode', 'Credit');
+        let paymentStatus = resource.data.get('paymentStatus', '');
+        let paidAmount = resource.data.get('paidAmount', 0);
+        let paid = paidAmount is number && paidAmount > 0 ? paidAmount : (
+          paymentStatus in ['paid', 'partial', 'partially_paid'] || !(paymentMode in ['Credit', 'COD', 'cod'])
+            ? resource.data.get('total', 0)
             : 0
         );
         let paidMetadataKeys = [
@@ -895,63 +896,63 @@ service cloud.firestore {
           'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus','customerId',
           'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
         ];
-        let auditMatches = historyId is string && historyId.size() > 0
+        let auditMatches = historyExists
           && history.saleId == saleId
-          && history.invoiceNo == oldData.invoiceNo
+          && history.invoiceNo == resource.data.invoiceNo
           && history.createdBy == request.auth.uid
           && history.reason is string && history.reason.size() >= 8
           && history.before is map && history.after is map
-          && history.before.invoiceNo == oldData.get('invoiceNo', '')
-          && history.before.get('customerId', null) == oldData.get('customerId', null)
-          && history.before.lastEditHistoryId == oldData.get('lastEditHistoryId', '')
-          && history.before.updatedAt == oldData.get('updatedAt', oldData.get('createdAt', null))
+          && history.before.invoiceNo == resource.data.get('invoiceNo', '')
+          && history.before.get('customerId', null) == resource.data.get('customerId', null)
+          && history.before.lastEditHistoryId == resource.data.get('lastEditHistoryId', '')
+          && history.before.updatedAt == resource.data.get('updatedAt', resource.data.get('createdAt', null))
           && history.after.lastEditHistoryId == historyId
-          && history.after.get('customerId', null) == newData.get('customerId', null)
-          && history.after.channel == newData.channel
-          && history.after.total == newData.total
-          && history.after.items == newData.items
+          && history.after.get('customerId', null) == request.resource.data.get('customerId', null)
+          && history.after.channel == request.resource.data.channel
+          && history.after.total == request.resource.data.total
+          && history.after.items == request.resource.data.items
           && history.stockMovementIds is list
           && (history.get('transferType', '') != 'store_to_exhibition'
-            || (oldData.channel == 'store'
-              && newData.channel == 'exhibition'
-              && history.after.invoiceNo == newData.invoiceNo
-              && history.after.invoiceSequenceId == newData.invoiceSequenceId
-              && history.after.invoiceSequenceNumber == newData.invoiceSequenceNumber));
+            || (resource.data.channel == 'store'
+              && request.resource.data.channel == 'exhibition'
+              && history.after.invoiceNo == request.resource.data.invoiceNo
+              && history.after.invoiceSequenceId == request.resource.data.invoiceSequenceId
+              && history.after.invoiceSequenceNumber == request.resource.data.invoiceSequenceNumber));
         return auditMatches
-          && newData.channel in ['store','b2b','online','exhibition']
-          && newData.get('transactionChannel', '') == newData.channel
-          && newData.get('updatedBy', '') == request.auth.uid
+          && request.resource.data.channel in ['store','b2b','online','exhibition']
+          && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
+          && request.resource.data.get('updatedBy', '') == request.auth.uid
           && (
-            newData.get('customerId', null) == oldData.get('customerId', null)
+            request.resource.data.get('customerId', null) == resource.data.get('customerId', null)
             || (
               paid == 0
-              && oldData.get('sourceLeadId', '') == ''
-              && (oldData.get('customerId', null) == null || oldData.get('customerId', '') == '')
-              && newData.get('customerId', '') is string
-              && newData.get('customerId', '').size() > 0
-              && exists(/databases/$(database)/documents/customers/$(newData.customerId))
+              && resource.data.get('sourceLeadId', '') == ''
+              && (resource.data.get('customerId', null) == null || resource.data.get('customerId', '') == '')
+              && request.resource.data.get('customerId', '') is string
+              && request.resource.data.get('customerId', '').size() > 0
+              && exists(/databases/$(database)/documents/customers/$(request.resource.data.customerId))
             )
           )
           && (
             (paid == 0
-              && (newData.diff(oldData).affectedKeys().hasOnly(unpaidEditKeys)
+              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
                 || (history.get('transferType', '') == 'store_to_exhibition'
-                  && newData.diff(oldData).affectedKeys().hasOnly(unpaidEditKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber']))))
-              && newData.total is number
-              && newData.total >= 0
-              && newData.subtotal == newData.total
-              && newData.get('paidAmount', 0) == oldData.get('paidAmount', 0)
-              && newData.paymentMode in ['Credit', 'COD', 'cod']
-              && newData.balanceDue == newData.total
-              && newData.netBalanceDue == newData.total
-              && newData.paymentStatus == 'unpaid'
-              && (newData.paymentMode == 'Credit'
-                ? newData.dueDate is string
-                : newData.dueDate == ''))
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber']))))
+              && request.resource.data.total is number
+              && request.resource.data.total >= 0
+              && request.resource.data.subtotal == request.resource.data.total
+              && request.resource.data.get('paidAmount', 0) == resource.data.get('paidAmount', 0)
+              && request.resource.data.paymentMode in ['Credit', 'COD', 'cod']
+              && request.resource.data.balanceDue == request.resource.data.total
+              && request.resource.data.netBalanceDue == request.resource.data.total
+              && request.resource.data.paymentStatus == 'unpaid'
+              && (request.resource.data.paymentMode == 'Credit'
+                ? request.resource.data.dueDate is string
+                : request.resource.data.dueDate == ''))
             || (paid > 0
-              && (newData.diff(oldData).affectedKeys().hasOnly(paidMetadataKeys)
+              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys)
                 || (history.get('transferType', '') == 'store_to_exhibition'
-                  && newData.diff(oldData).affectedKeys().hasOnly(paidMetadataKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'])))))
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'])))))
           );
       }
 
