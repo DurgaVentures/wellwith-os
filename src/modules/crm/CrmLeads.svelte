@@ -21,7 +21,7 @@
     customerType: 'retail' | 'b2b' | 'online'; interest: string; source: Source;
     stage: Stage; priority: 'low' | 'normal' | 'high'; assignedTo: string;
     followUpDate: string; estimatedValue: number; notes: string;
-    customerId: string; lostReason: string; latestInvoiceNo?: string; convertedInvoiceNos?: string[]; postSaleFollowUpStatus?: 'pending'|'completed'; postSaleFollowUpCompletedAt?: unknown; postSaleFollowUpCompletedBy?: string; campaignId?:string; campaignCode?:string; campaignName?:string; utmSource:string; utmMedium:string; utmCampaign:string; utmContent:string; utmTerm:string; convertedAt?: unknown; convertedBy?: string; lostAt?: unknown; lostBy?: string; callCount?: number; lastCallOutcome?: string; lastContactAt?: unknown; createdAt?: unknown; updatedAt?: unknown;
+    customerId: string; lostReason: string; latestInvoiceNo?: string; convertedInvoiceNos?: string[]; campaignId?:string; campaignCode?:string; campaignName?:string; utmSource:string; utmMedium:string; utmCampaign:string; utmContent:string; utmTerm:string; convertedAt?: unknown; convertedBy?: string; lostAt?: unknown; lostBy?: string; callCount?: number; lastCallOutcome?: string; lastContactAt?: unknown; createdAt?: unknown; updatedAt?: unknown;
   };
   type LeadForm = Omit<Lead, 'id' | 'leadNo' | 'createdAt' | 'updatedAt'>;
   type CustomerOption = { id: string; name: string; mobile: string };
@@ -45,8 +45,6 @@
   const money = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number.isFinite(v) ? v : 0);
   const stageName = (s: Stage) => ({ new: 'New', contacted: 'Contacted', follow_up: 'Follow-up', converted: 'Converted', lost: 'Lost' }[s]);
   const sources: Source[] = ['WhatsApp','Instagram','Facebook','Website','Phone call','Walk-in','Referral','Exhibition','POS Store','POS Online','POS B2B','POS Exhibition','Other'];
-  const isExhibitionLead = (lead: Pick<Lead,'source'>) => lead.source === 'Exhibition' || lead.source === 'POS Exhibition';
-  const isActiveFollowUp = (lead: Lead) => !['converted','lost'].includes(lead.stage) && !(isExhibitionLead(lead) && lead.postSaleFollowUpStatus === 'completed');
 
   let leads = $state<Lead[]>([]);
   let selectedLead = $state<Lead | null>(null);
@@ -175,7 +173,6 @@
   let ageFilter = $state('all');
   let leadSort = $state<'priority'|'newest'|'oldest'|'name'|'value'|'followup'>('priority');
   let callLead = $state<Lead | null>(null);
-  let markPostSaleFollowUpComplete = $state(false);
   let copiedMobile = $state('');
   let callOutcome = $state<CallOutcome>('answered');
   let callNotes = $state('');
@@ -183,7 +180,7 @@
   let loggingCall = $state(false);
   let callSaveNotice = $state('');
   let workbenchFilter = $state<'all'|'today'|'overdue'|'upcoming'|'uncontacted'>('all');
-  let followUpQueueFilter = $state<'all'|'overdue'|'today'|'upcoming'|'unscheduled'|'completed'>('all');
+  let followUpQueueFilter = $state<'all'|'overdue'|'today'|'upcoming'|'unscheduled'>('all');
   let crmWorkspaceTab = $state<'leads'|'followups'|'post_sale'|'telecaller'|'team'|'manager'|'reports'>('leads');
   let managerQuickFilter = $state<'all'|'open_pipeline'|'new_today'|'converted_today'|'unassigned'>('all');
   let calendarMonth = $state(today().slice(0,7));
@@ -199,9 +196,9 @@
     const [year,month] = calendarMonth.split('-').map(Number);
     const first = new Date(year,month-1,1,12);
     const start = new Date(year,month-1,1-first.getDay(),12);
-    return Array.from({length:42},(_,i)=>{ const d=new Date(start); d.setDate(start.getDate()+i); const key=calendarDateKey(d); return {key,day:d.getDate(),inMonth:d.getMonth()===month-1,count:leads.filter(l=>l.followUpDate===key && isActiveFollowUp(l)).length}; });
+    return Array.from({length:42},(_,i)=>{ const d=new Date(start); d.setDate(start.getDate()+i); const key=calendarDateKey(d); return {key,day:d.getDate(),inMonth:d.getMonth()===month-1,count:leads.filter(l=>l.followUpDate===key && !['converted','lost'].includes(l.stage)).length}; });
   });
-  const selectedDateLeads = $derived(leads.filter(l=>l.followUpDate===calendarSelectedDate && isActiveFollowUp(l)).sort((a,b)=>(a.priority==='high'?0:a.priority==='normal'?1:2)-(b.priority==='high'?0:b.priority==='normal'?1:2)));
+  const selectedDateLeads = $derived(leads.filter(l=>l.followUpDate===calendarSelectedDate && !['converted','lost'].includes(l.stage)).sort((a,b)=>(a.priority==='high'?0:a.priority==='normal'?1:2)-(b.priority==='high'?0:b.priority==='normal'?1:2)));
   let billedByLead = $state<Record<string, {orders:number; revenue:number; dispatched:number}>>({});
   // Analytics cohort dates filter leads by their creation date. Attributed sales
   // remain lifetime-to-date for those leads and are labelled accordingly.
@@ -437,20 +434,17 @@
     return activeForTelecaller && match && ageMatch && (stageFilter === 'all' || l.stage === stageFilter) && (sourceFilter === 'all' || l.source === sourceFilter);
   }));
   const openLeads = $derived(leads.filter(l => !['converted','lost'].includes(l.stage)));
-  const activeFollowUpLeads = $derived(leads.filter(isActiveFollowUp));
-  const completedPostSaleFollowUps = $derived(leads.filter(l => isExhibitionLead(l) && l.postSaleFollowUpStatus === 'completed' && !['converted','lost'].includes(l.stage)));
-  const dueToday = $derived(activeFollowUpLeads.filter(l => l.followUpDate === today()));
+  const dueToday = $derived(leads.filter(l => l.stage !== 'converted' && l.stage !== 'lost' && l.followUpDate === today()));
   const pipelineValue = $derived(openLeads.reduce((n,l) => n + l.estimatedValue, 0));
   const totalEstimatedValue = $derived(leads.reduce((n,l) => n + l.estimatedValue, 0));
   const conversionCount = $derived(leads.filter(l => l.stage === 'converted').length);
-  const overdueLeads = $derived(activeFollowUpLeads.filter(l => l.followUpDate && l.followUpDate < today()));
+  const overdueLeads = $derived(leads.filter(l => l.followUpDate && l.followUpDate < today() && !['converted','lost'].includes(l.stage)));
   const uncontactedLeads = $derived(leads.filter(l => l.stage === 'new'));
-  const upcomingLeads = $derived(activeFollowUpLeads.filter(l => l.followUpDate > today()));
-  const unscheduledFollowUps = $derived(activeFollowUpLeads.filter(l => !l.followUpDate));
+  const upcomingLeads = $derived(leads.filter(l => l.followUpDate > today() && !['converted','lost'].includes(l.stage)));
+  const unscheduledFollowUps = $derived(leads.filter(l => !l.followUpDate && !['converted','lost'].includes(l.stage)));
   const followUpQueue = $derived.by(() => {
-    const open = activeFollowUpLeads;
-    const candidates = followUpQueueFilter === 'completed' ? completedPostSaleFollowUps : open;
-    const matching = candidates.filter(l => followUpQueueFilter === 'all' || followUpQueueFilter === 'completed'
+    const open = leads.filter(l => !['converted','lost'].includes(l.stage));
+    const matching = open.filter(l => followUpQueueFilter === 'all'
       || (followUpQueueFilter === 'overdue' && Boolean(l.followUpDate) && l.followUpDate < today())
       || (followUpQueueFilter === 'today' && l.followUpDate === today())
       || (followUpQueueFilter === 'upcoming' && l.followUpDate > today())
@@ -526,7 +520,6 @@
       customerType: d.customerType === 'b2b' || d.customerType === 'online' ? d.customerType : 'retail',
       interest: String(d.interest ?? ''), source: validSources.includes(d.source) ? d.source : 'Other',
       stage: stages.includes(d.stage) ? d.stage : 'new',
-      postSaleFollowUpStatus: d.postSaleFollowUpStatus === 'completed' ? 'completed' : 'pending', postSaleFollowUpCompletedAt:d.postSaleFollowUpCompletedAt, postSaleFollowUpCompletedBy:String(d.postSaleFollowUpCompletedBy ?? ''),
       priority: d.priority === 'high' || d.priority === 'low' ? d.priority : 'normal',
       assignedTo: String(d.assignedTo ?? ''), assignedToUid: String(d.assignedToUid ?? ''), followUpDate: String(d.followUpDate ?? ''),
       estimatedValue: Math.max(0, Number(d.estimatedValue ?? 0)), notes: String(d.notes ?? ''),
@@ -982,7 +975,7 @@
     finally { updatingLeadStage=false; }
   }
 
-  function openCallLog(l: Lead) { callLead=l; markPostSaleFollowUpComplete=false; callOutcome='answered'; callNotes=''; nextCallDate=l.followUpDate || ''; callSaveNotice=''; error=''; success=''; }
+  function openCallLog(l: Lead) { callLead=l; callOutcome='answered'; callNotes=''; nextCallDate=l.followUpDate || ''; callSaveNotice=''; error=''; success=''; }
 
   function setQuickFollowUp(days:number) {
     const d=new Date();
@@ -1008,11 +1001,7 @@
     const missedCallOutcomes: CallOutcome[] = ['no_answer','busy','switched_off'];
     const requiresCallNotes = !missedCallOutcomes.includes(callOutcome);
     if (requiresCallNotes && callNotes.trim().length < 2) { error='Add a short note about the conversation before saving.'; return; }
-    const lead = callLead;
-    const canCompletePostSaleFollowUp = isExhibitionLead(lead) && lead.postSaleFollowUpStatus !== 'completed' && ['answered','interested','not_interested'].includes(callOutcome);
-    const completingPostSaleFollowUp = markPostSaleFollowUpComplete && canCompletePostSaleFollowUp;
-    if (markPostSaleFollowUpComplete && !canCompletePostSaleFollowUp) { error='A post-sale follow-up can be completed only after a successful customer conversation.'; return; }
-    const leadIsOpen = !['converted','lost'].includes(lead.stage) && !completingPostSaleFollowUp;
+    const leadIsOpen = !['converted','lost'].includes(callLead.stage);
     if (leadIsOpen && callOutcome === 'not_interested' && !nextCallDate) { error='This lead is still open. Set a follow-up date, or update the lead to Lost with a lost reason before closing the activity.'; return; }
     if (leadIsOpen && callOutcome !== 'not_interested' && !nextCallDate) { error='Set the next follow-up date before saving. Every open lead must have a next action.'; return; }
     if (nextCallDate && nextCallDate < today()) { error='The next follow-up date cannot be in the past. Choose today or a future date.'; return; }
@@ -1026,7 +1015,8 @@
         && parsedFollowUp.getDate() === dateParts[2];
       if (!validFollowUp) { error='Choose a valid follow-up date.'; return; }
     }
-    const nextLead = andNext ? workbenchLeads.find(candidate => candidate.id !== lead.id && isActiveFollowUp(candidate)) ?? null : null;
+    const lead=callLead;
+    const nextLead = andNext ? workbenchLeads.find(candidate => candidate.id !== lead.id && !['converted','lost'].includes(candidate.stage)) ?? null : null;
     loggingCall=true; error=''; callSaveNotice='';
     let saveStep = 'preparing call activity';
     try {
@@ -1035,8 +1025,8 @@
       const activityRef = doc(collection(db!,'leads',lead.id,'activities'));
       const activityNotes = callNotes.trim() || (callOutcome === 'no_answer' ? 'No answer — call attempt recorded.' : callOutcome === 'busy' ? 'Customer line was busy — call attempt recorded.' : callOutcome === 'switched_off' ? 'Customer phone was switched off — call attempt recorded.' : '');
       if (activityNotes.trim().length < 2) throw new Error('Call notes are required by the activity record rules. Add at least two characters.');
-      batch.set(activityRef, { type:'call', outcome:callOutcome, notes:activityNotes, nextFollowUpDate:nextCallDate, completedFollowUpDate:lead.followUpDate && lead.followUpDate <= today() && ['answered','interested','not_interested','callback'].includes(callOutcome) ? lead.followUpDate : '', ...(completingPostSaleFollowUp ? {postSaleFollowUpCompleted:true} : {}), createdBy:uid, createdByName:userName, createdAt:serverTimestamp() });
-      batch.update(doc(db,'leads',lead.id), { stage, followUpDate:nextCallDate, lastContactAt:serverTimestamp(), lastCallOutcome:callOutcome, lastCallActivityId:activityRef.id, callCount: increment(1), ...(completingPostSaleFollowUp ? {postSaleFollowUpStatus:'completed',postSaleFollowUpCompletedAt:serverTimestamp(),postSaleFollowUpCompletedBy:uid} : {}), updatedAt:serverTimestamp(), updatedBy:uid });
+      batch.set(activityRef, { type:'call', outcome:callOutcome, notes:activityNotes, nextFollowUpDate:nextCallDate, completedFollowUpDate:lead.followUpDate && lead.followUpDate <= today() && ['answered','interested','not_interested','callback'].includes(callOutcome) ? lead.followUpDate : '', createdBy:uid, createdByName:userName, createdAt:serverTimestamp() });
+      batch.update(doc(db,'leads',lead.id), { stage, followUpDate:nextCallDate, lastContactAt:serverTimestamp(), lastCallOutcome:callOutcome, lastCallActivityId:activityRef.id, callCount: increment(1), updatedAt:serverTimestamp(), updatedBy:uid });
       saveStep = 'committing the activity and lead update';
       await batch.commit();
       saveStep = 'verifying the saved activity';
@@ -1765,7 +1755,7 @@ Reason: ${reason}`;
     <div class="crm-detail-topbar"><button class="secondary" onclick={closeLeadDetail}>← Back to leads</button><span class="muted">{selectedLead.leadNo}</span></div>
     <div class="crm-detail-hero">
       <div class="crm-detail-identity"><p class="eyebrow">LEAD DETAILS · {selectedLead.leadNo}</p><h2>{selectedLead.name}</h2><p class="crm-detail-phone">{selectedLead.mobile}{#if selectedLead.email} · {selectedLead.email}{/if}</p><div class="crm-detail-identity-meta"><span>{selectedLead.customerType.toUpperCase()}</span><span>{selectedLead.source}</span><span class:priority-high={selectedLead.priority==='high'}>{selectedLead.priority.toUpperCase()} PRIORITY</span><span>Owner: {selectedLead.assignedTo || 'Unassigned'}</span></div></div>
-      <div class="crm-detail-hero-status"><span class={`stage ${selectedLead.stage}`}>{stageName(selectedLead.stage)}</span>{#if isExhibitionLead(selectedLead)}<small class="post-sale-status">Post-sale follow-up: {selectedLead.postSaleFollowUpStatus === 'completed' ? 'Completed' : 'Pending'}</small>{/if}<strong>{money(selectedLead.estimatedValue)}</strong><small>Lead value</small></div>
+      <div class="crm-detail-hero-status"><span class={`stage ${selectedLead.stage}`}>{stageName(selectedLead.stage)}</span><strong>{money(selectedLead.estimatedValue)}</strong><small>Lead value</small></div>
     </div>
     <div class="crm-detail-primary-actions"><a class="primary" href={`tel:${normalizeIndianMobile(selectedLead.mobile)}`}>☎ Call customer</a><button class="secondary" onclick={()=>openCallLog(selectedLead!)}>Log call / outcome</button><button class="secondary" onclick={()=>openWhatsApp(selectedLead!)}>WhatsApp</button></div>
     <div class="crm-detail-layout">
@@ -1924,16 +1914,15 @@ Reason: ${reason}`;
     <section class="panel followup-queue-panel" aria-label="Follow-up work queue">
       <div class="crm-panel-heading"><div><h3>Action queue</h3><p class="muted">Every open lead needing attention, including enquiries without a scheduled callback.</p></div><span class="tab-count">{followUpQueue.length}</span></div>
       <div class="followup-queue-filters" role="group" aria-label="Filter follow-up queue">
-        <button class:active={followUpQueueFilter==='all'} onclick={()=>followUpQueueFilter='all'}>All open <b>{activeFollowUpLeads.length}</b></button>
+        <button class:active={followUpQueueFilter==='all'} onclick={()=>followUpQueueFilter='all'}>All open <b>{openLeads.length}</b></button>
         <button class:active={followUpQueueFilter==='overdue'} onclick={()=>followUpQueueFilter='overdue'}>Overdue <b>{overdueLeads.length}</b></button>
         <button class:active={followUpQueueFilter==='today'} onclick={()=>followUpQueueFilter='today'}>Due today <b>{dueToday.length}</b></button>
         <button class:active={followUpQueueFilter==='upcoming'} onclick={()=>followUpQueueFilter='upcoming'}>Upcoming <b>{upcomingLeads.length}</b></button>
         <button class:active={followUpQueueFilter==='unscheduled'} onclick={()=>followUpQueueFilter='unscheduled'}>No date <b>{unscheduledFollowUps.length}</b></button>
-        <button class:active={followUpQueueFilter==='completed'} onclick={()=>followUpQueueFilter='completed'}>Completed <b>{completedPostSaleFollowUps.length}</b></button>
       </div>
       {#if followUpQueue.length}
         <div class="followup-queue-list">{#each followUpQueue.slice(0,100) as l (l.id)}
-          <article class="followup-queue-item"><div class="followup-queue-main"><button class="agenda-lead-open" onclick={()=>openLeadDetail(l)}>{l.name}</button><small>{l.leadNo} · {l.mobile} · {l.assignedTo || 'Unassigned'}</small><small>{l.interest || 'Product interest not recorded'} · {l.priority} priority · {l.callCount || 0} call attempts</small>{#if isExhibitionLead(l) && l.postSaleFollowUpStatus==='completed'}<small class="success-text">Post-sale follow-up completed</small>{/if}</div><div class="followup-queue-date"><strong class:overdue={Boolean(l.followUpDate && l.followUpDate < today())}>{l.followUpDate || 'Not scheduled'}</strong><small>{l.followUpDate && l.followUpDate < today() ? `${daysOverdue(l)} day(s) overdue` : l.followUpDate === today() ? 'Due today' : l.followUpDate ? 'Upcoming' : 'Needs scheduling'}</small></div><div class="followup-queue-actions"><button class="text-button" onclick={()=>openCallLog(l)}>Log call</button><button class="text-button" onclick={()=>openWhatsApp(l)}>WhatsApp</button></div></article>
+          <article class="followup-queue-item"><div class="followup-queue-main"><button class="agenda-lead-open" onclick={()=>openLeadDetail(l)}>{l.name}</button><small>{l.leadNo} · {l.mobile} · {l.assignedTo || 'Unassigned'}</small><small>{l.interest || 'Product interest not recorded'} · {l.priority} priority · {l.callCount || 0} call attempts</small></div><div class="followup-queue-date"><strong class:overdue={Boolean(l.followUpDate && l.followUpDate < today())}>{l.followUpDate || 'Not scheduled'}</strong><small>{l.followUpDate && l.followUpDate < today() ? `${daysOverdue(l)} day(s) overdue` : l.followUpDate === today() ? 'Due today' : l.followUpDate ? 'Upcoming' : 'Needs scheduling'}</small></div><div class="followup-queue-actions"><button class="text-button" onclick={()=>openCallLog(l)}>Log call</button><button class="text-button" onclick={()=>openWhatsApp(l)}>WhatsApp</button></div></article>
         {/each}</div>{#if followUpQueue.length>100}<p class="muted">Showing the first 100 of {followUpQueue.length} matching leads. Use the lead search to narrow the list.</p>{/if}
       {:else}<div class="empty agenda-empty">No leads match this follow-up filter.</div>{/if}
     </section>
@@ -2219,9 +2208,8 @@ Reason: ${reason}`;
         <button type="button" class:active={callOutcome==='no_answer'} class="secondary" onclick={()=>callOutcome='no_answer'}>No answer</button>
         <button type="button" class:active={callOutcome==='not_interested'} class="secondary" onclick={()=>callOutcome='not_interested'}>Not interested</button>
       </div>
-      {#if isExhibitionLead(callLead) && callLead.postSaleFollowUpStatus !== 'completed'}<label class="wide post-sale-completion-option"><span><input type="checkbox" checked={markPostSaleFollowUpComplete} onchange={(e)=>{markPostSaleFollowUpComplete=(e.currentTarget as HTMLInputElement).checked;if(markPostSaleFollowUpComplete)nextCallDate='';}} disabled={!['answered','interested','not_interested'].includes(callOutcome)}/> Mark post-sale follow-up completed</span><small>Use this only after you have spoken with the customer and completed the product-experience check. This does not change the lead stage or create an invoice.</small></label>{:else if isExhibitionLead(callLead)}<p class="message success wide">Post-sale follow-up already completed.</p>{/if}
       <div class="call-form-grid"><label>Call outcome<select bind:value={callOutcome}><option value="answered">Answered</option><option value="interested">Interested</option><option value="callback">Requested callback</option><option value="no_answer">No answer</option><option value="busy">Busy</option><option value="switched_off">Switched off</option><option value="not_interested">Not interested</option></select></label><label>Next follow-up date {#if !['converted','lost'].includes(callLead.stage)}<em>Required for open leads</em>{/if}<input type="date" bind:value={nextCallDate} min={today()}/><span class="call-date-shortcuts"><button type="button" class="text-button" onclick={()=>setQuickFollowUp(1)}>Tomorrow</button><button type="button" class="text-button" onclick={()=>setQuickFollowUp(3)}>In 3 days</button><button type="button" class="text-button" onclick={()=>setQuickFollowUp(7)}>In 7 days</button><button type="button" class="text-button" onclick={()=>nextCallDate=''}>Clear</button></span></label><label class="wide">Call notes {#if !['no_answer','busy','switched_off'].includes(callOutcome)}<em>Required</em>{:else}<small>Optional for missed calls — a standard note will be recorded automatically.</small>{/if}<textarea bind:value={callNotes} rows="3" maxlength="1200" placeholder={['no_answer','busy','switched_off'].includes(callOutcome) ? 'Optional: add any useful detail…' : 'What did the customer say? Product interest, objection, callback time…'}></textarea></label></div>
-      <div class="modal-foot"><span class="muted">Open leads need a next action. Exhibition post-sale follow-up can be completed after a successful conversation.</span><button class="secondary" onclick={()=>callLead=null} disabled={loggingCall}>Cancel</button><button class="secondary" onclick={()=>saveCallLog(true)} disabled={loggingCall}>{loggingCall?'Saving…':'Save & next'}</button><button class="primary" onclick={()=>saveCallLog(false)} disabled={loggingCall}>{loggingCall?'Saving…':'Save call activity'}</button></div>
+      <div class="modal-foot"><span class="muted">Open leads must have a future next action. Missed calls still need a retry date.</span><button class="secondary" onclick={()=>callLead=null} disabled={loggingCall}>Cancel</button><button class="secondary" onclick={()=>saveCallLog(true)} disabled={loggingCall}>{loggingCall?'Saving…':'Save & next'}</button><button class="primary" onclick={()=>saveCallLog(false)} disabled={loggingCall}>{loggingCall?'Saving…':'Save call activity'}</button></div>
     </div>
   </div>
 {/if}

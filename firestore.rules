@@ -3111,8 +3111,6 @@ service cloud.firestore {
           && changed.hasOnly(['stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
       }
 
-      // Exhibition post-sale completion is separate from lead conversion.
-      // Only a same-batch successful call activity can complete it; the lead stage is retained.
       function matchingCallActivity() {
         let activityId = request.resource.data.get('lastCallActivityId', '');
         let activityPath = /databases/$(database)/documents/leads/$(leadId)/activities/$(activityId is string && activityId.size() > 0 ? activityId : '__missing__');
@@ -3128,13 +3126,7 @@ service cloud.firestore {
           && request.resource.data.stage == (activity.outcome in ['interested', 'callback']
             ? 'follow_up'
             : (activity.outcome == 'answered' && oldStage == 'new' ? 'contacted' : oldStage))
-          && request.resource.data.callCount == resource.data.get('callCount', 0) + 1
-          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['postSaleFollowUpStatus', 'postSaleFollowUpCompletedAt', 'postSaleFollowUpCompletedBy'])
-            || (resource.data.get('source', '') in ['Exhibition', 'POS Exhibition']
-              && activity.get('postSaleFollowUpCompleted', false) == true
-              && request.resource.data.postSaleFollowUpStatus == 'completed'
-              && request.resource.data.postSaleFollowUpCompletedAt is timestamp
-              && request.resource.data.postSaleFollowUpCompletedBy == request.auth.uid));
+          && request.resource.data.callCount == resource.data.get('callCount', 0) + 1;
       }
 
       allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid)));
@@ -3208,7 +3200,7 @@ service cloud.firestore {
               || matchingCallActivity()
               || validPosExhibitionFollowUpPreparation()
               || validSuperAdminExhibitionReconciliation())))
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId', 'postSaleFollowUpStatus', 'postSaleFollowUpCompletedAt', 'postSaleFollowUpCompletedBy'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
           || matchingCallActivity())
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['assignedToUid', 'assignedTo'])
           || (canManageAllLeads()
@@ -3231,7 +3223,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
           'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate', 'estimatedValue',
-          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'lostAt', 'lostBy', 'postSaleFollowUpStatus', 'postSaleFollowUpCompletedAt', 'postSaleFollowUpCompletedBy'
+          'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'lostAt', 'lostBy'
         ]));
 
       // Only the root Super Admin may delete a lead document. Child history
@@ -3319,8 +3311,7 @@ service cloud.firestore {
           && request.resource.data.notes is string
           && request.resource.data.notes.size() >= 2
           && request.resource.data.createdBy == request.auth.uid
-          && (!('postSaleFollowUpCompleted' in request.resource.data) || (request.resource.data.postSaleFollowUpCompleted == true && get(/databases/$(database)/documents/leads/$(leadId)).data.get('source', '') in ['Exhibition', 'POS Exhibition']))
-          && request.resource.data.keys().hasOnly(['type', 'outcome', 'notes', 'nextFollowUpDate', 'completedFollowUpDate', 'postSaleFollowUpCompleted', 'createdBy', 'createdByName', 'createdAt']);
+          && request.resource.data.keys().hasOnly(['type', 'outcome', 'notes', 'nextFollowUpDate', 'completedFollowUpDate', 'createdBy', 'createdByName', 'createdAt']);
         allow update, delete: if false;
       }
     }
