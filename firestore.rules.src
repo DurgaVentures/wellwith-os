@@ -152,21 +152,12 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/staffAttendanceProfiles/$(id)).data;
     }
 
-    function existsAfterDocInventoryMovements(id) {
-      return existsAfter(/databases/$(database)/documents/inventoryMovements/$(id));
-    }
 
-    function existsAfterDocRtoStockReceipts(id) {
-      return existsAfter(/databases/$(database)/documents/rtoStockReceipts/$(id));
-    }
 
     function existsAfterDocDispatchOrders(id) {
       return existsAfter(/databases/$(database)/documents/dispatchOrders/$(id));
     }
 
-    function existsAfterDocHrRecords(id) {
-      return existsAfter(/databases/$(database)/documents/hrRecords/$(id));
-    }
 
     function afterDocPurchaseInvoices(id) {
       return getAfter(/databases/$(database)/documents/purchaseInvoices/$(id)).data;
