@@ -1948,6 +1948,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
               exhibitionVenue: exhibition.venue,
               exhibitionCity: exhibition.city,
               latestInvoiceNo: invoiceNo,
+              latestSaleId: saleRef.id,
               convertedInvoiceNos: alreadyCounted ? invoiceNos : [...invoiceNos, invoiceNo],
               convertedAt: previous.convertedAt ?? serverTimestamp(),
               convertedBy: uid,
