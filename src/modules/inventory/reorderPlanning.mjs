@@ -38,7 +38,7 @@ export function buildIncomingStockByProduct(purchaseOrders, deliveryProgress, go
 }
 
 /**
- * @param {Array<{id:string,reorderLevel:number,purchaseCost:number}>} products
+ * @param {Array<{id:string,name:string,sku:string,unit:string,reorderLevel:number,purchaseCost:number}>} products
  * @param {Map<string, {net90?:number}>} demandByProduct
  * @param {(productId:string)=>number} availableForProduct
  * @param {Map<string, {deliveredPendingGr:number,pendingDelivery:number,poCount:number}>} incomingByProduct
