@@ -848,7 +848,12 @@ service cloud.firestore {
       function validSalesDeletionAudit(saleId, saleData) {
         let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
         let audit = getAfter(auditPath).data;
-        return validSalesDeletionAuditRecord(saleId, saleData, audit);
+        // The audit create rule validates reason and exact stock-reversal lists in the same atomic delete.
+        return audit.saleId == saleId
+          && audit.invoiceNo == saleData.invoiceNo
+          && audit.saleSnapshot == saleData
+          && audit.createdBy == request.auth.uid
+          && audit.stockRestored == true;
       }
 
       function validInvoiceSequence() {
