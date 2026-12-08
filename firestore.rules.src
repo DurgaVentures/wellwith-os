@@ -49,18 +49,63 @@ service cloud.firestore {
 
     // Shared invoice-deletion checks keep the append-only audit and exact stock
     // reversal guarantees consistent without duplicating expensive document lookups.
-    
+    function validSalesDeletionAuditRecord(saleId, saleData, audit) {
+      return audit.saleId == saleId
+        && audit.invoiceNo == saleData.invoiceNo
+        && audit.saleSnapshot == saleData
+        && audit.createdBy == request.auth.uid
+        && audit.stockRestored == true
+        && audit.reason is string
+        && audit.reason.size() >= 8
+        && audit.sourceMovementIds is list
+        && audit.sourceMovementIds.size() > 0
+        && audit.reversalMovementIds is list
+        && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
+    }
 
-    
+    function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
+      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+      let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
+      let audit = auditExists ? getAfter(auditPath).data : {};
+      return auditExists
+        && audit.saleId == saleId
+        && audit.invoiceNo == invoiceNo
+        && audit.sourceMovementIds.hasAny([sourceMovementId])
+        && audit.reversalMovementIds.hasAny([movementId]);
+    }
 
-    
+    function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
+      let movementId = request.resource.data.lastMovementId;
+      let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
+      let auditId = movement.get('deletionAuditId', '');
+      return isSuperAdmin()
+        && movement.type == 'invoice_delete_reversal'
+        && movement.batchId == batchId
+        && request.resource.data.lastSaleId == movement.sourceId
+        && movement.quantity == newQty - oldQty
+        && newQty > oldQty
+        && nextStatus in ['active', 'expired']
+        && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
+    }
 
     // ==========================================
     // USER PROFILES
     // ==========================================
 
     // Shared validation for opening a shift using a previously reviewed handover.
-    
+    function validCashierHandover() {
+      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
+      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
+      let control = get(controlPath);
+      let handover = get(handoverPath);
+      return exists(controlPath)
+        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
+        && exists(handoverPath)
+        && handover.data.status == 'reviewed'
+        && handover.data.closingCash == request.resource.data.openingCash
+        && request.resource.data.handoverConfirmed == true
+        && request.resource.data.handoverConfirmedBy == request.auth.uid;
+    }
 
     match /users/{userId} {
       // Profile-only validation stays scoped to user documents.
@@ -258,33 +303,6 @@ service cloud.firestore {
     // ==========================================
 
     match /posStockBatches/{batchId} {
-      // Shared by the invoice-deletion reversal validation in this collection.
-      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-          let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-          let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-          let audit = auditExists ? getAfter(auditPath).data : {};
-          return auditExists
-            && audit.saleId == saleId
-            && audit.invoiceNo == invoiceNo
-            && audit.sourceMovementIds.hasAny([sourceMovementId])
-            && audit.reversalMovementIds.hasAny([movementId]);
-        }
-
-      // Scoped to collections that require this validation.
-      function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
-        let movementId = request.resource.data.lastMovementId;
-        let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
-        let auditId = movement.get('deletionAuditId', '');
-        return isSuperAdmin()
-          && movement.type == 'invoice_delete_reversal'
-          && movement.batchId == batchId
-          && request.resource.data.lastSaleId == movement.sourceId
-          && movement.quantity == newQty - oldQty
-          && newQty > oldQty
-          && nextStatus in ['active', 'expired']
-          && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
-      }
-
       function stockMovementAfter() {
         return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data;
       }
@@ -329,33 +347,6 @@ service cloud.firestore {
     // ==========================================
 
     match /inventoryBatches/{batchId} {
-      // Shared by the invoice-deletion reversal validation in this collection.
-      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-          let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-          let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-          let audit = auditExists ? getAfter(auditPath).data : {};
-          return auditExists
-            && audit.saleId == saleId
-            && audit.invoiceNo == invoiceNo
-            && audit.sourceMovementIds.hasAny([sourceMovementId])
-            && audit.reversalMovementIds.hasAny([movementId]);
-        }
-
-      // Scoped to collections that require this validation.
-      function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
-        let movementId = request.resource.data.lastMovementId;
-        let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
-        let auditId = movement.get('deletionAuditId', '');
-        return isSuperAdmin()
-          && movement.type == 'invoice_delete_reversal'
-          && movement.batchId == batchId
-          && request.resource.data.lastSaleId == movement.sourceId
-          && movement.quantity == newQty - oldQty
-          && newQty > oldQty
-          && nextStatus in ['active', 'expired']
-          && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
-      }
-
 
       // Reuse document lookups in the inventory transaction validation.
       // This keeps every existing linkage and authorization check intact.
@@ -506,21 +497,6 @@ service cloud.firestore {
     // PHYSICAL INVENTORY COUNT SESSIONS
     // ==========================================
     match /inventoryCounts/{countId} {
-      // Scoped to collections that require this validation.
-      function validCashierHandover() {
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-        let control = get(controlPath);
-        let handover = get(handoverPath);
-        return exists(controlPath)
-          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-          && exists(handoverPath)
-          && handover.data.status == 'reviewed'
-          && handover.data.closingCash == request.resource.data.openingCash
-          && request.resource.data.handoverConfirmed == true
-          && request.resource.data.handoverConfirmedBy == request.auth.uid;
-      }
-
       allow read: if isInventoryLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.status in ['draft','submitted']
@@ -545,18 +521,6 @@ service cloud.firestore {
     // ==========================================
 
     match /inventoryMovements/{movementId} {
-      // Scoped to collections that require this validation.
-      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-        let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-        let audit = auditExists ? getAfter(auditPath).data : {};
-        return auditExists
-          && audit.saleId == saleId
-          && audit.invoiceNo == invoiceNo
-          && audit.sourceMovementIds.hasAny([sourceMovementId])
-          && audit.reversalMovementIds.hasAny([movementId]);
-      }
-
       // This validation is used only for invoice-deletion reversal movements.
       function validInvoiceDeleteReversalMovement(movementId) {
         let movement = request.resource.data;
@@ -809,21 +773,6 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
-      // Scoped to collections that require this validation.
-      function validSalesDeletionAuditRecord(saleId, saleData, audit) {
-        return audit.saleId == saleId
-          && audit.invoiceNo == saleData.invoiceNo
-          && audit.saleSnapshot == saleData
-          && audit.createdBy == request.auth.uid
-          && audit.stockRestored == true
-          && audit.reason is string
-          && audit.reason.size() >= 8
-          && audit.sourceMovementIds is list
-          && audit.sourceMovementIds.size() > 0
-          && audit.reversalMovementIds is list
-          && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
-      }
-
       function isTelecaller() { return hasAnyRole(['telecaller']); }
       // Sale-deletion audit lookup is relevant only to the sales collection.
       function validSalesDeletionAudit(saleId, saleData) {
@@ -853,17 +802,18 @@ service cloud.firestore {
       }
 
       function validCustomerReceiptUpdate() {
+        let newData = request.resource.data;
         let oldPaid = resource.data.get('paidAmount', 0);
-        let nextPaid = request.resource.data.paidAmount;
+        let nextPaid = newData.paidAmount;
         let total = resource.data.total;
         let creditNotes = resource.data.get('creditNoteAmount', 0);
         let expectedDue = total - creditNotes - nextPaid;
-        let receiptId = request.resource.data.get('lastReceiptId', '');
+        let receiptId = newData.get('lastReceiptId', '');
         let receiptPath = /databases/$(database)/documents/customerReceipts/$(receiptId is string && receiptId.size() > 0 ? receiptId : '__missing__');
         let receiptExists = receiptId is string && existsAfter(receiptPath);
         let receipt = receiptExists ? getAfter(receiptPath).data : {};
 
-        return request.resource.data.diff(resource.data)
+        return newData.diff(resource.data)
           .affectedKeys()
           .hasOnly([
             'paidAmount',
@@ -880,24 +830,24 @@ service cloud.firestore {
           && nextPaid > oldPaid
           && nextPaid <= total - creditNotes
 
-          && request.resource.data.balanceDue is number
-          && request.resource.data.balanceDue >= 0
+          && newData.balanceDue is number
+          && newData.balanceDue >= 0
 
           && closeTo(
-            request.resource.data.balanceDue,
+            newData.balanceDue,
             expectedDue
           )
 
           && closeTo(
-            request.resource.data.netBalanceDue,
+            newData.netBalanceDue,
             expectedDue
           )
 
-          && request.resource.data.paymentStatus
+          && newData.paymentStatus
             in ['partial', 'paid']
 
-          && request.resource.data.lastReceiptId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && newData.lastReceiptId is string
+          && newData.updatedBy == request.auth.uid
 
           && receiptExists
           && receipt.saleId == saleId
@@ -915,16 +865,15 @@ service cloud.firestore {
       }
 
       function validInvoiceEditWithAudit() {
-        let historyId = request.resource.data.get('lastEditHistoryId', '');
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let historyId = newData.get('lastEditHistoryId', '');
         let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-        let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
-        let history = historyExists ? getAfter(historyPath).data : {};
-        let paymentMode = resource.data.get('paymentMode', 'Credit');
-        let paymentStatus = resource.data.get('paymentStatus', '');
-        let paidAmount = resource.data.get('paidAmount', 0);
-        let paid = paidAmount is number && paidAmount > 0 ? paidAmount : (
-          paymentStatus in ['paid', 'partial', 'partially_paid'] || !(paymentMode in ['Credit', 'COD', 'cod'])
-            ? resource.data.get('total', 0)
+        let history = historyId is string && historyId.size() > 0 && existsAfter(historyPath) ? getAfter(historyPath).data : {};
+        let payment = {mode: oldData.get('paymentMode', 'Credit'), status: oldData.get('paymentStatus', ''), amount: oldData.get('paidAmount', 0)};
+        let paid = payment.amount is number && payment.amount > 0 ? payment.amount : (
+          payment.status in ['paid', 'partial', 'partially_paid'] || !(payment.mode in ['Credit', 'COD', 'cod'])
+            ? oldData.get('total', 0)
             : 0
         );
         let paidMetadataKeys = [
@@ -946,67 +895,68 @@ service cloud.firestore {
           'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus','customerId',
           'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
         ];
-        let auditMatches = historyExists
+        let auditMatches = historyId is string && historyId.size() > 0
           && history.saleId == saleId
-          && history.invoiceNo == resource.data.invoiceNo
+          && history.invoiceNo == oldData.invoiceNo
           && history.createdBy == request.auth.uid
           && history.reason is string && history.reason.size() >= 8
           && history.before is map && history.after is map
-          && history.before.invoiceNo == resource.data.get('invoiceNo', '')
-          && history.before.get('customerId', null) == resource.data.get('customerId', null)
-          && history.before.lastEditHistoryId == resource.data.get('lastEditHistoryId', '')
-          && history.before.updatedAt == resource.data.get('updatedAt', resource.data.get('createdAt', null))
+          && history.before.invoiceNo == oldData.get('invoiceNo', '')
+          && history.before.get('customerId', null) == oldData.get('customerId', null)
+          && history.before.lastEditHistoryId == oldData.get('lastEditHistoryId', '')
+          && history.before.updatedAt == oldData.get('updatedAt', oldData.get('createdAt', null))
           && history.after.lastEditHistoryId == historyId
-          && history.after.get('customerId', null) == request.resource.data.get('customerId', null)
-          && history.after.channel == request.resource.data.channel
-          && history.after.total == request.resource.data.total
-          && history.after.items == request.resource.data.items
+          && history.after.get('customerId', null) == newData.get('customerId', null)
+          && history.after.channel == newData.channel
+          && history.after.total == newData.total
+          && history.after.items == newData.items
           && history.stockMovementIds is list
           && (history.get('transferType', '') != 'store_to_exhibition'
-            || (resource.data.channel == 'store'
-              && request.resource.data.channel == 'exhibition'
-              && history.after.invoiceNo == request.resource.data.invoiceNo
-              && history.after.invoiceSequenceId == request.resource.data.invoiceSequenceId
-              && history.after.invoiceSequenceNumber == request.resource.data.invoiceSequenceNumber));
+            || (oldData.channel == 'store'
+              && newData.channel == 'exhibition'
+              && history.after.invoiceNo == newData.invoiceNo
+              && history.after.invoiceSequenceId == newData.invoiceSequenceId
+              && history.after.invoiceSequenceNumber == newData.invoiceSequenceNumber));
         return auditMatches
-          && request.resource.data.channel in ['store','b2b','online','exhibition']
-          && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
-          && request.resource.data.get('updatedBy', '') == request.auth.uid
+          && newData.channel in ['store','b2b','online','exhibition']
+          && newData.get('transactionChannel', '') == newData.channel
+          && newData.get('updatedBy', '') == request.auth.uid
           && (
-            request.resource.data.get('customerId', null) == resource.data.get('customerId', null)
+            newData.get('customerId', null) == oldData.get('customerId', null)
             || (
               paid == 0
-              && resource.data.get('sourceLeadId', '') == ''
-              && (resource.data.get('customerId', null) == null || resource.data.get('customerId', '') == '')
-              && request.resource.data.get('customerId', '') is string
-              && request.resource.data.get('customerId', '').size() > 0
-              && exists(/databases/$(database)/documents/customers/$(request.resource.data.customerId))
+              && oldData.get('sourceLeadId', '') == ''
+              && (oldData.get('customerId', null) == null || oldData.get('customerId', '') == '')
+              && newData.get('customerId', '') is string
+              && newData.get('customerId', '').size() > 0
+              && exists(/databases/$(database)/documents/customers/$(newData.customerId))
             )
           )
           && (
             (paid == 0
-              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys)
+              && (newData.diff(oldData).affectedKeys().hasOnly(unpaidEditKeys)
                 || (history.get('transferType', '') == 'store_to_exhibition'
-                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(unpaidEditKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber']))))
-              && request.resource.data.total is number
-              && request.resource.data.total >= 0
-              && request.resource.data.subtotal == request.resource.data.total
-              && request.resource.data.get('paidAmount', 0) == resource.data.get('paidAmount', 0)
-              && request.resource.data.paymentMode in ['Credit', 'COD', 'cod']
-              && request.resource.data.balanceDue == request.resource.data.total
-              && request.resource.data.netBalanceDue == request.resource.data.total
-              && request.resource.data.paymentStatus == 'unpaid'
-              && (request.resource.data.paymentMode == 'Credit'
-                ? request.resource.data.dueDate is string
-                : request.resource.data.dueDate == ''))
+                  && newData.diff(oldData).affectedKeys().hasOnly(unpaidEditKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber']))))
+              && newData.total is number
+              && newData.total >= 0
+              && newData.subtotal == newData.total
+              && newData.get('paidAmount', 0) == oldData.get('paidAmount', 0)
+              && newData.paymentMode in ['Credit', 'COD', 'cod']
+              && newData.balanceDue == newData.total
+              && newData.netBalanceDue == newData.total
+              && newData.paymentStatus == 'unpaid'
+              && (newData.paymentMode == 'Credit'
+                ? newData.dueDate is string
+                : newData.dueDate == ''))
             || (paid > 0
-              && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys)
+              && (newData.diff(oldData).affectedKeys().hasOnly(paidMetadataKeys)
                 || (history.get('transferType', '') == 'store_to_exhibition'
-                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(paidMetadataKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'])))))
+                  && newData.diff(oldData).affectedKeys().hasOnly(paidMetadataKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'])))))
           );
       }
 
       function validSalesReturnUpdate() {
+        let newData = request.resource.data;
         let total = resource.data.total;
         let oldCredit = resource.data.get('creditNoteAmount', 0);
 
@@ -1016,10 +966,9 @@ service cloud.firestore {
             ? 0 : total
         );
 
-        let newCredit = request.resource.data.creditNoteAmount;
-        let creditNotePath = /databases/$(database)/documents/customerCreditNotes/$(request.resource.data.get('lastCreditNoteId', '__missing__'));
-        let creditNoteExists = request.resource.data.lastCreditNoteId is string && existsAfter(creditNotePath);
-        let creditNote = creditNoteExists ? getAfter(creditNotePath).data : {};
+        let newCredit = newData.creditNoteAmount;
+        let creditNotePath = /databases/$(database)/documents/customerCreditNotes/$(newData.get('lastCreditNoteId', '__missing__'));
+        let creditNote = newData.lastCreditNoteId is string && existsAfter(creditNotePath) ? getAfter(creditNotePath).data : {};
         let revisedTotal = total - newCredit;
 
         let expectedDue = revisedTotal > paid
@@ -1028,7 +977,7 @@ service cloud.firestore {
         let expectedCustomerCredit = paid > revisedTotal
           ? paid - revisedTotal : 0;
 
-        return request.resource.data.diff(resource.data)
+        return newData.diff(resource.data)
           .affectedKeys()
           .hasOnly([
             'creditNoteAmount',
@@ -1047,32 +996,31 @@ service cloud.firestore {
           && newCredit > oldCredit
           && newCredit <= total
 
-          && request.resource.data.balanceDue is number
-          && request.resource.data.netBalanceDue is number
-          && request.resource.data.customerCreditBalance is number
+          && newData.balanceDue is number
+          && newData.netBalanceDue is number
+          && newData.customerCreditBalance is number
 
           && closeTo(
-            request.resource.data.balanceDue,
+            newData.balanceDue,
             expectedDue
           )
 
           && closeTo(
-            request.resource.data.netBalanceDue,
+            newData.netBalanceDue,
             expectedDue
           )
 
           && closeTo(
-            request.resource.data.customerCreditBalance,
+            newData.customerCreditBalance,
             expectedCustomerCredit
           )
 
-          && request.resource.data.paymentStatus
+          && newData.paymentStatus
             in ['unpaid', 'partial', 'paid']
 
-          && request.resource.data.lastCreditNoteId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && newData.lastCreditNoteId is string
+          && newData.updatedBy == request.auth.uid
 
-          && creditNoteExists
           && creditNote.saleId == saleId
           && creditNote.createdBy == request.auth.uid
           && closeTo(creditNote.totalAmount, newCredit - oldCredit);
@@ -1181,21 +1129,6 @@ service cloud.firestore {
     // APPEND-ONLY PERMANENT INVOICE DELETION AUDIT
     // ==========================================
     match /salesDeletionAudits/{saleId} {
-      // Scoped to collections that require this validation.
-      function validSalesDeletionAuditRecord(saleId, saleData, audit) {
-        return audit.saleId == saleId
-          && audit.invoiceNo == saleData.invoiceNo
-          && audit.saleSnapshot == saleData
-          && audit.createdBy == request.auth.uid
-          && audit.stockRestored == true
-          && audit.reason is string
-          && audit.reason.size() >= 8
-          && audit.sourceMovementIds is list
-          && audit.sourceMovementIds.size() > 0
-          && audit.reversalMovementIds is list
-          && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
-      }
-
       // Audit creation validation is scoped to append-only deletion audit records.
       function validSalesDeletionAuditCreate(saleId) {
         let salePath = /databases/$(database)/documents/sales/$(saleId);
@@ -1276,21 +1209,6 @@ service cloud.firestore {
     // ==========================================
 
     match /customerCreditNotes/{creditNoteId} {
-      // Scoped to collections that require this validation.
-      function validCashierHandover() {
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-        let control = get(controlPath);
-        let handover = get(handoverPath);
-        return exists(controlPath)
-          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-          && exists(handoverPath)
-          && handover.data.status == 'reviewed'
-          && handover.data.closingCash == request.resource.data.openingCash
-          && request.resource.data.handoverConfirmed == true
-          && request.resource.data.handoverConfirmedBy == request.auth.uid;
-      }
-
 
       allow read: if isFinanceLeadership();
 
@@ -1315,21 +1233,6 @@ service cloud.firestore {
     // ==========================================
 
     match /salesReturnProgress/{progressId} {
-      // Scoped to collections that require this validation.
-      function validCashierHandover() {
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-        let control = get(controlPath);
-        let handover = get(handoverPath);
-        return exists(controlPath)
-          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-          && exists(handoverPath)
-          && handover.data.status == 'reviewed'
-          && handover.data.closingCash == request.resource.data.openingCash
-          && request.resource.data.handoverConfirmed == true
-          && request.resource.data.handoverConfirmedBy == request.auth.uid;
-      }
-
 
       allow read: if isFinanceLeadership();
 
@@ -1456,21 +1359,6 @@ service cloud.firestore {
     }
 
     match /rtoStockReceiptProgress/{sourceMovementId} {
-      // Scoped to collections that require this validation.
-      function validCashierHandover() {
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-        let control = get(controlPath);
-        let handover = get(handoverPath);
-        return exists(controlPath)
-          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-          && exists(handoverPath)
-          && handover.data.status == 'reviewed'
-          && handover.data.closingCash == request.resource.data.openingCash
-          && request.resource.data.handoverConfirmed == true
-          && request.resource.data.handoverConfirmedBy == request.auth.uid;
-      }
-
       allow read: if isInventoryAccountsLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.sourceMovementId == sourceMovementId
@@ -1507,21 +1395,6 @@ service cloud.firestore {
     // ==========================================
 
     match /salesReturns/{returnId} {
-      // Scoped to collections that require this validation.
-      function validCashierHandover() {
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-        let control = get(controlPath);
-        let handover = get(handoverPath);
-        return exists(controlPath)
-          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-          && exists(handoverPath)
-          && handover.data.status == 'reviewed'
-          && handover.data.closingCash == request.resource.data.openingCash
-          && request.resource.data.handoverConfirmed == true
-          && request.resource.data.handoverConfirmedBy == request.auth.uid;
-      }
-
 
       allow read: if isFinanceLeadership();
 
@@ -1724,40 +1597,42 @@ service cloud.firestore {
         );
 
       function validPurchaseInvoiceMetadataEdit() {
-        let auditPath = /databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId);
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let auditPath = /databases/$(database)/documents/purchaseInvoiceAudit/$(newData.lastEditAuditId);
         let audit = getAfter(auditPath);
         return isFinanceLeadership()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          && newData.diff(oldData).affectedKeys().hasOnly([
             'supplierInvoiceNo', 'invoiceDate', 'dueDate', 'notes',
             'lastEditAuditId', 'lastEditReason', 'lastEditedAt', 'lastEditedBy',
             'updatedAt', 'updatedBy'
           ])
-          && request.resource.data.supplierInvoiceNo is string
-          && request.resource.data.supplierInvoiceNo.size() > 0
-          && request.resource.data.supplierInvoiceNo.size() <= 120
-          && request.resource.data.invoiceDate is string
-          && request.resource.data.dueDate is string
-          && request.resource.data.notes is string
-          && request.resource.data.notes.size() <= 2000
-          && request.resource.data.lastEditReason is string
-          && request.resource.data.lastEditReason.size() >= 5
-          && request.resource.data.lastEditReason.size() <= 500
-          && request.resource.data.lastEditedBy == request.auth.uid
-          && request.resource.data.updatedBy == request.auth.uid
-          && request.resource.data.lastEditAuditId is string
+          && newData.supplierInvoiceNo is string
+          && newData.supplierInvoiceNo.size() > 0
+          && newData.supplierInvoiceNo.size() <= 120
+          && newData.invoiceDate is string
+          && newData.dueDate is string
+          && newData.notes is string
+          && newData.notes.size() <= 2000
+          && newData.lastEditReason is string
+          && newData.lastEditReason.size() >= 5
+          && newData.lastEditReason.size() <= 500
+          && newData.lastEditedBy == request.auth.uid
+          && newData.updatedBy == request.auth.uid
+          && newData.lastEditAuditId is string
           && existsAfter(auditPath)
           && audit.data.purchaseInvoiceId == purchaseId
           && audit.data.action == 'metadata_edit'
           && audit.data.changedBy == request.auth.uid
-          && audit.data.before.supplierInvoiceNo == resource.data.supplierInvoiceNo
-          && audit.data.before.invoiceDate == resource.data.invoiceDate
-          && audit.data.before.dueDate == resource.data.dueDate
-          && audit.data.before.notes == resource.data.notes
-          && audit.data.after.supplierInvoiceNo == request.resource.data.supplierInvoiceNo
-          && audit.data.after.invoiceDate == request.resource.data.invoiceDate
-          && audit.data.after.dueDate == request.resource.data.dueDate
-          && audit.data.after.notes == request.resource.data.notes
-          && audit.data.reason == request.resource.data.lastEditReason;
+          && audit.data.before.supplierInvoiceNo == oldData.supplierInvoiceNo
+          && audit.data.before.invoiceDate == oldData.invoiceDate
+          && audit.data.before.dueDate == oldData.dueDate
+          && audit.data.before.notes == oldData.notes
+          && audit.data.after.supplierInvoiceNo == newData.supplierInvoiceNo
+          && audit.data.after.invoiceDate == newData.invoiceDate
+          && audit.data.after.dueDate == newData.dueDate
+          && audit.data.after.notes == newData.notes
+          && audit.data.reason == newData.lastEditReason;
       }
 
       allow update: if isInventoryAccountsLeadership() && (
@@ -1924,21 +1799,6 @@ service cloud.firestore {
     // ==========================================
 
     match /supplierDebitNotes/{debitNoteId} {
-      // Scoped to collections that require this validation.
-      function validCashierHandover() {
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-        let control = get(controlPath);
-        let handover = get(handoverPath);
-        return exists(controlPath)
-          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-          && exists(handoverPath)
-          && handover.data.status == 'reviewed'
-          && handover.data.closingCash == request.resource.data.openingCash
-          && request.resource.data.handoverConfirmed == true
-          && request.resource.data.handoverConfirmedBy == request.auth.uid;
-      }
-
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -1963,21 +1823,6 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseReturns/{returnId} {
-      // Scoped to collections that require this validation.
-      function validCashierHandover() {
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-        let control = get(controlPath);
-        let handover = get(handoverPath);
-        return exists(controlPath)
-          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-          && exists(handoverPath)
-          && handover.data.status == 'reviewed'
-          && handover.data.closingCash == request.resource.data.openingCash
-          && request.resource.data.handoverConfirmed == true
-          && request.resource.data.handoverConfirmedBy == request.auth.uid;
-      }
-
 
       allow read: if isInventoryAccountsLeadership();
 
@@ -2121,53 +1966,56 @@ service cloud.firestore {
     match /expenses/{expenseId} {
       function isCashier() { return hasAnyRole(['cashier']); }
       function cashierPettyCashForOwnOpenShift() {
+        let newData = request.resource.data;
         return isCashier()
-          && request.resource.data.keys().hasOnly([
+          && newData.keys().hasOnly([
             'expenseNo', 'expenseDate', 'category', 'description', 'vendorName', 'vendorGstin', 'vendorStateCode',
             'supplierInvoiceNo', 'amountEntered', 'amountIncludesGst', 'taxableAmount', 'gstRate', 'gstAmount',
             'cgstAmount', 'sgstAmount', 'igstAmount', 'itcEligible', 'itcAmount', 'totalAmount', 'paymentMode',
             'paymentReference', 'attachmentUrl', 'attachments', 'reviewStatus', 'reviewNote', 'notes', 'status', 'recordedFrom', 'cashierShiftId',
             'createdAt', 'createdBy', 'createdByName'
           ])
-          && request.resource.data.recordedFrom == 'cashier_shift'
-          && request.resource.data.paymentMode == 'Cash'
-          && request.resource.data.status == 'paid'
-          && request.resource.data.reviewStatus == 'awaiting_document'
-          && request.resource.data.attachments is list
-          && request.resource.data.attachments.size() == 0
-          && request.resource.data.gstRate == 0
-          && request.resource.data.gstAmount == 0
-          && request.resource.data.itcEligible == false
-          && request.resource.data.cashierShiftId is string
-          && request.resource.data.expenseDate is string
-          && request.resource.data.description is string
-          && request.resource.data.description.size() > 0
-          && request.resource.data.totalAmount is number
-          && request.resource.data.totalAmount > 0
-          && request.resource.data.totalAmount <= 100000
-          && request.resource.data.amountEntered == request.resource.data.totalAmount
-          && request.resource.data.taxableAmount == request.resource.data.totalAmount
-          && request.resource.data.category in ['Travel & conveyance', 'Fuel', 'Office supplies', 'Repairs & maintenance', 'Courier & delivery', 'Food & staff welfare', 'Other']
-          && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.createdAt == request.time
+          && newData.recordedFrom == 'cashier_shift'
+          && newData.paymentMode == 'Cash'
+          && newData.status == 'paid'
+          && newData.reviewStatus == 'awaiting_document'
+          && newData.attachments is list
+          && newData.attachments.size() == 0
+          && newData.gstRate == 0
+          && newData.gstAmount == 0
+          && newData.itcEligible == false
+          && newData.cashierShiftId is string
+          && newData.expenseDate is string
+          && newData.description is string
+          && newData.description.size() > 0
+          && newData.totalAmount is number
+          && newData.totalAmount > 0
+          && newData.totalAmount <= 100000
+          && newData.amountEntered == newData.totalAmount
+          && newData.taxableAmount == newData.totalAmount
+          && newData.category in ['Travel & conveyance', 'Fuel', 'Office supplies', 'Repairs & maintenance', 'Courier & delivery', 'Food & staff welfare', 'Other']
+          && newData.createdBy == request.auth.uid
+          && newData.createdAt == request.time
           && exists(/databases/$(database)/documents/cashierShifts/active-control)
           && get(/databases/$(database)/documents/cashierShifts/active-control).data.status == 'open'
-          && get(/databases/$(database)/documents/cashierShifts/active-control).data.activeShiftId == request.resource.data.cashierShiftId
-          && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId))
-          && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId)).data.status == 'open'
-          && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId)).data.cashierUid == request.auth.uid;
+          && get(/databases/$(database)/documents/cashierShifts/active-control).data.activeShiftId == newData.cashierShiftId
+          && exists(/databases/$(database)/documents/cashierShifts/$(newData.cashierShiftId))
+          && get(/databases/$(database)/documents/cashierShifts/$(newData.cashierShiftId)).data.status == 'open'
+          && get(/databases/$(database)/documents/cashierShifts/$(newData.cashierShiftId)).data.cashierUid == request.auth.uid;
       }
       function canReviewExpense() { return isFinanceLeadership(); }
       function validExpenseReviewUpdate() {
+        let oldData = resource.data;
+        let newData = request.resource.data;
         return canReviewExpense()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reviewStatus','reviewNote','reviewedAt','reviewedBy','updatedAt','updatedBy'])
-          && request.resource.data.reviewStatus in ['approved','rejected']
-          && resource.data.get('reviewStatus', 'legacy_unreviewed') in ['pending_review','awaiting_document','legacy_unreviewed']
-          && request.resource.data.reviewedBy == request.auth.uid
-          && request.resource.data.reviewedAt == request.time
-          && request.resource.data.updatedBy == request.auth.uid
-          && (request.resource.data.reviewStatus != 'approved' || ((resource.data.get('attachmentUrl', '') is string && resource.data.get('attachmentUrl', '').size() > 0) || (resource.data.get('supplierInvoiceNo', '') is string && resource.data.get('supplierInvoiceNo', '').size() > 0) || (resource.data.get('paymentReference', '') is string && resource.data.get('paymentReference', '').size() > 0)))
-          && (request.resource.data.reviewStatus != 'rejected' || (request.resource.data.reviewNote is string && request.resource.data.reviewNote.size() > 0));
+          && newData.diff(oldData).affectedKeys().hasOnly(['reviewStatus','reviewNote','reviewedAt','reviewedBy','updatedAt','updatedBy'])
+          && newData.reviewStatus in ['approved','rejected']
+          && oldData.get('reviewStatus', 'legacy_unreviewed') in ['pending_review','awaiting_document','legacy_unreviewed']
+          && newData.reviewedBy == request.auth.uid
+          && newData.reviewedAt == request.time
+          && newData.updatedBy == request.auth.uid
+          && (newData.reviewStatus != 'approved' || ((oldData.get('attachmentUrl', '') is string && oldData.get('attachmentUrl', '').size() > 0) || (oldData.get('supplierInvoiceNo', '') is string && oldData.get('supplierInvoiceNo', '').size() > 0) || (oldData.get('paymentReference', '') is string && oldData.get('paymentReference', '').size() > 0)))
+          && (newData.reviewStatus != 'rejected' || (newData.reviewNote is string && newData.reviewNote.size() > 0));
       }
       allow read: if isFinanceLeadership();
       allow create: if isFinanceLeadership() || cashierPettyCashForOwnOpenShift();
@@ -2180,21 +2028,6 @@ service cloud.firestore {
     // ==========================================
 
     match /journalEntries/{journalId} {
-      // Scoped to collections that require this validation.
-      function validCashierHandover() {
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-        let control = get(controlPath);
-        let handover = get(handoverPath);
-        return exists(controlPath)
-          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-          && exists(handoverPath)
-          && handover.data.status == 'reviewed'
-          && handover.data.closingCash == request.resource.data.openingCash
-          && request.resource.data.handoverConfirmed == true
-          && request.resource.data.handoverConfirmedBy == request.auth.uid;
-      }
-
       function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
 
       allow read: if isOwnerAccountsLeadership();
@@ -2255,112 +2088,116 @@ service cloud.firestore {
       // Cache related documents once per rule evaluation. Repeated getAfter()
       // expressions against the same path inflate rule evaluation complexity.
       function scheduleCreateIsValid() {
-        let employeePath = /databases/$(database)/documents/hrRecords/$(request.resource.data.employeeId);
-        let auditPath = /databases/$(database)/documents/hrRecords/$(request.resource.data.lastAuditId);
+        let newData = request.resource.data;
+        let employeePath = /databases/$(database)/documents/hrRecords/$(newData.employeeId);
+        let auditPath = /databases/$(database)/documents/hrRecords/$(newData.lastAuditId);
         let employeeDoc = get(employeePath);
         let auditDoc = getAfter(auditPath);
-        return request.resource.data.recordType == 'employeeSchedule'
-          && request.resource.data.employeeId is string
-          && recordId == 'employeeSchedule_' + request.resource.data.employeeId
-          && request.resource.data.employeeName is string
-          && request.resource.data.shiftName is string
-          && request.resource.data.shiftName.size() > 0
-          && request.resource.data.shiftName.size() <= 60
-          && request.resource.data.startTime is string
-          && request.resource.data.startTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
-          && request.resource.data.endTime is string
-          && request.resource.data.endTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
-          && request.resource.data.startTime != request.resource.data.endTime
-          && request.resource.data.weeklyOffDays is list
-          && request.resource.data.weeklyOffDays.size() <= 6
-          && request.resource.data.weeklyOffDays.hasOnly([0,1,2,3,4,5,6])
-          && request.resource.data.effectiveFrom is string
-          && request.resource.data.effectiveFrom.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-          && request.resource.data.notes is string
-          && request.resource.data.notes.size() <= 500
-          && request.resource.data.lastAuditId is string
-          && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.updatedBy == request.auth.uid
-          && request.resource.data.keys().hasOnly(['recordType','employeeId','employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','createdAt','createdBy','updatedAt','updatedBy'])
+        return newData.recordType == 'employeeSchedule'
+          && newData.employeeId is string
+          && recordId == 'employeeSchedule_' + newData.employeeId
+          && newData.employeeName is string
+          && newData.shiftName is string
+          && newData.shiftName.size() > 0
+          && newData.shiftName.size() <= 60
+          && newData.startTime is string
+          && newData.startTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+          && newData.endTime is string
+          && newData.endTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+          && newData.startTime != newData.endTime
+          && newData.weeklyOffDays is list
+          && newData.weeklyOffDays.size() <= 6
+          && newData.weeklyOffDays.hasOnly([0,1,2,3,4,5,6])
+          && newData.effectiveFrom is string
+          && newData.effectiveFrom.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && newData.notes is string
+          && newData.notes.size() <= 500
+          && newData.lastAuditId is string
+          && newData.createdBy == request.auth.uid
+          && newData.updatedBy == request.auth.uid
+          && newData.keys().hasOnly(['recordType','employeeId','employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','createdAt','createdBy','updatedAt','updatedBy'])
           && employeeDoc.data.recordType == 'employee'
           && existsAfter(auditPath)
           && auditDoc.data.recordType == 'employeeScheduleAudit'
-          && auditDoc.data.employeeId == request.resource.data.employeeId
+          && auditDoc.data.employeeId == newData.employeeId
           && auditDoc.data.action == 'created'
           && auditDoc.data.createdBy == request.auth.uid
-          && auditDoc.data.nextSnapshot.shiftName == request.resource.data.shiftName
-          && auditDoc.data.nextSnapshot.startTime == request.resource.data.startTime
-          && auditDoc.data.nextSnapshot.endTime == request.resource.data.endTime
-          && auditDoc.data.nextSnapshot.weeklyOffDays == request.resource.data.weeklyOffDays
-          && auditDoc.data.nextSnapshot.effectiveFrom == request.resource.data.effectiveFrom
-          && auditDoc.data.nextSnapshot.notes == request.resource.data.notes;
+          && auditDoc.data.nextSnapshot.shiftName == newData.shiftName
+          && auditDoc.data.nextSnapshot.startTime == newData.startTime
+          && auditDoc.data.nextSnapshot.endTime == newData.endTime
+          && auditDoc.data.nextSnapshot.weeklyOffDays == newData.weeklyOffDays
+          && auditDoc.data.nextSnapshot.effectiveFrom == newData.effectiveFrom
+          && auditDoc.data.nextSnapshot.notes == newData.notes;
       }
 
       function scheduleAuditCreateIsValid() {
-        let schedulePath = /databases/$(database)/documents/hrRecords/$(request.resource.data.scheduleId);
+        let newData = request.resource.data;
+        let schedulePath = /databases/$(database)/documents/hrRecords/$(newData.scheduleId);
         let scheduleDoc = getAfter(schedulePath);
-        return request.resource.data.recordType == 'employeeScheduleAudit'
-          && request.resource.data.employeeId is string
-          && request.resource.data.employeeName is string
-          && request.resource.data.action in ['created','updated']
-          && request.resource.data.reason is string
-          && request.resource.data.reason.size() >= 8
-          && request.resource.data.reason.size() <= 500
-          && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.scheduleId is string
-          && request.resource.data.scheduleId == 'employeeSchedule_' + request.resource.data.employeeId
-          && request.resource.data.keys().hasOnly(['recordType','scheduleId','employeeId','employeeName','action','reason','previousSnapshot','nextSnapshot','createdAt','createdBy'])
-          && ((request.resource.data.action == 'created' && request.resource.data.previousSnapshot == null) || (request.resource.data.action == 'updated' && request.resource.data.previousSnapshot is map))
-          && request.resource.data.nextSnapshot is map
+        return newData.recordType == 'employeeScheduleAudit'
+          && newData.employeeId is string
+          && newData.employeeName is string
+          && newData.action in ['created','updated']
+          && newData.reason is string
+          && newData.reason.size() >= 8
+          && newData.reason.size() <= 500
+          && newData.createdBy == request.auth.uid
+          && newData.scheduleId is string
+          && newData.scheduleId == 'employeeSchedule_' + newData.employeeId
+          && newData.keys().hasOnly(['recordType','scheduleId','employeeId','employeeName','action','reason','previousSnapshot','nextSnapshot','createdAt','createdBy'])
+          && ((newData.action == 'created' && newData.previousSnapshot == null) || (newData.action == 'updated' && newData.previousSnapshot is map))
+          && newData.nextSnapshot is map
           && existsAfter(schedulePath)
           && scheduleDoc.data.lastAuditId == recordId
-          && scheduleDoc.data.employeeId == request.resource.data.employeeId
+          && scheduleDoc.data.employeeId == newData.employeeId
           && scheduleDoc.data.updatedBy == request.auth.uid;
       }
 
       function scheduleUpdateIsValid() {
-        let auditPath = /databases/$(database)/documents/hrRecords/$(request.resource.data.lastAuditId);
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let auditPath = /databases/$(database)/documents/hrRecords/$(newData.lastAuditId);
         let auditDoc = getAfter(auditPath);
-        return resource.data.recordType == 'employeeSchedule'
-          && request.resource.data.recordType == 'employeeSchedule'
-          && recordId == 'employeeSchedule_' + resource.data.employeeId
-          && request.resource.data.employeeId == resource.data.employeeId
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','updatedAt','updatedBy'])
-          && request.resource.data.shiftName is string
-          && request.resource.data.shiftName.size() > 0
-          && request.resource.data.shiftName.size() <= 60
-          && request.resource.data.startTime is string
-          && request.resource.data.startTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
-          && request.resource.data.endTime is string
-          && request.resource.data.endTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
-          && request.resource.data.startTime != request.resource.data.endTime
-          && request.resource.data.weeklyOffDays is list
-          && request.resource.data.weeklyOffDays.size() <= 6
-          && request.resource.data.weeklyOffDays.hasOnly([0,1,2,3,4,5,6])
-          && request.resource.data.effectiveFrom is string
-          && request.resource.data.effectiveFrom.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-          && request.resource.data.notes is string
-          && request.resource.data.notes.size() <= 500
-          && request.resource.data.lastAuditId is string
-          && request.resource.data.lastAuditId != resource.data.lastAuditId
-          && request.resource.data.updatedBy == request.auth.uid
+        return oldData.recordType == 'employeeSchedule'
+          && newData.recordType == 'employeeSchedule'
+          && recordId == 'employeeSchedule_' + oldData.employeeId
+          && newData.employeeId == oldData.employeeId
+          && newData.diff(oldData).affectedKeys().hasOnly(['employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','updatedAt','updatedBy'])
+          && newData.shiftName is string
+          && newData.shiftName.size() > 0
+          && newData.shiftName.size() <= 60
+          && newData.startTime is string
+          && newData.startTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+          && newData.endTime is string
+          && newData.endTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+          && newData.startTime != newData.endTime
+          && newData.weeklyOffDays is list
+          && newData.weeklyOffDays.size() <= 6
+          && newData.weeklyOffDays.hasOnly([0,1,2,3,4,5,6])
+          && newData.effectiveFrom is string
+          && newData.effectiveFrom.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && newData.notes is string
+          && newData.notes.size() <= 500
+          && newData.lastAuditId is string
+          && newData.lastAuditId != oldData.lastAuditId
+          && newData.updatedBy == request.auth.uid
           && existsAfter(auditPath)
           && auditDoc.data.recordType == 'employeeScheduleAudit'
-          && auditDoc.data.employeeId == resource.data.employeeId
+          && auditDoc.data.employeeId == oldData.employeeId
           && auditDoc.data.action == 'updated'
           && auditDoc.data.createdBy == request.auth.uid
-          && auditDoc.data.previousSnapshot.shiftName == resource.data.shiftName
-          && auditDoc.data.previousSnapshot.startTime == resource.data.startTime
-          && auditDoc.data.previousSnapshot.endTime == resource.data.endTime
-          && auditDoc.data.previousSnapshot.weeklyOffDays == resource.data.weeklyOffDays
-          && auditDoc.data.previousSnapshot.effectiveFrom == resource.data.effectiveFrom
-          && auditDoc.data.previousSnapshot.notes == resource.data.get('notes', '')
-          && auditDoc.data.nextSnapshot.shiftName == request.resource.data.shiftName
-          && auditDoc.data.nextSnapshot.startTime == request.resource.data.startTime
-          && auditDoc.data.nextSnapshot.endTime == request.resource.data.endTime
-          && auditDoc.data.nextSnapshot.weeklyOffDays == request.resource.data.weeklyOffDays
-          && auditDoc.data.nextSnapshot.effectiveFrom == request.resource.data.effectiveFrom
-          && auditDoc.data.nextSnapshot.notes == request.resource.data.notes;
+          && auditDoc.data.previousSnapshot.shiftName == oldData.shiftName
+          && auditDoc.data.previousSnapshot.startTime == oldData.startTime
+          && auditDoc.data.previousSnapshot.endTime == oldData.endTime
+          && auditDoc.data.previousSnapshot.weeklyOffDays == oldData.weeklyOffDays
+          && auditDoc.data.previousSnapshot.effectiveFrom == oldData.effectiveFrom
+          && auditDoc.data.previousSnapshot.notes == oldData.get('notes', '')
+          && auditDoc.data.nextSnapshot.shiftName == newData.shiftName
+          && auditDoc.data.nextSnapshot.startTime == newData.startTime
+          && auditDoc.data.nextSnapshot.endTime == newData.endTime
+          && auditDoc.data.nextSnapshot.weeklyOffDays == newData.weeklyOffDays
+          && auditDoc.data.nextSnapshot.effectiveFrom == newData.effectiveFrom
+          && auditDoc.data.nextSnapshot.notes == newData.notes;
       }
 
       function employeeMappingUpdateIsValid() {
@@ -3160,12 +2997,13 @@ service cloud.firestore {
       }
 
       function validPosExhibitionLeadCreateEvidence() {
-        let saleId = request.resource.data.get('latestSaleId', '');
+        let newData = request.resource.data;
+        let saleId = newData.get('latestSaleId', '');
         let salePath = /databases/$(database)/documents/sales/$(saleId);
         let saleExists = exists(salePath);
         let sale = saleExists ? get(salePath).data : {};
         let invoiceNo = sale.get('invoiceNo', '');
-        let customerId = request.resource.data.get('customerId', '');
+        let customerId = newData.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
         let customerExists = customerId is string && customerId.size() > 0 && exists(customerPath);
         return saleExists
@@ -3173,18 +3011,18 @@ service cloud.firestore {
           && sale.get('status', '') == 'completed'
           && customerExists
           && sale.get('customerId', '') == customerId
-          && sale.get('total', -1) == request.resource.data.estimatedValue
-          && sale.get('exhibitionId', '') == request.resource.data.get('exhibitionId', '')
-          && sale.get('exhibitionName', '') == request.resource.data.get('exhibitionName', '')
-          && sale.get('exhibitionVenue', '') == request.resource.data.get('exhibitionVenue', '')
-          && sale.get('exhibitionCity', '') == request.resource.data.get('exhibitionCity', '')
+          && sale.get('total', -1) == newData.estimatedValue
+          && sale.get('exhibitionId', '') == newData.get('exhibitionId', '')
+          && sale.get('exhibitionName', '') == newData.get('exhibitionName', '')
+          && sale.get('exhibitionVenue', '') == newData.get('exhibitionVenue', '')
+          && sale.get('exhibitionCity', '') == newData.get('exhibitionCity', '')
           && invoiceNo is string && invoiceNo.size() > 0
-          && request.resource.data.get('latestInvoiceNo', '') == invoiceNo
-          && request.resource.data.get('convertedInvoiceNos', []).hasAny([invoiceNo])
-          && request.resource.data.get('convertedInvoiceNos', []).size() == 1
+          && newData.get('latestInvoiceNo', '') == invoiceNo
+          && newData.get('convertedInvoiceNos', []).hasAny([invoiceNo])
+          && newData.get('convertedInvoiceNos', []).size() == 1
           && sale.get('createdBy', '') == request.auth.uid
-          && request.resource.data.convertedBy == request.auth.uid
-          && request.resource.data.convertedAt is timestamp;
+          && newData.convertedBy == request.auth.uid
+          && newData.convertedAt is timestamp;
       }
 
       function matchingLeadConversion() {
@@ -3231,55 +3069,57 @@ service cloud.firestore {
       }
 
       function validPosExhibitionLeadRepeatSaleIdentity() {
-        let saleId = request.resource.data.get('latestSaleId', '');
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let saleId = newData.get('latestSaleId', '');
         let salePath = /databases/$(database)/documents/sales/$(saleId);
         let saleExists = exists(salePath);
         let sale = saleExists ? get(salePath).data : {};
         let invoiceNo = sale.get('invoiceNo', '');
-        let customerId = resource.data.get('customerId', '');
+        let customerId = oldData.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
         let customerExists = customerId is string && customerId.size() > 0 && exists(customerPath);
-        return request.resource.data.customerId == customerId
+        return newData.customerId == customerId
           && customerExists
           && saleExists
           && sale.get('channel', '') == 'exhibition'
           && sale.get('status', '') == 'completed'
           && sale.get('customerId', '') == customerId
-          && (resource.data.get('exhibitionId', '') == '' || sale.get('exhibitionId', '') == resource.data.get('exhibitionId', ''))
-          && (resource.data.get('exhibitionName', '') == '' || sale.get('exhibitionName', '') == resource.data.get('exhibitionName', ''))
-          && (resource.data.get('exhibitionVenue', '') == '' || sale.get('exhibitionVenue', '') == resource.data.get('exhibitionVenue', ''))
-          && (resource.data.get('exhibitionCity', '') == '' || sale.get('exhibitionCity', '') == resource.data.get('exhibitionCity', ''))
+          && (oldData.get('exhibitionId', '') == '' || sale.get('exhibitionId', '') == oldData.get('exhibitionId', ''))
+          && (oldData.get('exhibitionName', '') == '' || sale.get('exhibitionName', '') == oldData.get('exhibitionName', ''))
+          && (oldData.get('exhibitionVenue', '') == '' || sale.get('exhibitionVenue', '') == oldData.get('exhibitionVenue', ''))
+          && (oldData.get('exhibitionCity', '') == '' || sale.get('exhibitionCity', '') == oldData.get('exhibitionCity', ''))
           && sale.get('createdBy', '') == request.auth.uid
           && invoiceNo is string && invoiceNo.size() > 0
-          && request.resource.data.latestInvoiceNo == invoiceNo
-          && request.resource.data.latestSaleId == saleId;
+          && newData.latestInvoiceNo == invoiceNo
+          && newData.latestSaleId == saleId;
       }
 
       function validPosExhibitionLeadRepeatSaleTotals() {
-        let saleId = request.resource.data.get('latestSaleId', '');
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let saleId = newData.get('latestSaleId', '');
         let salePath = /databases/$(database)/documents/sales/$(saleId);
         let sale = exists(salePath) ? get(salePath).data : {};
         let invoiceNo = sale.get('invoiceNo', '');
-        let oldInvoices = resource.data.get('convertedInvoiceNos', []) is list ? resource.data.get('convertedInvoiceNos', []) : [];
+        let oldInvoices = oldData.get('convertedInvoiceNos', []) is list ? oldData.get('convertedInvoiceNos', []) : [];
         let alreadyCounted = oldInvoices.hasAny([invoiceNo]);
-        let previousValue = resource.data.get('estimatedValue', 0);
-        let safePreviousValue = previousValue is number ? previousValue : 0;
+        let safePreviousValue = oldData.get('estimatedValue', 0) is number ? oldData.get('estimatedValue', 0) : 0;
         let expectedValue = alreadyCounted ? safePreviousValue : safePreviousValue + sale.get('total', 0);
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
-        return request.resource.data.convertedInvoiceNos is list
-          && request.resource.data.convertedInvoiceNos.hasAny([invoiceNo])
-          && request.resource.data.convertedInvoiceNos.hasAll(oldInvoices)
-          && request.resource.data.convertedInvoiceNos.size() == (alreadyCounted ? oldInvoices.size() : oldInvoices.size() + 1)
+        return newData.convertedInvoiceNos is list
+          && newData.convertedInvoiceNos.hasAny([invoiceNo])
+          && newData.convertedInvoiceNos.hasAll(oldInvoices)
+          && newData.convertedInvoiceNos.size() == (alreadyCounted ? oldInvoices.size() : oldInvoices.size() + 1)
           && sale.get('total', -1) is number
           && sale.get('total', -1) >= 0
           && safePreviousValue >= 0
           && expectedValue >= 0
-          && request.resource.data.estimatedValue == expectedValue
-          && request.resource.data.convertedBy == resource.data.get('convertedBy', request.auth.uid)
-          && request.resource.data.convertedAt is timestamp
-          && request.resource.data.updatedBy == request.auth.uid
-          && request.resource.data.updatedAt is timestamp
-          && changed.hasOnly(['stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
+          && newData.estimatedValue == expectedValue
+          && newData.convertedBy == oldData.get('convertedBy', request.auth.uid)
+          && newData.convertedAt is timestamp
+          && newData.updatedBy == request.auth.uid
+          && newData.updatedAt is timestamp
+          && newData.diff(oldData).affectedKeys().hasOnly(['stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
       }
 
       function matchingCallActivity() {
@@ -3326,18 +3166,20 @@ service cloud.firestore {
         ]);
 
       function validSuperAdminExhibitionReconciliation() {
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let changed = newData.diff(oldData).affectedKeys();
         return isSuperAdmin()
-          && resource.data.get('source', '') == 'Exhibition'
-          && request.resource.data.stage == 'converted'
-          && request.resource.data.estimatedValue is number
-          && request.resource.data.estimatedValue >= 0
-          && request.resource.data.convertedInvoiceNos is list
-          && request.resource.data.convertedInvoiceNos.size() > 0
-          && request.resource.data.latestInvoiceNo is string
-          && request.resource.data.latestInvoiceNo.size() > 0
-          && request.resource.data.convertedAt is timestamp
-          && request.resource.data.convertedBy == request.auth.uid
+          && oldData.get('source', '') == 'Exhibition'
+          && newData.stage == 'converted'
+          && newData.estimatedValue is number
+          && newData.estimatedValue >= 0
+          && newData.convertedInvoiceNos is list
+          && newData.convertedInvoiceNos.size() > 0
+          && newData.latestInvoiceNo is string
+          && newData.latestInvoiceNo.size() > 0
+          && newData.convertedAt is timestamp
+          && newData.convertedBy == request.auth.uid
           && changed.hasOnly([
             'stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo',
             'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy'
@@ -3768,22 +3610,23 @@ service cloud.firestore {
       }
 
       function validCrmTargetDocument() {
-        return request.resource.data.keys().hasOnly([
+        let newData = request.resource.data;
+        return newData.keys().hasOnly([
             'calls', 'positive', 'followUps', 'onlineOrders', 'updatedAt', 'updatedBy'
           ])
-          && request.resource.data.calls is int
-          && request.resource.data.calls >= 1
-          && request.resource.data.calls <= 10000
-          && request.resource.data.positive is int
-          && request.resource.data.positive >= 1
-          && request.resource.data.positive <= 10000
-          && request.resource.data.followUps is int
-          && request.resource.data.followUps >= 1
-          && request.resource.data.followUps <= 10000
-          && request.resource.data.onlineOrders is int
-          && request.resource.data.onlineOrders >= 1
-          && request.resource.data.onlineOrders <= 10000
-          && request.resource.data.updatedBy == request.auth.uid;
+          && newData.calls is int
+          && newData.calls >= 1
+          && newData.calls <= 10000
+          && newData.positive is int
+          && newData.positive >= 1
+          && newData.positive <= 10000
+          && newData.followUps is int
+          && newData.followUps >= 1
+          && newData.followUps <= 10000
+          && newData.onlineOrders is int
+          && newData.onlineOrders >= 1
+          && newData.onlineOrders <= 10000
+          && newData.updatedBy == request.auth.uid;
       }
 
       allow get: if (signedIn() && request.auth.uid == staffUid) || canManageCrmTargets();
@@ -3796,21 +3639,6 @@ service cloud.firestore {
     // CASHIER SHIFT CONTROL & RECONCILIATION
     // ==========================================
     match /cashierShifts/{shiftId} {
-      // Scoped to collections that require this validation.
-      function validCashierHandover() {
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-        let control = get(controlPath);
-        let handover = get(handoverPath);
-        return exists(controlPath)
-          && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-          && exists(handoverPath)
-          && handover.data.status == 'reviewed'
-          && handover.data.closingCash == request.resource.data.openingCash
-          && request.resource.data.handoverConfirmed == true
-          && request.resource.data.handoverConfirmedBy == request.auth.uid;
-      }
-
       function canRunPosShift() {
         return isAllActiveStaff();
       }
@@ -3818,54 +3646,57 @@ service cloud.firestore {
         return isFinanceLeadership();
       }
       function validShiftDocument() {
-        return request.resource.data.keys().hasOnly([
+        let newData = request.resource.data;
+        return newData.keys().hasOnly([
             'cashierUid', 'cashierName', 'status', 'openingCash', 'openedAt', 'openedAtClient',
             'createdAt', 'createdBy', 'closingCash', 'closedAt', 'closedAtClient', 'closingNote',
             'closedBy', 'closedByName', 'expectedCash', 'cashIn', 'cashOut', 'variance',
             'unmatchedCashEntries', 'matchedCashEntries', 'reviewedAt', 'reviewedBy',
             'handoverFromShiftId', 'handoverConfirmed', 'handoverConfirmedBy'
           ])
-          && request.resource.data.cashierUid is string
-          && request.resource.data.cashierName is string
-          && request.resource.data.openingCash is number
-          && request.resource.data.openingCash >= 0
-          && request.resource.data.openingCash <= 10000000
-          && request.resource.data.status in ['open', 'pending_review', 'reviewed']
-          && request.resource.data.handoverConfirmed is bool
-          && (request.resource.data.handoverFromShiftId == null
-            ? (!request.resource.data.handoverConfirmed && request.resource.data.handoverConfirmedBy == null)
-            : (request.resource.data.handoverFromShiftId is string
-              && request.resource.data.handoverConfirmed
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
+          && newData.cashierUid is string
+          && newData.cashierName is string
+          && newData.openingCash is number
+          && newData.openingCash >= 0
+          && newData.openingCash <= 10000000
+          && newData.status in ['open', 'pending_review', 'reviewed']
+          && newData.handoverConfirmed is bool
+          && (newData.handoverFromShiftId == null
+            ? (!newData.handoverConfirmed && newData.handoverConfirmedBy == null)
+            : (newData.handoverFromShiftId is string
+              && newData.handoverConfirmed
+              && newData.handoverConfirmedBy == request.auth.uid));
       }
       function validShiftControl() {
-        return request.resource.data.keys().hasOnly(['status', 'activeShiftId', 'lastClosedShiftId', 'updatedAt', 'updatedBy'])
-          && request.resource.data.status in ['open', 'closed']
-          && request.resource.data.updatedBy == request.auth.uid
-          && (request.resource.data.lastClosedShiftId == null || request.resource.data.lastClosedShiftId is string)
-          && ((request.resource.data.status == 'open'
-              && request.resource.data.activeShiftId is string
-              && existsAfter(/databases/$(database)/documents/cashierShifts/$(request.resource.data.activeShiftId))
-              && getAfter(/databases/$(database)/documents/cashierShifts/$(request.resource.data.activeShiftId)).data.status == 'open'
-              && getAfter(/databases/$(database)/documents/cashierShifts/$(request.resource.data.activeShiftId)).data.cashierUid == request.auth.uid
+        let oldData = resource == null ? {} : resource.data;
+        let newData = request.resource.data;
+        return newData.keys().hasOnly(['status', 'activeShiftId', 'lastClosedShiftId', 'updatedAt', 'updatedBy'])
+          && newData.status in ['open', 'closed']
+          && newData.updatedBy == request.auth.uid
+          && (newData.lastClosedShiftId == null || newData.lastClosedShiftId is string)
+          && ((newData.status == 'open'
+              && newData.activeShiftId is string
+              && existsAfter(/databases/$(database)/documents/cashierShifts/$(newData.activeShiftId))
+              && getAfter(/databases/$(database)/documents/cashierShifts/$(newData.activeShiftId)).data.status == 'open'
+              && getAfter(/databases/$(database)/documents/cashierShifts/$(newData.activeShiftId)).data.cashierUid == request.auth.uid
               && (exists(/databases/$(database)/documents/cashierShifts/active-control)
-                ? (('lastClosedShiftId' in resource.data)
-                    ? request.resource.data.lastClosedShiftId == resource.data.lastClosedShiftId
-                    : request.resource.data.lastClosedShiftId == null)
-                : request.resource.data.lastClosedShiftId == null))
-            || (request.resource.data.status == 'closed'
-              && request.resource.data.activeShiftId == null
-              && resource.data.activeShiftId is string
-              && existsAfter(/databases/$(database)/documents/cashierShifts/$(resource.data.activeShiftId))
-              && getAfter(/databases/$(database)/documents/cashierShifts/$(resource.data.activeShiftId)).data.status == 'pending_review'
-              && request.resource.data.lastClosedShiftId == resource.data.activeShiftId)
+                ? (('lastClosedShiftId' in oldData)
+                    ? newData.lastClosedShiftId == oldData.lastClosedShiftId
+                    : newData.lastClosedShiftId == null)
+                : newData.lastClosedShiftId == null))
+            || (newData.status == 'closed'
+              && newData.activeShiftId == null
+              && oldData.activeShiftId is string
+              && existsAfter(/databases/$(database)/documents/cashierShifts/$(oldData.activeShiftId))
+              && getAfter(/databases/$(database)/documents/cashierShifts/$(oldData.activeShiftId)).data.status == 'pending_review'
+              && newData.lastClosedShiftId == oldData.activeShiftId)
             || (canReviewCashShift()
-              && request.resource.data.status == 'closed'
-              && request.resource.data.activeShiftId == null
-              && resource.data.status == 'closed'
-              && resource.data.activeShiftId == null
-              && request.resource.data.lastClosedShiftId is string
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastClosedShiftId', 'updatedAt', 'updatedBy'])));
+              && newData.status == 'closed'
+              && newData.activeShiftId == null
+              && oldData.status == 'closed'
+              && oldData.activeShiftId == null
+              && newData.lastClosedShiftId is string
+              && newData.diff(oldData).affectedKeys().hasOnly(['lastClosedShiftId', 'updatedAt', 'updatedBy'])));
       }
 
       allow get: if (shiftId == 'active-control' && (canRunPosShift() || canReviewCashShift()))
