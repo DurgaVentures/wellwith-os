@@ -26,6 +26,8 @@
   type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; pincode?: string; postOffice?: string; status: string };
   type CrmLeadOption = { id:string; leadNo:string; assignedToUid:string; assignedToName:string; campaignId:string; campaignCode:string; campaignName:string; customerId:string; name:string; mobile:string; alternateMobile:string; email:string; customerType:string; source:string; interest:string; address:string; city:string; state:string; pincode:string; postOffice:string; stage:string };
   type Channel = 'store' | 'b2b' | 'online' | 'exhibition';
+  const OPEN_CRM_STAGES = new Set(['new', 'contacted', 'follow_up']);
+  const isOpenCrmStage = (stage: unknown) => OPEN_CRM_STAGES.has(String(stage ?? '').trim().toLowerCase());
   type SplitTender = { method: 'Cash' | 'UPI' | 'Card' | 'Bank transfer'; amount: number; reference: string };
 
   let products = $state<Product[]>([]);
@@ -1191,7 +1193,7 @@ authorized = true;
           customerId:String(v.customerId ?? ''), name:String(v.name ?? ''), mobile:String(v.mobile ?? ''), alternateMobile:String(v.alternateMobile ?? ''),
           email:String(v.email ?? ''), customerType:String(v.customerType ?? 'online'), source:String(v.source ?? ''), interest:String(v.interest ?? ''),
           address:String(v.address ?? ''), city:String(v.city ?? ''), state:String(v.state ?? ''), pincode:String(v.pincode ?? ''), postOffice:String(v.postOffice ?? ''), stage:String(v.stage ?? 'new') };
-      }).filter(l => !['converted', 'lost'].includes(l.stage) && (!isTelecaller || l.assignedToUid === currentUid));
+      }).filter(l => isOpenCrmStage(l.stage) && (!isTelecaller || l.assignedToUid === currentUid));
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to load POS data.';
     } finally { loading = false; }
@@ -1483,8 +1485,8 @@ authorized = true;
       try {
         billingStep = 'verifying the CRM lead';
         const leadSnapshot = await getDoc(doc(db, 'leads', appliedCrmLeadId));
-        if (!leadSnapshot.exists() || (isTelecaller && leadSnapshot.data().assignedToUid !== auth.currentUser.uid) || String(leadSnapshot.data().stage ?? '') === 'lost') {
-          error = 'This CRM enquiry is unavailable, lost, or no longer assigned to you. Refresh CRM and select a valid enquiry.'; return;
+        if (!leadSnapshot.exists() || !isOpenCrmStage(leadSnapshot.data().stage) || (isTelecaller && leadSnapshot.data().assignedToUid !== auth.currentUser.uid)) {
+          error = 'This CRM opportunity is no longer open or assigned to you. Refresh CRM and select an active opportunity before billing.'; return;
         }
         // Firestore security rules are not filters. Telecallers may read only
         // online sales attributed to their own UID, so the duplicate-check query
