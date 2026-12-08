@@ -847,18 +847,16 @@ service cloud.firestore {
       // Sale-deletion audit lookup is relevant only to the sales collection.
       function validSalesDeletionAudit(saleId, saleData) {
         let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
-        let auditExists = existsAfter(auditPath);
-        let audit = auditExists ? getAfter(auditPath).data : {};
-        return auditExists && validSalesDeletionAuditRecord(saleId, saleData, audit);
+        let audit = getAfter(auditPath).data;
+        return validSalesDeletionAuditRecord(saleId, saleData, audit);
       }
 
       function validInvoiceSequence() {
         let sequenceId = request.resource.data.get('invoiceSequenceId', '');
         let sequenceNumber = request.resource.data.get('invoiceSequenceNumber', 0);
         let sequencePath = /databases/$(database)/documents/invoiceSequences/$(sequenceId is string && sequenceId.size() > 0 ? sequenceId : '__missing__');
-        let sequenceExists = sequenceId is string && sequenceId.size() > 0 && exists(sequencePath);
-        let sequence = sequenceExists ? get(sequencePath).data : {};
-        return sequenceExists
+        let sequence = get(sequencePath).data;
+        return sequenceId is string && sequenceId.size() > 0
           && sequenceNumber is int
           && sequenceNumber > 0
           // Read the pre-transaction counter here. The sequence update validates
@@ -879,8 +877,7 @@ service cloud.firestore {
         let expectedDue = total - creditNotes - nextPaid;
         let receiptId = request.resource.data.get('lastReceiptId', '');
         let receiptPath = /databases/$(database)/documents/customerReceipts/$(receiptId is string && receiptId.size() > 0 ? receiptId : '__missing__');
-        let receiptExists = receiptId is string && existsAfter(receiptPath);
-        let receipt = receiptExists ? getAfter(receiptPath).data : {};
+        let receipt = getAfter(receiptPath).data;
 
         return request.resource.data.diff(resource.data)
           .affectedKeys()
@@ -918,7 +915,7 @@ service cloud.firestore {
           && request.resource.data.lastReceiptId is string
           && request.resource.data.updatedBy == request.auth.uid
 
-          && receiptExists
+          && receiptId is string
           && receipt.saleId == saleId
           && receipt.customerId == resource.data.customerId
           && receipt.createdBy == request.auth.uid
@@ -936,8 +933,7 @@ service cloud.firestore {
       function validInvoiceEditWithAudit() {
         let historyId = request.resource.data.get('lastEditHistoryId', '');
         let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-        let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
-        let history = historyExists ? getAfter(historyPath).data : {};
+        let history = getAfter(historyPath).data;
         let paymentMode = resource.data.get('paymentMode', 'Credit');
         let paymentStatus = resource.data.get('paymentStatus', '');
         let paidAmount = resource.data.get('paidAmount', 0);
@@ -965,7 +961,7 @@ service cloud.firestore {
           'items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue','paymentStatus','customerId',
           'paymentMode','dueDate','lastEditHistoryId','updatedAt','updatedBy'
         ];
-        let auditMatches = historyExists
+        let auditMatches = historyId is string && historyId.size() > 0
           && history.saleId == saleId
           && history.invoiceNo == resource.data.invoiceNo
           && history.createdBy == request.auth.uid
@@ -1037,8 +1033,7 @@ service cloud.firestore {
 
         let newCredit = request.resource.data.creditNoteAmount;
         let creditNotePath = /databases/$(database)/documents/customerCreditNotes/$(request.resource.data.get('lastCreditNoteId', '__missing__'));
-        let creditNoteExists = request.resource.data.lastCreditNoteId is string && existsAfter(creditNotePath);
-        let creditNote = creditNoteExists ? getAfter(creditNotePath).data : {};
+        let creditNote = getAfter(creditNotePath).data;
         let revisedTotal = total - newCredit;
 
         let expectedDue = revisedTotal > paid
@@ -1091,7 +1086,7 @@ service cloud.firestore {
           && request.resource.data.lastCreditNoteId is string
           && request.resource.data.updatedBy == request.auth.uid
 
-          && creditNoteExists
+          && request.resource.data.lastCreditNoteId is string
           && creditNote.saleId == saleId
           && creditNote.createdBy == request.auth.uid
           && closeTo(creditNote.totalAmount, newCredit - oldCredit);
@@ -1148,15 +1143,14 @@ service cloud.firestore {
         let previous = resource.data.get('crmFollowUp', null);
         let next = request.resource.data.get('crmFollowUp', null);
         let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
-        let dispatchExists = existsAfter(dispatchPath);
-        let dispatch = dispatchExists ? getAfter(dispatchPath).data : {};
+        let dispatch = previous == null ? getAfter(dispatchPath).data : {};
         return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['crmFollowUp','updatedAt','updatedBy'])
           && request.resource.data.updatedBy == request.auth.uid
           && next is map
           && ((previous == null
               && hasAnyRole(['dispatch','inventory_manager'])
               && resource.data.channel == 'online'
-              && dispatchExists && dispatch.status == 'delivered'
+              && dispatch.status == 'delivered'
               && next.sourceChannel == 'online' && next.status == 'pending'
               && next.assignedToUid == postSaleTaskAssigneeUid()
               && next.createdBy == request.auth.uid)
@@ -2933,18 +2927,16 @@ service cloud.firestore {
       function matchingAssignmentHistory() {
         let historyId = request.resource.data.get('lastAssignmentHistoryId', '');
         let historyPath = /databases/$(database)/documents/leads/$(leadId)/assignmentHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-        let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
-        let history = historyExists ? getAfter(historyPath).data : {};
-        return historyExists
+        let history = getAfter(historyPath).data;
+        return historyId is string && historyId.size() > 0
           && history.newAssignedToUid == request.resource.data.assignedToUid
           && history.changedBy == request.auth.uid;
       }
       function matchingDataCorrectionHistory() {
         let historyId = request.resource.data.get('lastDataCorrectionHistoryId', '');
         let historyPath = /databases/$(database)/documents/leads/$(leadId)/dataCorrectionHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-        let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
-        let history = historyExists ? getAfter(historyPath).data : {};
-        return historyExists
+        let history = getAfter(historyPath).data;
+        return historyId is string && historyId.size() > 0
           && history.leadId == leadId
           && history.changedBy == request.auth.uid;
       }
@@ -2994,18 +2986,15 @@ service cloud.firestore {
       function matchingLeadConversion() {
         let customerId = request.resource.data.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
-        let customerExists = customerId is string && customerId.size() > 0 && existsAfter(customerPath);
-        let customer = customerExists ? getAfter(customerPath).data : {};
+        let customer = getAfter(customerPath).data;
         let saleId = 'crm_' + leadId;
         let salePath = /databases/$(database)/documents/sales/$(saleId);
         let saleExistsBefore = exists(salePath);
-        let saleExists = existsAfter(salePath);
-        let sale = saleExists ? getAfter(salePath).data : {};
+        let sale = getAfter(salePath).data;
         let invoiceNo = sale.get('invoiceNo', '');
         return request.resource.data.stage == 'converted'
-          && customerExists
+          && customerId is string && customerId.size() > 0
           && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
-          && saleExists
           && (resource.data.get('stage', 'new') == 'converted' || !saleExistsBefore)
           && sale.get('sourceLeadId', '') == leadId
           && sale.get('status', '') == 'completed'
@@ -3089,10 +3078,9 @@ service cloud.firestore {
       function matchingCallActivity() {
         let activityId = request.resource.data.get('lastCallActivityId', '');
         let activityPath = /databases/$(database)/documents/leads/$(leadId)/activities/$(activityId is string && activityId.size() > 0 ? activityId : '__missing__');
-        let activityExists = activityId is string && activityId.size() > 0 && existsAfter(activityPath);
-        let activity = activityExists ? getAfter(activityPath).data : {};
+        let activity = getAfter(activityPath).data;
         let oldStage = resource.data.get('stage', 'new');
-        return activityExists
+        return activityId is string && activityId.size() > 0
           && activity.type == 'call'
           && activity.createdBy == request.auth.uid
           && activity.outcome in ['answered', 'no_answer', 'busy', 'switched_off', 'interested', 'not_interested', 'callback']
@@ -3452,23 +3440,19 @@ service cloud.firestore {
 
       function linkedOnlineSale() {
         let salePath = /databases/$(database)/documents/sales/$(saleId);
-        let saleExists = exists(salePath);
-        let sale = saleExists ? get(salePath).data : {};
-        return saleExists
-          && sale.channel == 'online'
+        let sale = get(salePath).data;
+        return sale.channel == 'online'
           && sale.status == 'completed';
       }
 
       function canReadOwnCrmDispatch() {
         let salePath = /databases/$(database)/documents/sales/$(saleId);
-        let saleExists = exists(salePath);
-        let sale = saleExists ? get(salePath).data : {};
+        let sale = get(salePath).data;
         let leadId = sale.get('sourceLeadId', '');
         let leadPath = /databases/$(database)/documents/leads/$(leadId is string ? leadId : '__missing__');
         let leadExists = leadId is string && exists(leadPath);
         let lead = leadExists ? get(leadPath).data : {};
         return isTelecaller()
-          && saleExists
           && sale.channel == 'online'
           && (
             sale.get('sourceLeadAssignedToUid', '') == request.auth.uid
@@ -3513,11 +3497,10 @@ service cloud.firestore {
       function validInvoiceEditDispatchUpdate() {
         let historyId = request.resource.data.get('lastInvoiceEditHistoryId', '');
         let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-        let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
-        let history = historyExists ? getAfter(historyPath).data : {};
+        let history = getAfter(historyPath).data;
         let dispatchChange = history.get('dispatchChange', {});
         return historyId != resource.data.get('lastInvoiceEditHistoryId', '')
-          && historyExists
+          && historyId is string && historyId.size() > 0
           && history.saleId == resource.data.saleId
           && dispatchChange is map
           && dispatchChange.dispatchOrderId == resource.data.saleId
