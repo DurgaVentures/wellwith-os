@@ -2180,6 +2180,67 @@ service cloud.firestore {
         || (isAllActiveStaff() && resource.data.recordType == 'attendanceCorrectionRequest' && resource.data.staffUid == request.auth.uid);
 
       // STAFF SELF-SERVICE CORRECTION REQUEST — one request per employee/date.
+      function validSalaryPaymentCreate() {
+        return request.resource.data.recordType == 'salaryPayment'
+          && validSalaryPaymentEvidence();
+      }
+
+      function validSalaryPaymentEvidence() {
+        let entryBefore = payrollEntryBefore();
+        let runBefore = payrollRunBefore();
+        let entryAfter = payrollEntryAfter();
+        let runAfter = payrollRunAfter();
+        return request.resource.data.payrollEntryId is string
+            && request.resource.data.runId is string
+            && request.resource.data.runNo is string
+            && request.resource.data.month is string
+            && request.resource.data.employeeId is string
+            && request.resource.data.employeeCode is string
+            && request.resource.data.employeeName is string
+            && request.resource.data.amount is number
+            && request.resource.data.amount > 0
+            && request.resource.data.paymentDate is string
+            && request.resource.data.paymentMode in [
+              'Bank transfer',
+              'UPI',
+              'Cash',
+              'Cheque'
+            ]
+            && request.resource.data.reference is string
+            && (request.resource.data.paymentMode == 'Cash' || (request.resource.data.reference.size() > 0 && request.resource.data.reference.size() <= 120))
+            && request.resource.data.referenceNormalized is string
+            && request.resource.data.referenceNormalized.matches('^[A-Z0-9]*$')
+            && request.resource.data.referenceIndexId is string
+            && request.resource.data.notes is string
+            && ((request.resource.data.paymentMode == 'Cash' && request.resource.data.referenceIndexId == '') || (request.resource.data.paymentMode != 'Cash' && request.resource.data.referenceNormalized.size() > 0 && request.resource.data.referenceIndexId == request.resource.data.referenceNormalized && existsAfter(/databases/$(database)/documents/salaryPaymentReferences/$(request.resource.data.referenceIndexId)) && getAfter(/databases/$(database)/documents/salaryPaymentReferences/$(request.resource.data.referenceIndexId)).data.paymentId == recordId))
+            && (
+              request.resource.data.paymentMode == 'Cash'
+              || request.resource.data.reference.size() > 0
+            )
+            
+            
+            && entryBefore.recordType == 'payrollEntry'
+            && entryBefore.get('testMode', false) != true
+            && runBefore.recordType == 'payrollRun'
+            && runBefore.status == 'processed_unpaid'
+            && entryBefore.runId == request.resource.data.runId
+            && entryBefore.employeeId == request.resource.data.employeeId
+            
+            
+            && entryAfter.lastPaymentId == recordId
+            && runAfter.lastSalaryPaymentId == recordId
+            && closeTo(
+              request.resource.data.amount,
+              entryAfter.paidAmount
+              - entryBefore.get('paidAmount', 0)
+            )
+            && closeTo(
+              request.resource.data.amount,
+              runAfter.paidAmount
+              - runBefore.get('paidAmount', 0)
+            );
+      }
+
       allow create: if isAllActiveStaff()
         && request.resource.data.recordType == 'attendanceCorrectionRequest'
         && request.resource.data.createdBy == request.auth.uid
@@ -2393,66 +2454,7 @@ service cloud.firestore {
           ||
 
           // SALARY PAYMENT
-          (
-            request.resource.data.recordType == 'salaryPayment'
-            && request.resource.data.payrollEntryId is string
-            && request.resource.data.runId is string
-            && request.resource.data.runNo is string
-            && request.resource.data.month is string
-            && request.resource.data.employeeId is string
-            && request.resource.data.employeeCode is string
-            && request.resource.data.employeeName is string
-            && request.resource.data.amount is number
-            && request.resource.data.amount > 0
-            && request.resource.data.paymentDate is string
-            && request.resource.data.paymentMode in [
-              'Bank transfer',
-              'UPI',
-              'Cash',
-              'Cheque'
-            ]
-            && request.resource.data.reference is string
-            && (request.resource.data.paymentMode == 'Cash' || (request.resource.data.reference.size() > 0 && request.resource.data.reference.size() <= 120))
-            && request.resource.data.referenceNormalized is string
-            && request.resource.data.referenceNormalized.matches('^[A-Z0-9]*$')
-            && request.resource.data.referenceIndexId is string
-            && request.resource.data.notes is string
-            && ((request.resource.data.paymentMode == 'Cash' && request.resource.data.referenceIndexId == '') || (request.resource.data.paymentMode != 'Cash' && request.resource.data.referenceNormalized.size() > 0 && request.resource.data.referenceIndexId == request.resource.data.referenceNormalized && existsAfter(/databases/$(database)/documents/salaryPaymentReferences/$(request.resource.data.referenceIndexId)) && getAfter(/databases/$(database)/documents/salaryPaymentReferences/$(request.resource.data.referenceIndexId)).data.paymentId == recordId))
-            && (
-              request.resource.data.paymentMode == 'Cash'
-              || request.resource.data.reference.size() > 0
-            )
-            && exists(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)
-            )
-            && exists(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            )
-            && payrollEntryBefore().recordType == 'payrollEntry'
-            && payrollEntryBefore().get('testMode', false) != true
-            && payrollRunBefore().recordType == 'payrollRun'
-            && payrollRunBefore().status == 'processed_unpaid'
-            && payrollEntryBefore().runId == request.resource.data.runId
-            && payrollEntryBefore().employeeId == request.resource.data.employeeId
-            && existsAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)
-            )
-            && existsAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            )
-            && payrollEntryAfter().lastPaymentId == recordId
-            && payrollRunAfter().lastSalaryPaymentId == recordId
-            && closeTo(
-              request.resource.data.amount,
-              payrollEntryAfter().paidAmount
-              - payrollEntryBefore().get('paidAmount', 0)
-            )
-            && closeTo(
-              request.resource.data.amount,
-              payrollRunAfter().paidAmount
-              - payrollRunBefore().get('paidAmount', 0)
-            )
-          )
+          validSalaryPaymentCreate()
 
           ||
 
