@@ -3055,6 +3055,7 @@ service cloud.firestore {
       function validSuperAdminExhibitionReconciliation() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         return isSuperAdmin()
+          && resource.data.get('source', '') == 'Exhibition'
           && request.resource.data.stage == 'converted'
           && request.resource.data.estimatedValue is number
           && request.resource.data.estimatedValue >= 0
