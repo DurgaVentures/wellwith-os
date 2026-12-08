@@ -334,7 +334,7 @@
         </div>
       </section>
       <section class="panel payment-box supplier-payment-clean">
-        <div class="section-head"><div><h2>Record payment sent</h2><p class="muted">Enter the amount you transferred. WELLWITH OS allocates it to the oldest outstanding invoices first.</p></div><span class="payment-icon">₹</span></div>
+        <div class="section-head"><div><h2>Record payment sent</h2><p class="muted">Enter the amount you transferred. WELLWITH OS allocates it to the earliest-due outstanding invoices first.</p></div><span class="payment-icon">₹</span></div>
         {#if openInvoices.length===0}
           <p class="hint">There are no outstanding purchase invoices to allocate a payment against. Check the opening balance or purchase invoice register.</p>
         {:else}
