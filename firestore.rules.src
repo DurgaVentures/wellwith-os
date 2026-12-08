@@ -3425,9 +3425,9 @@ service cloud.firestore {
 
     match /staffLunchSessions/{sessionId} {
       function linkedActiveEmployee() {
-        return exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
-          && beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId == request.resource.data.employeeId
-          && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active';
+        let profile = beforeDocStaffAttendanceProfiles(request.auth.uid);
+        return profile.employeeId == request.resource.data.employeeId
+          && profile.status == 'active';
       }
       allow get, list: if signedIn() && (
         resource.data.staffUid == request.auth.uid
@@ -3446,6 +3446,20 @@ service cloud.firestore {
         && request.resource.data.startedBy == request.auth.uid
         && request.resource.data.lunchStartedAt == request.time
         && linkedActiveEmployee();
+      function validLunchCorrectionUpdate() {
+        let correction = afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId);
+        return isSuperAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lunchStartedAt', 'lunchEndedAt', 'status', 'lastCorrectionId', 'correctedAt', 'correctedBy'])
+          && request.resource.data.correctedBy == request.auth.uid
+          && request.resource.data.correctedAt == request.time
+          && request.resource.data.lastCorrectionId is string
+          && correction.sessionId == sessionId
+          && correction.staffUid == resource.data.staffUid
+          && correction.correctedBy == request.auth.uid
+          && correction.newLunchStartedAt == request.resource.data.lunchStartedAt
+          && correction.newLunchEndedAt == request.resource.data.lunchEndedAt;
+      }
+
       allow update: if (
           signedIn()
           && resource.data.staffUid == request.auth.uid
@@ -3454,19 +3468,7 @@ service cloud.firestore {
           && request.resource.data.status == 'completed'
           && request.resource.data.endedBy == request.auth.uid
           && request.resource.data.lunchEndedAt == request.time
-        ) || (
-          isSuperAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lunchStartedAt', 'lunchEndedAt', 'status', 'lastCorrectionId', 'correctedAt', 'correctedBy'])
-          && request.resource.data.correctedBy == request.auth.uid
-          && request.resource.data.correctedAt == request.time
-          && request.resource.data.lastCorrectionId is string
-          && existsAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId))
-          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).sessionId == sessionId
-          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).staffUid == resource.data.staffUid
-          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).correctedBy == request.auth.uid
-          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).newLunchStartedAt == request.resource.data.lunchStartedAt
-          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).newLunchEndedAt == request.resource.data.lunchEndedAt
-        );
+        ) || validLunchCorrectionUpdate();
       allow delete: if false;
     }
 
