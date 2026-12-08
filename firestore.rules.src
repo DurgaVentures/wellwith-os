@@ -684,13 +684,12 @@ service cloud.firestore {
       function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
       function validLinkedSale() {
         let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
-        let saleExists = request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0 && existsAfter(salePath);
-        let sale = saleExists ? getAfter(salePath).data : {};
-        let historyId = saleExists ? sale.get('lastEditHistoryId', '') : '';
+        let sale = getAfter(salePath).data;
+        let historyId = sale.get('lastEditHistoryId', '');
         let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
         let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
         let history = historyExists ? getAfter(historyPath).data : {};
-        return saleExists
+        return request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0
           && sale.invoiceSequenceId == sequenceId
           && sale.invoiceSequenceNumber == request.resource.data.lastNumber
           && sale.invoiceNo == request.resource.data.lastInvoiceNo
@@ -1069,13 +1068,12 @@ service cloud.firestore {
         let hasLead = 'sourceLeadId' in request.resource.data;
         let leadId = request.resource.data.get('sourceLeadId', '__missing__');
         let leadPath = /databases/$(database)/documents/leads/$(leadId is string && leadId.size() > 0 ? leadId : '__missing__');
-        let leadExists = hasLead && leadId is string && leadId.size() > 0 && exists(leadPath);
-        let lead = leadExists ? get(leadPath).data : {};
+        let lead = hasLead ? get(leadPath).data : {};
         return !hasLead
           || (leadId is string
             && request.resource.data.sourceLeadAssignedToUid is string
             && request.resource.data.sourceLeadAssignedToName is string
-            && leadExists
+            && leadId is string && leadId.size() > 0
             && lead.get('assignedToUid', '') == request.resource.data.sourceLeadAssignedToUid
             && lead.get('assignedTo', '') == request.resource.data.sourceLeadAssignedToName
             && ((!('sourceLeadCampaignId' in request.resource.data))
@@ -1170,10 +1168,8 @@ service cloud.firestore {
       // Audit creation validation is scoped to append-only deletion audit records.
       function validSalesDeletionAuditCreate(saleId) {
         let salePath = /databases/$(database)/documents/sales/$(saleId);
-        let saleExists = exists(salePath);
-        let sale = saleExists ? get(salePath).data : {};
+        let sale = get(salePath).data;
         return isSuperAdmin()
-          && saleExists
           && !existsAfter(salePath)
           && validSalesDeletionAuditRecord(saleId, sale, request.resource.data);
       }
@@ -2837,9 +2833,8 @@ service cloud.firestore {
       }
       function validLeadCampaignReference(campaignId) {
         let campaignPath = /databases/$(database)/documents/marketingCampaigns/$(campaignId);
-        let campaignExists = exists(campaignPath);
-        let campaign = campaignExists ? get(campaignPath).data : {};
-        return campaignExists
+        let campaign = get(campaignPath).data;
+        return campaignId is string && campaignId.size() > 0
           && request.resource.data.campaignCode == campaign.get('campaignCode', '')
           && request.resource.data.campaignName == campaign.get('name', '');
       }
@@ -2868,12 +2863,11 @@ service cloud.firestore {
       function validAssignmentTarget() {
         let assignedUid = request.resource.data.get('assignedToUid', '');
         let userPath = /databases/$(database)/documents/users/$(assignedUid is string && assignedUid.size() > 0 ? assignedUid : '__missing__');
-        let userExists = assignedUid is string && assignedUid.size() > 0 && exists(userPath);
-        let user = userExists ? get(userPath).data : {};
+        let user = get(userPath).data;
         let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
         let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
         let isConfiguredDefault = assignment.get('enabled', false) == true && assignment.get('defaultAssigneeUid', '') == assignedUid;
-        return userExists
+        return assignedUid is string && assignedUid.size() > 0
           && user.role == 'telecaller'
           && user.status == 'active'
           && (canManageAllLeads() || isConfiguredDefault);
@@ -2912,16 +2906,15 @@ service cloud.firestore {
       function validPosExhibitionLeadCreateEvidence() {
         let saleId = request.resource.data.get('latestSaleId', '');
         let salePath = /databases/$(database)/documents/sales/$(saleId);
-        let saleExists = exists(salePath);
-        let sale = saleExists ? get(salePath).data : {};
+        let sale = get(salePath).data;
         let invoiceNo = sale.get('invoiceNo', '');
         let customerId = request.resource.data.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
-        let customerExists = customerId is string && customerId.size() > 0 && exists(customerPath);
-        return saleExists
+        let customer = get(customerPath).data;
+        return saleId is string && saleId.size() > 0
+          && customerId is string && customerId.size() > 0
           && sale.get('channel', '') == 'exhibition'
           && sale.get('status', '') == 'completed'
-          && customerExists
           && sale.get('customerId', '') == customerId
           && sale.get('total', -1) == request.resource.data.estimatedValue
           && sale.get('exhibitionId', '') == request.resource.data.get('exhibitionId', '')
@@ -2980,15 +2973,14 @@ service cloud.firestore {
       function validPosExhibitionLeadRepeatSaleIdentity() {
         let saleId = request.resource.data.get('latestSaleId', '');
         let salePath = /databases/$(database)/documents/sales/$(saleId);
-        let saleExists = exists(salePath);
-        let sale = saleExists ? get(salePath).data : {};
+        let sale = get(salePath).data;
         let invoiceNo = sale.get('invoiceNo', '');
         let customerId = resource.data.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
-        let customerExists = customerId is string && customerId.size() > 0 && exists(customerPath);
+        let customer = get(customerPath).data;
         return request.resource.data.customerId == customerId
-          && customerExists
-          && saleExists
+          && saleId is string && saleId.size() > 0
+          && customerId is string && customerId.size() > 0
           && sale.get('channel', '') == 'exhibition'
           && sale.get('status', '') == 'completed'
           && sale.get('customerId', '') == customerId
@@ -3005,7 +2997,7 @@ service cloud.firestore {
       function validPosExhibitionLeadRepeatSaleTotals() {
         let saleId = request.resource.data.get('latestSaleId', '');
         let salePath = /databases/$(database)/documents/sales/$(saleId);
-        let sale = exists(salePath) ? get(salePath).data : {};
+        let sale = get(salePath).data;
         let invoiceNo = sale.get('invoiceNo', '');
         let oldInvoices = resource.data.get('convertedInvoiceNos', []) is list ? resource.data.get('convertedInvoiceNos', []) : [];
         let alreadyCounted = oldInvoices.hasAny([invoiceNo]);
@@ -3013,7 +3005,8 @@ service cloud.firestore {
         let safePreviousValue = previousValue is number ? previousValue : 0;
         let expectedValue = alreadyCounted ? safePreviousValue : safePreviousValue + sale.get('total', 0);
         let changed = request.resource.data.diff(resource.data).affectedKeys();
-        return request.resource.data.convertedInvoiceNos is list
+        return saleId is string && saleId.size() > 0
+          && request.resource.data.convertedInvoiceNos is list
           && request.resource.data.convertedInvoiceNos.hasAny([invoiceNo])
           && request.resource.data.convertedInvoiceNos.hasAll(oldInvoices)
           && request.resource.data.convertedInvoiceNos.size() == (alreadyCounted ? oldInvoices.size() : oldInvoices.size() + 1)
