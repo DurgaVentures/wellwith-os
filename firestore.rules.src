@@ -1290,20 +1290,19 @@ service cloud.firestore {
 
       allow read: if isFinanceLeadership();
 
+      function validAccountsQuarantinedReturn() {
+        let returnDoc = getAfter(/databases/$(database)/documents/salesReturns/$(request.resource.data.lastReturnId)).data;
+        return isAccounts()
+          && request.resource.data.lastReturnId is string
+          && returnDoc.restockStatus == 'quarantined'
+          && returnDoc.progressId == progressId;
+      }
+
+
       allow create: if (
           isManagementTeam()
           || (
-            isAccounts()
-            && request.resource.data.lastReturnId is string
-            && existsAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastReturnId)
-            )
-            && getAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastReturnId)
-            ).data.restockStatus == 'quarantined'
-            && getAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastReturnId)
-            ).data.progressId == progressId
+validAccountsQuarantinedReturn()
           )
         )
         && request.resource.data.saleId is string
@@ -1324,17 +1323,7 @@ service cloud.firestore {
       allow update: if (
           isManagementTeam()
           || (
-            isAccounts()
-            && request.resource.data.lastReturnId is string
-            && existsAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastReturnId)
-            )
-            && getAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastReturnId)
-            ).data.restockStatus == 'quarantined'
-            && getAfter(
-              /databases/$(database)/documents/salesReturns/$(request.resource.data.lastReturnId)
-            ).data.progressId == progressId
+validAccountsQuarantinedReturn()
           )
         )
 
