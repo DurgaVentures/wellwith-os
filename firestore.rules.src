@@ -94,17 +94,18 @@ service cloud.firestore {
 
     // Shared validation for opening a shift using a previously reviewed handover.
     function validCashierHandover() {
+        let newData = request.resource.data;
       let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
+      let handoverPath = /databases/$(database)/documents/cashierShifts/$(newData.handoverFromShiftId);
       let control = get(controlPath);
       let handover = get(handoverPath);
       return exists(controlPath)
-        && control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
+        && control.data.lastClosedShiftId == newData.handoverFromShiftId
         && exists(handoverPath)
         && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
+        && handover.data.closingCash == newData.openingCash
+        && newData.handoverConfirmed == true
+        && newData.handoverConfirmedBy == request.auth.uid;
     }
 
     match /users/{userId} {
@@ -562,7 +563,9 @@ service cloud.firestore {
       // during checkout. Identity, GST, acquisition source, notes and other
       // customer-master fields remain protected from ordinary POS updates.
       function validCashierPosPurchaseUpdate() {
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let changed = newData.diff(oldData).affectedKeys();
         return isAllActiveStaff()
           && changed.hasOnly([
             'lastPurchaseAt', 'lastPurchaseChannel', 'lastInvoiceNo',
@@ -572,13 +575,13 @@ service cloud.firestore {
             'lastPurchaseAt', 'lastPurchaseChannel', 'lastInvoiceNo',
             'totalOrders', 'updatedAt', 'updatedBy'
           ])
-          && request.resource.data.lastPurchaseAt is timestamp
-          && request.resource.data.lastPurchaseChannel in ['store', 'online', 'b2b', 'exhibition']
-          && request.resource.data.lastInvoiceNo is string
-          && request.resource.data.totalOrders is number
-          && request.resource.data.totalOrders == resource.data.get('totalOrders', 0) + 1
-          && request.resource.data.updatedAt is timestamp
-          && request.resource.data.updatedBy == request.auth.uid;
+          && newData.lastPurchaseAt is timestamp
+          && newData.lastPurchaseChannel in ['store', 'online', 'b2b', 'exhibition']
+          && newData.lastInvoiceNo is string
+          && newData.totalOrders is number
+          && newData.totalOrders == oldData.get('totalOrders', 0) + 1
+          && newData.updatedAt is timestamp
+          && newData.updatedBy == request.auth.uid;
       }
 
       // Only management can edit customer-master identity and profile fields.
@@ -634,8 +637,9 @@ service cloud.firestore {
     match /invoiceSequences/{sequenceId} {
       function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
       function validLinkedSale() {
-        let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
-        let saleExists = request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0 && existsAfter(salePath);
+        let newData = request.resource.data;
+        let salePath = /databases/$(database)/documents/sales/$(newData.get('lastSaleId', '__missing__'));
+        let saleExists = newData.lastSaleId is string && newData.lastSaleId.size() > 0 && existsAfter(salePath);
         let sale = saleExists ? getAfter(salePath).data : {};
         let historyId = saleExists ? sale.get('lastEditHistoryId', '') : '';
         let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
@@ -643,17 +647,17 @@ service cloud.firestore {
         let history = historyExists ? getAfter(historyPath).data : {};
         return saleExists
           && sale.invoiceSequenceId == sequenceId
-          && sale.invoiceSequenceNumber == request.resource.data.lastNumber
-          && sale.invoiceNo == request.resource.data.lastInvoiceNo
-          && sale.channel == request.resource.data.series
+          && sale.invoiceSequenceNumber == newData.lastNumber
+          && sale.invoiceNo == newData.lastInvoiceNo
+          && sale.channel == newData.series
           && (sale.createdBy == request.auth.uid
-            || (request.resource.data.series == 'exhibition'
+            || (newData.series == 'exhibition'
               && historyExists
               && history.transferType == 'store_to_exhibition'
-              && history.saleId == request.resource.data.lastSaleId
-              && history.after.invoiceNo == request.resource.data.lastInvoiceNo
+              && history.saleId == newData.lastSaleId
+              && history.after.invoiceNo == newData.lastInvoiceNo
               && history.after.invoiceSequenceId == sequenceId
-              && history.after.invoiceSequenceNumber == request.resource.data.lastNumber
+              && history.after.invoiceSequenceNumber == newData.lastNumber
               && history.createdBy == request.auth.uid));
       }
 
@@ -1028,32 +1032,35 @@ service cloud.firestore {
       }
 
       function validCrmSalesAttribution() {
-        let hasLead = 'sourceLeadId' in request.resource.data;
-        let leadId = request.resource.data.get('sourceLeadId', '__missing__');
+        let newData = request.resource.data;
+        let hasLead = 'sourceLeadId' in newData;
+        let leadId = newData.get('sourceLeadId', '__missing__');
         let leadPath = /databases/$(database)/documents/leads/$(leadId is string && leadId.size() > 0 ? leadId : '__missing__');
         let leadExists = hasLead && leadId is string && leadId.size() > 0 && exists(leadPath);
         let lead = leadExists ? get(leadPath).data : {};
         return !hasLead
           || (leadId is string
-            && request.resource.data.sourceLeadAssignedToUid is string
-            && request.resource.data.sourceLeadAssignedToName is string
+            && newData.sourceLeadAssignedToUid is string
+            && newData.sourceLeadAssignedToName is string
             && leadExists
-            && lead.get('assignedToUid', '') == request.resource.data.sourceLeadAssignedToUid
-            && lead.get('assignedTo', '') == request.resource.data.sourceLeadAssignedToName
-            && ((!('sourceLeadCampaignId' in request.resource.data))
-              || (request.resource.data.sourceLeadCampaignId is string
-                && lead.get('campaignId', '') == request.resource.data.sourceLeadCampaignId
-                && request.resource.data.sourceLeadCampaignCode == lead.get('campaignCode', '')
-                && request.resource.data.sourceLeadCampaignName == lead.get('campaignName', ''))));
+            && lead.get('assignedToUid', '') == newData.sourceLeadAssignedToUid
+            && lead.get('assignedTo', '') == newData.sourceLeadAssignedToName
+            && ((!('sourceLeadCampaignId' in newData))
+              || (newData.sourceLeadCampaignId is string
+                && lead.get('campaignId', '') == newData.sourceLeadCampaignId
+                && newData.sourceLeadCampaignCode == lead.get('campaignCode', '')
+                && newData.sourceLeadCampaignName == lead.get('campaignName', ''))));
       }
 
       function canReadAttributedCrmSale() {
+        let oldData = resource.data;
+        let newData = request.resource.data;
         return isTelecaller()
-          && resource.data.get('channel', '') == 'online'
-          && (resource.data.get('sourceLeadAssignedToUid', '') == request.auth.uid
-            || (resource.data.get('sourceLeadId', '') is string
-              && exists(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId))
-              && get(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId)).data.get('assignedToUid', '') == request.auth.uid));
+          && oldData.get('channel', '') == 'online'
+          && (oldData.get('sourceLeadAssignedToUid', '') == request.auth.uid
+            || (oldData.get('sourceLeadId', '') is string
+              && exists(/databases/$(database)/documents/leads/$(oldData.sourceLeadId))
+              && get(/databases/$(database)/documents/leads/$(oldData.sourceLeadId)).data.get('assignedToUid', '') == request.auth.uid));
       }
       function canReadPostSaleTaskSale() {
         return (isTelecaller() && resource.data.get('crmFollowUp', {}).get('assignedToUid', '') == request.auth.uid)
@@ -1067,25 +1074,28 @@ service cloud.firestore {
           ? configuredUid : request.auth.uid;
       }
       function validExhibitionPostSaleTaskCreate() {
-        return !('crmFollowUp' in request.resource.data)
-          || (request.resource.data.channel == 'exhibition'
-            && request.resource.data.crmFollowUp.sourceChannel == 'exhibition'
-            && request.resource.data.crmFollowUp.status == 'pending'
-            && request.resource.data.crmFollowUp.assignedToUid == postSaleTaskAssigneeUid()
-            && request.resource.data.crmFollowUp.createdBy == request.auth.uid);
+        let newData = request.resource.data;
+        return !('crmFollowUp' in newData)
+          || (newData.channel == 'exhibition'
+            && newData.crmFollowUp.sourceChannel == 'exhibition'
+            && newData.crmFollowUp.status == 'pending'
+            && newData.crmFollowUp.assignedToUid == postSaleTaskAssigneeUid()
+            && newData.crmFollowUp.createdBy == request.auth.uid);
       }
       function validPostSaleTaskUpdate() {
-        let previous = resource.data.get('crmFollowUp', null);
-        let next = request.resource.data.get('crmFollowUp', null);
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let previous = oldData.get('crmFollowUp', null);
+        let next = newData.get('crmFollowUp', null);
         let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
         let dispatchExists = existsAfter(dispatchPath);
         let dispatch = dispatchExists ? getAfter(dispatchPath).data : {};
-        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['crmFollowUp','updatedAt','updatedBy'])
-          && request.resource.data.updatedBy == request.auth.uid
+        return newData.diff(oldData).affectedKeys().hasOnly(['crmFollowUp','updatedAt','updatedBy'])
+          && newData.updatedBy == request.auth.uid
           && next is map
           && ((previous == null
               && hasAnyRole(['dispatch','inventory_manager'])
-              && resource.data.channel == 'online'
+              && oldData.channel == 'online'
               && dispatchExists && dispatch.status == 'delivered'
               && next.sourceChannel == 'online' && next.status == 'pending'
               && next.assignedToUid == postSaleTaskAssigneeUid()
@@ -1945,14 +1955,15 @@ service cloud.firestore {
       allow get: if isAllActiveStaff();
       allow list: if false;
       function validCrmAssignmentSetting() {
-        let uid = request.resource.data.defaultAssigneeUid;
+        let newData = request.resource.data;
+        let uid = newData.defaultAssigneeUid;
         let userPath = /databases/$(database)/documents/users/$(uid);
         let user = uid == '' ? {} : get(userPath).data;
-        return request.resource.data.keys().hasOnly(['enabled', 'defaultAssigneeUid', 'defaultAssigneeName', 'updatedAt', 'updatedBy'])
-          && request.resource.data.enabled is bool
+        return newData.keys().hasOnly(['enabled', 'defaultAssigneeUid', 'defaultAssigneeName', 'updatedAt', 'updatedBy'])
+          && newData.enabled is bool
           && uid is string
-          && request.resource.data.defaultAssigneeName is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && newData.defaultAssigneeName is string
+          && newData.updatedBy == request.auth.uid
           && (uid == '' || (user.role == 'telecaller' && user.status == 'active'));
       }
       allow create, update: if hasAnyRole(['super_admin', 'owner'])
@@ -1968,6 +1979,12 @@ service cloud.firestore {
       function isCashier() { return hasAnyRole(['cashier']); }
       function cashierPettyCashForOwnOpenShift() {
         let newData = request.resource.data;
+        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
+        let controlExists = exists(controlPath);
+        let control = controlExists ? get(controlPath).data : {};
+        let shiftPath = /databases/$(database)/documents/cashierShifts/$(newData.cashierShiftId is string ? newData.cashierShiftId : '__missing__');
+        let shiftExists = newData.cashierShiftId is string && exists(shiftPath);
+        let shift = shiftExists ? get(shiftPath).data : {};
         return isCashier()
           && newData.keys().hasOnly([
             'expenseNo', 'expenseDate', 'category', 'description', 'vendorName', 'vendorGstin', 'vendorStateCode',
@@ -1997,12 +2014,12 @@ service cloud.firestore {
           && newData.category in ['Travel & conveyance', 'Fuel', 'Office supplies', 'Repairs & maintenance', 'Courier & delivery', 'Food & staff welfare', 'Other']
           && newData.createdBy == request.auth.uid
           && newData.createdAt == request.time
-          && exists(/databases/$(database)/documents/cashierShifts/active-control)
-          && get(/databases/$(database)/documents/cashierShifts/active-control).data.status == 'open'
-          && get(/databases/$(database)/documents/cashierShifts/active-control).data.activeShiftId == newData.cashierShiftId
-          && exists(/databases/$(database)/documents/cashierShifts/$(newData.cashierShiftId))
-          && get(/databases/$(database)/documents/cashierShifts/$(newData.cashierShiftId)).data.status == 'open'
-          && get(/databases/$(database)/documents/cashierShifts/$(newData.cashierShiftId)).data.cashierUid == request.auth.uid;
+          && controlExists
+          && control.status == 'open'
+          && control.activeShiftId == newData.cashierShiftId
+          && shiftExists
+          && shift.status == 'open'
+          && shift.cashierUid == request.auth.uid;
       }
       function canReviewExpense() { return isFinanceLeadership(); }
       function validExpenseReviewUpdate() {
@@ -2202,18 +2219,20 @@ service cloud.firestore {
       }
 
       function employeeMappingUpdateIsValid() {
-        let mappingChanged = request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let mappingChanged = newData.diff(oldData).affectedKeys().hasAny([
           'linkedAuthUid', 'linkedAuthName', 'linkedAuthEmail', 'mappingUpdatedAt', 'mappingUpdatedBy'
         ]);
-        let linkedUid = request.resource.data.linkedAuthUid;
+        let linkedUid = newData.linkedAuthUid;
         let linkedPath = /databases/$(database)/documents/users/$(linkedUid is string && linkedUid != '' ? linkedUid : '__missing__');
         let linkedExists = linkedUid is string && linkedUid != '' && exists(linkedPath);
         let linkedUser = linkedExists ? get(linkedPath).data : {};
         return !mappingChanged || (
           linkedUid is string
-          && request.resource.data.linkedAuthName is string
-          && request.resource.data.linkedAuthEmail is string
-          && request.resource.data.mappingUpdatedBy == request.auth.uid
+          && newData.linkedAuthName is string
+          && newData.linkedAuthEmail is string
+          && newData.mappingUpdatedBy == request.auth.uid
           && (linkedUid == '' || (linkedExists
             && linkedUser.role in ['owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller']
             && linkedUser.status == 'active'))
@@ -2930,22 +2949,23 @@ service cloud.firestore {
           && request.resource.data.campaignName == campaign.get('name', '');
       }
       function canCreateLead() {
+        let newData = request.resource.data;
         let profile = signedIn()
           ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
           : {};
         let managementRole = profile.role in ['manager', 'marketing', 'owner', 'super_admin'];
         let telecallerRole = profile.role == 'telecaller';
         let cashierExhibition = profile.role == 'cashier'
-          && request.resource.data.source == 'Exhibition'
-          && request.resource.data.assignedToUid == request.auth.uid;
+          && newData.source == 'Exhibition'
+          && newData.assignedToUid == request.auth.uid;
         let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
         let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
         let posDefaultUid = assignment.get('enabled', false) == true ? assignment.get('defaultAssigneeUid', '') : request.auth.uid;
         let posFollowUp = profile.role in ['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']
-          && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
-          && request.resource.data.assignedToUid == posDefaultUid;
+          && newData.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
+          && newData.assignedToUid == posDefaultUid;
         return profile.status == 'active'
-          && (managementRole || (telecallerRole && request.resource.data.assignedToUid == request.auth.uid) || cashierExhibition || posFollowUp);
+          && (managementRole || (telecallerRole && newData.assignedToUid == request.auth.uid) || cashierExhibition || posFollowUp);
       }
       function leadNumberSequenceUnlocked() {
         let sequence = get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data;
@@ -2983,11 +3003,13 @@ service cloud.firestore {
           && history.changedBy == request.auth.uid;
       }
       function validPosExhibitionFollowUpPreparation() {
+        let oldData = resource.data;
+        let newData = request.resource.data;
         return canManageAllLeads()
-          && resource.data.get('source', '') == 'POS Exhibition'
-          && resource.data.get('stage', '') == 'new'
-          && request.resource.data.stage == 'follow_up'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy']);
+          && oldData.get('source', '') == 'POS Exhibition'
+          && oldData.get('stage', '') == 'new'
+          && newData.stage == 'follow_up'
+          && newData.diff(oldData).affectedKeys().hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy']);
       }
       function validPosExhibitionLeadCreate() {
         return request.resource.data.source == 'Exhibition'
@@ -3027,19 +3049,19 @@ service cloud.firestore {
       }
 
       function matchingLeadConversion() {
-        let customerId = request.resource.data.get('customerId', '');
+        let newData = request.resource.data;
+        let customerId = newData.get('customerId', '');
         let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
-        let customerExists = customerId is string && customerId.size() > 0 && existsAfter(customerPath);
-        let customer = customerExists ? getAfter(customerPath).data : {};
+        let customer = customerId is string && customerId.size() > 0 && existsAfter(customerPath) ? getAfter(customerPath).data : {};
         let saleId = 'crm_' + leadId;
         let salePath = /databases/$(database)/documents/sales/$(saleId);
         let saleExistsBefore = exists(salePath);
         let saleExists = existsAfter(salePath);
         let sale = saleExists ? getAfter(salePath).data : {};
         let invoiceNo = sale.get('invoiceNo', '');
-        return request.resource.data.stage == 'converted'
-          && customerExists
-          && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
+        return newData.stage == 'converted'
+          && customerId is string && customerId.size() > 0
+          && customer.get('mobileNormalized', customer.get('mobile', '')) == newData.mobile
           && saleExists
           && (resource.data.get('stage', 'new') == 'converted' || !saleExistsBefore)
           && sale.get('sourceLeadId', '') == leadId
@@ -3049,10 +3071,10 @@ service cloud.firestore {
           && sale.get('createdBy', '') == request.auth.uid
           && sale.get('sourceLeadAssignedToUid', '') == resource.data.get('assignedToUid', '')
           && sale.get('sourceLeadAssignedToName', '') == resource.data.get('assignedTo', '')
-          && request.resource.data.get('latestInvoiceNo', '') == invoiceNo
-          && request.resource.data.get('convertedInvoiceNos', []).hasAny([invoiceNo])
-          && request.resource.data.convertedBy == request.auth.uid
-          && request.resource.data.convertedAt is timestamp;
+          && newData.get('latestInvoiceNo', '') == invoiceNo
+          && newData.get('convertedInvoiceNos', []).hasAny([invoiceNo])
+          && newData.convertedBy == request.auth.uid
+          && newData.convertedAt is timestamp;
       }
 
       function validPosExhibitionLeadRepeatSaleUpdate() {
@@ -3124,21 +3146,23 @@ service cloud.firestore {
       }
 
       function matchingCallActivity() {
-        let activityId = request.resource.data.get('lastCallActivityId', '');
+        let oldData = resource.data;
+        let newData = request.resource.data;
+        let activityId = newData.get('lastCallActivityId', '');
         let activityPath = /databases/$(database)/documents/leads/$(leadId)/activities/$(activityId is string && activityId.size() > 0 ? activityId : '__missing__');
         let activityExists = activityId is string && activityId.size() > 0 && existsAfter(activityPath);
         let activity = activityExists ? getAfter(activityPath).data : {};
-        let oldStage = resource.data.get('stage', 'new');
+        let oldStage = oldData.get('stage', 'new');
         return activityExists
           && activity.type == 'call'
           && activity.createdBy == request.auth.uid
           && activity.outcome in ['answered', 'no_answer', 'busy', 'switched_off', 'interested', 'not_interested', 'callback']
-          && activity.nextFollowUpDate == request.resource.data.followUpDate
-          && request.resource.data.lastCallOutcome == activity.outcome
-          && request.resource.data.stage == (activity.outcome in ['interested', 'callback']
+          && activity.nextFollowUpDate == newData.followUpDate
+          && newData.lastCallOutcome == activity.outcome
+          && newData.stage == (activity.outcome in ['interested', 'callback']
             ? 'follow_up'
             : (activity.outcome == 'answered' && oldStage == 'new' ? 'contacted' : oldStage))
-          && request.resource.data.callCount == resource.data.get('callCount', 0) + 1;
+          && newData.callCount == oldData.get('callCount', 0) + 1;
       }
 
       allow read: if canReadLead() || (isCashier() && (resource == null || (resource.data.source == 'Exhibition' && resource.data.createdBy == request.auth.uid)));
@@ -3671,15 +3695,18 @@ service cloud.firestore {
       function validShiftControl() {
         let oldData = resource == null ? {} : resource.data;
         let newData = request.resource.data;
+        let activeShiftPath = /databases/$(database)/documents/cashierShifts/$(newData.activeShiftId is string ? newData.activeShiftId : '__missing__');
+        let activeShiftExists = newData.activeShiftId is string && existsAfter(activeShiftPath);
+        let activeShift = activeShiftExists ? getAfter(activeShiftPath).data : {};
         return newData.keys().hasOnly(['status', 'activeShiftId', 'lastClosedShiftId', 'updatedAt', 'updatedBy'])
           && newData.status in ['open', 'closed']
           && newData.updatedBy == request.auth.uid
           && (newData.lastClosedShiftId == null || newData.lastClosedShiftId is string)
           && ((newData.status == 'open'
               && newData.activeShiftId is string
-              && existsAfter(/databases/$(database)/documents/cashierShifts/$(newData.activeShiftId))
-              && getAfter(/databases/$(database)/documents/cashierShifts/$(newData.activeShiftId)).data.status == 'open'
-              && getAfter(/databases/$(database)/documents/cashierShifts/$(newData.activeShiftId)).data.cashierUid == request.auth.uid
+              && activeShiftExists
+              && activeShift.status == 'open'
+              && activeShift.cashierUid == request.auth.uid
               && (exists(/databases/$(database)/documents/cashierShifts/active-control)
                 ? (('lastClosedShiftId' in oldData)
                     ? newData.lastClosedShiftId == oldData.lastClosedShiftId
