@@ -65,9 +65,8 @@ service cloud.firestore {
 
     function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
       let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-      let audit = auditExists ? getAfter(auditPath).data : {};
-      return auditExists
+      let audit = getAfter(auditPath).data;
+      return auditId is string && auditId.size() > 0
         && audit.saleId == saleId
         && audit.invoiceNo == invoiceNo
         && audit.sourceMovementIds.hasAny([sourceMovementId])
@@ -187,9 +186,8 @@ service cloud.firestore {
 
       function matchingUserAudit(userId, auditId, action) {
         let auditPath = /databases/$(database)/documents/auditLogs/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-        let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
-        let audit = auditExists ? getAfter(auditPath).data : {};
-        return auditExists
+        let audit = getAfter(auditPath).data;
+        return auditId is string && auditId.size() > 0
           && audit.entityType == 'user'
           && audit.entityId == userId
           && audit.action == action
