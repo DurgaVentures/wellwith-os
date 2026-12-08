@@ -8,6 +8,7 @@ on:
       - 'firestore.rules'
       - 'firestore.rules.src'
       - 'scripts/build-firestore-rules.mjs'
+      - 'scripts/check-firestore-rules-size.mjs'
       - 'package.json'
       - 'tests/firestore/**'
       - '.github/workflows/firestore-rules-tests.yml'
@@ -40,6 +41,9 @@ jobs:
       - name: Verify generated Firestore rules artifact
         run: npm run rules:check
 
+      - name: Enforce Firestore rules source and artifact budgets
+        run: node scripts/check-firestore-rules-size.mjs
+
       - name: Install rules test dependencies
         working-directory: tests/firestore
         run: npm ci
@@ -69,6 +73,9 @@ jobs:
 
       - name: Verify generated Firestore rules artifact
         run: npm run rules:check
+
+      - name: Enforce Firestore rules source and artifact budgets
+        run: node scripts/check-firestore-rules-size.mjs
 
       - name: Install rules test dependencies
         working-directory: tests/firestore
