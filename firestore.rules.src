@@ -1899,6 +1899,8 @@ service cloud.firestore {
     match /expenses/{expenseId} {
       function isCashier() { return hasAnyRole(['cashier']); }
       function cashierPettyCashForOwnOpenShift() {
+        let control = get(/databases/$(database)/documents/cashierShifts/active-control).data;
+        let shift = get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId)).data;
         return isCashier()
           && request.resource.data.keys().hasOnly([
             'expenseNo', 'expenseDate', 'category', 'description', 'vendorName', 'vendorGstin', 'vendorStateCode',
@@ -1928,12 +1930,10 @@ service cloud.firestore {
           && request.resource.data.category in ['Travel & conveyance', 'Fuel', 'Office supplies', 'Repairs & maintenance', 'Courier & delivery', 'Food & staff welfare', 'Other']
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.createdAt == request.time
-          && exists(/databases/$(database)/documents/cashierShifts/active-control)
-          && get(/databases/$(database)/documents/cashierShifts/active-control).data.status == 'open'
-          && get(/databases/$(database)/documents/cashierShifts/active-control).data.activeShiftId == request.resource.data.cashierShiftId
-          && exists(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId))
-          && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId)).data.status == 'open'
-          && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.cashierShiftId)).data.cashierUid == request.auth.uid;
+          && control.status == 'open'
+          && control.activeShiftId == request.resource.data.cashierShiftId
+          && shift.status == 'open'
+          && shift.cashierUid == request.auth.uid;
       }
       function canReviewExpense() { return isFinanceLeadership(); }
       function validExpenseReviewUpdate() {
@@ -3564,15 +3564,18 @@ service cloud.firestore {
               && request.resource.data.handoverConfirmedBy == request.auth.uid));
       }
       function validShiftControl() {
+        let activeShift = request.resource.data.status == 'open'
+          ? afterDocCashierShifts(request.resource.data.activeShiftId) : {};
+        let previousShift = request.resource.data.status == 'closed' && resource.data.activeShiftId is string
+          ? afterDocCashierShifts(resource.data.activeShiftId) : {};
         return request.resource.data.keys().hasOnly(['status', 'activeShiftId', 'lastClosedShiftId', 'updatedAt', 'updatedBy'])
           && request.resource.data.status in ['open', 'closed']
           && request.resource.data.updatedBy == request.auth.uid
           && (request.resource.data.lastClosedShiftId == null || request.resource.data.lastClosedShiftId is string)
           && ((request.resource.data.status == 'open'
               && request.resource.data.activeShiftId is string
-              && existsAfter(/databases/$(database)/documents/cashierShifts/$(request.resource.data.activeShiftId))
-              && afterDocCashierShifts(request.resource.data.activeShiftId).status == 'open'
-              && afterDocCashierShifts(request.resource.data.activeShiftId).cashierUid == request.auth.uid
+              && activeShift.status == 'open'
+              && activeShift.cashierUid == request.auth.uid
               && (exists(/databases/$(database)/documents/cashierShifts/active-control)
                 ? (('lastClosedShiftId' in resource.data)
                     ? request.resource.data.lastClosedShiftId == resource.data.lastClosedShiftId
@@ -3581,8 +3584,7 @@ service cloud.firestore {
             || (request.resource.data.status == 'closed'
               && request.resource.data.activeShiftId == null
               && resource.data.activeShiftId is string
-              && existsAfter(/databases/$(database)/documents/cashierShifts/$(resource.data.activeShiftId))
-              && afterDocCashierShifts(resource.data.activeShiftId).status == 'pending_review'
+              && previousShift.status == 'pending_review'
               && request.resource.data.lastClosedShiftId == resource.data.activeShiftId)
             || (canReviewCashShift()
               && request.resource.data.status == 'closed'
