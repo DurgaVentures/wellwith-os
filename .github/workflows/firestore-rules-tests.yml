@@ -6,6 +6,9 @@ on:
       - main
     paths:
       - 'firestore.rules'
+      - 'firestore.rules.src'
+      - 'scripts/build-firestore-rules.mjs'
+      - 'package.json'
       - 'tests/firestore/**'
       - '.github/workflows/firestore-rules-tests.yml'
       - '.github/workflows/deploy.yml'
@@ -34,6 +37,9 @@ jobs:
           cache: npm
           cache-dependency-path: tests/firestore/package-lock.json
 
+      - name: Verify generated Firestore rules artifact
+        run: npm run rules:check
+
       - name: Install rules test dependencies
         working-directory: tests/firestore
         run: npm ci
@@ -60,6 +66,9 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tests/firestore/package-lock.json
+
+      - name: Verify generated Firestore rules artifact
+        run: npm run rules:check
 
       - name: Install rules test dependencies
         working-directory: tests/firestore
