@@ -1584,7 +1584,9 @@ service cloud.firestore {
 
     match /purchaseOrderGoodsReceiptProgress/{progressId} {
       allow read: if isInventoryAccountsLeadership();
-      allow create: if isInventoryLeadership()
+      function validGoodsReceiptProgressCreate() {
+        let receipt = afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId);
+        return isInventoryLeadership()
         && request.resource.data.purchaseOrderId is string
         && request.resource.data.lineIndex is int
         && request.resource.data.purchaseInvoiceId is string
@@ -1595,11 +1597,13 @@ service cloud.firestore {
         && request.resource.data.receivedQty >= request.resource.data.lastReceiptQty
         && request.resource.data.updatedBy == request.auth.uid
         && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId))
-        && existsAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId))
-        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).purchaseOrderId == request.resource.data.purchaseOrderId
-        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).purchaseOrderLineIndex == request.resource.data.lineIndex
-        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).quantity == request.resource.data.lastReceiptQty;
-      allow update: if isInventoryLeadership()
+        && receipt.purchaseOrderId == request.resource.data.purchaseOrderId
+        && receipt.purchaseOrderLineIndex == request.resource.data.lineIndex
+        && receipt.quantity == request.resource.data.lastReceiptQty;
+      }
+      function validGoodsReceiptProgressUpdate() {
+        let receipt = afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId);
+        return isInventoryLeadership()
         && request.resource.data.purchaseOrderId == resource.data.purchaseOrderId
         && request.resource.data.lineIndex == resource.data.lineIndex
         && request.resource.data.purchaseInvoiceId == resource.data.purchaseInvoiceId
@@ -1608,10 +1612,14 @@ service cloud.firestore {
         && request.resource.data.lastReceiptQty > 0
         && request.resource.data.updatedBy == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receivedQty', 'lastReceiptId', 'lastReceiptQty', 'updatedAt', 'updatedBy'])
-        && existsAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId))
-        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).purchaseOrderId == request.resource.data.purchaseOrderId
-        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).purchaseOrderLineIndex == request.resource.data.lineIndex
-        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).quantity == request.resource.data.lastReceiptQty;
+        && receipt.purchaseOrderId == request.resource.data.purchaseOrderId
+        && receipt.purchaseOrderLineIndex == request.resource.data.lineIndex
+        && receipt.quantity == request.resource.data.lastReceiptQty;
+      }
+
+      allow create: if validGoodsReceiptProgressCreate();
+      allow update: if validGoodsReceiptProgressUpdate();
+
       allow delete: if false;
     }
 
