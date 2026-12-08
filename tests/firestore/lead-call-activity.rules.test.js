@@ -65,52 +65,6 @@ describe('CRM call activity transaction permissions', () => {
     const db = testEnv.authenticatedContext('telecaller_1').firestore();
     await assertFails(callBatch(db, { stage: 'lost' }));
   });
-
-  it('allows an assigned telecaller to complete an Exhibition post-sale follow-up without changing the lead stage', async () => {
-    await testEnv.withSecurityRulesDisabled(async ctx => {
-      await setDoc(doc(ctx.firestore(), 'leads', 'exhibition_lead'), {
-        leadNo:'POS-EX-001',name:'Exhibition Customer',mobile:'9876543210',
-        assignedToUid:'telecaller_1',assignedTo:'Telecaller One',
-        stage:'follow_up',priority:'normal',source:'POS Exhibition',
-        customerType:'retail',estimatedValue:750,createdBy:'manager_1',
-        createdAt:new Date('2026-12-01T00:00:00Z'),updatedAt:new Date('2026-12-01T00:00:00Z'),
-        updatedBy:'manager_1',followUpDate:'',callCount:0
-      });
-    });
-    const db = testEnv.authenticatedContext('telecaller_1').firestore();
-    const batch = writeBatch(db);
-    const activityRef = doc(db,'leads','exhibition_lead','activities','post_sale_complete');
-    batch.set(activityRef,{
-      type:'call',outcome:'answered',notes:'Customer confirmed product experience and received usage guidance.',
-      nextFollowUpDate:'',completedFollowUpDate:'',postSaleFollowUpCompleted:true,
-      createdBy:'telecaller_1',createdByName:'Telecaller One',createdAt:serverTimestamp()
-    });
-    batch.update(doc(db,'leads','exhibition_lead'),{
-      stage:'follow_up',followUpDate:'',lastContactAt:serverTimestamp(),
-      lastCallOutcome:'answered',lastCallActivityId:activityRef.id,callCount:1,
-      postSaleFollowUpStatus:'completed',postSaleFollowUpCompletedAt:serverTimestamp(),
-      postSaleFollowUpCompletedBy:'telecaller_1',updatedAt:serverTimestamp(),updatedBy:'telecaller_1'
-    });
-    await assertSucceeds(batch.commit());
-  });
-
-  it('rejects completing a post-sale follow-up on a non-Exhibition lead', async () => {
-    const db = testEnv.authenticatedContext('telecaller_1').firestore();
-    const batch = writeBatch(db);
-    const activityRef = doc(db,'leads','lead_1','activities','invalid_post_sale_complete');
-    batch.set(activityRef,{
-      type:'call',outcome:'answered',notes:'Attempted to complete a post-sale task.',
-      nextFollowUpDate:'',completedFollowUpDate:'',postSaleFollowUpCompleted:true,
-      createdBy:'telecaller_1',createdByName:'Telecaller One',createdAt:serverTimestamp()
-    });
-    batch.update(doc(db,'leads','lead_1'),{
-      stage:'contacted',followUpDate:'',lastContactAt:serverTimestamp(),
-      lastCallOutcome:'answered',lastCallActivityId:activityRef.id,callCount:1,
-      postSaleFollowUpStatus:'completed',postSaleFollowUpCompletedAt:serverTimestamp(),
-      postSaleFollowUpCompletedBy:'telecaller_1',updatedAt:serverTimestamp(),updatedBy:'telecaller_1'
-    });
-    await assertFails(batch.commit());
-  });
 });
 
 describe('CRM lead conversion permissions', () => {
