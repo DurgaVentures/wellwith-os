@@ -76,7 +76,7 @@ service cloud.firestore {
 
     function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
       let movementId = request.resource.data.lastMovementId;
-      let movement = getAfter(/databases/$(database)/documents/inventoryMovements/$(movementId)).data;
+      let movement = afterDocInventoryMovements(movementId);
       let auditId = movement.get('deletionAuditId', '');
       return isSuperAdmin()
         && movement.type == 'invoice_delete_reversal'
@@ -105,6 +105,42 @@ service cloud.firestore {
         && handover.data.closingCash == request.resource.data.openingCash
         && request.resource.data.handoverConfirmed == true
         && request.resource.data.handoverConfirmedBy == request.auth.uid;
+    }
+
+    function afterDocInventoryMovements(id) {
+      return getAfter(/databases/$(database)/documents/inventoryMovements/$(id)).data;
+    }
+
+    function afterDocSales(id) {
+      return getAfter(/databases/$(database)/documents/sales/$(id)).data;
+    }
+
+    function afterDocRtoStockReceipts(id) {
+      return getAfter(/databases/$(database)/documents/rtoStockReceipts/$(id)).data;
+    }
+
+    function afterDocDispatchOrders(id) {
+      return getAfter(/databases/$(database)/documents/dispatchOrders/$(id)).data;
+    }
+
+    function afterDocPurchaseGoodsReceipts(id) {
+      return getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(id)).data;
+    }
+
+    function afterDocHrRecords(id) {
+      return getAfter(/databases/$(database)/documents/hrRecords/$(id)).data;
+    }
+
+    function afterDocLeads(id) {
+      return getAfter(/databases/$(database)/documents/leads/$(id)).data;
+    }
+
+    function afterDocStaffLunchCorrections(id) {
+      return getAfter(/databases/$(database)/documents/staffLunchCorrections/$(id)).data;
+    }
+
+    function afterDocCashierShifts(id) {
+      return getAfter(/databases/$(database)/documents/cashierShifts/$(id)).data;
     }
 
     match /users/{userId} {
@@ -304,10 +340,10 @@ service cloud.firestore {
 
     match /posStockBatches/{batchId} {
       function stockMovementAfter() {
-        return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data;
+        return afterDocInventoryMovements(request.resource.data.lastMovementId);
       }
       function stockSaleAfter() {
-        return getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data;
+        return afterDocSales(request.resource.data.lastSaleId);
       }
 
       allow read: if isAllActiveStaff();
@@ -351,16 +387,16 @@ service cloud.firestore {
       // Reuse document lookups in the inventory transaction validation.
       // This keeps every existing linkage and authorization check intact.
       function initialMovementAfter() {
-        return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)).data;
+        return afterDocInventoryMovements(request.resource.data.initialMovementId);
       }
       function movementAfter() {
-        return getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)).data;
+        return afterDocInventoryMovements(request.resource.data.lastMovementId);
       }
       function posStockAfter() {
         return getAfter(/databases/$(database)/documents/posStockBatches/$(batchId)).data;
       }
       function saleAfter() {
-        return getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data;
+        return afterDocSales(request.resource.data.lastSaleId);
       }
       function purchaseReturnAfter() {
         return getAfter(/databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)).data;
@@ -369,7 +405,7 @@ service cloud.firestore {
         return getAfter(/databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)).data;
       }
       function rtoReceiptAfter() {
-        return getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastRtoReceiptId)).data;
+        return afterDocRtoStockReceipts(request.resource.data.lastRtoReceiptId);
       }
 
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
@@ -1331,27 +1367,27 @@ service cloud.firestore {
         && request.resource.data.inventoryMovementId is string
         && request.resource.data.createdBy == request.auth.uid
         && existsAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId))
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.status == 'returned'
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.rtoStatus in ['received', 'inspected', 'closed']
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.saleId == request.resource.data.saleId
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.rtoReceivedCondition == request.resource.data.condition
+        && afterDocDispatchOrders(request.resource.data.dispatchId).status == 'returned'
+        && afterDocDispatchOrders(request.resource.data.dispatchId).rtoStatus in ['received', 'inspected', 'closed']
+        && afterDocDispatchOrders(request.resource.data.dispatchId).saleId == request.resource.data.saleId
+        && afterDocDispatchOrders(request.resource.data.dispatchId).rtoReceivedCondition == request.resource.data.condition
         && (request.resource.data.disposition != 'saleable'
-          || (getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.dispatchId)).data.rtoStockDisposition == 'restock_after_check'
+          || (afterDocDispatchOrders(request.resource.data.dispatchId).rtoStockDisposition == 'restock_after_check'
             && request.resource.data.condition in ['sealed_intact', 'opened_intact']))
         && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId))
-        && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.invoiceNo == request.resource.data.invoiceNo
-        && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.channel == 'online'
-        && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.status == 'completed'
+        && afterDocSales(request.resource.data.saleId).invoiceNo == request.resource.data.invoiceNo
+        && afterDocSales(request.resource.data.saleId).channel == 'online'
+        && afterDocSales(request.resource.data.saleId).status == 'completed'
         && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId))
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.type == 'sales_out'
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.referenceNo == request.resource.data.invoiceNo
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.batchId == request.resource.data.batchId
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.productId == request.resource.data.productId
+        && afterDocInventoryMovements(request.resource.data.sourceMovementId).type == 'sales_out'
+        && afterDocInventoryMovements(request.resource.data.sourceMovementId).referenceNo == request.resource.data.invoiceNo
+        && afterDocInventoryMovements(request.resource.data.sourceMovementId).batchId == request.resource.data.batchId
+        && afterDocInventoryMovements(request.resource.data.sourceMovementId).productId == request.resource.data.productId
         && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.inventoryMovementId))
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.inventoryMovementId)).data.type == (request.resource.data.disposition == 'saleable' ? 'customer_return_in' : 'customer_return_quarantine')
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.inventoryMovementId)).data.rtoReceiptId == receiptId
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.inventoryMovementId)).data.batchId == request.resource.data.batchId
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.inventoryMovementId)).data.quantity == request.resource.data.quantity
+        && afterDocInventoryMovements(request.resource.data.inventoryMovementId).type == (request.resource.data.disposition == 'saleable' ? 'customer_return_in' : 'customer_return_quarantine')
+        && afterDocInventoryMovements(request.resource.data.inventoryMovementId).rtoReceiptId == receiptId
+        && afterDocInventoryMovements(request.resource.data.inventoryMovementId).batchId == request.resource.data.batchId
+        && afterDocInventoryMovements(request.resource.data.inventoryMovementId).quantity == request.resource.data.quantity
         && existsAfter(/databases/$(database)/documents/rtoStockReceiptProgress/$(request.resource.data.sourceMovementId))
         && getAfter(/databases/$(database)/documents/rtoStockReceiptProgress/$(request.resource.data.sourceMovementId)).data.lastReceiptId == receiptId
         && getAfter(/databases/$(database)/documents/rtoStockReceiptProgress/$(request.resource.data.sourceMovementId)).data.lastReceiptQty == request.resource.data.quantity
@@ -1371,10 +1407,10 @@ service cloud.firestore {
         && request.resource.data.receivedQty <= request.resource.data.sourceQuantity
         && request.resource.data.lastReceiptId is string
         && existsAfter(/databases/$(database)/documents/inventoryMovements/$(sourceMovementId))
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(sourceMovementId)).data.type == 'sales_out'
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(sourceMovementId)).data.quantity == request.resource.data.sourceQuantity
+        && afterDocInventoryMovements(sourceMovementId).type == 'sales_out'
+        && afterDocInventoryMovements(sourceMovementId).quantity == request.resource.data.sourceQuantity
         && existsAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastReceiptId))
-        && getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastReceiptId)).data.sourceMovementId == sourceMovementId
+        && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
@@ -1386,7 +1422,7 @@ service cloud.firestore {
         && request.resource.data.lastReceiptQty > 0
         && request.resource.data.lastReceiptId is string
         && existsAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastReceiptId))
-        && getAfter(/databases/$(database)/documents/rtoStockReceipts/$(request.resource.data.lastReceiptId)).data.sourceMovementId == sourceMovementId
+        && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
         && request.resource.data.updatedBy == request.auth.uid;
       allow delete: if false;
     }
@@ -1524,9 +1560,9 @@ service cloud.firestore {
         && request.resource.data.updatedBy == request.auth.uid
         && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId))
         && existsAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId))
-        && getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)).data.purchaseOrderId == request.resource.data.purchaseOrderId
-        && getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)).data.purchaseOrderLineIndex == request.resource.data.lineIndex
-        && getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)).data.quantity == request.resource.data.lastReceiptQty;
+        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).purchaseOrderId == request.resource.data.purchaseOrderId
+        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).purchaseOrderLineIndex == request.resource.data.lineIndex
+        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).quantity == request.resource.data.lastReceiptQty;
       allow update: if isInventoryLeadership()
         && request.resource.data.purchaseOrderId == resource.data.purchaseOrderId
         && request.resource.data.lineIndex == resource.data.lineIndex
@@ -1537,9 +1573,9 @@ service cloud.firestore {
         && request.resource.data.updatedBy == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receivedQty', 'lastReceiptId', 'lastReceiptQty', 'updatedAt', 'updatedBy'])
         && existsAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId))
-        && getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)).data.purchaseOrderId == request.resource.data.purchaseOrderId
-        && getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)).data.purchaseOrderLineIndex == request.resource.data.lineIndex
-        && getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)).data.quantity == request.resource.data.lastReceiptQty;
+        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).purchaseOrderId == request.resource.data.purchaseOrderId
+        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).purchaseOrderLineIndex == request.resource.data.lineIndex
+        && afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId).quantity == request.resource.data.lastReceiptQty;
       allow delete: if false;
     }
 
@@ -2059,22 +2095,22 @@ service cloud.firestore {
         return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data;
       }
       function payrollRunAfter() {
-        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.runId)).data;
+        return afterDocHrRecords(request.resource.data.runId);
       }
       function payrollEntryBefore() {
         return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)).data;
       }
       function payrollEntryAfter() {
-        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.payrollEntryId)).data;
+        return afterDocHrRecords(request.resource.data.payrollEntryId);
       }
       function paymentReversalAfter() {
-        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentReversalId)).data;
+        return afterDocHrRecords(request.resource.data.lastPaymentReversalId);
       }
       function salaryPaymentBefore() {
         return get(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId)).data;
       }
       function voidRecordAfter() {
-        return getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastVoidRecordId)).data;
+        return afterDocHrRecords(request.resource.data.lastVoidRecordId);
       }
 
       function validAttendanceStatus(status) {
@@ -3241,8 +3277,8 @@ service cloud.firestore {
           && request.resource.data.reason.size() >= 3
           && request.resource.data.reason.size() <= 500
           && request.resource.data.changedBy == request.auth.uid
-          && getAfter(/databases/$(database)/documents/leads/$(leadId)).data.lastAssignmentHistoryId == historyId
-          && getAfter(/databases/$(database)/documents/leads/$(leadId)).data.assignedToUid == request.resource.data.newAssignedToUid;
+          && afterDocLeads(leadId).lastAssignmentHistoryId == historyId
+          && afterDocLeads(leadId).assignedToUid == request.resource.data.newAssignedToUid;
         allow update, delete: if false;
       }
 
@@ -3258,7 +3294,7 @@ service cloud.firestore {
           && request.resource.data.changedFields.size() > 0
           && request.resource.data.changedFields.hasOnly(['source', 'priority', 'followUpDate', 'stage'])
           && request.resource.data.changedBy == request.auth.uid
-          && getAfter(/databases/$(database)/documents/leads/$(leadId)).data.lastDataCorrectionHistoryId == historyId;
+          && afterDocLeads(leadId).lastDataCorrectionHistoryId == historyId;
         allow update, delete: if false;
       }
 
@@ -3382,11 +3418,11 @@ service cloud.firestore {
           && request.resource.data.correctedAt == request.time
           && request.resource.data.lastCorrectionId is string
           && existsAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId))
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.sessionId == sessionId
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.staffUid == resource.data.staffUid
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.correctedBy == request.auth.uid
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.newLunchStartedAt == request.resource.data.lunchStartedAt
-          && getAfter(/databases/$(database)/documents/staffLunchCorrections/$(request.resource.data.lastCorrectionId)).data.newLunchEndedAt == request.resource.data.lunchEndedAt
+          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).sessionId == sessionId
+          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).staffUid == resource.data.staffUid
+          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).correctedBy == request.auth.uid
+          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).newLunchStartedAt == request.resource.data.lunchStartedAt
+          && afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId).newLunchEndedAt == request.resource.data.lunchEndedAt
         );
       allow delete: if false;
     }
@@ -3444,12 +3480,12 @@ service cloud.firestore {
         && request.resource.data.description is string
         && request.resource.data.createdBy == request.auth.uid
         && existsAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId))
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)).data.status == 'dispatched'
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)).data.updatedBy == request.auth.uid
+        && afterDocDispatchOrders(request.resource.data.sourceId).status == 'dispatched'
+        && afterDocDispatchOrders(request.resource.data.sourceId).updatedBy == request.auth.uid
         && existsAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId))
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data.status == 'dispatched'
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data.previousStatus != 'dispatched'
-        && getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data.actorUid == request.auth.uid;
+        && afterDocDispatchOrders(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId).status == 'dispatched'
+        && afterDocDispatchOrders(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId).previousStatus != 'dispatched'
+        && afterDocDispatchOrders(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId).actorUid == request.auth.uid;
 
       allow update, delete: if false;
     }
@@ -3660,8 +3696,8 @@ service cloud.firestore {
           && ((request.resource.data.status == 'open'
               && request.resource.data.activeShiftId is string
               && existsAfter(/databases/$(database)/documents/cashierShifts/$(request.resource.data.activeShiftId))
-              && getAfter(/databases/$(database)/documents/cashierShifts/$(request.resource.data.activeShiftId)).data.status == 'open'
-              && getAfter(/databases/$(database)/documents/cashierShifts/$(request.resource.data.activeShiftId)).data.cashierUid == request.auth.uid
+              && afterDocCashierShifts(request.resource.data.activeShiftId).status == 'open'
+              && afterDocCashierShifts(request.resource.data.activeShiftId).cashierUid == request.auth.uid
               && (exists(/databases/$(database)/documents/cashierShifts/active-control)
                 ? (('lastClosedShiftId' in resource.data)
                     ? request.resource.data.lastClosedShiftId == resource.data.lastClosedShiftId
@@ -3671,7 +3707,7 @@ service cloud.firestore {
               && request.resource.data.activeShiftId == null
               && resource.data.activeShiftId is string
               && existsAfter(/databases/$(database)/documents/cashierShifts/$(resource.data.activeShiftId))
-              && getAfter(/databases/$(database)/documents/cashierShifts/$(resource.data.activeShiftId)).data.status == 'pending_review'
+              && afterDocCashierShifts(resource.data.activeShiftId).status == 'pending_review'
               && request.resource.data.lastClosedShiftId == resource.data.activeShiftId)
             || (canReviewCashShift()
               && request.resource.data.status == 'closed'
