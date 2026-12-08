@@ -25,7 +25,7 @@ function minifyRules(input) {
     const current = input[index];
     const next = input[index + 1];
 
-    if (/\\s/.test(current)) {
+    if (/\s/.test(current)) {
       index += 1;
       continue;
     }
@@ -33,7 +33,7 @@ function minifyRules(input) {
     // Strip line comments, but never inspect comment markers inside strings.
     if (current === '/' && next === '/') {
       index += 2;
-      while (index < input.length && input[index] !== '\\n') index += 1;
+      while (index < input.length && input[index] !== '\n') index += 1;
       continue;
     }
 
@@ -59,7 +59,7 @@ function minifyRules(input) {
           escaped = false;
           continue;
         }
-        if (char === '\\\\') {
+        if (char === '\\') {
           escaped = true;
           continue;
         }
@@ -88,7 +88,7 @@ function minifyRules(input) {
     index += 1;
   }
 
-  return output + '\\n';
+  return output + '\n';
 }
 
 const generated = minifyRules(source);
