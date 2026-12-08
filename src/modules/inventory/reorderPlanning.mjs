@@ -1,10 +1,19 @@
+/** @param {number} value */
 const roundUp = value => Math.max(0, Math.ceil(Number.isFinite(value) ? value : 0));
 
+/**
+ * @param {Array<{id:string,status:string,items:Array<{productId?:string,quantity?:number}>}>} purchaseOrders
+ * @param {Array<{id:string,receivedQty:number}>} deliveryProgress
+ * @param {Array<{id:string,receivedQty:number}>} goodsReceiptProgress
+ */
 export function buildIncomingStockByProduct(purchaseOrders, deliveryProgress, goodsReceiptProgress) {
+  /** @type {Map<string, number>} */
   const delivery = new Map();
   for (const row of Array.isArray(deliveryProgress) ? deliveryProgress : []) delivery.set(String(row.id), Math.max(0, Number(row.receivedQty) || 0));
+  /** @type {Map<string, number>} */
   const goodsReceived = new Map();
   for (const row of Array.isArray(goodsReceiptProgress) ? goodsReceiptProgress : []) goodsReceived.set(String(row.id), Math.max(0, Number(row.receivedQty) || 0));
+  /** @type {Map<string, {deliveredPendingGr:number,pendingDelivery:number,poCount:number}>} */
   const totals = new Map();
   for (const po of Array.isArray(purchaseOrders) ? purchaseOrders : []) {
     if (!['issued', 'partially_received', 'received'].includes(String(po.status || '').toLowerCase())) continue;
@@ -28,6 +37,13 @@ export function buildIncomingStockByProduct(purchaseOrders, deliveryProgress, go
   return totals;
 }
 
+/**
+ * @param {Array<{id:string,reorderLevel:number,purchaseCost:number}>} products
+ * @param {Map<string, {net90?:number}>} demandByProduct
+ * @param {(productId:string)=>number} availableForProduct
+ * @param {Map<string, {deliveredPendingGr:number,pendingDelivery:number,poCount:number}>} incomingByProduct
+ * @param {number} [horizonDays=30]
+ */
 export function buildReorderPlan(products, demandByProduct, availableForProduct, incomingByProduct, horizonDays = 30) {
   const horizon = [15, 30, 45, 60].includes(Number(horizonDays)) ? Number(horizonDays) : 30;
   return (Array.isArray(products) ? products : []).map(product => {
