@@ -50,7 +50,7 @@ describe('POS Exhibition invoice-backed lead creation', () => {
     const invoiceNo = 'EX-20261208-0001';
     await testEnv.withSecurityRulesDisabled(async ctx => {
       await setDoc(doc(ctx.firestore(), 'sales', 'exhibition_sale_1'), {
-        invoiceNo, channel: 'exhibition', status: 'completed', customerId: 'customer_1',
+        invoiceNo, channel: 'exhibition', status: 'completed', customerId: 'customer_1', total: 800,
         exhibitionId: 'event_1', exhibitionName: 'Mangalore Expo',
         exhibitionVenue: 'Forum Mall', exhibitionCity: 'Mangalore', createdBy: 'cashier_1'
       });
@@ -66,6 +66,36 @@ describe('POS Exhibition invoice-backed lead creation', () => {
       latestInvoiceNo: invoiceNo, latestSaleId: 'exhibition_sale_1', convertedInvoiceNos: [invoiceNo],
       convertedAt: new Date('2026-12-08T12:00:00Z'), convertedBy: 'cashier_1',
       createdAt: new Date('2026-12-08T12:00:00Z'), createdBy: 'cashier_1',
+      updatedAt: new Date('2026-12-08T12:00:00Z'), updatedBy: 'cashier_1'
+    }));
+  });
+
+  it('allows POS to append a repeat Exhibition invoice to the same customer-event lead', async () => {
+    const oldInvoice = 'EX-20261207-0001';
+    const nextInvoice = 'EX-20261208-0002';
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, 'leads', 'exh_repeat_customer'), {
+        leadNo: 'EXH-20261207-0001', name: 'Exhibition Customer', mobile: '9876543210',
+        assignedToUid: 'cashier_1', assignedTo: 'Cashier One', stage: 'converted', priority: 'normal',
+        source: 'Exhibition', customerType: 'retail', estimatedValue: 800, customerId: 'customer_1',
+        notes: 'Exhibition purchase.', followUpDate: '', exhibitionId: 'event_1',
+        exhibitionName: 'Mangalore Expo', exhibitionVenue: 'Forum Mall', exhibitionCity: 'Mangalore',
+        latestInvoiceNo: oldInvoice, latestSaleId: 'exhibition_sale_old', convertedInvoiceNos: [oldInvoice],
+        convertedAt: new Date('2026-12-07T12:00:00Z'), convertedBy: 'cashier_1',
+        createdAt: new Date('2026-12-07T12:00:00Z'), createdBy: 'cashier_1',
+        updatedAt: new Date('2026-12-07T12:00:00Z'), updatedBy: 'cashier_1'
+      });
+      await setDoc(doc(adminDb, 'sales', 'exhibition_sale_2'), {
+        invoiceNo: nextInvoice, channel: 'exhibition', status: 'completed', customerId: 'customer_1', total: 500,
+        exhibitionId: 'event_1', exhibitionName: 'Mangalore Expo',
+        exhibitionVenue: 'Forum Mall', exhibitionCity: 'Mangalore', createdBy: 'cashier_1'
+      });
+    });
+    const db = testEnv.authenticatedContext('cashier_1').firestore();
+    await assertSucceeds(updateDoc(doc(db, 'leads', 'exh_repeat_customer'), {
+      estimatedValue: 1300, convertedInvoiceNos: [oldInvoice, nextInvoice],
+      latestInvoiceNo: nextInvoice, latestSaleId: 'exhibition_sale_2',
       updatedAt: new Date('2026-12-08T12:00:00Z'), updatedBy: 'cashier_1'
     }));
   });
