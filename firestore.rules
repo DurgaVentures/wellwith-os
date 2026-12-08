@@ -258,6 +258,18 @@ service cloud.firestore {
     // ==========================================
 
     match /posStockBatches/{batchId} {
+      // Shared by the invoice-deletion reversal validation in this collection.
+      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
+          let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+          let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
+          let audit = auditExists ? getAfter(auditPath).data : {};
+          return auditExists
+            && audit.saleId == saleId
+            && audit.invoiceNo == invoiceNo
+            && audit.sourceMovementIds.hasAny([sourceMovementId])
+            && audit.reversalMovementIds.hasAny([movementId]);
+        }
+
       // Scoped to collections that require this validation.
       function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
         let movementId = request.resource.data.lastMovementId;
@@ -317,6 +329,18 @@ service cloud.firestore {
     // ==========================================
 
     match /inventoryBatches/{batchId} {
+      // Shared by the invoice-deletion reversal validation in this collection.
+      function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
+          let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+          let auditExists = auditId is string && auditId.size() > 0 && existsAfter(auditPath);
+          let audit = auditExists ? getAfter(auditPath).data : {};
+          return auditExists
+            && audit.saleId == saleId
+            && audit.invoiceNo == invoiceNo
+            && audit.sourceMovementIds.hasAny([sourceMovementId])
+            && audit.reversalMovementIds.hasAny([movementId]);
+        }
+
       // Scoped to collections that require this validation.
       function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
         let movementId = request.resource.data.lastMovementId;
