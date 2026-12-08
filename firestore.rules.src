@@ -1301,9 +1301,7 @@ service cloud.firestore {
 
       allow create: if (
           isManagementTeam()
-          || (
-validAccountsQuarantinedReturn()
-          )
+          || validAccountsQuarantinedReturn()
         )
         && request.resource.data.saleId is string
         && request.resource.data.invoiceNo is string
@@ -1322,9 +1320,7 @@ validAccountsQuarantinedReturn()
 
       allow update: if (
           isManagementTeam()
-          || (
-validAccountsQuarantinedReturn()
-          )
+          || validAccountsQuarantinedReturn()
         )
 
         && request.resource.data.diff(resource.data)
