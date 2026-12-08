@@ -3078,10 +3078,13 @@ service cloud.firestore {
           && request.resource.data.convertedInvoiceNos.size() == (alreadyCounted ? oldInvoices.size() : oldInvoices.size() + 1)
           && sale.get('total', -1) is number
           && sale.get('total', -1) >= 0
+          && safePreviousValue >= 0
+          && expectedValue >= 0
           && request.resource.data.estimatedValue == expectedValue
           && request.resource.data.convertedBy == resource.data.get('convertedBy', request.auth.uid)
           && request.resource.data.convertedAt is timestamp
           && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt is timestamp
           && changed.hasOnly(['stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
       }
 
