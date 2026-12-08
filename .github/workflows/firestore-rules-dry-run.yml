@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - 'firestore.rules'
+      - 'firestore.rules.src'
+      - 'scripts/build-firestore-rules.mjs'
+      - 'package.json'
       - 'firebase.json'
       - '.github/workflows/firestore-rules-dry-run.yml'
       - '.github/workflows/deploy.yml'
@@ -24,9 +27,12 @@ jobs:
         with:
           node-version: 22
 
-      - name: Enforce Firestore rules source-size budget
+      - name: Verify generated Firestore rules artifact
+        run: npm run rules:check
+
+      - name: Enforce Firestore rules source and artifact budgets
         run: |
-          node -e "const fs=require('node:fs'); const bytes=Buffer.byteLength(fs.readFileSync('firestore.rules','utf8'),'utf8'); const budget=250000; const firebaseLimit=256*1024; console.log('firestore.rules source: '+bytes+' bytes / '+budget+' byte internal budget (Firebase hard limit: '+firebaseLimit+')'); if(bytes>budget) process.exit(1);"
+          node -e "const fs=require('node:fs'); const source=Buffer.byteLength(fs.readFileSync('firestore.rules.src','utf8'),'utf8'); const artifact=Buffer.byteLength(fs.readFileSync('firestore.rules','utf8'),'utf8'); const sourceBudget=250000; const artifactBudget=160000; console.log('Readable source: '+source+' / '+sourceBudget+' bytes; deploy artifact: '+artifact+' / '+artifactBudget+' bytes'); if(source>sourceBudget || artifact>artifactBudget) process.exit(1);"
 
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@15.38.1
