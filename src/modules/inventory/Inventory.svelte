@@ -7,6 +7,7 @@
   import { auth, db } from '../../services/firebase/client';
   import { isValidStockMovementQuantity } from './stockMovementValidation.mjs';
   import { buildSalesIntelligence } from './salesIntelligence.mjs';
+  import { buildIncomingStockByProduct, buildReorderPlan } from './reorderPlanning.mjs';
 
   type Product = { id: string; sku: string; name: string; unit: string; purchaseCost: number; reorderLevel: number; batchTracking: boolean; expiryTracking: boolean; status: string };
   type SupplierOption = { id: string; name: string; supplierCode: string; status: string };
@@ -169,36 +170,8 @@
   }).filter(row=>row.sold90>0||row.free90>0||row.returned90>0||(row.reorderLevel>0&&row.available<=row.reorderLevel))
     .sort((a,b)=>(a.daysCover??999999)-(b.daysCover??999999)||b.sold90-a.sold90).slice(0,100));
   const dailySalesRows = $derived(salesIntelligence.dailyRows);
-  const incomingStockByProduct = $derived.by(() => {
-    const delivery = new Map(purchaseDeliveryProgress.map(row => [row.id, Math.max(0, Number(row.receivedQty)||0)]));
-    const goodsReceived = new Map(purchaseGoodsReceiptProgress.map(row => [row.id, Math.max(0, Number(row.receivedQty)||0)]));
-    const totals = new Map<string,{deliveredPendingGr:number;pendingDelivery:number;poCount:number}>();
-    for (const po of intelligencePurchaseOrders) {
-      if (!['issued','partially_received','received'].includes(po.status)) continue;
-      po.items.forEach((line,index) => {
-        const productId=String(line.productId??''), ordered=Math.max(0,Number(line.quantity)||0);
-        if (!productId || !Number.isFinite(ordered) || ordered<=0) return;
-        const key=`${po.id}_${index}`, delivered=Math.min(ordered,delivery.get(key)??0), grn=Math.min(delivered,goodsReceived.get(key)??0);
-        const deliveredPendingGr=Math.max(0,delivered-grn);
-        const pendingDelivery=Math.max(0,ordered-delivered);
-        if (deliveredPendingGr+pendingDelivery<=0) return;
-        const row=totals.get(productId)??{deliveredPendingGr:0,pendingDelivery:0,poCount:0};
-        row.deliveredPendingGr+=deliveredPendingGr; row.pendingDelivery+=pendingDelivery; row.poCount+=1; totals.set(productId,row);
-      });
-    }
-    return totals;
-  });
-  const reorderPlanRows = $derived.by(() => products.map(product => {
-    const demand=salesDemandByProduct.get(product.id);
-    const dailyVelocity=Math.max(0,Number(demand?.net90??0)/90);
-    const available=availableForReorder(product.id);
-    const inbound=incomingStockByProduct.get(product.id)??{deliveredPendingGr:0,pendingDelivery:0,poCount:0};
-    const incoming=inbound.deliveredPendingGr+inbound.pendingDelivery;
-    const target=Math.max(Math.max(0,product.reorderLevel),dailyVelocity*reorderHorizonDays);
-    const recommendedQty=Math.max(0,Math.ceil(target-available-incoming));
-    return {...product,dailyVelocity,available,deliveredPendingGr:inbound.deliveredPendingGr,pendingDelivery:inbound.pendingDelivery,incoming,poCount:inbound.poCount,target,recommendedQty,estimatedCost:recommendedQty*Math.max(0,Number(product.purchaseCost)||0),daysCover:dailyVelocity>0?available/dailyVelocity:null};
-  }).filter(row=>row.dailyVelocity>0||row.reorderLevel>0||row.incoming>0)
-    .sort((a,b)=>a.recommendedQty===0?1:b.recommendedQty===0?-1:(a.daysCover??999999)-(b.daysCover??999999)));
+  const incomingStockByProduct = $derived.by(() => buildIncomingStockByProduct(intelligencePurchaseOrders, purchaseDeliveryProgress, purchaseGoodsReceiptProgress));
+  const reorderPlanRows = $derived.by(() => buildReorderPlan(products, salesDemandByProduct, availableForReorder, incomingStockByProduct, reorderHorizonDays));
   const reorderPlanUnits = $derived(reorderPlanRows.reduce((sum,row)=>sum+row.recommendedQty,0));
   const reorderPlanValue = $derived(reorderPlanRows.reduce((sum,row)=>sum+row.estimatedCost,0));
   const unlinkedReturnMovements = $derived(salesIntelligence.unlinkedReturnMovements);
