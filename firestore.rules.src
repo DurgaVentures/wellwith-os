@@ -3513,20 +3513,13 @@ service cloud.firestore {
         && request.resource.data.invoiceNo is string
         && request.resource.data.description is string
         && request.resource.data.createdBy == request.auth.uid
-        && 
         && dispatch.status == 'dispatched'
         && dispatch.updatedBy == request.auth.uid
-        && 
         && event.status == 'dispatched'
         && event.previousStatus != 'dispatched'
         && event.actorUid == request.auth.uid;
       }
 
-      function validStaffWalletDispatchCredit() {
-        let dispatch = afterDocDispatchOrders(request.resource.data.sourceId);
-        let event = getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data;
-        return validStaffWalletDispatchCredit();
-      }
 
       allow create: if validStaffWalletDispatchCredit();
       allow update, delete: if false;
