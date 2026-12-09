@@ -695,7 +695,8 @@
     .sr-table-wrap{display:none}
   }
 
-  .bill-share-toolbar{justify-content:space-between;align-items:end;flex-wrap:wrap;padding:10px;border:1px solid #dfe8df;border-radius:9px;background:#f8fbf8}.bill-share-toolbar label{display:grid;gap:5px;min-width:190px;flex:1;font-size:10px;color:#647168}.bill-share-toolbar input{width:100%;border:1px solid #dce5dc;border-radius:7px;padding:9px;font:inherit;font-size:12px}\n  .invoice-edit-toolbar{
+  .bill-share-toolbar{justify-content:space-between;align-items:end;flex-wrap:wrap;padding:10px;border:1px solid #dfe8df;border-radius:9px;background:#f8fbf8}.bill-share-toolbar label{display:grid;gap:5px;min-width:190px;flex:1;font-size:10px;color:#647168}.bill-share-toolbar input{width:100%;border:1px solid #dce5dc;border-radius:7px;padding:9px;font:inherit;font-size:12px}
+  .invoice-edit-toolbar{
 display:flex;justify-content:flex-end;margin:10px 0}
   .invoice-edit-button,.invoice-edit-save{border:1px solid #315d45;border-radius:8px;background:#315d45;color:#fff;padding:9px 13px;font-size:12px;font-weight:700}
   .invoice-edit-form{display:grid;gap:12px;padding:12px;border:1px solid #dfe8df;border-radius:11px;background:#fbfdfb}
