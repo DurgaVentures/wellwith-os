@@ -383,50 +383,85 @@
       else preview.history.back();
     });
     let forcePdfDownload = false;
+    const buildBillPdf = () => {
+      // Vector/text PDF: no SVG foreignObject or canvas dependency (iOS Safari safe).
+      const ascii = (value: unknown) => String(value ?? '').normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').replace(/[^\\x20-\\x7E]/g, '?');
+      const esc = (value: unknown) => ascii(value).replace(/\\\\/g, '\\\\\\\\').replace(/\\(/g, '\\\\(').replace(/\\)/g, '\\\\)');
+      const fmtPdf = (value: number) => 'Rs. ' + Number(value || 0).toFixed(2);
+      const ops: string[] = [];
+      const txt = (x: number, y: number, size: number, value: unknown, bold = false) => ops.push('BT /' + (bold ? 'F2' : 'F1') + ' ' + size + ' Tf 1 0 0 1 ' + x + ' ' + y + ' Tm (' + esc(value) + ') Tj ET');
+      const rule = (x1: number, y1: number, x2: number, y2: number) => ops.push(x1 + ' ' + y1 + ' m ' + x2 + ' ' + y2 + ' l S');
+      const W = 595, M = 34, H = Math.max(842, 570 + rows.length * 27);
+      ops.push('0.19 0.36 0.27 RG 1 w');
+      txt(M, H - 48, 20, invoiceSettings.legalName, true);
+      txt(M, H - 66, 8, invoiceSettings.address);
+      txt(M, H - 80, 8, 'GSTIN: ' + invoiceSettings.gstin + (invoiceSettings.phone ? ' Phone: ' + invoiceSettings.phone : ''));
+      txt(405, H - 50, 13, title, true);
+      rule(M, H - 94, W - M, H - 94);
+      txt(M, H - 119, 9, 'Invoice No: ' + sale.invoiceNo, true);
+      txt(M, H - 136, 9, 'Date: ' + date);
+      txt(M, H - 153, 9, 'Channel: ' + sale.channel.toUpperCase());
+      txt(310, H - 119, 9, 'Bill to: ' + (sale.customerName || 'Customer'), true);
+      txt(310, H - 136, 8, sale.customerAddress || '');
+      txt(310, H - 151, 8, 'Mobile: ' + (sale.customerMobile || mobile));
+      txt(310, H - 166, 8, 'Place of supply: ' + (sale.customerState || invoiceSettings.stateName) + ' (' + (sale.customerStateCode || invoiceSettings.stateCode) + ')');
+      let y = H - 202;
+      ops.push('0.94 0.96 0.94 rg ' + M + ' ' + (y - 7) + ' ' + (W - M * 2) + ' 22 re f 0 0 0 rg');
+      txt(M + 4, y, 8, '#', true); txt(62, y, 8, 'Product', true); txt(300, y, 8, 'HSN', true);
+      txt(365, y, 8, 'Qty', true); txt(410, y, 8, 'Rate', true); txt(485, y, 8, 'Total', true);
+      y -= 25;
+      rows.forEach((r, i) => {
+        txt(M + 4, y, 8, String(i + 1)); txt(62, y, 8, ascii(r.name).slice(0, 37));
+        txt(300, y, 7, r.hsn || '-'); txt(365, y, 8, String(r.qty) + ' ' + r.unit);
+        txt(410, y, 8, fmtPdf(r.rate)); txt(485, y, 8, fmtPdf(r.gross));
+        y -= 27;
+        if (i < rows.length - 1) { ops.push('0.85 0.88 0.85 RG 0.5 w'); rule(M, y + 14, W - M, y + 14); ops.push('0 0 0 RG'); }
+      });
+      y -= 12; rule(360, y, W - M, y); y -= 19;
+      txt(370, y, 9, 'Taxable value'); txt(485, y, 9, fmtPdf(taxableTotal), true); y -= 17;
+      if (sameState) { txt(370, y, 9, 'CGST'); txt(485, y, 9, fmtPdf(cgstTotal)); y -= 17; txt(370, y, 9, 'SGST'); txt(485, y, 9, fmtPdf(sgstTotal)); y -= 17; }
+      else { txt(370, y, 9, 'IGST'); txt(485, y, 9, fmtPdf(igstTotal)); y -= 17; }
+      rule(360, y + 6, W - M, y + 6);
+      txt(370, y - 13, 12, 'Invoice total', true); txt(485, y - 13, 12, fmtPdf(total), true);
+      y -= 50; rule(M, y, W - M, y);
+      txt(M, y - 18, 8, 'Payment mode: ' + sale.paymentMode);
+      txt(M, y - 34, 8, invoiceSettings.invoiceFooter || 'Thank you for your business!');
+      txt(405, y - 18, 8, 'For ' + invoiceSettings.legalName, true); txt(405, y - 42, 8, 'Authorised Signatory');
+      const stream = ops.join('\\n'), enc = new TextEncoder();
+      const objs = [
+        '1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n',
+        '2 0 obj\\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\\nendobj\\n',
+        '3 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H + '] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\\nendobj\\n',
+        '4 0 obj\\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\\nendobj\\n',
+        '5 0 obj\\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\\nendobj\\n'
+      ];
+      let pdf = '%PDF-1.4\\n'; const offsets = [0];
+      for (const obj of objs) { offsets.push(enc.encode(pdf).length); pdf += obj; }
+      offsets.push(enc.encode(pdf).length);
+      pdf += '6 0 obj\\n<< /Length ' + enc.encode(stream).length + ' >>\\nstream\\n' + stream + '\\nendstream\\nendobj\\n';
+      const xref = enc.encode(pdf).length;
+      pdf += 'xref\\n0 7\\n0000000000 65535 f \\n';
+      for (let i = 1; i <= 6; i++) pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \\n';
+      pdf += 'trailer\\n<< /Size 7 /Root 1 0 R >>\\nstartxref\\n' + xref + '\\n%%EOF';
+      return new Blob([enc.encode(pdf)], { type: 'application/pdf' });
+    };
     preview.document.getElementById('bill-pdf')?.addEventListener('click', () => { forcePdfDownload = true; preview.document.getElementById('bill-share')?.click(); });
     preview.document.getElementById('bill-share')?.addEventListener('click', async () => {
-      const status = preview.document.getElementById('bill-status');
-      const paper = preview.document.querySelector('.paper');
-      const button = preview.document.getElementById('bill-share');
-      if (!paper || !status || !button) return;
-      (button as HTMLButtonElement).disabled = true; status.textContent = 'Preparing bill image…';
+      const status = preview.document.getElementById('bill-status'), button = preview.document.getElementById('bill-share');
+      if (!status || !button) return;
+      (button as HTMLButtonElement).disabled = true; status.textContent = 'Preparing PDF bill…';
       try {
-        const styles = Array.from(preview.document.styleSheets).map(sheet => { try { return Array.from(sheet.cssRules).map(rule => rule.cssText).join(''); } catch { return ''; } }).join('');
-        const clone = paper.cloneNode(true) as HTMLElement; clone.style.width = '900px'; clone.style.maxWidth = '900px'; clone.style.margin = '0'; clone.style.padding = '28px';
-        const height = Math.ceil(paper.scrollHeight * 956 / Math.max(1, paper.scrollWidth));
-        const markup = '<div xmlns="http://www.w3.org/1999/xhtml"><style>' + styles + '</style>' + clone.outerHTML + '</div>';
-        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="956" height="' + height + '"><foreignObject width="100%" height="100%">' + markup + '</foreignObject></svg>';
-        const svgBlob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }); const imageUrl = URL.createObjectURL(svgBlob);
-        const image = new Image(); await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error('This browser could not render the bill image.')); image.src = imageUrl; });
-        const canvas = preview.document.createElement('canvas'); canvas.width = 956; canvas.height = height;
-        const context = canvas.getContext('2d'); if (!context) throw new Error('Image export is unavailable in this browser.');
-        context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height); context.drawImage(image, 0, 0); URL.revokeObjectURL(imageUrl);
-        const jpeg = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value: Blob | null) => value ? resolve(value) : reject(new Error('Could not render the bill PDF.')), 'image/jpeg', 0.94));
-        const jpegBytes = new Uint8Array(await jpeg.arrayBuffer());
-        const pdfWidth = 595; const pdfHeight = Math.ceil(pdfWidth * canvas.height / canvas.width);
-        const encoder = new TextEncoder(); const chunks: Uint8Array[] = []; let offset = 0; const offsets: number[] = [0];
-        const addText = (value: string) => { const bytes = encoder.encode(value); chunks.push(bytes); offset += bytes.length; };
-        const addBytes = (bytes: Uint8Array) => { chunks.push(bytes); offset += bytes.length; };
-        addText('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
-        const object = (id: number, body: string) => { offsets[id] = offset; addText(id + ' 0 obj\n' + body + '\nendobj\n'); };
-        object(1, '<< /Type /Catalog /Pages 2 0 R >>');
-        object(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
-        object(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pdfWidth + ' ' + pdfHeight + '] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>');
-        offsets[4] = offset; addText('4 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + canvas.width + ' /Height ' + canvas.height + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpegBytes.length + ' >>\nstream\n'); addBytes(jpegBytes); addText('\nendstream\nendobj\n');
-        const stream = 'q\n' + pdfWidth + ' 0 0 ' + pdfHeight + ' 0 0 cm\n/Im0 Do\nQ';
-        object(5, '<< /Length ' + encoder.encode(stream).length + ' >>\nstream\n' + stream + '\nendstream');
-        const xrefOffset = offset; addText('xref\n0 6\n0000000000 65535 f \n');
-        for (let id = 1; id <= 5; id++) addText(String(offsets[id]).padStart(10, '0') + ' 00000 n \n');
-        addText('trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xrefOffset + '\n%%EOF');
-        const pdfBytes = new Uint8Array(offset);
-        let pdfCursor = 0;
-        for (const chunk of chunks) { pdfBytes.set(chunk, pdfCursor); pdfCursor += chunk.length; }
-        const pdfParts = new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-        const fileName = safeInvoiceFileName;
-        const file = new File([pdfParts], fileName, { type: 'application/pdf' });
-        if (!forcePdfDownload && navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) { await navigator.share({ files: [file], title: 'Bill', text: message }); status.textContent = 'Choose WhatsApp in the share sheet to send the PDF bill.'; }
-        else { const url = URL.createObjectURL(pdfParts); const link = preview.document.createElement('a'); link.href = url; link.download = fileName; link.click(); URL.revokeObjectURL(url); status.textContent = 'PDF downloaded. Attach it in the WhatsApp chat.'; }
-      } catch (shareError) { status.textContent = shareError instanceof Error ? shareError.message : 'Unable to share the bill image.'; }
+        const blob = buildBillPdf(), file = new File([blob], safeInvoiceFileName, { type: 'application/pdf' });
+        if (!forcePdfDownload && navigator.share && navigator.canShare?.({ files: [file] })) {
+          await navigator.share({ files: [file], title: 'Bill ' + sale.invoiceNo, text: message });
+          status.textContent = 'PDF shared. Select WhatsApp and send it to the customer.';
+        } else {
+          const url = URL.createObjectURL(blob), link = preview.document.createElement('a');
+          link.href = url; link.download = safeInvoiceFileName; preview.document.body.appendChild(link); link.click(); link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+          status.textContent = 'PDF downloaded. Open it from Files and share it in WhatsApp.';
+        }
+      } catch (e) { status.textContent = e instanceof Error ? e.message : 'Unable to create or share the PDF bill.'; }
       finally { forcePdfDownload = false; (button as HTMLButtonElement).disabled = false; }
     });
     error = '';
