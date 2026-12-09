@@ -1705,11 +1705,12 @@ authorized = true;
             updatedAt: serverTimestamp(), updatedBy: uid
           };
           if (customerSnapshot.exists()) {
+            // POS checkout records purchase history only. Customer contact and address
+            // fields are intentionally left untouched here; staff must edit those
+            // through Customer Master under its own role permissions.
             tx.update(customerRef, {
               lastPurchaseAt: serverTimestamp(), lastPurchaseChannel: channel,
               lastInvoiceNo: invoiceNo, totalOrders: customerData.totalOrders,
-              ...(channel === 'online' ? { shippingAddress: customerData.shippingAddress, city: customerData.city, state: customerData.state, stateCode: customerData.stateCode, pincode: customerData.pincode, postOffice: customerData.postOffice } : {}),
-              ...(customerAlternateMobile.trim() ? { alternateMobile: customerAlternateMobile.trim() } : {}),
               updatedAt: serverTimestamp(), updatedBy: uid
             });
           } else {
