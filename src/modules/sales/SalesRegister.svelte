@@ -385,8 +385,8 @@
     let forcePdfDownload = false;
     const buildBillPdf = () => {
       // Vector/text PDF: no SVG foreignObject or canvas dependency (iOS Safari safe).
-      const ascii = (value: unknown) => String(value ?? '').normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').replace(/[^\\x20-\\x7E]/g, '?');
-      const esc = (value: unknown) => ascii(value).replace(/\\\\/g, '\\\\\\\\').replace(/\\(/g, '\\\\(').replace(/\\)/g, '\\\\)');
+      const ascii = (value: unknown) => String(value ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '?');
+      const esc = (value: unknown) => ascii(value).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
       const fmtPdf = (value: number) => 'Rs. ' + Number(value || 0).toFixed(2);
       const ops: string[] = [];
       const txt = (x: number, y: number, size: number, value: unknown, bold = false) => ops.push('BT /' + (bold ? 'F2' : 'F1') + ' ' + size + ' Tf 1 0 0 1 ' + x + ' ' + y + ' Tm (' + esc(value) + ') Tj ET');
@@ -427,22 +427,22 @@
       txt(M, y - 18, 8, 'Payment mode: ' + sale.paymentMode);
       txt(M, y - 34, 8, invoiceSettings.invoiceFooter || 'Thank you for your business!');
       txt(405, y - 18, 8, 'For ' + invoiceSettings.legalName, true); txt(405, y - 42, 8, 'Authorised Signatory');
-      const stream = ops.join('\\n'), enc = new TextEncoder();
+      const stream = ops.join('\n'), enc = new TextEncoder();
       const objs = [
-        '1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n',
-        '2 0 obj\\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\\nendobj\\n',
-        '3 0 obj\\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H + '] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\\nendobj\\n',
-        '4 0 obj\\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\\nendobj\\n',
-        '5 0 obj\\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\\nendobj\\n'
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H + '] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+        '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+        '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n'
       ];
-      let pdf = '%PDF-1.4\\n'; const offsets = [0];
+      let pdf = '%PDF-1.4\n'; const offsets = [0];
       for (const obj of objs) { offsets.push(enc.encode(pdf).length); pdf += obj; }
       offsets.push(enc.encode(pdf).length);
-      pdf += '6 0 obj\\n<< /Length ' + enc.encode(stream).length + ' >>\\nstream\\n' + stream + '\\nendstream\\nendobj\\n';
+      pdf += '6 0 obj\n<< /Length ' + enc.encode(stream).length + ' >>\nstream\n' + stream + '\nendstream\nendobj\n';
       const xref = enc.encode(pdf).length;
-      pdf += 'xref\\n0 7\\n0000000000 65535 f \\n';
-      for (let i = 1; i <= 6; i++) pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \\n';
-      pdf += 'trailer\\n<< /Size 7 /Root 1 0 R >>\\nstartxref\\n' + xref + '\\n%%EOF';
+      pdf += 'xref\n0 7\n0000000000 65535 f \n';
+      for (let i = 1; i <= 6; i++) pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+      pdf += 'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF';
       return new Blob([enc.encode(pdf)], { type: 'application/pdf' });
     };
     preview.document.getElementById('bill-pdf')?.addEventListener('click', () => { forcePdfDownload = true; preview.document.getElementById('bill-share')?.click(); });
