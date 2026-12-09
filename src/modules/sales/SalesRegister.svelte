@@ -247,10 +247,7 @@
       transferringInvoices = false;
       transferProgress = '';
     }
-  }
-
-
-  const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value || 0);
+  }  const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value || 0);
   const timestampDate = (value: unknown): Date | null => {
     if (value && typeof value === 'object' && 'toDate' in value && typeof (value as {toDate?: unknown}).toDate === 'function') {
       return (value as {toDate: () => Date}).toDate();
@@ -371,14 +368,67 @@
     const title = sale.channel === 'exhibition' ? 'GST TAX INVOICE' : 'SALE INVOICE';
     const date = sale.saleDate || displayDate(sale);
     const message = 'Hello ' + (sale.customerName || 'Customer') + ', thank you for shopping with Wellwith. Please find your bill ' + sale.invoiceNo + '.';
+    const safeInvoiceFileName = 'BILL-' + String(sale.invoiceNo || 'invoice').replace(/[^a-zA-Z0-9_-]/g, '_') + '.pdf';
     const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeBillHtml(title)} - ${escapeBillHtml(sale.invoiceNo)}</title><style>
       *{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#202820;margin:0;padding:22px;background:#f4f6f3}.toolbar{max-width:900px;margin:0 auto 14px;display:flex;gap:8px;flex-wrap:wrap}.toolbar button,.toolbar a{border:0;border-radius:7px;padding:11px 14px;background:#315d45;color:#fff;font-weight:700;text-decoration:none;font-size:13px;cursor:pointer}.paper{max-width:900px;margin:auto;background:#fff;padding:28px;border:1px solid #e3e8e2}.head{display:flex;justify-content:space-between;gap:18px;border-bottom:2px solid #315d45;padding-bottom:14px}.head h1{font-size:20px;margin:0 0 7px}.head p,.meta p{font-size:11px;line-height:1.5;margin:3px 0}.title{font-size:18px;font-weight:800;white-space:nowrap}.meta{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:18px 0}.meta b{display:block;font-size:11px;margin:3px 0}.items{width:100%;border-collapse:collapse;font-size:10px}.items th{text-align:left;background:#f0f4ef;padding:9px 6px}.items td{padding:9px 6px;border-bottom:1px solid #e7ebe6}.totals{width:min(330px,100%);margin:16px 0 16px auto}.totals div{display:flex;justify-content:space-between;padding:5px 0;font-size:11px}.grand{border-top:1px solid #315d45;margin-top:6px;padding-top:10px!important;font-size:14px!important;font-weight:800}.foot{display:flex;justify-content:space-between;border-top:1px solid #e1e7e0;padding-top:12px;font-size:10px}.muted{color:#68756b}@media(max-width:600px){body{padding:8px}.paper{padding:14px;overflow:auto}.items{min-width:620px}.head{gap:8px}.title{font-size:14px}}@media print{@page{size:A4;margin:12mm}body{padding:0;background:#fff}.toolbar{display:none}.paper{border:0;padding:0;max-width:none}.head,.meta,.items,.totals,.foot{break-inside:avoid}}
-      </style></head><body><div class="toolbar"><button onclick="window.print()">Print / Save as PDF</button><a href="https://wa.me/91${mobile}?text=${encodeURIComponent(message)}" target="_blank" rel="noopener">Open WhatsApp chat</a></div><main class="paper"><header class="head"><div><h1>${escapeBillHtml(invoiceSettings.legalName)}</h1><p>${escapeBillHtml(invoiceSettings.address)}</p><p>GSTIN: ${escapeBillHtml(invoiceSettings.gstin)} ${invoiceSettings.phone ? ' · Phone: ' + escapeBillHtml(invoiceSettings.phone) : ''}</p></div><div class="title">${title}</div></header><section class="meta"><div><b>Invoice No.</b><p>${escapeBillHtml(sale.invoiceNo)}</p><b>Invoice date</b><p>${escapeBillHtml(date)}</p><b>Sales channel</b><p>${escapeBillHtml(sale.channel.toUpperCase())}</p></div><div><b>Bill to</b><p>${escapeBillHtml(sale.customerName || 'Customer')}</p><p>${escapeBillHtml(sale.customerAddress || '')}</p><p>Mobile: ${escapeBillHtml(sale.customerMobile || mobile)}</p>${sale.customerGstin ? '<p>GSTIN: ' + escapeBillHtml(sale.customerGstin) + '</p>' : ''}<b>Place of supply</b><p>${escapeBillHtml(sale.customerState || invoiceSettings.stateName)} (${escapeBillHtml(sale.customerStateCode || invoiceSettings.stateCode)})</p></div></section><table class="items"><thead><tr><th>#</th><th>Product</th><th>HSN</th><th>Qty</th><th>Rate</th><th>GST</th><th>Taxable</th><th>Total</th></tr></thead><tbody>${rows.map(r => '<tr><td>'+r.index+'</td><td>'+escapeBillHtml(r.name)+'<br><span class="muted">'+escapeBillHtml(r.sku)+'</span></td><td>'+escapeBillHtml(r.hsn || '—')+'</td><td>'+r.qty+' '+escapeBillHtml(r.unit)+'</td><td>'+fmt(r.rate)+'</td><td>'+r.gst+'%</td><td>'+fmt(r.taxable)+'</td><td>'+fmt(r.gross)+'</td></tr>').join('')}</tbody></table><section class="totals"><div><span>Taxable value</span><b>${fmt(taxableTotal)}</b></div>${sameState ? '<div><span>CGST</span><b>'+fmt(cgstTotal)+'</b></div><div><span>SGST</span><b>'+fmt(sgstTotal)+'</b></div>' : '<div><span>IGST</span><b>'+fmt(igstTotal)+'</b></div>'}<div class="grand"><span>Invoice total</span><b>${fmt(total)}</b></div></section><footer class="foot"><div><p>Payment mode: ${escapeBillHtml(sale.paymentMode)}</p><p>${escapeBillHtml(invoiceSettings.invoiceFooter || 'Thank you for your business!')}</p></div><div style="text-align:right">For ${escapeBillHtml(invoiceSettings.legalName)}<br><br>Authorised Signatory</div></footer></main></body></html>`;
+      </style></head><body><div class="toolbar"><button id="bill-back" type="button">← Back to Sales Register</button><button id="bill-pdf" type="button">Download / Save as PDF</button><button id="bill-share" type="button">Share / Download PDF</button><a id="bill-whatsapp" href="https://wa.me/91${mobile}?text=${encodeURIComponent(message)}" target="_blank" rel="noopener">Open WhatsApp chat (text only)</a><span id="bill-status" role="status"></span></div><main class="paper"><header class="head"><div><h1>${escapeBillHtml(invoiceSettings.legalName)}</h1><p>${escapeBillHtml(invoiceSettings.address)}</p><p>GSTIN: ${escapeBillHtml(invoiceSettings.gstin)} ${invoiceSettings.phone ? ' · Phone: ' + escapeBillHtml(invoiceSettings.phone) : ''}</p></div><div class="title">${title}</div></header><section class="meta"><div><b>Invoice No.</b><p>${escapeBillHtml(sale.invoiceNo)}</p><b>Invoice date</b><p>${escapeBillHtml(date)}</p><b>Sales channel</b><p>${escapeBillHtml(sale.channel.toUpperCase())}</p></div><div><b>Bill to</b><p>${escapeBillHtml(sale.customerName || 'Customer')}</p><p>${escapeBillHtml(sale.customerAddress || '')}</p><p>Mobile: ${escapeBillHtml(sale.customerMobile || mobile)}</p>${sale.customerGstin ? '<p>GSTIN: ' + escapeBillHtml(sale.customerGstin) + '</p>' : ''}<b>Place of supply</b><p>${escapeBillHtml(sale.customerState || invoiceSettings.stateName)} (${escapeBillHtml(sale.customerStateCode || invoiceSettings.stateCode)})</p></div></section><table class="items"><thead><tr><th>#</th><th>Product</th><th>HSN</th><th>Qty</th><th>Rate</th><th>GST</th><th>Taxable</th><th>Total</th></tr></thead><tbody>${rows.map(r => '<tr><td>'+r.index+'</td><td>'+escapeBillHtml(r.name)+'<br><span class="muted">'+escapeBillHtml(r.sku)+'</span></td><td>'+escapeBillHtml(r.hsn || '—')+'</td><td>'+r.qty+' '+escapeBillHtml(r.unit)+'</td><td>'+fmt(r.rate)+'</td><td>'+r.gst+'%</td><td>'+fmt(r.taxable)+'</td><td>'+fmt(r.gross)+'</td></tr>').join('')}</tbody></table><section class="totals"><div><span>Taxable value</span><b>${fmt(taxableTotal)}</b></div>${sameState ? '<div><span>CGST</span><b>'+fmt(cgstTotal)+'</b></div><div><span>SGST</span><b>'+fmt(sgstTotal)+'</b></div>' : '<div><span>IGST</span><b>'+fmt(igstTotal)+'</b></div>'}<div class="grand"><span>Invoice total</span><b>${fmt(total)}</b></div></section><footer class="foot"><div><p>Payment mode: ${escapeBillHtml(sale.paymentMode)}</p><p>${escapeBillHtml(invoiceSettings.invoiceFooter || 'Thank you for your business!')}</p></div><div style="text-align:right">For ${escapeBillHtml(invoiceSettings.legalName)}<br><br>Authorised Signatory</div></footer></main></body></html>`;
     const preview = window.open('', '_blank');
     if (!preview) { error = 'Your browser blocked the bill preview. Allow pop-ups for WELLWITH OS and try again.'; return; }
     preview.document.open();
     preview.document.write(html);
     preview.document.close();
+    const backButton = preview.document.getElementById('bill-back');
+    backButton?.addEventListener('click', () => {
+      if (preview.opener && !preview.opener.closed) { preview.close(); preview.opener.focus(); }
+      else preview.history.back();
+    });
+    let forcePdfDownload = false;
+    preview.document.getElementById('bill-pdf')?.addEventListener('click', () => { forcePdfDownload = true; preview.document.getElementById('bill-share')?.click(); });
+    preview.document.getElementById('bill-share')?.addEventListener('click', async () => {
+      const status = preview.document.getElementById('bill-status');
+      const paper = preview.document.querySelector('.paper');
+      const button = preview.document.getElementById('bill-share');
+      if (!paper || !status || !button) return;
+      (button as HTMLButtonElement).disabled = true; status.textContent = 'Preparing bill image…';
+      try {
+        const styles = Array.from(preview.document.styleSheets).map(sheet => { try { return Array.from(sheet.cssRules).map(rule => rule.cssText).join(''); } catch { return ''; } }).join('');
+        const clone = paper.cloneNode(true) as HTMLElement; clone.style.width = '900px'; clone.style.maxWidth = '900px'; clone.style.margin = '0'; clone.style.padding = '28px';
+        const height = Math.ceil(paper.scrollHeight * 956 / Math.max(1, paper.scrollWidth));
+        const markup = '<div xmlns="http://www.w3.org/1999/xhtml"><style>' + styles + '</style>' + clone.outerHTML + '</div>';
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="956" height="' + height + '"><foreignObject width="100%" height="100%">' + markup + '</foreignObject></svg>';
+        const svgBlob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }); const imageUrl = URL.createObjectURL(svgBlob);
+        const image = new Image(); await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error('This browser could not render the bill image.')); image.src = imageUrl; });
+        const canvas = preview.document.createElement('canvas'); canvas.width = 956; canvas.height = height;
+        const context = canvas.getContext('2d'); if (!context) throw new Error('Image export is unavailable in this browser.');
+        context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height); context.drawImage(image, 0, 0); URL.revokeObjectURL(imageUrl);
+        const jpeg = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value: Blob | null) => value ? resolve(value) : reject(new Error('Could not render the bill PDF.')), 'image/jpeg', 0.94));
+        const jpegBytes = new Uint8Array(await jpeg.arrayBuffer());
+        const pdfWidth = 595; const pdfHeight = Math.ceil(pdfWidth * canvas.height / canvas.width);
+        const encoder = new TextEncoder(); const chunks: Uint8Array[] = []; let offset = 0; const offsets: number[] = [0];
+        const addText = (value: string) => { const bytes = encoder.encode(value); chunks.push(bytes); offset += bytes.length; };
+        const addBytes = (bytes: Uint8Array) => { chunks.push(bytes); offset += bytes.length; };
+        addText('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+        const object = (id: number, body: string) => { offsets[id] = offset; addText(id + ' 0 obj\n' + body + '\nendobj\n'); };
+        object(1, '<< /Type /Catalog /Pages 2 0 R >>');
+        object(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+        object(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pdfWidth + ' ' + pdfHeight + '] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>');
+        offsets[4] = offset; addText('4 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + canvas.width + ' /Height ' + canvas.height + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpegBytes.length + ' >>\nstream\n'); addBytes(jpegBytes); addText('\nendstream\nendobj\n');
+        const stream = 'q\n' + pdfWidth + ' 0 0 ' + pdfHeight + ' 0 0 cm\n/Im0 Do\nQ';
+        object(5, '<< /Length ' + encoder.encode(stream).length + ' >>\nstream\n' + stream + '\nendstream');
+        const xrefOffset = offset; addText('xref\n0 6\n0000000000 65535 f \n');
+        for (let id = 1; id <= 5; id++) addText(String(offsets[id]).padStart(10, '0') + ' 00000 n \n');
+        addText('trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xrefOffset + '\n%%EOF');
+        const pdfBytes = new Uint8Array(offset);
+        let pdfCursor = 0;
+        for (const chunk of chunks) { pdfBytes.set(chunk, pdfCursor); pdfCursor += chunk.length; }
+        const pdfParts = new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+        const fileName = safeInvoiceFileName;
+        const file = new File([pdfParts], fileName, { type: 'application/pdf' });
+        if (!forcePdfDownload && navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) { await navigator.share({ files: [file], title: 'Bill', text: message }); status.textContent = 'Choose WhatsApp in the share sheet to send the PDF bill.'; }
+        else { const url = URL.createObjectURL(pdfParts); const link = preview.document.createElement('a'); link.href = url; link.download = fileName; link.click(); URL.revokeObjectURL(url); status.textContent = 'PDF downloaded. Attach it in the WhatsApp chat.'; }
+      } catch (shareError) { status.textContent = shareError instanceof Error ? shareError.message : 'Unable to share the bill image.'; }
+      finally { forcePdfDownload = false; (button as HTMLButtonElement).disabled = false; }
+    });
     error = '';
   }
 
@@ -451,8 +501,7 @@
           movedByProduct.set(productId, (movedByProduct.get(productId) ?? 0) + quantity);
         }
         for (const [productId, expected] of expectedByProduct) {
-          if (Math.abs((movedByProduct.get(productId) ?? 0) - expected) > 0.0000001) throw new Error(`Stock movement quantity for product ${productId} does not match the invoice. Manual inventory review is required.`);
-        }
+          if (Math.abs((movedByProduct.get(productId) ?? 0) - expected) > 0.0000001) throw new Error(`Stock movement quantity for product ${productId} does not match the invoice. Manual inventory review is required.`);        }
         for (const productId of movedByProduct.keys()) if (!expectedByProduct.has(productId)) throw new Error(`Unexpected stock movement for product ${productId}.`);
         const batchRefs = originals.map(m => ({ movement: m, inventoryRef: doc(firestore, 'inventoryBatches', String(m.data.batchId)), posRef: doc(firestore, 'posStockBatches', String(m.data.batchId)), reversalRef: doc(collection(firestore, 'inventoryMovements')) }));
         const batchSnaps = await Promise.all(batchRefs.flatMap(refs => [tx.get(refs.inventoryRef), tx.get(refs.posRef)]));
@@ -468,8 +517,7 @@
           const qty = Number(refs.movement.data.quantity);
           if (String(inventory.productId ?? '') !== String(refs.movement.data.productId) || String(pos.productId ?? '') !== String(refs.movement.data.productId)) throw new Error(`Batch ${refs.movement.data.batchId} is linked to a different product.`);
           const inventoryQty = Number(inventory.remainingQty), posQty = Number(pos.remainingQty);
-          if (!Number.isFinite(inventoryQty) || !Number.isFinite(posQty) || Math.abs(inventoryQty - posQty) > 0.0000001) throw new Error(`Batch ${refs.movement.data.batchId} stock ledgers do not match. Resolve the discrepancy before deletion.`);
-          const next = Math.round((inventoryQty + qty) * 100000000) / 100000000;
+          if (!Number.isFinite(inventoryQty) || !Number.isFinite(posQty) || Math.abs(inventoryQty - posQty) > 0.0000001) throw new Error(`Batch ${refs.movement.data.batchId} stock ledgers do not match. Resolve the discrepancy before deletion.`);          const next = Math.round((inventoryQty + qty) * 100000000) / 100000000;
           const indiaToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
           const expired = Boolean(inventory.expiryDate && String(inventory.expiryDate) < indiaToday);
           const status = expired ? 'expired' : 'active';
@@ -497,8 +545,7 @@
       sale.items.map(item => `${item.productName} (${item.sku}) x ${item.quantity}`).join('; '),
       String(sale.items.reduce((n, item) => n + Number(item.quantity ?? 0), 0)), String(sale.subtotal), String(sale.total)
     ]);
-    const csv = rows.map(row => row.map(csvCell).join(',')).join('\r\n');
-    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+    const csv = rows.map(row => row.map(csvCell).join(',')).join('\r\n');    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob); const link = document.createElement('a');
     link.href = url; link.download = `wellwith-sales-register-${new Date().toISOString().slice(0,10)}.csv`;
     document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
