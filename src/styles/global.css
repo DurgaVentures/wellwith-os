@@ -363,3 +363,108 @@ html,body{background:var(--ww-canvas);color:var(--ww-ink)}
 }
 @media(max-width:380px){.topbar-right .environment{display:none}.page-content{padding-left:9px;padding-right:9px}}
 @media(prefers-reduced-motion:reduce){.sidebar,.main-area,.nav-item{transition:none!important}}
+
+
+/* WELLWITH OS — Unified UI quality pass (presentation only; no workflow or data changes). */
+:root{
+  --ww-radius-sm:8px;
+  --ww-radius-md:12px;
+  --ww-radius-lg:16px;
+  --ww-shadow-card:0 2px 10px rgba(27,48,32,.035);
+  --ww-shadow-hover:0 7px 22px rgba(27,48,32,.075);
+  --ww-focus:0 0 0 3px rgba(49,93,69,.12);
+  --ww-control-border:#dce5dc;
+  --ww-control-bg:#fff;
+}
+.page-content{color:var(--ww-ink,#17251c)}
+.page-heading{gap:14px;margin-bottom:20px}
+.page-heading h1,.page-content h1{letter-spacing:-.035em}
+.page-heading .eyebrow,.page-content .eyebrow{line-height:1.35}
+.page-heading .muted{max-width:720px;line-height:1.55}
+.page-content :is(.panel,.metric-card,.stat,.metric,.sa-panel,.settings-panel,.form-panel,.register-panel,.quality-panel,.reconciliation-panel,.receipt-form){
+  border-color:var(--ww-line,#e6ece6);
+  border-radius:var(--ww-radius-md);
+  box-shadow:var(--ww-shadow-card);
+}
+.page-content :is(.panel,.sa-panel,.settings-panel,.form-panel,.register-panel,.quality-panel,.reconciliation-panel){min-width:0}
+.page-content :is(.panel-title,.section-head,.section-heading,.panel-heading,.sa-panel-head){
+  gap:12px;
+}
+.page-content :is(.panel-title h2,.section-head h2,.section-heading h2,.panel-heading h3){letter-spacing:-.02em}
+.page-content :is(.metric-card,.stat,.metric,.sa-metric){min-width:0;overflow-wrap:anywhere}
+.page-content :is(.metric-card span,.stat span,.metric span){line-height:1.4}
+.page-content :is(.metric-card strong,.stat strong,.metric strong){font-variant-numeric:tabular-nums;letter-spacing:-.025em}
+.page-content :is(input,select,textarea){
+  border-color:var(--ww-control-border);
+  border-radius:9px;
+  color:var(--ww-ink,#17251c);
+  background:var(--ww-control-bg);
+  transition:border-color .15s ease,box-shadow .15s ease,background .15s ease;
+}
+.page-content :is(input,select,textarea):hover{border-color:#b9cbbd}
+.page-content :is(input,select,textarea):focus{
+  border-color:#6e9878;
+  box-shadow:var(--ww-focus);
+  outline:0;
+}
+.page-content :is(button,a,[role="button"]){-webkit-tap-highlight-color:transparent}
+.page-content button:disabled{cursor:not-allowed}
+.page-content :is(.primary,.primary-button,.primary-btn,.action-primary,.refresh,.secondary,.secondary-button,.secondary-btn,.action,.text-button){
+  transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .15s ease;
+}
+.page-content :is(.primary,.primary-button,.primary-btn,.action-primary):not(:disabled):hover{
+  filter:brightness(.96);
+  box-shadow:0 3px 9px rgba(49,93,69,.12);
+}
+.page-content :is(.secondary,.secondary-button,.secondary-btn,.refresh,.action):not(:disabled):hover{
+  background:#f3f7f3;
+  border-color:#cbd9cd;
+}
+.page-content :is(.tabs,.sa-tabs,.period-buttons,.workspace-tabs){
+  scrollbar-width:thin;
+  scrollbar-color:#d7e1d8 transparent;
+}
+.page-content :is(.tabs,.sa-tabs,.workspace-tabs) button{white-space:nowrap}
+.page-content :is(.table-wrap,.table-container,.table-scroll,.overflow-table,.report-table-wrap,.ledger-table-wrap,.source-table-wrap,.responsive-scroll){
+  border-radius:10px;
+  border-color:var(--ww-line,#e6ece6);
+  background:#fff;
+}
+.page-content table{font-variant-numeric:tabular-nums}
+.page-content table thead th{
+  color:#526257;
+  font-weight:700;
+  letter-spacing:.015em;
+}
+.page-content table tbody tr:hover{background:#f8faf8}
+.page-content table :is(th,td){vertical-align:middle}
+.page-content :is(.empty-state,.empty-panel,.empty,.empty-cell){
+  color:var(--ww-muted,#718076);
+}
+.page-content :is(.message,.alert,.notice){line-height:1.5;border-radius:10px}
+.page-content :is(.modal,.modal-content,[role="dialog"],dialog){
+  border-color:var(--ww-line,#e6ece6);
+  border-radius:16px;
+  box-shadow:0 18px 60px rgba(20,37,24,.18);
+}
+.page-content label{line-height:1.4}
+.page-content small{line-height:1.45}
+@media(min-width:651px){
+  .page-content :is(.panel,.sa-panel,.settings-panel){padding:18px}
+  .page-content :is(.metric-card,.stat,.metric,.sa-metric){padding:15px 16px}
+}
+@media(max-width:650px){
+  .page-heading{gap:10px;margin-bottom:16px}
+  .page-heading .actions,.page-heading .head-actions,.page-heading .heading-actions{
+    width:100%;display:flex;flex-wrap:wrap;gap:7px
+  }
+  .page-heading .actions>* ,.page-heading .head-actions>* ,.page-heading .heading-actions>*{max-width:100%}
+  .page-content :is(.panel,.sa-panel,.settings-panel,.form-panel,.register-panel,.quality-panel){border-radius:11px}
+  .page-content :is(.panel-title,.section-head,.section-heading,.panel-heading,.sa-panel-head){align-items:flex-start}
+  .page-content :is(.table-wrap,.table-container,.table-scroll,.overflow-table,.report-table-wrap,.ledger-table-wrap,.source-table-wrap,.responsive-scroll){border-radius:9px}
+  .page-content :is(.tabs,.sa-tabs,.workspace-tabs){padding-bottom:3px}
+  .page-content :is(input,select,textarea){font-size:16px}
+}
+@media(prefers-reduced-motion:reduce){
+  .page-content *{scroll-behavior:auto!important;transition:none!important;animation:none!important}
+}
