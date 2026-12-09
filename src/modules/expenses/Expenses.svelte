@@ -30,7 +30,7 @@
   const businessUnits = [{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
   const categories = [...new Set(Object.values(expenseTaxonomy).flatMap(groups => groups.map(g => g.label)))];
   const subcategoriesFor = (unit: string, category: string) => expenseTaxonomy[unit]?.find(g => g.label === category)?.subcategories ?? [];
-  type ExhibitionOption = { id: string; eventName: string; startDate?: string; endDate?: string; status?: string };
+  type ExhibitionOption = { id: string; eventName: string; startDate?: string; endDate?: string; status?: string; isPosConfig?: boolean };
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
   const emptyForm = (): ExpenseForm => ({
     expenseDate: today(), businessUnit: 'general', category: 'Shared overheads', subcategory: 'Miscellaneous', allocationType: 'shared', exhibitionId: '', activityReference: '', description: '', vendorName: '', vendorGstin: '',
@@ -145,10 +145,11 @@
           if (!alreadyListed) {
             options.push({
               id: '__pos_active_exhibition__',
-              eventName: activeName + ' (Active POS exhibition)',
+              eventName: activeName,
               startDate: String(active.startDate),
               endDate: String(active.endDate),
-              status: 'active'
+              status: 'active',
+              isPosConfig: true
             });
           }
         }
@@ -241,7 +242,7 @@
     <label>Expense category *<select value={form.category} onchange={(e)=>changeExpenseCategory(e.currentTarget.value)}>{#each (expenseTaxonomy[form.businessUnit] ?? []) as group}<option value={group.label}>{group.label}</option>{/each}</select></label>
     <label>Subcategory *<select bind:value={form.subcategory}>{#each subcategoriesFor(form.businessUnit,form.category) as sub}<option value={sub}>{sub}</option>{/each}</select></label>
     <label>Cost allocation *<select bind:value={form.allocationType}><option value='direct'>Direct expense</option><option value='shared'>Shared overhead</option></select></label>
-    {#if form.businessUnit==='exhibition' && form.allocationType==='direct'}<label>Link exhibition event *<select bind:value={form.exhibitionId}><option value=''>Select exhibition</option>{#each exhibitionOptions as event}<option value={event.id}>{event.eventName}{event.startDate ? ' · '+event.startDate : ''}</option>{/each}</select></label>{/if}
+    {#if form.businessUnit==='exhibition' && form.allocationType==='direct'}<label>Link exhibition event *<select bind:value={form.exhibitionId}><option value=''>Select exhibition</option>{#each exhibitionOptions as event}<option value={event.id}>{event.eventName}{event.isPosConfig ? ' · Active POS' : ''}{event.startDate ? ' · '+event.startDate : ''}</option>{/each}</select></label>{/if}
     {#if form.businessUnit==='online'}<label>Order / shipment reference<input bind:value={form.activityReference} placeholder='Optional order, COD or RTO reference'/></label>{/if}
     <label class="wide">Description *<input bind:value={form.description} placeholder="e.g. November shop rent"/></label>
     <label>Paid to / vendor<input bind:value={form.vendorName} placeholder="Landlord / service provider"/></label>
