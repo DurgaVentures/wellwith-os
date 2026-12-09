@@ -44,7 +44,7 @@
   let toDate = $state(today());
   let lastLoadedAt = $state('');
   let selectedInvoiceId = $state('');
-  let activeSection = $state('');
+  let activeSection = $state('summary');
 
   function toggleSection(section: string) {
     activeSection = activeSection === section ? '' : section;
