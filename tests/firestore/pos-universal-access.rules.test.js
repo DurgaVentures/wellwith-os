@@ -44,8 +44,10 @@ beforeEach(async () => {
       batchNo: 'B-001', quantityReceived: 10
     });
     await setDoc(doc(db, 'customers', 'customer_1'), {
-      name: 'Test Customer', mobile: '9999999999', totalOrders: 0,
-      status: 'active', type: 'retail'
+      name: 'Test Customer', mobile: '9999999999', alternateMobile: '9888888888',
+      shippingAddress: 'Existing delivery address', city: 'Mangaluru',
+      state: 'Karnataka', pincode: '575001', postOffice: 'Mangaluru',
+      totalOrders: 0, status: 'active', type: 'retail'
     });
     await setDoc(doc(db, 'businessSettings', 'invoice'), {
       storeInvoicePrefix: 'INV-', paymentMethods: ['UPI', 'Cash']
@@ -82,6 +84,13 @@ describe('Universal staff POS access', () => {
         updatedAt: now, updatedBy: uid
       });
       const { assertFails, assertSucceeds } = await import('@firebase/rules-unit-testing');
+      const afterPurchase = await getDoc(doc(db, 'customers', 'customer_1'));
+      assert.equal(afterPurchase.data().alternateMobile, '9888888888');
+      assert.equal(afterPurchase.data().shippingAddress, 'Existing delivery address');
+      assert.equal(afterPurchase.data().city, 'Mangaluru');
+      assert.equal(afterPurchase.data().state, 'Karnataka');
+      assert.equal(afterPurchase.data().pincode, '575001');
+      assert.equal(afterPurchase.data().postOffice, 'Mangaluru');
       const identityEdit = updateDoc(doc(db, 'customers', 'customer_1'), { name: 'Updated Customer' });
       const managementRole = ['super_admin', 'owner', 'manager'].includes(role);
       if (managementRole) {
@@ -89,7 +98,9 @@ describe('Universal staff POS access', () => {
         await assertSucceeds(updateDoc(doc(db, 'customers', 'customer_1'), { city: 'Mangaluru' }));
       } else {
         await assertFails(identityEdit);
-        await assertFails(updateDoc(doc(db, 'customers', 'customer_1'), { city: 'Mangaluru' }));
+        await assertFails(updateDoc(doc(db, 'customers', 'customer_1'), { city: 'Updated city' }));
+        await assertFails(updateDoc(doc(db, 'customers', 'customer_1'), { alternateMobile: '9777777777' }));
+        await assertFails(updateDoc(doc(db, 'customers', 'customer_1'), { shippingAddress: 'Updated address' }));
       }
 
       // Every staff role can initialize a new invoice series for its first POS bill.
