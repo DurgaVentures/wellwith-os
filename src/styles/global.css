@@ -468,3 +468,57 @@ html,body{background:var(--ww-canvas);color:var(--ww-ink)}
 @media(prefers-reduced-motion:reduce){
   .page-content *{scroll-behavior:auto!important;transition:none!important;animation:none!important}
 }
+
+
+/* WELLWITH OS — second-pass module polish: layout rhythm, readable hierarchy and touch-safe controls. */
+.workspace-dashboard .dashboard-heading{gap:14px;align-items:flex-end}
+.workspace-dashboard .module-section{margin-top:20px}
+.workspace-dashboard .module-grid{gap:12px}
+.workspace-dashboard .module-card{min-width:0;border:1px solid var(--ww-line,#e6ece6);border-radius:13px;box-shadow:var(--ww-shadow-card);transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
+.workspace-dashboard .module-card:hover{transform:translateY(-2px);border-color:#cbdacD;box-shadow:var(--ww-shadow-hover)}
+.workspace-dashboard .module-copy{min-width:0}
+.workspace-dashboard .module-copy :is(strong,b){overflow-wrap:anywhere}
+.pos-home-module .pos-page{min-width:0}
+.pos-home-module :is(.product-list,.cart-panel,.product-panel){min-width:0}
+.pos-home-module .product-row{min-height:58px;padding:11px 7px;border-radius:8px}
+.pos-home-module .product-row:hover{background:#f7faf7}
+.pos-home-module .product-info strong{line-height:1.35;overflow-wrap:anywhere}
+.pos-home-module :is(.cart-panel,.shipping-panel,.pos-channel-bar){border-radius:12px}
+.pos-home-module :is(.primary-button,.add-symbol,.qty-controls button,.selected-customer button){min-height:38px}
+.inventory-module :is(.inventory-audit-panel,.reorder-panel,.intelligence-panel,.rto-reconcile-panel){min-width:0}
+.inventory-module .inventory-nav{scrollbar-width:thin;scrollbar-color:#d7e1d8 transparent}
+.inventory-module :is(.inventory-nav button,.intelligence-actions button){min-height:36px}
+.inventory-module .stock-health-summary>div,.inventory-module .intelligence-summary>div{box-shadow:var(--ww-shadow-card)}
+.inventory-module .table-wrap{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.crm-leads-module :is(.crm-workspace-tabs-full,.crm-page-heading .actions,.crm-lead-filter-summary>div){scrollbar-width:thin;scrollbar-color:#d7e1d8 transparent}
+.crm-leads-module :is(.crm-workspace-tabs-full>button,.crm-page-heading .actions button,.crm-lead-filters button){min-height:36px}
+.crm-leads-module :is(.crm-lead-filters,.crm-lead-list,.crm-followups-workspace,.crm-lead-detail-page){min-width:0}
+.crm-leads-module .followup-queue-item{border-radius:8px}
+.crm-leads-module .followup-queue-item:hover{background:#f8faf8}
+.purchases-module :is(.panel,.invoice-detail,.manual-invoice-form){min-width:0}
+.purchases-module .table-wrap{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.purchases-module :is(.actions button,.form-actions button,.register-actions button,.primary,.secondary){min-height:38px}
+.purchases-module .stats>div{min-width:0;overflow-wrap:anywhere}
+.supplier-ledger-module :is(.supplier-picker,.supplier-account-clean,.supplier-payment-clean,.clean-history,.ledger-secondary){min-width:0}
+.supplier-ledger-module .supplier-ledger-menu-trigger{min-height:40px}
+.supplier-ledger-module .supplier-ledger-menu-dropdown{z-index:20}
+.supplier-ledger-module .supplier-clean-account-stats>div{min-width:0;overflow-wrap:anywhere}
+.supplier-ledger-module .table-wrap{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+@media(max-width:650px){
+  .workspace-dashboard .dashboard-heading{align-items:stretch;flex-direction:column}
+  .workspace-dashboard .module-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .workspace-dashboard .module-card{padding:11px;border-radius:11px}
+  .pos-home-module .product-row{min-height:62px;padding:10px 5px}
+  .pos-home-module .cart-panel{margin-top:8px}
+  .inventory-module :is(.inventory-audit-panel,.reorder-panel,.intelligence-panel,.rto-reconcile-panel){border-radius:10px}
+  .crm-leads-module .crm-workspace-tabs-full{scroll-snap-type:x proximity}
+  .crm-leads-module .crm-workspace-tabs-full>button{scroll-snap-align:start}
+  .purchases-module :is(.stats,.receipt-summary,.register-summary){min-width:0}
+  .supplier-ledger-module .supplier-ledger-menu-dropdown{width:min(340px,calc(100vw - 30px))}
+}
+@media(max-width:380px){
+  .workspace-dashboard .module-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media(hover:none){
+  .workspace-dashboard .module-card:hover{transform:none;box-shadow:var(--ww-shadow-card)}
+}
