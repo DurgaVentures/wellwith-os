@@ -446,9 +446,9 @@
       return new Blob([enc.encode(pdf)], { type: 'application/pdf' });
     };
     const downloadBillPdf = (blob: Blob) => {
-      const url = preview.URL.createObjectURL(blob), link = preview.document.createElement('a');
+      const url = URL.createObjectURL(blob), link = preview.document.createElement('a');
       link.href = url; link.download = safeInvoiceFileName; preview.document.body.appendChild(link); link.click(); link.remove();
-      preview.setTimeout(() => preview.URL.revokeObjectURL(url), 60000);
+      preview.setTimeout(() => URL.revokeObjectURL(url), 60000);
     };
     preview.document.getElementById('bill-pdf')?.addEventListener('click', () => {
       try { downloadBillPdf(buildBillPdf()); }
