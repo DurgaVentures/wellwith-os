@@ -153,7 +153,7 @@
             });
           }
         }
-        exhibitionOptions = options.sort((a,b)=>b.startDate.localeCompare(a.startDate));
+        exhibitionOptions = options.sort((a,b)=>(b.startDate ?? '').localeCompare(a.startDate ?? ''));
       } catch (eventError) {
         exhibitionOptions = [];
         console.warn('Unable to load exhibition event options for expenses:', eventError);
