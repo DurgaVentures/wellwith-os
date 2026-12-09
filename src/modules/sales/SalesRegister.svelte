@@ -384,7 +384,7 @@
     });
     let forcePdfDownload = false;
     const buildBillPdf = () => {
-      // Vector/text PDF: no SVG foreignObject or canvas dependency (iOS Safari safe).
+      // Vector/text PDF: no SVG foreignObject or canvas dependency (iOS Safari safe). // Validation trigger.
       const ascii = (value: unknown) => String(value ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '?');
       const esc = (value: unknown) => ascii(value).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
       const fmtPdf = (value: number) => 'Rs. ' + Number(value || 0).toFixed(2);
