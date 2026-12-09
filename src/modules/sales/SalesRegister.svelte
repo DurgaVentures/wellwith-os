@@ -380,7 +380,7 @@
     error = '';
   }
 
-  function openDetails(sale: Sale) { selectedSale = sale; showDetails = true; }
+  function openDetails(sale: Sale) { selectedSale = sale; billWhatsappMobile = normalizeIndianMobile(sale.customerMobile || ''); showDetails = true; }
   function closeDetails() { showDetails = false; selectedSale = null; }
   function beginEditInvoice() { if (!selectedSale || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
   function openPermanentDelete() { if (!selectedSale || !canDeleteInvoices) return; deleteReason = ''; deleteError = ''; showDeleteConfirm = true; }
@@ -617,7 +617,7 @@
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
     <dialog class="sr-drawer" open aria-label="Sale details">
       <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button" onclick={closeDetails}>Close</button></div>
-      <div class="invoice-edit-toolbar bill-share-toolbar"><label>WhatsApp number<input inputmode="numeric" maxlength="10" placeholder="10-digit mobile number" bind:value={billWhatsappMobile} value={billWhatsappMobile || selectedSale.customerMobile}/></label><button class="invoice-edit-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>Prepare bill & WhatsApp</button></div>
+      <div class="invoice-edit-toolbar bill-share-toolbar"><label>WhatsApp number<input inputmode="numeric" maxlength="10" placeholder="10-digit mobile number" bind:value={billWhatsappMobile}/></label><button class="invoice-edit-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>Prepare bill & WhatsApp</button></div>
       {#if canEditInvoices || (canDeleteInvoices && selectedSale.status === 'completed')}<div class="invoice-edit-toolbar">{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>{/if}
       <div class="drawer-meta"><div><span>Customer</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Mobile</span><strong>{selectedSale.customerMobile || '—'}</strong></div><div><span>Channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Payment</span><strong>{selectedSale.paymentMode}</strong></div><div><span>Status</span><strong>{selectedSale.status}</strong></div></div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
@@ -693,7 +693,7 @@
     .sr-table-wrap{display:none}
   }
 
-  .invoice-edit-toolbar{
+  .bill-share-toolbar{justify-content:space-between;align-items:end;flex-wrap:wrap;padding:10px;border:1px solid #dfe8df;border-radius:9px;background:#f8fbf8}.bill-share-toolbar label{display:grid;gap:5px;min-width:190px;flex:1;font-size:10px;color:#647168}.bill-share-toolbar input{width:100%;border:1px solid #dce5dc;border-radius:7px;padding:9px;font:inherit;font-size:12px}\n  .invoice-edit-toolbar{
 display:flex;justify-content:flex-end;margin:10px 0}
   .invoice-edit-button,.invoice-edit-save{border:1px solid #315d45;border-radius:8px;background:#315d45;color:#fff;padding:9px 13px;font-size:12px;font-weight:700}
   .invoice-edit-form{display:grid;gap:12px;padding:12px;border:1px solid #dfe8df;border-radius:11px;background:#fbfdfb}
