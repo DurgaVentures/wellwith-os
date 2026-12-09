@@ -125,7 +125,38 @@
         businessStateCode = String(settings.data().stateCode ?? '29');
         businessStateName = String(settings.data().stateName ?? 'Karnataka');
       }
-      try { const eventSnapshot = await getDocs(collection(db, 'exhibitionEvents')); exhibitionOptions = eventSnapshot.docs.map(d => ({id:d.id,eventName:String(d.data().eventName??d.id),startDate:String(d.data().startDate??''),endDate:String(d.data().endDate??''),status:String(d.data().status??'')})).sort((a,b)=>b.startDate.localeCompare(a.startDate)); } catch { exhibitionOptions=[]; }
+      try {
+        const eventSnapshot = await getDocs(collection(db, 'exhibitionEvents'));
+        const options: ExhibitionOption[] = eventSnapshot.docs.map(d => ({
+          id: d.id,
+          eventName: String(d.data().eventName ?? d.data().name ?? d.id),
+          startDate: String(d.data().startDate ?? ''),
+          endDate: String(d.data().endDate ?? ''),
+          status: String(d.data().status ?? '')
+        }));
+        const active = settings.exists() ? settings.data().activeExhibition as Record<string, unknown> | undefined : undefined;
+        if (active?.enabled === true && String(active.name ?? '').trim() && String(active.startDate ?? '') && String(active.endDate ?? '')) {
+          const activeName = String(active.name).trim();
+          const alreadyListed = options.some(e =>
+            e.eventName.trim().toLowerCase() === activeName.toLowerCase() &&
+            e.startDate === String(active.startDate) &&
+            e.endDate === String(active.endDate)
+          );
+          if (!alreadyListed) {
+            options.push({
+              id: '__pos_active_exhibition__',
+              eventName: activeName + ' (Active POS exhibition)',
+              startDate: String(active.startDate),
+              endDate: String(active.endDate),
+              status: 'active'
+            });
+          }
+        }
+        exhibitionOptions = options.sort((a,b)=>b.startDate.localeCompare(a.startDate));
+      } catch (eventError) {
+        exhibitionOptions = [];
+        console.warn('Unable to load exhibition event options for expenses:', eventError);
+      }
     } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load expenses.'; }
     finally { loading = false; }
   }
