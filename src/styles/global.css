@@ -522,3 +522,85 @@ html,body{background:var(--ww-canvas);color:var(--ww-ink)}
 @media(hover:none){
   .workspace-dashboard .module-card:hover{transform:none;box-shadow:var(--ww-shadow-card)}
 }
+
+
+/* WELLWITH OS — third UI pass: finance, people, customer and fulfilment workspaces. */
+.page-content .sr-panel,.page-content .sa-panel,.page-content .settings-panel,
+.page-content .register-panel,.page-content .form-panel,.page-content .attribution-panel,
+.page-content .tracking-panel,.page-content .roi-panel{min-width:0}
+.page-content :is(.sr-toolbar,.sa-filter,.filters,.toolbar,.date-filters,.attribution-filters){
+  min-width:0;gap:9px;align-items:end
+}
+.page-content :is(.sr-toolbar input,.sr-toolbar select,.sa-filter input,.sa-filter select,
+.filters input,.filters select,.toolbar input,.toolbar select,.date-filters input,.date-filters select){
+  min-width:0;max-width:100%
+}
+.page-content :is(.sr-table-wrap,.sa-table-wrap,.table-wrap,.table-scroll,.table-container){
+  max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch
+}
+.page-content :is(.sr-table,.sa-profit-table,.sa-payment-table,.sa-line-table,.sa-table,.products-table){font-variant-numeric:tabular-nums}
+.page-content :is(.sr-metric,.sa-kpis>div,.sa-payment-kpis>div,.sa-profit-kpis>div,.stats>.stat,.party-metrics>div){
+  min-width:0;overflow-wrap:anywhere
+}
+.page-content :is(.customer-row,.customer-item,.event-row,.recent-row,.dispatch-mobile-card){
+  transition:background .15s ease,border-color .15s ease
+}
+.page-content :is(.customer-row,.customer-item,.event-row,.recent-row):hover{background:#f7faf7}
+.page-content :is(.customer-copy,.customer-head,.customer-profile,.detail-panel,.ledger-layout){min-width:0}
+.page-content :is(.receipt-fields,.form-grid,.form-grid label,.product-form-grid,.salary-grid,.sa-form-grid){min-width:0}
+.page-content :is(.receipt-fields input,.form-grid input,.form-grid select,.form-grid textarea,
+.product-form-grid input,.salary-grid input,.sa-form-grid input,.sa-form-grid select){box-sizing:border-box;max-width:100%;min-width:0}
+.page-content :is(.balance-pill,.due-tag,.status-pill,.role-pill,.status-chip){white-space:nowrap}
+.page-content :is(.metric-card,.sr-metric,.sa-kpis>div,.stats>.stat,.metrics>.metric){font-variant-numeric:tabular-nums}
+.books-module :is(.overview-grid,.position-grid,.source-grid,.recon-summary,.payment-audit-grid,.daybook-summary){min-width:0}
+.books-module .table-wrap{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.hr-payroll-module :is(.stats,.salary-preview,.salary-grid,.review-panel,.register-panel){min-width:0}
+.hr-payroll-module .tabs{display:flex;gap:6px;max-width:100%;overflow-x:auto;white-space:nowrap;scrollbar-width:thin}
+.hr-payroll-module .tabs button{flex:0 0 auto;min-height:38px}
+.hr-payroll-module .table-wrap{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.fulfilment-module .dispatch-mobile-card{min-width:0;border:1px solid var(--ww-line,#e6ece6);border-radius:12px;box-shadow:var(--ww-shadow-card)}
+.fulfilment-module :is(.dispatch-card-meta,.dispatch-card-tracking,.tracking-copy){min-width:0;overflow-wrap:anywhere}
+.fulfilment-module .toolbar{display:flex;flex-wrap:wrap;align-items:end}
+.fulfilment-module .table-wrap{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.settings-module .settings-layout{min-width:0;gap:14px}
+.settings-module .settings-nav{min-width:0;scrollbar-width:thin}
+.settings-module .settings-panel{min-width:0}
+.settings-module .invoice-sequence-grid{min-width:0}
+.super-admin-module :is(.sa-tabs,.sa-filters){min-width:0;max-width:100%}
+.super-admin-module .sa-tabs{display:flex;gap:6px;overflow-x:auto;white-space:nowrap;scrollbar-width:thin}
+.super-admin-module .sa-tabs button{flex:0 0 auto;min-height:38px}
+.super-admin-module .sa-table-wrap{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.gst-reports-module :is(.filter-panel,.report-grid,.source-grid,.tax-grid){min-width:0}
+.gst-reports-module .tabs{display:flex;gap:6px;overflow-x:auto;white-space:nowrap;scrollbar-width:thin}
+.gst-reports-module .tabs button{flex:0 0 auto;min-height:38px}
+.gst-reports-module .table-wrap,.reports-analytics-module .table-wrap{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.reports-analytics-module :is(.overview-grid,.snapshot-grid,.health-grid,.compact-grid){min-width:0}
+.reports-analytics-module .report-launcher{min-width:0;transition:background .15s ease,border-color .15s ease}
+.reports-analytics-module .report-launcher:hover{background:#f7faf7;border-color:#cbd9cd}
+.product-heading .product-summary{min-width:0;overflow-wrap:anywhere}
+.product-form-panel .product-form-grid,.product-form-panel .price-grid{min-width:0}
+.product-list-panel .table-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.page-content :is(.return-total,.summary,.preview,.total){font-variant-numeric:tabular-nums}
+@media(max-width:760px){
+  .page-content :is(.sr-toolbar,.sa-filter,.filters,.toolbar,.date-filters,.attribution-filters){display:flex;flex-wrap:wrap;align-items:stretch}
+  .page-content :is(.sr-toolbar>*,.sa-filter>*,.filters>*,.toolbar>*,.date-filters>*,.attribution-filters>*){min-width:0;max-width:100%}
+  .page-content :is(.sr-metrics,.sa-kpis,.sa-payment-kpis,.sa-profit-kpis,.stats,.metrics){grid-template-columns:repeat(2,minmax(0,1fr))}
+  .page-content :is(.sr-table-wrap,.sa-table-wrap,.table-wrap,.table-scroll){border-radius:9px}
+  .books-module :is(.overview-grid,.position-grid,.source-grid){grid-template-columns:minmax(0,1fr)}
+  .hr-payroll-module .head-actions{display:flex;flex-wrap:wrap}
+  .hr-payroll-module .head-actions button{min-height:42px}
+  .fulfilment-module .dispatch-card-action button{min-height:42px}
+  .settings-module .settings-layout{grid-template-columns:minmax(0,1fr)}
+  .settings-module .settings-nav{display:flex;gap:6px;overflow-x:auto;white-space:nowrap}
+  .settings-module .settings-nav button{flex:0 0 auto;min-height:38px}
+  .super-admin-module .sa-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .super-admin-module .sa-filters>*{min-width:0}
+  .gst-reports-module .report-grid{grid-template-columns:minmax(0,1fr)}
+  .reports-analytics-module :is(.overview-grid,.snapshot-grid,.health-grid){grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:420px){
+  .page-content :is(.sr-metrics,.sa-kpis,.sa-payment-kpis,.sa-profit-kpis,.stats,.metrics){gap:7px}
+  .page-content :is(.sr-metric,.sa-kpis>div,.stats>.stat,.metrics>.metric){padding:9px;min-width:0}
+  .reports-analytics-module :is(.overview-grid,.snapshot-grid,.health-grid){grid-template-columns:minmax(0,1fr)}
+  .super-admin-module .sa-filters{grid-template-columns:minmax(0,1fr)}
+}
