@@ -247,8 +247,7 @@
       transferringInvoices = false;
       transferProgress = '';
     }
-  }
-  const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value || 0);
+  }  const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value || 0);
   const timestampDate = (value: unknown): Date | null => {
     if (value && typeof value === 'object' && 'toDate' in value && typeof (value as {toDate?: unknown}).toDate === 'function') {
       return (value as {toDate: () => Date}).toDate();
@@ -382,7 +381,8 @@
       if (preview.opener && !preview.opener.closed) { preview.close(); preview.opener.focus(); }
       else preview.history.back();
     });
-    preview.document.getElementById('bill-pdf')?.addEventListener('click', () => preview.document.getElementById('bill-share')?.click());
+    let forcePdfDownload = false;
+    preview.document.getElementById('bill-pdf')?.addEventListener('click', () => { forcePdfDownload = true; preview.document.getElementById('bill-share')?.click(); });
     preview.document.getElementById('bill-share')?.addEventListener('click', async () => {
       const status = preview.document.getElementById('bill-status');
       const paper = preview.document.querySelector('.paper');
@@ -420,10 +420,10 @@
         const pdfParts = new Blob(chunks, { type: 'application/pdf' });
         const fileName = 'BILL-' + '${sale.invoiceNo.replace(/[^a-zA-Z0-9_-]/g, '_')}' + '.pdf';
         const file = new File([pdfParts], fileName, { type: 'application/pdf' });
-        if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) { await navigator.share({ files: [file], title: 'Bill', text: message }); status.textContent = 'Choose WhatsApp in the share sheet to send the PDF bill.'; }
+        if (!forcePdfDownload && navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) { await navigator.share({ files: [file], title: 'Bill', text: message }); status.textContent = 'Choose WhatsApp in the share sheet to send the PDF bill.'; }
         else { const url = URL.createObjectURL(pdfParts); const link = preview.document.createElement('a'); link.href = url; link.download = fileName; link.click(); URL.revokeObjectURL(url); status.textContent = 'PDF downloaded. Attach it in the WhatsApp chat.'; }
       } catch (shareError) { status.textContent = shareError instanceof Error ? shareError.message : 'Unable to share the bill image.'; }
-      finally { button.disabled = false; }
+      finally { forcePdfDownload = false; button.disabled = false; }
     });
     error = '';
   }
@@ -497,8 +497,7 @@
           movedByProduct.set(productId, (movedByProduct.get(productId) ?? 0) + quantity);
         }
         for (const [productId, expected] of expectedByProduct) {
-          if (Math.abs((movedByProduct.get(productId) ?? 0) - expected) > 0.0000001) throw new Error(`Stock movement quantity for product ${productId} does not match the invoice. Manual inventory review is required.`);
-        }
+          if (Math.abs((movedByProduct.get(productId) ?? 0) - expected) > 0.0000001) throw new Error(`Stock movement quantity for product ${productId} does not match the invoice. Manual inventory review is required.`);        }
         for (const productId of movedByProduct.keys()) if (!expectedByProduct.has(productId)) throw new Error(`Unexpected stock movement for product ${productId}.`);
         const batchRefs = originals.map(m => ({ movement: m, inventoryRef: doc(firestore, 'inventoryBatches', String(m.data.batchId)), posRef: doc(firestore, 'posStockBatches', String(m.data.batchId)), reversalRef: doc(collection(firestore, 'inventoryMovements')) }));
         const batchSnaps = await Promise.all(batchRefs.flatMap(refs => [tx.get(refs.inventoryRef), tx.get(refs.posRef)]));
