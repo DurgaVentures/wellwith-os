@@ -460,7 +460,8 @@
       (button as HTMLButtonElement).disabled = true; status.textContent = 'Preparing invoice PDF and WhatsApp message…';
       try {
         const blob = buildBillPdf(), file = new File([blob], safeInvoiceFileName, { type: 'application/pdf' });
-        const shareNavigator = preview.navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
+        // Invoke Web Share from the main WELLWITH OS window, not the separately opened invoice preview.
+        const shareNavigator = window.navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
         if (forcePdfDownload) {
           downloadBillPdf(blob);
           status.textContent = 'Invoice PDF downloaded.';
@@ -469,19 +470,14 @@
           status.textContent = 'Invoice PDF and message shared. Select WhatsApp in the share sheet and send.';
         } else {
           downloadBillPdf(blob);
-          status.textContent = 'PDF downloaded. Opening WhatsApp with the invoice message. Attach ' + safeInvoiceFileName + ' from Files before sending.';
-          const whatsappLink = preview.document.getElementById('bill-whatsapp') as HTMLAnchorElement | null;
-          if (whatsappLink) preview.location.href = whatsappLink.href;
+          status.textContent = 'This browser cannot share PDF files directly. The PDF was downloaded; attach it manually in WhatsApp.';
         }
       } catch (e) {
-        // iOS embedded browsers can reject navigator.share even when the API exists.
-        // Preserve the bill: download it, then open the prefilled WhatsApp chat for manual attachment.
+        // Do not open the text-only WhatsApp link as if the attachment had been sent.
+        // If native sharing is rejected, keep the PDF available for manual attachment.
         try {
-          const blob = buildBillPdf();
-          downloadBillPdf(blob);
-          status.textContent = 'iPhone blocked direct file sharing. PDF downloaded; attach it in WhatsApp before sending the prepared message.';
-          const whatsappLink = preview.document.getElementById('bill-whatsapp') as HTMLAnchorElement | null;
-          if (whatsappLink) preview.location.href = whatsappLink.href;
+          downloadBillPdf(buildBillPdf());
+          status.textContent = 'iPhone blocked PDF sharing. The PDF was downloaded; open WhatsApp and attach it before sending.';
         } catch (fallbackError) {
           status.textContent = fallbackError instanceof Error ? fallbackError.message : 'Unable to prepare the invoice PDF.';
         }
