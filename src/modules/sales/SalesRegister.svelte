@@ -407,19 +407,22 @@
         const encoder = new TextEncoder(); const chunks: Uint8Array[] = []; let offset = 0; const offsets: number[] = [0];
         const addText = (value: string) => { const bytes = encoder.encode(value); chunks.push(bytes); offset += bytes.length; };
         const addBytes = (bytes: Uint8Array) => { chunks.push(bytes); offset += bytes.length; };
-        addText('%PDF-1.4\\n%\\xE2\\xE3\\xCF\\xD3\\n');
-        const object = (id: number, body: string) => { offsets[id] = offset; addText(id + ' 0 obj\\n' + body + '\\nendobj\\n'); };
+        addText('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+        const object = (id: number, body: string) => { offsets[id] = offset; addText(id + ' 0 obj\n' + body + '\nendobj\n'); };
         object(1, '<< /Type /Catalog /Pages 2 0 R >>');
         object(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
         object(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pdfWidth + ' ' + pdfHeight + '] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>');
-        offsets[4] = offset; addText('4 0 obj\\n<< /Type /XObject /Subtype /Image /Width ' + canvas.width + ' /Height ' + canvas.height + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpegBytes.length + ' >>\\nstream\\n'); addBytes(jpegBytes); addText('\\nendstream\\nendobj\\n');
-        const stream = 'q\\n' + pdfWidth + ' 0 0 ' + pdfHeight + ' 0 0 cm\\n/Im0 Do\\nQ';
-        object(5, '<< /Length ' + encoder.encode(stream).length + ' >>\\nstream\\n' + stream + '\\nendstream');
-        const xrefOffset = offset; addText('xref\\n0 6\\n0000000000 65535 f \\n');
-        for (let id = 1; id <= 5; id++) addText(String(offsets[id]).padStart(10, '0') + ' 00000 n \\n');
-        addText('trailer\\n<< /Size 6 /Root 1 0 R >>\\nstartxref\\n' + xrefOffset + '\\n%%EOF');
-        const pdfParts = new Blob(chunks, { type: 'application/pdf' });
-        const fileName = ${JSON.stringify(safeInvoiceFileName)};
+        offsets[4] = offset; addText('4 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + canvas.width + ' /Height ' + canvas.height + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpegBytes.length + ' >>\nstream\n'); addBytes(jpegBytes); addText('\nendstream\nendobj\n');
+        const stream = 'q\n' + pdfWidth + ' 0 0 ' + pdfHeight + ' 0 0 cm\n/Im0 Do\nQ';
+        object(5, '<< /Length ' + encoder.encode(stream).length + ' >>\nstream\n' + stream + '\nendstream');
+        const xrefOffset = offset; addText('xref\n0 6\n0000000000 65535 f \n');
+        for (let id = 1; id <= 5; id++) addText(String(offsets[id]).padStart(10, '0') + ' 00000 n \n');
+        addText('trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xrefOffset + '\n%%EOF');
+        const pdfBytes = new Uint8Array(offset);
+        let pdfCursor = 0;
+        for (const chunk of chunks) { pdfBytes.set(chunk, pdfCursor); pdfCursor += chunk.length; }
+        const pdfParts = new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+        const fileName = safeInvoiceFileName;
         const file = new File([pdfParts], fileName, { type: 'application/pdf' });
         if (!forcePdfDownload && navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) { await navigator.share({ files: [file], title: 'Bill', text: message }); status.textContent = 'Choose WhatsApp in the share sheet to send the PDF bill.'; }
         else { const url = URL.createObjectURL(pdfParts); const link = preview.document.createElement('a'); link.href = url; link.download = fileName; link.click(); URL.revokeObjectURL(url); status.textContent = 'PDF downloaded. Attach it in the WhatsApp chat.'; }
