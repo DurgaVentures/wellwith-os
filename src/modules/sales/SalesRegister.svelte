@@ -461,7 +461,10 @@
       try {
         const blob = buildBillPdf(), file = new File([blob], safeInvoiceFileName, { type: 'application/pdf' });
         const shareNavigator = preview.navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
-        if (!forcePdfDownload && typeof shareNavigator.share === 'function' && shareNavigator.canShare?.({ files: [file] })) {
+        if (forcePdfDownload) {
+          downloadBillPdf(blob);
+          status.textContent = 'Invoice PDF downloaded.';
+        } else if (typeof shareNavigator.share === 'function' && shareNavigator.canShare?.({ files: [file] })) {
           await shareNavigator.share({ files: [file], title: 'Bill ' + sale.invoiceNo, text: message });
           status.textContent = 'Invoice PDF and message shared. Select WhatsApp in the share sheet and send.';
         } else {
