@@ -7,6 +7,7 @@
   type PaymentMode = 'Cash' | 'UPI' | 'Bank transfer' | 'Card' | 'Cheque';
   type Expense = {
     id: string; expenseNo: string; expenseDate: string; category: string; description: string;
+    businessUnit?: string; subcategory?: string; allocationType?: string; exhibitionId?: string; exhibitionName?: string; activityReference?: string;
     vendorName: string; vendorGstin: string; vendorStateCode: string; supplierInvoiceNo: string;
     amountEntered: number; amountIncludesGst: boolean; taxableAmount: number; gstRate: number;
     gstAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number;
@@ -14,23 +15,30 @@
     paymentReference: string; attachmentUrl: string; notes: string; status: string; reviewStatus: string; reviewNote: string; createdAt?: unknown;
   };
   type ExpenseForm = {
-    expenseDate: string; category: string; description: string; vendorName: string; vendorGstin: string;
+    expenseDate: string; businessUnit: string; category: string; subcategory: string; allocationType: string; exhibitionId: string; activityReference: string; description: string; vendorName: string; vendorGstin: string;
     vendorStateCode: string; supplierInvoiceNo: string; amountEntered: string; amountIncludesGst: boolean;
     gstRate: string; itcEligible: boolean; paymentMode: PaymentMode; paymentReference: string;
     attachmentUrl: string; notes: string;
   };
-  const categories = [
-    'Rent', 'Salaries & wages', 'Electricity', 'Internet & telephone', 'Marketing & advertising',
-    'Travel & conveyance', 'Fuel', 'Repairs & maintenance', 'Office supplies', 'Professional fees',
-    'Bank charges', 'Courier & delivery', 'Software & subscriptions', 'Food & staff welfare', 'Insurance', 'Other'
-  ];
+  const expenseTaxonomy: Record<string, { label: string; subcategories: string[] }[]> = {
+    store: [{label:'Premises & utilities',subcategories:['Shop rent','Electricity','Internet & telephone','Water & utilities']},{label:'People & handling',subcategories:['Staff salaries & wages','Store handling','Loading & unloading','Cleaning']},{label:'Operations',subcategories:['Consumables','Local transport','Repairs & maintenance','Other store expense']}],
+    online: [{label:'Shipping & returns',subcategories:['Courier / shipping','COD charges','RTO charges','Return / refund handling']},{label:'Order processing',subcategories:['Packaging material','Payment gateway fees','Marketplace fees','Other online expense']}],
+    exhibition: [{label:'Event & venue',subcategories:['Stall rent','Registration / participation fee','Electricity / venue charges','Promotional material']},{label:'Travel & logistics',subcategories:['Petrol / fuel','Intercity transport','Local transport','Parking & tolls','Loading & unloading','Local labour']},{label:'Team & stay',subcategories:['Food','Accommodation / stay','Other exhibition expense']}],
+    administration: [{label:'Professional & compliance',subcategories:['Accounting fees','Professional fees','Legal fees','GST / compliance']},{label:'Finance & systems',subcategories:['Bank charges','Software & subscriptions','Office supplies','Insurance']}],
+    general: [{label:'Shared overheads',subcategories:['Shared salaries','Shared utilities','Shared travel','General repairs','Insurance','Miscellaneous']}]
+  };
+  const businessUnits = [{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
+  const categories = [...new Set(Object.values(expenseTaxonomy).flatMap(groups => groups.map(g => g.label)))];
+  const subcategoriesFor = (unit: string, category: string) => expenseTaxonomy[unit]?.find(g => g.label === category)?.subcategories ?? [];
+  type ExhibitionOption = { id: string; eventName: string; startDate?: string; endDate?: string; status?: string };
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
   const emptyForm = (): ExpenseForm => ({
-    expenseDate: today(), category: 'Other', description: '', vendorName: '', vendorGstin: '',
+    expenseDate: today(), businessUnit: 'general', category: 'Shared overheads', subcategory: 'Miscellaneous', allocationType: 'shared', exhibitionId: '', activityReference: '', description: '', vendorName: '', vendorGstin: '',
     vendorStateCode: '', supplierInvoiceNo: '', amountEntered: '', amountIncludesGst: true,
     gstRate: '0', itcEligible: false, paymentMode: 'UPI', paymentReference: '', attachmentUrl: '', notes: ''
   });
   let expenses = $state<Expense[]>([]);
+  let exhibitionOptions = $state<ExhibitionOption[]>([]);
   let form = $state<ExpenseForm>(emptyForm());
   let loading = $state(true);
   let authorized = $state(false);
@@ -41,6 +49,8 @@
   let notice = $state('');
   let searchText = $state('');
   let categoryFilter = $state('all');
+  let businessUnitFilter = $state('all');
+  let allocationFilter = $state('all');
   let paymentFilter = $state('all');
   let fromDate = $state('');
   let toDate = $state('');
@@ -53,6 +63,8 @@
     const haystack = `${e.expenseNo} ${e.category} ${e.description} ${e.vendorName} ${e.vendorGstin} ${e.supplierInvoiceNo} ${e.paymentReference}`.toLowerCase();
     return (!searchText.trim() || haystack.includes(searchText.trim().toLowerCase()))
       && (categoryFilter === 'all' || e.category === categoryFilter)
+      && (businessUnitFilter === 'all' || (e.businessUnit ?? 'general') === businessUnitFilter)
+      && (allocationFilter === 'all' || (e.allocationType ?? 'shared') === allocationFilter)
       && (paymentFilter === 'all' || e.paymentMode === paymentFilter)
       && (!fromDate || e.expenseDate >= fromDate)
       && (!toDate || e.expenseDate <= toDate);
@@ -69,14 +81,16 @@
   const previewTotal = $derived(form.amountIncludesGst ? enteredAmount : enteredAmount + previewGst);
   const previewSameState = $derived((form.vendorStateCode || businessStateCode) === businessStateCode);
 
-  function clearFilters() { searchText = ''; categoryFilter = 'all'; paymentFilter = 'all'; fromDate = ''; toDate = ''; }
+  function clearFilters() { searchText = ''; categoryFilter = 'all'; businessUnitFilter = 'all'; allocationFilter = 'all'; paymentFilter = 'all'; fromDate = ''; toDate = ''; }
+  function changeBusinessUnit(value: string) { form.businessUnit=value; const first=expenseTaxonomy[value]?.[0]; form.category=first?.label??''; form.subcategory=first?.subcategories[0]??''; form.exhibitionId=''; form.allocationType=value==='general'?'shared':'direct'; }
+  function changeExpenseCategory(value: string) { form.category=value; form.subcategory=subcategoriesFor(form.businessUnit,value)[0]??''; }
   function openForm() { form = emptyForm(); showForm = true; error = ''; notice = ''; }
   function fmtDate(v: string) { if (!v) return '—'; const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-IN'); }
   function escapeCsv(v: unknown) { return `"${String(v ?? '').replace(/"/g, '""')}"`; }
   function exportCsv() {
     const rows = [
-      ['Expense No', 'Date', 'Category', 'Description', 'Payee', 'Vendor GSTIN', 'Invoice Ref', 'Taxable', 'GST Rate', 'GST', 'ITC Eligible', 'ITC Amount', 'Total', 'Payment Mode', 'Payment Ref'],
-      ...visibleExpenses.map(e => [e.expenseNo, e.expenseDate, e.category, e.description, e.vendorName, e.vendorGstin, e.supplierInvoiceNo, e.taxableAmount, e.gstRate, e.gstAmount, e.itcEligible ? 'Yes' : 'No', e.itcAmount, e.totalAmount, e.paymentMode, e.paymentReference])
+      ['Expense No', 'Date', 'Business Activity', 'Category', 'Subcategory', 'Allocation', 'Exhibition', 'Activity Ref', 'Description', 'Payee', 'Vendor GSTIN', 'Invoice Ref', 'Taxable', 'GST Rate', 'GST', 'ITC Eligible', 'ITC Amount', 'Total', 'Payment Mode', 'Payment Ref'],
+      ...visibleExpenses.map(e => [e.expenseNo, e.expenseDate, e.businessUnit ?? 'general', e.category, e.subcategory ?? 'Legacy / unclassified', e.allocationType ?? 'shared', e.exhibitionName ?? '', e.activityReference ?? '', e.description, e.vendorName, e.vendorGstin, e.supplierInvoiceNo, e.taxableAmount, e.gstRate, e.gstAmount, e.itcEligible ? 'Yes' : 'No', e.itcAmount, e.totalAmount, e.paymentMode, e.paymentReference])
     ];
     const csv = rows.map(row => row.map(escapeCsv).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
@@ -99,7 +113,7 @@
         const v = d.data();
         return {
           id: d.id, expenseNo: String(v.expenseNo ?? d.id), expenseDate: String(v.expenseDate ?? ''),
-          category: String(v.category ?? 'Other'), description: String(v.description ?? ''), vendorName: String(v.vendorName ?? ''),
+          category: String(v.category ?? 'Other'), businessUnit: String(v.businessUnit ?? 'general'), subcategory: String(v.subcategory ?? 'Legacy / unclassified'), allocationType: String(v.allocationType ?? 'shared'), exhibitionId: String(v.exhibitionId ?? ''), exhibitionName: String(v.exhibitionName ?? ''), activityReference: String(v.activityReference ?? ''), description: String(v.description ?? ''), vendorName: String(v.vendorName ?? ''),
           vendorGstin: String(v.vendorGstin ?? ''), vendorStateCode: String(v.vendorStateCode ?? ''), supplierInvoiceNo: String(v.supplierInvoiceNo ?? ''),
           amountEntered: num(v.amountEntered), amountIncludesGst: Boolean(v.amountIncludesGst), taxableAmount: num(v.taxableAmount), gstRate: num(v.gstRate),
           gstAmount: num(v.gstAmount), cgstAmount: num(v.cgstAmount), sgstAmount: num(v.sgstAmount), igstAmount: num(v.igstAmount),
@@ -111,6 +125,7 @@
         businessStateCode = String(settings.data().stateCode ?? '29');
         businessStateName = String(settings.data().stateName ?? 'Karnataka');
       }
+      try { const eventSnapshot = await getDocs(collection(db, 'exhibitionEvents')); exhibitionOptions = eventSnapshot.docs.map(d => ({id:d.id,eventName:String(d.data().eventName??d.id),startDate:String(d.data().startDate??''),endDate:String(d.data().endDate??''),status:String(d.data().status??'')})).sort((a,b)=>b.startDate.localeCompare(a.startDate)); } catch { exhibitionOptions=[]; }
     } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load expenses.'; }
     finally { loading = false; }
   }
@@ -121,6 +136,8 @@
     if (!form.description.trim()) { error = 'Enter an expense description.'; return; }
     if (enteredAmount <= 0) { error = 'Enter an amount greater than zero.'; return; }
     if (!form.expenseDate) { error = 'Select the expense date.'; return; }
+    if (!form.businessUnit || !form.category || !form.subcategory) { error='Select business activity, category and subcategory.'; return; }
+    if (form.businessUnit==='exhibition' && form.allocationType==='direct' && !form.exhibitionId) { error='Select the exhibition linked to this direct expense.'; return; }
     if (![0, 5, 12, 18, 28].includes(rate)) { error = 'GST rate must be 0%, 5%, 12%, 18% or 28%.'; return; }
     const gstin = form.vendorGstin.trim().toUpperCase();
     if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) { error = 'Enter a valid-format 15-character vendor GSTIN.'; return; }
@@ -139,8 +156,10 @@
     try {
       const dateCode = form.expenseDate.replace(/-/g, '');
       const expenseNo = `EXP-${dateCode}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+      const selectedExhibition = exhibitionOptions.find(e => e.id === form.exhibitionId);
       await addDoc(collection(db, 'expenses'), {
-        expenseNo, expenseDate: form.expenseDate, category: form.category, description: form.description.trim(),
+        expenseNo, expenseDate: form.expenseDate, businessUnit: form.businessUnit, category: form.category, subcategory: form.subcategory, allocationType: form.allocationType,
+        exhibitionId: form.businessUnit==='exhibition' && form.allocationType==='direct' ? form.exhibitionId : '', exhibitionName: selectedExhibition?.eventName ?? '', activityReference: form.activityReference.trim(), description: form.description.trim(),
         vendorName: form.vendorName.trim(), vendorGstin: gstin, vendorStateCode: form.vendorStateCode.trim(),
         supplierInvoiceNo: form.supplierInvoiceNo.trim(), amountEntered: enteredAmount, amountIncludesGst: form.amountIncludesGst,
         taxableAmount: Number(taxable.toFixed(2)), gstRate: rate, gstAmount: Number(gst.toFixed(2)),
@@ -187,7 +206,12 @@
   <div class="panel-title"><div><h2>Record business expense</h2><p>Only record expenses actually incurred and paid. Supplier inventory purchases belong in Purchases.</p></div><button class="text-button" onclick={()=>showForm=false}>Close</button></div>
   <div class="form-grid">
     <label>Expense date *<input type="date" bind:value={form.expenseDate}/></label>
-    <label>Category *<select bind:value={form.category}>{#each categories as c}<option value={c}>{c}</option>{/each}</select></label>
+    <label>Business activity *<select value={form.businessUnit} onchange={(e)=>changeBusinessUnit(e.currentTarget.value)}>{#each businessUnits as unit}<option value={unit.value}>{unit.label}</option>{/each}</select></label>
+    <label>Expense category *<select value={form.category} onchange={(e)=>changeExpenseCategory(e.currentTarget.value)}>{#each (expenseTaxonomy[form.businessUnit] ?? []) as group}<option value={group.label}>{group.label}</option>{/each}</select></label>
+    <label>Subcategory *<select bind:value={form.subcategory}>{#each subcategoriesFor(form.businessUnit,form.category) as sub}<option value={sub}>{sub}</option>{/each}</select></label>
+    <label>Cost allocation *<select bind:value={form.allocationType}><option value='direct'>Direct expense</option><option value='shared'>Shared overhead</option></select></label>
+    {#if form.businessUnit==='exhibition' && form.allocationType==='direct'}<label>Link exhibition event *<select bind:value={form.exhibitionId}><option value=''>Select exhibition</option>{#each exhibitionOptions as event}<option value={event.id}>{event.eventName}{event.startDate ? ' · '+event.startDate : ''}</option>{/each}</select></label>{/if}
+    {#if form.businessUnit==='online'}<label>Order / shipment reference<input bind:value={form.activityReference} placeholder='Optional order, COD or RTO reference'/></label>{/if}
     <label class="wide">Description *<input bind:value={form.description} placeholder="e.g. November shop rent"/></label>
     <label>Paid to / vendor<input bind:value={form.vendorName} placeholder="Landlord / service provider"/></label>
     <label>Vendor GSTIN<input bind:value={form.vendorGstin} maxlength="15" placeholder="Optional GSTIN"/></label>
@@ -208,10 +232,10 @@
 {/if}
 <div class="panel register-panel">
   <div class="panel-title"><div><h2>Expense register</h2><p>Recorded expenses with external document references and manager-review status.</p></div><button class="secondary" onclick={exportCsv} disabled={!visibleExpenses.length}>Export CSV</button></div>
-  <div class="filters"><input bind:value={searchText} placeholder="Search expense, payee, invoice or reference…"/><select bind:value={categoryFilter}><option value="all">All categories</option>{#each categories as c}<option value={c}>{c}</option>{/each}</select><select bind:value={paymentFilter}><option value="all">All payment modes</option><option>Cash</option><option>UPI</option><option>Bank transfer</option><option>Card</option><option>Cheque</option></select></div>
+  <div class="filters"><input bind:value={searchText} placeholder="Search expense, payee, invoice or reference…"/><select bind:value={businessUnitFilter}><option value='all'>All business activities</option>{#each businessUnits as unit}<option value={unit.value}>{unit.label}</option>{/each}</select><select bind:value={categoryFilter}><option value='all'>All categories</option>{#each categories as c}<option value={c}>{c}</option>{/each}</select><select bind:value={allocationFilter}><option value='all'>All allocations</option><option value='direct'>Direct</option><option value='shared'>Shared</option></select><select bind:value={paymentFilter}><option value="all">All payment modes</option><option>Cash</option><option>UPI</option><option>Bank transfer</option><option>Card</option><option>Cheque</option></select></div>
   <div class="filters date-filters"><label>From<input type="date" bind:value={fromDate}/></label><label>To<input type="date" bind:value={toDate}/></label><button class="text-button" onclick={clearFilters}>Clear filters</button><div class="filtered-total">Filtered: <b>{money(totalVisible)}</b></div></div>
-  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Expense / Description</th><th>Category</th><th>Paid to</th><th>Taxable</th><th>GST</th><th>ITC</th><th>Total</th><th>Payment</th><th>Document reference / review</th></tr></thead><tbody>
-    {#each visibleExpenses as e (e.id)}<tr><td>{fmtDate(e.expenseDate)}</td><td><b>{e.expenseNo}</b><small>{e.description}</small>{#if e.supplierInvoiceNo}<small>Ref: {e.supplierInvoiceNo}</small>{/if}</td><td>{e.category}</td><td>{e.vendorName||'—'}{#if e.vendorGstin}<small>{e.vendorGstin}</small>{/if}</td><td>{money(e.taxableAmount)}</td><td>{money(e.gstAmount)}<small>{e.gstRate}%</small></td><td>{e.itcEligible?money(e.itcAmount):'—'}</td><td class="amount">{money(e.totalAmount)}</td><td>{e.paymentMode}{#if e.paymentReference}<small>{e.paymentReference}</small>{/if}</td><td><b>{e.reviewStatus.replaceAll('_',' ')}</b>{#if e.attachmentUrl}<small><a href={e.attachmentUrl} target="_blank" rel="noreferrer">Open external document reference</a></small>{:else}<small>{e.supplierInvoiceNo||e.paymentReference||'No document reference recorded'}</small>{/if}{#if canReview && e.reviewStatus !== 'approved' && ['pending_review','awaiting_document','legacy_unreviewed'].includes(e.reviewStatus)}<div class="review-actions"><button class="text-button" onclick={()=>void reviewExpense(e,'approved')}>Approve</button><button class="text-button reject" onclick={()=>void reviewExpense(e,'rejected')}>Reject</button></div>{/if}{#if e.reviewNote}<small>Note: {e.reviewNote}</small>{/if}</td></tr>
+  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Expense / Description</th><th>Activity / category</th><th>Subcategory</th><th>Paid to</th><th>Taxable</th><th>GST</th><th>ITC</th><th>Total</th><th>Payment</th><th>Document reference / review</th></tr></thead><tbody>
+    {#each visibleExpenses as e (e.id)}<tr><td>{fmtDate(e.expenseDate)}</td><td><b>{e.expenseNo}</b><small>{e.description}</small>{#if e.supplierInvoiceNo}<small>Ref: {e.supplierInvoiceNo}</small>{/if}</td><td>{businessUnits.find(u=>u.value===(e.businessUnit??'general'))?.label ?? 'General'}<small>{e.category} · {e.allocationType ?? 'shared'}</small>{#if e.exhibitionName}<small>{e.exhibitionName}</small>{/if}</td><td>{e.subcategory ?? 'Legacy / unclassified'}</td><td>{e.vendorName||'—'}{#if e.vendorGstin}<small>{e.vendorGstin}</small>{/if}</td><td>{money(e.taxableAmount)}</td><td>{money(e.gstAmount)}<small>{e.gstRate}%</small></td><td>{e.itcEligible?money(e.itcAmount):'—'}</td><td class="amount">{money(e.totalAmount)}</td><td>{e.paymentMode}{#if e.paymentReference}<small>{e.paymentReference}</small>{/if}</td><td><b>{e.reviewStatus.replaceAll('_',' ')}</b>{#if e.attachmentUrl}<small><a href={e.attachmentUrl} target="_blank" rel="noreferrer">Open external document reference</a></small>{:else}<small>{e.supplierInvoiceNo||e.paymentReference||'No document reference recorded'}</small>{/if}{#if canReview && e.reviewStatus !== 'approved' && ['pending_review','awaiting_document','legacy_unreviewed'].includes(e.reviewStatus)}<div class="review-actions"><button class="text-button" onclick={()=>void reviewExpense(e,'approved')}>Approve</button><button class="text-button reject" onclick={()=>void reviewExpense(e,'rejected')}>Reject</button></div>{/if}{#if e.reviewNote}<small>Note: {e.reviewNote}</small>{/if}</td></tr>
     {:else}<tr><td colspan="10" class="empty-cell">No expense records match these filters.</td></tr>{/each}
   </tbody></table></div>
 </div>
