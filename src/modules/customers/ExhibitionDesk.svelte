@@ -115,11 +115,6 @@
           throw new Error('A customer record already exists under the canonical mobile ID but could not be matched safely. Please review this number in Customer CRM before continuing.');
         }
         await setDoc(customerRef, { name, mobile, mobileNormalized: mobile, type: 'retail', acquisitionChannel: 'exhibition', acquisitionSource: 'exhibition', acquisitionEventId: exhibition.id, acquisitionEventName: exhibition.eventName, acquisitionEventCity: exhibition.city, email: '', gstin: '', billingAddress: '', shippingAddress: '', city: '', state: '', stateCode: '', pincode: '', notes: 'Created from Exhibition Desk.', status: 'active', source: 'exhibition', createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid });
-      } else {
-        const matchedCustomer = matchingCustomers.get(customerId)!;
-        if (!String(matchedCustomer.data().mobileNormalized ?? '').trim()) {
-          await updateDoc(doc(db!, 'customers', customerId), { mobileNormalized: mobile, updatedAt: now, updatedBy: uid });
-        }
       }
       // Keep one CRM follow-up per visitor per exhibition, not per staff member.
       const leadId = `exhibition_${exhibition.id}_${mobile}`;
