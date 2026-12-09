@@ -105,9 +105,10 @@
       if (matchingCustomers.size > 1) {
         throw new Error('More than one customer record matches this mobile number. No record was changed. Ask a manager to resolve the duplicate customer records in Customer CRM before capturing this visitor.');
       }
+      const isNewCustomer = matchingCustomers.size === 0;
       if (matchingCustomers.size === 1) customerId = [...matchingCustomers.keys()][0];
       const now = serverTimestamp();
-      if (!customerId) {
+      if (isNewCustomer) {
         customerId = `mobile_${mobile}`;
         const customerRef = doc(db!, 'customers', customerId);
         const canonicalCustomer = await getDoc(customerRef);
@@ -116,20 +117,25 @@
         }
         await setDoc(customerRef, { name, mobile, mobileNormalized: mobile, type: 'retail', acquisitionChannel: 'exhibition', acquisitionSource: 'exhibition', acquisitionEventId: exhibition.id, acquisitionEventName: exhibition.eventName, acquisitionEventCity: exhibition.city, email: '', gstin: '', billingAddress: '', shippingAddress: '', city: '', state: '', stateCode: '', pincode: '', notes: 'Created from Exhibition Desk.', status: 'active', source: 'exhibition', createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid });
       }
-      // Keep one CRM follow-up per visitor per exhibition, not per staff member.
-      const leadId = `exhibition_${exhibition.id}_${mobile}`;
-      const leadRef = doc(db!, 'leads', leadId);
-      const existingLead = await getDoc(leadRef);
-      if (existingLead.exists() && String(existingLead.data().customerId ?? '') !== customerId) {
-        throw new Error('An exhibition lead already exists for this number but is linked to a different customer record. No lead was overwritten; ask a manager to reconcile the duplicate.');
-      }
-      if (!existingLead.exists()) {
-        const leadNo = `EXH-${mobile.slice(-4)}-${exhibition.id.slice(-6)}-${Date.now().toString(36).toUpperCase()}`;
-        await setDoc(leadRef, { leadNo, name, mobile, alternateMobile: '', email: '', address: '', city: '', state: '', pincode: '', postOffice: '', customerType: 'retail', interest: form.interestedProducts.map(id => products.find(p => p.id === id)?.name).filter(Boolean).join(', '), source: 'Exhibition', stage: 'new', priority: 'normal', assignedTo: auth!.currentUser!.displayName || '', assignedToUid: uid, followUpDate: '', estimatedValue: 0, notes: [exhibition.eventName, exhibition.venue, exhibition.city, form.notes.trim()].filter(Boolean).join(' · '), customerId, lostReason: '', campaignId: '', campaignCode: '', campaignName: '', utmSource: '', utmMedium: '', utmCampaign: '', utmContent: '', utmTerm: '', createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid });
+      // First-time visitors enter CRM once. Returning customers go straight to reorder billing.
+      let leadId = '';
+      if (isNewCustomer) {
+        leadId = `exhibition_${exhibition.id}_${mobile}`;
+        const leadRef = doc(db!, 'leads', leadId);
+        const existingLead = await getDoc(leadRef);
+        if (existingLead.exists() && String(existingLead.data().customerId ?? '') !== customerId) {
+          throw new Error('An exhibition lead already exists for this number but is linked to a different customer record. No lead was overwritten; ask a manager to reconcile the duplicate.');
+        }
+        if (!existingLead.exists()) {
+          const leadNo = `EXH-${mobile.slice(-4)}-${exhibition.id.slice(-6)}-${Date.now().toString(36).toUpperCase()}`;
+          await setDoc(leadRef, { leadNo, name, mobile, alternateMobile: '', email: '', address: '', city: '', state: '', pincode: '', postOffice: '', customerType: 'retail', interest: form.interestedProducts.map(id => products.find(p => p.id === id)?.name).filter(Boolean).join(', '), source: 'Exhibition', stage: 'new', priority: 'normal', assignedTo: auth!.currentUser!.displayName || '', assignedToUid: uid, followUpDate: '', estimatedValue: 0, notes: [exhibition.eventName, exhibition.venue, exhibition.city, form.notes.trim()].filter(Boolean).join(' · '), customerId, lostReason: '', campaignId: '', campaignCode: '', campaignName: '', utmSource: '', utmMedium: '', utmCampaign: '', utmContent: '', utmTerm: '', createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid });
+        }
       }
       const productNames = form.interestedProducts.map(id => products.find(p => p.id === id)?.name).filter(Boolean);
       await addDoc(collection(db!, 'exhibitionCaptures'), { customerId, customerName: name, mobile, mobileNormalized: mobile, crmLeadId: leadId, exhibitionId: exhibition.id, exhibitionName: exhibition.eventName, exhibitionLocation: `${exhibition.venue}, ${exhibition.city}`, exhibitionStartDate: exhibition.startDate, exhibitionEndDate: exhibition.endDate, interestedProductIds: form.interestedProducts, interestedProducts: productNames, notes: form.notes.trim(), whatsappConsent: form.whatsappConsent, whatsappConsentCapturedAt: form.whatsappConsent ? now : null, createdAt: now, createdBy: uid });
-      savedCount += 1; notice = `Customer saved to Customer Master and CRM under ${exhibition.eventName}. ${form.whatsappConsent ? 'WhatsApp consent recorded for this capture.' : 'No WhatsApp consent recorded.'}`;
+      savedCount += 1; notice = isNewCustomer
+        ? `New customer saved to Customer Master and CRM under ${exhibition.eventName}. ${form.whatsappConsent ? 'WhatsApp consent recorded for this capture.' : 'No WhatsApp consent recorded.'}`
+        : `Returning customer found. Reusing the existing customer profile for ${exhibition.eventName}; no new CRM lead was created.`;
       if (startBilling) window.dispatchEvent(new CustomEvent('wellwith:crm-immediate-bill', { detail: { customerId, name, mobile, source: 'Exhibition', customerType: 'retail', exhibitionId: exhibition.id, exhibitionName: exhibition.eventName } }));
       form = blank(); await loadRecent();
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to save customer capture.'; }
