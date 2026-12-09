@@ -38,6 +38,8 @@
   let deletingInvoice = $state(false);
   let deleteError = $state('');
   let deleteNotice = $state('');
+  let billWhatsappMobile = $state('');
+  let invoiceSettings = $state({ legalName: 'DURGA VENTURES', gstin: '29ABAFD3264A1ZV', address: 'SHOP NO 6, KADRI MALLIKATTA MARKET COMPLEX, BESIDE LIONS CLUB, KADRI, MANGALURU 575002', phone: '', stateCode: '29', stateName: 'Karnataka', invoiceFooter: 'Thank you for your business!' });
   let selectedTransferIds = $state<string[]>([]);
   let showTransferModal = $state(false);
   let transferringInvoices = $state(false);
@@ -295,10 +297,14 @@
       const role = String(profile.data().role ?? '').trim().toLowerCase();
       canEditInvoices = ['super_admin', 'owner', 'manager'].includes(role);
       canDeleteInvoices = role === 'super_admin';
-      const snapshot = await Promise.race([
-        getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'desc'), limit(500))),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Sales Register is taking too long to connect to Firestore. Check your internet connection and Firestore status, then press Refresh.')), 15000))
+      const [snapshot, invoiceConfig] = await Promise.all([
+        Promise.race([
+          getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'desc'), limit(500))),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Sales Register is taking too long to connect to Firestore. Check your internet connection and Firestore status, then press Refresh.')), 15000))
+        ]),
+        getDoc(doc(db, 'businessSettings', 'invoice'))
       ]);
+      if (invoiceConfig.exists()) invoiceSettings = { ...invoiceSettings, ...invoiceConfig.data() } as typeof invoiceSettings;
       sales = snapshot.docs.map(d => {
         const v = d.data();
         const items = Array.isArray(v.items) ? v.items.map((item: Record<string, unknown>) => ({
@@ -330,6 +336,48 @@
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to load sales records.';
     } finally { loading = false; }
+  }
+
+
+  function escapeBillHtml(value: unknown) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch] || ch));
+  }
+  function prepareBillForWhatsApp() {
+    const sale = selectedSale;
+    if (!sale || sale.status !== 'completed') { error = 'Only completed sales can be shared as a bill.'; return; }
+    const mobile = normalizeIndianMobile(billWhatsappMobile || sale.customerMobile || '');
+    if (mobile.length !== 10) { error = 'Enter a valid 10-digit Indian mobile number for WhatsApp.'; return; }
+    billWhatsappMobile = mobile;
+    const sameState = String(sale.customerStateCode || invoiceSettings.stateCode || '29') === String(invoiceSettings.stateCode || '29');
+    const rows = sale.items.map((item, index) => {
+      const snap = item.gstSnapshot || {};
+      const gross = Number(snap.grossValue ?? item.lineTotal ?? (Number(item.quantity || 0) * Number(item.unitPrice || 0)));
+      const rate = Number(item.gstRate || 0);
+      const taxable = Number(snap.taxableValue ?? (rate > 0 ? gross / (1 + rate / 100) : gross));
+      const tax = Number(snap.totalTax ?? (gross - taxable));
+      const cgst = Number(snap.cgst ?? (sameState ? tax / 2 : 0));
+      const sgst = Number(snap.sgst ?? (sameState ? tax / 2 : 0));
+      const igst = Number(snap.igst ?? (!sameState ? tax : 0));
+      return { index: index + 1, name: item.productName || 'Item', sku: item.sku || '', hsn: String((snap as Record<string, unknown>).hsn ?? ''), qty: Number(item.quantity || 0), unit: item.unit || '', rate: Number(item.unitPrice || 0), gst: rate, taxable, cgst, sgst, igst, gross };
+    });
+    const fmt = (n: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 }).format(Number.isFinite(n) ? n : 0);
+    const taxableTotal = rows.reduce((n, r) => n + r.taxable, 0);
+    const cgstTotal = rows.reduce((n, r) => n + r.cgst, 0);
+    const sgstTotal = rows.reduce((n, r) => n + r.sgst, 0);
+    const igstTotal = rows.reduce((n, r) => n + r.igst, 0);
+    const total = rows.reduce((n, r) => n + r.gross, 0);
+    const title = sale.channel === 'exhibition' ? 'GST TAX INVOICE' : 'SALE INVOICE';
+    const date = sale.saleDate || displayDate(sale);
+    const message = 'Hello ' + (sale.customerName || 'Customer') + ', thank you for shopping with Wellwith. Please find your bill ' + sale.invoiceNo + '.';
+    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeBillHtml(title)} - ${escapeBillHtml(sale.invoiceNo)}</title><style>
+      *{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#202820;margin:0;padding:22px;background:#f4f6f3}.toolbar{max-width:900px;margin:0 auto 14px;display:flex;gap:8px;flex-wrap:wrap}.toolbar button,.toolbar a{border:0;border-radius:7px;padding:11px 14px;background:#315d45;color:#fff;font-weight:700;text-decoration:none;font-size:13px;cursor:pointer}.paper{max-width:900px;margin:auto;background:#fff;padding:28px;border:1px solid #e3e8e2}.head{display:flex;justify-content:space-between;gap:18px;border-bottom:2px solid #315d45;padding-bottom:14px}.head h1{font-size:20px;margin:0 0 7px}.head p,.meta p{font-size:11px;line-height:1.5;margin:3px 0}.title{font-size:18px;font-weight:800;white-space:nowrap}.meta{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:18px 0}.meta b{display:block;font-size:11px;margin:3px 0}.items{width:100%;border-collapse:collapse;font-size:10px}.items th{text-align:left;background:#f0f4ef;padding:9px 6px}.items td{padding:9px 6px;border-bottom:1px solid #e7ebe6}.totals{width:min(330px,100%);margin:16px 0 16px auto}.totals div{display:flex;justify-content:space-between;padding:5px 0;font-size:11px}.grand{border-top:1px solid #315d45;margin-top:6px;padding-top:10px!important;font-size:14px!important;font-weight:800}.foot{display:flex;justify-content:space-between;border-top:1px solid #e1e7e0;padding-top:12px;font-size:10px}.muted{color:#68756b}@media(max-width:600px){body{padding:8px}.paper{padding:14px;overflow:auto}.items{min-width:620px}.head{gap:8px}.title{font-size:14px}}@media print{@page{size:A4;margin:12mm}body{padding:0;background:#fff}.toolbar{display:none}.paper{border:0;padding:0;max-width:none}.head,.meta,.items,.totals,.foot{break-inside:avoid}}
+      </style></head><body><div class="toolbar"><button onclick="window.print()">Print / Save as PDF</button><a href="https://wa.me/91${mobile}?text=${encodeURIComponent(message)}" target="_blank" rel="noopener">Open WhatsApp chat</a></div><main class="paper"><header class="head"><div><h1>${escapeBillHtml(invoiceSettings.legalName)}</h1><p>${escapeBillHtml(invoiceSettings.address)}</p><p>GSTIN: ${escapeBillHtml(invoiceSettings.gstin)} ${invoiceSettings.phone ? ' · Phone: ' + escapeBillHtml(invoiceSettings.phone) : ''}</p></div><div class="title">${title}</div></header><section class="meta"><div><b>Invoice No.</b><p>${escapeBillHtml(sale.invoiceNo)}</p><b>Invoice date</b><p>${escapeBillHtml(date)}</p><b>Sales channel</b><p>${escapeBillHtml(sale.channel.toUpperCase())}</p></div><div><b>Bill to</b><p>${escapeBillHtml(sale.customerName || 'Customer')}</p><p>${escapeBillHtml(sale.customerAddress || '')}</p><p>Mobile: ${escapeBillHtml(sale.customerMobile || mobile)}</p>${sale.customerGstin ? '<p>GSTIN: ' + escapeBillHtml(sale.customerGstin) + '</p>' : ''}<b>Place of supply</b><p>${escapeBillHtml(sale.customerState || invoiceSettings.stateName)} (${escapeBillHtml(sale.customerStateCode || invoiceSettings.stateCode)})</p></div></section><table class="items"><thead><tr><th>#</th><th>Product</th><th>HSN</th><th>Qty</th><th>Rate</th><th>GST</th><th>Taxable</th><th>Total</th></tr></thead><tbody>${rows.map(r => '<tr><td>'+r.index+'</td><td>'+escapeBillHtml(r.name)+'<br><span class="muted">'+escapeBillHtml(r.sku)+'</span></td><td>'+escapeBillHtml(r.hsn || '—')+'</td><td>'+r.qty+' '+escapeBillHtml(r.unit)+'</td><td>'+fmt(r.rate)+'</td><td>'+r.gst+'%</td><td>'+fmt(r.taxable)+'</td><td>'+fmt(r.gross)+'</td></tr>').join('')}</tbody></table><section class="totals"><div><span>Taxable value</span><b>${fmt(taxableTotal)}</b></div>${sameState ? '<div><span>CGST</span><b>'+fmt(cgstTotal)+'</b></div><div><span>SGST</span><b>'+fmt(sgstTotal)+'</b></div>' : '<div><span>IGST</span><b>'+fmt(igstTotal)+'</b></div>'}<div class="grand"><span>Invoice total</span><b>${fmt(total)}</b></div></section><footer class="foot"><div><p>Payment mode: ${escapeBillHtml(sale.paymentMode)}</p><p>${escapeBillHtml(invoiceSettings.invoiceFooter || 'Thank you for your business!')}</p></div><div style="text-align:right">For ${escapeBillHtml(invoiceSettings.legalName)}<br><br>Authorised Signatory</div></footer></main></body></html>`;
+    const preview = window.open('', '_blank');
+    if (!preview) { error = 'Your browser blocked the bill preview. Allow pop-ups for WELLWITH OS and try again.'; return; }
+    preview.document.open();
+    preview.document.write(html);
+    preview.document.close();
+    error = '';
   }
 
   function openDetails(sale: Sale) { selectedSale = sale; showDetails = true; }
@@ -569,6 +617,7 @@
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
     <dialog class="sr-drawer" open aria-label="Sale details">
       <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button" onclick={closeDetails}>Close</button></div>
+      <div class="invoice-edit-toolbar bill-share-toolbar"><label>WhatsApp number<input inputmode="numeric" maxlength="10" placeholder="10-digit mobile number" bind:value={billWhatsappMobile} value={billWhatsappMobile || selectedSale.customerMobile}/></label><button class="invoice-edit-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>Prepare bill & WhatsApp</button></div>
       {#if canEditInvoices || (canDeleteInvoices && selectedSale.status === 'completed')}<div class="invoice-edit-toolbar">{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>{/if}
       <div class="drawer-meta"><div><span>Customer</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Mobile</span><strong>{selectedSale.customerMobile || '—'}</strong></div><div><span>Channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Payment</span><strong>{selectedSale.paymentMode}</strong></div><div><span>Status</span><strong>{selectedSale.status}</strong></div></div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
