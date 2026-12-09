@@ -6,7 +6,7 @@
   import { normalizeIndianMobile } from '../../services/customerIdentity';
 
   type SaleItem = {
-    productId?: string; sku?: string; productName?: string; unit?: string;
+    productId?: string; sku?: string; productName?: string; unit?: string; hsn?: string;
     quantity?: number; unitPrice?: number; masterUnitPrice?: number; lineTotal?: number; gstRate?: number; gstSnapshot?: Record<string, unknown>; isFree?: boolean; lineType?: string; saleUnit?: string; stockQuantity?: number; piecesPerPack?: number;
   };
   let { onEditInvoiceInPos = () => {} }: { onEditInvoiceInPos?: (sale: Sale) => void } = $props();
@@ -309,7 +309,7 @@
         const v = d.data();
         const items = Array.isArray(v.items) ? v.items.map((item: Record<string, unknown>) => ({
           productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
-          productName: String(item.productName ?? ''), unit: String(item.unit ?? 'pcs'),
+          productName: String(item.productName ?? ''), unit: String(item.unit ?? 'pcs'), hsn: String(item.hsn ?? ''),
           quantity: Number(item.quantity ?? 0), unitPrice: Number(item.unitPrice ?? 0),
           lineTotal: Number(item.lineTotal ?? 0), gstRate: Number(item.gstRate ?? 0),
           masterUnitPrice: Number(item.masterUnitPrice ?? item.unitPrice ?? 0),
@@ -355,10 +355,12 @@
       const rate = Number(item.gstRate || 0);
       const taxable = Number(snap.taxableValue ?? (rate > 0 ? gross / (1 + rate / 100) : gross));
       const tax = Number(snap.totalTax ?? (gross - taxable));
-      const cgst = Number(snap.cgst ?? (sameState ? tax / 2 : 0));
-      const sgst = Number(snap.sgst ?? (sameState ? tax / 2 : 0));
-      const igst = Number(snap.igst ?? (!sameState ? tax : 0));
-      return { index: index + 1, name: item.productName || 'Item', sku: item.sku || '', hsn: String((snap as Record<string, unknown>).hsn ?? ''), qty: Number(item.quantity || 0), unit: item.unit || '', rate: Number(item.unitPrice || 0), gst: rate, taxable, cgst, sgst, igst, gross };
+      const taxType = String(snap.taxType ?? '');
+      const isIgst = taxType === 'igst' || (!taxType && !sameState);
+      const cgst = Number(snap.cgst ?? (!isIgst ? tax / 2 : 0));
+      const sgst = Number(snap.sgst ?? (!isIgst ? tax / 2 : 0));
+      const igst = Number(snap.igst ?? (isIgst ? tax : 0));
+      return { index: index + 1, name: item.productName || 'Item', sku: item.sku || '', hsn: item.hsn || String(snap.hsn ?? ''), qty: Number(item.quantity || 0), unit: item.unit || '', rate: Number(item.unitPrice || 0), gst: rate, taxable, cgst, sgst, igst, gross };
     });
     const fmt = (n: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 }).format(Number.isFinite(n) ? n : 0);
     const taxableTotal = rows.reduce((n, r) => n + r.taxable, 0);
