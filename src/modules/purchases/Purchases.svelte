@@ -182,6 +182,9 @@
     const notes=invoiceEditDraft.notes.trim();
     const reason=invoiceEditDraft.reason.trim();
     if(!supplierInvoiceNo||supplierInvoiceNo.length>120){error='Enter a supplier invoice number (maximum 120 characters).';return;}
+    const normalizedInvoiceNo=normalizeSupplierInvoiceNo(supplierInvoiceNo);
+    if(!normalizedInvoiceNo){error='Enter a valid supplier invoice number containing letters or numbers.';return;}
+    if(invoices.some(inv=>inv.id!==selectedInvoice.id&&inv.supplierId===selectedInvoice.supplierId&&normalizeSupplierInvoiceNo(inv.supplierInvoiceNo)===normalizedInvoiceNo)){error='Duplicate supplier invoice number: this supplier already has another invoice with the same number. Formatting differences such as spaces, slashes and hyphens are ignored.';return;}
     if(!/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)||!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)){error='Enter valid invoice and due dates.';return;}
     if(reason.length<5||reason.length>500){error='Enter a correction reason between 5 and 500 characters.';return;}
     if(notes.length>2000){error='Notes cannot exceed 2,000 characters.';return;}
