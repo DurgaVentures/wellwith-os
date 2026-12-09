@@ -302,9 +302,9 @@
           getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'desc'), limit(500))),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Sales Register is taking too long to connect to Firestore. Check your internet connection and Firestore status, then press Refresh.')), 15000))
         ]),
-        getDoc(doc(db, 'businessSettings', 'invoice'))
+        getDoc(doc(db, 'businessSettings', 'invoice')).catch(() => null)
       ]);
-      if (invoiceConfig.exists()) invoiceSettings = { ...invoiceSettings, ...invoiceConfig.data() } as typeof invoiceSettings;
+      if (invoiceConfig?.exists()) invoiceSettings = { ...invoiceSettings, ...invoiceConfig.data() } as typeof invoiceSettings;
       sales = snapshot.docs.map(d => {
         const v = d.data();
         const items = Array.isArray(v.items) ? v.items.map((item: Record<string, unknown>) => ({
