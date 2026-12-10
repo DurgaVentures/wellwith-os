@@ -637,8 +637,9 @@ service cloud.firestore {
           && movement.createdBy == request.auth.uid;
       }
       allow read: if isInventoryAccountsLeadership();
-      allow create: if ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
-          || (isAllActiveStaff() && request.resource.data.type == 'sales_out')
+      allow create: if isAllActiveStaff()
+        && ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
+          || request.resource.data.type == 'sales_out'
           || (isAccounts() && request.resource.data.type == 'customer_return_quarantine')
           || validInvoiceDeleteReversalMovement(movementId));
       allow update, delete: if false;
