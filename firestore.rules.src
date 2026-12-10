@@ -35,6 +35,11 @@ service cloud.firestore {
     function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
     function isAccounts() { return hasAnyRole(['accounts']); }
 
+    // Compute the changed-field set through one shared helper.
+    function getChangedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
     function closeTo(a, b) {
       return a is number
         && b is number
@@ -227,8 +232,7 @@ service cloud.firestore {
 
         && request.resource.data.uid == resource.data.uid
 
-        && request.resource.data.diff(resource.data)
-          .affectedKeys()
+        && getChangedKeys()
           .hasOnly([
             'displayName',
             'email',
@@ -362,7 +366,7 @@ service cloud.firestore {
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0;
       allow update: if isAllActiveStaff()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        && getChangedKeys().hasOnly([
           'remainingQty','status','lastMovementId','lastSaleId','updatedAt'
         ])
         && request.resource.data.remainingQty is number
@@ -429,7 +433,7 @@ service cloud.firestore {
         && initialMovementAfter().createdBy == request.auth.uid;
 
       allow update: if isAllActiveStaff()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        && getChangedKeys().hasOnly([
           'remainingQty',
           'status',
           'lastSalesReturnId',
@@ -602,7 +606,7 @@ service cloud.firestore {
       // during checkout. Identity, GST, acquisition source, notes and other
       // customer-master fields remain protected from ordinary POS updates.
       function validCashierPosPurchaseUpdate() {
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let changed = getChangedKeys();
         return isAllActiveStaff()
           && changed.hasOnly([
             'lastPurchaseAt', 'lastPurchaseChannel', 'lastInvoiceNo',
@@ -640,7 +644,7 @@ service cloud.firestore {
         && request.resource.data.updatedBy == request.auth.uid;
       allow update: if isManagementTeam()
         && request.resource.data.updatedBy == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'dailySalesTarget', 'updatedAt', 'updatedBy'])
+        && getChangedKeys().hasOnly(['status', 'dailySalesTarget', 'updatedAt', 'updatedBy'])
         && request.resource.data.get('dailySalesTarget', 0) is number
         && request.resource.data.get('dailySalesTarget', 0) >= 0
         && request.resource.data.get('dailySalesTarget', 0) <= 100000000;
@@ -730,7 +734,7 @@ service cloud.firestore {
           && resource.data.financialYear == 'PERMANENT'
           && request.resource.data.series == 'crm_leads'
           && request.resource.data.financialYear == 'PERMANENT'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          && getChangedKeys().hasOnly([
             'lastNumber', 'renumbering', 'leadNumberMigration', 'updatedAt', 'updatedBy'
           ])
           && request.resource.data.renumbering is bool
@@ -750,7 +754,7 @@ service cloud.firestore {
           && resource.data.financialYear == 'PERMANENT'
           && request.resource.data.series == 'crm_leads'
           && request.resource.data.financialYear == 'PERMANENT'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          && getChangedKeys().hasOnly([
             'lastNumber', 'updatedAt', 'updatedBy',
             'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
             'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
@@ -772,7 +776,7 @@ service cloud.firestore {
           && resource.data.financialYear.matches('^[0-9]{4}-[0-9]{2}$')
           && request.resource.data.series == resource.data.series
           && request.resource.data.financialYear == resource.data.financialYear
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          && getChangedKeys().hasOnly([
             'lastNumber', 'updatedAt', 'updatedBy',
             'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
             'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
@@ -787,7 +791,7 @@ service cloud.firestore {
           && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
           && request.resource.data.updatedBy == request.auth.uid)
         || (isAllActiveStaff()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          && getChangedKeys().hasOnly([
             'lastNumber', 'lastInvoiceNo', 'lastSaleId', 'updatedAt', 'updatedBy'
           ])
           && request.resource.data.series == resource.data.series
@@ -802,7 +806,7 @@ service cloud.firestore {
           && resource.data.financialYear == 'PERMANENT'
           && request.resource.data.series == 'crm_leads'
           && request.resource.data.financialYear == 'PERMANENT'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastNumber', 'updatedAt', 'updatedBy'])
+          && getChangedKeys().hasOnly(['lastNumber', 'updatedAt', 'updatedBy'])
           && resource.data.get('renumbering', false) != true
           && request.resource.data.lastNumber is int
           && request.resource.data.lastNumber == resource.data.lastNumber + 1
@@ -848,8 +852,7 @@ service cloud.firestore {
         let receiptPath = /databases/$(database)/documents/customerReceipts/$(receiptId is string && receiptId.size() > 0 ? receiptId : '__missing__');
         let receipt = getAfter(receiptPath).data;
 
-        return request.resource.data.diff(resource.data)
-          .affectedKeys()
+        return getChangedKeys()
           .hasOnly([
             'paidAmount',
             'balanceDue',
@@ -909,7 +912,7 @@ service cloud.firestore {
             ? resource.data.get('total', 0)
             : 0
         );
-        let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
+        let changedKeys = getChangedKeys();
         let isTransfer = history.get('transferType', '') == 'store_to_exhibition';
         let paidMetadataKeys = [
           'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
@@ -1005,8 +1008,7 @@ service cloud.firestore {
         let expectedCustomerCredit = paid > revisedTotal
           ? paid - revisedTotal : 0;
 
-        return request.resource.data.diff(resource.data)
-          .affectedKeys()
+        return getChangedKeys()
           .hasOnly([
             'creditNoteAmount',
             'balanceDue',
@@ -1295,8 +1297,7 @@ service cloud.firestore {
           || validAccountsQuarantinedReturn()
         )
 
-        && request.resource.data.diff(resource.data)
-          .affectedKeys()
+        && getChangedKeys()
           .hasOnly([
             'returnedQty',
             'lastReturnId',
@@ -1391,7 +1392,7 @@ service cloud.firestore {
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
       allow update: if isInventoryLeadership()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receivedQty','lastReceiptId','lastReceiptQty','updatedAt','updatedBy'])
+        && getChangedKeys().hasOnly(['receivedQty','lastReceiptId','lastReceiptQty','updatedAt','updatedBy'])
         && request.resource.data.receivedQty == resource.data.receivedQty + request.resource.data.lastReceiptQty
         && request.resource.data.receivedQty <= resource.data.sourceQuantity
         && request.resource.data.lastReceiptQty is number
@@ -1462,12 +1463,12 @@ service cloud.firestore {
       allow update: if isInventoryLeadership() && (
         (resource.data.status == 'draft'
           && request.resource.data.status == 'issued'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'issuedAt', 'issuedBy', 'updatedAt'])
+          && getChangedKeys().hasOnly(['status', 'issuedAt', 'issuedBy', 'updatedAt'])
           && request.resource.data.issuedBy == request.auth.uid)
         ||
         (resource.data.status in ['issued', 'partially_received']
           && request.resource.data.status in ['partially_received', 'received']
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'receivedQty', 'updatedAt', 'lastReceiptAt'])
+          && getChangedKeys().hasOnly(['status', 'receivedQty', 'updatedAt', 'lastReceiptAt'])
           && request.resource.data.receivedQty is number
           && request.resource.data.receivedQty >= resource.data.get('receivedQty', 0))
         ||
@@ -1476,7 +1477,7 @@ service cloud.firestore {
           && !('linkedPurchaseInvoiceId' in resource.data)
           && request.resource.data.linkedPurchaseInvoiceId is string
           && request.resource.data.purchaseNo is string
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkedPurchaseInvoiceId', 'purchaseNo', 'invoiceLinkedAt', 'updatedAt'])
+          && getChangedKeys().hasOnly(['linkedPurchaseInvoiceId', 'purchaseNo', 'invoiceLinkedAt', 'updatedAt'])
           && existsAfter(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.linkedPurchaseInvoiceId)))
       );
       allow delete: if false;
@@ -1501,7 +1502,7 @@ service cloud.firestore {
         && request.resource.data.receivedQty > resource.data.receivedQty
         && request.resource.data.receivedQty <= resource.data.orderedQty
         && request.resource.data.updatedBy == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receivedQty', 'updatedAt', 'updatedBy']);
+        && getChangedKeys().hasOnly(['receivedQty', 'updatedAt', 'updatedBy']);
       allow delete: if false;
     }
 
@@ -1550,7 +1551,7 @@ service cloud.firestore {
         && request.resource.data.receivedQty == resource.data.receivedQty + request.resource.data.lastReceiptQty
         && request.resource.data.lastReceiptQty > 0
         && request.resource.data.updatedBy == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receivedQty', 'lastReceiptId', 'lastReceiptQty', 'updatedAt', 'updatedBy'])
+        && getChangedKeys().hasOnly(['receivedQty', 'lastReceiptId', 'lastReceiptQty', 'updatedAt', 'updatedBy'])
         && receipt.purchaseOrderId == request.resource.data.purchaseOrderId
         && receipt.purchaseOrderLineIndex == request.resource.data.lineIndex
         && receipt.quantity == request.resource.data.lastReceiptQty;
@@ -1619,7 +1620,7 @@ service cloud.firestore {
         let auditPath = /databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId);
         let audit = getAfter(auditPath);
         return isFinanceLeadership()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          && getChangedKeys().hasOnly([
             'supplierInvoiceNo', 'invoiceDate', 'dueDate', 'notes',
             'lastEditAuditId', 'lastEditReason', 'lastEditedAt', 'lastEditedBy',
             'updatedAt', 'updatedBy'
@@ -1660,7 +1661,7 @@ service cloud.firestore {
       }
 
       function validSupplierPaymentUpdate() {
-        return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        return getChangedKeys().hasOnly([
             'paidAmount', 'balanceDue', 'netBalanceDue', 'paymentStatus',
             'lastPaymentId', 'updatedAt', 'updatedBy'
           ])
@@ -1680,7 +1681,7 @@ service cloud.firestore {
       }
 
       function validSupplierDebitNoteUpdate() {
-        return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        return getChangedKeys().hasOnly([
             'purchaseReturnAmount', 'netBalanceDue', 'lastDebitNoteId',
             'lastPurchaseReturnId', 'updatedAt', 'updatedBy'
           ])
@@ -1812,8 +1813,7 @@ service cloud.firestore {
         ).data.progressId == progressId;
 
       allow update: if isInventoryLeadership()
-        && request.resource.data.diff(resource.data)
-          .affectedKeys()
+        && getChangedKeys()
           .hasOnly([
             'receivedQty',
             'lastReceiptId',
@@ -1990,7 +1990,7 @@ service cloud.firestore {
       function canReviewExpense() { return isFinanceLeadership(); }
       function validExpenseEditUpdate() {
         return canReviewExpense()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          && getChangedKeys().hasOnly([
             'expenseDate', 'businessUnit', 'exhibitionId', 'exhibitionName', 'category', 'categoryId',
             'subcategory', 'allocationType', 'description', 'amountEntered', 'taxableAmount',
             'totalAmount', 'paidAmount', 'outstandingAmount', 'updatedAt', 'updatedBy'
@@ -2012,7 +2012,7 @@ service cloud.firestore {
       }
       function validExpenseReviewUpdate() {
         return canReviewExpense()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reviewStatus','reviewNote','reviewedAt','reviewedBy','updatedAt','updatedBy'])
+          && getChangedKeys().hasOnly(['reviewStatus','reviewNote','reviewedAt','reviewedBy','updatedAt','updatedBy'])
           && request.resource.data.reviewStatus in ['approved','rejected']
           && resource.data.get('reviewStatus', 'legacy_unreviewed') in ['pending_review','awaiting_document','legacy_unreviewed']
           && request.resource.data.reviewedBy == request.auth.uid
@@ -2175,7 +2175,7 @@ service cloud.firestore {
           && request.resource.data.recordType == 'employeeSchedule'
           && recordId == 'employeeSchedule_' + resource.data.employeeId
           && request.resource.data.employeeId == resource.data.employeeId
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','updatedAt','updatedBy'])
+          && getChangedKeys().hasOnly(['employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','updatedAt','updatedBy'])
           && validEmployeeScheduleFields(request.resource.data)
           && request.resource.data.lastAuditId is string
           && request.resource.data.lastAuditId != resource.data.lastAuditId
@@ -2189,7 +2189,7 @@ service cloud.firestore {
       }
 
       function employeeMappingUpdateIsValid() {
-        let mappingChanged = request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        let mappingChanged = getChangedKeys().hasAny([
           'linkedAuthUid', 'linkedAuthName', 'linkedAuthEmail', 'mappingUpdatedAt', 'mappingUpdatedBy'
         ]);
         let linkedUid = request.resource.data.linkedAuthUid;
@@ -2533,8 +2533,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'employee'
           && request.resource.data.recordType == 'employee'
-          && request.resource.data.diff(resource.data)
-            .affectedKeys()
+          && getChangedKeys()
             .hasOnly([
               'name',
               'mobile',
@@ -2586,7 +2585,7 @@ service cloud.firestore {
           && request.resource.data.decisionNote is string
           && request.resource.data.decisionNote.size() >= 8
           && request.resource.data.decisionNote.size() <= 500
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt'])
+          && getChangedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt'])
         )
 
         ||
@@ -2595,8 +2594,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'attendance'
           && request.resource.data.recordType == 'attendance'
-          && request.resource.data.diff(resource.data)
-            .affectedKeys()
+          && getChangedKeys()
             .hasOnly([
               'employeeId',
               'employeeCode',
@@ -2641,7 +2639,7 @@ service cloud.firestore {
           && resource.data.attendanceReviewStatus == 'reviewed'
           && resource.data.attendanceReviewedBy is string
           && !exists(/databases/$(database)/documents/hrRecords/$( 'payrollVoid_' + recordId ))
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','approvalStatus','approvedBy','approvedAt','approvalNote','updatedBy','updatedAt'])
+          && getChangedKeys().hasOnly(['status','approvalStatus','approvedBy','approvedAt','approvalNote','updatedBy','updatedAt'])
           && request.resource.data.updatedBy == request.auth.uid
         )
 
@@ -2651,7 +2649,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'payrollMonthLock'
           && request.resource.data.recordType == 'payrollMonthLock'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastVoidRecordId','updatedAt','updatedBy'])
+          && getChangedKeys().hasOnly(['lastVoidRecordId','updatedAt','updatedBy'])
           && request.resource.data.lastVoidRecordId is string
           && request.resource.data.lastVoidRecordId == 'payrollVoid_' + resource.data.runId
           && request.resource.data.updatedBy == request.auth.uid
@@ -2665,7 +2663,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'payrollMonthLock'
           && request.resource.data.recordType == 'payrollMonthLock'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['runId','runNo','lastVoidRecordId','updatedAt','updatedBy'])
+          && getChangedKeys().hasOnly(['runId','runNo','lastVoidRecordId','updatedAt','updatedBy'])
           && request.resource.data.runId is string
           && request.resource.data.runNo is string
           && request.resource.data.lastVoidRecordId == ''
@@ -2686,8 +2684,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'payrollEntry'
           && request.resource.data.recordType == 'payrollEntry'
-          && request.resource.data.diff(resource.data)
-            .affectedKeys()
+          && getChangedKeys()
             .hasOnly([
               'paidAmount',
               'balanceDue',
@@ -2733,7 +2730,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'payrollEntry'
           && request.resource.data.recordType == 'payrollEntry'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidAmount','balanceDue','paymentStatus','lastPaymentReversalId','updatedAt','updatedBy'])
+          && getChangedKeys().hasOnly(['paidAmount','balanceDue','paymentStatus','lastPaymentReversalId','updatedAt','updatedBy'])
           && request.resource.data.paidAmount is number
           && request.resource.data.paidAmount >= 0
           && request.resource.data.paidAmount < resource.data.get('paidAmount', 0)
@@ -2753,8 +2750,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'payrollRun'
           && request.resource.data.recordType == 'payrollRun'
-          && request.resource.data.diff(resource.data)
-            .affectedKeys()
+          && getChangedKeys()
             .hasOnly([
               'paidAmount',
               'balanceDue',
@@ -2797,7 +2793,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'payrollRun'
           && request.resource.data.recordType == 'payrollRun'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidAmount','balanceDue','paymentStatus','lastPaymentReversalId','updatedAt','updatedBy'])
+          && getChangedKeys().hasOnly(['paidAmount','balanceDue','paymentStatus','lastPaymentReversalId','updatedAt','updatedBy'])
           && request.resource.data.paidAmount is number
           && request.resource.data.paidAmount >= 0
           && request.resource.data.paidAmount < resource.data.get('paidAmount', 0)
@@ -2972,7 +2968,7 @@ service cloud.firestore {
           && resource.data.get('source', '') == 'POS Exhibition'
           && resource.data.get('stage', '') == 'new'
           && request.resource.data.stage == 'follow_up'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy']);
+          && getChangedKeys().hasOnly(['stage', 'notes', 'updatedAt', 'updatedBy']);
       }
       function validPosExhibitionLeadCreate() {
         return request.resource.data.source == 'Exhibition'
@@ -3083,7 +3079,7 @@ service cloud.firestore {
         let previousValue = resource.data.get('estimatedValue', 0);
         let safePreviousValue = previousValue is number ? previousValue : 0;
         let expectedValue = alreadyCounted ? safePreviousValue : safePreviousValue + sale.get('total', 0);
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let changed = getChangedKeys();
         return saleId is string && saleId.size() > 0
           && request.resource.data.convertedInvoiceNos is list
           && request.resource.data.convertedInvoiceNos.hasAny([invoiceNo])
@@ -3144,7 +3140,7 @@ service cloud.firestore {
         ]);
 
       function validSuperAdminExhibitionReconciliation() {
-        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let changed = getChangedKeys();
         return isSuperAdmin()
           && resource.data.get('source', '') == 'Exhibition'
           && request.resource.data.stage == 'converted'
@@ -3163,7 +3159,7 @@ service cloud.firestore {
       }
 
       allow update: if validPosExhibitionLeadRepeatSaleUpdate() || ((isSuperAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          && getChangedKeys().hasOnly([
             'leadNo', 'leadNoBeforeRenumbering', 'leadNoRenumberedAt', 'leadNoRenumberedBy', 'leadNoMigrationId'
           ])
           && resource.data.leadNo is string
@@ -3179,19 +3175,19 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data.leadNumberMigration.migrationId == request.resource.data.leadNoMigrationId
           && request.resource.data.leadNoBeforeRenumbering == resource.data.get('leadNoBeforeRenumbering', resource.data.get('leadNo', '')))
         || (canManageAllLeads() || isAssignedTelecaller())
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['source', 'priority'])
+        && (!getChangedKeys().hasAny(['source', 'priority'])
           || (canManageAllLeads() && matchingDataCorrectionHistory()))
         && (resource.data.get('stage', 'new') != 'converted' || request.resource.data.stage == 'converted')
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['followUpDate', 'stage'])
+        && (!getChangedKeys().hasAny(['followUpDate', 'stage'])
           || (request.resource.data.stage == 'converted'
             ? (matchingLeadConversion() || validSuperAdminExhibitionReconciliation())
             : ((canManageAllLeads() && matchingDataCorrectionHistory())
               || matchingCallActivity()
               || validPosExhibitionFollowUpPreparation()
               || validSuperAdminExhibitionReconciliation())))
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
+        && (!getChangedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
           || matchingCallActivity())
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['assignedToUid', 'assignedTo'])
+        && (!getChangedKeys().hasAny(['assignedToUid', 'assignedTo'])
           || (canManageAllLeads()
             && validAssignmentTarget()
             && request.resource.data.assignedToUid != resource.data.get('assignedToUid', '')
@@ -3209,7 +3205,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedBy == request.auth.uid
         && (canManageAllLeads() || request.resource.data.assignedToUid == resource.data.get('assignedToUid', ''))
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        && getChangedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
           'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate', 'estimatedValue',
           'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'lostAt', 'lostBy'
@@ -3379,7 +3375,7 @@ service cloud.firestore {
       allow update: if signedIn()
         && resource.data.staffUid == request.auth.uid
         && resource.data.status == 'checked_in'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','checkOutAt','checkOutLocation'])
+        && getChangedKeys().hasOnly(['status','checkOutAt','checkOutLocation'])
         && request.resource.data.status == 'completed'
         && request.resource.data.checkOutAt == request.time
         && (beforeDocStaffAttendanceProfiles(request.auth.uid).get('gpsRequired', true) == false
@@ -3420,7 +3416,7 @@ service cloud.firestore {
       function validLunchCorrectionUpdate() {
         let correction = afterDocStaffLunchCorrections(request.resource.data.lastCorrectionId);
         return isSuperAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lunchStartedAt', 'lunchEndedAt', 'status', 'lastCorrectionId', 'correctedAt', 'correctedBy'])
+          && getChangedKeys().hasOnly(['lunchStartedAt', 'lunchEndedAt', 'status', 'lastCorrectionId', 'correctedAt', 'correctedBy'])
           && request.resource.data.correctedBy == request.auth.uid
           && request.resource.data.correctedAt == request.time
           && request.resource.data.lastCorrectionId is string
@@ -3435,7 +3431,7 @@ service cloud.firestore {
           signedIn()
           && resource.data.staffUid == request.auth.uid
           && resource.data.status == 'on_break'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lunchEndedAt', 'endedBy', 'status'])
+          && getChangedKeys().hasOnly(['lunchEndedAt', 'endedBy', 'status'])
           && request.resource.data.status == 'completed'
           && request.resource.data.endedBy == request.auth.uid
           && request.resource.data.lunchEndedAt == request.time
@@ -3598,7 +3594,7 @@ service cloud.firestore {
         && request.resource.data.saleId == resource.data.saleId
         && request.resource.data.updatedBy == request.auth.uid
         && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        && getChangedKeys().hasOnly([
           'recipientName', 'recipientMobile', 'addressLine', 'city', 'state',
           'pincode', 'postOffice', 'postOfficeType', 'postOfficeDeliveryStatus',
           'postOfficeCircle', 'postOfficeRegion', 'postOfficeDivision',
@@ -3731,7 +3727,7 @@ service cloud.firestore {
               && resource.data.status == 'closed'
               && resource.data.activeShiftId == null
               && request.resource.data.lastClosedShiftId is string
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastClosedShiftId', 'updatedAt', 'updatedBy'])));
+              && getChangedKeys().hasOnly(['lastClosedShiftId', 'updatedAt', 'updatedBy'])));
       }
 
       allow get: if (shiftId == 'active-control' && (canRunPosShift() || canReviewCashShift()))
@@ -3753,7 +3749,7 @@ service cloud.firestore {
         : ((signedIn() && resource.data.cashierUid == request.auth.uid
             && resource.data.status == 'open'
             && request.resource.data.status == 'pending_review'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            && getChangedKeys().hasOnly([
               'status', 'closingCash', 'closedAt', 'closedAtClient', 'closingNote', 'closedBy', 'closedByName'
             ])
             && request.resource.data.closingCash is number
@@ -3761,7 +3757,7 @@ service cloud.firestore {
             && request.resource.data.closedBy == request.auth.uid)
           || (canReviewCashShift() && resource.data.status == 'open'
             && request.resource.data.status == 'pending_review'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            && getChangedKeys().hasOnly([
               'status', 'closingCash', 'closedAt', 'closedAtClient', 'closingNote', 'closedBy', 'closedByName'
             ])
             && request.resource.data.closingCash is number
@@ -3770,7 +3766,7 @@ service cloud.firestore {
           || (canReviewCashShift()
             && resource.data.status == 'pending_review'
             && request.resource.data.status == 'reviewed'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            && getChangedKeys().hasOnly([
               'status', 'expectedCash', 'cashIn', 'cashOut', 'variance', 'unmatchedCashEntries',
               'matchedCashEntries', 'reviewedAt', 'reviewedBy'
             ])
