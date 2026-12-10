@@ -24,6 +24,7 @@
     {code:'1100',name:'Accounts Receivable',type:'Asset',normal:'debit',description:'Customer invoice balances'},
     {code:'1200',name:'Inventory / Goods in Transit',type:'Asset',normal:'debit',description:'Stock and invoiced goods not yet received'},
     {code:'1300',name:'Input GST Recoverable',type:'Asset',normal:'debit',description:'Input GST marked recoverable in the source transaction'},
+    {code:'1500',name:'Fixed Assets',type:'Asset',normal:'debit',description:'Capital expenditure pending depreciation and disposal accounting'},
     {code:'2000',name:'Accounts Payable',type:'Liability',normal:'credit',description:'Supplier invoice balances'},
     {code:'2100',name:'Output GST Payable',type:'Liability',normal:'credit',description:'GST collected on sales, net of sales returns'},
     {code:'2200',name:'Customer Credits / Advances',type:'Liability',normal:'credit',description:'Credit notes due to customers or unapplied customer balances'},
@@ -194,11 +195,16 @@
     for(const row of data.expenses){
       const v=row.data; const total=num(v.totalAmount); if(total<=0) continue;
       const taxable=num(v.taxableAmount); const gst=num(v.gstAmount); const itc=v.itcEligible?Math.min(gst,num(v.itcAmount)||gst):0;
-      const expenseCode=expenseAccount[String(v.category??'Other')]??'6190';
+      const expenseCode=String(v.expenseNature??'operating')==='capital'?'1500':(String(v.ledgerAccountCode??'') && accountByCode.get(String(v.ledgerAccountCode))?.type==='Expense' ? String(v.ledgerAccountCode) : expenseAccount[String(v.category??'Other')]??'6190');
       const expenseValue=round(total-itc);
-      const lines=[makeLine(expenseCode,expenseValue,0,String(v.description??v.category??'Expense'))];
-      if(itc>0) lines.push(makeLine('1300',itc,0,'Eligible input GST flag from expense record'));
-      lines.push(bankLine(String(v.paymentMode??'Bank transfer'),total,'credit','Paid operating expense'));
+      const allocation=String(v.allocationType??'shared')==='direct'?'Direct':'Indirect / shared';
+      const nature=String(v.expenseNature??'operating');
+      const lines=[makeLine(expenseCode,expenseValue,0,`${nature==='capital'?'Capital asset':'Operating expense'} · ${allocation} · ${String(v.description??v.category??'Expense')}`)];
+      if(itc>0) lines.push(makeLine('1300',itc,0,'Potentially recoverable input GST; verify eligibility'));
+      const paid = v.paidAmount===undefined ? total : Math.max(0,Math.min(total,num(v.paidAmount)));
+      const outstanding = round(total-paid);
+      if(paid>0) lines.push(bankLine(String(v.paymentMode??'Bank transfer'),paid,'credit','Expense payment made'));
+      if(outstanding>0) lines.push(makeLine('2000',0,outstanding,'Unpaid expense payable'));
       const date=dateValue(v.expenseDate,v.createdAt?dateValue(v.createdAt):today());
       pushEntry(out,warnings,{id:`expense-${row.id}`,entryNo:String(v.expenseNo??row.id),date,reference:String(v.expenseNo??row.id),description:`${String(v.category??'Expense')} · ${String(v.description??'')}`,source:'Expense',lines,createdAt:v.createdAt,manual:false});
     }
