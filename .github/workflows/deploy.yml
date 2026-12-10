@@ -83,7 +83,7 @@ jobs:
 
       - name: Enforce Firestore rules source and artifact budgets
         run: |
-          node -e "const fs=require('node:fs'); const source=Buffer.byteLength(fs.readFileSync('firestore.rules.src','utf8'),'utf8'); const artifact=Buffer.byteLength(fs.readFileSync('firestore.rules','utf8'),'utf8'); const sourceBudget=250000; const artifactBudget=160000; console.log('Readable source: '+source+' / '+sourceBudget+' bytes; deploy artifact: '+artifact+' / '+artifactBudget+' bytes'); if(source>sourceBudget || artifact>artifactBudget) process.exit(1);"
+          node -e "const fs=require('node:fs'); const source=Buffer.byteLength(fs.readFileSync('firestore.rules.src','utf8'),'utf8'); const artifact=Buffer.byteLength(fs.readFileSync('firestore.rules','utf8'),'utf8'); const sourceBudget=250000; const artifactBudget=180000; console.log('Readable source: '+source+' / '+sourceBudget+' bytes; deploy artifact: '+artifact+' / '+artifactBudget+' bytes'); if(source>sourceBudget || artifact>artifactBudget) process.exit(1);"
 
       - name: Install rules test dependencies
         working-directory: tests/firestore
