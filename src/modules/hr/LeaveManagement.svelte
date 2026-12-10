@@ -39,7 +39,7 @@
       const ref=collection(db,'hrRecords');
       const snap=isApprover
         ? await getDocs(query(ref,where('recordType','==','leaveRequest')))
-        : await getDocs(query(ref,where('staffUid','==',uid)));
+        : await getDocs(query(ref,where('recordType','==','leaveRequest'),where('staffUid','==',uid)));
       requests=snap.docs.map(d=>({id:d.id,...d.data()} as LeaveRequest)).filter(r=>r.recordType==='leaveRequest').sort((a,b)=>b.startDate.localeCompare(a.startDate));
     }catch(e){error=e instanceof Error?e.message:'Unable to load leave requests.';requests=[];staff=null;}
     finally{loading=false;}
