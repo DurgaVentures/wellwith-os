@@ -37,7 +37,7 @@
   type ExhibitionOption = { id: string; eventName: string; startDate?: string; endDate?: string; status?: string; isPosConfig?: boolean };
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
   const emptyForm = (): ExpenseForm => ({
-    expenseDate: today(), businessUnit: 'general', category: 'Shared overheads', subcategory: 'Miscellaneous', allocationType: 'shared', exhibitionId: '', activityReference: '', description: '', vendorName: '', vendorGstin: '',
+    expenseDate: today(), businessUnit: 'general', category: '', subcategory: '', allocationType: 'shared', exhibitionId: '', activityReference: '', description: '', vendorName: '', vendorGstin: '',
     vendorStateCode: '', supplierInvoiceNo: '', amountEntered: '', amountIncludesGst: true, expenseNature: 'operating', ledgerAccountCode: '', paidAmount: '',
     gstRate: '0', itcEligible: false, paymentMode: 'UPI', paymentReference: '', attachmentUrl: '', notes: ''
   });
