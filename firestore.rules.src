@@ -1191,13 +1191,10 @@ service cloud.firestore {
         && validExhibitionPostSaleTaskCreate()
         && isAllActiveStaff();
 
-      allow update: if validPostSaleTaskUpdate() || (isFinanceLeadership()
-        && (
-          validInvoiceEdit()
-
-          || validCustomerReceiptUpdate()
-          || validSalesReturnUpdate()
-        ));
+      allow update: if validPostSaleTaskUpdate()
+        || validInvoiceEdit()
+        || (isFinanceLeadership()
+          && (validCustomerReceiptUpdate() || validSalesReturnUpdate()));
 
       allow delete: if isSuperAdmin()
         && resource.data.status == 'completed'
