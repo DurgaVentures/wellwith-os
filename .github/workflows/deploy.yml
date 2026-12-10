@@ -13,7 +13,8 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  # Never cancel a deployment while another commit is still validating Firestore rules.
+  cancel-in-progress: false
 
 jobs:
   build:
