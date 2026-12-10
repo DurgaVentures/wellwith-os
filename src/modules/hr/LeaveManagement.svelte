@@ -5,7 +5,7 @@
   import { addDoc, collection, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 
   type LeaveType = 'Casual leave' | 'Sick leave' | 'Paid leave' | 'Unpaid leave' | 'Week-off swap';
-  type LeaveRequest = { id:string; staffUid:string; employeeId:string; employeeName:string; leaveType:LeaveType; startDate:string; endDate:string; days:number; reason:string; status:'pending'|'approved'|'rejected'; decisionNote?:string; createdAt?:any; decidedAt?:any };
+  type LeaveRequest = { id:string; recordType?:string; staffUid:string; employeeId:string; employeeName:string; leaveType:LeaveType; startDate:string; endDate:string; days:number; reason:string; status:'pending'|'approved'|'rejected'; decisionNote?:string; createdAt?:any; decidedAt?:any };
   const leaveTypes:LeaveType[] = ['Casual leave','Sick leave','Paid leave','Unpaid leave','Week-off swap'];
   const today = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
   const daysBetween = (a:string,b:string) => { if(!a||!b||a>b)return 0; const [y1,m1,d1]=a.split('-').map(Number); const [y2,m2,d2]=b.split('-').map(Number); return Math.floor((Date.UTC(y2,m2-1,d2)-Date.UTC(y1,m1-1,d1))/86400000)+1; };
