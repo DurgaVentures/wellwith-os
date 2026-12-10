@@ -2321,7 +2321,7 @@ service cloud.firestore {
       }
 
       allow read: if isOwnerOrHr()
-        || (isAllActiveStaff() && ((resource.data.recordType == 'attendanceCorrectionRequest' || resource.data.recordType == 'leaveRequest') && resource.data.staffUid == request.auth.uid));
+        || (isAllActiveStaff() && (resource.data.keys().hasAny(['recordType']) && (resource.data.recordType == 'attendanceCorrectionRequest' || resource.data.recordType == 'leaveRequest') && resource.data.staffUid == request.auth.uid));
 
       // STAFF SELF-SERVICE LEAVE REQUEST — staff can create only their own request.
       allow create: if isAllActiveStaff()
