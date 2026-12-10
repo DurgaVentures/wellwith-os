@@ -2348,6 +2348,7 @@ service cloud.firestore {
             && request.resource.data.designation is string
             && request.resource.data.joiningDate is string
             && request.resource.data.status in ['active', 'inactive']
+            && (!('gpsRequired' in request.resource.data) || request.resource.data.gpsRequired is bool)
             && request.resource.data.basicSalary is number
             && request.resource.data.hra is number
             && request.resource.data.fixedAllowance is number
@@ -2550,6 +2551,7 @@ service cloud.firestore {
               'fixedAllowance',
               'otherAllowance',
               'lunchAllowanceMinutes',
+              'gpsRequired',
               'monthlyGross',
               'linkedAuthUid',
               'linkedAuthName',
@@ -2568,7 +2570,8 @@ service cloud.firestore {
           && request.resource.data.otherAllowance is number
           && request.resource.data.get('lunchAllowanceMinutes', 60) is number
           && request.resource.data.get('lunchAllowanceMinutes', 60) >= 0
-          && request.resource.data.get('lunchAllowanceMinutes', 60) <= 180
+          && request.resource.data.get('lunchAllowanceMinutes', 60) <= 1440
+          && (!('gpsRequired' in request.resource.data) || request.resource.data.gpsRequired is bool)
           && request.resource.data.updatedBy == request.auth.uid
           && employeeMappingUpdateIsValid()
         )
