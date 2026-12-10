@@ -3327,7 +3327,8 @@ service cloud.firestore {
         && request.resource.data.employeeName is string
         && request.resource.data.lunchAllowanceMinutes is number
         && request.resource.data.lunchAllowanceMinutes >= 0
-        && request.resource.data.lunchAllowanceMinutes <= 180
+        && request.resource.data.lunchAllowanceMinutes <= 1440
+        && (!('gpsRequired' in request.resource.data) || request.resource.data.gpsRequired is bool)
         && request.resource.data.status in ['active', 'inactive'];
       allow delete: if isOwnerOrHr();
     }
@@ -3351,7 +3352,7 @@ service cloud.firestore {
         && request.resource.data.employeeName is string
         && request.resource.data.allowanceMinutes is number
         && request.resource.data.allowanceMinutes >= 0
-        && request.resource.data.allowanceMinutes <= 180
+        && request.resource.data.allowanceMinutes <= 1440
         && request.resource.data.startedBy == request.auth.uid
         && request.resource.data.lunchStartedAt == request.time
         && linkedActiveEmployee();
