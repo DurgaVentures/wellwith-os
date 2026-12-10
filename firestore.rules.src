@@ -2090,9 +2090,9 @@ service cloud.firestore {
           && shift.status == 'open'
           && shift.cashierUid == request.auth.uid;
       }
-      function canReviewExpense() { return isFinanceLeadership(); }
+      
       function validExpenseEditUpdate() {
-        return canReviewExpense()
+        return isFinanceLeadership()
           && getChangedKeys().hasOnly([
             'expenseDate', 'businessUnit', 'exhibitionId', 'exhibitionName', 'category', 'categoryId',
             'subcategory', 'allocationType', 'description', 'amountEntered', 'taxableAmount',
@@ -2114,7 +2114,7 @@ service cloud.firestore {
           && request.resource.data.updatedAt == request.time;
       }
       function validExpenseReviewUpdate() {
-        return canReviewExpense()
+        return isFinanceLeadership()
           && getChangedKeys().hasOnly(['reviewStatus','reviewNote','reviewedAt','reviewedBy','updatedAt','updatedBy'])
           && request.resource.data.reviewStatus in ['approved','rejected']
           && resource.data.get('reviewStatus', 'legacy_unreviewed') in ['pending_review','awaiting_document','legacy_unreviewed']
@@ -2127,7 +2127,7 @@ service cloud.firestore {
       allow read: if isFinanceLeadership();
       allow create: if isFinanceLeadership() || cashierPettyCashForOwnOpenShift();
       allow update: if validExpenseReviewUpdate() || validExpenseEditUpdate();
-      allow delete: if canReviewExpense();
+      allow delete: if isFinanceLeadership();
     }
 
     // ==========================================
@@ -3008,14 +3008,12 @@ service cloud.firestore {
       
       
       
-      function canManageAllLeads() {
-        return isManagementMarketing();
-      }
+      
       function isAssignedTelecaller() {
         return isTelecaller() && resource.data.get('assignedToUid', '') == request.auth.uid;
       }
       function canReadLead() {
-        return canManageAllLeads() || isAssignedTelecaller();
+        return isManagementMarketing() || isAssignedTelecaller();
       }
       function validLeadStage(stage) {
         return stage in ['new', 'contacted', 'follow_up', 'converted', 'lost'];
@@ -3065,7 +3063,7 @@ service cloud.firestore {
         return assignedUid is string && assignedUid.size() > 0
           && user.role == 'telecaller'
           && user.status == 'active'
-          && (canManageAllLeads() || isConfiguredDefault);
+          && (isManagementMarketing() || isConfiguredDefault);
       }
       function matchingAssignmentHistory() {
         let historyId = request.resource.data.get('lastAssignmentHistoryId', '');
@@ -3084,7 +3082,7 @@ service cloud.firestore {
           && history.changedBy == request.auth.uid;
       }
       function validPosExhibitionFollowUpPreparation() {
-        return canManageAllLeads()
+        return isManagementMarketing()
           && resource.data.get('source', '') == 'POS Exhibition'
           && resource.data.get('stage', '') == 'new'
           && request.resource.data.stage == 'follow_up'
@@ -3296,21 +3294,21 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data.get('renumbering', false) == true
           && get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data.leadNumberMigration.migrationId == request.resource.data.leadNoMigrationId
           && request.resource.data.leadNoBeforeRenumbering == resource.data.get('leadNoBeforeRenumbering', resource.data.get('leadNo', '')))
-        || (canManageAllLeads() || isAssignedTelecaller())
+        || (isManagementMarketing() || isAssignedTelecaller())
         && (!getChangedKeys().hasAny(['source', 'priority'])
-          || (canManageAllLeads() && matchingDataCorrectionHistory()))
+          || (isManagementMarketing() && matchingDataCorrectionHistory()))
         && (resource.data.get('stage', 'new') != 'converted' || request.resource.data.stage == 'converted')
         && (!getChangedKeys().hasAny(['followUpDate', 'stage'])
           || (request.resource.data.stage == 'converted'
             ? (matchingLeadConversion() || validSuperAdminExhibitionReconciliation())
-            : ((canManageAllLeads() && matchingDataCorrectionHistory())
+            : ((isManagementMarketing() && matchingDataCorrectionHistory())
               || matchingCallActivity()
               || validPosExhibitionFollowUpPreparation()
               || validSuperAdminExhibitionReconciliation())))
         && (!getChangedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
           || matchingCallActivity())
         && (!getChangedKeys().hasAny(['assignedToUid', 'assignedTo'])
-          || (canManageAllLeads()
+          || (isManagementMarketing()
             && validAssignmentTarget()
             && request.resource.data.assignedToUid != resource.data.get('assignedToUid', '')
             && matchingAssignmentHistory()))
@@ -3326,7 +3324,7 @@ service cloud.firestore {
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedBy == request.auth.uid
-        && (canManageAllLeads() || request.resource.data.assignedToUid == resource.data.get('assignedToUid', ''))
+        && (isManagementMarketing() || request.resource.data.assignedToUid == resource.data.get('assignedToUid', ''))
         && getChangedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
           'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate', 'estimatedValue',
@@ -3338,10 +3336,10 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
 
       match /assignmentHistory/{historyId} {
-        allow read: if canManageAllLeads();
+        allow read: if isManagementMarketing();
         // Manager-only transfer record must be committed atomically with the
         // parent lead ownership update. It is immutable after creation.
-        allow create: if canManageAllLeads()
+        allow create: if isManagementMarketing()
           && request.resource.data.previousAssignedToUid is string
           && request.resource.data.newAssignedToUid is string
           && request.resource.data.reason is string
@@ -3354,8 +3352,8 @@ service cloud.firestore {
       }
 
       match /dataCorrectionHistory/{historyId} {
-        allow read: if canManageAllLeads();
-        allow create: if canManageAllLeads()
+        allow read: if isManagementMarketing();
+        allow create: if isManagementMarketing()
           && request.resource.data.leadId == leadId
           && request.resource.data.leadNo is string
           && request.resource.data.reason is string
@@ -3371,7 +3369,7 @@ service cloud.firestore {
 
       match /internalNotes/{noteId} {
         function canReadInternalLeadNote() {
-          return canManageAllLeads()
+          return isManagementMarketing()
             || (isTelecaller()
               && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
         }
@@ -3388,7 +3386,7 @@ service cloud.firestore {
 
       match /communications/{communicationId} {
         function canReadLeadCommunication() {
-          return canManageAllLeads()
+          return isManagementMarketing()
             || (isTelecaller()
               && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
         }
@@ -3409,7 +3407,7 @@ service cloud.firestore {
 
       match /activities/{activityId} {
         function canReadLeadActivity() {
-          return canManageAllLeads() || (isTelecaller() && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
+          return isManagementMarketing() || (isTelecaller() && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
         }
         allow read: if canReadLeadActivity();
         allow create: if canReadLeadActivity()
@@ -3589,16 +3587,14 @@ service cloud.firestore {
 
 
       
-      function canViewAllStaffWallets() {
-        return isOwnerOrHr();
-      }
+      
 
-      allow get: if canViewAllStaffWallets()
+      allow get: if isOwnerOrHr()
         || (signedIn() && resource.data.staffUid == request.auth.uid);
 
       // Staff queries must be constrained to their own UID. HR, Owner and
       // Super Admin may query the complete register for reconciliation.
-      allow list: if canViewAllStaffWallets()
+      allow list: if isOwnerOrHr()
         || (signedIn() && resource.data.staffUid == request.auth.uid);
 
       // A dispatch incentive is written only alongside the first status
@@ -3646,9 +3642,7 @@ service cloud.firestore {
         return status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled'];
       }
 
-      function canManageDispatch() {
-        return isDispatchInventoryLeadership();
-      }
+      
 
       function linkedOnlineSale() {
         let salePath = /databases/$(database)/documents/sales/$(saleId);
@@ -3673,9 +3667,9 @@ service cloud.firestore {
           );
       }
 
-      allow read: if canManageDispatch() || canReadOwnCrmDispatch();
+      allow read: if isDispatchInventoryLeadership() || canReadOwnCrmDispatch();
 
-      allow create: if canManageDispatch()
+      allow create: if isDispatchInventoryLeadership()
         && linkedOnlineSale()
         && request.resource.data.saleId == saleId
         && request.resource.data.invoiceNo is string
@@ -3720,7 +3714,7 @@ service cloud.firestore {
           && dispatchChange.after.status == request.resource.data.status;
       }
 
-      allow update: if canManageDispatch()
+      allow update: if isDispatchInventoryLeadership()
         && request.resource.data.saleId == resource.data.saleId
         && request.resource.data.updatedBy == request.auth.uid
         && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
@@ -3738,8 +3732,8 @@ service cloud.firestore {
       // Append-only status timeline. Telecallers can read only their own
       // attributed order history; only dispatch managers can append status changes.
       match /statusHistory/{eventId} {
-        allow read: if canManageDispatch() || canReadOwnCrmDispatch();
-        allow create: if canManageDispatch()
+        allow read: if isDispatchInventoryLeadership() || canReadOwnCrmDispatch();
+        allow create: if isDispatchInventoryLeadership()
           && request.resource.data.eventType == 'status'
           && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
           && request.resource.data.actorUid == request.auth.uid
@@ -3750,7 +3744,7 @@ service cloud.firestore {
       // Telecallers may append a communication-prepared event only for their own
       // CRM-attributed online order. This is not proof that WhatsApp was delivered.
       match /communicationLog/{eventId} {
-        allow read: if canManageDispatch() || (canReadOwnCrmDispatch()
+        allow read: if isDispatchInventoryLeadership() || (canReadOwnCrmDispatch()
           && resource.data.actorUid == request.auth.uid);
         allow create: if canReadOwnCrmDispatch()
           && request.resource.data.eventType == 'communication'
@@ -3768,9 +3762,7 @@ service cloud.firestore {
     // ==========================================
     match /crmDailyTargets/{staffUid} {
       
-      function canManageCrmTargets() {
-        return isManagementMarketing();
-      }
+      
 
       function validCrmTargetDocument() {
         return request.resource.data.keys().hasOnly([
@@ -3791,9 +3783,9 @@ service cloud.firestore {
           && request.resource.data.updatedBy == request.auth.uid;
       }
 
-      allow get: if (signedIn() && request.auth.uid == staffUid) || canManageCrmTargets();
-      allow list: if canManageCrmTargets();
-      allow create, update: if canManageCrmTargets() && validCrmTargetDocument();
+      allow get: if (signedIn() && request.auth.uid == staffUid) || isManagementMarketing();
+      allow list: if isManagementMarketing();
+      allow create, update: if isManagementMarketing() && validCrmTargetDocument();
       allow delete: if false;
     }
 
@@ -3808,12 +3800,8 @@ service cloud.firestore {
     }
 
 
-      function canRunPosShift() {
-        return isAllActiveStaff();
-      }
-      function canReviewCashShift() {
-        return isFinanceLeadership();
-      }
+      
+      
       function validShiftDocument() {
         return request.resource.data.keys().hasOnly([
             'cashierUid', 'cashierName', 'status', 'openingCash', 'openedAt', 'openedAtClient',
@@ -3858,7 +3846,7 @@ service cloud.firestore {
               && resource.data.activeShiftId is string
               && previousShift.status == 'pending_review'
               && request.resource.data.lastClosedShiftId == resource.data.activeShiftId)
-            || (canReviewCashShift()
+            || (isFinanceLeadership()
               && request.resource.data.status == 'closed'
               && request.resource.data.activeShiftId == null
               && resource.data.status == 'closed'
@@ -3867,22 +3855,22 @@ service cloud.firestore {
               && getChangedKeys().hasOnly(['lastClosedShiftId', 'updatedAt', 'updatedBy'])));
       }
 
-      allow get: if (shiftId == 'active-control' && (canRunPosShift() || canReviewCashShift()))
-        || (shiftId != 'active-control' && (canReviewCashShift()
+      allow get: if (shiftId == 'active-control' && (isAllActiveStaff() || isFinanceLeadership()))
+        || (shiftId != 'active-control' && (isFinanceLeadership()
           || (signedIn() && resource.data.cashierUid == request.auth.uid)
-          || (canRunPosShift() && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == shiftId)));
-      allow list: if canReviewCashShift()
-        || (canRunPosShift() && resource.data.cashierUid == request.auth.uid);
+          || (isAllActiveStaff() && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == shiftId)));
+      allow list: if isFinanceLeadership()
+        || (isAllActiveStaff() && resource.data.cashierUid == request.auth.uid);
       allow create: if shiftId == 'active-control'
-        ? canRunPosShift() && validShiftControl() && request.resource.data.status == 'open'
-        : canRunPosShift() && validShiftDocument()
+        ? isAllActiveStaff() && validShiftControl() && request.resource.data.status == 'open'
+        : isAllActiveStaff() && validShiftDocument()
           && request.resource.data.status == 'open'
           && request.resource.data.cashierUid == request.auth.uid
           && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
       allow update: if shiftId == 'active-control'
-        ? (canRunPosShift() || canReviewCashShift()) && validShiftControl() && (request.resource.data.status != 'open' || resource.data.status != 'open')
+        ? (isAllActiveStaff() || isFinanceLeadership()) && validShiftControl() && (request.resource.data.status != 'open' || resource.data.status != 'open')
         : ((signedIn() && resource.data.cashierUid == request.auth.uid
             && resource.data.status == 'open'
             && request.resource.data.status == 'pending_review'
@@ -3892,7 +3880,7 @@ service cloud.firestore {
             && request.resource.data.closingCash is number
             && request.resource.data.closingCash >= 0
             && request.resource.data.closedBy == request.auth.uid)
-          || (canReviewCashShift() && resource.data.status == 'open'
+          || (isFinanceLeadership() && resource.data.status == 'open'
             && request.resource.data.status == 'pending_review'
             && getChangedKeys().hasOnly([
               'status', 'closingCash', 'closedAt', 'closedAtClient', 'closingNote', 'closedBy', 'closedByName'
@@ -3900,7 +3888,7 @@ service cloud.firestore {
             && request.resource.data.closingCash is number
             && request.resource.data.closingCash >= 0
             && request.resource.data.closedBy == request.auth.uid)
-          || (canReviewCashShift()
+          || (isFinanceLeadership()
             && resource.data.status == 'pending_review'
             && request.resource.data.status == 'reviewed'
             && getChangedKeys().hasOnly([
