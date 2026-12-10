@@ -64,7 +64,7 @@ describe('Staff leave request security', () => {
       });
     });
     const db = testEnv.authenticatedContext(staffUid).firestore();
-    const own = await assertSucceeds(getDocs(query(collection(db, 'hrRecords'), where('staffUid', '==', staffUid))));
+    const own = await assertSucceeds(getDocs(query(collection(db, 'hrRecords'), where('recordType', '==', 'leaveRequest'), where('staffUid', '==', staffUid))));
     assert.equal(own.docs.some(d => d.id === 'leave_other'), false);
   });
 
