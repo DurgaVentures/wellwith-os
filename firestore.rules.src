@@ -1926,19 +1926,21 @@ service cloud.firestore {
           && request.resource.data.subcategories.size() <= 100
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.updatedAt == request.time
-          && request.resource.data.createdBy == request.auth.uid;
+          && request.resource.data.createdBy is string;
       }
       allow read: if isFinanceLeadership();
       allow create: if isFinanceLeadership()
         && validExpenseCategoryDocument()
-        && request.resource.data.createdAt == request.time;
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == request.auth.uid;
       allow update: if isFinanceLeadership()
         && validExpenseCategoryDocument()
         && request.resource.data.businessUnit == resource.data.businessUnit
         && request.resource.data.category == resource.data.category
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.subcategories.size() >= resource.data.subcategories.size();
+        && request.resource.data.subcategories.size() >= resource.data.subcategories.size()
+        && request.resource.data.subcategories.hasAll(resource.data.subcategories);
       allow delete: if false;
     }
 
