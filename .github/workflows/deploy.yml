@@ -1,4 +1,5 @@
 name: Deploy WELLWITH OS to GitHub Pages
+# Main-branch pushes deploy the latest merged application and Firestore rules.
 
 on:
   push:
