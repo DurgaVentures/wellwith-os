@@ -7,7 +7,7 @@
 
   type LunchSession = { id:string; employeeId:string; staffUid:string; employeeName:string; date:string; allowanceMinutes:number; lunchStartedAt?:any; lunchEndedAt?:any; startedBy:string; endedBy?:string; status:'on_break'|'completed'; createdAt?:any };
   let session = $state<LunchSession|null>(null);
-  let employee = $state<{id:string;name:string;allowance:number}|null>(null);
+  let employee = $state<{id:string;name:string;allowance:number;gpsRequired:boolean}|null>(null);
   let role = $state<AppRole|null>(null);
   let loading = $state(true); let busy = $state(false); let error = $state(''); let notice = $state(''); let now = $state(Date.now());
   const today = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
@@ -29,7 +29,7 @@
       role=profile.data().role as AppRole;
       const staffProfile=await getDoc(doc(db,'staffAttendanceProfiles',uid));
       if(!staffProfile.exists()||staffProfile.data().status!=='active') throw new Error('Your login is not linked to an active employee record. Ask HR or Super Admin to link it.');
-      employee={id:String(staffProfile.data().employeeId),name:String(staffProfile.data().employeeName??'Staff'),allowance:Math.min(180,Math.max(0,Number(staffProfile.data().lunchAllowanceMinutes??60)))};
+      employee={id:String(staffProfile.data().employeeId),name:String(staffProfile.data().employeeName??'Staff'),allowance:Math.min(1440,Math.max(0,Number(staffProfile.data().lunchAllowanceMinutes??60))),gpsRequired:staffProfile.data().gpsRequired!==false};
       const id=sessionId(uid,today()); const snap=await getDoc(doc(db,'staffLunchSessions',id));
       session=snap.exists()?({id:snap.id,...snap.data()} as LunchSession):null;
       now=Date.now();
