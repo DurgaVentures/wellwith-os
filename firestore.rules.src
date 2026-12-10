@@ -50,50 +50,114 @@ service cloud.firestore {
 
     // Shared invoice-deletion checks keep the append-only audit and exact stock
     // reversal guarantees consistent without duplicating expensive document lookups.
+    function validSalesDeletionAuditRecord(saleId, saleData, audit) {
+      return audit.saleId == saleId
+        && audit.invoiceNo == saleData.invoiceNo
+        && audit.saleSnapshot == saleData
+        && audit.createdBy == request.auth.uid
+        && audit.stockRestored == true
+        && audit.reason is string
+        && audit.reason.size() >= 8
+        && audit.sourceMovementIds is list
+        && audit.sourceMovementIds.size() > 0
+        && audit.reversalMovementIds is list
+        && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
+    }
 
+    function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
+      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+      let audit = getAfter(auditPath).data;
+      return auditId is string && auditId.size() > 0
+        && audit.saleId == saleId
+        && audit.invoiceNo == invoiceNo
+        && audit.sourceMovementIds.hasAny([sourceMovementId])
+        && audit.reversalMovementIds.hasAny([movementId]);
+    }
 
-
-
-
+    function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
+      let movementId = request.resource.data.lastMovementId;
+      let movement = afterDocInventoryMovements(movementId);
+      let auditId = movement.get('deletionAuditId', '');
+      return isSuperAdmin()
+        && movement.type == 'invoice_delete_reversal'
+        && movement.batchId == batchId
+        && request.resource.data.lastSaleId == movement.sourceId
+        && movement.quantity == newQty - oldQty
+        && newQty > oldQty
+        && nextStatus in ['active', 'expired']
+        && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
+    }
 
     // ==========================================
     // USER PROFILES
     // ==========================================
 
     // Shared validation for opening a shift using a previously reviewed handover.
+    function validCashierHandover() {
+      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
+      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
+      let control = get(controlPath);
+      let handover = get(handoverPath);
+      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
+        && handover.data.status == 'reviewed'
+        && handover.data.closingCash == request.resource.data.openingCash
+        && request.resource.data.handoverConfirmed == true
+        && request.resource.data.handoverConfirmedBy == request.auth.uid;
+    }
+
+    function afterDocInventoryMovements(id) {
+      return getAfter(/databases/$(database)/documents/inventoryMovements/$(id)).data;
+    }
+
+    function afterDocSales(id) {
+      return getAfter(/databases/$(database)/documents/sales/$(id)).data;
+    }
+
+    function afterDocRtoStockReceipts(id) {
+      return getAfter(/databases/$(database)/documents/rtoStockReceipts/$(id)).data;
+    }
+
+    function afterDocDispatchOrders(id) {
+      return getAfter(/databases/$(database)/documents/dispatchOrders/$(id)).data;
+    }
+
+    function afterDocPurchaseGoodsReceipts(id) {
+      return getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(id)).data;
+    }
 
 
+    function afterDocLeads(id) {
+      return getAfter(/databases/$(database)/documents/leads/$(id)).data;
+    }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+    function afterDocCashierShifts(id) {
+      return getAfter(/databases/$(database)/documents/cashierShifts/$(id)).data;
+    }
 
     function beforeDocUsers(id) {
       return get(/databases/$(database)/documents/users/$(id)).data;
     }
 
+    function beforeDocLeads(id) {
+      return get(/databases/$(database)/documents/leads/$(id)).data;
+    }
+
+
+    function beforeDocStaffAttendanceProfiles(id) {
+      return get(/databases/$(database)/documents/staffAttendanceProfiles/$(id)).data;
+    }
 
 
 
+    function existsAfterDocDispatchOrders(id) {
+      return existsAfter(/databases/$(database)/documents/dispatchOrders/$(id));
+    }
 
 
-
-
-
-
-
-
+    function afterDocPurchaseInvoices(id) {
+      return getAfter(/databases/$(database)/documents/purchaseInvoices/$(id)).data;
+    }
 
     match /users/{userId} {
       // Profile-only validation stays scoped to user documents.
@@ -289,39 +353,6 @@ service cloud.firestore {
     // ==========================================
 
     match /posStockBatches/{batchId} {
-    function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
-      let movementId = request.resource.data.lastMovementId;
-      let movement = afterDocInventoryMovements(movementId);
-      let auditId = movement.get('deletionAuditId', '');
-      return isSuperAdmin()
-        && movement.type == 'invoice_delete_reversal'
-        && movement.batchId == batchId
-        && request.resource.data.lastSaleId == movement.sourceId
-        && movement.quantity == newQty - oldQty
-        && newQty > oldQty
-        && nextStatus in ['active', 'expired']
-        && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
-    }
-
-    function afterDocInventoryMovements(id) {
-      return getAfter(/databases/$(database)/documents/inventoryMovements/$(id)).data;
-    }
-
-    function afterDocSales(id) {
-      return getAfter(/databases/$(database)/documents/sales/$(id)).data;
-    }
-
-    function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let audit = getAfter(auditPath).data;
-      return auditId is string && auditId.size() > 0
-        && audit.saleId == saleId
-        && audit.invoiceNo == invoiceNo
-        && audit.sourceMovementIds.hasAny([sourceMovementId])
-        && audit.reversalMovementIds.hasAny([movementId]);
-    }
-
-
       function stockMovementAfter() {
         return afterDocInventoryMovements(request.resource.data.lastMovementId);
       }
@@ -333,44 +364,7 @@ service cloud.firestore {
       allow create: if isInventoryLeadership()
         && request.resource.data.productId is string
         && request.resource.data.remainingQty is number
-        && request.resource.data.remaining
-    function validInvoiceDeleteReversalBatch(batchId, oldQty, newQty, nextStatus) {
-      let movementId = request.resource.data.lastMovementId;
-      let movement = afterDocInventoryMovements(movementId);
-      let auditId = movement.get('deletionAuditId', '');
-      return isSuperAdmin()
-        && movement.type == 'invoice_delete_reversal'
-        && movement.batchId == batchId
-        && request.resource.data.lastSaleId == movement.sourceId
-        && movement.quantity == newQty - oldQty
-        && newQty > oldQty
-        && nextStatus in ['active', 'expired']
-        && validInvoiceDeletionReversalAudit(auditId, movement.sourceId, movementId, movement.get('reversalOfMovementId', ''), movement.referenceNo);
-    }
-
-    function afterDocInventoryMovements(id) {
-      return getAfter(/databases/$(database)/documents/inventoryMovements/$(id)).data;
-    }
-
-    function afterDocSales(id) {
-      return getAfter(/databases/$(database)/documents/sales/$(id)).data;
-    }
-
-    function afterDocRtoStockReceipts(id) {
-      return getAfter(/databases/$(database)/documents/rtoStockReceipts/$(id)).data;
-    }
-
-    function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let audit = getAfter(auditPath).data;
-      return auditId is string && auditId.size() > 0
-        && audit.saleId == saleId
-        && audit.invoiceNo == invoiceNo
-        && audit.sourceMovementIds.hasAny([sourceMovementId])
-        && audit.reversalMovementIds.hasAny([movementId]);
-    }
-
-Qty >= 0;
+        && request.resource.data.remainingQty >= 0;
       allow update: if isAllActiveStaff()
         && getChangedKeys().hasOnly([
           'remainingQty','status','lastMovementId','lastSaleId','updatedAt'
@@ -487,36 +481,12 @@ Qty >= 0;
                 && isManagementTeam()
                 && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
               )
-    
-    function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
-          ||
+              ||
               // Supplier returns must have a matching purchase-return record in this transaction.
               (
                 movementAfter().type == 'supplier_return'
                 && isInventoryLeadership()
-     
-    function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-      let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-      let audit = getAfter(auditPath).data;
-      return auditId is string && auditId.size() > 0
-        && audit.saleId == saleId
-        && audit.invoiceNo == invoiceNo
-        && audit.sourceMovementIds.hasAny([sourceMovementId])
-        && audit.reversalMovementIds.hasAny([movementId]);
-    }
-
-           && request.resource.data.lastPurchaseReturnId is string
+                && request.resource.data.lastPurchaseReturnId is string
                 && existsAfter(
                   /databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)
                 )
@@ -770,30 +740,7 @@ Qty >= 0;
           && request.resource.data.renumbering is bool
           && request.resource.data.leadNumberMigration is map
           && request.resource.data.updatedBy == request.auth.uid
-          && ((request.resource.data.renu
-    function validSalesDeletionAuditRecord(saleId, saleData, audit) {
-      return audit.saleId == saleId
-        && audit.invoiceNo == saleData.invoiceNo
-        && audit.saleSnapshot == saleData
-        && audit.createdBy == request.auth.uid
-        && audit.stockRestored == true
-        && audit.reason is string
-        && audit.reason.size() >= 8
-        && audit.sourceMovementIds is list
-        && audit.sourceMovementIds.size() > 0
-        && audit.reversalMovementIds is list
-        && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
-    }
-
-    function beforeDocLeads(id) {
-      return get(/databases/$(database)/documents/leads/$(id)).data;
-    }
-
-    function existsAfterDocDispatchOrders(id) {
-      return existsAfter(/databases/$(database)/documents/dispatchOrders/$(id));
-    }
-
-mbering == true
+          && ((request.resource.data.renumbering == true
               && request.resource.data.lastNumber == resource.data.lastNumber
               && request.resource.data.leadNumberMigration.status == 'running')
             || (resource.data.get('renumbering', false) == true
@@ -1119,22 +1066,7 @@ mbering == true
             && request.resource.data.sourceLeadAssignedToUid is string
             && request.resource.data.sourceLeadAssignedToName is string
             && leadId is string && leadId.size() > 0
-            && lead.get('assignedToUid', '') == req
-    function validSalesDeletionAuditRecord(saleId, saleData, audit) {
-      return audit.saleId == saleId
-        && audit.invoiceNo == saleData.invoiceNo
-        && audit.saleSnapshot == saleData
-        && audit.createdBy == request.auth.uid
-        && audit.stockRestored == true
-        && audit.reason is string
-        && audit.reason.size() >= 8
-        && audit.sourceMovementIds is list
-        && audit.sourceMovementIds.size() > 0
-        && audit.reversalMovementIds is list
-        && audit.reversalMovementIds.size() == audit.sourceMovementIds.size();
-    }
-
-uest.resource.data.sourceLeadAssignedToUid
+            && lead.get('assignedToUid', '') == request.resource.data.sourceLeadAssignedToUid
             && lead.get('assignedTo', '') == request.resource.data.sourceLeadAssignedToName
             && ((!('sourceLeadCampaignId' in request.resource.data))
               || (request.resource.data.sourceLeadCampaignId is string
@@ -1174,37 +1106,11 @@ uest.resource.data.sourceLeadAssignedToUid
         let oldData = resource.data;
         let newData = request.resource.data;
         let previous = oldData.get('crmFollowUp', null);
-        let next = newData.get('crmFollowUp
-    function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
-', null);
+        let next = newData.get('crmFollowUp', null);
         let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
         return newData.diff(oldData).affectedKeys().hasOnly(['crmFollowUp','updatedAt','updatedBy'])
           && newData.updatedBy == request.auth.uid
-   
-    function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
-       && next is map
+          && next is map
           && ((previous == null
               && hasAnyRole(['dispatch','inventory_manager'])
               && oldData.channel == 'online'
@@ -1234,20 +1140,7 @@ uest.resource.data.sourceLeadAssignedToUid
         ));
 
       allow delete: if isSuperAdmin()
-        && resource.data
-    function afterDocInventoryMovements(id) {
-      return getAfter(/databases/$(database)/documents/inventoryMovements/$(id)).data;
-    }
-
-    function afterDocSales(id) {
-      return getAfter(/databases/$(database)/documents/sales/$(id)).data;
-    }
-
-    function afterDocDispatchOrders(id) {
-      return getAfter(/databases/$(database)/documents/dispatchOrders/$(id)).data;
-    }
-
-.status == 'completed'
+        && resource.data.status == 'completed'
         && resource.data.get('paymentMode', '') in ['Credit', 'COD', 'cod']
         && resource.data.get('paidAmount', 0) == 0
         && resource.data.get('paymentStatus', 'unpaid') == 'unpaid'
@@ -1301,28 +1194,7 @@ uest.resource.data.sourceLeadAssignedToUid
     // CUSTOMER PAYMENT RECEIPTS
     // ==========================================
 
- 
-    function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
-    function afterDocInventoryMovements(id) {
-      return getAfter(/databases/$(database)/documents/inventoryMovements/$(id)).data;
-    }
-
-    function afterDocRtoStockReceipts(id) {
-      return getAfter(/databases/$(database)/documents/rtoStockReceipts/$(id)).data;
-    }
-
-   match /customerReceipts/{receiptId} {
+    match /customerReceipts/{receiptId} {
 
       allow read: if isFinanceLeadership();
 
@@ -1353,20 +1225,7 @@ uest.resource.data.sourceLeadAssignedToUid
           getAfter(
             /databases/$(database)/documents/sales/$(request.resource.data.saleId)
           ).data.paidAmount
-          -
-    function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
- get(
+          - get(
             /databases/$(database)/documents/sales/$(request.resource.data.saleId)
           ).data.get('paidAmount', 0)
         );
@@ -1488,12 +1347,7 @@ uest.resource.data.sourceLeadAssignedToUid
         && request.resource.data.disposition in ['saleable', 'quarantine']
         && request.resource.data.inventoryMovementId is string
         && request.resource.data.createdBy == request.auth.uid
-        && dispatch.sta
-    function afterDocPurchaseGoodsReceipts(id) {
-      return getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(id)).data;
-    }
-
-tus == 'returned'
+        && dispatch.status == 'returned'
         && dispatch.rtoStatus in ['received', 'inspected', 'closed']
         && dispatch.saleId == request.resource.data.saleId
         && dispatch.rtoReceivedCondition == request.resource.data.condition
@@ -1532,12 +1386,7 @@ tus == 'returned'
         && request.resource.data.receivedQty <= request.resource.data.sourceQuantity
         && request.resource.data.lastReceiptId is string
                 && afterDocInventoryMovements(sourceMovementId).type == 'sales_out'
-        && afterDocInventoryMovements(sou
-    function afterDocPurchaseInvoices(id) {
-      return getAfter(/databases/$(database)/documents/purchaseInvoices/$(id)).data;
-    }
-
-rceMovementId).quantity == request.resource.data.sourceQuantity
+        && afterDocInventoryMovements(sourceMovementId).quantity == request.resource.data.sourceQuantity
                 && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
         && request.resource.data.createdBy == request.auth.uid
           && (request.resource.data.handoverFromShiftId == null
@@ -1695,12 +1544,7 @@ rceMovementId).quantity == request.resource.data.sourceQuantity
       function validGoodsReceiptProgressUpdate() {
         let receipt = afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId);
         return isInventoryLeadership()
-        && request.resource.data.purchaseOrderId == resourc
-    function afterDocPurchaseInvoices(id) {
-      return getAfter(/databases/$(database)/documents/purchaseInvoices/$(id)).data;
-    }
-
-e.data.purchaseOrderId
+        && request.resource.data.purchaseOrderId == resource.data.purchaseOrderId
         && request.resource.data.lineIndex == resource.data.lineIndex
         && request.resource.data.purchaseInvoiceId == resource.data.purchaseInvoiceId
         && request.resource.data.receivedQty is number
@@ -1722,36 +1566,10 @@ e.data.purchaseOrderId
 
     // Server-written immutable audit trail for supplier invoice corrections/cancellations.
     match /purchaseInvoiceAudit/{auditId} {
-      allow read: if isFinanceLeadership()
-    function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
-;
+      allow read: if isFinanceLeadership();
       // Client-created audit entries are permitted only in the same atomic batch as the matching invoice edit.
       allow create: if isFinanceLeadership()
-        && request.resource.data.keys().hasOnly(['purchaseInvoiceId','purchaseNo','action',
-    function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
-'before','after','reason','changedBy','changedAt'])
+        && request.resource.data.keys().hasOnly(['purchaseInvoiceId','purchaseNo','action','before','after','reason','changedBy','changedAt'])
         && request.resource.data.purchaseInvoiceId is string
         && request.resource.data.action == 'metadata_edit'
         && request.resource.data.changedBy == request.auth.uid
@@ -2009,20 +1827,7 @@ e.data.purchaseOrderId
         && request.resource.data.productId == resource.data.productId
         && request.resource.data.receivedQty
           == resource.data.receivedQty + request.resource.data.lastReceiptQty
-        && request.resource.da
-    function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
-ta.receivedQty
+        && request.resource.data.receivedQty
           <= resource.data.orderedQty
         && request.resource.data.lastReceiptQty > 0
         && request.resource.data.updatedBy == request.auth.uid
@@ -2036,12 +1841,7 @@ ta.receivedQty
       allow delete: if false;
     }
 
-    // =====================
-    function beforeDocStaffAttendanceProfiles(id) {
-      return get(/databases/$(database)/documents/staffAttendanceProfiles/$(id)).data;
-    }
-
-=====================
+    // ==========================================
     // PURCHASE GOODS RECEIPTS
     // ==========================================
 
@@ -2851,16 +2651,7 @@ ta.receivedQty
           && request.resource.data.recordType == 'payrollMonthLock'
           && getChangedKeys().hasOnly(['lastVoidRecordId','updatedAt','updatedBy'])
           && request.resource.data.lastVoidRecordId is string
-          && request.resource.data.lastVoidRecordId == '
-    function afterDocLeads(id) {
-      return getAfter(/databases/$(database)/documents/leads/$(id)).data;
-    }
-
-    function beforeDocLeads(id) {
-      return get(/databases/$(database)/documents/leads/$(id)).data;
-    }
-
-payrollVoid_' + resource.data.runId
+          && request.resource.data.lastVoidRecordId == 'payrollVoid_' + resource.data.runId
           && request.resource.data.updatedBy == request.auth.uid
                     && voidRecordAfter().recordType == 'payrollVoid'
           && voidRecordAfter().runId == resource.data.runId
@@ -3345,12 +3136,7 @@ payrollVoid_' + resource.data.runId
           'leadNo', 'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest',
           'source', 'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate',
           'estimatedValue', 'notes', 'customerId', 'lostReason', 'createdAt', 'createdBy',
-          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'exhibitionId', 'exhibitionName', 'exhibitionVenue', 'exhibitionCity', 'latestInvoiceNo', 'convertedInvoice
-    function beforeDocStaffAttendanceProfiles(id) {
-      return get(/databases/$(database)/documents/staffAttendanceProfiles/$(id)).data;
-    }
-
-Nos', 'latestSaleId'
+          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'exhibitionId', 'exhibitionName', 'exhibitionVenue', 'exhibitionCity', 'latestInvoiceNo', 'convertedInvoiceNos', 'latestSaleId'
         ]);
 
       function validSuperAdminExhibitionReconciliation() {
@@ -3388,12 +3174,7 @@ Nos', 'latestSaleId'
           && get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data.get('renumbering', false) == true
           && get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data.leadNumberMigration.migrationId == request.resource.data.leadNoMigrationId
           && request.resource.data.leadNoBeforeRenumbering == resource.data.get('leadNoBeforeRenumbering', resource.data.get('leadNo', '')))
-        || (canManageAllLeads
-    function beforeDocStaffAttendanceProfiles(id) {
-      return get(/databases/$(database)/documents/staffAttendanceProfiles/$(id)).data;
-    }
-
-() || isAssignedTelecaller())
+        || (canManageAllLeads() || isAssignedTelecaller())
         && (!getChangedKeys().hasAny(['source', 'priority'])
           || (canManageAllLeads() && matchingDataCorrectionHistory()))
         && (resource.data.get('stage', 'new') != 'converted' || request.resource.data.stage == 'converted')
@@ -3445,12 +3226,7 @@ Nos', 'latestSaleId'
           && request.resource.data.reason.size() >= 3
           && request.resource.data.reason.size() <= 500
           && request.resource.data.changedBy == request.auth.uid
-          && afterDocLeads(leadId).lastAs
-    function afterDocDispatchOrders(id) {
-      return getAfter(/databases/$(database)/documents/dispatchOrders/$(id)).data;
-    }
-
-signmentHistoryId == historyId
+          && afterDocLeads(leadId).lastAssignmentHistoryId == historyId
           && afterDocLeads(leadId).assignedToUid == request.resource.data.newAssignedToUid;
         allow update, delete: if false;
       }
@@ -3648,24 +3424,7 @@ signmentHistoryId == historyId
           && correction.staffUid == resource.data.staffUid
           && correction.correctedBy == request.auth.uid
           && correction.newLunchStartedAt == request.resource.data.lunchStartedAt
-     
-    function validCashierHandover() {
-      let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-      let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
-      let control = get(controlPath);
-      let handover = get(handoverPath);
-      return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
-        && handover.data.status == 'reviewed'
-        && handover.data.closingCash == request.resource.data.openingCash
-        && request.resource.data.handoverConfirmed == true
-        && request.resource.data.handoverConfirmedBy == request.auth.uid;
-    }
-
-    function afterDocCashierShifts(id) {
-      return getAfter(/databases/$(database)/documents/cashierShifts/$(id)).data;
-    }
-
-     && correction.newLunchEndedAt == request.resource.data.lunchEndedAt;
+          && correction.newLunchEndedAt == request.resource.data.lunchEndedAt;
       }
 
       allow update: if (
