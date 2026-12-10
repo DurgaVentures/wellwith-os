@@ -1987,6 +1987,28 @@ service cloud.firestore {
           && shift.cashierUid == request.auth.uid;
       }
       function canReviewExpense() { return isFinanceLeadership(); }
+      function validExpenseEditUpdate() {
+        return canReviewExpense()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'expenseDate', 'businessUnit', 'exhibitionId', 'exhibitionName', 'category', 'categoryId',
+            'subcategory', 'allocationType', 'description', 'amountEntered', 'taxableAmount',
+            'totalAmount', 'paidAmount', 'outstandingAmount', 'updatedAt', 'updatedBy'
+          ])
+          && request.resource.data.expenseDate is string
+          && request.resource.data.businessUnit in ['store', 'online', 'exhibition', 'administration', 'general']
+          && request.resource.data.category is string
+          && request.resource.data.description is string
+          && request.resource.data.description.size() > 0
+          && request.resource.data.totalAmount is number
+          && request.resource.data.totalAmount > 0
+          && request.resource.data.paidAmount is number
+          && request.resource.data.outstandingAmount is number
+          && request.resource.data.paidAmount >= 0
+          && request.resource.data.outstandingAmount >= 0
+          && request.resource.data.paidAmount + request.resource.data.outstandingAmount == request.resource.data.totalAmount
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time;
+      }
       function validExpenseReviewUpdate() {
         return canReviewExpense()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reviewStatus','reviewNote','reviewedAt','reviewedBy','updatedAt','updatedBy'])
@@ -2000,8 +2022,8 @@ service cloud.firestore {
       }
       allow read: if isFinanceLeadership();
       allow create: if isFinanceLeadership() || cashierPettyCashForOwnOpenShift();
-      allow update: if validExpenseReviewUpdate();
-      allow delete: if false;
+      allow update: if validExpenseReviewUpdate() || validExpenseEditUpdate();
+      allow delete: if canReviewExpense();
     }
 
     // ==========================================

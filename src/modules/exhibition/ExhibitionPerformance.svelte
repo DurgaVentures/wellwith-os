@@ -7,8 +7,10 @@
 
   type Event = { id:string; eventName:string; venue:string; city:string; startDate:string; endDate:string; status:string; dailySalesTarget?:number; isPosConfig?:boolean };
   type Sale = { id:string; invoiceNo:string; exhibitionId?:string; exhibitionName?:string; channel:string; status:string; saleDate:string; createdAt?:any; total:number; paidAmount?:number; paymentMode:string; paymentStatus?:string; paymentBreakdown?:{method:string;amount:number}[]; items:{productId?:string;productName?:string;sku?:string;quantity?:number;lineTotal?:number;isFree?:boolean}[] };
+  type Expense = {id:string;expenseDate:string;businessUnit:string;exhibitionId?:string;exhibitionName?:string;totalAmount:number;description?:string;category?:string};
   let events = $state<Event[]>([]);
   let sales = $state<Sale[]>([]);
+  let expenses = $state<Expense[]>([]);
   let selectedEventId = $state('');
   let loading = $state(true);
   let authorized = $state(false);
@@ -19,6 +21,7 @@
   let notice = $state('');
   let unsubEvents:(()=>void)|null = null;
   let unsubSales:(()=>void)|null = null;
+  let unsubExpenses:(()=>void)|null = null;
   let unsubInvoiceSettings:(()=>void)|null = null;
   let deskEvents:Event[] = [];
   let posEvent:Event|null = null;
@@ -54,6 +57,17 @@
   const revenue = $derived(reportSales.reduce((n,s)=>n+(Number(s.total)||0),0));
   const todayRevenue = $derived(todaySales.reduce((n,s)=>n+(Number(s.total)||0),0));
   const bills = $derived(reportSales.length);
+  const eventExpenses = $derived(expenses.filter(e=>{
+    if(!selectedEvent||String(e.businessUnit??'')!=='exhibition')return false;
+    const expenseEventId=String(e.exhibitionId??'');
+    const expenseEventName=String(e.exhibitionName??'').trim().toLowerCase();
+    const eventName=selectedEvent.eventName.trim().toLowerCase();
+    const matches=selectedEvent.isPosConfig?expenseEventName===eventName:(expenseEventId?expenseEventId===selectedEvent.id:expenseEventName===eventName);
+    const date=String(e.expenseDate??'').slice(0,10);
+    return matches&&date>=rangeStart&&date<=rangeEnd;
+  }));
+  const expenseTotal = $derived(eventExpenses.reduce((n,e)=>n+(Number(e.totalAmount)||0),0));
+  const netProfit = $derived(revenue-expenseTotal);
   const units = $derived(reportSales.reduce((n,s)=>n+(s.items??[]).reduce((q,i)=>q+(Number(i.quantity)||0),0),0));
   const averageBill = $derived(bills?revenue/bills:0);
   const target = $derived(Math.max(0,Number(selectedEvent?.dailySalesTarget)||0));
@@ -90,7 +104,7 @@
   function subscribe() {
     if(!db||!auth?.currentUser)return;
     loading=true;error='';
-    unsubEvents?.();unsubSales?.();unsubInvoiceSettings?.();
+    unsubEvents?.();unsubSales?.();unsubExpenses?.();unsubInvoiceSettings?.();
     const refreshEvents=()=>{
       const merged=[...deskEvents];
       if(posEvent && !deskEvents.some(e=>e.eventName.trim().toLowerCase()===posEvent!.eventName.trim().toLowerCase() && e.startDate===posEvent!.startDate && e.endDate===posEvent!.endDate)) merged.push(posEvent);
@@ -114,6 +128,10 @@
       sales=snap.docs.map(d=>({id:d.id,...d.data()} as Sale));
       lastUpdated=new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
     },e=>{error=e.message;});
+    unsubExpenses=onSnapshot(query(collection(db,'expenses'),where('businessUnit','==','exhibition')),snap=>{
+      expenses=snap.docs.map(d=>({id:d.id,...d.data()} as Expense));
+      lastUpdated=new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    },e=>{error=e.message;});
   }
   async function init(){
     if(!db||!auth?.currentUser){loading=false;error='Sign in to view exhibition performance.';return;}
@@ -134,7 +152,7 @@
   }
   if(auth) observeComponentAuth(auth,()=>void init());
   else { loading=false; error='Firebase Authentication is not configured.'; }
-  onDestroy(()=>{unsubEvents?.();unsubSales?.();unsubInvoiceSettings?.();});
+  onDestroy(()=>{unsubEvents?.();unsubSales?.();unsubExpenses?.();unsubInvoiceSettings?.();});
 </script>
 
 <svelte:head><title>Exhibition Performance · WELLWITH OS</title></svelte:head>
@@ -149,6 +167,8 @@
       <article class="metric"><span>Today's revenue</span><strong>{money(todayRevenue)}</strong><small>{todaySales.length} bills today · target tracking</small></article>
       <article class="metric"><span>Average bill value</span><strong>{money(averageBill)}</strong><small>Revenue ÷ completed bills</small></article>
       <article class="metric"><span>Units sold</span><strong>{units.toLocaleString('en-IN')}</strong><small>{productRows.length} different products sold</small></article>
+      <article class="metric"><span>Exhibition expenses</span><strong>{money(expenseTotal)}</strong><small>{eventExpenses.length} expense entries · selected period</small></article>
+      <article class="metric primary"><span>Net profit (before other costs)</span><strong>{money(netProfit)}</strong><small>Sales revenue − linked exhibition expenses</small></article>
     </div>
     <section class="panel target-panel"><div><p class="eyebrow">DAILY SALES TARGET</p><h2>{target?money(todayRevenue)+' / '+money(target):'Set a daily target'}</h2><p class="muted">{target?targetPct+'% achieved · '+money(Math.max(0,target-todayRevenue))+' remaining':'Configure a target to track daily progress.'}</p></div>{#if canSetTarget}<form onsubmit={(e)=>{e.preventDefault();void saveTarget();}}><label>Target (₹)<input type="number" min="0" step="500" bind:value={targetDraft} placeholder="e.g. 25000"/></label><button disabled={savingTarget}>{savingTarget?'Saving…':'Save target'}</button></form>{:else if selectedEvent?.isPosConfig}<p class="muted">Daily target editing is available for events created in Exhibition Desk.</p>{/if}</section>
     {#if target}<div class="progress"><div style={'width:'+targetPct+'%'}></div></div>{/if}
@@ -156,7 +176,7 @@
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">PAYMENT COLLECTIONS</p><h2>Payment method split</h2></div></div>{#if paymentRows.length}{#each paymentRows as row (row.method)}<div class="payment-row"><span>{row.method}</span><strong>{money(row.amount)}</strong><div class="bar"><i style={'width:'+(revenue?Math.min(100,row.amount/revenue*100):0)+'%'}></i></div></div>{/each}{:else}<p class="muted">No payment data yet.</p>{/if}</section></div>
     <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">INTRADAY ACTIVITY</p><h2>Revenue by hour</h2></div></div>{#if hourlyRows.length}{#each hourlyRows as row (row.groupKey+'-'+row.hourSort)}<div class="hour-row"><span>{periodPreset==='today'?row.hour:row.date+' · '+row.hour}</span><div class="hour-detail"><div class="bar"><i style={'width:'+Math.max(4,row.revenue/Math.max(1,...hourlyRows.map(x=>x.revenue))*100)+'%'}></i></div><small>{row.bills} {row.bills===1?'bill':'bills'}</small></div><strong>{money(row.revenue)}</strong></div>{/each}{:else}<p class="muted">No timestamped sales in this period.</p>{/if}</section>
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">EVENT TREND</p><h2>Daily sales</h2></div></div>{#if dailyRows.length}{#each dailyRows as row (row.date)}<div class="daily-row"><span>{row.date}</span><strong>{money(row.revenue)}</strong><small>{row.bills} bills</small></div>{/each}{:else}<p class="muted">No completed sales recorded for this event.</p>{/if}</section></div>
-    <p class="footnote">Sales are sourced from completed POS invoices tagged to this exhibition. Events configured in POS Billing Settings are also recognised automatically. Payment method totals use saved payment breakdowns where available. Historical records without timestamps cannot appear in the hourly view. This dashboard does not include operating expenses or estimate net profit.</p>
+    <p class="footnote">Sales are sourced from completed POS invoices tagged to this exhibition. Exhibition expenses are matched by the selected event and expense date. Net profit here is revenue minus recorded direct exhibition expenses only; it excludes unrecorded expenses, product cost of goods sold, and shared/administrative costs.</p>
   {/if}
 {/if}
 
