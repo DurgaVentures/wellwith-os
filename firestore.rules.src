@@ -120,17 +120,11 @@ service cloud.firestore {
       return getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(id)).data;
     }
 
-    function afterDocHrRecords(id) {
-      return getAfter(/databases/$(database)/documents/hrRecords/$(id)).data;
-    }
 
     function afterDocLeads(id) {
       return getAfter(/databases/$(database)/documents/leads/$(id)).data;
     }
 
-    function afterDocStaffLunchCorrections(id) {
-      return getAfter(/databases/$(database)/documents/staffLunchCorrections/$(id)).data;
-    }
 
     function afterDocCashierShifts(id) {
       return getAfter(/databases/$(database)/documents/cashierShifts/$(id)).data;
@@ -144,9 +138,6 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/leads/$(id)).data;
     }
 
-    function beforeDocHrRecords(id) {
-      return get(/databases/$(database)/documents/hrRecords/$(id)).data;
-    }
 
     function beforeDocStaffAttendanceProfiles(id) {
       return get(/databases/$(database)/documents/staffAttendanceProfiles/$(id)).data;
@@ -2072,6 +2063,13 @@ service cloud.firestore {
     // ==========================================
 
     match /hrRecords/{recordId} {
+      // HR-only document access helpers are scoped here to avoid expanding every rules match.
+    function afterDocHrRecords(id) {
+      return getAfter(/databases/$(database)/documents/hrRecords/$(id)).data;
+    }
+    function beforeDocHrRecords(id) {
+      return get(/databases/$(database)/documents/hrRecords/$(id)).data;
+    }
       function payrollRunBefore() {
         return beforeDocHrRecords(request.resource.data.runId);
       }
@@ -3393,6 +3391,10 @@ service cloud.firestore {
     }
 
     match /staffLunchSessions/{sessionId} {
+      // Lunch correction lookup is only needed by this collection.
+    function afterDocStaffLunchCorrections(id) {
+      return getAfter(/databases/$(database)/documents/staffLunchCorrections/$(id)).data;
+    }
       function linkedActiveEmployee() {
         let profile = beforeDocStaffAttendanceProfiles(request.auth.uid);
         return profile.employeeId == request.resource.data.employeeId
