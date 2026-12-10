@@ -1912,6 +1912,36 @@ service cloud.firestore {
     // EXPENSES — APPEND ONLY
     // ==========================================
 
+
+    // User-managed expense categories are scoped to a business activity.
+    // Documents are append/update only; historical expense entries are untouched.
+    match /expenseCategories/{categoryId} {
+      function validExpenseCategoryDocument() {
+        return request.resource.data.keys().hasOnly(['businessUnit','category','subcategories','createdAt','createdBy','updatedAt','updatedBy'])
+          && request.resource.data.businessUnit in ['store','online','exhibition','administration','general']
+          && request.resource.data.category is string
+          && request.resource.data.category.size() >= 2
+          && request.resource.data.category.size() <= 60
+          && request.resource.data.subcategories is list
+          && request.resource.data.subcategories.size() <= 100
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.createdBy == request.auth.uid;
+      }
+      allow read: if isFinanceLeadership();
+      allow create: if isFinanceLeadership()
+        && validExpenseCategoryDocument()
+        && request.resource.data.createdAt == request.time;
+      allow update: if isFinanceLeadership()
+        && validExpenseCategoryDocument()
+        && request.resource.data.businessUnit == resource.data.businessUnit
+        && request.resource.data.category == resource.data.category
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.subcategories.size() >= resource.data.subcategories.size();
+      allow delete: if false;
+    }
+
     match /expenses/{expenseId} {
       function isCashier() { return hasAnyRole(['cashier']); }
       function cashierPettyCashForOwnOpenShift() {
