@@ -962,18 +962,7 @@ service cloud.firestore {
           && validInvoiceEditWithAudit();
       }
 
-      function validInvoiceEditWithAudit() {
-        let historyId = request.resource.data.get('lastEditHistoryId', '');
-        let history = getAfter(/databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__')).data;
-        let paymentMode = resource.data.get('paymentMode', 'Credit');
-        let paidAmount = resource.data.get('paidAmount', 0);
-        let paid = paidAmount is number && paidAmount > 0 ? paidAmount : (
-          resource.data.get('paymentStatus', '') in ['paid', 'partial', 'partially_paid'] || !(paymentMode in ['Credit', 'COD', 'cod'])
-            ? resource.data.get('total', 0)
-            : 0
-        );
-        let changedKeys = getChangedKeys();
-        let isTransfer = history.get('transferType', '') == 'store_to_exhibition';
+      function validInvoiceEditAllowedKeys(paid, isTransfer) {
         let paidMetadataKeys = [
           'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
           'customerAddress','customerState','customerGstin','customerType',
@@ -983,13 +972,18 @@ service cloud.firestore {
           'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
           'lastEditHistoryId','updatedAt','updatedBy'
         ];
-        let unpaidEditKeys = paidMetadataKeys.concat([
+        let allowedEditKeys = paid == 0 ? paidMetadataKeys.concat([
           'customerStateCode','items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue',
           'paymentStatus','customerId','paymentMode','dueDate'
-        ]);
-        let allowedEditKeys = paid == 0 ? unpaidEditKeys : paidMetadataKeys;
+        ]) : paidMetadataKeys;
         let transferSequenceKeys = ['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'];
-        let auditMatches = historyId is string && historyId.size() > 0
+        return getChangedKeys().hasOnly(allowedEditKeys)
+          || (isTransfer && getChangedKeys().hasOnly(allowedEditKeys.concat(transferSequenceKeys)));
+      }
+
+      function validInvoiceEditAudit(historyId, history) {
+        let isTransfer = history.get('transferType', '') == 'store_to_exhibition';
+        return historyId is string && historyId.size() > 0
           && history.saleId == saleId
           && history.invoiceNo == resource.data.invoiceNo
           && history.createdBy == request.auth.uid
@@ -1011,7 +1005,19 @@ service cloud.firestore {
               && history.after.invoiceNo == request.resource.data.invoiceNo
               && history.after.invoiceSequenceId == request.resource.data.invoiceSequenceId
               && history.after.invoiceSequenceNumber == request.resource.data.invoiceSequenceNumber));
-        return auditMatches
+      }
+
+      function validInvoiceEditWithAudit() {
+        let historyId = request.resource.data.get('lastEditHistoryId', '');
+        let history = getAfter(/databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__')).data;
+        let paymentMode = resource.data.get('paymentMode', 'Credit');
+        let paidAmount = resource.data.get('paidAmount', 0);
+        let paid = paidAmount is number && paidAmount > 0 ? paidAmount : (
+          resource.data.get('paymentStatus', '') in ['paid', 'partial', 'partially_paid'] || !(paymentMode in ['Credit', 'COD', 'cod'])
+            ? resource.data.get('total', 0)
+            : 0
+        );
+        return validInvoiceEditAudit(historyId, history)
           && request.resource.data.channel in ['store','b2b','online','exhibition']
           && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
           && request.resource.data.get('updatedBy', '') == request.auth.uid
@@ -1026,8 +1032,7 @@ service cloud.firestore {
               && exists(/databases/$(database)/documents/customers/$(request.resource.data.customerId))
             )
           )
-          && (changedKeys.hasOnly(allowedEditKeys)
-            || (isTransfer && changedKeys.hasOnly(allowedEditKeys.concat(transferSequenceKeys))))
+          && validInvoiceEditAllowedKeys(paid, history.get('transferType', '') == 'store_to_exhibition')
           && (
             (paid == 0
               && request.resource.data.total is number
@@ -2919,6 +2924,10 @@ service cloud.firestore {
     // SALARY PAYMENT REFERENCE INDEX
     // ==========================================
     match /salaryPaymentReferences/{referenceId} {
+      function salaryPaymentAfter(paymentId) {
+        return getAfter(/databases/$(database)/documents/hrRecords/$(paymentId)).data;
+      }
+
       allow read: if isOwnerOrHr();
       allow create: if isOwnerOrHr()
         && request.resource.data.recordType == 'salaryPaymentReference'
@@ -2927,9 +2936,9 @@ service cloud.firestore {
         && referenceId == request.resource.data.referenceNormalized
         && request.resource.data.paymentId is string
         && request.resource.data.createdBy == request.auth.uid
-                && salaryPaymentAfter().recordType == 'salaryPayment'
-        && salaryPaymentAfter().referenceIndexId == referenceId
-        && salaryPaymentAfter().referenceNormalized == request.resource.data.referenceNormalized;
+                && salaryPaymentAfter(request.resource.data.paymentId).recordType == 'salaryPayment'
+        && salaryPaymentAfter(request.resource.data.paymentId).referenceIndexId == referenceId
+        && salaryPaymentAfter(request.resource.data.paymentId).referenceNormalized == request.resource.data.referenceNormalized;
       allow update, delete: if false;
     }
 
@@ -3099,6 +3108,7 @@ service cloud.firestore {
         let customer = get(customerPath).data;
         return saleId is string && saleId.size() > 0
           && customerId is string && customerId.size() > 0
+          && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
           && sale.get('channel', '') == 'exhibition'
           && sale.get('status', '') == 'completed'
           && sale.get('customerId', '') == customerId
@@ -3167,6 +3177,7 @@ service cloud.firestore {
         return request.resource.data.customerId == customerId
           && saleId is string && saleId.size() > 0
           && customerId is string && customerId.size() > 0
+          && customer.get('mobileNormalized', customer.get('mobile', '')) == resource.data.mobile
           && sale.get('channel', '') == 'exhibition'
           && sale.get('status', '') == 'completed'
           && sale.get('customerId', '') == customerId
