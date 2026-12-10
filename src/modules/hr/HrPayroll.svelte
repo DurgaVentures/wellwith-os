@@ -9,7 +9,7 @@
   type Employee = {
     id: string; recordType: 'employee'; employeeCode: string; name: string; mobile: string; email: string; linkedAuthUid: string; linkedAuthName: string; linkedAuthEmail: string;
     department: string; designation: string; employmentType: string; joiningDate: string; status: EmployeeStatus;
-    basicSalary: number; hra: number; fixedAllowance: number; otherAllowance: number; lunchAllowanceMinutes: number; createdAt?: unknown;
+    basicSalary: number; hra: number; fixedAllowance: number; otherAllowance: number; lunchAllowanceMinutes: number; gpsRequired: boolean; createdAt?: unknown;
   };
   type Attendance = {
     id: string; recordType: 'attendance'; employeeId: string; employeeCode: string; employeeName: string;
@@ -45,7 +45,7 @@
   type EmployeeForm = {
     name: string; mobile: string; email: string; department: string; designation: string;
     employmentType: string; joiningDate: string; status: EmployeeStatus;
-    basicSalary: string; hra: string; fixedAllowance: string; otherAllowance: string; lunchAllowanceMinutes: string;
+    basicSalary: string; hra: string; fixedAllowance: string; otherAllowance: string; lunchAllowanceMinutes: string; gpsRequired: boolean;
   };
   type AttendanceForm = { employeeId: string; date: string; status: AttendanceStatus; checkIn: string; checkOut: string; remarks: string };
   type PayrollPreview = { employee: Employee; attendanceCount: number; attendancePaidDays: number; paidDays: number; deductions: number; eligibleCalendarDays: number; missingAttendanceDays: number; periodStart: string; periodEnd: string };
@@ -61,7 +61,7 @@
   const fmtDate = (v:string) => { if(!v)return '—'; const [y,m,d]=v.split('-').map(Number); return new Date(y,m-1,d).toLocaleDateString('en-IN'); };
   const calendarDaysBetween = (start:string,end:string) => { if(!start||!end||start>end)return 0; const [sy,sm,sd]=start.split('-').map(Number); const [ey,em,ed]=end.split('-').map(Number); return Math.floor((Date.UTC(ey,em-1,ed)-Date.UTC(sy,sm-1,sd))/86400000)+1; };
   const timestamp = (v:unknown) => v && typeof (v as {toMillis?:()=>number}).toMillis === 'function' ? (v as {toMillis:()=>number}).toMillis() : 0;
-  const emptyEmployee = ():EmployeeForm => ({name:'',mobile:'',email:'',department:'Store Operations',designation:'',employmentType:'Full-time',joiningDate:today(),status:'active',basicSalary:'',hra:'0',fixedAllowance:'0',otherAllowance:'0',lunchAllowanceMinutes:'60'});
+  const emptyEmployee = ():EmployeeForm => ({name:'',mobile:'',email:'',department:'Store Operations',designation:'',employmentType:'Full-time',joiningDate:today(),status:'active',basicSalary:'',hra:'0',fixedAllowance:'0',otherAllowance:'0',lunchAllowanceMinutes:'60',gpsRequired:true});
   const emptyAttendance = ():AttendanceForm => ({employeeId:'',date:today(),status:'Present',checkIn:'09:00',checkOut:'18:00',remarks:''});
   const emptySalaryPayment = ():SalaryPaymentForm => ({payrollEntryId:'',amount:'',paymentDate:today(),paymentMode:'Bank transfer',reference:'',notes:''});
 
@@ -152,7 +152,7 @@
   function runBalanceTotal(runId:string) { return round(payrollEntries.filter(p=>p.runId===runId).reduce((s,p)=>s+Math.max(0,num(p.balanceDue ?? (p.netPayable-num(p.paidAmount)))),0)); }
   function runPaymentStatus(runId:string) { const entries=payrollEntries.filter(p=>p.runId===runId); if(!entries.length)return 'No entries'; const paid=runPaidTotal(runId); const due=runBalanceTotal(runId); return due<=0.009?'Paid':paid>0.009?'Partially paid':'Unpaid'; }
   function openNewEmployee() { employeeForm=emptyEmployee();editingEmployeeId='';showEmployeeForm=true;error='';notice=''; }
-  function openEditEmployee(e:Employee) { employeeForm={name:e.name,mobile:e.mobile,email:e.email,department:e.department,designation:e.designation,employmentType:e.employmentType,joiningDate:e.joiningDate,status:e.status,basicSalary:String(e.basicSalary),hra:String(e.hra),fixedAllowance:String(e.fixedAllowance),otherAllowance:String(e.otherAllowance),lunchAllowanceMinutes:String(e.lunchAllowanceMinutes??60)};editingEmployeeId=e.id;showEmployeeForm=true;error='';notice=''; }
+  function openEditEmployee(e:Employee) { employeeForm={name:e.name,mobile:e.mobile,email:e.email,department:e.department,designation:e.designation,employmentType:e.employmentType,joiningDate:e.joiningDate,status:e.status,basicSalary:String(e.basicSalary),hra:String(e.hra),fixedAllowance:String(e.fixedAllowance),otherAllowance:String(e.otherAllowance),lunchAllowanceMinutes:String(e.lunchAllowanceMinutes??60),gpsRequired:e.gpsRequired!==false};editingEmployeeId=e.id;showEmployeeForm=true;error='';notice=''; }
   function editAttendance(a:Attendance) { attendanceForm={employeeId:a.employeeId,date:a.date,status:a.status,checkIn:a.checkIn,checkOut:a.checkOut,remarks:a.remarks};selectedAttendanceId=a.id;error='';notice=''; }
   function clearMessages() { error='';notice=''; }
 
@@ -170,7 +170,7 @@
       employees=rows.filter(r=>r.recordType==='employee').map(r=>({
         id:r.id,recordType:'employee',employeeCode:String(r.employeeCode??''),name:String(r.name??''),mobile:String(r.mobile??''),email:String(r.email??''),
         department:String(r.department??'Other'),designation:String(r.designation??''),employmentType:String(r.employmentType??'Full-time'),joiningDate:String(r.joiningDate??''),status:(r.status??'active') as EmployeeStatus,
-        basicSalary:num(r.basicSalary),hra:num(r.hra),fixedAllowance:num(r.fixedAllowance),otherAllowance:num(r.otherAllowance),lunchAllowanceMinutes:Math.min(180,Math.max(0,num(r.lunchAllowanceMinutes??60))),linkedAuthUid:String(r.linkedAuthUid??''),linkedAuthName:String(r.linkedAuthName??''),linkedAuthEmail:String(r.linkedAuthEmail??''),createdAt:r.createdAt
+        basicSalary:num(r.basicSalary),hra:num(r.hra),fixedAllowance:num(r.fixedAllowance),otherAllowance:num(r.otherAllowance),lunchAllowanceMinutes:Math.min(1440,Math.max(0,num(r.lunchAllowanceMinutes??60))),gpsRequired:r.gpsRequired!==false,linkedAuthUid:String(r.linkedAuthUid??''),linkedAuthName:String(r.linkedAuthName??''),linkedAuthEmail:String(r.linkedAuthEmail??''),createdAt:r.createdAt
       } satisfies Employee)).sort((a,b)=>a.name.localeCompare(b.name));
       attendanceCorrectionCounts=rows.filter(r=>r.recordType==='attendanceCorrection').reduce((counts,r)=>{ const key=String(r.attendanceId??''); if(key) counts[key]=(counts[key]??0)+1; return counts; },{} as Record<string,number>);
       attendance=rows.filter(r=>r.recordType==='attendance').map(r=>({
@@ -203,7 +203,7 @@
     if(!db||!auth?.currentUser||!authorized) { error='An active WELLWITH OS profile with access to this module is required.';return; }
     const name=employeeForm.name.trim();const mobile=employeeForm.mobile.replace(/\D/g,'');
     if(!name||mobile.length<10) { error='Enter employee name and a valid mobile number.';return; }
-    if(!Number.isInteger(num(employeeForm.lunchAllowanceMinutes))||num(employeeForm.lunchAllowanceMinutes)<0||num(employeeForm.lunchAllowanceMinutes)>180) { error='Lunch allowance must be a whole number from 0 to 180 minutes.';return; }
+    if(!Number.isInteger(num(employeeForm.lunchAllowanceMinutes))||num(employeeForm.lunchAllowanceMinutes)<0||num(employeeForm.lunchAllowanceMinutes)>1440) { error='Lunch allowance must be a whole number from 0 to 1,440 minutes.';return; }
     if(!employeeForm.joiningDate) { error='Select the joining date.';return; }
     if(!employeeForm.designation.trim()) { error='Enter the employee designation.';return; }
     const basic=num(employeeForm.basicSalary),hra=num(employeeForm.hra),fixed=num(employeeForm.fixedAllowance),other=num(employeeForm.otherAllowance);
@@ -211,11 +211,11 @@
     if(employees.some(e=>e.mobile.replace(/\D/g,'')===mobile&&e.id!==editingEmployeeId)) { error='This mobile number is already used by another employee.';return; }
     saving=true;
     try {
-      const payload={recordType:'employee',name,mobile,email:employeeForm.email.trim(),department:employeeForm.department,designation:employeeForm.designation.trim(),employmentType:employeeForm.employmentType,joiningDate:employeeForm.joiningDate,status:employeeForm.status,basicSalary:round(basic),hra:round(hra),fixedAllowance:round(fixed),otherAllowance:round(other),lunchAllowanceMinutes:Math.min(180,Math.max(0,Math.floor(num(employeeForm.lunchAllowanceMinutes)))),monthlyGross:round(basic+hra+fixed+other),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid};
+      const payload={recordType:'employee',name,mobile,email:employeeForm.email.trim(),department:employeeForm.department,designation:employeeForm.designation.trim(),employmentType:employeeForm.employmentType,joiningDate:employeeForm.joiningDate,status:employeeForm.status,basicSalary:round(basic),hra:round(hra),fixedAllowance:round(fixed),otherAllowance:round(other),lunchAllowanceMinutes:Math.min(1440,Math.max(0,Math.floor(num(employeeForm.lunchAllowanceMinutes)))),gpsRequired:employeeForm.gpsRequired,monthlyGross:round(basic+hra+fixed+other),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid};
       if(editingEmployeeId) {
         const current=employees.find(e=>e.id===editingEmployeeId);
         const batch=writeBatch(db); batch.update(doc(db,'hrRecords',editingEmployeeId),payload);
-        if(current?.linkedAuthUid) batch.set(doc(db,'staffAttendanceProfiles',current.linkedAuthUid),{employeeId:editingEmployeeId,employeeName:name,lunchAllowanceMinutes:payload.lunchAllowanceMinutes,status:payload.status,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
+        if(current?.linkedAuthUid) batch.set(doc(db,'staffAttendanceProfiles',current.linkedAuthUid),{employeeId:editingEmployeeId,employeeName:name,lunchAllowanceMinutes:payload.lunchAllowanceMinutes,gpsRequired:payload.gpsRequired,status:payload.status,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
         await batch.commit();
       } else await addDoc(collection(db,'hrRecords'),{...payload,employeeCode:employeeCodeNext(),createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
       notice=editingEmployeeId?'Employee profile updated.':'Employee profile created.';showEmployeeForm=false;editingEmployeeId='';payrollPreview=[];await load();
@@ -240,7 +240,7 @@
         updatedAt:serverTimestamp(), updatedBy:auth.currentUser.uid
       });
       const profileRef=doc(db,'staffAttendanceProfiles',linkedAuthUid || employee.linkedAuthUid);
-      if(linkedAuthUid) batch.set(profileRef,{employeeId:employee.id,employeeName:employee.name,lunchAllowanceMinutes:employee.lunchAllowanceMinutes,status:employee.status,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
+      if(linkedAuthUid) batch.set(profileRef,{employeeId:employee.id,employeeName:employee.name,lunchAllowanceMinutes:employee.lunchAllowanceMinutes,gpsRequired:employee.gpsRequired!==false,status:employee.status,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
       else if(employee.linkedAuthUid) batch.delete(doc(db,'staffAttendanceProfiles',employee.linkedAuthUid));
       await batch.commit();
       employees=employees.map(e=>e.id===employee.id?{...e,linkedAuthUid,linkedAuthName:account?.displayName??'',linkedAuthEmail:account?.email??''}:e);
@@ -699,7 +699,8 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
         <label>HRA<input type="number" min="0" step="0.01" bind:value={employeeForm.hra}/></label>
         <label>Fixed allowance<input type="number" min="0" step="0.01" bind:value={employeeForm.fixedAllowance}/></label>
         <label>Other allowance<input type="number" min="0" step="0.01" bind:value={employeeForm.otherAllowance}/></label>
-        <label>Lunch allowance (minutes)<input type="number" min="0" max="180" step="5" bind:value={employeeForm.lunchAllowanceMinutes}/><small>Maximum 180 minutes. Break remains open until staff resumes.</small></label>
+        <label>Lunch allowance (minutes)<input type="number" min="0" max="1440" step="1" bind:value={employeeForm.lunchAllowanceMinutes}/><small>Enter any duration in minutes. Example: 180 = 3 hours.</small></label>
+         <label class="check-label"><input type="checkbox" bind:checked={employeeForm.gpsRequired}/> GPS required for check-in and check-out<small>Turn off for exhibition staff who can punch in from any location.</small></label>
       </div>
       <div class="salary-preview"><span>Monthly gross salary</span><strong>{money(num(employeeForm.basicSalary)+num(employeeForm.hra)+num(employeeForm.fixedAllowance)+num(employeeForm.otherAllowance))}</strong></div>
       <div class="form-actions"><button class="secondary" onclick={()=>showEmployeeForm=false}>Cancel</button><button class="primary" onclick={saveEmployee} disabled={saving}>{saving?'Saving…':'Save employee'}</button></div>
@@ -708,9 +709,9 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
   <section class="panel register-panel">
     <div class="panel-title"><div><h2>Employee register</h2><p>Employee records, salary, lunch allowance and verified staff-account mapping.</p></div><span class="counter">{employees.length} records</span></div>
     <input class="search" bind:value={employeeSearch} placeholder="Search employee ID, name, mobile, designation…"/>
-    <div class="table-wrap"><table><thead><tr><th>Employee</th><th>Department</th><th>Designation</th><th>Joining date</th><th>Type</th><th>Monthly gross</th><th>Status</th><th>Linked staff login</th><th>Lunch allowance</th><th></th></tr></thead><tbody>
-      {#each filteredEmployees as e (e.id)}<tr><td><b>{e.name}</b><small>{e.employeeCode} · {e.mobile}</small></td><td>{e.department}</td><td>{e.designation}</td><td>{fmtDate(e.joiningDate)}</td><td>{e.employmentType}</td><td class="amount">{money(monthlyGross(e))}</td><td><span class:inactive={e.status==='inactive'} class="status">{e.status}</span></td><td><div class="link-control"><select value={employeeLinkDrafts[e.id]??e.linkedAuthUid} onchange={(event)=>employeeLinkDrafts={...employeeLinkDrafts,[e.id]:event.currentTarget.value}}><option value="">Not linked</option>{#if e.linkedAuthUid&&!crmTelecallerAccounts.some(a=>a.uid===e.linkedAuthUid)}<option value={e.linkedAuthUid} disabled>Previously linked account (inactive or role changed)</option>{/if}{#each crmTelecallerAccounts as account (account.uid)}<option value={account.uid}>{account.displayName}{account.email?` · ${account.email}`:''} · {account.role}</option>{/each}</select><small>{e.linkedAuthUid?`Linked UID: ${e.linkedAuthUid}`:'Link only after verifying the active staff login.'}</small><button class="text-button" onclick={()=>saveEmployeeCrmLink(e)} disabled={savingEmployeeLink===e.id||(employeeLinkDrafts[e.id]??e.linkedAuthUid)===e.linkedAuthUid}>{savingEmployeeLink===e.id?'Saving…':'Save link'}</button></div></td><td>{e.lunchAllowanceMinutes} min</td><td><button class="text-button" onclick={()=>openEditEmployee(e)}>Edit</button></td></tr>
-      {:else}<tr><td colspan="10" class="empty-cell">No employees found. Add the first employee to begin.</td></tr>{/each}
+    <div class="table-wrap"><table><thead><tr><th>Employee</th><th>Department</th><th>Designation</th><th>Joining date</th><th>Type</th><th>Monthly gross</th><th>Status</th><th>Linked staff login</th><th>Lunch allowance</th><th>GPS</th><th></th></tr></thead><tbody>
+      {#each filteredEmployees as e (e.id)}<tr><td><b>{e.name}</b><small>{e.employeeCode} · {e.mobile}</small></td><td>{e.department}</td><td>{e.designation}</td><td>{fmtDate(e.joiningDate)}</td><td>{e.employmentType}</td><td class="amount">{money(monthlyGross(e))}</td><td><span class:inactive={e.status==='inactive'} class="status">{e.status}</span></td><td><div class="link-control"><select value={employeeLinkDrafts[e.id]??e.linkedAuthUid} onchange={(event)=>employeeLinkDrafts={...employeeLinkDrafts,[e.id]:event.currentTarget.value}}><option value="">Not linked</option>{#if e.linkedAuthUid&&!crmTelecallerAccounts.some(a=>a.uid===e.linkedAuthUid)}<option value={e.linkedAuthUid} disabled>Previously linked account (inactive or role changed)</option>{/if}{#each crmTelecallerAccounts as account (account.uid)}<option value={account.uid}>{account.displayName}{account.email?` · ${account.email}`:''} · {account.role}</option>{/each}</select><small>{e.linkedAuthUid?`Linked UID: ${e.linkedAuthUid}`:'Link only after verifying the active staff login.'}</small><button class="text-button" onclick={()=>saveEmployeeCrmLink(e)} disabled={savingEmployeeLink===e.id||(employeeLinkDrafts[e.id]??e.linkedAuthUid)===e.linkedAuthUid}>{savingEmployeeLink===e.id?'Saving…':'Save link'}</button></div></td><td>{e.lunchAllowanceMinutes} min</td><td>{e.gpsRequired===false?'Not required':'Required'}</td><td><button class="text-button" onclick={()=>openEditEmployee(e)}>Edit</button></td></tr>
+      {:else}<tr><td colspan="11" class="empty-cell">No employees found. Add the first employee to begin.</td></tr>{/each}
     </tbody></table></div>
   </section>
 {:else if activeTab==='attendance'}
