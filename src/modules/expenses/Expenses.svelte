@@ -59,6 +59,7 @@ async function save(){
    await updateDoc(doc(db,'expenses',editingId),{expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,taxableAmount:amount,totalAmount:amount,paidAmount:paidAmount,outstandingAmount:Math.max(0,amount-paidAmount),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
    notice=`Expense ${current.expenseNo} updated.`;
   }else{
+   const userId=auth.currentUser.uid;
    const dateKey=form.date.replace(/-/g,'');
    const sequenceRef=doc(db,'expenseSequences',dateKey);
    const expenseRef=doc(collection(db,'expenses'));
@@ -66,8 +67,8 @@ async function save(){
     const sequenceSnap=await tx.get(sequenceRef);
     const nextSequence=Number(sequenceSnap.exists()?sequenceSnap.data().lastSequence??0:0)+1;
     const formattedNo=`EXP-${dateKey}-${String(nextSequence).padStart(4,'0')}`;
-    tx.set(sequenceRef,{lastSequence:nextSequence,updatedAt:serverTimestamp(),updatedBy:auth.currentUser!.uid},{merge:true});
-    tx.set(expenseRef,{expenseNo:formattedNo,expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,amountIncludesGst:true,taxableAmount:amount,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:amount,paymentMode:'UPI',paymentReference:'',vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:'',attachmentUrl:'',attachments:[],paymentStatus:'paid',paidAmount:amount,outstandingAmount:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:'paid',createdAt:serverTimestamp(),createdBy:auth.currentUser!.uid});
+    tx.set(sequenceRef,{lastSequence:nextSequence,updatedAt:serverTimestamp(),updatedBy:userId},{merge:true});
+    tx.set(expenseRef,{expenseNo:formattedNo,expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,amountIncludesGst:true,taxableAmount:amount,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:amount,paymentMode:'UPI',paymentReference:'',vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:'',attachmentUrl:'',attachments:[],paymentStatus:'paid',paidAmount:amount,outstandingAmount:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:'paid',createdAt:serverTimestamp(),createdBy:userId});
     return formattedNo;
    });
    notice=`Expense ${expenseNo} recorded.`;
