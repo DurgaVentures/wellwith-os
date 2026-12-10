@@ -3766,7 +3766,6 @@ service cloud.firestore {
         && request.resource.data.status == 'checked_in'
         && request.resource.data.checkInAt == request.time
         && request.resource.data.createdAt == request.time
-        && request.resource.data.checkOutAt == null
         && linkedShiftEmployee()
         && (beforeDocStaffAttendanceProfiles(request.auth.uid).get('gpsRequired', true) == false
           || (request.resource.data.checkInLocation is map
