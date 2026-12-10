@@ -33,11 +33,16 @@
       const profile=await getDoc(doc(db,'users',uid));
       if(!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'leaveRequests'))throw new Error('Your account is not authorised for leave management.');
       role=profile.data().role as AppRole;
+      const approver = ['super_admin','owner','hr'].includes(profile.data().role);
       const link=await getDoc(doc(db,'staffAttendanceProfiles',uid));
-      if(!link.exists()||link.data().status!=='active')throw new Error('Your login is not linked to an active employee record. Ask HR to link it.');
-      staff={uid,employeeId:String(link.data().employeeId),name:String(link.data().employeeName??'Staff')};
+      if(link.exists()&&link.data().status==='active'){
+        staff={uid,employeeId:String(link.data().employeeId),name:String(link.data().employeeName??'Staff')};
+      }else{
+        staff=null;
+      }
+      if(!staff&&!approver)throw new Error('Your login is not linked to an active employee record. Ask HR to link it.');
       const ref=collection(db,'hrRecords');
-      const snap=isApprover
+      const snap=approver
         ? await getDocs(query(ref,where('recordType','==','leaveRequest')))
         : await getDocs(query(ref,where('recordType','==','leaveRequest'),where('staffUid','==',uid)));
       requests=snap.docs.map(d=>({id:d.id,...d.data()} as LeaveRequest)).filter(r=>r.recordType==='leaveRequest').sort((a,b)=>b.startDate.localeCompare(a.startDate));
@@ -87,7 +92,8 @@
   {#if notice}<div class="alert success" role="status">{notice}</div>{/if}
   {#if loading}
     <div class="panel loading">Loading your leave information…</div>
-  {:else if staff}
+  {:else}
+    {#if staff}
     <div class="summary">
       <div><strong>{ownRequests.length}</strong><span>My requests</span></div>
       <div><strong>{ownRequests.filter(r=>r.status==='pending').length}</strong><span>Awaiting decision</span></div>
@@ -107,6 +113,8 @@
       </form>
       <p class="policy-note">Leave balances and paid/unpaid treatment are confirmed by HR. Submitting a request does not automatically approve leave.</p>
     </section>
+
+    {/if}
 
     {#if isApprover}
       <section class="panel">
@@ -131,6 +139,7 @@
       </section>
     {/if}
 
+    {#if staff}
     <section class="panel">
       <div class="panel-title"><div><h2>My requests</h2><p>Your submitted leave applications.</p></div></div>
       {#if ownRequests.length===0}<p class="empty">No leave requests yet.</p>{:else}
@@ -146,6 +155,11 @@
         </div>
       {/if}
     </section>
+    {/if}
+    {/if}
+    {#if isApprover && !staff}
+      <p class="policy-note">You can review and approve team leave requests. Link your login to an employee record if you also need to submit personal leave requests.</p>
+    {/if}
   {/if}
 </section>
 
