@@ -1,7 +1,7 @@
 <script lang="ts">
 import { canAccessModule } from '../../permissions/rbac';
 import { observeComponentAuth } from '../../services/firebase/componentAuth';
-import { addDoc, collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../../services/firebase/client';
 type Unit='store'|'online'|'exhibition'|'administration'|'general';
 type Cat={id:string;businessUnit:Unit;category:string;subcategories:string[]};
@@ -10,21 +10,23 @@ type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;ca
 const units:{value:Unit;label:string}[]=[{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
 const money=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n||0);
-let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),saving=$state(false),showForm=$state(false),error=$state(''),notice=$state(''),search=$state('');
+let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),canManage=$state(false),saving=$state(false),showForm=$state(false),editingId=$state(''),error=$state(''),notice=$state(''),search=$state('');
 let form=$state({date:today(),unit:'general' as Unit,categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:''});
 const options=$derived(cats.filter(c=>c.businessUnit===form.unit).sort((a,b)=>a.category.localeCompare(b.category)));
 const chosen=$derived(cats.find(c=>c.id===form.categoryId));
 const filtered=$derived(entries.filter(e=>!search.trim()||`${e.expenseNo} ${e.category} ${e.subcategory} ${e.description}`.toLowerCase().includes(search.trim().toLowerCase())));
 const monthTotal=$derived(entries.filter(e=>e.expenseDate.slice(0,7)===today().slice(0,7)).reduce((s,e)=>s+e.totalAmount,0));
 const allTotal=$derived(entries.reduce((s,e)=>s+e.totalAmount,0));
-function reset(){form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:''};showForm=false;}
+function reset(){form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:''};showForm=false;editingId='';}
+function editEntry(entry:Entry){if(!canManage)return;const category=cats.find(c=>c.businessUnit===entry.businessUnit&&c.category===entry.category);form={date:entry.expenseDate||today(),unit:(entry.businessUnit as Unit)||'general',categoryId:category?.id??'',subcategory:entry.subcategory||'',exhibitionId:entry.exhibitionId||'',description:entry.description||'',amount:String(entry.totalAmount??'')};editingId=entry.id;showForm=true;error='';notice='';}
+async function deleteEntry(entry:Entry){if(!canManage||!db||!auth?.currentUser)return;const confirmed=window.confirm(`Delete ${entry.expenseNo} — ${entry.description} (${money(entry.totalAmount)})? This cannot be undone.`);if(!confirmed)return;error='';notice='';try{await deleteDoc(doc(db,'expenses',entry.id));entries=entries.filter(x=>x.id!==entry.id);notice=`Expense ${entry.expenseNo} deleted.`;}catch(e){error=e instanceof Error?e.message:'Unable to delete expense.';}}
 async function load(){
  loading=true;error='';
  if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account.';return;}
  try{
   const profile=await getDoc(doc(db,'users',auth.currentUser.uid));
   if(!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'expenses'))throw new Error('Your role does not have Expenses access.');
-  authorized=true;
+  authorized=true;canManage=canAccessModule(profile.data().role,'expensesMaster');
   const [cs,es,ev,settings]=await Promise.all([getDocs(collection(db,'expenseCategories')),getDocs(query(collection(db,'expenses'),orderBy('expenseDate','desc'),limit(1000))),getDocs(collection(db,'exhibitionEvents')),getDoc(doc(db,'businessSettings','invoice'))]);
   events=ev.docs.map(d=>({id:d.id,...d.data()} as EventOption));
   const active= settings.exists()?settings.data().activeExhibition as Record<string,any>|undefined:undefined;
@@ -50,9 +52,18 @@ async function save(){
  if(form.subcategory&&!chosen.subcategories.includes(form.subcategory)){error='Select a valid subcategory.';return;}
  saving=true;
  try{
-  const expenseNo=`EXP-${form.date.replace(/-/g,'')}-${Math.random().toString(36).slice(2,7).toUpperCase()}`;
-  await addDoc(collection(db,'expenses'),{expenseNo,expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,amountIncludesGst:true,taxableAmount:amount,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:amount,paymentMode:'UPI',paymentReference:'',vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:'',attachmentUrl:'',attachments:[],paymentStatus:'paid',paidAmount:amount,outstandingAmount:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:'paid',createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
-  notice=`Expense ${expenseNo} recorded.`;reset();await load();
+  if(editingId){
+   const current=entries.find(x=>x.id===editingId);if(!current)throw new Error('This expense could not be found. Refresh and try again.');
+   const existing=await getDoc(doc(db,'expenses',editingId));if(!existing.exists())throw new Error('This expense no longer exists. Refresh the register.');
+   const old=existing.data();const paid=String(old.paymentStatus??'paid')==='paid';
+   await updateDoc(doc(db,'expenses',editingId),{expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,taxableAmount:amount,totalAmount:amount,...(paid?{paidAmount:amount,outstandingAmount:0}:{}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
+   notice=`Expense ${current.expenseNo} updated.`;
+  }else{
+   const expenseNo=`EXP-${form.date.replace(/-/g,'')}-${Math.random().toString(36).slice(2,7).toUpperCase()}`;
+   await addDoc(collection(db,'expenses'),{expenseNo,expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,amountIncludesGst:true,taxableAmount:amount,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:amount,paymentMode:'UPI',paymentReference:'',vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:'',attachmentUrl:'',attachments:[],paymentStatus:'paid',paidAmount:amount,outstandingAmount:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:'paid',createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
+   notice=`Expense ${expenseNo} recorded.`;
+  }
+  reset();await load();
  }catch(e){error=e instanceof Error?e.message:'Unable to save expense.';}finally{saving=false;}
 }
 if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
