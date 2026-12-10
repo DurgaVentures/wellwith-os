@@ -55,9 +55,9 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
 {#if showForm}<section class="panel form-panel"><div class="panel-title"><div><h2>Record an expense</h2><p>Enter the essential details below.</p></div><button class="text-button" onclick={reset}>Close</button></div>
 <div class="form-grid">
 <label>Date *<input type="date" bind:value={form.date}/></label>
-<label>Business activity *<select bind:value={form.unit} onchange={()=>{form.categoryId='';form.subcategory='';}}>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label>
-<label>Category *<select bind:value={form.categoryId} onchange={()=>form.subcategory=''}><option value="">Select category</option>{#each options as c}<option value={c.id}>{c.category}</option>{/each}</select>{#if !options.length}<small>No categories. Add them in Expense Master.</small>{/if}</label>
-<label>Subcategory<select bind:value={form.subcategory} disabled={!chosen?.subcategories.length}><option value="">Select subcategory (optional)</option>{#each chosen?.subcategories??[] as s}<option value={s}>{s}</option>{/each}</select></label>
+<label>Business activity *<select value={form.unit} onchange={e=>{form.unit=e.currentTarget.value as Unit;form.categoryId='';form.subcategory='';}}>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label>
+<label>Category *<select value={form.categoryId} onchange={e=>{form.categoryId=e.currentTarget.value;form.subcategory='';}}><option value="">Select category</option>{#each options as c}<option value={c.id}>{c.category}</option>{/each}</select>{#if !options.length}<small>No categories. Add them in Expense Master.</small>{/if}</label>
+<label>Subcategory<select bind:value={form.subcategory} disabled={!chosen?.subcategories.length}><option value="">Select subcategory (optional)</option>{#each (chosen?.subcategories ?? []) as s}<option value={s}>{s}</option>{/each}</select></label>
 <label class="wide">Description *<input bind:value={form.description} maxlength="180" placeholder="What was this expense for?"/></label>
 <label>Amount (₹) *<input type="number" min="0" step="0.01" bind:value={form.amount} placeholder="Enter amount"/></label>
 </div><div class="actions"><button class="secondary" onclick={reset}>Cancel</button><button class="primary" onclick={save} disabled={saving}>{saving?'Saving…':'Save expense'}</button></div></section>{/if}
