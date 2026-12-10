@@ -233,7 +233,7 @@ service cloud.firestore {
         && request.resource.data.displayName is string
         && request.resource.data.displayName.size() > 0
         && request.resource.data.email is string
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && request.resource.data.role in [
           'owner',
           'manager',
@@ -283,7 +283,7 @@ service cloud.firestore {
           'active',
           'inactive'
         ]
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
 
         && (
           matchingUserAudit(
@@ -327,7 +327,7 @@ service cloud.firestore {
         && request.resource.data.summary is string
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.actorName is string
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && request.resource.data.action in [
           'profile_created',
           'profile_updated',
@@ -495,7 +495,7 @@ service cloud.firestore {
         ])
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
         && existsAfter(/databases/$(database)/documents/posStockBatches/$(batchId))
         && posStockAfter().remainingQty == request.resource.data.remainingQty
         && request.resource.data.lastMovementId is string
@@ -595,7 +595,7 @@ service cloud.firestore {
       allow read: if isInventoryLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.status in ['draft','submitted']
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
       allow update: if (
@@ -677,7 +677,7 @@ service cloud.firestore {
           && request.resource.data.totalOrders is number
           && request.resource.data.totalOrders == resource.data.get('totalOrders', 0) + 1
           && request.resource.data.updatedAt is timestamp
-          && request.resource.data.updatedBy == request.auth.uid;
+          && isUpdatedByCaller();
       }
 
       // Only management can edit customer-master identity and profile fields.
@@ -695,10 +695,10 @@ service cloud.firestore {
         && request.resource.data.city is string && request.resource.data.city.size() > 0
         && request.resource.data.startDate is string && request.resource.data.endDate is string
         && request.resource.data.status == 'active'
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.updatedBy == request.auth.uid;
+        && isCreatedByCaller()
+        && isUpdatedByCaller();
       allow update: if isManagementTeam()
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
         && getChangedKeys().hasOnly(['status', 'dailySalesTarget', 'updatedAt', 'updatedBy'])
         && request.resource.data.get('dailySalesTarget', 0) is number
         && request.resource.data.get('dailySalesTarget', 0) >= 0
@@ -710,7 +710,7 @@ service cloud.firestore {
     match /exhibitionCaptures/{captureId} {
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'marketing', 'accounts']);
       allow create: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'marketing'])
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && request.resource.data.customerName is string
         && request.resource.data.customerName.size() > 0
         && request.resource.data.mobile is string
@@ -771,8 +771,8 @@ service cloud.firestore {
         && request.resource.data.lastInvoiceNo == ''
         && request.resource.data.lastSaleId is string
         && request.resource.data.lastSaleId == ''
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.updatedBy == request.auth.uid)
+        && isCreatedByCaller()
+        && isUpdatedByCaller())
         || (isMarketingLeadTeam()
           && sequenceId == 'crm_leads_permanent'
           && request.resource.data.series == 'crm_leads'
@@ -780,8 +780,8 @@ service cloud.firestore {
           && request.resource.data.lastNumber == 0
           && request.resource.data.lastLeadId == ''
           && request.resource.data.keys().hasOnly(['series', 'financialYear', 'lastNumber', 'lastLeadId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
-          && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.updatedBy == request.auth.uid);
+          && isCreatedByCaller()
+          && isUpdatedByCaller());
 
       allow update: if (isSuperAdmin()
           && sequenceId == 'crm_leads_permanent'
@@ -794,7 +794,7 @@ service cloud.firestore {
           ])
           && request.resource.data.renumbering is bool
           && request.resource.data.leadNumberMigration is map
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && ((request.resource.data.renumbering == true
               && request.resource.data.lastNumber == resource.data.lastNumber
               && request.resource.data.leadNumberMigration.status == 'running')
@@ -823,7 +823,7 @@ service cloud.firestore {
           && request.resource.data.lastManualAdjustmentTo is int
           && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
           && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
-          && request.resource.data.updatedBy == request.auth.uid)
+          && isUpdatedByCaller())
         || (isSuperAdmin()
           && sequenceId == resource.data.series + '_' + resource.data.financialYear.replace('-', '_')
           && resource.data.series in ['store', 'b2b', 'online', 'exhibition']
@@ -844,7 +844,7 @@ service cloud.firestore {
           && request.resource.data.lastManualAdjustmentTo is int
           && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
           && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
-          && request.resource.data.updatedBy == request.auth.uid)
+          && isUpdatedByCaller())
         || (isAllActiveStaff()
           && getChangedKeys().hasOnly([
             'lastNumber', 'lastInvoiceNo', 'lastSaleId', 'updatedAt', 'updatedBy'
@@ -853,7 +853,7 @@ service cloud.firestore {
           && request.resource.data.financialYear == resource.data.financialYear
           && request.resource.data.lastNumber is int
           && request.resource.data.lastNumber == resource.data.lastNumber + 1
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && validLinkedSale())
         || (isMarketingLeadTeam()
           && sequenceId == 'crm_leads_permanent'
@@ -865,7 +865,7 @@ service cloud.firestore {
           && resource.data.get('renumbering', false) != true
           && request.resource.data.lastNumber is int
           && request.resource.data.lastNumber == resource.data.lastNumber + 1
-          && request.resource.data.updatedBy == request.auth.uid);
+          && isUpdatedByCaller());
 
       allow delete: if false;
     }
@@ -949,7 +949,7 @@ service cloud.firestore {
             in ['partial', 'paid']
 
           && request.resource.data.lastReceiptId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
 
           && receiptId is string
           && receipt.saleId == saleId
@@ -1116,7 +1116,7 @@ service cloud.firestore {
             in ['unpaid', 'partial', 'paid']
 
           && request.resource.data.lastCreditNoteId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
 
           && creditNote.saleId == saleId
           && creditNote.createdBy == request.auth.uid
@@ -1248,7 +1248,7 @@ service cloud.firestore {
         && request.resource.data.invoiceNo is string
         && request.resource.data.reason is string
         && request.resource.data.reason.size() >= 8
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && request.resource.data.before is map
         && request.resource.data.after is map
         && exists(/databases/$(database)/documents/sales/$(request.resource.data.saleId))
@@ -1273,7 +1273,7 @@ service cloud.firestore {
         && request.resource.data.amount > 0
         && request.resource.data.saleId is string
         && request.resource.data.customerId is string
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
 
         && existsAfter(
           /databases/$(database)/documents/sales/$(request.resource.data.saleId)
@@ -1319,7 +1319,7 @@ service cloud.firestore {
         && request.resource.data.quantity > 0
         && request.resource.data.totalAmount is number
         && request.resource.data.totalAmount > 0
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
@@ -1361,7 +1361,7 @@ service cloud.firestore {
         && request.resource.data.returnedQty
           <= request.resource.data.sourceQuantity
         && request.resource.data.lastReturnId is string
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
@@ -1389,7 +1389,7 @@ service cloud.firestore {
         && request.resource.data.lastReturnQty is number
         && request.resource.data.lastReturnQty > 0
         && request.resource.data.lastReturnId is string
-        && request.resource.data.updatedBy == request.auth.uid;
+        && isUpdatedByCaller();
 
       allow delete: if false;
     }
@@ -1426,7 +1426,7 @@ service cloud.firestore {
         && request.resource.data.receivedDate is string
         && request.resource.data.disposition in ['saleable', 'quarantine']
         && request.resource.data.inventoryMovementId is string
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && dispatch.status == 'returned'
         && dispatch.rtoStatus in ['received', 'inspected', 'closed']
         && dispatch.saleId == request.resource.data.saleId
@@ -1475,7 +1475,7 @@ service cloud.firestore {
                 && afterDocInventoryMovements(sourceMovementId).type == 'sales_out'
         && afterDocInventoryMovements(sourceMovementId).quantity == request.resource.data.sourceQuantity
                 && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
       allow update: if isInventoryLeadership()
@@ -1486,7 +1486,7 @@ service cloud.firestore {
         && request.resource.data.lastReceiptQty > 0
         && request.resource.data.lastReceiptId is string
                 && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
-        && request.resource.data.updatedBy == request.auth.uid;
+        && isUpdatedByCaller();
       allow delete: if false;
     }
 
@@ -1517,7 +1517,7 @@ service cloud.firestore {
         && request.resource.data.inventoryMovementId is string
         && request.resource.data.restockStatus
           in ['restocked', 'quarantined']
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
@@ -1548,7 +1548,7 @@ service cloud.firestore {
         && request.resource.data.grandTotal is number
         && request.resource.data.grandTotal > 0
         && request.resource.data.status in ['draft', 'issued']
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && exists(/databases/$(database)/documents/suppliers/$(request.resource.data.supplierId));
       allow update: if isInventoryLeadership() && (
         (resource.data.status == 'draft'
@@ -1582,7 +1582,7 @@ service cloud.firestore {
         && request.resource.data.receivedQty is number
         && request.resource.data.receivedQty > 0
         && request.resource.data.receivedQty <= request.resource.data.orderedQty
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
         && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId));
       allow update: if isInventoryLeadership()
         && request.resource.data.purchaseOrderId == resource.data.purchaseOrderId
@@ -1591,7 +1591,7 @@ service cloud.firestore {
         && request.resource.data.receivedQty is number
         && request.resource.data.receivedQty > resource.data.receivedQty
         && request.resource.data.receivedQty <= resource.data.orderedQty
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
         && getChangedKeys().hasOnly(['receivedQty', 'updatedAt', 'updatedBy']);
       allow delete: if false;
     }
@@ -1603,7 +1603,7 @@ service cloud.firestore {
         && request.resource.data.poNo is string
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId));
       allow update, delete: if false;
     }
@@ -1630,7 +1630,7 @@ service cloud.firestore {
         && request.resource.data.lastReceiptId is string
         && request.resource.data.lastReceiptQty > 0
         && request.resource.data.receivedQty >= request.resource.data.lastReceiptQty
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
         && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId))
         && receipt.purchaseOrderId == request.resource.data.purchaseOrderId
         && receipt.purchaseOrderLineIndex == request.resource.data.lineIndex
@@ -1645,7 +1645,7 @@ service cloud.firestore {
         && request.resource.data.receivedQty is number
         && request.resource.data.receivedQty == resource.data.receivedQty + request.resource.data.lastReceiptQty
         && request.resource.data.lastReceiptQty > 0
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
         && getChangedKeys().hasOnly(['receivedQty', 'lastReceiptId', 'lastReceiptQty', 'updatedAt', 'updatedBy'])
         && receipt.purchaseOrderId == request.resource.data.purchaseOrderId
         && receipt.purchaseOrderLineIndex == request.resource.data.lineIndex
@@ -1702,7 +1702,7 @@ service cloud.firestore {
           == request.resource.data.totalAmount
         && request.resource.data.paymentStatus == 'unpaid'
         && request.resource.data.status == 'active'
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && (!('poVariance' in request.resource.data)
           || (request.resource.data.poVariance is map
             && request.resource.data.poVariance.status in ['none', 'accepted']
@@ -1734,7 +1734,7 @@ service cloud.firestore {
           && request.resource.data.lastEditReason.size() >= 5
           && request.resource.data.lastEditReason.size() <= 500
           && request.resource.data.lastEditedBy == request.auth.uid
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && request.resource.data.lastEditAuditId is string
           && audit.data.purchaseInvoiceId == purchaseId
           && audit.data.action == 'metadata_edit'
@@ -1771,7 +1771,7 @@ service cloud.firestore {
           && closeTo(request.resource.data.netBalanceDue, request.resource.data.balanceDue - resource.data.get('purchaseReturnAmount', 0))
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastPaymentId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && existsAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId))
           && supplierPaymentAfter(request.resource.data.lastPaymentId).purchaseInvoiceId == purchaseId
           && supplierPaymentAfter(request.resource.data.lastPaymentId).supplierId == resource.data.supplierId
@@ -1791,7 +1791,7 @@ service cloud.firestore {
           && closeTo(request.resource.data.netBalanceDue, request.resource.data.balanceDue - request.resource.data.purchaseReturnAmount)
           && request.resource.data.lastDebitNoteId is string
           && request.resource.data.lastPurchaseReturnId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && existsAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId))
           && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseInvoiceId == purchaseId
           && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseReturnId == request.resource.data.lastPurchaseReturnId
@@ -1826,7 +1826,7 @@ service cloud.firestore {
           && request.resource.data.amount > 0
           && request.resource.data.purchaseInvoiceId is string
           && request.resource.data.supplierId is string
-          && request.resource.data.createdBy == request.auth.uid
+          && isCreatedByCaller()
           && invoiceAfter.lastPaymentId == paymentId
           && invoiceAfter.supplierId == request.resource.data.supplierId
           && closeTo(request.resource.data.amount, invoiceAfter.paidAmount - invoiceBefore.paidAmount);
@@ -1856,7 +1856,7 @@ service cloud.firestore {
         && request.resource.data.quantity > 0
         && request.resource.data.totalAmount is number
         && request.resource.data.totalAmount > 0
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
@@ -1884,7 +1884,7 @@ service cloud.firestore {
         && request.resource.data.quantity > 0
         && request.resource.data.totalAmount is number
         && request.resource.data.totalAmount > 0
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
@@ -1911,7 +1911,7 @@ service cloud.firestore {
         && request.resource.data.receivedQty
           <= request.resource.data.orderedQty
         && request.resource.data.lastReceiptId is string
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && existsAfter(
           /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
         )
@@ -1937,7 +1937,7 @@ service cloud.firestore {
         && request.resource.data.receivedQty
           <= resource.data.orderedQty
         && request.resource.data.lastReceiptQty > 0
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
         && existsAfter(
           /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
         )
@@ -1963,7 +1963,7 @@ service cloud.firestore {
         && request.resource.data.purchaseInvoiceId is string
         && request.resource.data.productId is string
         && request.resource.data.supplierId is string
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && exists(
           /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
         )
@@ -1998,7 +1998,7 @@ service cloud.firestore {
           && request.resource.data.enabled is bool
           && uid is string
           && request.resource.data.defaultAssigneeName is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && (uid == '' || (user.role == 'telecaller' && user.status == 'active'));
       }
       allow create, update: if hasAnyRole(['super_admin', 'owner'])
@@ -2022,7 +2022,7 @@ service cloud.firestore {
           && request.resource.data.category.size() <= 60
           && request.resource.data.subcategories is list
           && request.resource.data.subcategories.size() <= 100
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && request.resource.data.updatedAt == request.time
           && request.resource.data.createdBy is string;
       }
@@ -2030,7 +2030,7 @@ service cloud.firestore {
       allow create: if isFinanceLeadership()
         && validExpenseCategoryDocument()
         && request.resource.data.createdAt == request.time
-        && request.resource.data.createdBy == request.auth.uid;
+        && isCreatedByCaller();
       allow update: if isFinanceLeadership()
         && validExpenseCategoryDocument()
         && request.resource.data.businessUnit == resource.data.businessUnit
@@ -2114,7 +2114,7 @@ service cloud.firestore {
           && request.resource.data.paidAmount >= 0
           && request.resource.data.outstandingAmount >= 0
           && request.resource.data.paidAmount + request.resource.data.outstandingAmount == request.resource.data.totalAmount
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && request.resource.data.updatedAt == request.time;
       }
       function validExpenseReviewUpdate() {
@@ -2124,7 +2124,7 @@ service cloud.firestore {
           && resource.data.get('reviewStatus', 'legacy_unreviewed') in ['pending_review','awaiting_document','legacy_unreviewed']
           && request.resource.data.reviewedBy == request.auth.uid
           && request.resource.data.reviewedAt == request.time
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && (request.resource.data.reviewStatus != 'approved' || ((resource.data.get('attachmentUrl', '') is string && resource.data.get('attachmentUrl', '').size() > 0) || (resource.data.get('supplierInvoiceNo', '') is string && resource.data.get('supplierInvoiceNo', '').size() > 0) || (resource.data.get('paymentReference', '') is string && resource.data.get('paymentReference', '').size() > 0)))
           && (request.resource.data.reviewStatus != 'rejected' || (request.resource.data.reviewNote is string && request.resource.data.reviewNote.size() > 0));
       }
@@ -2161,7 +2161,7 @@ service cloud.firestore {
           request.resource.data.totalDebit,
           request.resource.data.totalCredit
         )
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
@@ -2939,7 +2939,7 @@ service cloud.firestore {
         && request.resource.data.referenceNormalized.matches('^[A-Z0-9]+$')
         && referenceId == request.resource.data.referenceNormalized
         && request.resource.data.paymentId is string
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
                 && salaryPaymentAfter(request.resource.data.paymentId).recordType == 'salaryPayment'
         && salaryPaymentAfter(request.resource.data.paymentId).referenceIndexId == referenceId
         && salaryPaymentAfter(request.resource.data.paymentId).referenceNormalized == request.resource.data.referenceNormalized;
@@ -2968,7 +2968,7 @@ service cloud.firestore {
         && request.resource.data.duplicateCount >= 0
         && request.resource.data.unmatchedCount >= 0
         && request.resource.data.matchedCount + request.resource.data.mismatchCount + request.resource.data.duplicateCount + request.resource.data.unmatchedCount == request.resource.data.rowCount
-        && request.resource.data.createdBy == request.auth.uid;
+        && isCreatedByCaller();
       allow update, delete: if false;
 
       match /rows/{rowId} {
@@ -2992,7 +2992,7 @@ service cloud.firestore {
           && ((request.resource.data.reconciliationStatus in ['matched','amount_mismatch','date_mismatch'] && request.resource.data.matchedPaymentId.size() > 0) || (request.resource.data.reconciliationStatus in ['duplicate_statement','duplicate_internal','unmatched'] && request.resource.data.matchedPaymentId == ''))
           && existsAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId))
           && getAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId)).data.createdBy == request.auth.uid
-          && request.resource.data.createdBy == request.auth.uid;
+          && isCreatedByCaller();
         allow update, delete: if false;
       }
     }
@@ -3216,7 +3216,7 @@ service cloud.firestore {
           && request.resource.data.estimatedValue == expectedValue
           && request.resource.data.convertedBy == resource.data.get('convertedBy', request.auth.uid)
           && request.resource.data.convertedAt is timestamp
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && request.resource.data.updatedAt is timestamp
           && changed.hasOnly(['stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
       }
@@ -3254,8 +3254,8 @@ service cloud.firestore {
         && request.resource.data.customerType in ['retail', 'b2b', 'online']
         && request.resource.data.estimatedValue is number
         && request.resource.data.estimatedValue >= 0
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.updatedBy == request.auth.uid
+        && isCreatedByCaller()
+        && isUpdatedByCaller()
         && request.resource.data.keys().hasOnly([
           'leadNo', 'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest',
           'source', 'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate',
@@ -3327,7 +3327,7 @@ service cloud.firestore {
         && request.resource.data.estimatedValue >= 0
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
         && (isManagementMarketing() || request.resource.data.assignedToUid == resource.data.get('assignedToUid', ''))
         && getChangedKeys().hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
@@ -3382,7 +3382,7 @@ service cloud.firestore {
           && request.resource.data.text is string
           && request.resource.data.text.size() >= 2
           && request.resource.data.text.size() <= 1500
-          && request.resource.data.createdBy == request.auth.uid
+          && isCreatedByCaller()
           && request.resource.data.createdByName is string
           && request.resource.data.keys().hasOnly(['text', 'createdBy', 'createdByName', 'createdAt']);
         allow update, delete: if false;
@@ -3403,7 +3403,7 @@ service cloud.firestore {
           && request.resource.data.message is string
           && request.resource.data.message.size() >= 2
           && request.resource.data.message.size() <= 2000
-          && request.resource.data.createdBy == request.auth.uid
+          && isCreatedByCaller()
           && request.resource.data.createdByName is string
           && request.resource.data.keys().hasOnly(['channel', 'eventType', 'message', 'createdBy', 'createdByName', 'createdAt']);
         allow update, delete: if false;
@@ -3419,7 +3419,7 @@ service cloud.firestore {
           && request.resource.data.outcome in ['answered', 'no_answer', 'busy', 'switched_off', 'interested', 'not_interested', 'callback']
           && request.resource.data.notes is string
           && request.resource.data.notes.size() >= 2
-          && request.resource.data.createdBy == request.auth.uid
+          && isCreatedByCaller()
           && request.resource.data.keys().hasOnly(['type', 'outcome', 'notes', 'nextFollowUpDate', 'completedFollowUpDate', 'createdBy', 'createdByName', 'createdAt']);
         allow update, delete: if false;
       }
@@ -3467,7 +3467,7 @@ service cloud.firestore {
         && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180
         && request.resource.data.radiusMeters is number
         && request.resource.data.radiusMeters >= 25 && request.resource.data.radiusMeters <= 2000
-        && request.resource.data.updatedBy == request.auth.uid;
+        && isUpdatedByCaller();
       allow delete: if false;
     }
 
@@ -3622,7 +3622,7 @@ service cloud.firestore {
         && request.resource.data.source == 'dispatch'
         && request.resource.data.invoiceNo is string
         && request.resource.data.description is string
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && dispatch.status == 'dispatched'
         && dispatch.updatedBy == request.auth.uid
         && event.status == 'dispatched'
@@ -3692,8 +3692,8 @@ service cloud.firestore {
         && request.resource.data.postOfficeDivision is string
         && request.resource.data.codAmount is number
         && request.resource.data.shippingCharge is number
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.updatedBy == request.auth.uid
+        && isCreatedByCaller()
+        && isUpdatedByCaller()
         && request.resource.data.keys().hasOnly([
           'saleId', 'invoiceNo', 'recipientName', 'recipientMobile', 'addressLine',
           'city', 'state', 'pincode', 'postOffice', 'postOfficeType',
@@ -3720,7 +3720,7 @@ service cloud.firestore {
 
       allow update: if isDispatchInventoryLeadership()
         && request.resource.data.saleId == resource.data.saleId
-        && request.resource.data.updatedBy == request.auth.uid
+        && isUpdatedByCaller()
         && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
         && getChangedKeys().hasOnly([
           'recipientName', 'recipientMobile', 'addressLine', 'city', 'state',
@@ -3784,7 +3784,7 @@ service cloud.firestore {
           && request.resource.data.onlineOrders is int
           && request.resource.data.onlineOrders >= 1
           && request.resource.data.onlineOrders <= 10000
-          && request.resource.data.updatedBy == request.auth.uid;
+          && isUpdatedByCaller();
       }
 
       allow get: if (signedIn() && request.auth.uid == staffUid) || isManagementMarketing();
@@ -3834,7 +3834,7 @@ service cloud.firestore {
           ? afterDocCashierShifts(resource.data.activeShiftId) : {};
         return request.resource.data.keys().hasOnly(['status', 'activeShiftId', 'lastClosedShiftId', 'updatedAt', 'updatedBy'])
           && request.resource.data.status in ['open', 'closed']
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && (request.resource.data.lastClosedShiftId == null || request.resource.data.lastClosedShiftId is string)
           && ((request.resource.data.status == 'open'
               && request.resource.data.activeShiftId is string
@@ -3870,7 +3870,7 @@ service cloud.firestore {
         : isAllActiveStaff() && validShiftDocument()
           && request.resource.data.status == 'open'
           && request.resource.data.cashierUid == request.auth.uid
-          && request.resource.data.createdBy == request.auth.uid
+          && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
       allow update: if shiftId == 'active-control'
