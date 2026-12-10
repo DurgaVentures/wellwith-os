@@ -2321,7 +2321,33 @@ service cloud.firestore {
       }
 
       allow read: if isOwnerOrHr()
-        || (isAllActiveStaff() && resource.data.recordType == 'attendanceCorrectionRequest' && resource.data.staffUid == request.auth.uid);
+        || (isAllActiveStaff() && (resource.data.keys().hasAny(['recordType']) && (resource.data.recordType == 'attendanceCorrectionRequest' || resource.data.recordType == 'leaveRequest') && resource.data.staffUid == request.auth.uid));
+
+      // STAFF SELF-SERVICE LEAVE REQUEST — staff can create only their own request.
+      allow create: if isAllActiveStaff()
+        && request.resource.data.recordType == 'leaveRequest'
+        && request.resource.data.staffUid == request.auth.uid
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.employeeId is string
+        && request.resource.data.employeeName is string
+        && request.resource.data.leaveType in ['Casual leave', 'Sick leave', 'Paid leave', 'Unpaid leave', 'Week-off swap']
+        && request.resource.data.startDate is string
+        && request.resource.data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.endDate is string
+        && request.resource.data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.startDate <= request.resource.data.endDate
+        && request.resource.data.days is number
+        && request.resource.data.days >= 1
+        && request.resource.data.days <= 366
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 8
+        && request.resource.data.reason.size() <= 500
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
+        && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
+        && beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId == request.resource.data.employeeId
+        && request.resource.data.keys().hasOnly(['recordType','staffUid','employeeId','employeeName','leaveType','startDate','endDate','days','reason','status','createdBy','createdAt']);
 
       // STAFF SELF-SERVICE CORRECTION REQUEST — one request per employee/date.
       function validSalaryPaymentCreate() {
@@ -2633,6 +2659,20 @@ service cloud.firestore {
             && closeTo(request.resource.data.amount, payrollRunBefore().get('paidAmount', 0) - payrollRunAfter().paidAmount)
           )
         );
+
+      // HR/Owner approval or rejection is a one-way decision with a required audit note.
+      allow update: if isOwnerOrHr()
+        && resource.data.recordType == 'leaveRequest'
+        && resource.data.status == 'pending'
+        && request.resource.data.recordType == 'leaveRequest'
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.decidedBy == request.auth.uid
+        && request.resource.data.decidedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.decisionNote is string
+        && request.resource.data.decisionNote.size() >= 8
+        && request.resource.data.decisionNote.size() <= 500
+        && getChangedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt']);
 
       // UPDATES
       allow update: if isOwnerOrHr() && (
