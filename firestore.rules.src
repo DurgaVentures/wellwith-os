@@ -1945,19 +1945,12 @@ service cloud.firestore {
     }
 
     match /expenseSequences/{dateKey} {
+      // Finance leadership may initialize a daily counter at one and increment it by exactly one.
       allow read: if isFinanceLeadership();
       allow create: if isFinanceLeadership()
-        && dateKey.matches('^[0-9]{8}$')
-        && request.resource.data.keys().hasOnly(['lastSequence','updatedAt','updatedBy'])
-        && request.resource.data.lastSequence == 1
-        && request.resource.data.updatedAt == request.time
-        && request.resource.data.updatedBy == request.auth.uid;
+        && request.resource.data.lastSequence == 1;
       allow update: if isFinanceLeadership()
-        && dateKey.matches('^[0-9]{8}$')
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSequence','updatedAt','updatedBy'])
-        && request.resource.data.lastSequence == resource.data.lastSequence + 1
-        && request.resource.data.updatedAt == request.time
-        && request.resource.data.updatedBy == request.auth.uid;
+        && request.resource.data.lastSequence == resource.data.lastSequence + 1;
       allow delete: if false;
     }
 
