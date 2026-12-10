@@ -159,7 +159,8 @@
         getDoc(doc(db, 'businessSettings', 'invoice')),
         getDocs(collection(db, 'expenseCategories')).catch(() => null)
       ]);
-      customExpenseCategories = categorySnapshot ? categorySnapshot.docs.map(d => ({id:d.id,businessUnit:String(d.data().businessUnit ?? 'general'),category:String(d.data().category ?? ''),subcategories:Array.isArray(d.data().subcategories)?d.data().subcategories.map(String):[]})).filter(item=>item.category) : [];\n      categories = [...new Set(customExpenseCategories.map(item=>item.category))].sort((a,b)=>a.localeCompare(b));
+      customExpenseCategories = categorySnapshot ? categorySnapshot.docs.map(d => ({id:d.id,businessUnit:String(d.data().businessUnit ?? 'general'),category:String(d.data().category ?? ''),subcategories:Array.isArray(d.data().subcategories)?d.data().subcategories.map(String):[]})).filter(item=>item.category) : [];
+      categories = [...new Set(customExpenseCategories.map(item=>item.category))].sort((a,b)=>a.localeCompare(b));
       expenses = snapshot.docs.map(d => {
         const v = d.data();
         return {
