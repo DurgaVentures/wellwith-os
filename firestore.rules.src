@@ -3855,7 +3855,7 @@ service cloud.firestore {
               && getChangedKeys().hasOnly(['lastClosedShiftId', 'updatedAt', 'updatedBy'])));
       }
 
-      allow get: if (shiftId == 'active-control' && (isAllActiveStaff() || isFinanceLeadership()))
+      allow get: if (shiftId == 'active-control' && isAllActiveStaff())
         || (shiftId != 'active-control' && (isFinanceLeadership()
           || (signedIn() && resource.data.cashierUid == request.auth.uid)
           || (isAllActiveStaff() && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == shiftId)));
@@ -3870,7 +3870,7 @@ service cloud.firestore {
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
       allow update: if shiftId == 'active-control'
-        ? (isAllActiveStaff() || isFinanceLeadership()) && validShiftControl() && (request.resource.data.status != 'open' || resource.data.status != 'open')
+        ? isAllActiveStaff() && validShiftControl() && (request.resource.data.status != 'open' || resource.data.status != 'open')
         : ((signedIn() && resource.data.cashierUid == request.auth.uid
             && resource.data.status == 'open'
             && request.resource.data.status == 'pending_review'
