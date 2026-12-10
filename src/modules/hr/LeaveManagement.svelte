@@ -2,7 +2,7 @@
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { auth, db } from '../../services/firebase/client';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
-  import { addDoc, collection, doc, getDoc, getDocs, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+  import { addDoc, collection, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 
   type LeaveType = 'Casual leave' | 'Sick leave' | 'Paid leave' | 'Unpaid leave' | 'Week-off swap';
   type LeaveRequest = { id:string; staffUid:string; employeeId:string; employeeName:string; leaveType:LeaveType; startDate:string; endDate:string; days:number; reason:string; status:'pending'|'approved'|'rejected'; decisionNote?:string; createdAt?:any; decidedAt?:any };
@@ -38,9 +38,9 @@
       staff={uid,employeeId:String(link.data().employeeId),name:String(link.data().employeeName??'Staff')};
       const ref=collection(db,'hrRecords');
       const snap=isApprover
-        ? await getDocs(query(ref,where('recordType','==','leaveRequest'),orderBy('createdAt','desc')))
-        : await getDocs(query(ref,where('recordType','==','leaveRequest'),where('staffUid','==',uid),orderBy('createdAt','desc')));
-      requests=snap.docs.map(d=>({id:d.id,...d.data()} as LeaveRequest));
+        ? await getDocs(query(ref,where('recordType','==','leaveRequest')))
+        : await getDocs(query(ref,where('staffUid','==',uid)));
+      requests=snap.docs.map(d=>({id:d.id,...d.data()} as LeaveRequest)).filter(r=>r.recordType==='leaveRequest').sort((a,b)=>b.startDate.localeCompare(a.startDate));
     }catch(e){error=e instanceof Error?e.message:'Unable to load leave requests.';requests=[];staff=null;}
     finally{loading=false;}
   }
