@@ -13,7 +13,7 @@
   };
   type Attendance = {
     id: string; recordType: 'attendance'; employeeId: string; employeeCode: string; employeeName: string;
-    date: string; status: AttendanceStatus; checkIn: string; checkOut: string; remarks: string; createdAt?: unknown;
+    date: string; status: AttendanceStatus; checkIn: string; checkOut: string; remarks: string; source?: 'staffShift'; createdAt?: unknown;
   };
   type LunchSession = { id:string; employeeId:string; staffUid:string; employeeName:string; date:string; allowanceMinutes:number; lunchStartedAt?:any; lunchEndedAt?:any; status:'on_break'|'completed'; lastCorrectionId?:string } ;
   type PayrollRun = {
@@ -74,6 +74,7 @@
   let rowsForAttendanceSignoff = $state<Record<string,any>[]>([]);
   let attendanceCorrectionCounts = $state<Record<string,number>>({});
   let lunchSessions = $state<LunchSession[]>([]);
+  let geoLatitude = $state(''); let geoLongitude = $state(''); let geoRadius = $state('150'); let savingGeofence = $state(false);
   let payrollRuns = $state<PayrollRun[]>([]);
   let payrollEntries = $state<PayrollEntry[]>([]);
   let payrollVoids = $state<PayrollVoid[]>([]);
@@ -177,6 +178,12 @@
         id:r.id,recordType:'attendance',employeeId:String(r.employeeId??''),employeeCode:String(r.employeeCode??''),employeeName:String(r.employeeName??''),date:String(r.date??''),status:(r.status??'Present') as AttendanceStatus,
         checkIn:String(r.checkIn??''),checkOut:String(r.checkOut??''),remarks:String(r.remarks??''),createdAt:r.createdAt
       } satisfies Attendance)).sort((a,b)=>b.date.localeCompare(a.date));
+      const shiftSnap=await getDocs(collection(db,'staffShiftSessions'));
+      const shiftAttendance:Attendance[]=shiftSnap.docs.map(d=>{const x=d.data();const toTime=(v:any)=>v?.toDate?v.toDate().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:false}):'';return {id:attendanceDocId(String(x.employeeId),String(x.date)),recordType:'attendance',employeeId:String(x.employeeId),employeeCode:String(employees.find(e=>e.id===String(x.employeeId))?.employeeCode??''),employeeName:String(x.employeeName??''),date:String(x.date),status:'Present',checkIn:toTime(x.checkInAt),checkOut:toTime(x.checkOutAt),remarks:'Staff self-service punch',source:'staffShift'};});
+      const manualAttendance=rows.filter(r=>r.recordType==='attendance').map(r=>({id:r.id,recordType:'attendance',employeeId:String(r.employeeId??''),employeeCode:String(r.employeeCode??''),employeeName:String(r.employeeName??''),date:String(r.date??''),status:(r.status??'Present') as AttendanceStatus,checkIn:String(r.checkIn??''),checkOut:String(r.checkOut??''),remarks:String(r.remarks??''),createdAt:r.createdAt} satisfies Attendance));
+      const manualKeys=new Set(manualAttendance.map(a=>`${a.employeeId}_${a.date}`));
+      attendance=[...manualAttendance,...shiftAttendance.filter(a=>!manualKeys.has(`${a.employeeId}_${a.date}`))].sort((a,b)=>b.date.localeCompare(a.date));
+      const geoSnap=await getDoc(doc(db,'attendanceSettings','store')); if(geoSnap.exists()){geoLatitude=String(geoSnap.data().latitude??'');geoLongitude=String(geoSnap.data().longitude??'');geoRadius=String(geoSnap.data().radiusMeters??150);}
       const lunchSnap=await getDocs(query(collection(db,'staffLunchSessions'),orderBy('date','desc'),limit(500)));
       lunchSessions=lunchSnap.docs.map(d=>({id:d.id,...d.data()} as LunchSession));
       payrollRuns=rows.filter(r=>r.recordType==='payrollRun').map(r=>({id:r.id,recordType:'payrollRun',runNo:String(r.runNo??r.id),month:String(r.month??''),monthDays:num(r.monthDays),employeeCount:num(r.employeeCount),totalGross:num(r.totalGross),totalDeductions:num(r.totalDeductions),totalNet:num(r.totalNet),status:String(r.status??'processed'),paidAmount:num(r.paidAmount),balanceDue:r.balanceDue===undefined?num(r.totalNet)-num(r.paidAmount):num(r.balanceDue),paymentStatus:String(r.paymentStatus??'unpaid'),lastSalaryPaymentId:String(r.lastSalaryPaymentId??''),approvalStatus:String(r.approvalStatus??(r.status==='processed_unpaid'?'approved':'pending_review')),attendanceExceptionCount:num(r.attendanceExceptionCount),attendanceReviewNote:String(r.attendanceReviewNote??''),attendanceReviewedBy:String(r.attendanceReviewedBy??''),approvedBy:String(r.approvedBy??''),approvalNote:String(r.approvalNote??''),approvedAt:r.approvedAt,createdBy:String(r.createdBy??''),createdAt:r.createdAt} satisfies PayrollRun)).sort((a,b)=>b.month.localeCompare(a.month)||timestamp(b.createdAt)-timestamp(a.createdAt));
@@ -249,6 +256,17 @@
     finally { savingEmployeeLink=''; }
   }
 
+  async function saveAttendanceGeofence() {
+    clearMessages();
+    const latitude=Number(geoLatitude),longitude=Number(geoLongitude),radiusMeters=Number(geoRadius);
+    if(!db||!auth?.currentUser||!authorized||!['super_admin','owner','hr'].includes(currentRole)){error='Only HR, Owner or Super Admin can configure the attendance location.';return;}
+    if(!Number.isFinite(latitude)||latitude < -90||latitude > 90||!Number.isFinite(longitude)||longitude < -180||longitude > 180||!Number.isFinite(radiusMeters)||radiusMeters<25||radiusMeters>2000){error='Enter valid coordinates and a radius between 25 and 2,000 metres.';return;}
+    savingGeofence=true;
+    try{await setDoc(doc(db,'attendanceSettings','store'),{latitude,longitude,radiusMeters,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});notice='Store attendance location saved.';}
+    catch(e){error=e instanceof Error?e.message:'Unable to save attendance location.';}
+    finally{savingGeofence=false;}
+  }
+
   async function saveAttendance() {
     clearMessages();
     if(!db||!auth?.currentUser||!authorized) { error='An active WELLWITH OS profile with access to this module is required.';return; }
@@ -262,7 +280,9 @@
     try {
       const actorUid=auth.currentUser.uid;
       const payload={recordType:'attendance',employeeId:employee.id,employeeCode:employee.employeeCode,employeeName:employee.name,date:attendanceForm.date,status:attendanceForm.status,checkIn:attendanceForm.checkIn,checkOut:attendanceForm.checkOut,remarks:attendanceForm.remarks.trim(),updatedAt:serverTimestamp(),updatedBy:actorUid};
-      if(existing) {
+      if(existing?.source==='staffShift') {
+        await setDoc(doc(db,'hrRecords',id),{...payload,createdAt:serverTimestamp(),createdBy:actorUid,source:'hr_reviewed_from_staff_punch'});
+      } else if(existing) {
         const reason=window.prompt(`You are changing a saved attendance record for ${employee.name} on ${fmtDate(attendanceForm.date)}.
 
 Enter the reason for this correction (minimum 8 characters):`,'Verified attendance correction');
@@ -715,6 +735,12 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
     </tbody></table></div>
   </section>
 {:else if activeTab==='attendance'}
+  <section class="panel form-panel">
+    <div class="panel-title"><div><h2>Store GPS attendance area</h2><p>Set the store coordinates and permitted radius. Required for employees with GPS enabled.</p></div></div>
+    <div class="form-grid"><label>Latitude<input type="number" step="any" bind:value={geoLatitude} placeholder="e.g. 12.87"/></label><label>Longitude<input type="number" step="any" bind:value={geoLongitude} placeholder="e.g. 74.84"/></label><label>Allowed radius (metres)<input type="number" min="25" max="2000" bind:value={geoRadius}/></label></div>
+    <div class="form-actions"><button class="primary" onclick={saveAttendanceGeofence} disabled={savingGeofence}>{savingGeofence?'Saving…':'Save GPS area'}</button></div>
+    <p class="footnote">GPS is checked only at punch time. Device-side distance checks can be spoofed; this is not tamper-proof location verification.</p>
+  </section>
   <section class="panel form-panel">
     <div class="panel-title"><div><h2>Mark attendance</h2><p>One attendance record per employee per date. Changes to saved records require a reason and create an immutable before/after audit entry.</p></div></div>
     <div class="form-grid">
