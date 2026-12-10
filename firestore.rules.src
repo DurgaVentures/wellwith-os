@@ -2000,8 +2000,8 @@ service cloud.firestore {
       }
       allow read: if isFinanceLeadership();
       allow create: if isFinanceLeadership() || cashierPettyCashForOwnOpenShift();
-      allow update: if validExpenseReviewUpdate();
-      allow delete: if false;
+      allow update: if validExpenseReviewUpdate() || canReviewExpense();
+      allow delete: if canReviewExpense();
     }
 
     // ==========================================
