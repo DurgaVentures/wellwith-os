@@ -1,7 +1,7 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { addDoc, collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
+  import { addDoc, collection, doc, getDoc, getDocs, limit, orderBy, query, runTransaction, serverTimestamp, updateDoc } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
 
   type PaymentMode = 'Cash' | 'UPI' | 'Bank transfer' | 'Card' | 'Cheque';
@@ -29,7 +29,26 @@
   };
   const businessUnits = [{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
   const categories = [...new Set(Object.values(expenseTaxonomy).flatMap(groups => groups.map(g => g.label)))];
-  const subcategoriesFor = (unit: string, category: string) => expenseTaxonomy[unit]?.find(g => g.label === category)?.subcategories ?? [];
+  type StoredExpenseCategory = { id: string; businessUnit: string; category: string; subcategories: string[] };
+  let customExpenseCategories = $state<StoredExpenseCategory[]>([]);
+  let addingCategory = $state(false);
+  let addingSubcategory = $state(false);
+  let newCategoryName = $state('');
+  let newSubcategoryName = $state('');
+  const categoryGroupsFor = (unit: string) => {
+    const groups = (expenseTaxonomy[unit] ?? []).map(group => ({ label: group.label, subcategories: [...group.subcategories] }));
+    for (const saved of customExpenseCategories.filter(item => item.businessUnit === unit)) {
+      const existing = groups.find(group => group.label.toLowerCase() === saved.category.toLowerCase());
+      if (existing) existing.subcategories = [...new Set([...existing.subcategories, ...saved.subcategories])];
+      else groups.push({ label: saved.category, subcategories: [...saved.subcategories] });
+    }
+    return groups.sort((a,b)=>a.label.localeCompare(b.label));
+  };
+  const subcategoriesFor = (unit: string, category: string) => categoryGroupsFor(unit).find(g => g.label === category)?.subcategories ?? [];
+  const categoryDocId = (unit: string, category: string) => {
+    const slug = category.trim().toLowerCase().normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+    return `${unit}__${slug}`;
+  };
   type ExhibitionOption = { id: string; eventName: string; startDate?: string; endDate?: string; status?: string; isPosConfig?: boolean };
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
   const emptyForm = (): ExpenseForm => ({
@@ -83,7 +102,50 @@
 
   function clearFilters() { searchText = ''; categoryFilter = 'all'; businessUnitFilter = 'all'; allocationFilter = 'all'; paymentFilter = 'all'; fromDate = ''; toDate = ''; }
   function changeBusinessUnit(value: string) { form.businessUnit=value; const first=expenseTaxonomy[value]?.[0]; form.category=first?.label??''; form.subcategory=first?.subcategories[0]??''; form.exhibitionId=''; form.allocationType=value==='general'?'shared':'direct'; }
-  function changeExpenseCategory(value: string) { form.category=value; form.subcategory=subcategoriesFor(form.businessUnit,value)[0]??''; }
+  function changeExpenseCategory(value: string) { form.category=value; form.subcategory=subcategoriesFor(form.businessUnit,value)[0]??''; addingSubcategory=false; }
+  async function saveCustomCategory() {
+    const category=newCategoryName.trim().replace(/\\s+/g,' ');
+    if(!db||!auth?.currentUser||!canReview){error='Only finance management roles can manage expense categories.';return;}
+    if(category.length<2||category.length>60){error='Category name must be 2–60 characters.';return;}
+    const id=categoryDocId(form.businessUnit,category);
+    if(id.endsWith('__')){error='Enter a valid category name.';return;}
+    error='';notice='';
+    try{
+      const ref=doc(db,'expenseCategories',id);
+      await runTransaction(db,async tx=>{
+        const current=await tx.get(ref);
+        if(current.exists()){
+          if(String(current.data().category??'').toLowerCase()!==category.toLowerCase())throw new Error('This category conflicts with an existing category name. Choose a different name.');
+          throw new Error('This category already exists for this business activity.');
+        }
+        tx.set(ref,{businessUnit:form.businessUnit,category,subcategories:[],createdAt:serverTimestamp(),createdBy:auth.currentUser!.uid,updatedAt:serverTimestamp(),updatedBy:auth.currentUser!.uid});
+      });
+      customExpenseCategories=[...customExpenseCategories,{id,businessUnit:form.businessUnit,category,subcategories:[]}];
+      form.category=category;form.subcategory='';newCategoryName='';addingCategory=false;
+      notice=`Category “${category}” saved for future expense entries.`;
+    }catch(e){error=e instanceof Error?e.message:'Unable to save category.';}
+  }
+  async function saveCustomSubcategory() {
+    const subcategory=newSubcategoryName.trim().replace(/\\s+/g,' ');
+    if(!db||!auth?.currentUser||!canReview){error='Only finance management roles can manage expense categories.';return;}
+    if(!form.category){error='Select a category first.';return;}
+    if(subcategory.length<2||subcategory.length>60){error='Subcategory name must be 2–60 characters.';return;}
+    const id=categoryDocId(form.businessUnit,form.category);
+    error='';notice='';
+    try{
+      const ref=doc(db,'expenseCategories',id);
+      await runTransaction(db,async tx=>{
+        const current=await tx.get(ref);
+        const data=current.exists()?current.data():null;
+        const existing=Array.isArray(data?.subcategories)?data.subcategories.map(String):[];
+        if(existing.some(value=>value.toLowerCase()===subcategory.toLowerCase()))throw new Error('This subcategory already exists.');
+        tx.set(ref,{businessUnit:form.businessUnit,category:form.category,subcategories:[...existing,subcategory],...(current.exists()?{}:{createdAt:serverTimestamp(),createdBy:auth.currentUser!.uid}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser!.uid},{merge:true});
+      });
+      customExpenseCategories=[...customExpenseCategories.filter(item=>item.id!==id),{id,businessUnit:form.businessUnit,category:form.category,subcategories:[...subcategoriesFor(form.businessUnit,form.category),subcategory]}];
+      form.subcategory=subcategory;newSubcategoryName='';addingSubcategory=false;
+      notice=`Subcategory “${subcategory}” saved for future expense entries.`;
+    }catch(e){error=e instanceof Error?e.message:'Unable to save subcategory.';}
+  }
   function openForm() { form = emptyForm(); showForm = true; error = ''; notice = ''; }
   function fmtDate(v: string) { if (!v) return '—'; const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-IN'); }
   function escapeCsv(v: unknown) { return `"${String(v ?? '').replace(/"/g, '""')}"`; }
@@ -105,10 +167,12 @@
       if (!profile.exists() || !canAccessModule(profile.data().role, 'expenses') || profile.data().status !== 'active') throw new Error('Your assigned role does not have access to this module.');
       authorized = true;
       canReview = ['super_admin','owner','manager','accounts'].includes(String(profile.data().role));
-      const [snapshot, settings] = await Promise.all([
+      const [snapshot, settings, categorySnapshot] = await Promise.all([
         getDocs(query(collection(db, 'expenses'), orderBy('expenseDate', 'desc'), limit(1000))),
-        getDoc(doc(db, 'businessSettings', 'invoice'))
+        getDoc(doc(db, 'businessSettings', 'invoice')),
+        getDocs(collection(db, 'expenseCategories')).catch(() => null)
       ]);
+      customExpenseCategories = categorySnapshot ? categorySnapshot.docs.map(d => ({id:d.id,businessUnit:String(d.data().businessUnit ?? 'general'),category:String(d.data().category ?? ''),subcategories:Array.isArray(d.data().subcategories)?d.data().subcategories.map(String):[]})).filter(item=>item.category) : [];
       expenses = snapshot.docs.map(d => {
         const v = d.data();
         return {
@@ -239,8 +303,10 @@
   <div class="form-grid">
     <label>Expense date *<input type="date" bind:value={form.expenseDate}/></label>
     <label>Business activity *<select value={form.businessUnit} onchange={(e)=>changeBusinessUnit(e.currentTarget.value)}>{#each businessUnits as unit}<option value={unit.value}>{unit.label}</option>{/each}</select></label>
-    <label>Expense category *<select value={form.category} onchange={(e)=>changeExpenseCategory(e.currentTarget.value)}>{#each (expenseTaxonomy[form.businessUnit] ?? []) as group}<option value={group.label}>{group.label}</option>{/each}</select></label>
-    <label>Subcategory *<select bind:value={form.subcategory}>{#each subcategoriesFor(form.businessUnit,form.category) as sub}<option value={sub}>{sub}</option>{/each}</select></label>
+    <label>Expense category *<div class="select-with-action"><select value={form.category} onchange={(e)=>changeExpenseCategory(e.currentTarget.value)}><option value="">Select category</option>{#each categoryGroupsFor(form.businessUnit) as group}<option value={group.label}>{group.label}</option>{/each}</select>{#if canReview}<button type="button" class="text-button add-inline" onclick={()=>{addingCategory=!addingCategory;addingSubcategory=false;}}>＋ Add</button>{/if}</div></label>
+    <label>Subcategory *<div class="select-with-action"><select bind:value={form.subcategory}><option value="">Select subcategory</option>{#each subcategoriesFor(form.businessUnit,form.category) as sub}<option value={sub}>{sub}</option>{/each}</select>{#if canReview && form.category}<button type="button" class="text-button add-inline" onclick={()=>{addingSubcategory=!addingSubcategory;addingCategory=false;}}>＋ Add</button>{/if}</div></label>
+    {#if addingCategory}<div class="inline-category-editor"><label>New category name<input bind:value={newCategoryName} maxlength="60" placeholder="Enter category name"/></label><button type="button" class="primary" onclick={saveCustomCategory}>Save category</button><button type="button" class="text-button" onclick={()=>addingCategory=false}>Cancel</button></div>{/if}
+    {#if addingSubcategory}<div class="inline-category-editor"><label>New subcategory name<input bind:value={newSubcategoryName} maxlength="60" placeholder="Enter subcategory name"/></label><button type="button" class="primary" onclick={saveCustomSubcategory}>Save subcategory</button><button type="button" class="text-button" onclick={()=>addingSubcategory=false}>Cancel</button></div>{/if}
     <label>Cost allocation *<select bind:value={form.allocationType}><option value='direct'>Direct expense</option><option value='shared'>Shared overhead</option></select></label>
     {#if form.businessUnit==='exhibition' && form.allocationType==='direct'}<label>Link exhibition event *<select bind:value={form.exhibitionId}><option value=''>Select exhibition</option>{#each exhibitionOptions as event}<option value={event.id}>{event.eventName}{event.isPosConfig ? ' · Active POS' : ''}{event.startDate ? ' · '+event.startDate : ''}</option>{/each}</select></label>{/if}
     {#if form.businessUnit==='online'}<label>Order / shipment reference<input bind:value={form.activityReference} placeholder='Optional order, COD or RTO reference'/></label>{/if}
@@ -276,6 +342,8 @@
 <style>
   .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}.stat{background:#fff;border:1px solid #e5ebe5;border-radius:10px;padding:13px}.stat span{display:block;color:#78857b;font-size:10px}.stat strong{display:block;font-size:17px;margin-top:6px;color:#26392e}.panel{background:white;border:1px solid #e5ebe5;border-radius:11px;padding:16px}.panel-title{display:flex;align-items:center;justify-content:space-between;gap:12px}.panel h2{font-size:14px;margin:0}.panel-title p{font-size:10px;color:#7b887e;margin:5px 0 0}.primary,.secondary{border:1px solid #dce5dc;background:white;color:#315d45;border-radius:7px;padding:9px 12px;font-size:10px;font-weight:700;cursor:pointer}.primary{background:#315d45;color:white;border-color:#315d45}.primary:disabled{opacity:.5}.form-panel{margin-bottom:14px}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;margin:15px 0}.form-grid label{display:grid;gap:5px;font-size:10px;color:#67756b}.form-grid input,.form-grid select,.form-grid textarea,.filters input,.filters select{box-sizing:border-box;width:100%;padding:10px;border:1px solid #dfe6df;border-radius:7px;background:#fff;color:#26352b;font:inherit;font-size:11px}.form-grid textarea{min-height:58px;resize:vertical}.form-grid .wide{grid-column:1/-1}.form-grid .check-row{display:flex;align-items:center;gap:8px}.check-row input{width:auto}.preview{margin-left:auto;max-width:360px;background:#f5f8f4;border:1px solid #e5ebe5;border-radius:8px;padding:12px}.preview div{display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:11px}.preview span{color:#78857b}.preview .total{border-top:1px solid #dce5dc;margin-top:5px;padding-top:9px;font-size:14px}.preview p{font-size:9px;color:#7b887e;line-height:1.4}.form-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}.register-panel{margin-top:14px}.filters{display:grid;grid-template-columns:minmax(220px,1fr) 210px 190px;gap:9px;margin:14px 0}.date-filters{grid-template-columns:150px 150px auto 1fr;align-items:end}.date-filters label{display:grid;gap:5px;font-size:9px;color:#7b887e}.filtered-total{text-align:right;font-size:10px;color:#78857b;padding:10px}.table-wrap{overflow:auto}.table-wrap table{width:100%;border-collapse:collapse;min-width:980px;font-size:10px}.table-wrap th{text-align:left;background:#f5f8f5;color:#6d7a70;font-weight:700;padding:10px 8px;white-space:nowrap}.table-wrap td{padding:10px 8px;border-bottom:1px solid #edf1ed;vertical-align:top}.table-wrap td small{display:block;font-size:9px;color:#849087;margin-top:4px}.amount{text-align:right;font-weight:700;white-space:nowrap}.empty,.empty-cell{padding:32px;text-align:center;color:#7c887f;font-size:11px}.message{padding:11px 13px;border-radius:8px;font-size:11px;margin-bottom:12px}.message.error{background:#fff0ed;color:#a43e2e}.message.success{background:#eaf5ee;color:#23633e}.text-button{border:0;background:none;color:#315d45;font-size:10px;cursor:pointer}
   .review-actions{display:flex;gap:8px;margin-top:4px}.review-actions .reject{color:#a43e2e}
+  .select-with-action{display:flex;gap:6px;align-items:center}.select-with-action select{flex:1;min-width:0}.add-inline{white-space:nowrap;border:1px solid #dce5dc;border-radius:7px;padding:8px}.inline-category-editor{grid-column:1/-1;display:flex;align-items:end;gap:8px;padding:10px;background:#f5f8f4;border:1px solid #e5ebe5;border-radius:8px}.inline-category-editor label{flex:1;display:grid;gap:5px;font-size:10px;color:#67756b}.inline-category-editor input{box-sizing:border-box;width:100%;padding:10px;border:1px solid #dfe6df;border-radius:7px;font-size:11px}
+  @media(max-width:650px){.inline-category-editor{flex-wrap:wrap}.inline-category-editor label{flex-basis:100%}}
   @media(max-width:850px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.filters{grid-template-columns:1fr 1fr}.filters input:first-child{grid-column:1/-1}.date-filters{grid-template-columns:1fr 1fr}.filtered-total{text-align:left}.form-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}}
 
 /* v6.6.8 compact mobile expense register */
