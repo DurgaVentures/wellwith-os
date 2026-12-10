@@ -987,6 +987,8 @@ service cloud.firestore {
           'customerStateCode','items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue',
           'paymentStatus','customerId','paymentMode','dueDate'
         ]);
+        let allowedEditKeys = paid == 0 ? unpaidEditKeys : paidMetadataKeys;
+        let transferSequenceKeys = ['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'];
         let auditMatches = historyId is string && historyId.size() > 0
           && history.saleId == saleId
           && history.invoiceNo == resource.data.invoiceNo
@@ -1024,11 +1026,10 @@ service cloud.firestore {
               && exists(/databases/$(database)/documents/customers/$(request.resource.data.customerId))
             )
           )
+          && (changedKeys.hasOnly(allowedEditKeys)
+            || (isTransfer && changedKeys.hasOnly(allowedEditKeys.concat(transferSequenceKeys))))
           && (
             (paid == 0
-              && (changedKeys.hasOnly(unpaidEditKeys)
-                || (isTransfer
-                  && changedKeys.hasOnly(unpaidEditKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber']))))
               && request.resource.data.total is number
               && request.resource.data.total >= 0
               && request.resource.data.subtotal == request.resource.data.total
@@ -1040,10 +1041,7 @@ service cloud.firestore {
               && (request.resource.data.paymentMode == 'Credit'
                 ? request.resource.data.dueDate is string
                 : request.resource.data.dueDate == ''))
-            || (paid > 0
-              && (changedKeys.hasOnly(paidMetadataKeys)
-                || (isTransfer
-                  && changedKeys.hasOnly(paidMetadataKeys.concat(['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'])))))
+            || paid > 0
           );
       }
 
