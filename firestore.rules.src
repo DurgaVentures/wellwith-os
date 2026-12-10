@@ -40,6 +40,9 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data).affectedKeys();
     }
 
+    function isCreatedByCaller() { return request.resource.data.createdBy == request.auth.uid; }
+    function isUpdatedByCaller() { return request.resource.data.updatedBy == request.auth.uid; }
+
     function closeTo(a, b) {
       return a is number
         && b is number
@@ -2246,8 +2249,8 @@ service cloud.firestore {
           && request.resource.data.employeeName is string
           && validEmployeeScheduleFields(request.resource.data)
           && request.resource.data.lastAuditId is string
-          && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.updatedBy == request.auth.uid
+          && isCreatedByCaller()
+          && isUpdatedByCaller()
           && request.resource.data.keys().hasOnly(['recordType','employeeId','employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','createdAt','createdBy','updatedAt','updatedBy'])
           && employeeDoc.data.recordType == 'employee'
           && auditDoc.data.recordType == 'employeeScheduleAudit'
@@ -2267,7 +2270,7 @@ service cloud.firestore {
           && request.resource.data.reason is string
           && request.resource.data.reason.size() >= 8
           && request.resource.data.reason.size() <= 500
-          && request.resource.data.createdBy == request.auth.uid
+          && isCreatedByCaller()
           && request.resource.data.scheduleId is string
           && request.resource.data.scheduleId == 'employeeSchedule_' + request.resource.data.employeeId
           && request.resource.data.keys().hasOnly(['recordType','scheduleId','employeeId','employeeName','action','reason','previousSnapshot','nextSnapshot','createdAt','createdBy'])
@@ -2289,7 +2292,7 @@ service cloud.firestore {
           && validEmployeeScheduleFields(request.resource.data)
           && request.resource.data.lastAuditId is string
           && request.resource.data.lastAuditId != resource.data.lastAuditId
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && auditDoc.data.recordType == 'employeeScheduleAudit'
           && auditDoc.data.employeeId == resource.data.employeeId
           && auditDoc.data.action == 'updated'
@@ -2412,7 +2415,7 @@ service cloud.firestore {
 
       allow create: if isAllActiveStaff()
         && request.resource.data.recordType == 'attendanceCorrectionRequest'
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && request.resource.data.staffUid == request.auth.uid
         && recordId == 'attendanceCorrectionRequest_' + request.auth.uid + '_' + request.resource.data.date.replace('-', '').replace('-', '')
         && request.resource.data.employeeId is string
@@ -2433,7 +2436,7 @@ service cloud.firestore {
 
       // EMPLOYEE, ATTENDANCE, PAYROLL AND AUDIT CREATION
       allow create: if isOwnerOrHr()
-        && request.resource.data.createdBy == request.auth.uid
+        && isCreatedByCaller()
         && (
 
           // EMPLOYEE SHIFT SCHEDULE — deterministic current document, paired with immutable audit.
@@ -2503,7 +2506,7 @@ service cloud.firestore {
             && request.resource.data.month.matches('^[0-9]{4}-[0-9]{2}$')
             && request.resource.data.runId is string
             && request.resource.data.runNo is string
-            && request.resource.data.createdBy == request.auth.uid
+            && isCreatedByCaller()
                         && payrollRunAfter().recordType == 'payrollRun'
             && payrollRunAfter().month == request.resource.data.month
             && payrollRunAfter().runNo == request.resource.data.runNo
@@ -2617,7 +2620,7 @@ service cloud.firestore {
             && request.resource.data.reason.size() >= 8
             && request.resource.data.reason.size() <= 500
             && request.resource.data.reversedBy == request.auth.uid
-            && request.resource.data.createdBy == request.auth.uid
+            && isCreatedByCaller()
             && exists(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId))
             && salaryPaymentBefore().recordType == 'salaryPayment'
             && salaryPaymentBefore().payrollEntryId == request.resource.data.payrollEntryId
@@ -2679,7 +2682,7 @@ service cloud.firestore {
           && request.resource.data.get('lunchAllowanceMinutes', 60) >= 0
           && request.resource.data.get('lunchAllowanceMinutes', 60) <= 1440
           && (!('gpsRequired' in request.resource.data) || request.resource.data.gpsRequired is bool)
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && employeeMappingUpdateIsValid()
         )
 
@@ -2728,7 +2731,7 @@ service cloud.firestore {
             'Weekly off',
             'Holiday'
           ]
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
         )
 
         ||
@@ -2750,7 +2753,7 @@ service cloud.firestore {
           && resource.data.attendanceReviewedBy is string
           && !exists(/databases/$(database)/documents/hrRecords/$( 'payrollVoid_' + recordId ))
           && getChangedKeys().hasOnly(['status','approvalStatus','approvedBy','approvedAt','approvalNote','updatedBy','updatedAt'])
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
         )
 
         ||
@@ -2762,7 +2765,7 @@ service cloud.firestore {
           && getChangedKeys().hasOnly(['lastVoidRecordId','updatedAt','updatedBy'])
           && request.resource.data.lastVoidRecordId is string
           && request.resource.data.lastVoidRecordId == 'payrollVoid_' + resource.data.runId
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
                     && voidRecordAfter().recordType == 'payrollVoid'
           && voidRecordAfter().runId == resource.data.runId
         )
@@ -2777,7 +2780,7 @@ service cloud.firestore {
           && request.resource.data.runId is string
           && request.resource.data.runNo is string
           && request.resource.data.lastVoidRecordId == ''
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && exists(/databases/$(database)/documents/hrRecords/$(resource.data.runId))
           && resource.data.get('lastVoidRecordId', '') == 'payrollVoid_' + resource.data.runId
           && exists(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId))
@@ -2813,7 +2816,7 @@ service cloud.firestore {
           )
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastPaymentId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && existsAfter(
             /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
           )
@@ -2848,7 +2851,7 @@ service cloud.firestore {
           && closeTo(request.resource.data.balanceDue, resource.data.netPayable - request.resource.data.paidAmount)
           && request.resource.data.paymentStatus in ['unpaid','partial','paid']
           && request.resource.data.lastPaymentReversalId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
                     && paymentReversalAfter().recordType == 'salaryPaymentReversal'
           && paymentReversalAfter().payrollEntryId == recordId
           && closeTo(paymentReversalAfter().amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
@@ -2879,7 +2882,7 @@ service cloud.firestore {
           )
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastSalaryPaymentId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
           && existsAfter(
             /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
           )
@@ -2911,7 +2914,7 @@ service cloud.firestore {
           && closeTo(request.resource.data.balanceDue, resource.data.totalNet - request.resource.data.paidAmount)
           && request.resource.data.paymentStatus in ['unpaid','partial','paid']
           && request.resource.data.lastPaymentReversalId is string
-          && request.resource.data.updatedBy == request.auth.uid
+          && isUpdatedByCaller()
                     && paymentReversalAfter().recordType == 'salaryPaymentReversal'
           && paymentReversalAfter().runId == recordId
           && closeTo(paymentReversalAfter().amount, resource.data.get('paidAmount', 0) - request.resource.data.paidAmount)
