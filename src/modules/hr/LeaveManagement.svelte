@@ -34,8 +34,14 @@
       if(!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'leaveRequests'))throw new Error('Your account is not authorised for leave management.');
       role=profile.data().role as AppRole;
       const link=await getDoc(doc(db,'staffAttendanceProfiles',uid));
-      if(!link.exists()||link.data().status!=='active')throw new Error('Your login is not linked to an active employee record. Ask HR to link it.');
-      staff={uid,employeeId:String(link.data().employeeId),name:String(link.data().employeeName??'Staff')};
+      if(link.exists()&&link.data().status==='active'){
+        staff={uid,employeeId:String(link.data().employeeId),name:String(link.data().employeeName??'Staff')};
+      }else if(isApprover){
+        // HR approvers can manage requests without being registered as an employee.
+        staff=null;
+      }else{
+        throw new Error('Your login is not linked to an active employee record. Ask HR to link it.');
+      }
       const ref=collection(db,'hrRecords');
       const snap=isApprover
         ? await getDocs(query(ref,where('recordType','==','leaveRequest')))
@@ -87,7 +93,8 @@
   {#if notice}<div class="alert success" role="status">{notice}</div>{/if}
   {#if loading}
     <div class="panel loading">Loading your leave information…</div>
-  {:else if staff}
+  {:else if staff || isApprover}
+    {#if staff}
     <div class="summary">
       <div><strong>{ownRequests.length}</strong><span>My requests</span></div>
       <div><strong>{ownRequests.filter(r=>r.status==='pending').length}</strong><span>Awaiting decision</span></div>
@@ -107,6 +114,7 @@
       </form>
       <p class="policy-note">Leave balances and paid/unpaid treatment are confirmed by HR. Submitting a request does not automatically approve leave.</p>
     </section>
+    {/if}
 
     {#if isApprover}
       <section class="panel">
@@ -131,6 +139,7 @@
       </section>
     {/if}
 
+    {#if staff}
     <section class="panel">
       <div class="panel-title"><div><h2>My requests</h2><p>Your submitted leave applications.</p></div></div>
       {#if ownRequests.length===0}<p class="empty">No leave requests yet.</p>{:else}
@@ -146,6 +155,7 @@
         </div>
       {/if}
     </section>
+    {/if}
   {/if}
 </section>
 
