@@ -413,8 +413,7 @@ service cloud.firestore {
         && (
           (isInventoryLeadership()
             && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment'])
-          || (isAllActiveStaff()
-            && stockMovementAfter().type == 'sales_out'
+          || (stockMovementAfter().type == 'sales_out'
             && request.resource.data.lastSaleId is string
                         && stockSaleAfter().invoiceNo == stockMovementAfter().referenceNo
             && stockSaleAfter().createdBy == request.auth.uid)
@@ -514,7 +513,6 @@ service cloud.firestore {
               (
                 movementAfter().type == 'sales_out'
                 && request.resource.data.lastSaleId is string
-                && isAllActiveStaff()
                 && existsAfter(
                   /databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)
                 )
