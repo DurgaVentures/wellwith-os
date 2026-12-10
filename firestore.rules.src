@@ -3473,8 +3473,7 @@ service cloud.firestore {
       }
       allow get: if signedIn() && (isOwnerOrHr() || sessionId.matches('^' + request.auth.uid + '_[0-9]{8}$'));
       allow list: if isOwnerOrHr();
-      allow create: if signedIn()
-        && isAllActiveStaff()
+      allow create: if isAllActiveStaff()
         && sessionId == request.auth.uid + '_' + request.resource.data.date.replace('-', '').replace('-', '')
         && request.resource.data.keys().hasOnly(['employeeId','staffUid','employeeName','date','status','checkInAt','checkOutAt','checkInLocation','checkOutLocation','createdAt'])
         && request.resource.data.staffUid == request.auth.uid
