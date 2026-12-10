@@ -1944,6 +1944,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /expenseSequences/{dateKey} {
+      allow read: if isFinanceLeadership();
+      allow create: if isFinanceLeadership()
+        && dateKey.matches('^[0-9]{8}$')
+        && request.resource.data.keys().hasOnly(['lastSequence','updatedAt','updatedBy'])
+        && request.resource.data.lastSequence == 1
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow update: if isFinanceLeadership()
+        && dateKey.matches('^[0-9]{8}$')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSequence','updatedAt','updatedBy'])
+        && request.resource.data.lastSequence == resource.data.lastSequence + 1
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow delete: if false;
+    }
+
     match /expenses/{expenseId} {
       function isCashier() { return hasAnyRole(['cashier']); }
       function cashierPettyCashForOwnOpenShift() {
