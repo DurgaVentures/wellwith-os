@@ -3525,7 +3525,13 @@ service cloud.firestore {
         return profile.employeeId == request.resource.data.employeeId
           && profile.status == 'active';
       }
-      allow get, list: if signedIn() && (
+      // Staff must be able to read their own daily lunch document before it exists.
+      // A missing document has no resource.data, so authorize get by its deterministic ID.
+      allow get: if signedIn() && (
+        sessionId.matches('^' + request.auth.uid + '_[0-9]{8}$')
+        || isOwnerOrHr()
+      );
+      allow list: if signedIn() && (
         resource.data.staffUid == request.auth.uid
         || isOwnerOrHr()
       );
