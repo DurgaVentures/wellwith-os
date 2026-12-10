@@ -3356,7 +3356,7 @@ service cloud.firestore {
         return profile.status == 'active'
           && profile.employeeId == request.resource.data.employeeId;
       }
-      allow get: if signedIn() && (resource.data.staffUid == request.auth.uid || isOwnerOrHr());
+      allow get: if signedIn() && (request.auth.uid == staffUid || isOwnerOrHr());
       allow list: if isOwnerOrHr();
       allow create: if signedIn()
         && isAllActiveStaff()
@@ -3763,6 +3763,7 @@ service cloud.firestore {
     }
   }
 })
+        && request.resource.data.keys().hasOnly(['employeeId','staffUid','employeeName','date','status','checkInAt','checkOutAt','checkInLocation','checkOutLocation','createdAt'])
         && request.resource.data.status == 'checked_in'
         && request.resource.data.checkInAt == request.time
         && request.resource.data.createdAt == request.time
