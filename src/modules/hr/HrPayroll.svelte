@@ -77,6 +77,7 @@
   let attendanceCorrectionCounts = $state<Record<string,number>>({});
   let lunchSessions = $state<LunchSession[]>([]);
   let geoLatitude = $state(''); let geoLongitude = $state(''); let geoRadius = $state('150'); let savingGeofence = $state(false);
+  let locatingStore = $state(false); let geoLocationMessage = $state(''); let geoLocationAccuracy = $state<number|null>(null);
   let payrollRuns = $state<PayrollRun[]>([]);
   let payrollEntries = $state<PayrollEntry[]>([]);
   let payrollVoids = $state<PayrollVoid[]>([]);
@@ -269,6 +270,22 @@
       notice=linkedAuthUid?`CRM account linked to ${employee.name}.`:`CRM account unlinked from ${employee.name}.`;
     } catch(e) { error=e instanceof Error?e.message:'Unable to save employee-to-CRM account link.'; }
     finally { savingEmployeeLink=''; }
+  }
+
+  async function fetchCurrentStoreLocation() {
+    geoLocationMessage=''; geoLocationAccuracy=null;
+    if(!globalThis.navigator?.geolocation) { geoLocationMessage='Location is not available in this browser. Enable location services or enter coordinates manually.';return; }
+    locatingStore=true;
+    try {
+      const position=await new Promise<GeolocationPosition>((resolve,reject)=>navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:true,timeout:20000,maximumAge:0}));
+      geoLatitude=position.coords.latitude.toFixed(7);
+      geoLongitude=position.coords.longitude.toFixed(7);
+      geoLocationAccuracy=Math.round(position.coords.accuracy);
+      geoLocationMessage=geoLocationAccuracy<=50?'Location fetched. Check the accuracy, then save the GPS area.':'Location fetched, but accuracy is low. Move to an open area and fetch again for a more reliable store pin.';
+    } catch(e) {
+      const code=(e as GeolocationPositionError)?.code;
+      geoLocationMessage=code===1?'Location permission was denied. Allow location access in your browser settings and try again.':code===2?'Your current location could not be determined. Check device location services and try again.':'Location request timed out. Check GPS/location services and try again.';
+    } finally { locatingStore=false; }
   }
 
   async function saveAttendanceGeofence() {
@@ -760,7 +777,9 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
 {:else if activeTab==='attendance'}
   <section class="panel form-panel">
     <div class="panel-title"><div><h2>Store GPS attendance area</h2><p>Set the store coordinates and permitted radius. Required for employees with GPS enabled.</p></div></div>
+    <div class="form-actions"><button class="secondary" onclick={fetchCurrentStoreLocation} disabled={locatingStore}>{locatingStore?'Fetching location…':'◎ Fetch current GPS coordinates'}</button></div>
     <div class="form-grid"><label>Latitude<input type="number" step="any" bind:value={geoLatitude} placeholder="e.g. 12.87"/></label><label>Longitude<input type="number" step="any" bind:value={geoLongitude} placeholder="e.g. 74.84"/></label><label>Allowed radius (metres)<input type="number" min="25" max="2000" bind:value={geoRadius}/></label></div>
+    {#if geoLocationMessage}<p class="footnote" role="status">{geoLocationMessage}{#if geoLocationAccuracy!==null} GPS accuracy: approximately {geoLocationAccuracy} metres.{/if}</p>{/if}
     <div class="form-actions"><button class="primary" onclick={saveAttendanceGeofence} disabled={savingGeofence}>{savingGeofence?'Saving…':'Save GPS area'}</button></div>
     <p class="footnote">GPS is checked only at punch time. Device-side distance checks can be spoofed; this is not tamper-proof location verification.</p>
   </section>
