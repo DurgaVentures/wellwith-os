@@ -79,6 +79,7 @@ jobs:
           cache: npm
           cache-dependency-path: tests/firestore/package-lock.json
 
+      # Keep the readable source and generated artifact in sync before emulator tests.
       - name: Verify generated Firestore rules artifact
         run: npm run rules:check
 
