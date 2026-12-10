@@ -16,7 +16,7 @@
   };
   type ExpenseForm = {
     expenseDate: string; businessUnit: string; category: string; subcategory: string; allocationType: string; exhibitionId: string; activityReference: string; description: string; vendorName: string; vendorGstin: string;
-    vendorStateCode: string; supplierInvoiceNo: string; amountEntered: string; amountIncludesGst: boolean;
+    vendorStateCode: string; supplierInvoiceNo: string; amountEntered: string; amountIncludesGst: boolean; expenseNature: 'operating'|'capital'; ledgerAccountCode: string; paidAmount: string;
     gstRate: string; itcEligible: boolean; paymentMode: PaymentMode; paymentReference: string;
     attachmentUrl: string; notes: string;
   };
@@ -53,7 +53,7 @@
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
   const emptyForm = (): ExpenseForm => ({
     expenseDate: today(), businessUnit: 'general', category: 'Shared overheads', subcategory: 'Miscellaneous', allocationType: 'shared', exhibitionId: '', activityReference: '', description: '', vendorName: '', vendorGstin: '',
-    vendorStateCode: '', supplierInvoiceNo: '', amountEntered: '', amountIncludesGst: true,
+    vendorStateCode: '', supplierInvoiceNo: '', amountEntered: '', amountIncludesGst: true, expenseNature: 'operating', ledgerAccountCode: '6190', paidAmount: '',
     gstRate: '0', itcEligible: false, paymentMode: 'UPI', paymentReference: '', attachmentUrl: '', notes: ''
   });
   let expenses = $state<Expense[]>([]);
@@ -153,8 +153,8 @@
   function escapeCsv(v: unknown) { return `"${String(v ?? '').replace(/"/g, '""')}"`; }
   function exportCsv() {
     const rows = [
-      ['Expense No', 'Date', 'Business Activity', 'Category', 'Subcategory', 'Allocation', 'Exhibition', 'Activity Ref', 'Description', 'Payee', 'Vendor GSTIN', 'Invoice Ref', 'Taxable', 'GST Rate', 'GST', 'ITC Eligible', 'ITC Amount', 'Total', 'Payment Mode', 'Payment Ref'],
-      ...visibleExpenses.map(e => [e.expenseNo, e.expenseDate, e.businessUnit ?? 'general', e.category, e.subcategory ?? 'Legacy / unclassified', e.allocationType ?? 'shared', e.exhibitionName ?? '', e.activityReference ?? '', e.description, e.vendorName, e.vendorGstin, e.supplierInvoiceNo, e.taxableAmount, e.gstRate, e.gstAmount, e.itcEligible ? 'Yes' : 'No', e.itcAmount, e.totalAmount, e.paymentMode, e.paymentReference])
+      ['Expense No', 'Date', 'Business Activity', 'Category', 'Subcategory', 'Allocation', 'Nature', 'Ledger Account', 'Payment Status', 'Paid Amount', 'Outstanding', 'Exhibition', 'Activity Ref', 'Description', 'Payee', 'Vendor GSTIN', 'Invoice Ref', 'Taxable', 'GST Rate', 'GST', 'ITC Eligible', 'ITC Amount', 'Total', 'Payment Mode', 'Payment Ref'],
+      ...visibleExpenses.map(e => [e.expenseNo, e.expenseDate, e.businessUnit ?? 'general', e.category, e.subcategory ?? 'Legacy / unclassified', e.allocationType ?? 'shared', e.expenseNature ?? 'operating', e.ledgerAccountCode ?? '', e.paymentStatus ?? 'legacy', e.paidAmount ?? e.totalAmount, e.outstandingAmount ?? 0, e.exhibitionName ?? '', e.activityReference ?? '', e.description, e.vendorName, e.vendorGstin, e.supplierInvoiceNo, e.taxableAmount, e.gstRate, e.gstAmount, e.itcEligible ? 'Yes' : 'No', e.itcAmount, e.totalAmount, e.paymentMode, e.paymentReference])
     ];
     const csv = rows.map(row => row.map(escapeCsv).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
@@ -246,6 +246,9 @@
     const taxable = previewTaxable;
     const gst = previewGst;
     const total = previewTotal;
+    const paidAmount = form.paidAmount.trim()==='' ? total : Number(form.paidAmount);
+    if (!Number.isFinite(paidAmount) || paidAmount < 0 || paidAmount > total) { error='Amount paid must be between ₹0 and the total expense amount.'; return; }
+    if (form.expenseNature==='capital' && form.ledgerAccountCode!=='1500') { error='Capital expenditure must be posted to the Fixed Assets account.'; return; }
     const sameState = previewSameState;
     const cgst = sameState ? gst / 2 : 0;
     const sgst = sameState ? gst / 2 : 0;
@@ -257,6 +260,7 @@
       const selectedExhibition = exhibitionOptions.find(e => e.id === form.exhibitionId);
       await addDoc(collection(db, 'expenses'), {
         expenseNo, expenseDate: form.expenseDate, businessUnit: form.businessUnit, category: form.category, subcategory: form.subcategory, allocationType: form.allocationType,
+        expenseNature: form.expenseNature, ledgerAccountCode: form.ledgerAccountCode, paymentStatus: paidAmount >= total ? 'paid' : paidAmount > 0 ? 'partially_paid' : 'unpaid', paidAmount: Number(paidAmount.toFixed(2)), outstandingAmount: Number((total-paidAmount).toFixed(2)),
         exhibitionId: form.businessUnit==='exhibition' && form.allocationType==='direct' ? form.exhibitionId : '', exhibitionName: selectedExhibition?.eventName ?? '', activityReference: form.activityReference.trim(), description: form.description.trim(),
         vendorName: form.vendorName.trim(), vendorGstin: gstin, vendorStateCode: form.vendorStateCode.trim(),
         supplierInvoiceNo: form.supplierInvoiceNo.trim(), amountEntered: enteredAmount, amountIncludesGst: form.amountIncludesGst,
@@ -264,7 +268,7 @@
         cgstAmount: Number(cgst.toFixed(2)), sgstAmount: Number(sgst.toFixed(2)), igstAmount: Number(igst.toFixed(2)),
         itcEligible: Boolean(form.itcEligible && rate > 0), itcAmount: Number((form.itcEligible ? gst : 0).toFixed(2)),
         totalAmount: Number(total.toFixed(2)), paymentMode: form.paymentMode, paymentReference: form.paymentReference.trim(),
-        attachmentUrl: form.attachmentUrl.trim(), attachments: [], reviewStatus: 'pending_review', reviewNote: '', notes: form.notes.trim(), status: 'paid',
+        attachmentUrl: form.attachmentUrl.trim(), attachments: [], reviewStatus: 'pending_review', reviewNote: '', notes: form.notes.trim(), status: paidAmount >= total ? 'paid' : 'unpaid',
         createdAt: serverTimestamp(), createdBy: auth.currentUser.uid
       });
       notice = `Expense ${expenseNo} recorded successfully.`;
@@ -309,7 +313,9 @@
     <label>Subcategory *<div class="select-with-action"><select bind:value={form.subcategory}><option value="">Select subcategory</option>{#each subcategoriesFor(form.businessUnit,form.category) as sub}<option value={sub}>{sub}</option>{/each}</select>{#if canReview && form.category}<button type="button" class="text-button add-inline" onclick={()=>{addingSubcategory=!addingSubcategory;addingCategory=false;}}>＋ Add</button>{/if}</div></label>
     {#if addingCategory}<div class="inline-category-editor"><label>New category name<input bind:value={newCategoryName} maxlength="60" placeholder="Enter category name"/></label><button type="button" class="primary" onclick={saveCustomCategory}>Save category</button><button type="button" class="text-button" onclick={()=>addingCategory=false}>Cancel</button></div>{/if}
     {#if addingSubcategory}<div class="inline-category-editor"><label>New subcategory name<input bind:value={newSubcategoryName} maxlength="60" placeholder="Enter subcategory name"/></label><button type="button" class="primary" onclick={saveCustomSubcategory}>Save subcategory</button><button type="button" class="text-button" onclick={()=>addingSubcategory=false}>Cancel</button></div>{/if}
-    <label>Cost allocation *<select bind:value={form.allocationType}><option value='direct'>Direct expense</option><option value='shared'>Shared overhead</option></select></label>
+    <label>Cost classification *<select bind:value={form.allocationType}><option value='direct'>Direct expense</option><option value='shared'>Indirect / shared overhead</option></select></label>
+    <label>Expense treatment *<select bind:value={form.expenseNature}><option value='operating'>Operating expense · P&amp;L</option><option value='capital'>Capital expenditure · Fixed asset</option></select></label>
+    <label>Ledger account *<select bind:value={form.ledgerAccountCode}><option value='6190'>Other operating expenses</option><option value='6000'>Rent expense</option><option value='6010'>Salaries &amp; wages</option><option value='6020'>Electricity expense</option><option value='6030'>Internet &amp; telephone</option><option value='6040'>Marketing &amp; advertising</option><option value='6050'>Travel &amp; conveyance</option><option value='6060'>Fuel expense</option><option value='6070'>Repairs &amp; maintenance</option><option value='6080'>Office supplies</option><option value='6090'>Professional fees</option><option value='6100'>Bank charges</option><option value='6110'>Courier &amp; delivery</option><option value='6120'>Software &amp; subscriptions</option><option value='6130'>Staff welfare</option><option value='6140'>Insurance expense</option><option value='1500'>Fixed assets</option></select></label>
     {#if form.businessUnit==='exhibition' && form.allocationType==='direct'}<label>Link exhibition event *<select bind:value={form.exhibitionId}><option value=''>Select exhibition</option>{#each exhibitionOptions as event}<option value={event.id}>{event.eventName}{event.isPosConfig ? ' · Active POS' : ''}{event.startDate ? ' · '+event.startDate : ''}</option>{/each}</select></label>{/if}
     {#if form.businessUnit==='online'}<label>Order / shipment reference<input bind:value={form.activityReference} placeholder='Optional order, COD or RTO reference'/></label>{/if}
     <label class="wide">Description *<input bind:value={form.description} placeholder="e.g. November shop rent"/></label>
@@ -321,12 +327,13 @@
     <label>GST rate<select bind:value={form.gstRate}><option value="0">No GST / exempt / unknown</option><option value="5">5%</option><option value="12">12%</option><option value="18">18%</option><option value="28">28%</option></select></label>
     <label>Amount entry<select bind:value={form.amountIncludesGst}><option value={true}>Amount includes GST</option><option value={false}>Amount before GST</option></select></label>
     <label>Payment mode<select bind:value={form.paymentMode}><option>Cash</option><option>UPI</option><option>Bank transfer</option><option>Card</option><option>Cheque</option></select></label>
+    <label>Amount paid now (₹)<input type="number" min="0" max={previewTotal} step="0.01" bind:value={form.paidAmount} placeholder="Blank = fully paid"/></label>
     <label>Payment reference / UTR<input bind:value={form.paymentReference} placeholder="Optional transaction reference"/></label>
     <label class="wide check-row"><input type="checkbox" bind:checked={form.itcEligible}/> Mark GST as potentially eligible for input tax credit (ITC)</label>
     <label class="wide">Receipt / invoice attachment URL<input type="url" bind:value={form.attachmentUrl} placeholder="https://… (optional; URL only in V1)"/></label>
     <label class="wide">Notes<textarea bind:value={form.notes} placeholder="Additional reference or explanation"></textarea></label>
   </div>
-  <div class="preview"><div><span>Taxable value</span><b>{money(previewTaxable)}</b></div><div><span>GST · {rate}%</span><b>{money(previewGst)}</b></div>{#if rate>0}<div><span>{previewSameState?`CGST + SGST · ${businessStateName}`:'IGST · Interstate'}</span><b>{money(previewGst)}</b></div>{/if}<div class="total"><span>Total paid</span><strong>{money(previewTotal)}</strong></div><p>ITC recorded: {form.itcEligible?money(previewGst):money(0)} · ITC marking is a bookkeeping flag, not a determination of legal eligibility.</p></div>
+  <div class="preview"><div><span>Taxable value</span><b>{money(previewTaxable)}</b></div><div><span>GST · {rate}%</span><b>{money(previewGst)}</b></div>{#if rate>0}<div><span>{previewSameState?`CGST + SGST · ${businessStateName}`:'IGST · Interstate'}</span><b>{money(previewGst)}</b></div>{/if}<div class="total"><span>Total expense</span><strong>{money(previewTotal)}</strong></div><div><span>Paid now</span><b>{money(form.paidAmount.trim()===''?previewTotal:Math.max(0,Math.min(previewTotal,num(form.paidAmount))))}</b></div><div><span>Outstanding payable</span><b>{money(Math.max(0,previewTotal-(form.paidAmount.trim()===''?previewTotal:Math.max(0,Math.min(previewTotal,num(form.paidAmount))))))}</b></div><p>Capital expenditure is recorded as a fixed asset; depreciation is not automated in this release. ITC recorded: {form.itcEligible?money(previewGst):money(0)} · ITC marking is a bookkeeping flag, not a determination of legal eligibility.</p></div>
   <div class="form-actions"><button class="secondary" onclick={()=>showForm=false}>Cancel</button><button class="primary" onclick={saveExpense} disabled={saving}>{saving?'Saving…':'Save expense'}</button></div>
 </section>
 {/if}
