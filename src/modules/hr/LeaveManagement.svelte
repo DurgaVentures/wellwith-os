@@ -139,6 +139,7 @@
       </section>
     {/if}
 
+    {#if staff}
     <section class="panel">
       <div class="panel-title"><div><h2>My requests</h2><p>Your submitted leave applications.</p></div></div>
       {#if ownRequests.length===0}<p class="empty">No leave requests yet.</p>{:else}
@@ -154,6 +155,7 @@
         </div>
       {/if}
     </section>
+    {/if}
     {/if}
     {#if isApprover && !staff}
       <p class="policy-note">You can review and approve team leave requests. Link your login to an employee record if you also need to submit personal leave requests.</p>
