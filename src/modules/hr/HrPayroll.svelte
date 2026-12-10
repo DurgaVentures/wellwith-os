@@ -66,10 +66,12 @@
   const emptySalaryPayment = ():SalaryPaymentForm => ({payrollEntryId:'',amount:'',paymentDate:today(),paymentMode:'Bank transfer',reference:'',notes:''});
 
   let employees = $state<Employee[]>([]);
-  type CrmTelecallerAccount = { uid:string; displayName:string; email:string; role:string };
+  type CrmTelecallerAccount = { uid:string; displayName:string; email:string; mobile:string; role:string };
   let crmTelecallerAccounts = $state<CrmTelecallerAccount[]>([]);
   let employeeLinkDrafts = $state<Record<string,string>>({});
   let savingEmployeeLink = $state('');
+  let importingAuthUid = $state('');
+  const unlinkedStaffAccounts = $derived(crmTelecallerAccounts.filter(a=>!employees.some(e=>e.linkedAuthUid===a.uid)));
   let attendance = $state<Attendance[]>([]);
   let rowsForAttendanceSignoff = $state<Record<string,any>[]>([]);
   let attendanceCorrectionCounts = $state<Record<string,number>>({});
@@ -152,7 +154,12 @@
   function runPaidTotal(runId:string) { return round(payrollEntries.filter(p=>p.runId===runId).reduce((s,p)=>s+num(p.paidAmount),0)); }
   function runBalanceTotal(runId:string) { return round(payrollEntries.filter(p=>p.runId===runId).reduce((s,p)=>s+Math.max(0,num(p.balanceDue ?? (p.netPayable-num(p.paidAmount)))),0)); }
   function runPaymentStatus(runId:string) { const entries=payrollEntries.filter(p=>p.runId===runId); if(!entries.length)return 'No entries'; const paid=runPaidTotal(runId); const due=runBalanceTotal(runId); return due<=0.009?'Paid':paid>0.009?'Partially paid':'Unpaid'; }
-  function openNewEmployee() { employeeForm=emptyEmployee();editingEmployeeId='';showEmployeeForm=true;error='';notice=''; }
+  function openNewEmployee() { employeeForm=emptyEmployee();editingEmployeeId='';importingAuthUid='';showEmployeeForm=true;error='';notice=''; }
+  function openImportEmployee(account:CrmTelecallerAccount) {
+    if(employees.some(e=>e.linkedAuthUid===account.uid)) { error='This login is already linked to an HR employee.';return; }
+    employeeForm={...emptyEmployee(),name:account.displayName,mobile:account.mobile,email:account.email,designation:account.role.replaceAll('_',' ')};
+    editingEmployeeId='';importingAuthUid=account.uid;showEmployeeForm=true;error='';notice='';
+  }
   function openEditEmployee(e:Employee) { employeeForm={name:e.name,mobile:e.mobile,email:e.email,department:e.department,designation:e.designation,employmentType:e.employmentType,joiningDate:e.joiningDate,status:e.status,basicSalary:String(e.basicSalary),hra:String(e.hra),fixedAllowance:String(e.fixedAllowance),otherAllowance:String(e.otherAllowance),lunchAllowanceMinutes:String(e.lunchAllowanceMinutes??60),gpsRequired:e.gpsRequired!==false};editingEmployeeId=e.id;showEmployeeForm=true;error='';notice=''; }
   function editAttendance(a:Attendance) { attendanceForm={employeeId:a.employeeId,date:a.date,status:a.status,checkIn:a.checkIn,checkOut:a.checkOut,remarks:a.remarks};selectedAttendanceId=a.id;error='';notice=''; }
   function clearMessages() { error='';notice=''; }
@@ -199,7 +206,7 @@
       const database=db;
       if(!database) throw new Error('Firebase database is not configured.');
       const staffSnaps=await Promise.all(staffRoles.map(role=>getDocs(query(collection(database,'users'),where('role','==',role),where('status','==','active')))));
-      crmTelecallerAccounts = staffSnaps.flatMap(snap=>snap.docs.map(d=>({uid:d.id,displayName:String(d.data().displayName??d.data().email??d.id),email:String(d.data().email??''),role:String(d.data().role??'')}))).sort((a,b)=>a.displayName.localeCompare(b.displayName));
+      crmTelecallerAccounts = staffSnaps.flatMap(snap=>snap.docs.map(d=>({uid:d.id,displayName:String(d.data().displayName??d.data().name??d.data().fullName??d.data().email??d.id),email:String(d.data().email??''),mobile:String(d.data().mobile??d.data().phone??d.data().phoneNumber??''),role:String(d.data().role??'')}))).sort((a,b)=>a.displayName.localeCompare(b.displayName));
       employeeLinkDrafts = Object.fromEntries(employees.map(e=>[e.id,e.linkedAuthUid]));
     } catch(e) { authorized=false;error=e instanceof Error?e.message:'Unable to load HR records.'; }
     finally { loading=false; }
@@ -224,8 +231,16 @@
         const batch=writeBatch(db); batch.update(doc(db,'hrRecords',editingEmployeeId),payload);
         if(current?.linkedAuthUid) batch.set(doc(db,'staffAttendanceProfiles',current.linkedAuthUid),{employeeId:editingEmployeeId,employeeName:name,lunchAllowanceMinutes:payload.lunchAllowanceMinutes,gpsRequired:payload.gpsRequired,status:payload.status,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
         await batch.commit();
+      } else if(importingAuthUid) {
+        const account=crmTelecallerAccounts.find(a=>a.uid===importingAuthUid);
+        if(!account||employees.some(e=>e.linkedAuthUid===importingAuthUid)) throw new Error('This staff login is no longer available to import or has already been linked. Refresh HR and try again.');
+        const employeeRef=doc(collection(db,'hrRecords'));
+        const batch=writeBatch(db);
+        batch.set(employeeRef,{...payload,employeeCode:employeeCodeNext(),linkedAuthUid:account.uid,linkedAuthName:account.displayName,linkedAuthEmail:account.email,createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
+        batch.set(doc(db,'staffAttendanceProfiles',account.uid),{employeeId:employeeRef.id,employeeName:name,lunchAllowanceMinutes:payload.lunchAllowanceMinutes,gpsRequired:payload.gpsRequired,status:payload.status,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
+        await batch.commit();
       } else await addDoc(collection(db,'hrRecords'),{...payload,employeeCode:employeeCodeNext(),createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
-      notice=editingEmployeeId?'Employee profile updated.':'Employee profile created.';showEmployeeForm=false;editingEmployeeId='';payrollPreview=[];await load();
+      notice=editingEmployeeId?'Employee profile updated.':importingAuthUid?'Existing staff account imported and linked.':'Employee profile created.';showEmployeeForm=false;editingEmployeeId='';importingAuthUid='';payrollPreview=[];await load();
     } catch(e) { error=e instanceof Error?e.message:'Unable to save employee.'; }
     finally { saving=false; }
   }
@@ -702,7 +717,7 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
 {#if activeTab==='employees'}
   {#if showEmployeeForm}
     <section class="panel form-panel">
-      <div class="panel-title"><div><h2>{editingEmployeeId?'Edit employee':'Add employee'}</h2><p>Maintain the employee master and fixed monthly salary components.</p></div><button class="text-button" onclick={()=>showEmployeeForm=false}>Close</button></div>
+      <div class="panel-title"><div><h2>{editingEmployeeId?'Edit employee':importingAuthUid?'Import existing staff account':'Add employee'}</h2><p>{importingAuthUid?'Complete the HR details. The existing login will be linked without creating another account.':'Maintain the employee master and fixed monthly salary components.'}</p></div><button class="text-button" onclick={()=>showEmployeeForm=false}>Close</button></div>
       <div class="form-grid">
         <label>Employee name *<input bind:value={employeeForm.name} placeholder="Full name"/></label>
         <label>Mobile number *<input bind:value={employeeForm.mobile} placeholder="10-digit mobile" maxlength="15"/></label>
@@ -724,6 +739,14 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
       </div>
       <div class="salary-preview"><span>Monthly gross salary</span><strong>{money(num(employeeForm.basicSalary)+num(employeeForm.hra)+num(employeeForm.fixedAllowance)+num(employeeForm.otherAllowance))}</strong></div>
       <div class="form-actions"><button class="secondary" onclick={()=>showEmployeeForm=false}>Cancel</button><button class="primary" onclick={saveEmployee} disabled={saving}>{saving?'Saving…':'Save employee'}</button></div>
+    </section>
+  {/if}
+  {#if !showEmployeeForm && unlinkedStaffAccounts.length>0}
+    <section class="panel import-panel">
+      <div class="panel-title"><div><h2>Existing staff accounts</h2><p>Import a registered login into HR. This does not create or change the user's login.</p></div><span class="counter">{unlinkedStaffAccounts.length} available</span></div>
+      {#each unlinkedStaffAccounts as account (account.uid)}
+        <div class="import-row"><div><b>{account.displayName}</b><small>{account.email||'No email'} · {account.mobile||'Mobile not set'} · {account.role.replaceAll('_',' ')}</small></div><button class="text-button" onclick={()=>openImportEmployee(account)}>Set up HR record</button></div>
+      {/each}
     </section>
   {/if}
   <section class="panel register-panel">
