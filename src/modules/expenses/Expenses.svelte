@@ -107,6 +107,7 @@
     const category=newCategoryName.trim().replace(/\\s+/g,' ');
     if(!db||!auth?.currentUser||!canReview){error='Only finance management roles can manage expense categories.';return;}
     if(category.length<2||category.length>60){error='Category name must be 2–60 characters.';return;}
+    const userId=auth.currentUser.uid;
     const id=categoryDocId(form.businessUnit,category);
     if(id.endsWith('__')){error='Enter a valid category name.';return;}
     error='';notice='';
@@ -118,7 +119,7 @@
           if(String(current.data().category??'').toLowerCase()!==category.toLowerCase())throw new Error('This category conflicts with an existing category name. Choose a different name.');
           throw new Error('This category already exists for this business activity.');
         }
-        tx.set(ref,{businessUnit:form.businessUnit,category,subcategories:[],createdAt:serverTimestamp(),createdBy:auth.currentUser!.uid,updatedAt:serverTimestamp(),updatedBy:auth.currentUser!.uid});
+        tx.set(ref,{businessUnit:form.businessUnit,category,subcategories:[],createdAt:serverTimestamp(),createdBy:userId,updatedAt:serverTimestamp(),updatedBy:userId});
       });
       customExpenseCategories=[...customExpenseCategories,{id,businessUnit:form.businessUnit,category,subcategories:[]}];
       form.category=category;form.subcategory='';newCategoryName='';addingCategory=false;
@@ -130,6 +131,7 @@
     if(!db||!auth?.currentUser||!canReview){error='Only finance management roles can manage expense categories.';return;}
     if(!form.category){error='Select a category first.';return;}
     if(subcategory.length<2||subcategory.length>60){error='Subcategory name must be 2–60 characters.';return;}
+    const userId=auth.currentUser.uid;
     const id=categoryDocId(form.businessUnit,form.category);
     error='';notice='';
     try{
@@ -139,7 +141,7 @@
         const data=current.exists()?current.data():null;
         const existing=Array.isArray(data?.subcategories)?data.subcategories.map(String):[];
         if(existing.some(value=>value.toLowerCase()===subcategory.toLowerCase()))throw new Error('This subcategory already exists.');
-        tx.set(ref,{businessUnit:form.businessUnit,category:form.category,subcategories:[...existing,subcategory],...(current.exists()?{}:{createdAt:serverTimestamp(),createdBy:auth.currentUser!.uid}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser!.uid},{merge:true});
+        tx.set(ref,{businessUnit:form.businessUnit,category:form.category,subcategories:[...existing,subcategory],...(current.exists()?{}:{createdAt:serverTimestamp(),createdBy:userId}),updatedAt:serverTimestamp(),updatedBy:userId},{merge:true});
       });
       customExpenseCategories=[...customExpenseCategories.filter(item=>item.id!==id),{id,businessUnit:form.businessUnit,category:form.category,subcategories:[...subcategoriesFor(form.businessUnit,form.category),subcategory]}];
       form.subcategory=subcategory;newSubcategoryName='';addingSubcategory=false;
