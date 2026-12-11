@@ -51,34 +51,6 @@
           "order": "ASCENDING"
         },
         {
-          "fieldPath": "employeeIds",
-          "arrayConfig": "CONTAINS"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "hrRecords",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "recordType",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "employeeId",
-          "order": "ASCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "hrRecords",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "recordType",
-          "order": "ASCENDING"
-        },
-        {
           "fieldPath": "employeeId",
           "order": "ASCENDING"
         }
