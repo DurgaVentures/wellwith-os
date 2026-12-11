@@ -30,19 +30,13 @@
       role=profile.data().role as AppRole;
       currentStaffName=String(profile.data().displayName ?? profile.data().name ?? auth.currentUser.email ?? 'Team member');
       const firestore=db;
-      const currentUser=auth.currentUser;
       const base=collection(firestore,'announcements');
       const q=canManage ? query(base,where('recordType','==','announcement')) : query(base,where('recordType','==','announcement'),where('status','==','published'));
       const snap=await getDocs(q);
       notices=snap.docs.map(d=>({id:d.id,...d.data()} as Notice)).sort((a,b)=>b.expiryDate.localeCompare(a.expiryDate));
-      const names: Record<string,string> = {};
-      if(canManage){
-        const users=await getDocs(query(collection(firestore,'users'),where('status','==','active')));
-        users.docs.forEach(d=>{names[d.id]=String(d.data().displayName ?? d.data().name ?? d.id);});
-      }
       const next: Record<string,Receipt[]> = {};
-      notices.forEach(n=>{next[n.id]=(n.readBy ?? []).map(uid=>({staffUid:uid,staffName:names[uid] ?? uid,announcementId:n.id}));});
-
+      notices.forEach(n=>{next[n.id]=(n.readBy ?? []).map(uid=>({staffUid:uid,staffName:uid,announcementId:n.id}));});
+      receipts=next;
     } catch(e) { error=e instanceof Error?e.message:'Unable to load announcements.'; notices=[]; }
     finally { loading=false; }
   }
