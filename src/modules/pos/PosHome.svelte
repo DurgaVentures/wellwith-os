@@ -64,6 +64,7 @@
   let customerSearch = $state('');
   let selectedCustomerId = $state('');
   let selectedCrmLeadId = $state('');
+  let walkInSale = $state(false);
   let shippingAddress = $state('');
   let shippingCity = $state('');
   let shippingState = $state('');
@@ -1213,6 +1214,7 @@ authorized = true;
   }
 
   function chooseCustomer(customer: Customer) {
+    walkInSale = false;
     selectedCrmLeadId = '';
     appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId = ''; appliedCrmCampaignCode = ''; appliedCrmCampaignName = '';
     selectedCustomerId = customer.id;
@@ -1257,6 +1259,7 @@ authorized = true;
   }
 
   function chooseCrmLead(lead: CrmLeadOption) {
+    walkInSale = false;
     selectedCrmLeadId = lead.id;
     appliedCrmLeadId = lead.id;
     appliedCrmLeadNo = lead.leadNo;
@@ -1280,7 +1283,27 @@ authorized = true;
     notice = `CRM opportunity ${lead.leadNo} selected. Add products and complete the bill using the selected sales channel.`;
   }
 
+  function startWalkInSale() {
+    selectedCustomerId = '';
+    selectedCrmLeadId = '';
+    appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId = ''; appliedCrmCampaignCode = ''; appliedCrmCampaignName = '';
+    customerName = '';
+    customerMobile = '';
+    customerAlternateMobile = '';
+    customerSearch = '';
+    shippingAddress = '';
+    shippingCity = '';
+    shippingState = '';
+    shippingPincode = '';
+    shippingPostOffice = '';
+    walkInSale = true;
+    showCustomerDetails = false;
+    error = '';
+    notice = 'Walk-in sale selected. No Customer Master record or CRM follow-up will be created.';
+  }
+
   function clearCustomer() {
+    walkInSale = false;
     selectedCustomerId = '';
     selectedCrmLeadId = '';
     appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId = ''; appliedCrmCampaignCode = ''; appliedCrmCampaignName = '';
@@ -1538,8 +1561,7 @@ authorized = true;
     if (channel === 'exhibition') {
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
-      const exhibitionMobile = customerMobile.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
-      if (!customerName.trim() || exhibitionMobile.length !== 10) { error = 'Exhibition bills require the customer name and a valid 10-digit mobile number for CRM.'; return; }
+      // Anonymous walk-in exhibition sales are valid; CRM follow-up is only for identified customers.
       if (!resolveStateCode(activeExhibition.state)) { error = 'The configured exhibition state is not recognised for GST place-of-supply. Correct it in Settings before billing.'; return; }
     }
     if (channel === 'online') {
@@ -1868,7 +1890,7 @@ authorized = true;
           dueDate: paymentMode === 'Credit' ? creditDueDate : '',
           customerId: resolvedCustomerId,
           customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : (matchedCustomer?.type ?? 'retail'),
-          customerName: customerName.trim(), customerMobile: customerMobile.trim(), customerAlternateMobile: customerAlternateMobile.trim(),
+          customerName: customerName.trim() || 'Walk-in Customer', customerMobile: customerMobile.trim(), customerAlternateMobile: customerAlternateMobile.trim(),
           customerGstin: matchedCustomer?.gstin ?? '',
           customerAddress: channel === 'online'
             ? [shippingAddress.trim(), shippingCity.trim(), shippingState.trim(), shippingPincode.trim()].filter(Boolean).join(', ')
@@ -2103,6 +2125,12 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     </div>
     {#if invoiceEditSale?.customerId}<small class="muted">Linked Customer Master record is preserved. Its mutable contact/address fields will be updated; acquisition source and purchase count remain unchanged.</small>{/if}
   {:else}
+  {#if walkInSale}
+    <div class="selected-customer walk-in-customer">
+      <div><strong>Walk-in sale</strong><small>No customer name, mobile number, Customer Master entry or CRM follow-up will be recorded.</small></div>
+      <button type="button" onclick={() => walkInSale = false}>Add customer details</button>
+    </div>
+  {:else}
   <label class="customer-search-label">Find existing customer
     <input bind:value={customerSearch} placeholder="Search name or mobile…" disabled={!!selectedCustomerId || !!selectedCrmLeadId} />
   </label>
@@ -2126,6 +2154,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {/each}
       {#if matchingCustomers.length===0 && matchingCrmLeads.length===0}<p>No matching customer or CRM lead found. Check the name/mobile or create the enquiry in CRM.</p>{/if}
     </div>
+  {/if}
+  <button type="button" class="customer-details-toggle" onclick={startWalkInSale}>＋ Use walk-in / no customer details</button>
   {/if}
 
   {/if}
