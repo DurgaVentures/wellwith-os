@@ -112,6 +112,11 @@
   const earliestBackdate = (() => { const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate() - 30); return date.toISOString().slice(0, 10); })();
   let selectedSaleDate = $state(today);
   let saleDateReason = $state('');
+  function selectSaleDateOffset(daysAgo: number) {
+    const date = new Date(`${today}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() - daysAgo);
+    selectedSaleDate = date.toISOString().slice(0, 10);
+  }
   const INDIA_STATE_CODES: Record<string, string> = {
     'andhra pradesh': '37', 'arunachal pradesh': '12', 'assam': '18', 'bihar': '10',
     'chhattisgarh': '22', 'goa': '30', 'gujarat': '24', 'haryana': '06',
@@ -2505,7 +2510,16 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {/if}
       {#if !editingExistingInvoice}
         <div class="checkout-payment-card sale-date-card">
-          <label class="cart-payment-select">Actual sale date *
+          <div class="sale-date-quick-picks">
+            <span>Actual sale date</span>
+            <div class="sale-date-quick-buttons">
+              <button type="button" class:active={selectedSaleDate === today} onclick={() => selectSaleDateOffset(0)}>Today</button>
+              <button type="button" class:active={selectedSaleDate === (() => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); })()} onclick={() => selectSaleDateOffset(1)}>Yesterday</button>
+              <button type="button" class:active={selectedSaleDate === (() => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - 2); return d.toISOString().slice(0, 10); })()} onclick={() => selectSaleDateOffset(2)}>2 days ago</button>
+              <button type="button" class:active={selectedSaleDate === (() => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - 7); return d.toISOString().slice(0, 10); })()} onclick={() => selectSaleDateOffset(7)}>7 days ago</button>
+            </div>
+          </div>
+          <label class="cart-payment-select">Choose another date
             <input type="date" bind:value={selectedSaleDate} min={earliestBackdate} max={today} />
           </label>
           <div class="checkout-payment-status">
@@ -2513,9 +2527,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             <span>The invoice number and creation timestamp are assigned now. Selecting an earlier sale date does not change or reuse the invoice sequence.</span>
           </div>
           {#if selectedSaleDate < today}
-            <label class="invoice-edit-reason">Reason for backdated billing *
+            <label class="invoice-edit-reason">Reason for backdated billing (optional)
               <textarea bind:value={saleDateReason} rows="2" maxlength="500" placeholder="Example: Yesterday's sale could not be billed due to heavy customer rush."></textarea>
-              <small>Required for audit. Backdating is limited to the last 30 days.</small>
+              <small>Optional. Backdating is limited to the last 30 days.</small>
             </label>
           {/if}
         </div>
