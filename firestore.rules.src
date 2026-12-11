@@ -314,13 +314,20 @@ service cloud.firestore {
     // ==========================================
 
     match /auditLogs/{auditId} {
+      function validUserAuditPair() {
+        let userPath = /databases/$(database)/documents/users/$(request.resource.data.entityId);
+        let user = getAfter(userPath).data;
+        return user.lastAdminAuditId == auditId
+          && (
+            (request.resource.data.action == 'profile_created'
+              && user.createdBy == request.auth.uid)
+            || (request.resource.data.action in ['profile_updated', 'role_changed', 'status_changed']
+              && user.updatedBy == request.auth.uid)
+          );
+      }
 
       allow read: if isSuperAdmin();
-
-      // A user-management audit event must be paired
-      // with the relevant user profile create/update.
       allow create: if isSuperAdmin()
-
         && request.resource.data.entityType == 'user'
         && request.resource.data.entityId is string
         && request.resource.data.entityLabel is string
@@ -328,41 +335,8 @@ service cloud.firestore {
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.actorName is string
         && isCreatedByCaller()
-        && request.resource.data.action in [
-          'profile_created',
-          'profile_updated',
-          'role_changed',
-          'status_changed'
-        ]
-
-        && existsAfter(
-          /databases/$(database)/documents/users/$(request.resource.data.entityId)
-        )
-
-        && getAfter(
-          /databases/$(database)/documents/users/$(request.resource.data.entityId)
-        ).data.lastAdminAuditId == auditId
-
-        && (
-          (
-            request.resource.data.action == 'profile_created'
-            && getAfter(
-              /databases/$(database)/documents/users/$(request.resource.data.entityId)
-            ).data.createdBy == request.auth.uid
-          )
-          ||
-          (
-            request.resource.data.action in [
-              'profile_updated',
-              'role_changed',
-              'status_changed'
-            ]
-            && getAfter(
-              /databases/$(database)/documents/users/$(request.resource.data.entityId)
-            ).data.updatedBy == request.auth.uid
-          )
-        );
-
+        && request.resource.data.action in ['profile_created', 'profile_updated', 'role_changed', 'status_changed']
+        && validUserAuditPair();
       allow update, delete: if false;
     }
 
@@ -472,9 +446,6 @@ service cloud.firestore {
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
       allow create: if isInventoryLeadership()
         && request.resource.data.initialMovementId is string
-        && existsAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)
-        )
         && initialMovementAfter().type == 'purchase_inward'
         && initialMovementAfter().batchId == batchId
         && initialMovementAfter().quantity == request.resource.data.quantityReceived
@@ -496,12 +467,8 @@ service cloud.firestore {
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
         && isUpdatedByCaller()
-        && existsAfter(/databases/$(database)/documents/posStockBatches/$(batchId))
         && posStockAfter().remainingQty == request.resource.data.remainingQty
         && request.resource.data.lastMovementId is string
-        && existsAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-        )
         && movementAfter().batchId == batchId
         && movementAfter().createdBy == request.auth.uid
         && movementAfter().quantity is number
@@ -516,9 +483,6 @@ service cloud.firestore {
               (
                 movementAfter().type == 'sales_out'
                 && request.resource.data.lastSaleId is string
-                && existsAfter(
-                  /databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)
-                )
                 && saleAfter().invoiceNo == movementAfter().referenceNo
                 && saleAfter().createdBy == request.auth.uid
               )
@@ -535,9 +499,6 @@ service cloud.firestore {
                 movementAfter().type == 'supplier_return'
                 && isInventoryLeadership()
                 && request.resource.data.lastPurchaseReturnId is string
-                && existsAfter(
-                  /databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)
-                )
                 && purchaseReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
                 && purchaseReturnAfter().batchId == batchId
               )
@@ -1262,40 +1223,26 @@ service cloud.firestore {
     // ==========================================
 
     match /customerReceipts/{receiptId} {
+      function validCustomerReceiptCreate() {
+        let salePath = /databases/$(database)/documents/sales/$(request.resource.data.saleId);
+        let saleAfter = getAfter(salePath).data;
+        let saleBefore = get(salePath).data;
+        return saleAfter.lastReceiptId == receiptId
+          && saleAfter.customerId == request.resource.data.customerId
+          && closeTo(
+            request.resource.data.amount,
+            saleAfter.paidAmount - saleBefore.get('paidAmount', 0)
+          );
+      }
 
       allow read: if isFinanceLeadership();
-
-      
-
       allow create: if isFinanceLeadership()
-
         && request.resource.data.amount is number
         && request.resource.data.amount > 0
         && request.resource.data.saleId is string
         && request.resource.data.customerId is string
         && isCreatedByCaller()
-
-        && existsAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        )
-
-        && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        ).data.lastReceiptId == receiptId
-
-        && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        ).data.customerId == request.resource.data.customerId
-
-        && closeTo(
-          request.resource.data.amount,
-          getAfter(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-          ).data.paidAmount
-          - get(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-          ).data.get('paidAmount', 0)
-        );
+        && validCustomerReceiptCreate();
       allow update, delete: if false;
     }
 
@@ -1751,14 +1698,17 @@ service cloud.firestore {
       }
 
       function supplierPaymentAfter(paymentId) {
-        return getAfter(/databases/$(database)/documents/supplierPayments/$(paymentId)).data;
+        let path = /databases/$(database)/documents/supplierPayments/$(paymentId);
+        return paymentId is string && existsAfter(path) ? getAfter(path).data : {};
       }
 
       function supplierDebitNoteAfter(debitNoteId) {
-        return getAfter(/databases/$(database)/documents/supplierDebitNotes/$(debitNoteId)).data;
+        let path = /databases/$(database)/documents/supplierDebitNotes/$(debitNoteId);
+        return debitNoteId is string && existsAfter(path) ? getAfter(path).data : {};
       }
 
       function validSupplierPaymentUpdate() {
+        let payment = supplierPaymentAfter(request.resource.data.lastPaymentId);
         return getChangedKeys().hasOnly([
             'paidAmount', 'balanceDue', 'netBalanceDue', 'paymentStatus',
             'lastPaymentId', 'updatedAt', 'updatedBy'
@@ -1772,13 +1722,13 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastPaymentId is string
           && isUpdatedByCaller()
-          && existsAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId))
-          && supplierPaymentAfter(request.resource.data.lastPaymentId).purchaseInvoiceId == purchaseId
-          && supplierPaymentAfter(request.resource.data.lastPaymentId).supplierId == resource.data.supplierId
-          && closeTo(supplierPaymentAfter(request.resource.data.lastPaymentId).amount, request.resource.data.paidAmount - resource.data.paidAmount);
+          && payment.purchaseInvoiceId == purchaseId
+          && payment.supplierId == resource.data.supplierId
+          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.paidAmount);
       }
 
       function validSupplierDebitNoteUpdate() {
+        let debitNote = supplierDebitNoteAfter(request.resource.data.lastDebitNoteId);
         return getChangedKeys().hasOnly([
             'purchaseReturnAmount', 'netBalanceDue', 'lastDebitNoteId',
             'lastPurchaseReturnId', 'updatedAt', 'updatedBy'
@@ -1792,10 +1742,9 @@ service cloud.firestore {
           && request.resource.data.lastDebitNoteId is string
           && request.resource.data.lastPurchaseReturnId is string
           && isUpdatedByCaller()
-          && existsAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId))
-          && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseInvoiceId == purchaseId
-          && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseReturnId == request.resource.data.lastPurchaseReturnId
-          && closeTo(supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
+          && debitNote.purchaseInvoiceId == purchaseId
+          && debitNote.purchaseReturnId == request.resource.data.lastPurchaseReturnId
+          && closeTo(debitNote.totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
       }
 
       allow update: if isInventoryAccountsLeadership()
@@ -1897,6 +1846,12 @@ service cloud.firestore {
 
     match /purchaseReceiptProgress/{progressId} {
 
+      function receiptMatchesProgress(receiptId, progressId) {
+        let path = /databases/$(database)/documents/purchaseGoodsReceipts/$(receiptId);
+        let receipt = existsAfter(path) ? getAfter(path).data : {};
+        return receipt.progressId == progressId;
+      }
+
       allow read: if isInventoryAccountsLeadership();
 
       allow create: if isInventoryLeadership()
@@ -1912,12 +1867,7 @@ service cloud.firestore {
           <= request.resource.data.orderedQty
         && request.resource.data.lastReceiptId is string
         && isCreatedByCaller()
-        && existsAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        )
-        && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        ).data.progressId == progressId;
+        && receiptMatchesProgress(request.resource.data.lastReceiptId, progressId);
 
       allow update: if isInventoryLeadership()
         && getChangedKeys()
@@ -1938,12 +1888,7 @@ service cloud.firestore {
           <= resource.data.orderedQty
         && request.resource.data.lastReceiptQty > 0
         && isUpdatedByCaller()
-        && existsAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        )
-        && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        ).data.progressId == progressId;
+        && receiptMatchesProgress(request.resource.data.lastReceiptId, progressId);
 
       allow delete: if false;
     }
@@ -1970,9 +1915,6 @@ service cloud.firestore {
         && get(
           /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
         ).data.supplierId == request.resource.data.supplierId
-        && existsAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
-        )
         && getAfter(
           /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
         ).data.lastReceiptId == receiptId
@@ -2387,6 +2329,21 @@ service cloud.firestore {
           && validSalaryPaymentEvidence();
       }
 
+      function validEntrySalaryPaymentLink() {
+        let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)).data;
+        return payment.recordType == 'salaryPayment'
+          && payment.payrollEntryId == recordId
+          && payment.runId == resource.data.runId
+          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.get('paidAmount', 0));
+      }
+
+      function validRunSalaryPaymentLink() {
+        let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)).data;
+        return payment.recordType == 'salaryPayment'
+          && payment.runId == recordId
+          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.get('paidAmount', 0));
+      }
+
       function validSalaryPaymentEvidence() {
         let entryBefore = payrollEntryBefore();
         let runBefore = payrollRunBefore();
@@ -2544,15 +2501,7 @@ service cloud.firestore {
             && request.resource.data.employeeCode is string
             && request.resource.data.employeeName is string
             && request.resource.data.date is string
-            && request.resource.data.status in [
-              'Present',
-              'Half day',
-              'Paid leave',
-              'Unpaid leave',
-              'Absent',
-              'Weekly off',
-              'Holiday'
-            ]
+            && validAttendanceStatus(request.resource.data.status)
             && exists(
               /databases/$(database)/documents/hrRecords/$(request.resource.data.employeeId)
             )
@@ -2811,15 +2760,7 @@ service cloud.firestore {
             ])
           && request.resource.data.employeeId == resource.data.employeeId
           && request.resource.data.date == resource.data.date
-          && request.resource.data.status in [
-            'Present',
-            'Half day',
-            'Paid leave',
-            'Unpaid leave',
-            'Absent',
-            'Weekly off',
-            'Holiday'
-          ]
+          && validAttendanceStatus(request.resource.data.status)
           && isUpdatedByCaller()
         )
 
@@ -2906,24 +2847,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastPaymentId is string
           && isUpdatedByCaller()
-          && existsAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-          )
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-          ).data.recordType == 'salaryPayment'
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-          ).data.payrollEntryId == recordId
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-          ).data.runId == resource.data.runId
-          && closeTo(
-            getAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-            ).data.amount,
-            request.resource.data.paidAmount - resource.data.get('paidAmount', 0)
-          )
+          && validEntrySalaryPaymentLink()
         )
 
         ||
@@ -2972,21 +2896,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastSalaryPaymentId is string
           && isUpdatedByCaller()
-          && existsAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
-          )
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
-          ).data.recordType == 'salaryPayment'
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
-          ).data.runId == recordId
-          && closeTo(
-            getAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
-            ).data.amount,
-            request.resource.data.paidAmount - resource.data.get('paidAmount', 0)
-          )
+          && validRunSalaryPaymentLink()
         )
 
         ||
@@ -3022,6 +2932,13 @@ service cloud.firestore {
         return getAfter(/databases/$(database)/documents/hrRecords/$(paymentId)).data;
       }
 
+      function validSalaryPaymentReference() {
+        let payment = salaryPaymentAfter(request.resource.data.paymentId);
+        return payment.recordType == 'salaryPayment'
+          && payment.referenceIndexId == referenceId
+          && payment.referenceNormalized == request.resource.data.referenceNormalized;
+      }
+
       allow read: if isOwnerOrHr();
       allow create: if isOwnerOrHr()
         && request.resource.data.recordType == 'salaryPaymentReference'
@@ -3030,9 +2947,7 @@ service cloud.firestore {
         && referenceId == request.resource.data.referenceNormalized
         && request.resource.data.paymentId is string
         && isCreatedByCaller()
-                && salaryPaymentAfter(request.resource.data.paymentId).recordType == 'salaryPayment'
-        && salaryPaymentAfter(request.resource.data.paymentId).referenceIndexId == referenceId
-        && salaryPaymentAfter(request.resource.data.paymentId).referenceNormalized == request.resource.data.referenceNormalized;
+        && validSalaryPaymentReference();
       allow update, delete: if false;
     }
 
@@ -3080,7 +2995,6 @@ service cloud.firestore {
           && request.resource.data.matchedPaymentId is string
           && request.resource.data.matchedEmployeeName is string
           && ((request.resource.data.reconciliationStatus in ['matched','amount_mismatch','date_mismatch'] && request.resource.data.matchedPaymentId.size() > 0) || (request.resource.data.reconciliationStatus in ['duplicate_statement','duplicate_internal','unmatched'] && request.resource.data.matchedPaymentId == ''))
-          && existsAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId))
           && getAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId)).data.createdBy == request.auth.uid
           && isCreatedByCaller();
         allow update, delete: if false;
@@ -3094,6 +3008,13 @@ service cloud.firestore {
     match /leads/{leadId} {
     function afterDocLeads(id) {
       return getAfter(/databases/$(database)/documents/leads/$(id)).data;
+    }
+
+    // Shared access check for immutable lead child records.
+    function canReadAssignedLeadChild() {
+      return isManagementMarketing()
+        || (isTelecaller()
+          && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
     }
 
     
@@ -3462,13 +3383,8 @@ service cloud.firestore {
       }
 
       match /internalNotes/{noteId} {
-        function canReadInternalLeadNote() {
-          return isManagementMarketing()
-            || (isTelecaller()
-              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
-        allow read: if canReadInternalLeadNote();
-        allow create: if canReadInternalLeadNote()
+        allow read: if canReadAssignedLeadChild();
+        allow create: if canReadAssignedLeadChild()
           && request.resource.data.text is string
           && request.resource.data.text.size() >= 2
           && request.resource.data.text.size() <= 1500
@@ -3479,15 +3395,10 @@ service cloud.firestore {
       }
 
       match /communications/{communicationId} {
-        function canReadLeadCommunication() {
-          return isManagementMarketing()
-            || (isTelecaller()
-              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
-        allow read: if canReadLeadCommunication();
+        allow read: if canReadAssignedLeadChild();
         // Manual WhatsApp activity only. These records are immutable and do not
         // represent provider-confirmed delivery or read receipts.
-        allow create: if canReadLeadCommunication()
+        allow create: if canReadAssignedLeadChild()
           && request.resource.data.channel == 'whatsapp'
           && request.resource.data.eventType in ['prepared', 'sent_manual', 'customer_replied']
           && request.resource.data.message is string
@@ -3500,11 +3411,8 @@ service cloud.firestore {
       }
 
       match /activities/{activityId} {
-        function canReadLeadActivity() {
-          return isManagementMarketing() || (isTelecaller() && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
-        allow read: if canReadLeadActivity();
-        allow create: if canReadLeadActivity()
+        allow read: if canReadAssignedLeadChild();
+        allow create: if canReadAssignedLeadChild()
           && request.resource.data.type == 'call'
           && request.resource.data.outcome in ['answered', 'no_answer', 'busy', 'switched_off', 'interested', 'not_interested', 'callback']
           && request.resource.data.notes is string
@@ -3677,7 +3585,6 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.newLunchStartedAt is timestamp
         && (request.resource.data.newLunchEndedAt == null || request.resource.data.newLunchEndedAt is timestamp)
-        && existsAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId))
         && getAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId)).data.lastCorrectionId == correctionId;
       allow update, delete: if false;
     }
