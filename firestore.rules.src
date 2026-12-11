@@ -3470,7 +3470,7 @@ service cloud.firestore {
 
       match /internalNotes/{noteId} {
         allow read: if canReadAssignedLeadChild();
-        allow create: if canReadInternalLeadNote()
+        allow create: if canReadAssignedLeadChild()
           && request.resource.data.text is string
           && request.resource.data.text.size() >= 2
           && request.resource.data.text.size() <= 1500
@@ -3484,7 +3484,7 @@ service cloud.firestore {
         allow read: if canReadAssignedLeadChild();
         // Manual WhatsApp activity only. These records are immutable and do not
         // represent provider-confirmed delivery or read receipts.
-        allow create: if canReadLeadCommunication()
+        allow create: if canReadAssignedLeadChild()
           && request.resource.data.channel == 'whatsapp'
           && request.resource.data.eventType in ['prepared', 'sent_manual', 'customer_replied']
           && request.resource.data.message is string
@@ -3498,7 +3498,7 @@ service cloud.firestore {
 
       match /activities/{activityId} {
         allow read: if canReadAssignedLeadChild();
-        allow create: if canReadLeadActivity()
+        allow create: if canReadAssignedLeadChild()
           && request.resource.data.type == 'call'
           && request.resource.data.outcome in ['answered', 'no_answer', 'busy', 'switched_off', 'interested', 'not_interested', 'callback']
           && request.resource.data.notes is string
