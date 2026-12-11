@@ -3781,7 +3781,7 @@ service cloud.firestore {
       allow update: if isDispatchInventoryLeadership()
         && request.resource.data.saleId == resource.data.saleId
         && isUpdatedByCaller()
-        && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
+        && validDispatchStatus(request.resource.data.status)
         && getChangedKeys().hasOnly([
           'recipientName', 'recipientMobile', 'addressLine', 'city', 'state',
           'pincode', 'postOffice', 'postOfficeType', 'postOfficeDeliveryStatus',
@@ -3799,7 +3799,7 @@ service cloud.firestore {
         allow read: if isDispatchInventoryLeadership() || canReadOwnCrmDispatch();
         allow create: if isDispatchInventoryLeadership()
           && request.resource.data.eventType == 'status'
-          && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
+          && validDispatchStatus(request.resource.data.status)
           && request.resource.data.actorUid == request.auth.uid
           && request.resource.data.invoiceNo is string;
 
