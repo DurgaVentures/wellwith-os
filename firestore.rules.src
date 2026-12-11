@@ -3259,12 +3259,10 @@ service cloud.firestore {
 
       function validPosExhibitionLeadRepeatSaleEvidence() {
         let saleId = request.resource.data.get('latestSaleId', '');
-        let salePath = /databases/$(database)/documents/sales/$(saleId);
-        let sale = get(salePath).data;
+        let sale = get(/databases/$(database)/documents/sales/$(saleId)).data;
         let invoiceNo = sale.get('invoiceNo', '');
         let customerId = resource.data.get('customerId', '');
-        let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
-        let customer = get(customerPath).data;
+        let customer = get(/databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__')).data;
         let oldInvoices = resource.data.get('convertedInvoiceNos', []) is list ? resource.data.get('convertedInvoiceNos', []) : [];
         let alreadyCounted = oldInvoices.hasAny([invoiceNo]);
         let previousValue = resource.data.get('estimatedValue', 0);
@@ -3290,7 +3288,6 @@ service cloud.firestore {
           && request.resource.data.convertedInvoiceNos.size() == (alreadyCounted ? oldInvoices.size() : oldInvoices.size() + 1)
           && sale.get('total', -1) is number
           && sale.get('total', -1) >= 0
-          && safePreviousValue >= 0
           && (previousValue is number ? previousValue : 0) >= 0
           && request.resource.data.estimatedValue == (alreadyCounted ? (previousValue is number ? previousValue : 0) : (previousValue is number ? previousValue : 0) + sale.get('total', 0))
           && request.resource.data.convertedBy == resource.data.get('convertedBy', request.auth.uid)
