@@ -3,10 +3,10 @@
   import { auth, db } from '../../services/firebase/client';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
-  import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
+  import { addDoc, arrayUnion, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 
   type Category = 'General' | 'Important' | 'Policy Update' | 'Event' | 'Urgent';
-  type Notice = { id: string; recordType: 'announcement'; title: string; body: string; category: Category; priority: 'normal' | 'high'; status: 'published'; expiryDate: string; createdAt?: any; createdBy?: string; updatedAt?: any };
+  type Notice = { id: string; recordType: 'announcement'; title: string; body: string; category: Category; priority: 'normal' | 'high'; status: 'published'; expiryDate: string; readBy?: string[]; createdAt?: any; createdBy?: string; updatedAt?: any };
   type Receipt = { staffUid: string; staffName: string; announcementId: string; readAt?: any };
   const categories: Category[] = ['General', 'Important', 'Policy Update', 'Event', 'Urgent'];
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
@@ -30,21 +30,17 @@
       role=profile.data().role as AppRole;
       currentStaffName=String(profile.data().displayName ?? profile.data().name ?? auth.currentUser.email ?? 'Team member');
       const firestore=db;
-      const currentUser=auth.currentUser;
       const base=collection(firestore,'announcements');
       const q=canManage ? query(base,where('recordType','==','announcement')) : query(base,where('recordType','==','announcement'),where('status','==','published'));
       const snap=await getDocs(q);
       notices=snap.docs.map(d=>({id:d.id,...d.data()} as Notice)).sort((a,b)=>b.expiryDate.localeCompare(a.expiryDate));
+      const names: Record<string,string> = {};
+      if(canManage){
+        const users=await getDocs(query(collection(firestore,'users'),where('status','==','active'),where('role','in',['owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller'])));
+        users.docs.forEach(d=>{names[d.id]=String(d.data().displayName ?? d.data().name ?? d.id);});
+      }
       const next: Record<string,Receipt[]> = {};
-      await Promise.all(notices.map(async n=>{
-        if(canManage){
-          const readSnap=await getDocs(collection(firestore,'announcements',n.id,'reads'));
-          next[n.id]=readSnap.docs.map(d=>d.data() as Receipt);
-        } else {
-          const readSnap=await getDoc(doc(firestore,'announcements',n.id,'reads',currentUser.uid));
-          next[n.id]=readSnap.exists()?[readSnap.data() as Receipt]:[];
-        }
-      }));
+      notices.forEach(n=>{next[n.id]=(n.readBy ?? []).map(uid=>({staffUid:uid,staffName:names[uid] ?? uid,announcementId:n.id}));});
       receipts=next;
     } catch(e) { error=e instanceof Error?e.message:'Unable to load announcements.'; notices=[]; }
     finally { loading=false; }
@@ -59,7 +55,7 @@
     try {
       const payload={title:title.trim(),body:body.trim(),category,priority,status:'published' as const,expiryDate,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid};
       if(editingId){await updateDoc(doc(db,'announcements',editingId),payload);notice='Announcement updated.';}
-      else {await addDoc(collection(db,'announcements'),{recordType:'announcement',...payload,createdBy:auth.currentUser.uid,createdAt:serverTimestamp()});notice='Announcement published to all employees.';}
+      else {await addDoc(collection(db,'announcements'),{recordType:'announcement',...payload,readBy:[],createdBy:auth.currentUser.uid,createdAt:serverTimestamp()});notice='Announcement published to all employees.';}
       resetForm();await load();
     } catch(e){error=e instanceof Error?e.message:'Unable to save announcement.';}
     finally{saving=false;}
@@ -67,10 +63,12 @@
   async function markRead(n: Notice){
     const firestore=db;
     const user=auth?.currentUser;
-    if(!firestore || !user || saving || receipts[n.id]?.some(r=>r.staffUid===user.uid)) return;
+    if(!firestore || !user || saving || (n.readBy ?? []).includes(user.uid)) return;
     saving=true;clearMessages();
     try{
-      await setDoc(doc(firestore,'announcements',n.id,'reads',user.uid),{staffUid:user.uid,staffName:currentStaffName,announcementId:n.id,readAt:serverTimestamp(),createdBy:user.uid});
+      await updateDoc(doc(firestore,'announcements',n.id),{readBy:arrayUnion(user.uid)});
+      const readBy=[...(n.readBy ?? []),user.uid];
+      notices=notices.map(item=>item.id===n.id?{...item,readBy}:item);
       receipts={...receipts,[n.id]:[...(receipts[n.id]??[]),{staffUid:user.uid,staffName:currentStaffName,announcementId:n.id}]};
       notice='Your acknowledgement has been recorded.';
     }catch(e){error=e instanceof Error?e.message:'Unable to record acknowledgement.';}
@@ -107,8 +105,8 @@
       <article class="panel notice-card" class:urgent={n.priority==='high'}>
         <div class="notice-top"><span class="category" class:urgent-tag={n.priority==='high'}>{n.category}</span>{#if n.priority==='high'}<span class="priority">Pinned</span>{/if}</div>
         <h2>{n.title}</h2><p class="message">{n.body}</p>
-        <div class="notice-meta"><span>Visible until {dateLabel(n.expiryDate)}</span>{#if canManage}<span>{receipts[n.id]?.length??0} read</span>{:else if auth?.currentUser}<span>{receipts[n.id]?.some(r=>r.staffUid===auth?.currentUser?.uid)?'Acknowledged':'Please acknowledge this notice'}</span>{/if}</div>
-        {#if !canManage && auth?.currentUser && !receipts[n.id]?.some(r=>r.staffUid===auth?.currentUser?.uid)}<button class="ack" onclick={()=>void markRead(n)} disabled={saving}>Mark as read</button>{/if}
+        <div class="notice-meta"><span>Visible until {dateLabel(n.expiryDate)}</span>{#if canManage}<span>{receipts[n.id]?.length??0} read</span>{:else if auth?.currentUser}<span>{(n.readBy ?? []).includes(auth?.currentUser?.uid ?? '')?'Acknowledged':'Please acknowledge this notice'}</span>{/if}</div>
+        {#if !canManage && auth?.currentUser && !(n.readBy ?? []).includes(auth?.currentUser?.uid ?? '')}<button class="ack" onclick={()=>void markRead(n)} disabled={saving}>Mark as read</button>{/if}
         {#if canManage && (receipts[n.id]?.length??0)>0}<div class="read-list"><span>Read by</span>{#each receipts[n.id] as receipt}<span>{receipt.staffName || receipt.staffUid}</span>{/each}</div>{/if}
         {#if canManage}<div class="admin-actions"><button onclick={()=>openEdit(n)}>Edit</button><button class="delete" onclick={()=>void removeNotice(n)} disabled={saving}>Delete</button></div>{/if}
       </article>
