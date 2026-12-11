@@ -10,11 +10,21 @@ type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;ca
 const units:{value:Unit;label:string}[]=[{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
 const money=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n||0);
-let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),canManage=$state(false),saving=$state(false),showForm=$state(false),editingId=$state(''),error=$state(''),notice=$state(''),search=$state('');
+let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),canManage=$state(false),saving=$state(false),showForm=$state(false),editingId=$state(''),error=$state(''),notice=$state(''),search=$state(''),dateFrom=$state(''),dateTo=$state(''),filterUnit=$state(''),filterCategory=$state(''),filterExhibition=$state('');
 let form=$state({date:today(),unit:'general' as Unit,categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:''});
 const options=$derived(cats.filter(c=>c.businessUnit===form.unit).sort((a,b)=>a.category.localeCompare(b.category)));
 const chosen=$derived(cats.find(c=>c.id===form.categoryId));
-const filtered=$derived(entries.filter(e=>!search.trim()||`${e.expenseNo} ${e.category} ${e.subcategory} ${e.description}`.toLowerCase().includes(search.trim().toLowerCase())));
+const registerCategories=$derived([...new Set(entries.map(e=>e.category).filter(Boolean))].sort((a,b)=>a.localeCompare(b)));
+const registerExhibitions=$derived([...new Set(entries.filter(e=>e.exhibitionId||e.exhibitionName).map(e=>JSON.stringify({id:e.exhibitionId||e.exhibitionName,name:e.exhibitionName||e.exhibitionId})))].map(v=>JSON.parse(v) as {id:string;name:string}).sort((a,b)=>a.name.localeCompare(b.name)));
+const activeFilters=$derived(Boolean(search.trim()||dateFrom||dateTo||filterUnit||filterCategory||filterExhibition));
+const filtered=$derived(entries.filter(e=>{
+ const q=search.trim().toLowerCase();
+ return (!q||`${e.expenseNo} ${e.category} ${e.subcategory} ${e.description} ${e.exhibitionName}`.toLowerCase().includes(q))
+ &&(!dateFrom||e.expenseDate>=dateFrom)&&(!dateTo||e.expenseDate<=dateTo)
+ &&(!filterUnit||e.businessUnit===filterUnit)&&(!filterCategory||e.category===filterCategory)
+ &&(!filterExhibition||(e.exhibitionId||e.exhibitionName)===filterExhibition);
+}));
+function clearRegisterFilters(){search='';dateFrom='';dateTo='';filterUnit='';filterCategory='';filterExhibition='';}
 const monthTotal=$derived(entries.filter(e=>e.expenseDate.slice(0,7)===today().slice(0,7)).reduce((s,e)=>s+e.totalAmount,0));
 const allTotal=$derived(entries.reduce((s,e)=>s+e.totalAmount,0));
 function reset(){form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:''};showForm=false;editingId='';}
@@ -109,7 +119,7 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
   <div class="expense-form-footer"><button type="button" class="secondary" onclick={reset}>Cancel</button><button type="button" class="primary" onclick={save} disabled={saving}>{saving?'Saving…':editingId?'Update expense':'Save expense'}</button></div>
 </section>
 {/if}
-<section class="panel register"><div class="panel-title"><div><h2>Expense register</h2><p>Recent expense entries.</p></div><span class="muted">{filtered.length} records</span></div><input class="search" bind:value={search} placeholder="Search category or description…"/>
+<section class="panel register"><div class="panel-title"><div><h2>Expense register</h2><p>Recent expense entries.</p></div><span class="muted">{filtered.length} of {entries.length} records</span></div><div class="expense-register-filters"><label class="expense-search-label">Search<input class="search" bind:value={search} placeholder="Expense no., category, description…"/></label><label>From date<input type="date" bind:value={dateFrom}/></label><label>To date<input type="date" bind:value={dateTo}/></label><label>Business activity<select bind:value={filterUnit}><option value="">All activities</option>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label><label>Category<select bind:value={filterCategory}><option value="">All categories</option>{#each registerCategories as category}<option value={category}>{category}</option>{/each}</select></label><label>Exhibition<select bind:value={filterExhibition}><option value="">All exhibitions</option>{#each registerExhibitions as event}<option value={event.id}>{event.name}</option>{/each}</select></label>{#if activeFilters}<button type="button" class="clear-filters" onclick={clearRegisterFilters}>Clear filters ×</button>{/if}</div>
 <div class="table-wrap"><table><thead><tr><th>Date</th><th>Activity</th><th>Exhibition</th><th>Category</th><th>Subcategory</th><th>Description</th><th class="right">Amount</th>{#if canManage}<th>Actions</th>{/if}</tr></thead><tbody>{#each filtered as e (e.id)}<tr><td>{e.expenseDate}</td><td>{units.find(u=>u.value===e.businessUnit)?.label??e.businessUnit}</td><td>{e.exhibitionName||'—'}</td><td>{e.category}</td><td>{e.subcategory||'—'}</td><td>{e.description}<small>{e.expenseNo}</small></td><td class="right amount">{money(e.totalAmount)}</td>{#if canManage}<td class="row-actions"><button class="edit-button" onclick={()=>editEntry(e)}>Edit</button><button class="delete-button" onclick={()=>void deleteEntry(e)}>Delete</button></td>{/if}</tr>{:else}<tr><td colspan={canManage?8:7} class="empty">No expense records found.</td></tr>{/each}</tbody></table></div></section>
 {/if}
 <style>
@@ -196,5 +206,17 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
 .expense-form-footer{display:flex;justify-content:flex-end;gap:10px;padding:14px 22px;border-top:1px solid #e9eee9;background:#fbfcfb}
 .expense-form-footer button{min-width:112px}
 @media(max-width:650px){.expense-form-header{padding:15px;gap:10px}.expense-form-icon{flex-basis:36px;height:36px;font-size:20px}.expense-form-heading h2{font-size:16px}.expense-form-body{padding:16px 15px 2px}.expense-section-divider{padding-top:16px}.expense-amount-field input{max-width:none}.expense-form-footer{padding:12px 15px}.expense-form-footer button{flex:1;min-width:0}}
+
+
+/* Stage 3 — searchable, filterable expense register */
+.expense-register-filters{display:grid;grid-template-columns:minmax(210px,2fr) repeat(5,minmax(125px,1fr));align-items:end;gap:10px;margin:15px 0 13px;padding:13px;border:1px solid #edf1ed;border-radius:11px;background:#fafcf9}
+.expense-register-filters label{display:grid;gap:6px;min-width:0;color:#657368;font-size:10px;font-weight:700}
+.expense-register-filters input,.expense-register-filters select{box-sizing:border-box;width:100%;min-width:0;min-height:38px;padding:9px 10px;border:1px solid #dfe7df;border-radius:8px;background:#fff;color:#34483a;font:inherit;font-size:11px;outline:none}
+.expense-register-filters input:focus,.expense-register-filters select:focus{border-color:#71977a;box-shadow:0 0 0 3px rgba(113,151,122,.12)}
+.expense-register-filters .search{max-width:none;margin:0}
+.clear-filters{justify-self:start;min-height:34px;padding:7px 10px;border:1px solid #dce7dd;border-radius:8px;background:#fff;color:#426b4e;font-size:10px;font-weight:700;cursor:pointer}
+.clear-filters:hover{background:#eef5ef}
+@media(max-width:1050px){.expense-register-filters{grid-template-columns:repeat(3,minmax(0,1fr))}.expense-search-label{grid-column:span 2}}
+@media(max-width:650px){.expense-register-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;padding:10px}.expense-search-label{grid-column:1/-1}.expense-register-filters label{font-size:9px}.expense-register-filters input,.expense-register-filters select{font-size:10px}.clear-filters{grid-column:1/-1}}
 
 </style>
