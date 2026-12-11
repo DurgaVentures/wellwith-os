@@ -1531,7 +1531,6 @@ authorized = true;
     if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales must be linked to a saved customer in Customer Master.'; return; }
     if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) { error = 'Select a valid credit due date.'; return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) { error = `Sale date must be between ${earliestBackdate} and ${today}.`; return; }
-    if (selectedSaleDate < today && !saleDateReason.trim()) { error = 'Enter a reason for backdated billing.'; return; }
     if (channel === 'exhibition') {
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
@@ -1906,7 +1905,7 @@ authorized = true;
           } : {}),
           saleDate: selectedSaleDate,
           invoiceIssueDate: today, invoiceIssuedAt: serverTimestamp(),
-          ...(selectedSaleDate < today ? { saleDateBackdated: true, saleDateReason: saleDateReason.trim(), saleDateChangedAt: serverTimestamp(), saleDateChangedBy: auth!.currentUser!.uid } : { saleDateBackdated: false }),
+          ...(selectedSaleDate < today ? { saleDateBackdated: true, ...(saleDateReason.trim() ? { saleDateReason: saleDateReason.trim() } : {}), saleDateChangedAt: serverTimestamp(), saleDateChangedBy: auth!.currentUser!.uid } : { saleDateBackdated: false }),
           createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
         });
       });
