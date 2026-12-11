@@ -6,12 +6,12 @@
 
   type SaleLine = { productId?:string; productName?:string; sku?:string; hsn?:string; unit?:string; quantity?:number; unitPrice?:number; lineTotal?:number; gstRate?:number };
   type Sale = { id:string; invoiceNo:string; customerId:string; customerName:string; customerMobile:string; customerGstin:string; customerStateCode:string; channel:string; status:string; paymentMode:string; total:number; paidAmount:number; balanceDue:number; items:SaleLine[]; saleDate:string };
-  type Movement = { id:string; type:string; referenceNo:string; batchId:string; batchNo:string; productId:string; productName:string; sku:string; quantity:number };
+  type Movement = { id:string; type:string; referenceNo:string; sourceId:string; batchId:string; batchNo:string; productId:string; productName:string; sku:string; quantity:number };
   type Batch = { id:string; productId:string; batchNo:string; remainingQty:number; expiryDate:string; status:string; unitCost:number };
   type PriorReturn = { id:string; returnNo:string; creditNoteNo:string; saleId:string; invoiceNo:string; customerId:string; customerName:string; sourceMovementId:string; batchId:string; batchNo:string; productId:string; productName:string; sku:string; quantity:number; totalAmount:number; returnDate:string; restockStatus:string };
   type Allocation = { movement:Movement; batch:Batch|null; line:SaleLine; returnedQty:number; returnableQty:number };
 
-  const today = new Date().toISOString().slice(0,10);
+  const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   let sales=$state<Sale[]>([]);
   let movements=$state<Movement[]>([]);
   let batches=$state<Batch[]>([]);
@@ -31,7 +31,7 @@
   const selectedSale=$derived(sales.find(s=>s.id===selectedSaleId)??null);
   const allocations=$derived.by(()=>{
     if(!selectedSale)return [] as Allocation[];
-    return movements.filter(m=>m.type==='sales_out'&&m.referenceNo===selectedSale.invoiceNo).map(m=>{
+    return movements.filter(m=>m.type==='sales_out'&&m.referenceNo===selectedSale.invoiceNo&&m.sourceId===selectedSale.id).map(m=>{
       const batch=batches.find(b=>b.id===m.batchId)??null;
       const line=selectedSale.items.find(i=>String(i.productId??'')===m.productId)??{};
       const returned=priorReturns.filter(r=>r.saleId===selectedSale.id&&r.sourceMovementId===m.id).reduce((n,r)=>n+r.quantity,0);
@@ -75,8 +75,8 @@
   async function loadMovements(saleId:string){
     if(!db)return;
     const sale=sales.find(s=>s.id===saleId);if(!sale){movements=[];return;}
-    const snap=await getDocs(query(collection(db!,'inventoryMovements'),where('referenceNo','==',sale.invoiceNo)));
-    movements=snap.docs.map(d=>{const v=d.data();return{id:d.id,type:String(v.type??''),referenceNo:String(v.referenceNo??''),batchId:String(v.batchId??''),batchNo:String(v.batchNo??''),productId:String(v.productId??''),productName:String(v.productName??''),sku:String(v.sku??''),quantity:Number(v.quantity??0)};});
+    const snap=await getDocs(query(collection(db!,'inventoryMovements'),where('sourceId','==',sale.id)));
+    movements=snap.docs.map(d=>{const v=d.data();return{id:d.id,type:String(v.type??''),referenceNo:String(v.referenceNo??''),sourceId:String(v.sourceId??''),batchId:String(v.batchId??''),batchNo:String(v.batchNo??''),productId:String(v.productId??''),productName:String(v.productName??''),sku:String(v.sku??''),quantity:Number(v.quantity??0)};});
     selectedMovementId='';
   }
   async function chooseSale(id:string){selectedSaleId=id;selectedMovementId='';error='';notice='';await loadMovements(id);}
@@ -207,7 +207,7 @@
 <div class="summary"><div><span>Original batch allocation</span><b>{selectedAllocation.movement.quantity}</b></div><div><span>Previously returned</span><b>{selectedAllocation.returnedQty}</b></div><div><span>Available to return</span><b>{selectedAllocation.returnableQty}</b></div><div><span>Original unit price</span><b>{fmt(unitPrice)}</b></div><div><span>GST rate</span><b>{gstRate}%</b></div></div>
 <div class="form-grid"><label>Quantity to return *<input type="number" min="1" max={selectedAllocation.returnableQty} step="1" bind:value={draft.quantity}/></label><label>Return date *<input type="date" bind:value={draft.returnDate}/></label><label>Return reason *<select bind:value={draft.reason}><option>Customer changed mind</option><option>Damaged product</option><option>Quality complaint</option><option>Wrong product supplied</option><option>Expired product</option><option>Delivery damage</option><option>Other</option></select></label><label>Returned product condition *<select bind:value={draft.disposition}><option value="quarantine">Damaged / inspect – quarantine</option>{#if canRestock}<option value="restock">Resalable – return to stock</option>{/if}</select></label><label class="wide">Notes<textarea bind:value={draft.note} placeholder="Condition, customer reason, inspection notes…"></textarea></label></div>
 <div class="return-total"><div><span>Taxable value</span><b>{fmt(taxableAmount)}</b></div><div><span>GST · {gstRate}%</span><b>{fmt(taxAmount)}</b></div><div class="grand"><span>Credit note total</span><b>{fmt(grossAmount)}</b></div></div>
-<p class="hint">The return is limited to units originally issued from this exact batch, less previous returns. Resalable goods increase stock in the original batch. Quarantined goods are not made available for sale. The sales return, credit note, sale balance adjustment and inventory movement are committed in one Firestore transaction.</p>
+<p class="hint">The return is limited to units originally issued from this exact invoice and batch, less previous returns. Resalable goods increase stock in the original batch; quarantined goods remain unavailable for sale. A credit note adjusts the invoice balance; it does not itself initiate a cash or UPI refund. The return, credit note, sale balance adjustment and inventory movement are committed in one Firestore transaction.</p>
 <div class="actions"><button class="secondary" onclick={closeForm}>Cancel</button><button class="primary" onclick={confirmReturn} disabled={saving}>{saving?'Recording…':'Confirm return & issue credit note'}</button></div></section>
 {/if}
 <section class="panel"><div class="section-head"><div><h2>Recent sales returns</h2><p class="muted">Latest 100 sales return records.</p></div></div><div class="table-wrap"><table><thead><tr><th>Return / Credit note</th><th>Date</th><th>Invoice</th><th>Customer</th><th>Product</th><th>Batch</th><th>Qty</th><th>Credit amount</th><th>Disposition</th></tr></thead><tbody>{#each priorReturns.slice(0,100) as r (r.id)}<tr><td><b>{r.returnNo}</b><small>{r.creditNoteNo}</small></td><td>{r.returnDate}</td><td>{r.invoiceNo}</td><td>{r.customerName||'Walk-in'}</td><td><b>{r.productName}</b><small>{r.sku}</small></td><td>{r.batchNo}</td><td>{r.quantity}</td><td>{fmt(r.totalAmount)}</td><td>{r.restockStatus}</td></tr>{/each}{#if priorReturns.length===0}<tr><td colspan="9" class="empty-cell">No sales returns recorded.</td></tr>{/if}</tbody></table></div><p class="footer-note">Original sales invoices and stock-out movements remain unchanged. Returns and credit notes are append-only audit records.</p></section>
