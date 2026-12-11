@@ -920,3 +920,13 @@
   .pos-home-module .split-payment-row{grid-template-columns:minmax(0,1fr)}
   .pos-home-module .split-payment-row .split-reference{grid-column:1}
 }
+
+/* Compact POS customer actions */
+.pos-home-module .customer-quick-actions{display:flex;align-items:center;gap:8px;grid-column:1/-1;margin-top:2px}
+.pos-home-module .customer-quick-actions .customer-details-toggle{grid-column:auto;display:inline-flex;align-items:center;justify-content:center;min-height:34px;width:auto;padding:7px 12px;border:1px solid #dce8df;border-radius:8px;background:#fff;color:#315d45;font-size:12px;font-weight:650;line-height:1.2;white-space:nowrap}
+.pos-home-module .customer-quick-actions .walk-in-action{background:#f1f7f2;border-color:#c9ddce}
+.pos-home-module .walk-in-customer{align-items:center;gap:10px}
+.pos-home-module .walk-in-customer>div{min-width:0}
+.pos-home-module .walk-in-customer small{display:block;line-height:1.4}
+.pos-home-module .walk-in-edit-button{flex:0 0 auto;min-height:32px;padding:6px 10px;border:1px solid #d5e4d8;border-radius:8px;background:#fff;color:#315d45;font-size:12px;font-weight:650}
+@media(max-width:560px){.pos-home-module .customer-quick-actions{gap:7px}.pos-home-module .customer-quick-actions .customer-details-toggle{min-height:32px;padding:6px 10px;font-size:11px}}
