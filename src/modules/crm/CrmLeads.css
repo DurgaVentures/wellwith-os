@@ -634,3 +634,39 @@
 @media(prefers-reduced-motion:reduce){
  .crm-leads-module .crm-workspace-tabs-full>button{transition:none}
 }
+
+/* CRM visual refresh — lead pipeline workspace */
+.crm-leads-module .crm-leads-overview{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 14px}
+.crm-leads-module .crm-lead-metric{position:relative;display:grid;gap:5px;min-width:0;padding:16px 17px;border:1px solid #e2eae1;border-radius:13px;background:#fff;box-shadow:0 3px 12px rgba(31,59,39,.035)}
+.crm-leads-module .crm-lead-metric:before{content:"";position:absolute;inset:0 auto 0 0;width:3px;border-radius:13px 0 0 13px;background:#7b9a7e}
+.crm-leads-module .crm-lead-metric>span{font-size:10px;font-weight:700;color:#718077}
+.crm-leads-module .crm-lead-metric>strong{font-size:27px;line-height:1.1;letter-spacing:-.04em;color:#254b35;font-variant-numeric:tabular-nums}
+.crm-leads-module .crm-lead-metric>small{font-size:9px;color:#8b968e}
+.crm-leads-module .crm-lead-metric.is-alert:before{background:#d18b52}.crm-leads-module .crm-lead-metric.is-alert>strong{color:#a85b2f}
+.crm-leads-module .crm-lead-metric.is-positive:before{background:#4b9470}.crm-leads-module .crm-lead-metric.is-positive>strong{color:#347653}
+.crm-leads-module .crm-lead-filters{padding:12px;border:1px solid #e3eae2;border-radius:13px;background:#fbfdfb;box-shadow:0 2px 9px rgba(31,59,39,.025)}
+.crm-leads-module .crm-lead-filters input,.crm-leads-module .crm-lead-filters select{height:39px;min-height:39px;padding:8px 10px;border:1px solid #dfe7df;border-radius:8px;background:#fff;color:#34483a;font-size:11px;outline:none}
+.crm-leads-module .crm-lead-filters input:focus,.crm-leads-module .crm-lead-filters select:focus{border-color:#719779;box-shadow:0 0 0 3px rgba(91,137,99,.11)}
+.crm-leads-module .crm-lead-filters button{height:39px;border-radius:8px;font-size:10px}
+.crm-leads-module .crm-lead-filter-summary{margin:11px 2px 12px;color:#77847a;font-size:11px}
+.crm-leads-module .crm-lead-filter-summary>span strong{font-size:15px;color:#254b35}
+.crm-leads-module .crm-lead-filter-summary button{min-height:30px;padding:6px 11px;border-color:#e1e9e0;background:#fff;font-size:10px}
+.crm-leads-module .table-panel{overflow:hidden;border:1px solid #e3eae2;border-radius:14px;box-shadow:0 4px 16px rgba(31,59,39,.04)}
+.crm-leads-module .table-wrap{overflow:auto}
+.crm-leads-module .table-panel table{width:100%;border-collapse:separate;border-spacing:0;min-width:980px}
+.crm-leads-module .table-panel thead th{position:sticky;top:0;z-index:1;padding:12px 11px;background:#f5f8f4;border-bottom:1px solid #e5ece4;color:#718077;font-size:9px;font-weight:800;letter-spacing:.055em;text-transform:uppercase;white-space:nowrap}
+.crm-leads-module .table-panel tbody td{padding:12px 11px;border-bottom:1px solid #edf1ec;color:#435449;font-size:11px;vertical-align:middle}
+.crm-leads-module .table-panel tbody tr:last-child td{border-bottom:0}.crm-leads-module .table-panel tbody tr:hover td{background:#fbfdfb}
+.crm-leads-module .table-panel tbody td strong{color:#2d4335;font-size:11px}
+.crm-leads-module .table-panel tbody td small{display:block;margin-top:4px;color:#879289;font-size:9px;line-height:1.35}
+.crm-leads-module .table-panel .stage{display:inline-flex;align-items:center;min-height:24px;padding:4px 9px;border:1px solid transparent;border-radius:999px;font-size:9px;font-weight:800;white-space:nowrap}
+.crm-leads-module .table-panel .stage.new{background:#edf4ff;border-color:#dbe8fb;color:#456a9c}
+.crm-leads-module .table-panel .stage.contacted{background:#f1f3f5;border-color:#e4e8eb;color:#5d6972}
+.crm-leads-module .table-panel .stage.follow_up{background:#fff5e8;border-color:#f4e4c9;color:#9b6a2f}
+.crm-leads-module .table-panel .stage.converted{background:#eaf5ed;border-color:#d7eadc;color:#34764d}
+.crm-leads-module .table-panel .stage.lost{background:#fff0ee;border-color:#f1ddda;color:#a65a50}
+.crm-leads-module .table-panel .row-actions button{min-height:30px;padding:6px 10px;border-radius:7px;font-size:9px;font-weight:750}
+.crm-leads-module .table-panel .overdue{color:#b45b43;font-weight:800}.crm-leads-module .table-panel .today{color:#a47734;font-weight:800}
+.crm-leads-module .mobile-manager-leads>article{border:1px solid #e3eae2;border-radius:12px;box-shadow:0 2px 9px rgba(31,59,39,.035)}
+@media(max-width:900px){.crm-leads-module .crm-leads-overview{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){.crm-leads-module .crm-leads-overview{gap:7px;margin-bottom:10px}.crm-leads-module .crm-lead-metric{padding:12px;border-radius:10px;gap:4px}.crm-leads-module .crm-lead-metric>strong{font-size:23px}.crm-leads-module .crm-lead-metric>span{font-size:9px}.crm-leads-module .crm-lead-metric>small{font-size:8px}.crm-leads-module .crm-lead-filters{padding:9px;border-radius:11px}.crm-leads-module .crm-lead-filters input,.crm-leads-module .crm-lead-filters select{height:36px;min-height:36px;font-size:10px}.crm-leads-module .table-panel{display:none}}
