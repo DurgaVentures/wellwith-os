@@ -367,7 +367,11 @@ service cloud.firestore {
     match /products/{productId} {
       allow read: if isAllActiveStaff();
       allow create, update: if isInventoryLeadership();
+    }
 
+    match /productCategories/{categoryId} {
+      allow read: if isAllActiveStaff();
+      allow create, update, delete: if isInventoryLeadership();
     }
 
     // ==========================================
