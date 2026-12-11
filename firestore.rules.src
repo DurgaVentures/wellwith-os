@@ -2387,6 +2387,23 @@ service cloud.firestore {
           && validSalaryPaymentEvidence();
       }
 
+      function validEntrySalaryPaymentLink() {
+        let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)).data;
+        return existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId))
+          && payment.recordType == 'salaryPayment'
+          && payment.payrollEntryId == recordId
+          && payment.runId == resource.data.runId
+          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.get('paidAmount', 0));
+      }
+
+      function validRunSalaryPaymentLink() {
+        let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)).data;
+        return existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId))
+          && payment.recordType == 'salaryPayment'
+          && payment.runId == recordId
+          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.get('paidAmount', 0));
+      }
+
       function validSalaryPaymentEvidence() {
         let entryBefore = payrollEntryBefore();
         let runBefore = payrollRunBefore();
@@ -2890,24 +2907,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastPaymentId is string
           && isUpdatedByCaller()
-          && existsAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-          )
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-          ).data.recordType == 'salaryPayment'
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-          ).data.payrollEntryId == recordId
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-          ).data.runId == resource.data.runId
-          && closeTo(
-            getAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-            ).data.amount,
-            request.resource.data.paidAmount - resource.data.get('paidAmount', 0)
-          )
+          && validEntrySalaryPaymentLink()
         )
 
         ||
@@ -2956,21 +2956,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastSalaryPaymentId is string
           && isUpdatedByCaller()
-          && existsAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
-          )
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
-          ).data.recordType == 'salaryPayment'
-          && getAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
-          ).data.runId == recordId
-          && closeTo(
-            getAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
-            ).data.amount,
-            request.resource.data.paidAmount - resource.data.get('paidAmount', 0)
-          )
+          && validRunSalaryPaymentLink()
         )
 
         ||
@@ -3006,6 +2992,13 @@ service cloud.firestore {
         return getAfter(/databases/$(database)/documents/hrRecords/$(paymentId)).data;
       }
 
+      function validSalaryPaymentReference() {
+        let payment = salaryPaymentAfter(request.resource.data.paymentId);
+        return payment.recordType == 'salaryPayment'
+          && payment.referenceIndexId == referenceId
+          && payment.referenceNormalized == request.resource.data.referenceNormalized;
+      }
+
       allow read: if isOwnerOrHr();
       allow create: if isOwnerOrHr()
         && request.resource.data.recordType == 'salaryPaymentReference'
@@ -3014,9 +3007,7 @@ service cloud.firestore {
         && referenceId == request.resource.data.referenceNormalized
         && request.resource.data.paymentId is string
         && isCreatedByCaller()
-                && salaryPaymentAfter(request.resource.data.paymentId).recordType == 'salaryPayment'
-        && salaryPaymentAfter(request.resource.data.paymentId).referenceIndexId == referenceId
-        && salaryPaymentAfter(request.resource.data.paymentId).referenceNormalized == request.resource.data.referenceNormalized;
+        && validSalaryPaymentReference();
       allow update, delete: if false;
     }
 
