@@ -125,7 +125,6 @@
     { key: 'leaveRequests', label: 'Leave Management', group: 'Finance & People' },
     { key: 'holidayCalendar', label: 'Holiday Calendar', group: 'Finance & People' },
     { key: 'announcements', label: 'Announcements', group: 'Finance & People' },
-    { key: 'announcements', label: 'Announcements', group: 'Finance & People' },
     { key: 'attendanceCorrections', label: 'Attendance Corrections', group: 'Finance & People' },
     { key: 'attendancePeriodReview', label: 'Attendance Period Review', group: 'Finance & People' },
     { key: 'shiftSchedules', label: 'Shift & Weekly-off Calendar', group: 'Finance & People' },
