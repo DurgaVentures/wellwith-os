@@ -143,7 +143,32 @@ jobs:
         id: rules-change
         shell: bash
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || git show --format= --name-only HEAD | grep -Eq '^(firestore.rules|firestore.rules.src|scripts/build-firestore-rules.mjs)$'; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || git show --format= --name-only HEAD | grep -Eq '^(firestore.rules|firestore.rules.src|scripts/build-firestore-rules.mjs|firestore.indexes.json); then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        if: steps.rules-change.outputs.changed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify generated Firestore rules artifact
+        if: steps.rules-change.outputs.changed == 'true'
+        run: npm run rules:check
+
+      - name: Install Firebase CLI
+        if: steps.rules-change.outputs.changed == 'true'
+        run: npm install --global firebase-tools@15.38.1
+
+      - name: Deploy Firestore security rules
+        if: steps.rules-change.outputs.changed == 'true'
+        run: firebase deploy --only firestore:rules --project wellwithosnew --non-interactive --debug
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
