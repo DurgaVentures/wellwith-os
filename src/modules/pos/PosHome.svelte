@@ -356,6 +356,8 @@
           id: productId,
           sku: String(item.sku ?? master?.sku ?? ''),
           name: String(item.productName ?? master?.name ?? item.sku ?? productId),
+          category: String(item.category ?? master?.category ?? 'Uncategorised'),
+          subcategory: String(item.subcategory ?? master?.subcategory ?? ''),
           unit: String(item.unit ?? master?.unit ?? 'pcs'),
           gstRate: Number(item.gstRate ?? master?.gstRate ?? 0),
           hsn: String(item.hsn ?? master?.hsn ?? ''),
