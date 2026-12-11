@@ -3030,6 +3030,7 @@ service cloud.firestore {
         && getChangedKeys().hasOnly(['readBy'])
         && request.resource.data.readBy.hasAll(resource.data.readBy)
         && request.resource.data.readBy.size() == resource.data.readBy.size() + 1
+        && !resource.data.readBy.hasAny([request.auth.uid])
         && request.resource.data.readBy.hasAny([request.auth.uid]));
     }
 
