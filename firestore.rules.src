@@ -2209,6 +2209,23 @@ service cloud.firestore {
         return status in ['Present', 'Half day', 'Paid leave', 'Unpaid leave', 'Absent', 'Weekly off', 'Holiday'];
       }
 
+      // Shared company-holiday validation avoids duplicate compiled field checks.
+      function validCompanyHoliday(data, creating) {
+        return data.title is string
+          && data.title.size() > 0
+          && data.title.size() <= 100
+          && data.date is string
+          && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && data.category in ['National', 'State', 'Company']
+          && data.description is string
+          && data.description.size() <= 500
+          && data.status == 'published'
+          && data.updatedBy == request.auth.uid
+          && (creating
+            ? data.createdAt == request.time && data.updatedAt == request.time
+            : data.updatedAt == request.time);
+      }
+
       // Cache related documents once per rule evaluation. Repeated getAfter()
       // expressions against the same path inflate rule evaluation complexity.
       function validEmployeeScheduleFields(schedule) {
@@ -2482,18 +2499,7 @@ service cloud.firestore {
 
           // COMPANY HOLIDAY — validated shared calendar entry.
           (request.resource.data.recordType == 'companyHoliday'
-            && request.resource.data.title is string
-            && request.resource.data.title.size() > 0
-            && request.resource.data.title.size() <= 100
-            && request.resource.data.date is string
-            && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-            && request.resource.data.category in ['National', 'State', 'Company']
-            && request.resource.data.description is string
-            && request.resource.data.description.size() <= 500
-            && request.resource.data.status == 'published'
-            && request.resource.data.createdAt == request.time
-            && request.resource.data.updatedAt == request.time
-            && request.resource.data.updatedBy == request.auth.uid
+            && validCompanyHoliday(request.resource.data, true)
             && request.resource.data.keys().hasOnly(['recordType','title','date','category','description','status','createdAt','createdBy','updatedAt','updatedBy']))
 
           ||
@@ -2714,17 +2720,7 @@ service cloud.firestore {
       allow update: if isOwnerOrHr()
         && resource.data.recordType == 'companyHoliday'
         && request.resource.data.recordType == 'companyHoliday'
-        && request.resource.data.title is string
-        && request.resource.data.title.size() > 0
-        && request.resource.data.title.size() <= 100
-        && request.resource.data.date is string
-        && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && request.resource.data.category in ['National', 'State', 'Company']
-        && request.resource.data.description is string
-        && request.resource.data.description.size() <= 500
-        && request.resource.data.status == 'published'
-        && request.resource.data.updatedAt == request.time
-        && request.resource.data.updatedBy == request.auth.uid
+        && validCompanyHoliday(request.resource.data, false)
         && getChangedKeys().hasOnly(['title','date','category','description','updatedAt','updatedBy']);
 
       // UPDATES
