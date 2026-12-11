@@ -472,9 +472,6 @@ service cloud.firestore {
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
       allow create: if isInventoryLeadership()
         && request.resource.data.initialMovementId is string
-        && existsAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)
-        )
         && initialMovementAfter().type == 'purchase_inward'
         && initialMovementAfter().batchId == batchId
         && initialMovementAfter().quantity == request.resource.data.quantityReceived
@@ -496,12 +493,8 @@ service cloud.firestore {
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
         && isUpdatedByCaller()
-        && existsAfter(/databases/$(database)/documents/posStockBatches/$(batchId))
         && posStockAfter().remainingQty == request.resource.data.remainingQty
         && request.resource.data.lastMovementId is string
-        && existsAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
-        )
         && movementAfter().batchId == batchId
         && movementAfter().createdBy == request.auth.uid
         && movementAfter().quantity is number
@@ -516,9 +509,6 @@ service cloud.firestore {
               (
                 movementAfter().type == 'sales_out'
                 && request.resource.data.lastSaleId is string
-                && existsAfter(
-                  /databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)
-                )
                 && saleAfter().invoiceNo == movementAfter().referenceNo
                 && saleAfter().createdBy == request.auth.uid
               )
@@ -535,9 +525,6 @@ service cloud.firestore {
                 movementAfter().type == 'supplier_return'
                 && isInventoryLeadership()
                 && request.resource.data.lastPurchaseReturnId is string
-                && existsAfter(
-                  /databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)
-                )
                 && purchaseReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
                 && purchaseReturnAfter().batchId == batchId
               )
