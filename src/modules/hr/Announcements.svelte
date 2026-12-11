@@ -3,7 +3,7 @@
   import { auth, db } from '../../services/firebase/client';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
-  import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+  import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
 
   type Category = 'General' | 'Important' | 'Policy Update' | 'Event' | 'Urgent';
   type Notice = { id: string; recordType: 'announcement'; title: string; body: string; category: Category; priority: 'normal' | 'high'; status: 'published'; expiryDate: string; createdAt?: any; createdBy?: string; updatedAt?: any };
@@ -16,7 +16,7 @@
   let showForm = $state(false), editingId = $state(''), selectedId = $state('');
   let title = $state(''), body = $state(''), category = $state<Category>('General'), priority = $state<'normal'|'high'>('normal'), expiryDate = $state('');
   const canManage = $derived(role === 'super_admin' || role === 'owner' || role === 'hr');
-  const visibleNotices = $derived(notices.filter(n => n.expiryDate >= today()).sort((a,b) => (a.priority === 'high' ? 0 : 1) - (b.priority === 'high' ? 0 : 1) || String(b.createdAt?.seconds ?? 0).localeCompare(String(a.createdAt?.seconds ?? 0))));
+  const visibleNotices = $derived(notices.filter(n => n.expiryDate >= today()).sort((a,b) => (a.priority === 'high' ? 0 : 1) - (b.priority === 'high' ? 0 : 1) || (Number(b.createdAt?.seconds ?? 0) - Number(a.createdAt?.seconds ?? 0))));
   function clearMessages(){ error=''; notice=''; }
   function resetForm(){ showForm=false; editingId=''; title=''; body=''; category='General'; priority='normal'; expiryDate=''; }
   function openNew(){ clearMessages(); editingId=''; title=''; body=''; category='General'; priority='normal'; expiryDate=today(); showForm=true; }
@@ -32,14 +32,17 @@
       const q=canManage ? query(base,where('recordType','==','announcement')) : query(base,where('recordType','==','announcement'),where('status','==','published'));
       const snap=await getDocs(q);
       notices=snap.docs.map(d=>({id:d.id,...d.data()} as Notice)).sort((a,b)=>b.expiryDate.localeCompare(a.expiryDate));
-      if(canManage){
-        const next: Record<string,Receipt[]> = {};
-        await Promise.all(notices.map(async n=>{
+      const next: Record<string,Receipt[]> = {};
+      await Promise.all(notices.map(async n=>{
+        if(canManage){
           const readSnap=await getDocs(collection(db,'hrRecords',n.id,'announcementReads'));
           next[n.id]=readSnap.docs.map(d=>d.data() as Receipt);
-        }));
-        receipts=next;
-      }
+        } else {
+          const readSnap=await getDoc(doc(db,'hrRecords',n.id,'announcementReads',auth.currentUser!.uid));
+          next[n.id]=readSnap.exists()?[readSnap.data() as Receipt]:[];
+        }
+      }));
+      receipts=next;
     } catch(e) { error=e instanceof Error?e.message:'Unable to load announcements.'; notices=[]; }
     finally { loading=false; }
   }
@@ -62,7 +65,7 @@
     if(!db || !auth?.currentUser || saving || receipts[n.id]?.some(r=>r.staffUid===auth.currentUser!.uid)) return;
     saving=true;clearMessages();
     try{
-      await addDoc(collection(db,'hrRecords',n.id,'announcementReads'),{staffUid:auth.currentUser.uid,announcementId:n.id,readAt:serverTimestamp(),createdBy:auth.currentUser.uid});
+      await setDoc(doc(db,'hrRecords',n.id,'announcementReads',auth.currentUser.uid),{staffUid:auth.currentUser.uid,announcementId:n.id,readAt:serverTimestamp(),createdBy:auth.currentUser.uid});
       receipts={...receipts,[n.id]:[...(receipts[n.id]??[]),{staffUid:auth.currentUser.uid,announcementId:n.id}]};
       notice='Your acknowledgement has been recorded.';
     }catch(e){error=e instanceof Error?e.message:'Unable to record acknowledgement.';}
