@@ -37,21 +37,11 @@
           "order": "ASCENDING"
         },
         {
-          "fieldPath": "employeeIds",
-          "arrayConfig": "CONTAINS"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "hrRecords",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "recordType",
+          "fieldPath": "employeeId",
           "order": "ASCENDING"
         },
         {
-          "fieldPath": "employeeId",
+          "fieldPath": "testMode",
           "order": "ASCENDING"
         }
       ]
