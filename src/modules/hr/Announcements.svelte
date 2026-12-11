@@ -65,11 +65,13 @@
     finally{saving=false;}
   }
   async function markRead(n: Notice){
-    if(!db || !auth?.currentUser || saving || receipts[n.id]?.some(r=>r.staffUid===auth.currentUser!.uid)) return;
+    const firestore=db;
+    const user=auth?.currentUser;
+    if(!firestore || !user || saving || receipts[n.id]?.some(r=>r.staffUid===user.uid)) return;
     saving=true;clearMessages();
     try{
-      await setDoc(doc(db,'hrRecords',n.id,'announcementReads',auth.currentUser.uid),{staffUid:auth.currentUser.uid,staffName:currentStaffName,announcementId:n.id,readAt:serverTimestamp(),createdBy:auth.currentUser.uid});
-      receipts={...receipts,[n.id]:[...(receipts[n.id]??[]),{staffUid:auth.currentUser.uid,announcementId:n.id}]};
+      await setDoc(doc(firestore,'hrRecords',n.id,'announcementReads',user.uid),{staffUid:user.uid,staffName:currentStaffName,announcementId:n.id,readAt:serverTimestamp(),createdBy:user.uid});
+      receipts={...receipts,[n.id]:[...(receipts[n.id]??[]),{staffUid:user.uid,staffName:currentStaffName,announcementId:n.id}]};
       notice='Your acknowledgement has been recorded.';
     }catch(e){error=e instanceof Error?e.message:'Unable to record acknowledgement.';}
     finally{saving=false;}
