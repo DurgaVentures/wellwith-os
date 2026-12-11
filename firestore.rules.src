@@ -401,6 +401,15 @@ service cloud.firestore {
 
 
 
+      // These helpers must remain local to posStockBatches: Firestore rules
+      // functions declared in inventoryBatches are not visible in this match.
+      function stockMovementAfter() {
+        return afterDocInventoryMovements(request.resource.data.lastMovementId);
+      }
+      function stockSaleAfter() {
+        return afterDocSales(request.resource.data.lastSaleId);
+      }
+
       allow read: if isAllActiveStaff();
       allow create: if isInventoryLeadership()
         && request.resource.data.productId is string
@@ -413,15 +422,15 @@ service cloud.firestore {
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
         && request.resource.data.lastMovementId is string
-                && movementAfter().batchId == batchId
-        && movementAfter().createdBy == request.auth.uid
+                && stockMovementAfter().batchId == batchId
+        && stockMovementAfter().createdBy == request.auth.uid
         && (
           (isInventoryLeadership()
-            && movementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment'])
-          || (movementAfter().type == 'sales_out'
+            && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment'])
+          || (stockMovementAfter().type == 'sales_out'
             && request.resource.data.lastSaleId is string
-                        && saleAfter().invoiceNo == movementAfter().referenceNo
-            && saleAfter().createdBy == request.auth.uid)
+                        && stockSaleAfter().invoiceNo == stockMovementAfter().referenceNo
+            && stockSaleAfter().createdBy == request.auth.uid)
           || validInvoiceDeleteReversalBatch(batchId, resource.data.remainingQty, request.resource.data.remainingQty, request.resource.data.status)
         );
       allow delete: if false;
