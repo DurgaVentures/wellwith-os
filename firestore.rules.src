@@ -2331,7 +2331,6 @@ service cloud.firestore {
 
       function validEntrySalaryPaymentLink() {
         let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)).data;
-        return existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId))
           && payment.recordType == 'salaryPayment'
           && payment.payrollEntryId == recordId
           && payment.runId == resource.data.runId
@@ -2340,7 +2339,6 @@ service cloud.firestore {
 
       function validRunSalaryPaymentLink() {
         let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)).data;
-        return existsAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId))
           && payment.recordType == 'salaryPayment'
           && payment.runId == recordId
           && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.get('paidAmount', 0));
@@ -2997,7 +2995,6 @@ service cloud.firestore {
           && request.resource.data.matchedPaymentId is string
           && request.resource.data.matchedEmployeeName is string
           && ((request.resource.data.reconciliationStatus in ['matched','amount_mismatch','date_mismatch'] && request.resource.data.matchedPaymentId.size() > 0) || (request.resource.data.reconciliationStatus in ['duplicate_statement','duplicate_internal','unmatched'] && request.resource.data.matchedPaymentId == ''))
-          && existsAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId))
           && getAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId)).data.createdBy == request.auth.uid
           && isCreatedByCaller();
         allow update, delete: if false;
