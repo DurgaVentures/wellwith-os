@@ -108,7 +108,10 @@
   let invoiceEditSaving = $state(false);
   let invoiceEditError = $state('');
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const earliestBackdate = (() => { const date = new Date(`${today}T12:00:00+05:30`); date.setDate(date.getDate() - 30); return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date); })();
+  let selectedSaleDate = $state(today);
+  let saleDateReason = $state('');
   const INDIA_STATE_CODES: Record<string, string> = {
     'andhra pradesh': '37', 'arunachal pradesh': '12', 'assam': '18', 'bihar': '10',
     'chhattisgarh': '22', 'goa': '30', 'gujarat': '24', 'haryana': '06',
@@ -211,6 +214,8 @@
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     error = '';
     paymentConfirmed = false;
+    selectedSaleDate = today;
+    saleDateReason = '';
     mobileCartOpen = false;
     checkoutOpen = true;
   }
@@ -1525,6 +1530,8 @@ authorized = true;
     if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) { error = 'Enter a valid customer mobile number or leave it blank.'; return; }
     if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales must be linked to a saved customer in Customer Master.'; return; }
     if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) { error = 'Select a valid credit due date.'; return; }
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) { error = `Sale date must be between ${earliestBackdate} and ${today}.`; return; }
+    if (selectedSaleDate < today && saleDateReason.trim().length < 8) { error = 'Enter a reason of at least 8 characters for backdated billing.'; return; }
     if (channel === 'exhibition') {
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
@@ -1897,7 +1904,10 @@ authorized = true;
               saleTotal:subtotal, createdAt:serverTimestamp(), createdBy:auth!.currentUser!.uid, callHistory:[]
             }
           } : {}),
-          saleDate: today, createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
+          saleDate: selectedSaleDate,
+          invoiceIssueDate: today, invoiceIssuedAt: serverTimestamp(),
+          ...(selectedSaleDate < today ? { saleDateBackdated: true, saleDateReason: saleDateReason.trim(), saleDateChangedAt: serverTimestamp(), saleDateChangedBy: auth!.currentUser!.uid } : { saleDateBackdated: false }),
+          createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
         });
       });
 
@@ -1906,6 +1916,8 @@ authorized = true;
       await refreshNextInvoicePreview();
       checkoutOpen = false;
       paymentConfirmed = false;
+      selectedSaleDate = today;
+      saleDateReason = '';
       cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = '';
       splitTenders = [{ method: 'Cash', amount: 0, reference: '' }, { method: 'UPI', amount: 0, reference: '' }];
 
@@ -2490,6 +2502,23 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <div class="invoice-edit-mode-banner">
           <strong>Updating original invoice {invoiceEditSale?.invoiceNo}</strong>
           <span>No new invoice will be created and the original invoice number/sequence will not change.</span>
+        </div>
+      {/if}
+      {#if !editingExistingInvoice}
+        <div class="checkout-payment-card sale-date-card">
+          <label class="cart-payment-select">Actual sale date *
+            <input type="date" bind:value={selectedSaleDate} min={earliestBackdate} max={today} />
+          </label>
+          <div class="checkout-payment-status">
+            <strong>Invoice generated today</strong>
+            <span>The invoice number and creation timestamp are assigned now. Selecting an earlier sale date does not change or reuse the invoice sequence.</span>
+          </div>
+          {#if selectedSaleDate < today}
+            <label class="invoice-edit-reason">Reason for backdated billing *
+              <textarea bind:value={saleDateReason} rows="2" maxlength="500" placeholder="Example: Yesterday's sale could not be billed due to heavy customer rush."></textarea>
+              <small>Required for audit. Backdating is limited to the last 30 days.</small>
+            </label>
+          {/if}
         </div>
       {/if}
       <div class="checkout-lines">
