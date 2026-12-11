@@ -1,0 +1,20 @@
+import { after,before,beforeEach,describe,it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { initializeTestEnvironment,assertSucceeds,assertFails } from '@firebase/rules-unit-testing';
+import { collection,doc,getDocs,query,serverTimestamp,setDoc,where,addDoc } from 'firebase/firestore';
+const projectId='wellwith-os-announcements-test',rulesPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../firestore.rules');
+const staffUid='notice_staff_01',hrUid='notice_hr_01',managerUid='notice_manager_01';let env;
+const announcement=(overrides={})=>({recordType:'announcement',title:'Store update',body:'Please note the updated store timings.',category:'General',priority:'normal',status:'published',expiryDate:'2027-12-31',createdBy:hrUid,updatedBy:hrUid,createdAt:serverTimestamp(),updatedAt:serverTimestamp(),...overrides});
+before(async()=>{env=await initializeTestEnvironment({projectId,firestore:{rules:fs.readFileSync(rulesPath,'utf8'),host:'127.0.0.1',port:8080}});});
+after(async()=>{await env?.cleanup();});
+beforeEach(async()=>{await env.clearFirestore();await env.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore();await setDoc(doc(db,'users',staffUid),{role:'cashier',status:'active'});await setDoc(doc(db,'users',hrUid),{role:'hr',status:'active'});await setDoc(doc(db,'users',managerUid),{role:'manager',status:'active'});await setDoc(doc(db,'hrRecords','notice_public'),announcement());await setDoc(doc(db,'hrRecords','notice_draft'),announcement({status:'draft',title:'Draft notice'}));});});
+describe('Employee announcement security',()=>{
+ it('allows active staff to query published notices only',async()=>{const db=env.authenticatedContext(staffUid).firestore();const snap=await assertSucceeds(getDocs(query(collection(db,'hrRecords'),where('recordType','==','announcement'),where('status','==','published'))));assert.deepEqual(snap.docs.map(d=>d.id),['notice_public']);});
+ it('denies staff queries that could include drafts',async()=>{const db=env.authenticatedContext(staffUid).firestore();await assertFails(getDocs(query(collection(db,'hrRecords'),where('recordType','==','announcement'))));});
+ it('allows HR to publish notices but denies managers and staff',async()=>{const hr=env.authenticatedContext(hrUid).firestore();await assertSucceeds(addDoc(collection(hr,'hrRecords'),announcement({createdBy:hrUid,updatedBy:hrUid})));const manager=env.authenticatedContext(managerUid).firestore();await assertFails(addDoc(collection(manager,'hrRecords'),announcement({createdBy:managerUid,updatedBy:managerUid})));const staff=env.authenticatedContext(staffUid).firestore();await assertFails(addDoc(collection(staff,'hrRecords'),announcement({createdBy:staffUid,updatedBy:staffUid})));});
+ it('allows staff to create only their own acknowledgement',async()=>{const db=env.authenticatedContext(staffUid).firestore();await assertSucceeds(setDoc(doc(db,'hrRecords','notice_public','announcementReads',staffUid),{staffUid,announcementId:'notice_public',readAt:serverTimestamp(),createdBy:staffUid}));await assertFails(setDoc(doc(db,'hrRecords','notice_public','announcementReads','other_staff'),{staffUid:'other_staff',announcementId:'notice_public',readAt:serverTimestamp(),createdBy:staffUid}));});
+ it('denies acknowledgements against unpublished notices',async()=>{const db=env.authenticatedContext(staffUid).firestore();await assertFails(setDoc(doc(db,'hrRecords','notice_draft','announcementReads',staffUid),{staffUid,announcementId:'notice_draft',readAt:serverTimestamp(),createdBy:staffUid}));});
+});
