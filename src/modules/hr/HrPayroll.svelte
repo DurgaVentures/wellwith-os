@@ -486,7 +486,7 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
         if(num(storedRun.paidAmount)>0.009) throw new Error('This payroll run has recorded salary disbursements and cannot be voided.');
         transaction.set(voidRef,{
           recordType:'payrollVoid',status:'voided',runId:run.id,runNo:run.runNo,month:run.month,reason:reason.trim(),
-          entryCount:runEntries.length,totalGross:num(storedRun.totalGross),totalDeductions:num(storedRun.totalDeductions),totalNet:num(storedRun.totalNet),
+          entryCount:runEntries.length,employeeIds:runEntries.map(entry=>entry.employeeId),totalGross:num(storedRun.totalGross),totalDeductions:num(storedRun.totalDeductions),totalNet:num(storedRun.totalNet),
           createdAt:serverTimestamp(),createdBy:actorUid
         });
         if(lockSnap.exists()&&lockSnap.data().runId===run.id) {
