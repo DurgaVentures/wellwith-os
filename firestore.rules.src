@@ -2321,6 +2321,7 @@ service cloud.firestore {
       }
 
       allow read: if isOwnerOrHr()
+        || (isAllActiveStaff() && resource.data.recordType == 'companyHoliday' && resource.data.status == 'published')
         || (isAllActiveStaff() && (resource.data.keys().hasAny(['recordType']) && (resource.data.recordType == 'attendanceCorrectionRequest' || resource.data.recordType == 'leaveRequest') && resource.data.staffUid == request.auth.uid))
         || (isAllActiveStaff()
           && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
@@ -2478,6 +2479,24 @@ service cloud.firestore {
       allow create: if isOwnerOrHr()
         && isCreatedByCaller()
         && (
+
+          // COMPANY HOLIDAY — validated shared calendar entry.
+          (request.resource.data.recordType == 'companyHoliday'
+            && request.resource.data.title is string
+            && request.resource.data.title.size() > 0
+            && request.resource.data.title.size() <= 100
+            && request.resource.data.date is string
+            && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+            && request.resource.data.category in ['National', 'State', 'Company']
+            && request.resource.data.description is string
+            && request.resource.data.description.size() <= 500
+            && request.resource.data.status == 'published'
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.updatedBy == request.auth.uid
+            && request.resource.data.keys().hasOnly(['recordType','title','date','category','description','status','createdAt','createdBy','updatedAt','updatedBy']))
+
+          ||
 
           // EMPLOYEE SHIFT SCHEDULE — deterministic current document, paired with immutable audit.
           (request.resource.data.recordType == 'employeeSchedule' && scheduleCreateIsValid())
@@ -2690,6 +2709,23 @@ service cloud.firestore {
         && request.resource.data.decisionNote.size() >= 8
         && request.resource.data.decisionNote.size() <= 500
         && getChangedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt']);
+
+      // COMPANY HOLIDAY — only HR, Owner or Super Admin can edit entries.
+      allow update: if isOwnerOrHr()
+        && resource.data.recordType == 'companyHoliday'
+        && request.resource.data.recordType == 'companyHoliday'
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 100
+        && request.resource.data.date is string
+        && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.category in ['National', 'State', 'Company']
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 500
+        && request.resource.data.status == 'published'
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && getChangedKeys().hasOnly(['title','date','category','description','updatedAt','updatedBy']);
 
       // UPDATES
       allow update: if isOwnerOrHr() && (
@@ -2979,6 +3015,7 @@ service cloud.firestore {
       );
 
       allow delete: if false;
+      allow delete: if isOwnerOrHr() && resource.data.recordType == 'companyHoliday';
     }
 
     // ==========================================
