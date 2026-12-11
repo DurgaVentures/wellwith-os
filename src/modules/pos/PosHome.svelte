@@ -13,7 +13,7 @@
   import { normalizeIndianMobile } from '../../services/customerIdentity';
 
   type Product = {
-    id: string; sku: string; name: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
+    id: string; sku: string; name: string; category: string; subcategory: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
     retailPrice: number; b2bPrice: number; onlinePrice: number; purchaseCost?: number;
     piecesPerPack: number; piecePrice: number;
     barcode: string; status: string;
@@ -133,16 +133,8 @@
   const resolveStateCode = (state: string, fallback = '') => INDIA_STATE_CODES[state.trim().toLowerCase()] ?? fallback;
   const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value);
   const priceFor = (p: Product) => channel === 'b2b' ? p.b2bPrice : channel === 'online' ? p.onlinePrice : p.retailPrice;
-  const productCategories = ['All', 'Juice', 'Capsules', 'Gummies', 'Tea', 'Others'];
-  function categoryFor(name: string) {
-    const n = name.toLowerCase();
-    if (n.includes('juice') || n.includes('pulp')) return 'Juice';
-    if (n.includes('capsule')) return 'Capsules';
-    if (n.includes('gumm')) return 'Gummies';
-    if (n.includes('tea') || n.includes('tisane') || n.includes('leaves')) return 'Tea';
-    return 'Others';
-  }
-  const filteredProducts = $derived(products.filter(p => (!queryText.trim() || `${p.name} ${p.sku} ${p.barcode}`.toLowerCase().includes(queryText.trim().toLowerCase())) && (productCategory === 'All' || categoryFor(p.name) === productCategory)));
+  const productCategories = $derived(['All', ...new Set(products.map(p => p.category).filter(Boolean).sort((a,b) => a.localeCompare(b)))]);
+  const filteredProducts = $derived(products.filter(p => (!queryText.trim() || `${p.name} ${p.sku} ${p.barcode} ${p.category} ${p.subcategory}`.toLowerCase().includes(queryText.trim().toLowerCase())) && (productCategory === 'All' || p.category === productCategory)));
   const subtotal = $derived(cart.reduce((sum, row) => sum + row.qty * row.unitPrice, 0));
   const includedGst = $derived(cart.reduce((sum, row) => {
     const gross = row.qty * row.unitPrice;
@@ -784,7 +776,7 @@
           const igst = rate > 0 && !intraState ? tax : 0;
           const stockQuantity = row.qty * (row.saleUnit === 'piece' ? 1 / Math.max(1, row.product.piecesPerPack) : 1);
           return {
-            productId: row.product.id, sku: row.product.sku, productName: row.product.name, hsn: row.product.hsn,
+            productId: row.product.id, sku: row.product.sku, productName: row.product.name, category: row.product.category, subcategory: row.product.subcategory, hsn: row.product.hsn,
             unit: row.saleUnit === 'piece' ? 'piece' : row.product.unit, quantity: row.qty,
             stockQuantity: Math.round(stockQuantity * 100000000) / 100000000,
             saleUnit: row.saleUnit, piecesPerPack: row.saleUnit === 'piece' ? row.product.piecesPerPack : null,
@@ -1179,7 +1171,7 @@ authorized = true;
       products = productSnap.docs.map(d => {
         const v = d.data();
         return {
-          id: d.id, sku: String(v.sku ?? ''), name: String(v.name ?? ''), imageUrl: String(v.imageUrl ?? ''),
+          id: d.id, sku: String(v.sku ?? ''), name: String(v.name ?? ''), category: String(v.category ?? 'General'), subcategory: String(v.subcategory ?? ''), imageUrl: String(v.imageUrl ?? ''),
           unit: String(v.unit ?? 'pcs'), gstRate: Number(v.gstRate ?? 0), hsn: String(v.hsnCode ?? v.hsn ?? ''),
           retailPrice: Number(v.retailPrice ?? 0), b2bPrice: Number(v.b2bPrice ?? 0),
           onlinePrice: Number(v.onlinePrice ?? 0), purchaseCost: Number(v.purchaseCost ?? 0), piecesPerPack: Number(v.piecesPerPack ?? 0), piecePrice: Number(v.piecePrice ?? 0), barcode: String(v.barcode ?? ''),
