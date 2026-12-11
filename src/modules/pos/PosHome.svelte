@@ -109,7 +109,7 @@
   let invoiceEditError = $state('');
 
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const earliestBackdate = (() => { const date = new Date(`${today}T12:00:00+05:30`); date.setDate(date.getDate() - 30); return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date); })();
+  const earliestBackdate = (() => { const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate() - 30); return date.toISOString().slice(0, 10); })();
   let selectedSaleDate = $state(today);
   let saleDateReason = $state('');
   const INDIA_STATE_CODES: Record<string, string> = {
@@ -2449,8 +2449,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       </div>
     </div>
     <div class="mobile-drawer-footer">
-      <button class="primary-button" onclick={completeSale} disabled={saving || loading || !authorized || (!paymentIsUnpaid && !paymentConfirmed) || (paymentMode.toLowerCase() === 'card' && !cardTerminalTxnRef.trim() && !cardTerminalRrn.trim())}>
-        {saving ? 'Saving sale…' : paymentIsUnpaid ? `Complete ${paymentMode} sale` : 'Confirm payment & complete sale'} <span>· {money(subtotal)}</span>
+      <button class="primary-button" onclick={openCheckout} disabled={saving || loading || !authorized || cart.length === 0}>
+        Review bill, sale date &amp; payment <span>· {money(subtotal)}</span>
       </button>
     </div>
   </section>
