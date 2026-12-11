@@ -1759,6 +1759,7 @@ service cloud.firestore {
       }
 
       function validSupplierPaymentUpdate() {
+        let payment = supplierPaymentAfter(request.resource.data.lastPaymentId);
         return getChangedKeys().hasOnly([
             'paidAmount', 'balanceDue', 'netBalanceDue', 'paymentStatus',
             'lastPaymentId', 'updatedAt', 'updatedBy'
@@ -1773,9 +1774,9 @@ service cloud.firestore {
           && request.resource.data.lastPaymentId is string
           && isUpdatedByCaller()
           && existsAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId))
-          && supplierPaymentAfter(request.resource.data.lastPaymentId).purchaseInvoiceId == purchaseId
-          && supplierPaymentAfter(request.resource.data.lastPaymentId).supplierId == resource.data.supplierId
-          && closeTo(supplierPaymentAfter(request.resource.data.lastPaymentId).amount, request.resource.data.paidAmount - resource.data.paidAmount);
+          && payment.purchaseInvoiceId == purchaseId
+          && payment.supplierId == resource.data.supplierId
+          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.paidAmount);
       }
 
       function validSupplierDebitNoteUpdate() {
