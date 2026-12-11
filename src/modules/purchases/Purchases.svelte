@@ -3,6 +3,7 @@
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
+  import { hasExistingBatchRecord } from './goodsReceiptValidation.mjs';
 
   type PurchaseLine = { productId?: string; productName?: string; sku?: string; hsn?: string; unit?: string; quantity?: number; unitCost?: number; gstRate?: number; taxableValue?: number; lineTotal?: number; purchaseOrderId?: string; purchaseOrderLineIndex?: number };
   type PurchaseInvoice = { id:string; purchaseOrderId:string; purchaseNo:string; supplierInvoiceNo:string; supplierId:string; supplierName:string; supplierGstin:string; invoiceDate:string; dueDate:string; status:string; paymentStatus:string; totalAmount:number; taxableTotal:number; taxType:string; cgstTotal:number; sgstTotal:number; igstTotal:number; paidAmount:number; balanceDue:number; purchaseReturnAmount:number; netBalanceDue:number; notes:string; items:PurchaseLine[] };
@@ -268,6 +269,7 @@
       const poGoodsProgressRef=selectedLine.poId?doc(db!,'purchaseOrderGoodsReceiptProgress',`${selectedLine.poId}_${selectedLine.poLineIndex}`):null;
       const normalizedBatchNo=batchNo.toLowerCase();
       const batchRef=doc(db!,'inventoryBatches',batchIdentity(String(selectedLine.item.productId),batchNo));
+      const posBatchRef=doc(db!,'posStockBatches',batchRef.id);
       const movementRef=doc(collection(db!,'inventoryMovements'));
       const receiptRef=doc(collection(db!,'purchaseGoodsReceipts'));
       const receiptNo=`GRN-${today.replace(/-/g,'')}-${receiptRef.id.slice(0,6).toUpperCase()}`;
@@ -278,9 +280,10 @@
         const poProgressSnap=poProgressRef?await tx.get(poProgressRef):null;
         const poGoodsSnap=poGoodsProgressRef?await tx.get(poGoodsProgressRef):null;
         const existingBatchSnap=await tx.get(batchRef);
+        const existingPosBatchSnap=await tx.get(posBatchRef);
         if(!invoiceSnap.exists())throw new Error('Purchase invoice no longer exists. Refresh and retry.');
         if(!productSnap.exists())throw new Error('The selected product no longer exists in Product Master.');
-        if(existingBatchSnap.exists())throw new Error('This product batch number has already been received. Refresh the receipt list and verify the existing batch before proceeding.');
+        if(hasExistingBatchRecord(existingBatchSnap.exists(),existingPosBatchSnap.exists()))throw new Error('This batch already exists in Inventory or POS stock records. No stock was changed. Reconcile the existing batch records before retrying.');
         const invoice=invoiceSnap.data();
         const product=productSnap.data();
         if(String(invoice.status??'active')!=='active')throw new Error('Only active purchase invoices can receive goods.');
@@ -314,7 +317,7 @@
         const totalReceived=prior+qty;
         const receiptPayload={receiptNo,purchaseOrderId:selectedLine.poId||'',purchaseOrderLineIndex:selectedLine.poLineIndex,purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierInvoiceNo,supplierId,supplierName,progressId:progressRef.id,lineIndex:selectedLine.lineIndex,productId:selectedLine.item.productId,productName,sku,batchId:batchRef.id,batchNo,mfgDate:receiptDraft.mfgDate,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,quantity:qty,unit,unitCost,note:receiptDraft.note.trim(),createdAt:serverTimestamp(),createdBy:uid};
         tx.set(batchRef,{productId:selectedLine.item.productId,productName,sku,initialMovementId:movementRef.id,batchNo,normalizedBatchNo,mfgDate:receiptDraft.mfgDate,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,quantityReceived:qty,remainingQty:qty,unitCost,status:'active',purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierInvoiceNo,goodsReceiptId:receiptRef.id,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
-        tx.set(doc(db!,'posStockBatches',batchRef.id),{productId:selectedLine.item.productId,productName,sku,batchNo,normalizedBatchNo,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,remainingQty:qty,status:'active',lastMovementId:movementRef.id,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+        tx.set(posBatchRef,{productId:selectedLine.item.productId,productName,sku,batchNo,normalizedBatchNo,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,remainingQty:qty,status:'active',lastMovementId:movementRef.id,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
         tx.set(movementRef,{type:'purchase_inward',batchId:batchRef.id,productId:selectedLine.item.productId,productName,sku,batchNo,quantity:qty,unitCost,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,goodsReceiptId:receiptRef.id,receiptNo,sourceType:'goods_receipt',sourceId:receiptRef.id,sourceDocumentNo:receiptNo,movementDate:receiptDraft.receivedDate,note:`Goods received against ${supplierInvoiceNo||purchaseNo}`,createdAt:serverTimestamp(),createdBy:uid});
         tx.set(receiptRef,receiptPayload);
         tx.set(progressRef,{purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierId,supplierName,lineIndex:selectedLine.lineIndex,productId:selectedLine.item.productId,orderedQty:ordered,receivedQty:totalReceived,lastReceiptId:receiptRef.id,lastReceiptQty:qty,lastReceiptDate:receiptDraft.receivedDate,updatedAt:serverTimestamp(),updatedBy:uid,...(!progressSnap.exists()?{createdAt:serverTimestamp(),createdBy:uid}:{})},{merge:true});
