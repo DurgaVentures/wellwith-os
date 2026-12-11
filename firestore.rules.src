@@ -3024,23 +3024,13 @@ service cloud.firestore {
     // ==========================================
     match /announcements/{announcementId} {
       allow read: if isOwnerOrHr() || (isAllActiveStaff() && resource.data.status == 'published');
-      allow create: if isOwnerOrHr() && request.resource.data.recordType == 'announcement'
-        && request.resource.data.status == 'published' && isCreatedByCaller() && isUpdatedByCaller();
-      allow update: if isOwnerOrHr() && resource.data.recordType == 'announcement'
-        && request.resource.data.recordType == 'announcement' && isUpdatedByCaller()
-        && getChangedKeys().hasOnly(['title','body','category','priority','expiryDate','updatedAt','updatedBy']);
-      allow delete: if isOwnerOrHr() && resource.data.recordType == 'announcement';
-
-      match /reads/{staffUid} {
-        allow get: if isOwnerOrHr() || (isAllActiveStaff() && request.auth.uid == staffUid);
-        allow list: if isOwnerOrHr();
-        allow create: if isAllActiveStaff() && request.auth.uid == staffUid
-          && request.resource.data.staffUid == staffUid
-          && request.resource.data.announcementId == announcementId
-          && request.resource.data.readAt == request.time
-          && get(/databases/$(database)/documents/announcements/$(announcementId)).data.status == 'published';
-        allow update, delete: if false;
-      }
+      allow create, delete: if isOwnerOrHr();
+      allow update: if isOwnerOrHr() || (isAllActiveStaff() && resource.data.status == 'published'
+        && resource.data.readBy is list && request.resource.data.readBy is list
+        && getChangedKeys().hasOnly(['readBy'])
+        && request.resource.data.readBy.hasAll(resource.data.readBy)
+        && request.resource.data.readBy.size() == resource.data.readBy.size() + 1
+        && request.resource.data.readBy.hasAny([request.auth.uid]));
     }
 
     // ==========================================
