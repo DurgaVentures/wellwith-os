@@ -6,7 +6,7 @@
   import { customerAcquisitionSegment, normalizeIndianMobile } from '../../services/customerIdentity';
 
   type RawDoc = { id: string; data: Record<string, unknown> };
-  type SaleItem = { productId: string; sku: string; productName: string; quantity: number; lineTotal: number; gstRate: number };
+  type SaleItem = { productId: string; sku: string; productName: string; category: string; subcategory: string; quantity: number; lineTotal: number; gstRate: number };
   type Sale = { id: string; invoiceNo: string; date: string; channel: string; status: string; customerName: string; customerId: string; customerMobile: string; paymentMode: string; total: number; paidAmount: number; balanceDue: number; customerCreditBalance: number; sourceLeadAssignedToUid: string; items: SaleItem[] };
   type ReturnRow = { id: string; date: string; saleId: string; invoiceNo: string; productId: string; productName: string; sku: string; quantity: number; taxableAmount: number; totalAmount: number; restockStatus: string; batchId: string };
   type Product = { id: string; sku: string; name: string; category: string; reorderLevel: number; status: string };
@@ -202,6 +202,23 @@
       lifetimeCustomerSales:lastPurchase.reduce((sum,row)=>sum+row.value,0) };
   });
 
+  const categoryPerformance = $derived.by(() => {
+    const categoryByProduct = new Map(products.map(product => [product.id, product.category || 'Uncategorised']));
+    const map = new Map<string, { category: string; units: number; salesValue: number; returnsValue: number }>();
+    for (const sale of completedSales) for (const item of sale.items) {
+      const category = item.category || categoryByProduct.get(item.productId) || 'Uncategorised';
+      const row = map.get(category) ?? { category, units: 0, salesValue: 0, returnsValue: 0 };
+      row.units += item.quantity; row.salesValue += item.lineTotal; map.set(category, row);
+    }
+    for (const ret of periodSalesReturns) {
+      const category = categoryByProduct.get(ret.productId) || 'Uncategorised';
+      const row = map.get(category) ?? { category, units: 0, salesValue: 0, returnsValue: 0 };
+      row.units -= ret.quantity; row.returnsValue += ret.totalAmount; map.set(category, row);
+    }
+    return [...map.values()].map(row => ({ ...row, units: Math.max(0, row.units), netValue: round(row.salesValue - row.returnsValue) }))
+      .sort((a,b) => b.netValue-a.netValue);
+  });
+
   const productPerformance = $derived.by(() => {
     const map = new Map<string, ProductRow>();
     for (const sale of completedSales) {
@@ -369,7 +386,7 @@
         paymentMode: s(data.paymentMode), total: n(data.total ?? data.subtotal), paidAmount: n(data.paidAmount),
         balanceDue: n(data.balanceDue), customerCreditBalance: n(data.customerCreditBalance), sourceLeadAssignedToUid:s(data.sourceLeadAssignedToUid),
         items: Array.isArray(data.items) ? (data.items as Record<string, unknown>[]).map(item => ({
-          productId: s(item.productId), sku: s(item.sku), productName: s(item.productName), quantity: n(item.quantity),
+          productId: s(item.productId), sku: s(item.sku), productName: s(item.productName), category: s(item.category), subcategory: s(item.subcategory), quantity: n(item.quantity),
           lineTotal: n(item.lineTotal ?? n(item.unitPrice) * n(item.quantity)), gstRate: n(item.gstRate)
         })) : []
       }));
@@ -587,6 +604,7 @@
     {/if}
   {:else if activeTab === 'sales'}
     <div class="metric-grid compact-grid"><div class="metric-card"><span>Completed invoices</span><strong>{integer(completedSales.length)}</strong></div><div class="metric-card"><span>Net sales value</span><strong>{money(netSales)}</strong></div><div class="metric-card"><span>Units net of returns</span><strong>{integer(Math.max(0, productPerformance.reduce((sum, x) => sum + x.units, 0)))}</strong></div><div class="metric-card"><span>Average invoice</span><strong>{money(avgInvoice)}</strong></div></div>
+    <section class="panel"><div class="panel-title"><div><h2>Sales by category</h2><p>Net sales and units grouped by the category recorded on each invoice line. Older invoices use the current Product Master category where no historical snapshot exists.</p></div></div><div class="table-wrap"><table><thead><tr><th>Category</th><th class="num">Net units</th><th class="num">Gross sales</th><th class="num">Returns</th><th class="num">Net sales</th></tr></thead><tbody>{#each categoryPerformance as row}<tr><td><b>{row.category}</b></td><td class="num">{integer(row.units)}</td><td class="num">{money(row.salesValue)}</td><td class="num">{money(row.returnsValue)}</td><td class="num"><b>{money(row.netValue)}</b></td></tr>{:else}<tr><td colspan="5" class="empty-cell">No category sales in this period.</td></tr>{/each}</tbody></table></div></section>
     <section class="panel"><div class="panel-title"><div><h2>Top products</h2><p>Sales less recorded credit-note quantities and values.</p></div></div><div class="table-wrap"><table><thead><tr><th>Product</th><th>SKU</th><th class="num">Net units</th><th class="num">Gross sales</th><th class="num">Returns</th><th class="num">Net value</th></tr></thead><tbody>
       {#each productPerformance as row (row.productId)}<tr><td><b>{row.name}</b></td><td>{row.sku || '—'}</td><td class="num">{integer(row.units)}</td><td class="num">{money(row.salesValue)}</td><td class="num">{money(row.returnsValue)}</td><td class="num"><b>{money(row.netValue)}</b></td></tr>{:else}<tr><td colspan="6" class="empty-cell">No product sales in this period.</td></tr>{/each}
     </tbody></table></div></section>
