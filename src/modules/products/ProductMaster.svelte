@@ -285,6 +285,7 @@
     <p class="form-hint">Batch numbers, expiry dates and stock quantities are managed in Inventory.</p></div>
     <div class="form-actions"><button class="secondary-action" onclick={() => showForm = false}>Cancel</button><button class="primary-action" onclick={saveProduct} disabled={saving}>{saving ? 'Saving…' : editingId ? 'Save changes' : 'Create product'}</button></div>
   </section>
+  </div>
 {/if}
 
 <section class="panel product-list-panel">
