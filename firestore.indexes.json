@@ -53,6 +53,10 @@
         {
           "fieldPath": "employeeId",
           "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "testMode",
+          "order": "ASCENDING"
         }
       ]
     }
