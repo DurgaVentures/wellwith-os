@@ -1825,7 +1825,7 @@ authorized = true;
           const taxableValue = Math.round((gstRate > 0 ? lineGross / (1 + gstRate / 100) : lineGross) * 100) / 100;
           const taxAmount = Math.round((lineGross - taxableValue) * 100) / 100;
           saleLines.push({
-            productId: row.product.id, sku: row.product.sku, productName: row.product.name, hsn: row.product.hsn,
+            productId: row.product.id, sku: row.product.sku, productName: row.product.name, category: row.product.category, subcategory: row.product.subcategory, hsn: row.product.hsn,
             unit: row.saleUnit === 'piece' ? 'piece' : row.product.unit, quantity: row.qty, stockQuantity: row.qty * stockFactor(row), saleUnit: row.saleUnit, piecesPerPack: row.saleUnit === 'piece' ? row.product.piecesPerPack : null, masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
             isFree: row.isFree === true, lineType: row.isFree === true ? 'free_item' : 'sale',
             lineTotal: lineGross, gstRate,
