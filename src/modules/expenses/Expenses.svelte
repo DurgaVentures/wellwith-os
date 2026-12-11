@@ -83,16 +83,32 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading expenses…</div>{:else if !authorized}<div class="panel empty">Expense access unavailable.</div>{:else}
 <div class="stats"><div class="stat"><span>This month</span><strong>{money(monthTotal)}</strong></div><div class="stat"><span>Total recorded</span><strong>{money(allTotal)}</strong></div><div class="stat"><span>Entries</span><strong>{entries.length}</strong></div></div>
-{#if showForm}<section class="panel form-panel"><div class="panel-title"><div><h2>{editingId?'Edit expense':'Record an expense'}</h2><p>{editingId?'Update the saved expense details.':'Enter the essential details below.'}</p></div><button class="text-button" onclick={reset}>Close</button></div>
-<div class="form-grid">
-<label>Date *<input type="date" bind:value={form.date}/></label>
-<label>Business activity *<select value={form.unit} onchange={e=>{form.unit=e.currentTarget.value as Unit;form.categoryId='';form.subcategory='';}}>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label>
-{#if form.unit==='exhibition'}<label>Exhibition *<select bind:value={form.exhibitionId}><option value="">Select exhibition</option>{#each events as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select>{#if !events.length}<small>No exhibitions configured. Create one in Exhibition Desk or activate one in POS Billing Settings.</small>{/if}</label>{/if}
-<label>Category *<select value={form.categoryId} onchange={e=>{form.categoryId=e.currentTarget.value;form.subcategory='';}}><option value="">Select category</option>{#each options as c}<option value={c.id}>{c.category}</option>{/each}</select>{#if !options.length}<small>No categories. Add them in Expense Master.</small>{/if}</label>
-<label>Subcategory<select bind:value={form.subcategory} disabled={!chosen?.subcategories.length}><option value="">Select subcategory (optional)</option>{#each (chosen?.subcategories ?? []) as s}<option value={s}>{s}</option>{/each}</select></label>
-<label class="wide">Description *<input bind:value={form.description} maxlength="180" placeholder="What was this expense for?"/></label>
-<label>Amount (₹) *<input type="number" min="0" step="0.01" bind:value={form.amount} placeholder="Enter amount"/></label>
-</div><div class="actions"><button class="secondary" onclick={reset}>Cancel</button><button class="primary" onclick={save} disabled={saving}>{saving?'Saving…':editingId?'Update expense':'Save expense'}</button></div></section>{/if}
+{#if showForm}
+<section class="panel form-panel" aria-label={editingId?'Edit expense':'Record expense'}>
+  <div class="expense-form-header">
+    <div class="expense-form-icon" aria-hidden="true">₹</div>
+    <div class="expense-form-heading"><p class="expense-step">EXPENSE ENTRY</p><h2>{editingId?'Edit expense':'Record an expense'}</h2><p>{editingId?'Review and update the existing record.':'Add the expense details to your finance register.'}</p></div>
+    <button type="button" class="expense-close" onclick={reset} aria-label="Close expense form">×</button>
+  </div>
+  <div class="expense-form-body">
+    <div class="expense-section-title"><span class="expense-section-number">01</span><div><h3>Expense details</h3><p>When and where the cost was incurred</p></div></div>
+    <div class="form-grid">
+      <label>Date <span class="required">*</span><input type="date" bind:value={form.date}/></label>
+      <label>Business activity <span class="required">*</span><select value={form.unit} onchange={e=>{form.unit=e.currentTarget.value as Unit;form.categoryId='';form.subcategory='';}}>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label>
+      {#if form.unit==='exhibition'}<label class="wide">Exhibition <span class="required">*</span><select bind:value={form.exhibitionId}><option value="">Select exhibition</option>{#each events as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select>{#if !events.length}<small>No exhibitions configured. Create one in Exhibition Desk or activate one in POS Billing Settings.</small>{/if}</label>{/if}
+      <label>Category <span class="required">*</span><select value={form.categoryId} onchange={e=>{form.categoryId=e.currentTarget.value;form.subcategory='';}}><option value="">Select category</option>{#each options as c}<option value={c.id}>{c.category}</option>{/each}</select>{#if !options.length}<small>No categories. Add them in Expense Master.</small>{/if}</label>
+      <label>Subcategory <span class="optional">Optional</span><select bind:value={form.subcategory} disabled={!chosen?.subcategories.length}><option value="">Select subcategory</option>{#each (chosen?.subcategories ?? []) as sub}<option value={sub}>{sub}</option>{/each}</select></label>
+    </div>
+    <div class="expense-section-title expense-section-divider"><span class="expense-section-number">02</span><div><h3>Description & amount</h3><p>What was purchased and how much it cost</p></div></div>
+    <div class="form-grid">
+      <label class="wide">Description <span class="required">*</span><input bind:value={form.description} maxlength="180" placeholder="e.g. Store electricity bill for December"/></label>
+      <label class="wide expense-amount-field">Amount (₹) <span class="required">*</span><input type="number" min="0" step="0.01" bind:value={form.amount} placeholder="0.00" inputmode="decimal"/></label>
+    </div>
+    <p class="expense-form-hint">Required fields are marked *. The expense will be saved using the existing accounting workflow.</p>
+  </div>
+  <div class="expense-form-footer"><button type="button" class="secondary" onclick={reset}>Cancel</button><button type="button" class="primary" onclick={save} disabled={saving}>{saving?'Saving…':editingId?'Update expense':'Save expense'}</button></div>
+</section>
+{/if}
 <section class="panel register"><div class="panel-title"><div><h2>Expense register</h2><p>Recent expense entries.</p></div><span class="muted">{filtered.length} records</span></div><input class="search" bind:value={search} placeholder="Search category or description…"/>
 <div class="table-wrap"><table><thead><tr><th>Date</th><th>Activity</th><th>Exhibition</th><th>Category</th><th>Subcategory</th><th>Description</th><th class="right">Amount</th>{#if canManage}<th>Actions</th>{/if}</tr></thead><tbody>{#each filtered as e (e.id)}<tr><td>{e.expenseDate}</td><td>{units.find(u=>u.value===e.businessUnit)?.label??e.businessUnit}</td><td>{e.exhibitionName||'—'}</td><td>{e.category}</td><td>{e.subcategory||'—'}</td><td>{e.description}<small>{e.expenseNo}</small></td><td class="right amount">{money(e.totalAmount)}</td>{#if canManage}<td class="row-actions"><button class="edit-button" onclick={()=>editEntry(e)}>Edit</button><button class="delete-button" onclick={()=>void deleteEntry(e)}>Delete</button></td>{/if}</tr>{:else}<tr><td colspan={canManage?8:7} class="empty">No expense records found.</td></tr>{/each}</tbody></table></div></section>
 {/if}
@@ -154,5 +170,31 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
  .table-wrap{margin:0 -1px}
 }
 @media(prefers-reduced-motion:reduce){.stat,.primary,.secondary,.form-grid input,.form-grid select,.search{transition:none}}
+
+
+/* Stage 2 — structured expense entry */
+.form-panel{padding:0;overflow:hidden}
+.expense-form-header{display:flex;align-items:center;gap:13px;padding:19px 21px;background:linear-gradient(110deg,#f3f8f3,#fff);border-bottom:1px solid #e8eee8}
+.expense-form-icon{display:grid;place-items:center;flex:0 0 42px;height:42px;border-radius:12px;background:#e0ede2;color:#2f6848;font-size:23px;font-weight:700}
+.expense-form-heading{flex:1;min-width:0}.expense-form-heading h2{margin:3px 0 4px;font-size:18px;letter-spacing:-.025em;color:#263c2c}.expense-form-heading p{margin:0;font-size:11px;color:#718175;line-height:1.45}
+.expense-form-heading .expense-step{font-size:9px;font-weight:800;letter-spacing:.12em;color:#578063}
+.expense-close{align-self:flex-start;display:grid;place-items:center;width:32px;height:32px;border:1px solid #e1e9e1;border-radius:9px;background:#fff;color:#617467;font-size:21px;cursor:pointer}
+.expense-close:hover{background:#edf5ee}
+.expense-form-body{padding:21px 23px 7px}
+.expense-section-title{display:flex;align-items:center;gap:10px}
+.expense-section-number{display:grid;place-items:center;flex:0 0 27px;height:27px;border-radius:9px;background:#e9f2ea;color:#356449;font-size:10px;font-weight:800}
+.expense-section-title h3{margin:0;font-size:13px;color:#2b4031}.expense-section-title p{margin:3px 0 0;font-size:10px;color:#839085}
+.expense-section-divider{padding-top:19px;border-top:1px solid #eef2ee}
+.expense-form-body .form-grid{margin:16px 0 20px}
+.expense-form-body .form-grid label{position:relative;align-content:start;gap:7px;font-size:11px}
+.expense-form-body .form-grid input,.expense-form-body .form-grid select{min-height:43px;background:#fff}
+.expense-form-body .form-grid select:disabled{background:#f5f7f5;color:#8c998e}
+.expense-form-body .form-grid input::placeholder{color:#a1aaa2}
+.required{color:#bd6252}.optional{font-size:9px;font-weight:500;color:#9ca79e}
+.expense-amount-field input{max-width:310px;font-size:18px!important;font-weight:750;font-variant-numeric:tabular-nums}
+.expense-form-hint{margin:0 0 17px;color:#829084;font-size:10px;line-height:1.5}
+.expense-form-footer{display:flex;justify-content:flex-end;gap:10px;padding:14px 22px;border-top:1px solid #e9eee9;background:#fbfcfb}
+.expense-form-footer button{min-width:112px}
+@media(max-width:650px){.expense-form-header{padding:15px;gap:10px}.expense-form-icon{flex-basis:36px;height:36px;font-size:20px}.expense-form-heading h2{font-size:16px}.expense-form-body{padding:16px 15px 2px}.expense-section-divider{padding-top:16px}.expense-amount-field input{max-width:none}.expense-form-footer{padding:12px 15px}.expense-form-footer button{flex:1;min-width:0}}
 
 </style>
