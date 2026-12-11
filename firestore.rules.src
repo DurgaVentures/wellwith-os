@@ -2321,7 +2321,21 @@ service cloud.firestore {
       }
 
       allow read: if isOwnerOrHr()
-        || (isAllActiveStaff() && (resource.data.keys().hasAny(['recordType']) && (resource.data.recordType == 'attendanceCorrectionRequest' || resource.data.recordType == 'leaveRequest') && resource.data.staffUid == request.auth.uid));
+        || (isAllActiveStaff() && (resource.data.keys().hasAny(['recordType']) && (resource.data.recordType == 'attendanceCorrectionRequest' || resource.data.recordType == 'leaveRequest') && resource.data.staffUid == request.auth.uid))
+        || (isAllActiveStaff()
+          && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
+          && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
+          && (
+            ((resource.data.recordType == 'payrollEntry'
+              && resource.data.testMode == false
+              && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId)
+            || (resource.data.recordType == 'salaryPayment'
+              && resource.data.get('testMode', false) != true
+              && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId))
+            || (resource.data.recordType in ['payrollRun', 'payrollVoid']
+              && resource.data.employeeIds is list
+              && resource.data.employeeIds.hasAny([beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId]))
+          ));
 
       // STAFF SELF-SERVICE LEAVE REQUEST — staff can create only their own request.
       allow create: if isAllActiveStaff()
@@ -2535,6 +2549,7 @@ service cloud.firestore {
             && isCreatedByCaller()
                         && payrollRunAfter().recordType == 'payrollRun'
             && payrollRunAfter().month == request.resource.data.month
+            && payrollRunAfter().employeeIds.hasAny([request.resource.data.employeeId])
             && payrollRunAfter().runNo == request.resource.data.runNo
           )
 
@@ -2548,6 +2563,8 @@ service cloud.firestore {
             && request.resource.data.monthDays is number
             && request.resource.data.employeeCount is number
             && request.resource.data.employeeCount > 0
+            && request.resource.data.employeeIds is list
+            && request.resource.data.employeeIds.size() == request.resource.data.employeeCount
             && request.resource.data.totalGross is number
             && request.resource.data.totalDeductions is number
             && request.resource.data.totalNet is number

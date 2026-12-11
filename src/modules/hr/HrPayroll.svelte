@@ -418,7 +418,7 @@ Enter the reason for this correction (minimum 8 characters):`,'Verified attendan
           if(legacyActiveRun) throw new Error(`An existing payroll run (${legacyActiveRun.runNo}) predates month locking. Void or reconcile it before processing a replacement.`);
           transaction.set(monthLockRef,{recordType:'payrollMonthLock',month:payrollMonth,runId:runRef.id,runNo,lastVoidRecordId:'',createdBy:actorUid,createdAt:serverTimestamp(),updatedBy:actorUid,updatedAt:serverTimestamp()});
         }
-        transaction.set(runRef,{recordType:'payrollRun',runNo,month:payrollMonth,monthDays,employeeCount:payrollPreview.length,totalGross:runGross,totalDeductions:runDeductions,totalNet:runNet,paidAmount:0,balanceDue:runNet,paymentStatus:'unpaid',status:'pending_review',approvalStatus:'pending_review',attendanceExceptionCount:previewAttendanceExceptions,attendancePeriodReviewId:String(attendancePeriodSignoff.id),attendancePeriodReviewedThrough:String(attendancePeriodSignoff.reviewedThrough??''),attendancePeriodReviewedAt:attendancePeriodSignoff.createdAt??null,attendanceReviewStatus:'reviewed',attendanceReviewNote:attendanceReviewNote.trim(),attendanceReviewedBy:actorUid,attendanceReviewedAt:serverTimestamp(),testMode:testPayrollMode,createdAt:serverTimestamp(),createdBy:actorUid});
+        transaction.set(runRef,{recordType:'payrollRun',runNo,month:payrollMonth,monthDays,employeeCount:payrollPreview.length,totalGross:runGross,totalDeductions:runDeductions,totalNet:runNet,paidAmount:0,balanceDue:runNet,paymentStatus:'unpaid',status:'pending_review',approvalStatus:'pending_review',attendanceExceptionCount:previewAttendanceExceptions,attendancePeriodReviewId:String(attendancePeriodSignoff.id),attendancePeriodReviewedThrough:String(attendancePeriodSignoff.reviewedThrough??''),attendancePeriodReviewedAt:attendancePeriodSignoff.createdAt??null,attendanceReviewStatus:'reviewed',attendanceReviewNote:attendanceReviewNote.trim(),attendanceReviewedBy:actorUid,attendanceReviewedAt:serverTimestamp(),employeeIds:payrollPreview.map(row=>row.employee.id),testMode:testPayrollMode,createdAt:serverTimestamp(),createdBy:actorUid});
         for(const entry of entryWrites) transaction.set(entry.ref,entry.data);
       });
       notice=`${testPayrollMode?'TEST payroll':'Payroll'} ${runNo} created and sent for approval. Salary payments remain locked until an authorised HR reviewer approves it.`;
@@ -486,7 +486,7 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
         if(num(storedRun.paidAmount)>0.009) throw new Error('This payroll run has recorded salary disbursements and cannot be voided.');
         transaction.set(voidRef,{
           recordType:'payrollVoid',status:'voided',runId:run.id,runNo:run.runNo,month:run.month,reason:reason.trim(),
-          entryCount:runEntries.length,totalGross:num(storedRun.totalGross),totalDeductions:num(storedRun.totalDeductions),totalNet:num(storedRun.totalNet),
+          entryCount:runEntries.length,employeeIds:runEntries.map(entry=>entry.employeeId),totalGross:num(storedRun.totalGross),totalDeductions:num(storedRun.totalDeductions),totalNet:num(storedRun.totalNet),
           createdAt:serverTimestamp(),createdBy:actorUid
         });
         if(lockSnap.exists()&&lockSnap.data().runId===run.id) {

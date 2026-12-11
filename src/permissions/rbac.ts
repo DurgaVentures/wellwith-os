@@ -20,7 +20,7 @@ export type ModuleKey =
   | 'dashboard' | 'pos' | 'sales' | 'exhibitionAnalytics' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
   | 'customerLedger' | 'supplierMaster' | 'supplierLedger' | 'returns' | 'products' | 'crm' | 'books'
   | 'inventory' | 'fulfilment' | 'purchases' | 'purchaseOrders' | 'salesReturns' | 'expenses' | 'expensesMaster' | 'hr'
-  | 'marketing' | 'reports' | 'settings' | 'admin' | 'exhibition' | 'wallet' | 'staffAttendance' | 'leaveRequests' | 'lunchAdmin' | 'attendanceCorrections' | 'attendancePeriodReview' | 'shiftSchedules' | 'shiftAttendanceReview';
+  | 'marketing' | 'reports' | 'settings' | 'admin' | 'exhibition' | 'wallet' | 'staffAttendance' | 'leaveRequests' | 'lunchAdmin' | 'attendanceCorrections' | 'attendancePeriodReview' | 'shiftSchedules' | 'shiftAttendanceReview' | 'payslips';
 
 export const ROLE_LABELS: Record<AppRole, string> = {
   super_admin: 'Super Admin',
@@ -49,33 +49,33 @@ export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
 };
 
 const allBusinessModules: ModuleKey[] = [
-  'dashboard', 'staffAttendance', 'leaveRequests', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+  'dashboard', 'staffAttendance', 'payslips', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
   'customerLedger', 'supplierMaster', 'supplierLedger', 'crm', 'products', 'inventory',
   'purchases', 'purchaseOrders', 'returns', 'fulfilment', 'books', 'gstReports', 'expenses', 'expensesMaster', 'hr',
   'marketing', 'reports', 'settings', 'exhibition'
 ];
 
 const roleModules: Record<AppRole, readonly ModuleKey[]> = {
-  super_admin: [...allBusinessModules, 'admin', 'wallet', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
-  owner: [...allBusinessModules, 'wallet', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
+  super_admin: [...allBusinessModules, 'admin', 'wallet', 'payslips', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
+  owner: [...allBusinessModules, 'wallet', 'payslips', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
   manager: [
-    'dashboard', 'staffAttendance', 'leaveRequests', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+    'dashboard', 'staffAttendance', 'payslips', 'leaveRequests', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
     'customerLedger', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
     'fulfilment', 'expenses', 'expensesMaster', 'marketing', 'reports', 'crm', 'exhibition', 'wallet'
   ],
-  cashier: ['dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet'],
-  inventory_manager: [
+  cashier: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet'],
+  inventory_manager: ['payslips', 
     'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'exhibitionAnalytics', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet'
   ],
-  accounts: [
+  accounts: ['payslips', 
     'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'customerLedger',
     'supplierMaster', 'supplierLedger', 'purchases', 'purchaseOrders', 'returns', 'books', 'gstReports',
     'expenses', 'expensesMaster', 'reports', 'wallet'
   ],
-  dispatch: ['dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'fulfilment', 'inventory', 'wallet'],
-  hr: ['dashboard', 'pos', 'hr', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview', 'wallet'],
-  marketing: ['dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'wallet'],
-  telecaller: ['dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'crm', 'pos', 'inventory', 'fulfilment', 'wallet']
+  dispatch: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'fulfilment', 'inventory', 'wallet'],
+  hr: ['payslips', 'dashboard', 'pos', 'hr', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview', 'wallet'],
+  marketing: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'wallet'],
+  telecaller: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'crm', 'pos', 'inventory', 'fulfilment', 'wallet']
 };
 
 export function isAppRole(value: unknown): value is AppRole {
