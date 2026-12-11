@@ -2326,9 +2326,12 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
           && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
           && (
-            (resource.data.recordType in ['payrollEntry', 'salaryPayment']
-              && resource.data.get('testMode', false) != true
+            ((resource.data.recordType == 'payrollEntry'
+              && resource.data.testMode == false
               && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId)
+            || (resource.data.recordType == 'salaryPayment'
+              && resource.data.get('testMode', false) != true
+              && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId))
             || (resource.data.recordType in ['payrollRun', 'payrollVoid']
               && resource.data.employeeIds is list
               && resource.data.employeeIds.hasAny([beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId]))
