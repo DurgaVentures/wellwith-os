@@ -2128,7 +2128,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   {#if walkInSale}
     <div class="selected-customer walk-in-customer">
       <div><strong>Walk-in sale</strong><small>No customer name, mobile number, Customer Master entry or CRM follow-up will be recorded.</small></div>
-      <button type="button" onclick={() => walkInSale = false}>Add customer details</button>
+      <button type="button" class="walk-in-edit-button" onclick={() => walkInSale = false}>＋ Add details</button>
     </div>
   {:else}
   <label class="customer-search-label">Find existing customer
@@ -2142,7 +2142,10 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <div class="manual-customer"><label>Customer name <input bind:value={customerName} placeholder="Walk-in / one-time customer" /></label><label>Customer mobile <input bind:value={customerMobile} placeholder="Optional" inputmode="tel" /></label><label>Alternate mobile <input bind:value={customerAlternateMobile} placeholder="Optional" inputmode="tel" /></label></div>
     {#if channel === 'store'}<button type="button" class="customer-details-toggle" onclick={() => showCustomerDetails = false}>Hide optional customer details</button>{/if}
   {:else}
-    <button type="button" class="customer-details-toggle" onclick={() => showCustomerDetails = true}>＋ Add customer details <span>Optional for walk-in sales</span></button>
+    <div class="customer-quick-actions">
+      <button type="button" class="customer-details-toggle" onclick={() => showCustomerDetails = true}>＋ Add details</button>
+      <button type="button" class="customer-details-toggle walk-in-action" onclick={startWalkInSale}>Walk-in sale</button>
+    </div>
   {/if}
   {#if !selectedCustomerId && !selectedCrmLeadId && customerSearch.trim()}
     <div class="customer-search-results">
@@ -2155,7 +2158,6 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {#if matchingCustomers.length===0 && matchingCrmLeads.length===0}<p>No matching customer or CRM lead found. Check the name/mobile or create the enquiry in CRM.</p>{/if}
     </div>
   {/if}
-  <button type="button" class="customer-details-toggle" onclick={startWalkInSale}>＋ Use walk-in / no customer details</button>
   {/if}
 
   {/if}
