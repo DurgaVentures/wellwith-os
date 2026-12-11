@@ -1779,6 +1779,12 @@ Reason: ${reason}`;
 {#if loading}<div class="panel empty">Loading CRM records…</div>{:else if !authorized}<div class="panel empty">CRM access is unavailable. Check your active profile and Firestore permissions.</div>{:else}
   <div class:crm-view-hidden={crmWorkspaceTab!=='leads'}>
   {#if isManagerView}
+  <section class="crm-leads-overview" aria-label="Lead pipeline overview">
+    <article class="crm-lead-metric"><span>Total leads</span><strong>{leads.length}</strong><small>All recorded enquiries</small></article>
+    <article class="crm-lead-metric"><span>Open pipeline</span><strong>{leads.filter(l=>!['converted','lost'].includes(l.stage)).length}</strong><small>Still being worked</small></article>
+    <article class="crm-lead-metric is-alert"><span>Overdue follow-ups</span><strong>{overdueLeads.length}</strong><small>Require attention</small></article>
+    <article class="crm-lead-metric is-positive"><span>Converted</span><strong>{leads.filter(l=>l.stage==='converted').length}</strong><small>Successful conversions</small></article>
+  </section>
   <section class="panel filters crm-lead-filters" aria-label="Lead search and filters">
     <input aria-label="Search leads" bind:value={search} placeholder="Search name, mobile, lead number, email or interest…"/>
     <select aria-label="Filter stage" bind:value={stageFilter}><option value="all">All stages</option><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted</option><option value="lost">Lost</option></select>
