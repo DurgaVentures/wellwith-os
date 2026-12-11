@@ -2138,9 +2138,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <div class="selected-customer"><div><strong>{customerName}</strong><small>{customerMobile} · CRM lead {appliedCrmLeadNo} · Online</small></div><button type="button" onclick={clearCustomer}>Change</button></div>
   {:else if selectedCustomer}
     <div class="selected-customer"><div><strong>{selectedCustomer.name}</strong><small>{selectedCustomer.mobile} · {selectedCustomer.type.toUpperCase()}{selectedCustomer.gstin ? ` · GSTIN ${selectedCustomer.gstin}` : ''}</small></div><button type="button" onclick={clearCustomer}>Change</button></div>
-  {:else if channel !== 'store' || showCustomerDetails}
+  {:else if channel === 'b2b' || channel === 'online' || showCustomerDetails}
     <div class="manual-customer"><label>Customer name <input bind:value={customerName} placeholder="Walk-in / one-time customer" /></label><label>Customer mobile <input bind:value={customerMobile} placeholder="Optional" inputmode="tel" /></label><label>Alternate mobile <input bind:value={customerAlternateMobile} placeholder="Optional" inputmode="tel" /></label></div>
-    {#if channel === 'store'}<button type="button" class="customer-details-toggle" onclick={() => showCustomerDetails = false}>Hide optional customer details</button>{/if}
+    {#if channel === 'store' || channel === 'exhibition'}<button type="button" class="customer-details-toggle" onclick={() => showCustomerDetails = false}>Hide optional customer details</button>{/if}
   {:else}
     <div class="customer-quick-actions">
       <button type="button" class="customer-details-toggle" onclick={() => showCustomerDetails = true}>＋ Add details</button>
