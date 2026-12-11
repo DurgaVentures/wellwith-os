@@ -29,17 +29,19 @@
       if(!profile.exists() || profile.data().status!=='active' || !canAccessModule(profile.data().role,'announcements')) throw new Error('Your account is not authorised to view announcements.');
       role=profile.data().role as AppRole;
       currentStaffName=String(profile.data().displayName ?? profile.data().name ?? auth.currentUser.email ?? 'Team member');
-      const base=collection(db,'hrRecords');
+      const firestore=db;
+      const currentUser=auth.currentUser;
+      const base=collection(firestore,'hrRecords');
       const q=canManage ? query(base,where('recordType','==','announcement')) : query(base,where('recordType','==','announcement'),where('status','==','published'));
       const snap=await getDocs(q);
       notices=snap.docs.map(d=>({id:d.id,...d.data()} as Notice)).sort((a,b)=>b.expiryDate.localeCompare(a.expiryDate));
       const next: Record<string,Receipt[]> = {};
       await Promise.all(notices.map(async n=>{
         if(canManage){
-          const readSnap=await getDocs(collection(db,'hrRecords',n.id,'announcementReads'));
+          const readSnap=await getDocs(collection(firestore,'hrRecords',n.id,'announcementReads'));
           next[n.id]=readSnap.docs.map(d=>d.data() as Receipt);
         } else {
-          const readSnap=await getDoc(doc(db,'hrRecords',n.id,'announcementReads',auth.currentUser!.uid));
+          const readSnap=await getDoc(doc(firestore,'hrRecords',n.id,'announcementReads',currentUser.uid));
           next[n.id]=readSnap.exists()?[readSnap.data() as Receipt]:[];
         }
       }));
