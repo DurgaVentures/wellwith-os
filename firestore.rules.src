@@ -2325,9 +2325,14 @@ service cloud.firestore {
         || (isAllActiveStaff()
           && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
           && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
-          && resource.data.recordType in ['payrollEntry', 'salaryPayment']
-          && resource.data.get('testMode', false) != true
-          && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId);
+          && (
+            (resource.data.recordType in ['payrollEntry', 'salaryPayment']
+              && resource.data.get('testMode', false) != true
+              && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId)
+            || (resource.data.recordType in ['payrollRun', 'payrollVoid']
+              && resource.data.employeeIds is list
+              && resource.data.employeeIds.hasAny([beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId]))
+          ));
 
       // STAFF SELF-SERVICE LEAVE REQUEST — staff can create only their own request.
       allow create: if isAllActiveStaff()
