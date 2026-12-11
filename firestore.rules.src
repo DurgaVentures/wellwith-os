@@ -1249,40 +1249,26 @@ service cloud.firestore {
     // ==========================================
 
     match /customerReceipts/{receiptId} {
+      function validCustomerReceiptCreate() {
+        let salePath = /databases/$(database)/documents/sales/$(request.resource.data.saleId);
+        let saleAfter = getAfter(salePath).data;
+        let saleBefore = get(salePath).data;
+        return saleAfter.lastReceiptId == receiptId
+          && saleAfter.customerId == request.resource.data.customerId
+          && closeTo(
+            request.resource.data.amount,
+            saleAfter.paidAmount - saleBefore.get('paidAmount', 0)
+          );
+      }
 
       allow read: if isFinanceLeadership();
-
-      
-
       allow create: if isFinanceLeadership()
-
         && request.resource.data.amount is number
         && request.resource.data.amount > 0
         && request.resource.data.saleId is string
         && request.resource.data.customerId is string
         && isCreatedByCaller()
-
-        && existsAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        )
-
-        && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        ).data.lastReceiptId == receiptId
-
-        && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        ).data.customerId == request.resource.data.customerId
-
-        && closeTo(
-          request.resource.data.amount,
-          getAfter(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-          ).data.paidAmount
-          - get(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-          ).data.get('paidAmount', 0)
-        );
+        && validCustomerReceiptCreate();
       allow update, delete: if false;
     }
 
