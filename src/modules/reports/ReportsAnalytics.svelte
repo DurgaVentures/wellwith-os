@@ -219,6 +219,21 @@
       .sort((a,b) => b.netValue-a.netValue);
   });
 
+  const subcategoryPerformance = $derived.by(() => {
+    const categoryByProduct = new Map(products.map(product => [product.id, { category: product.category || 'Uncategorised', subcategory: '' }]));
+    const map = new Map<string, { category: string; subcategory: string; units: number; salesValue: number }>();
+    for (const sale of completedSales) for (const item of sale.items) {
+      const master = categoryByProduct.get(item.productId);
+      const category = item.category || master?.category || 'Uncategorised';
+      const subcategory = item.subcategory || '';
+      if (!subcategory) continue;
+      const key = category + '::' + subcategory;
+      const row = map.get(key) ?? { category, subcategory, units: 0, salesValue: 0 };
+      row.units += item.quantity; row.salesValue += item.lineTotal; map.set(key, row);
+    }
+    return [...map.values()].sort((a,b) => b.salesValue-a.salesValue);
+  });
+
   const productPerformance = $derived.by(() => {
     const map = new Map<string, ProductRow>();
     for (const sale of completedSales) {
@@ -605,6 +620,7 @@
   {:else if activeTab === 'sales'}
     <div class="metric-grid compact-grid"><div class="metric-card"><span>Completed invoices</span><strong>{integer(completedSales.length)}</strong></div><div class="metric-card"><span>Net sales value</span><strong>{money(netSales)}</strong></div><div class="metric-card"><span>Units net of returns</span><strong>{integer(Math.max(0, productPerformance.reduce((sum, x) => sum + x.units, 0)))}</strong></div><div class="metric-card"><span>Average invoice</span><strong>{money(avgInvoice)}</strong></div></div>
     <section class="panel"><div class="panel-title"><div><h2>Sales by category</h2><p>Net sales and units grouped by the category recorded on each invoice line. Older invoices use the current Product Master category where no historical snapshot exists.</p></div></div><div class="table-wrap"><table><thead><tr><th>Category</th><th class="num">Net units</th><th class="num">Gross sales</th><th class="num">Returns</th><th class="num">Net sales</th></tr></thead><tbody>{#each categoryPerformance as row}<tr><td><b>{row.category}</b></td><td class="num">{integer(row.units)}</td><td class="num">{money(row.salesValue)}</td><td class="num">{money(row.returnsValue)}</td><td class="num"><b>{money(row.netValue)}</b></td></tr>{:else}<tr><td colspan="5" class="empty-cell">No category sales in this period.</td></tr>{/each}</tbody></table></div></section>
+    <section class="panel"><div class="panel-title"><div><h2>Sales by subcategory</h2><p>Detailed product mix using the subcategory saved on each invoice line. Older invoices without a subcategory snapshot are excluded from this breakdown.</p></div></div><div class="table-wrap"><table><thead><tr><th>Category</th><th>Subcategory</th><th class="num">Units</th><th class="num">Sales value</th></tr></thead><tbody>{#each subcategoryPerformance as row}<tr><td>{row.category}</td><td><b>{row.subcategory}</b></td><td class="num">{integer(row.units)}</td><td class="num"><b>{money(row.salesValue)}</b></td></tr>{:else}<tr><td colspan="4" class="empty-cell">No subcategory sales recorded in this period.</td></tr>{/each}</tbody></table></div></section>
     <section class="panel"><div class="panel-title"><div><h2>Top products</h2><p>Sales less recorded credit-note quantities and values.</p></div></div><div class="table-wrap"><table><thead><tr><th>Product</th><th>SKU</th><th class="num">Net units</th><th class="num">Gross sales</th><th class="num">Returns</th><th class="num">Net value</th></tr></thead><tbody>
       {#each productPerformance as row (row.productId)}<tr><td><b>{row.name}</b></td><td>{row.sku || '—'}</td><td class="num">{integer(row.units)}</td><td class="num">{money(row.salesValue)}</td><td class="num">{money(row.returnsValue)}</td><td class="num"><b>{money(row.netValue)}</b></td></tr>{:else}<tr><td colspan="6" class="empty-cell">No product sales in this period.</td></tr>{/each}
     </tbody></table></div></section>
