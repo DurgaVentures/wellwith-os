@@ -1751,11 +1751,13 @@ service cloud.firestore {
       }
 
       function supplierPaymentAfter(paymentId) {
-        return getAfter(/databases/$(database)/documents/supplierPayments/$(paymentId)).data;
+        let path = /databases/$(database)/documents/supplierPayments/$(paymentId);
+        return paymentId is string && existsAfter(path) ? getAfter(path).data : {};
       }
 
       function supplierDebitNoteAfter(debitNoteId) {
-        return getAfter(/databases/$(database)/documents/supplierDebitNotes/$(debitNoteId)).data;
+        let path = /databases/$(database)/documents/supplierDebitNotes/$(debitNoteId);
+        return debitNoteId is string && existsAfter(path) ? getAfter(path).data : {};
       }
 
       function validSupplierPaymentUpdate() {
@@ -1773,7 +1775,6 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastPaymentId is string
           && isUpdatedByCaller()
-          && existsAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId))
           && payment.purchaseInvoiceId == purchaseId
           && payment.supplierId == resource.data.supplierId
           && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.paidAmount);
@@ -1794,7 +1795,6 @@ service cloud.firestore {
           && request.resource.data.lastDebitNoteId is string
           && request.resource.data.lastPurchaseReturnId is string
           && isUpdatedByCaller()
-          && existsAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId))
           && debitNote.purchaseInvoiceId == purchaseId
           && debitNote.purchaseReturnId == request.resource.data.lastPurchaseReturnId
           && closeTo(debitNote.totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
