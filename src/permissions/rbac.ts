@@ -20,7 +20,7 @@ export type ModuleKey =
   | 'dashboard' | 'pos' | 'sales' | 'exhibitionAnalytics' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
   | 'customerLedger' | 'supplierMaster' | 'supplierLedger' | 'returns' | 'products' | 'crm' | 'books'
   | 'inventory' | 'fulfilment' | 'purchases' | 'purchaseOrders' | 'salesReturns' | 'expenses' | 'expensesMaster' | 'hr'
-  | 'marketing' | 'reports' | 'settings' | 'admin' | 'exhibition' | 'wallet' | 'staffAttendance' | 'leaveRequests' | 'lunchAdmin' | 'attendanceCorrections' | 'attendancePeriodReview' | 'shiftSchedules' | 'shiftAttendanceReview';
+  | 'marketing' | 'reports' | 'settings' | 'admin' | 'exhibition' | 'wallet' | 'staffAttendance' | 'leaveRequests' | 'lunchAdmin' | 'attendanceCorrections' | 'attendancePeriodReview' | 'shiftSchedules' | 'shiftAttendanceReview' | 'payslips';
 
 export const ROLE_LABELS: Record<AppRole, string> = {
   super_admin: 'Super Admin',
@@ -49,17 +49,17 @@ export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
 };
 
 const allBusinessModules: ModuleKey[] = [
-  'dashboard', 'staffAttendance', 'leaveRequests', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+  'dashboard', 'staffAttendance', 'payslips', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
   'customerLedger', 'supplierMaster', 'supplierLedger', 'crm', 'products', 'inventory',
   'purchases', 'purchaseOrders', 'returns', 'fulfilment', 'books', 'gstReports', 'expenses', 'expensesMaster', 'hr',
   'marketing', 'reports', 'settings', 'exhibition'
 ];
 
 const roleModules: Record<AppRole, readonly ModuleKey[]> = {
-  super_admin: [...allBusinessModules, 'admin', 'wallet', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
-  owner: [...allBusinessModules, 'wallet', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
+  super_admin: [...allBusinessModules, 'admin', 'wallet', 'payslips', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
+  owner: [...allBusinessModules, 'wallet', 'payslips', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
   manager: [
-    'dashboard', 'staffAttendance', 'leaveRequests', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+    'dashboard', 'staffAttendance', 'payslips', 'leaveRequests', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
     'customerLedger', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
     'fulfilment', 'expenses', 'expensesMaster', 'marketing', 'reports', 'crm', 'exhibition', 'wallet'
   ],
