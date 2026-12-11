@@ -34,7 +34,6 @@
     leaveRequests: () => import('../modules/hr/LeaveManagement.svelte'),
     holidayCalendar: () => import('../modules/hr/HolidayCalendar.svelte'),
     announcements: () => import('../modules/hr/Announcements.svelte'),
-    announcements: () => import('../modules/hr/Announcements.svelte'),
     lunchAdmin: () => import('../modules/hr/LunchAdministration.svelte'),
     attendanceCorrections: () => import('../modules/hr/AttendanceCorrections.svelte'),
     attendancePeriodReview: () => import('../modules/hr/AttendancePeriodReview.svelte'),
