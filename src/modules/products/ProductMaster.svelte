@@ -129,7 +129,7 @@
       piecesPerPack: product.piecesPerPack ?? 0, piecePrice: product.piecePrice ?? 0
     };
     customCategory = '';
-    useCustomCategory = !standardCategories.includes(product.category);
+    useCustomCategory = false;
     notice = '';
     error = '';
     showForm = true;
