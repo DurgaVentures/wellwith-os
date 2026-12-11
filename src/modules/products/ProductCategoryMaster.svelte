@@ -1,0 +1,105 @@
+<script lang="ts">
+  import { canAccessModule } from '../../permissions/rbac';
+  import { observeComponentAuth } from '../../services/firebase/componentAuth';
+  import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
+  import { auth, db } from '../../services/firebase/client';
+
+  type Category = { id: string; name: string; productCount: number };
+  let categories = $state<Category[]>([]);
+  let loading = $state(true);
+  let saving = $state(false);
+  let authorized = $state(false);
+  let error = $state('');
+  let notice = $state('');
+  let name = $state('');
+  let editingId = $state<string | null>(null);
+  let search = $state('');
+
+  async function load() {
+    loading = true; error = '';
+    if (!db || !auth?.currentUser) { loading = false; error = 'Sign in to manage product categories.'; return; }
+    try {
+      const profile = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      authorized = profile.exists() && profile.data().status === 'active' && canAccessModule(profile.data().role, 'productCategories');
+      if (!authorized) throw new Error('Your role does not have permission to manage product categories.');
+      const [catSnap, productSnap] = await Promise.all([getDocs(collection(db, 'productCategories')), getDocs(collection(db, 'products'))]);
+      const counts = new Map<string, {name:string,count:number}>();
+      productSnap.docs.forEach(d => { const n = String(d.data().category ?? '').trim(); if (n) { const key=n.toLowerCase(); const item=counts.get(key) ?? {name:n,count:0}; item.count++; counts.set(key,item); } });
+      const stored = catSnap.docs.map(d => ({ id:d.id, name:String(d.data().name ?? ''), productCount:counts.get(String(d.data().name ?? '').toLowerCase())?.count ?? 0 }));
+      const known = new Set(stored.map(c => c.name.toLowerCase()));
+      const legacy = [...counts.entries()].filter(([key]) => !known.has(key)).map(([key,v]) => ({id:key.replace(/[^a-z0-9]+/g,'-'),name:v.name,productCount:v.count}));
+      categories = [...stored,...legacy].sort((a,b)=>a.name.localeCompare(b.name));
+    } catch(e) { error = e instanceof Error ? e.message : 'Unable to load categories.'; }
+    finally { loading = false; }
+  }
+  function reset() { name=''; editingId=null; error=''; }
+  function edit(c:Category) { editingId=c.id; name=c.name; error=''; notice=''; }
+  async function save() {
+    if (!db || !auth?.currentUser || !authorized) return;
+    const clean=name.trim();
+    if (!clean) { error='Enter a category name.'; return; }
+    if (categories.some(c=>c.name.toLowerCase()===clean.toLowerCase()&&c.id!==editingId)) { error='A category with this name already exists.'; return; }
+    saving=true; error=''; notice='';
+    try {
+      const newId=clean.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+      if (editingId) {
+        const old=categories.find(c=>c.id===editingId);
+        if (!old) throw new Error('Category not found. Refresh and try again.');
+        const snap=await getDocs(collection(db,'products'));
+        const matches=snap.docs.filter(d=>String(d.data().category??'').toLowerCase()===old.name.toLowerCase());
+        for(let i=0;i<matches.length;i+=400) {
+          const batch=writeBatch(db);
+          matches.slice(i,i+400).forEach(d=>batch.update(d.ref,{category:clean,updatedAt:serverTimestamp(),updatedBy:auth.currentUser!.uid}));
+          await batch.commit();
+        }
+        const existing=await getDoc(doc(db,'productCategories',editingId));
+        if (existing.exists() && editingId!==newId) await deleteDoc(doc(db,'productCategories',editingId));
+        await updateDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid}).catch(async()=>{
+          await addDoc(collection(db,'productCategories'),{name:clean,normalizedName:clean.toLowerCase(),createdAt:serverTimestamp(),createdBy:auth.currentUser!.uid});
+        });
+        notice=`Category renamed to ${clean}. ${matches.length} product(s) updated.`;
+      } else {
+        await addDoc(collection(db,'productCategories'),{name:clean,normalizedName:clean.toLowerCase(),createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
+        notice='Category added.';
+      }
+      reset(); await load();
+    } catch(e) { error=e instanceof Error?e.message:'Could not save category.'; }
+    finally { saving=false; }
+  }
+  async function remove(c:Category) {
+    if (!db || !authorized) return;
+    if (c.productCount>0) { error=`Cannot delete “${c.name}”: it is assigned to ${c.productCount} product(s). Reassign those products first.`; return; }
+    if (!confirm(`Delete category “${c.name}”? This cannot be undone.`)) return;
+    error=''; notice='';
+    try { const ref=doc(db,'productCategories',c.id); const snap=await getDoc(ref); if(snap.exists()) await deleteDoc(ref); notice=`${c.name} deleted.`; await load(); }
+    catch(e) { error=e instanceof Error?e.message:'Could not delete category.'; }
+  }
+  const filtered=$derived(categories.filter(c=>c.name.toLowerCase().includes(search.trim().toLowerCase())));
+  if(auth) observeComponentAuth(auth,()=>{void load();}); else {loading=false;error='Firebase Authentication is not configured.';}
+</script>
+
+<div class="category-page">
+  <div class="page-heading"><div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Product Category Master</h1><p class="muted">Manage the categories used across Product Master, POS and sales reports.</p></div></div>
+  {#if error}<div class="message error-message" role="alert">{error}</div>{/if}
+  {#if notice}<div class="message success-message" role="status">{notice}</div>{/if}
+  <div class="category-layout">
+    <section class="panel category-editor">
+      <div class="section-heading"><span class="section-icon">◇</span><div><h2>{editingId?'Edit category':'Add category'}</h2><p>{editingId?'Renaming updates products assigned to this category.':'Create a reusable product category.'}</p></div></div>
+      <label for="category-name">Category name</label><input id="category-name" bind:value={name} maxlength="60" placeholder="e.g. Hair Care" onkeydown={e=>{if(e.key==='Enter')save();}} />
+      <div class="editor-actions">{#if editingId}<button class="secondary-action" onclick={reset}>Cancel</button>{/if}<button class="primary-action" onclick={save} disabled={saving||!authorized}>{saving?'Saving…':editingId?'Save changes':'＋ Add category'}</button></div>
+      <div class="editor-note"><strong>Safe category deletion</strong><span>A category assigned to products cannot be deleted. Reassign products first to protect your catalogue and reports.</span></div>
+    </section>
+    <section class="panel category-list">
+      <div class="list-heading"><div><h2>Categories</h2><p>{categories.length} categories in your catalogue</p></div><button class="secondary-action" onclick={load}>Refresh</button></div>
+      <input class="category-search" bind:value={search} placeholder="Search categories…" />
+      {#if loading}<div class="empty-state">Loading categories…</div>{:else if filtered.length===0}<div class="empty-state">No categories found.</div>{:else}
+        <div class="category-items">{#each filtered as c(c.id)}<article class="category-item"><div class="category-symbol">◇</div><div class="category-info"><strong>{c.name}</strong><span>{c.productCount} product{c.productCount===1?'':'s'} assigned</span></div><div class="category-actions"><button onclick={()=>edit(c)}>Edit</button><button class="delete-action" onclick={()=>remove(c)} disabled={c.productCount>0} title={c.productCount>0?'Reassign products before deleting':'Delete category'}>Delete</button></div></article>{/each}</div>
+      {/if}
+    </section>
+  </div>
+</div>
+
+<style>
+.category-page{max-width:1100px;margin:0 auto}.category-layout{display:grid;grid-template-columns:minmax(260px,.8fr) minmax(0,1.5fr);gap:16px;align-items:start}.category-editor,.category-list{padding:20px}.section-heading,.list-heading{display:flex;align-items:center;gap:12px}.section-heading{margin-bottom:20px}.section-icon,.category-symbol{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:#edf4ef;color:#315d45;font-size:20px;flex:0 0 40px}.section-heading h2,.list-heading h2{margin:0;color:#203027;font-size:16px}.section-heading p,.list-heading p{margin:4px 0 0;color:var(--muted);font-size:11px;line-height:1.5}.category-editor label{display:block;margin-bottom:7px;color:#52645a;font-size:12px;font-weight:700}.category-editor input,.category-search{box-sizing:border-box;width:100%;min-width:0;border:1px solid var(--line);border-radius:10px;padding:12px;background:#fff;color:#203027;font:inherit;font-size:13px}.editor-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.primary-action,.secondary-action{border:0;border-radius:9px;padding:11px 15px;font-size:12px;font-weight:700;cursor:pointer}.primary-action{background:#315d45;color:#fff}.secondary-action{background:#eef3ef;color:#315d45}.primary-action:disabled,.category-actions button:disabled{opacity:.45;cursor:not-allowed}.editor-note{display:grid;gap:5px;margin-top:22px;padding:13px;border-radius:10px;background:#f5f7f4;color:#65746b;font-size:11px;line-height:1.5}.editor-note strong{color:#315d45}.list-heading{justify-content:space-between;margin-bottom:14px}.category-search{margin-bottom:12px}.category-items{display:grid}.category-item{display:flex;align-items:center;gap:11px;padding:13px 0;border-bottom:1px solid #edf0ed}.category-item:last-child{border-bottom:0}.category-info{display:grid;gap:4px;min-width:0;flex:1}.category-info strong{color:#203027;font-size:13px;overflow-wrap:anywhere}.category-info span{color:var(--muted);font-size:11px}.category-actions{display:flex;gap:8px}.category-actions button{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fff;color:#315d45;font-size:11px;font-weight:700}.category-actions .delete-action{color:#a43e2e}.empty-state{padding:30px 10px;text-align:center;color:var(--muted);font-size:12px}.message{margin:12px 0;padding:11px 13px;border-radius:9px;font-size:12px}.error-message{background:#fff0ed;color:#a43e2e}.success-message{background:#eaf5ee;color:#23633e}
+@media(max-width:700px){.category-layout{grid-template-columns:1fr;gap:12px}.category-editor,.category-list{padding:15px}.category-item{gap:9px}.category-actions{gap:5px}.category-actions button{padding:8px}.category-editor .primary-action{min-height:42px}}
+</style>
