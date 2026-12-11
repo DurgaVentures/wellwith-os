@@ -2043,6 +2043,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     </div>
     {#if !editingExistingInvoice}
       <div class="next-invoice-preview" aria-live="polite">
+        <label class="pos-sale-date-compact">Sale date
+          <input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={today} />
+        </label>
         <span>Next bill number</span>
         <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
         <small>{invoicePreviewError || 'Preview only · number is confirmed when the bill is saved'}</small>
@@ -2506,32 +2509,6 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <div class="invoice-edit-mode-banner">
           <strong>Updating original invoice {invoiceEditSale?.invoiceNo}</strong>
           <span>No new invoice will be created and the original invoice number/sequence will not change.</span>
-        </div>
-      {/if}
-      {#if !editingExistingInvoice}
-        <div class="checkout-payment-card sale-date-card">
-          <div class="sale-date-quick-picks">
-            <span>Actual sale date</span>
-            <div class="sale-date-quick-buttons">
-              <button type="button" class:active={selectedSaleDate === today} onclick={() => selectSaleDateOffset(0)}>Today</button>
-              <button type="button" class:active={selectedSaleDate === (() => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); })()} onclick={() => selectSaleDateOffset(1)}>Yesterday</button>
-              <button type="button" class:active={selectedSaleDate === (() => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - 2); return d.toISOString().slice(0, 10); })()} onclick={() => selectSaleDateOffset(2)}>2 days ago</button>
-              <button type="button" class:active={selectedSaleDate === (() => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - 7); return d.toISOString().slice(0, 10); })()} onclick={() => selectSaleDateOffset(7)}>7 days ago</button>
-            </div>
-          </div>
-          <label class="cart-payment-select">Choose another date
-            <input type="date" bind:value={selectedSaleDate} min={earliestBackdate} max={today} />
-          </label>
-          <div class="checkout-payment-status">
-            <strong>Invoice generated today</strong>
-            <span>The invoice number and creation timestamp are assigned now. Selecting an earlier sale date does not change or reuse the invoice sequence.</span>
-          </div>
-          {#if selectedSaleDate < today}
-            <label class="invoice-edit-reason">Reason for backdated billing (optional)
-              <textarea bind:value={saleDateReason} rows="2" maxlength="500" placeholder="Example: Yesterday's sale could not be billed due to heavy customer rush."></textarea>
-              <small>Optional. Backdating is limited to the last 30 days.</small>
-            </label>
-          {/if}
         </div>
       {/if}
       <div class="checkout-lines">
