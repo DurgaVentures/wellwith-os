@@ -298,9 +298,9 @@
   {:else if filtered.length === 0}
     <div class="empty-state"><strong>{products.length === 0 ? 'No products yet' : 'No matching products'}</strong><span>{products.length === 0 ? 'Add your first product to establish the product catalogue.' : 'Change your search or category filter.'}</span></div>
   {:else}
-    <div class="table-scroll">
+    <div class="table-scroll desktop-products">
       <table class="products-table">
-        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Subcategory</th><th>Purchase</th><th>Retail</th><th>B2B</th><th>Online</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Subcategory</th><th>Purchase</th><th>Retail</th><th>B2B</th><th>Online</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>
           {#each filtered as product (product.id)}
             <tr>
@@ -313,6 +313,28 @@
           {/each}
         </tbody>
       </table>
+    </div>
+    <div class="mobile-products">
+      {#each filtered as product (product.id)}
+        <article class="product-card">
+          <div class="mobile-card-heading">
+            <div class="mobile-product-identity"><strong>{product.name}</strong><span>{product.sku}</span></div>
+            <span class:inactive={product.status === 'inactive'} class="status-pill">{product.status}</span>
+          </div>
+          <div class="mobile-category">{product.category}{product.subcategory ? ` · ${product.subcategory}` : ''}</div>
+          <div class="mobile-meta">{product.hsnCode ? `HSN ${product.hsnCode} · ` : ''}GST {product.gstRate}%</div>
+          <div class="mobile-prices">
+            <div><span>Purchase</span><strong>₹{product.purchaseCost.toFixed(2)}</strong></div>
+            <div><span>Retail / Store</span><strong>₹{product.retailPrice.toFixed(2)}</strong></div>
+            <div><span>B2B</span><strong>₹{product.b2bPrice.toFixed(2)}</strong></div>
+            <div><span>Online / D2C</span><strong>₹{product.onlinePrice.toFixed(2)}</strong></div>
+          </div>
+          <div class="mobile-card-actions">
+            <button class="mobile-edit" onclick={() => openEdit(product)}>Edit product</button>
+            <button class="mobile-status-action" onclick={() => toggleStatus(product)}>{product.status === 'active' ? 'Disable' : 'Activate'}</button>
+          </div>
+        </article>
+      {/each}
     </div>
   {/if}
   <div class="table-footer">Showing {filtered.length} of {products.length} products · Firestore-backed</div>
@@ -358,5 +380,34 @@
   .row-actions button { border:0; background:transparent; color:#315d45; font-weight:700; cursor:pointer; font-size:11px; }
   .table-footer { color:var(--muted); font-size:10px; padding-top:12px; border-top:1px solid #edf0ed; margin-top:8px; }
   @media(max-width:850px) { .product-form-grid,.price-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .product-toolbar { grid-template-columns:1fr 150px; } .product-toolbar button { grid-column:1/-1; } }
-  @media(max-width:560px) { .product-heading { align-items:flex-start; flex-direction:column; } .product-summary { gap:7px; } .product-summary div { padding:10px; } .product-form-grid,.price-grid,.product-toolbar { grid-template-columns:1fr; } .product-toolbar button { grid-column:auto; } }
+  .mobile-products { display:none; }
+  @media(max-width:560px) {
+    .product-heading { align-items:flex-start; flex-direction:row; flex-wrap:wrap; gap:12px; }
+    .product-heading > div { min-width:0; flex:1 1 100%; }
+    .product-heading .primary-action { width:100%; min-height:44px; }
+    .product-summary { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+    .product-summary div { padding:10px 12px; }
+    .product-summary div:first-child { grid-column:1/-1; }
+    .product-summary strong { font-size:20px; }
+    .product-form-grid,.price-grid,.product-toolbar { grid-template-columns:1fr; }
+    .product-toolbar button { grid-column:auto; min-height:42px; }
+    .desktop-products { display:none; }
+    .mobile-products { display:grid; gap:11px; }
+    .product-card { min-width:0; border:1px solid var(--line); border-radius:12px; padding:13px; background:#fff; }
+    .mobile-card-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
+    .mobile-product-identity { min-width:0; display:grid; gap:4px; }
+    .mobile-product-identity strong { color:#203027; font-size:14px; line-height:1.35; overflow-wrap:anywhere; }
+    .mobile-product-identity span,.mobile-meta { color:var(--muted); font-size:11px; }
+    .mobile-category { color:#315d45; font-size:12px; font-weight:700; margin-top:10px; overflow-wrap:anywhere; }
+    .mobile-meta { margin-top:4px; }
+    .mobile-prices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; margin-top:13px; padding:11px 0; border-top:1px solid #edf0ed; border-bottom:1px solid #edf0ed; }
+    .mobile-prices div { min-width:0; display:grid; gap:4px; }
+    .mobile-prices span { color:var(--muted); font-size:10px; }
+    .mobile-prices strong { color:#203027; font-size:13px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+    .mobile-card-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:11px; }
+    .mobile-card-actions button { min-height:40px; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer; }
+    .mobile-edit { border:0; background:#315d45; color:#fff; }
+    .mobile-status-action { border:1px solid var(--line); background:#fff; color:#315d45; }
+    .table-footer { line-height:1.5; }
+  }
 </style>
