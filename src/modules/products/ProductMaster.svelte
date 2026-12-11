@@ -247,9 +247,10 @@
 {#if notice}<div class="message success-message">{notice}</div>{/if}
 
 {#if showForm}
-  <section class="panel product-form-panel">
-    <div class="panel-title"><div><h2>{editingId ? 'Edit product' : 'New product'}</h2><p>Required fields are marked *</p></div><button class="text-button" onclick={() => showForm = false}>Close</button></div>
-    <div class="product-form-grid">
+  <div class="product-form-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) showForm = false; }}>
+  <section class="panel product-form-panel" role="dialog" aria-modal="true" aria-labelledby="product-form-title">
+    <div class="panel-title"><div><p class="form-kicker">PRODUCT CATALOGUE</p><h2 id="product-form-title">{editingId ? 'Edit product' : 'Add new product'}</h2><p>Update product details, pricing and inventory settings.</p></div><button class="text-button" onclick={() => showForm = false}>Close</button></div>
+    <div class="form-section"><div class="form-section-heading"><span class="section-number">01</span><div><h3>Product details</h3><p>Identity, category and tax information</p></div></div><div class="product-form-grid">
       <label><span>SKU *</span><input bind:value={form.sku} placeholder="e.g. WWSB300" /></label>
       <label><span>Product name *</span><input bind:value={form.name} placeholder="Product name" /></label>
       <label><span>Category *</span><select bind:value={form.category} onchange={() => { useCustomCategory = form.category === '__custom__'; }}><option value="Juice & Pulp">Juice & Pulp</option><option value="Oils">Oils</option><option value="Capsules">Capsules</option><option value="Gummies">Gummies</option><option value="Tea & Infusions">Tea & Infusions</option><option value="Foods & Spreads">Foods & Spreads</option><option value="Dried Fruits & Berries">Dried Fruits & Berries</option><option value="Powders">Powders</option><option value="Grains & Rice">Grains & Rice</option><option value="Other">Other</option>{#each categories.filter(c => !standardCategories.includes(c)) as category}<option value={category}>{category}</option>{/each}<option value="__custom__">＋ Add new category</option></select></label>
@@ -261,27 +262,27 @@
       <label><span>Unit</span><input bind:value={form.unit} placeholder="pcs, bottle, box" /></label>
       <label><span>Product image URL</span><input type="url" bind:value={form.imageUrl} placeholder="https://…" /></label>
       <label><span>Description</span><input bind:value={form.description} placeholder="Short product description" /></label>
-    </div>
-    <h3 class="price-section-title">Cost and selling prices (₹)</h3>
+    </div></div>
+    <div class="form-section"><div class="form-section-heading"><span class="section-number">02</span><div><h3>Pricing</h3><p>Purchase cost and channel selling prices</p></div></div>
     <div class="product-form-grid price-grid">
       <label><span>Purchase cost</span><input type="number" min="0" step="0.01" bind:value={form.purchaseCost} /></label>
       <label><span>Retail / Store</span><input type="number" min="0" step="0.01" bind:value={form.retailPrice} /></label>
       <label><span>B2B</span><input type="number" min="0" step="0.01" bind:value={form.b2bPrice} /></label>
       <label><span>Online / D2C</span><input type="number" min="0" step="0.01" bind:value={form.onlinePrice} /></label>
     </div>
-    <h3 class="price-section-title">Individual piece selling (optional)</h3>
+    <h4 class="price-section-title">Individual piece selling (optional)</h4>
     <div class="product-form-grid price-grid">
       <label><span>Pieces in one pack (0 = disabled)</span><input type="number" min="0" step="1" bind:value={form.piecesPerPack} /></label>
       <label><span>Selling price per piece (₹)</span><input type="number" min="0" step="0.01" bind:value={form.piecePrice} /></label>
     </div>
-    <p class="form-hint">Enable this only for products that can be opened and sold individually. Stock is deducted as a fraction of the pack quantity.</p>
-    <h3 class="price-section-title">Inventory controls</h3>
+    <p class="form-hint">Use this only when a pack can also be sold as individual pieces.</p></div>
+    <div class="form-section"><div class="form-section-heading"><span class="section-number">03</span><div><h3>Inventory controls</h3><p>Set stock alerts and tracking preferences</p></div></div>
     <div class="product-form-grid price-grid">
       <label><span>Reorder level (units)</span><input type="number" min="0" step="1" bind:value={form.reorderLevel} /></label>
       <label class="toggle-field"><span><input type="checkbox" bind:checked={form.batchTracking} /> Track batches</span></label>
       <label class="toggle-field"><span><input type="checkbox" bind:checked={form.expiryTracking} /> Track expiry dates</span></label>
     </div>
-    <p class="form-hint">Batch numbers, manufacturing dates, expiry dates and stock quantities will be recorded in Inventory, not in this product record.</p>
+    <p class="form-hint">Batch numbers, expiry dates and stock quantities are managed in Inventory.</p></div>
     <div class="form-actions"><button class="secondary-action" onclick={() => showForm = false}>Cancel</button><button class="primary-action" onclick={saveProduct} disabled={saving}>{saving ? 'Saving…' : editingId ? 'Save changes' : 'Create product'}</button></div>
   </section>
 {/if}
@@ -355,7 +356,24 @@
   .message { padding:11px 13px; border-radius:8px; font-size:12px; margin:10px 0; }
   .error-message { background:#fff0ed; color:#a43e2e; }
   .success-message { background:#eaf5ee; color:#23633e; }
-  .product-form-panel,.product-list-panel { margin-top:14px; }
+  .product-list-panel { margin-top:14px; }
+  .product-form-overlay { position:fixed; inset:0; z-index:3000; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(18,31,23,.48); backdrop-filter:blur(5px); }
+  .product-form-panel { width:min(900px,100%); max-height:min(90vh,900px); overflow:auto; overscroll-behavior:contain; padding:0; border:1px solid rgba(255,255,255,.75); border-radius:20px; box-shadow:0 24px 80px rgba(12,28,18,.24); background:#fbfcfa; }
+  .product-form-panel > .panel-title { position:sticky; top:0; z-index:2; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:22px 26px 18px; margin:0; background:rgba(255,255,255,.96); border-bottom:1px solid #e9eee9; backdrop-filter:blur(12px); }
+  .product-form-panel > .panel-title h2 { margin:3px 0 5px; color:#203027; font-size:22px; letter-spacing:-.4px; }
+  .product-form-panel > .panel-title p { margin:0; color:var(--muted); font-size:12px; }
+  .product-form-panel .form-kicker { color:#47745a!important; font-size:9px!important; font-weight:800; letter-spacing:1.3px; }
+  .product-form-panel > .panel-title .text-button { min-width:68px; min-height:40px; border:1px solid var(--line); border-radius:9px; background:#fff; font-weight:700; }
+  .form-section { margin:18px 22px; padding:18px; border:1px solid #e8ede8; border-radius:14px; background:#fff; }
+  .form-section-heading { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+  .section-number { display:grid; place-items:center; width:34px; height:34px; flex:0 0 34px; border-radius:10px; background:#edf4ef; color:#315d45; font-size:12px; font-weight:800; }
+  .form-section-heading h3 { margin:0; color:#203027; font-size:14px; }
+  .form-section-heading p { margin:3px 0 0; color:var(--muted); font-size:11px; }
+  .form-section .product-form-grid { margin-top:0; }
+  .form-section .price-section-title { margin-top:17px; }
+  .form-section h4.price-section-title { font-size:12px; }
+  .product-form-panel .form-actions { position:sticky; bottom:0; z-index:2; padding:14px 22px; margin:0; border-top:1px solid #e8ede8; background:rgba(255,255,255,.97); backdrop-filter:blur(12px); }
+  .product-form-panel .form-actions button { min-width:120px; min-height:44px; border-radius:10px; }
   .product-form-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:14px; }
   .product-form-grid label { display:grid; gap:6px; font-size:11px; color:var(--muted); }
   .product-form-grid input,.product-form-grid select,.product-toolbar input,.product-toolbar select { min-width:0; width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:8px; padding:10px 11px; background:#fff; color:#203027; font:inherit; font-size:12px; }
@@ -382,6 +400,13 @@
   @media(max-width:850px) { .product-form-grid,.price-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .product-toolbar { grid-template-columns:1fr 150px; } .product-toolbar button { grid-column:1/-1; } }
   .mobile-products { display:none; }
   @media(max-width:560px) {
+    .product-form-overlay { inset:0 0 76px; align-items:stretch; padding:0; background:rgba(18,31,23,.42); }
+    .product-form-panel { width:100%; max-height:100%; height:100%; border:0; border-radius:0; box-shadow:none; }
+    .product-form-panel > .panel-title { padding:16px 17px 14px; }
+    .product-form-panel > .panel-title h2 { font-size:19px; }
+    .form-section { margin:12px; padding:14px; border-radius:12px; }
+    .product-form-panel .form-actions { padding:12px 14px; padding-bottom:calc(12px + env(safe-area-inset-bottom)); gap:9px; }
+    .product-form-panel .form-actions button { flex:1; min-width:0; }
     .product-heading { align-items:flex-start; flex-direction:row; flex-wrap:wrap; gap:12px; }
     .product-heading > div { min-width:0; flex:1 1 100%; }
     .product-heading .primary-action { width:100%; min-height:44px; }
