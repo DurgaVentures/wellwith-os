@@ -118,6 +118,12 @@ service cloud.firestore {
         function beforeDocLeads(id) {
           return get(/databases/$(database)/documents/leads/$(id)).data;
         }
+
+        function canReadAssignedLeadRecord(leadId) {
+          return isManagementMarketing()
+            || (isTelecaller()
+              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
+        }
     
         function isTelecaller() { return hasAnyRole(['telecaller']); }
     
@@ -392,12 +398,8 @@ service cloud.firestore {
     
 
 
-      function stockMovementAfter() {
-        return afterDocInventoryMovements(request.resource.data.lastMovementId);
-      }
-      function stockSaleAfter() {
-        return afterDocSales(request.resource.data.lastSaleId);
-      }
+
+
 
       allow read: if isAllActiveStaff();
       allow create: if isInventoryLeadership()
@@ -411,15 +413,15 @@ service cloud.firestore {
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
         && request.resource.data.lastMovementId is string
-                && stockMovementAfter().batchId == batchId
-        && stockMovementAfter().createdBy == request.auth.uid
+                && movementAfter().batchId == batchId
+        && movementAfter().createdBy == request.auth.uid
         && (
           (isInventoryLeadership()
-            && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment'])
-          || (stockMovementAfter().type == 'sales_out'
+            && movementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment'])
+          || (movementAfter().type == 'sales_out'
             && request.resource.data.lastSaleId is string
-                        && stockSaleAfter().invoiceNo == stockMovementAfter().referenceNo
-            && stockSaleAfter().createdBy == request.auth.uid)
+                        && saleAfter().invoiceNo == movementAfter().referenceNo
+            && saleAfter().createdBy == request.auth.uid)
           || validInvoiceDeleteReversalBatch(batchId, resource.data.remainingQty, request.resource.data.remainingQty, request.resource.data.status)
         );
       allow delete: if false;
@@ -3475,13 +3477,9 @@ service cloud.firestore {
       }
 
       match /internalNotes/{noteId} {
-        function canReadInternalLeadNote() {
-          return isManagementMarketing()
-            || (isTelecaller()
-              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
-        allow read: if canReadInternalLeadNote();
-        allow create: if canReadInternalLeadNote()
+
+        allow read: if canReadAssignedLeadRecord(leadId);
+        allow create: if canReadAssignedLeadRecord(leadId)
           && request.resource.data.text is string
           && request.resource.data.text.size() >= 2
           && request.resource.data.text.size() <= 1500
@@ -3492,15 +3490,11 @@ service cloud.firestore {
       }
 
       match /communications/{communicationId} {
-        function canReadLeadCommunication() {
-          return isManagementMarketing()
-            || (isTelecaller()
-              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
-        allow read: if canReadLeadCommunication();
+
+        allow read: if canReadAssignedLeadRecord(leadId);
         // Manual WhatsApp activity only. These records are immutable and do not
         // represent provider-confirmed delivery or read receipts.
-        allow create: if canReadLeadCommunication()
+        allow create: if canReadAssignedLeadRecord(leadId)
           && request.resource.data.channel == 'whatsapp'
           && request.resource.data.eventType in ['prepared', 'sent_manual', 'customer_replied']
           && request.resource.data.message is string
@@ -3513,11 +3507,9 @@ service cloud.firestore {
       }
 
       match /activities/{activityId} {
-        function canReadLeadActivity() {
-          return isManagementMarketing() || (isTelecaller() && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
-        allow read: if canReadLeadActivity();
-        allow create: if canReadLeadActivity()
+
+        allow read: if canReadAssignedLeadRecord(leadId);
+        allow create: if canReadAssignedLeadRecord(leadId)
           && request.resource.data.type == 'call'
           && request.resource.data.outcome in ['answered', 'no_answer', 'busy', 'switched_off', 'interested', 'not_interested', 'callback']
           && request.resource.data.notes is string
