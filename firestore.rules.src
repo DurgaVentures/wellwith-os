@@ -1902,7 +1902,7 @@ service cloud.firestore {
       function receiptMatchesProgress(receiptId, progressId) {
         let path = /databases/$(database)/documents/purchaseGoodsReceipts/$(receiptId);
         let receipt = existsAfter(path) ? getAfter(path).data : {};
-        return existsAfter(path) && receipt.progressId == progressId;
+        return receipt.progressId == progressId;
       }
 
       allow read: if isInventoryAccountsLeadership();
