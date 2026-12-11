@@ -312,7 +312,7 @@ service cloud.firestore {
         );
 
       // Profiles are deactivated, never deleted.
-      allow delete: if false;
+
     }
 
     // ==========================================
@@ -369,7 +369,6 @@ service cloud.firestore {
           )
         );
 
-      allow update, delete: if false;
     }
 
     // ==========================================
@@ -379,7 +378,7 @@ service cloud.firestore {
     match /products/{productId} {
       allow read: if isAllActiveStaff();
       allow create, update: if isInventoryLeadership();
-      allow delete: if false;
+
     }
 
     // ==========================================
@@ -433,7 +432,7 @@ service cloud.firestore {
             && stockSaleAfter().createdBy == request.auth.uid)
           || validInvoiceDeleteReversalBatch(batchId, resource.data.remainingQty, request.resource.data.remainingQty, request.resource.data.status)
         );
-      allow delete: if false;
+
     }
 
     // ==========================================
@@ -593,7 +592,6 @@ service cloud.firestore {
           || validInvoiceDeleteReversalBatch(batchId, resource.data.remainingQty, request.resource.data.remainingQty, request.resource.data.status)
         );
 
-      allow delete: if false;
     }
 
     // ==========================================
@@ -619,7 +617,7 @@ service cloud.firestore {
         && request.resource.data.status in ['draft','submitted']
         && resource.data.createdBy == request.auth.uid
       );
-      allow delete: if false;
+
     }
 
     // ==========================================
@@ -656,7 +654,7 @@ service cloud.firestore {
           || request.resource.data.type == 'sales_out'
           || (isAccounts() && request.resource.data.type == 'customer_return_quarantine')
           || validInvoiceDeleteReversalMovement(movementId));
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -694,7 +692,7 @@ service cloud.firestore {
       // Only management can edit customer-master identity and profile fields.
       // All active staff may append the tightly-scoped POS purchase metadata above.
       allow update: if isManagementTeam() || validCashierPosPurchaseUpdate();
-      allow delete: if false;
+
     }
 
     // Exhibition events are configured before the event by management. Staff can only read active/history records.
@@ -714,7 +712,7 @@ service cloud.firestore {
         && request.resource.data.get('dailySalesTarget', 0) is number
         && request.resource.data.get('dailySalesTarget', 0) >= 0
         && request.resource.data.get('dailySalesTarget', 0) <= 100000000;
-      allow delete: if false;
+
     }
 
     // Exhibition visitor captures are append-only acquisition records.
@@ -730,7 +728,7 @@ service cloud.firestore {
         && request.resource.data.exhibitionName is string
         && request.resource.data.exhibitionName.size() > 0
         && request.resource.data.whatsappConsent is bool;
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -878,7 +876,6 @@ service cloud.firestore {
           && request.resource.data.lastNumber == resource.data.lastNumber + 1
           && isUpdatedByCaller());
 
-      allow delete: if false;
     }
 
     match /sales/{saleId} {
@@ -1246,7 +1243,7 @@ service cloud.firestore {
       }
       allow read: if isFinanceLeadership();
       allow create: if validSalesDeletionAuditCreate(saleId);
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -1265,7 +1262,7 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/sales/$(request.resource.data.saleId))
         && get(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.invoiceNo == request.resource.data.invoiceNo
 ;
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -1307,7 +1304,7 @@ service cloud.firestore {
             /databases/$(database)/documents/sales/$(request.resource.data.saleId)
           ).data.get('paidAmount', 0)
         );
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -1334,7 +1331,6 @@ service cloud.firestore {
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
-      allow update, delete: if false;
     }
 
     // ==========================================
@@ -1402,7 +1398,6 @@ service cloud.firestore {
         && request.resource.data.lastReturnId is string
         && isUpdatedByCaller();
 
-      allow delete: if false;
     }
 
     // ==========================================
@@ -1462,7 +1457,7 @@ service cloud.firestore {
       }
 
       allow create: if validRtoStockReceiptCreate();
-      allow update, delete: if false;
+
     }
 
     match /rtoStockReceiptProgress/{sourceMovementId} {
@@ -1498,7 +1493,7 @@ service cloud.firestore {
         && request.resource.data.lastReceiptId is string
                 && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
         && isUpdatedByCaller();
-      allow delete: if false;
+
     }
 
     // ==========================================
@@ -1532,7 +1527,6 @@ service cloud.firestore {
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
-      allow update, delete: if false;
     }
 
     // ==========================================
@@ -1541,7 +1535,7 @@ service cloud.firestore {
 
     match /suppliers/{supplierId} {
       allow read, create, update: if isInventoryAccountsLeadership();
-      allow delete: if false;
+
     }
 
     // ==========================================
@@ -1581,7 +1575,7 @@ service cloud.firestore {
           && getChangedKeys().hasOnly(['linkedPurchaseInvoiceId', 'purchaseNo', 'invoiceLinkedAt', 'updatedAt'])
           && existsAfter(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.linkedPurchaseInvoiceId)))
       );
-      allow delete: if false;
+
     }
 
     match /purchaseOrderLineProgress/{progressId} {
@@ -1604,7 +1598,7 @@ service cloud.firestore {
         && request.resource.data.receivedQty <= resource.data.orderedQty
         && isUpdatedByCaller()
         && getChangedKeys().hasOnly(['receivedQty', 'updatedAt', 'updatedBy']);
-      allow delete: if false;
+
     }
 
     match /purchaseOrderReceipts/{receiptId} {
@@ -1616,7 +1610,7 @@ service cloud.firestore {
         && request.resource.data.items.size() > 0
         && isCreatedByCaller()
         && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId));
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -1666,7 +1660,6 @@ service cloud.firestore {
       allow create: if validGoodsReceiptProgressCreate();
       allow update: if validGoodsReceiptProgressUpdate();
 
-      allow delete: if false;
     }
 
 
@@ -1689,7 +1682,7 @@ service cloud.firestore {
         && request.resource.data.after is map
         && afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId).lastEditAuditId == auditId
         && afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId).lastEditedBy == request.auth.uid;
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -1814,7 +1807,6 @@ service cloud.firestore {
           || validSupplierPaymentUpdate()
           || validSupplierDebitNoteUpdate());
 
-      allow delete: if false;
     }
 
     // ==========================================
@@ -1844,7 +1836,7 @@ service cloud.firestore {
       }
 
       allow create: if validSupplierPaymentCreate(paymentId);
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -1871,7 +1863,6 @@ service cloud.firestore {
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
-      allow update, delete: if false;
     }
 
     // ==========================================
@@ -1899,7 +1890,6 @@ service cloud.firestore {
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
-      allow update, delete: if false;
     }
 
     // ==========================================
@@ -1956,7 +1946,6 @@ service cloud.firestore {
           /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
         ).data.progressId == progressId;
 
-      allow delete: if false;
     }
 
     // ==========================================
@@ -1991,7 +1980,6 @@ service cloud.firestore {
           /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
         ).data.lastReceiptQty == request.resource.data.quantity;
 
-      allow update, delete: if false;
     }
 
     // ==========================================
@@ -2014,7 +2002,7 @@ service cloud.firestore {
       }
       allow create, update: if hasAnyRole(['super_admin', 'owner'])
         || (settingId == 'crmAssignment' && hasAnyRole(['manager']) && validCrmAssignmentSetting());
-      allow delete: if false;
+
     }
 
     // ==========================================
@@ -2050,7 +2038,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.subcategories.size() >= resource.data.subcategories.size()
         && request.resource.data.subcategories.hasAll(resource.data.subcategories);
-      allow delete: if false;
+
     }
 
     match /expenseSequences/{dateKey} {
@@ -2060,7 +2048,7 @@ service cloud.firestore {
         && request.resource.data.lastSequence == 1;
       allow update: if isFinanceLeadership()
         && request.resource.data.lastSequence == resource.data.lastSequence + 1;
-      allow delete: if false;
+
     }
 
     match /expenses/{expenseId} {
@@ -2176,7 +2164,6 @@ service cloud.firestore {
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
 
-      allow update, delete: if false;
     }
 
     // ==========================================
@@ -3015,7 +3002,6 @@ service cloud.firestore {
         )
       );
 
-      allow delete: if false;
       allow delete: if isOwnerOrHr() && resource.data.recordType == 'companyHoliday';
     }
 
@@ -3053,7 +3039,7 @@ service cloud.firestore {
                 && salaryPaymentAfter(request.resource.data.paymentId).recordType == 'salaryPayment'
         && salaryPaymentAfter(request.resource.data.paymentId).referenceIndexId == referenceId
         && salaryPaymentAfter(request.resource.data.paymentId).referenceNormalized == request.resource.data.referenceNormalized;
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -3079,7 +3065,6 @@ service cloud.firestore {
         && request.resource.data.unmatchedCount >= 0
         && request.resource.data.matchedCount + request.resource.data.mismatchCount + request.resource.data.duplicateCount + request.resource.data.unmatchedCount == request.resource.data.rowCount
         && isCreatedByCaller();
-      allow update, delete: if false;
 
       match /rows/{rowId} {
         allow read: if isOwnerOrHr();
@@ -3103,7 +3088,7 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId))
           && getAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId)).data.createdBy == request.auth.uid
           && isCreatedByCaller();
-        allow update, delete: if false;
+
       }
     }
 
@@ -3442,7 +3427,7 @@ service cloud.firestore {
           && request.resource.data.changedBy == request.auth.uid
           && afterDocLeads(leadId).lastAssignmentHistoryId == historyId
           && afterDocLeads(leadId).assignedToUid == request.resource.data.newAssignedToUid;
-        allow update, delete: if false;
+
       }
 
       match /dataCorrectionHistory/{historyId} {
@@ -3458,7 +3443,7 @@ service cloud.firestore {
           && request.resource.data.changedFields.hasOnly(['source', 'priority', 'followUpDate', 'stage'])
           && request.resource.data.changedBy == request.auth.uid
           && afterDocLeads(leadId).lastDataCorrectionHistoryId == historyId;
-        allow update, delete: if false;
+
       }
 
       match /internalNotes/{noteId} {
@@ -3471,7 +3456,7 @@ service cloud.firestore {
           && isCreatedByCaller()
           && request.resource.data.createdByName is string
           && request.resource.data.keys().hasOnly(['text', 'createdBy', 'createdByName', 'createdAt']);
-        allow update, delete: if false;
+
       }
 
       match /communications/{communicationId} {
@@ -3488,7 +3473,7 @@ service cloud.firestore {
           && isCreatedByCaller()
           && request.resource.data.createdByName is string
           && request.resource.data.keys().hasOnly(['channel', 'eventType', 'message', 'createdBy', 'createdByName', 'createdAt']);
-        allow update, delete: if false;
+
       }
 
       match /activities/{activityId} {
@@ -3501,7 +3486,7 @@ service cloud.firestore {
           && request.resource.data.notes.size() >= 2
           && isCreatedByCaller()
           && request.resource.data.keys().hasOnly(['type', 'outcome', 'notes', 'nextFollowUpDate', 'completedFollowUpDate', 'createdBy', 'createdByName', 'createdAt']);
-        allow update, delete: if false;
+
       }
     }
 
@@ -3513,7 +3498,7 @@ service cloud.firestore {
       
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'accounts']);
       allow create, update: if isManagementMarketing();
-      allow delete: if false;
+
     }
 
 
@@ -3548,7 +3533,7 @@ service cloud.firestore {
         && request.resource.data.radiusMeters is number
         && request.resource.data.radiusMeters >= 25 && request.resource.data.radiusMeters <= 2000
         && isUpdatedByCaller();
-      allow delete: if false;
+
     }
 
     match /staffShiftSessions/{sessionId} {
@@ -3589,7 +3574,7 @@ service cloud.firestore {
             && request.resource.data.checkOutLocation.latitude is number
             && request.resource.data.checkOutLocation.longitude is number
             && request.resource.data.checkOutLocation.accuracy is number));
-      allow delete: if false;
+
     }
 
     match /staffLunchSessions/{sessionId} {
@@ -3651,7 +3636,7 @@ service cloud.firestore {
           && request.resource.data.endedBy == request.auth.uid
           && request.resource.data.lunchEndedAt == request.time
         ) || validLunchCorrectionUpdate();
-      allow delete: if false;
+
     }
 
     match /staffLunchCorrections/{correctionId} {
@@ -3669,7 +3654,7 @@ service cloud.firestore {
         && (request.resource.data.newLunchEndedAt == null || request.resource.data.newLunchEndedAt is timestamp)
         && existsAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId))
         && getAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId)).data.lastCorrectionId == correctionId;
-      allow update, delete: if false;
+
     }
 
     match /staffWalletTransactions/{transactionId} {
@@ -3718,7 +3703,7 @@ service cloud.firestore {
 
 
       allow create: if validStaffWalletDispatchCredit();
-      allow update, delete: if false;
+
     }
 
     // ==========================================
@@ -3828,7 +3813,7 @@ service cloud.firestore {
           && request.resource.data.status in ['pending', 'packed', 'dispatched', 'in_transit', 'delivered', 'returned', 'cancelled']
           && request.resource.data.actorUid == request.auth.uid
           && request.resource.data.invoiceNo is string;
-        allow update, delete: if false;
+
       }
 
       // Telecallers may append a communication-prepared event only for their own
@@ -3843,7 +3828,7 @@ service cloud.firestore {
           && request.resource.data.actorUid == request.auth.uid
           && request.resource.data.invoiceNo is string
           && request.resource.data.message is string;
-        allow update, delete: if false;
+
       }
     }
 
@@ -3876,7 +3861,7 @@ service cloud.firestore {
       allow get: if (signedIn() && request.auth.uid == staffUid) || isManagementMarketing();
       allow list: if isManagementMarketing();
       allow create, update: if isManagementMarketing() && validCrmTargetDocument();
-      allow delete: if false;
+
     }
 
     // ==========================================
@@ -3990,7 +3975,7 @@ service cloud.firestore {
             && request.resource.data.cashIn is number
             && request.resource.data.cashOut is number
             && request.resource.data.variance is number));
-      allow delete: if false;
+
     }
 
     // ==========================================
