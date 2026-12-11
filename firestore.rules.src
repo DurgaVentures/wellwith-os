@@ -2455,41 +2455,23 @@ service cloud.firestore {
       }
 
       // Read each linked payroll document once per validation branch.
-      function validPayrollEntryPaymentLink() {
-        let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId));
+      function validPayrollPaymentLink(paymentIdField, isEntry) {
+        let paymentId = request.resource.data.get(paymentIdField, '');
+        let payment = getAfter(/databases/$(database)/documents/hrRecords/$(paymentId));
         return payment.data.recordType == 'salaryPayment'
-          && payment.data.payrollEntryId == recordId
-          && payment.data.runId == resource.data.runId
+          && (isEntry
+            ? payment.data.payrollEntryId == recordId && payment.data.runId == resource.data.runId
+            : payment.data.runId == recordId)
           && closeTo(
             payment.data.amount,
             request.resource.data.paidAmount - resource.data.get('paidAmount', 0)
           );
       }
 
-      function validPayrollRunPaymentLink() {
-        let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId));
-        return payment.data.recordType == 'salaryPayment'
-          && payment.data.runId == recordId
-          && closeTo(
-            payment.data.amount,
-            request.resource.data.paidAmount - resource.data.get('paidAmount', 0)
-          );
-      }
-
-      function validPayrollEntryPaymentReversalLink() {
+      function validPayrollPaymentReversalLink(isEntry) {
         let reversal = paymentReversalAfter();
         return reversal.recordType == 'salaryPaymentReversal'
-          && reversal.payrollEntryId == recordId
-          && closeTo(
-            reversal.amount,
-            resource.data.get('paidAmount', 0) - request.resource.data.paidAmount
-          );
-      }
-
-      function validPayrollRunPaymentReversalLink() {
-        let reversal = paymentReversalAfter();
-        return reversal.recordType == 'salaryPaymentReversal'
-          && reversal.runId == recordId
+          && (isEntry ? reversal.payrollEntryId == recordId : reversal.runId == recordId)
           && closeTo(
             reversal.amount,
             resource.data.get('paidAmount', 0) - request.resource.data.paidAmount
@@ -2962,7 +2944,7 @@ service cloud.firestore {
           && existsAfter(
             /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
           )
-          && validPayrollEntryPaymentLink()
+          && validPayrollPaymentLink('lastPaymentId', true)
         )
 
         ||
@@ -2980,7 +2962,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['unpaid','partial','paid']
           && request.resource.data.lastPaymentReversalId is string
           && isUpdatedByCaller()
-                    && validPayrollEntryPaymentReversalLink()
+                    && validPayrollPaymentReversalLink(true)
         )
 
         ||
@@ -3012,7 +2994,7 @@ service cloud.firestore {
           && existsAfter(
             /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
           )
-          && validPayrollRunPaymentLink()
+          && validPayrollPaymentLink('lastSalaryPaymentId', false)
         )
 
         ||
@@ -3030,7 +3012,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['unpaid','partial','paid']
           && request.resource.data.lastPaymentReversalId is string
           && isUpdatedByCaller()
-                    && validPayrollRunPaymentReversalLink()
+                    && validPayrollPaymentReversalLink(false)
         )
       );
 
