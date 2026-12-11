@@ -219,7 +219,6 @@
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     error = '';
     paymentConfirmed = false;
-    selectedSaleDate = today;
     saleDateReason = '';
     mobileCartOpen = false;
     checkoutOpen = true;
