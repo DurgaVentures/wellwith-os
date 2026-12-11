@@ -59,6 +59,22 @@ beforeEach(async () => {
   });
 });
 
+describe('Cashier POS follow-up access', () => {
+  it('allows cashier checkout to read an existing POS-generated follow-up record', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'leads', 'pos_mobile_9999999999'), {
+        source: 'POS Store', stage: 'new', assignedToUid: 'staff_telecaller',
+        createdBy: 'staff_manager', name: 'Existing POS Customer', mobile: '9999999999'
+      });
+    });
+    const db = testEnv.authenticatedContext('staff_cashier').firestore();
+    const { getDoc } = await import('firebase/firestore');
+    const lead = await getDoc(doc(db, 'leads', 'pos_mobile_9999999999'));
+    assert.equal(lead.exists(), true);
+    assert.equal(lead.data().source, 'POS Store');
+  });
+});
+
 describe('Universal staff POS access', () => {
   for (const role of staffRoles) {
     it(`${role} can read POS data and create a sequenced sale`, async () => {
