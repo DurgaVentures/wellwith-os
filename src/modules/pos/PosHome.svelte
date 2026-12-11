@@ -2435,57 +2435,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <label class="cart-payment-select mobile-payment-select">Other payment / settlement
           <select value={paymentMode} onchange={(e) => { if (e.currentTarget.value === 'Split') setSplitPayment(true); else changePaymentMode(e.currentTarget.value); }}><option value="Split">Split payment</option>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
         </label>
-        {#if paymentMode === 'Split'}
-            <div class="split-payment-editor">
-              <div class="split-payment-heading"><strong>Split payment allocation</strong><span>{money(splitPaidTotal)} / {money(subtotal)}</span></div>
-              {#each splitTenders as tender, i}
-                <div class="split-payment-row">
-                  <label>Method
-                    <select value={tender.method} onchange={(e) => updateSplitTender(i, { method: e.currentTarget.value as SplitTender['method'], reference: '' })}>
-                      <option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Card">Card</option><option value="Bank transfer">Bank transfer</option>
-                    </select>
-                  </label>
-                  <label>Amount (₹)
-                    <input type="number" min="0.01" step="0.01" value={tender.amount || ''} oninput={(e) => updateSplitTender(i, { amount: Number(e.currentTarget.value) })} />
-                  </label>
-                  {#if tender.method === 'Card' || tender.method === 'UPI' || tender.method === 'Bank transfer'}
-                    <label class="split-reference">Reference {tender.method === 'Card' ? '*' : '(optional)'}
-                      <input value={tender.reference} maxlength="64" oninput={(e) => updateSplitTender(i, { reference: e.currentTarget.value })} placeholder={tender.method === 'Card' ? 'Terminal transaction ID / RRN' : 'Transaction reference'} />
-                    </label>
-                  {/if}
-                  {#if splitTenders.length > 2}<button type="button" class="split-remove" onclick={() => removeSplitTender(i)} aria-label="Remove payment row">×</button>{/if}
-                </div>
-              {/each}
-              <div class="split-payment-footer">
-                <button type="button" onclick={addSplitTender} disabled={splitTenders.length >= 4}>＋ Add payment method</button>
-                <strong class:split-balanced={splitIsBalanced} class:split-unbalanced={!splitIsBalanced}>{splitIsBalanced ? 'Fully allocated' : !splitHasValidRows ? 'Enter both amounts' : 'Difference: ' + money(subtotal - splitPaidTotal)}</strong>
-              </div>
-              <p class="split-payment-hint">Divide the bill between payment methods. The total must match the bill exactly. Card payments need a terminal reference or RRN.</p>
-            </div>
-          {/if}
-        {#if paymentIsUnpaid}
-          <div class="mobile-payment-status unpaid">
-            <strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong>
-            <span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ` · Due ${creditDueDate}` : ''}.</span>
-          </div>
-        {:else}
-          <div class="mobile-payment-status paid">
-            <strong>Record as paid</strong>
-            <span>Verify the full {money(subtotal)} payment through {paymentMode} before completing this sale.</span>
-          </div>
-          {#if paymentMode.toLowerCase() === 'card'}
-            <div class="edc-capture-panel mobile-edc-panel">
-              <div class="edc-capture-heading"><strong>Card terminal details</strong><span>Paytm EDC</span></div>
-              <label>Transaction reference<input bind:value={cardTerminalTxnRef} maxlength="64" placeholder="Terminal transaction ID" /></label>
-              <label>RRN / retrieval reference<input bind:value={cardTerminalRrn} maxlength="32" placeholder="RRN from receipt" /></label>
-              <p>Enter the terminal transaction reference or RRN. Never enter the full card number, PIN or CVV.</p>
-            </div>
-          {/if}
-          <label class="mobile-payment-confirm">
-            <input type="checkbox" bind:checked={paymentConfirmed} />
-            <span>I received and verified <strong>{money(subtotal)}</strong>.</span>
-          </label>
-        {/if}
+        <p class="mobile-payment-hint">Payment receipt and final confirmation will be handled in the next step.</p>
         {#if error}<div class="pos-message error mobile-checkout-error">{error}</div>{/if}
       </div>
     </div>
