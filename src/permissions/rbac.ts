@@ -63,19 +63,19 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
     'customerLedger', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
     'fulfilment', 'expenses', 'expensesMaster', 'marketing', 'reports', 'crm', 'exhibition', 'wallet'
   ],
-  cashier: ['dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet'],
-  inventory_manager: [
+  cashier: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet'],
+  inventory_manager: ['payslips', 
     'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'exhibitionAnalytics', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet'
   ],
-  accounts: [
+  accounts: ['payslips', 
     'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'customerLedger',
     'supplierMaster', 'supplierLedger', 'purchases', 'purchaseOrders', 'returns', 'books', 'gstReports',
     'expenses', 'expensesMaster', 'reports', 'wallet'
   ],
-  dispatch: ['dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'fulfilment', 'inventory', 'wallet'],
-  hr: ['dashboard', 'pos', 'hr', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview', 'wallet'],
-  marketing: ['dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'wallet'],
-  telecaller: ['dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'crm', 'pos', 'inventory', 'fulfilment', 'wallet']
+  dispatch: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'fulfilment', 'inventory', 'wallet'],
+  hr: ['payslips', 'dashboard', 'pos', 'hr', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview', 'wallet'],
+  marketing: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'wallet'],
+  telecaller: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'crm', 'pos', 'inventory', 'fulfilment', 'wallet']
 };
 
 export function isAppRole(value: unknown): value is AppRole {
