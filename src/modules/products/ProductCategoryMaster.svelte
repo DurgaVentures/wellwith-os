@@ -1,7 +1,7 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
+  import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
 
   type Category = { id: string; name: string; productCount: number };
@@ -52,14 +52,11 @@
           matches.slice(i,i+400).forEach(d=>batch.update(d.ref,{category:clean,updatedAt:serverTimestamp(),updatedBy:auth.currentUser!.uid}));
           await batch.commit();
         }
-        const existing=await getDoc(doc(db,'productCategories',editingId));
-        if (existing.exists() && editingId!==newId) await deleteDoc(doc(db,'productCategories',editingId));
-        await updateDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid}).catch(async()=>{
-          await addDoc(collection(db,'productCategories'),{name:clean,normalizedName:clean.toLowerCase(),createdAt:serverTimestamp(),createdBy:auth.currentUser!.uid});
-        });
+        await setDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});
+        if (editingId!==newId) { const oldRef=doc(db,'productCategories',editingId); const oldSnap=await getDoc(oldRef); if(oldSnap.exists()) await deleteDoc(oldRef); }
         notice=`Category renamed to ${clean}. ${matches.length} product(s) updated.`;
       } else {
-        await addDoc(collection(db,'productCategories'),{name:clean,normalizedName:clean.toLowerCase(),createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
+        await setDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
         notice='Category added.';
       }
       reset(); await load();
@@ -93,7 +90,7 @@
       <div class="list-heading"><div><h2>Categories</h2><p>{categories.length} categories in your catalogue</p></div><button class="secondary-action" onclick={load}>Refresh</button></div>
       <input class="category-search" bind:value={search} placeholder="Search categories…" />
       {#if loading}<div class="empty-state">Loading categories…</div>{:else if filtered.length===0}<div class="empty-state">No categories found.</div>{:else}
-        <div class="category-items">{#each filtered as c(c.id)}<article class="category-item"><div class="category-symbol">◇</div><div class="category-info"><strong>{c.name}</strong><span>{c.productCount} product{c.productCount===1?'':'s'} assigned</span></div><div class="category-actions"><button onclick={()=>edit(c)}>Edit</button><button class="delete-action" onclick={()=>remove(c)} disabled={c.productCount>0} title={c.productCount>0?'Reassign products before deleting':'Delete category'}>Delete</button></div></article>{/each}</div>
+        <div class="category-items">{#each filtered as c (c.id)}<article class="category-item"><div class="category-symbol">◇</div><div class="category-info"><strong>{c.name}</strong><span>{c.productCount} product{c.productCount===1?'':'s'} assigned</span></div><div class="category-actions"><button onclick={()=>edit(c)}>Edit</button><button class="delete-action" onclick={()=>remove(c)} disabled={c.productCount>0} title={c.productCount>0?'Reassign products before deleting':'Delete category'}>Delete</button></div></article>{/each}</div>
       {/if}
     </section>
   </div>
