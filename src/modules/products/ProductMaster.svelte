@@ -2,7 +2,7 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    addDoc, collection, getDoc, getDocs, serverTimestamp, updateDoc, doc
+    addDoc, collection, getDoc, getDocs, serverTimestamp, updateDoc, doc, setDoc
   } from 'firebase/firestore';
   import { auth, db, hasConfig } from '../../services/firebase/client';
 
@@ -31,6 +31,7 @@
   };
 
   let products = $state<Product[]>([]);
+  let managedCategories = $state<string[]>([]);
   let loading = $state(true);
   let saving = $state(false);
   let error = $state('');
@@ -52,7 +53,7 @@
   let form = $state(blank());
 
   const categories = $derived(
-    [...new Set([...standardCategories, ...products.map((p) => p.category).filter(Boolean)])].sort()
+    [...new Set([...standardCategories, ...managedCategories, ...products.map((p) => p.category).filter(Boolean)])].sort()
   );
   const filtered = $derived(products.filter((p) => {
     const term = search.trim().toLowerCase();
@@ -74,7 +75,8 @@
         throw new Error('Your assigned role does not have access to Product Master.');
       }
       authorized = true;
-      const snapshot = await getDocs(collection(db, 'products'));
+      const [snapshot, categorySnapshot] = await Promise.all([getDocs(collection(db, 'products')), getDocs(collection(db, 'productCategories'))]);
+      managedCategories = categorySnapshot.docs.map(d => String(d.data().name ?? '')).filter(Boolean);
       products = snapshot.docs.map(d => {
         const v = d.data();
         return {
@@ -182,6 +184,8 @@
         updatedAt: serverTimestamp(),
         updatedBy: auth.currentUser.uid
       };
+      const categoryId = selectedCategory.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      if (categoryId) await setDoc(doc(db, 'productCategories', categoryId), { name: selectedCategory, normalizedName: selectedCategory.toLowerCase(), updatedAt: serverTimestamp(), updatedBy: auth.currentUser.uid }, { merge: true });
       if (editingId) {
         await updateDoc(doc(db, 'products', editingId), payload);
         notice = 'Product updated.';
