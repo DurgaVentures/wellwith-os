@@ -10,7 +10,7 @@ type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;ca
 const units:{value:Unit;label:string}[]=[{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
 const money=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n||0);
-let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),canManage=$state(false),saving=$state(false),showForm=$state(false),editingId=$state(''),error=$state(''),notice=$state(''),search=$state(''),dateFrom=$state(''),dateTo=$state(''),filterUnit=$state(''),filterCategory=$state(''),filterExhibition=$state('');
+let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),canManage=$state(false),saving=$state(false),showForm=$state(false),editingId=$state(''),error=$state(''),notice=$state(''),search=$state(''),dateFrom=$state(''),dateTo=$state(''),filterUnit=$state(''),filterCategory=$state(''),filterExhibition=$state(''),selectedEntry=$state<Entry|null>(null);
 let form=$state({date:today(),unit:'general' as Unit,categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:''});
 const options=$derived(cats.filter(c=>c.businessUnit===form.unit).sort((a,b)=>a.category.localeCompare(b.category)));
 const chosen=$derived(cats.find(c=>c.id===form.categoryId));
@@ -120,8 +120,26 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
 </section>
 {/if}
 <section class="panel register"><div class="panel-title"><div><h2>Expense register</h2><p>Recent expense entries.</p></div><span class="muted">{filtered.length} of {entries.length} records</span></div><div class="expense-register-filters"><label class="expense-search-label">Search<input class="search" bind:value={search} placeholder="Expense no., category, description…"/></label><label>From date<input type="date" bind:value={dateFrom}/></label><label>To date<input type="date" bind:value={dateTo}/></label><label>Business activity<select bind:value={filterUnit}><option value="">All activities</option>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label><label>Category<select bind:value={filterCategory}><option value="">All categories</option>{#each registerCategories as category}<option value={category}>{category}</option>{/each}</select></label><label>Exhibition<select bind:value={filterExhibition}><option value="">All exhibitions</option>{#each registerExhibitions as event}<option value={event.id}>{event.name}</option>{/each}</select></label>{#if activeFilters}<button type="button" class="clear-filters" onclick={clearRegisterFilters}>Clear filters ×</button>{/if}</div>
-<div class="table-wrap"><table><thead><tr><th>Date</th><th>Activity</th><th>Exhibition</th><th>Category</th><th>Subcategory</th><th>Description</th><th class="right">Amount</th>{#if canManage}<th>Actions</th>{/if}</tr></thead><tbody>{#each filtered as e (e.id)}<tr><td>{e.expenseDate}</td><td>{units.find(u=>u.value===e.businessUnit)?.label??e.businessUnit}</td><td>{e.exhibitionName||'—'}</td><td>{e.category}</td><td>{e.subcategory||'—'}</td><td>{e.description}<small>{e.expenseNo}</small></td><td class="right amount">{money(e.totalAmount)}</td>{#if canManage}<td class="row-actions"><button class="edit-button" onclick={()=>editEntry(e)}>Edit</button><button class="delete-button" onclick={()=>void deleteEntry(e)}>Delete</button></td>{/if}</tr>{:else}<tr><td colspan={canManage?8:7} class="empty">No expense records found.</td></tr>{/each}</tbody></table></div></section>
+<div class="table-wrap"><table><thead><tr><th>Date</th><th>Activity</th><th>Exhibition</th><th>Category</th><th>Subcategory</th><th>Description</th><th class="right">Amount</th><th>Actions</th></tr></thead><tbody>{#each filtered as e (e.id)}<tr><td>{e.expenseDate}</td><td>{units.find(u=>u.value===e.businessUnit)?.label??e.businessUnit}</td><td>{e.exhibitionName||'—'}</td><td>{e.category}</td><td>{e.subcategory||'—'}</td><td>{e.description}<small>{e.expenseNo}</small></td><td class="right amount">{money(e.totalAmount)}</td><td class="row-actions"><button class="view-button" onclick={()=>selectedEntry=e}>View</button>{#if canManage}<button class="edit-button" onclick={()=>editEntry(e)}>Edit</button><button class="delete-button" onclick={()=>void deleteEntry(e)}>Delete</button>{/if}</td></tr>{:else}<tr><td colspan={8} class="empty">No expense records found.</td></tr>{/each}</tbody></table></div></section>
 {/if}
+
+{#if selectedEntry}
+<div class="expense-detail-backdrop" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)selectedEntry=null;}}>
+ <section class="expense-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="expense-detail-title">
+  <header class="expense-detail-header"><div><p>EXPENSE RECORD</p><h2 id="expense-detail-title">{selectedEntry.expenseNo}</h2><span>{selectedEntry.expenseDate}</span></div><button type="button" class="expense-detail-close" onclick={()=>selectedEntry=null} aria-label="Close expense details">×</button></header>
+  <div class="expense-detail-grid">
+   <div><span>Amount</span><strong class="detail-amount">{money(selectedEntry.totalAmount)}</strong></div>
+   <div><span>Business activity</span><strong>{units.find(u=>u.value===selectedEntry.businessUnit)?.label??selectedEntry.businessUnit}</strong></div>
+   <div><span>Exhibition</span><strong>{selectedEntry.exhibitionName||'—'}</strong></div>
+   <div><span>Category</span><strong>{selectedEntry.category}</strong></div>
+   <div><span>Subcategory</span><strong>{selectedEntry.subcategory||'—'}</strong></div>
+   <div class="detail-description"><span>Description</span><strong>{selectedEntry.description||'—'}</strong></div>
+  </div>
+  <footer class="expense-detail-footer">{#if canManage}<button type="button" class="secondary" onclick={()=>{const entry=selectedEntry!;selectedEntry=null;editEntry(entry);}}>Edit expense</button>{/if}<button type="button" class="primary" onclick={()=>selectedEntry=null}>Close</button></footer>
+ </section>
+</div>
+{/if}
+
 <style>
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}.stat,.panel{background:#fff;border:1px solid #e5ebe5;border-radius:10px}.stat{padding:13px}.stat span{display:block;color:#78857b;font-size:10px}.stat strong{display:block;font-size:18px;margin-top:5px;color:#26392e}.panel{padding:16px}.form-panel{margin-bottom:14px}.panel-title{display:flex;align-items:center;justify-content:space-between;gap:12px}.panel h2{font-size:14px;margin:0}.panel-title p{font-size:10px;color:#7b887e;margin:5px 0 0}.primary,.secondary{border:1px solid #dce5dc;background:#fff;color:#315d45;border-radius:7px;padding:10px 13px;font-size:11px;font-weight:700;cursor:pointer}.primary{background:#315d45;color:#fff;border-color:#315d45}.primary:disabled{opacity:.5}.text-button{border:0;background:none;color:#315d45;font-size:11px;cursor:pointer}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0}.form-grid label{display:grid;gap:6px;font-size:11px;color:#59685e}.form-grid input,.form-grid select,.search{box-sizing:border-box;width:100%;padding:11px;border:1px solid #dfe6df;border-radius:7px;background:#fff;color:#26352b;font:inherit;font-size:12px}.form-grid .wide{grid-column:1/-1}.form-grid small{font-size:10px;color:#9a6b2d}.actions{display:flex;justify-content:flex-end;gap:8px}.register{margin-top:14px}.search{margin:14px 0}.table-wrap{overflow:auto}.table-wrap table{width:100%;border-collapse:collapse;min-width:650px;font-size:11px}.table-wrap th{text-align:left;background:#f5f8f5;color:#6d7a70;padding:10px 8px}.table-wrap td{padding:11px 8px;border-bottom:1px solid #edf1ed;vertical-align:top}.table-wrap small{display:block;color:#849087;font-size:9px;margin-top:4px}.right{text-align:right}.amount{font-weight:700;white-space:nowrap}.row-actions{white-space:nowrap}.row-actions button{border:0;background:transparent;font:inherit;font-size:10px;font-weight:700;cursor:pointer;padding:5px 7px}.edit-button{color:#315d45}.delete-button{color:#b34335}.message{padding:11px 13px;border-radius:8px;font-size:11px;margin-bottom:12px}.message.error{background:#fff0ed;color:#a43e2e}.message.success{background:#eaf5ee;color:#23633e}.empty{text-align:center;padding:28px;color:#7c887f;font-size:11px}
 @media(max-width:650px){.stats{gap:6px}.stat{padding:9px}.stat strong{font-size:15px}.panel{padding:11px}.form-grid{grid-template-columns:1fr;gap:9px}.form-grid .wide{grid-column:auto}}
@@ -218,5 +236,25 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
 .clear-filters:hover{background:#eef5ef}
 @media(max-width:1050px){.expense-register-filters{grid-template-columns:repeat(3,minmax(0,1fr))}.expense-search-label{grid-column:span 2}}
 @media(max-width:650px){.expense-register-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;padding:10px}.expense-search-label{grid-column:1/-1}.expense-register-filters label{font-size:9px}.expense-register-filters input,.expense-register-filters select{font-size:10px}.clear-filters{grid-column:1/-1}}
+
+
+/* Stage 4 — expense record detail view */
+.view-button{border:1px solid #dce7dd!important;border-radius:6px!important;color:#315d45!important;background:#f8fbf8!important;font-weight:750!important}
+.view-button:hover{background:#eaf3eb!important}
+.expense-detail-backdrop{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:18px;background:rgba(20,34,25,.42);backdrop-filter:blur(3px)}
+.expense-detail-dialog{width:min(560px,100%);max-height:min(85vh,720px);overflow:auto;border:1px solid #e4ebe4;border-radius:16px;background:#fff;box-shadow:0 22px 70px rgba(14,34,20,.22)}
+.expense-detail-header{display:flex;justify-content:space-between;gap:14px;padding:20px 22px;background:linear-gradient(115deg,#f1f7f1,#fff);border-bottom:1px solid #e8eee8}
+.expense-detail-header p{margin:0 0 6px;color:#64806a;font-size:9px;font-weight:800;letter-spacing:.13em}
+.expense-detail-header h2{margin:0;color:#263d2e;font-size:19px;letter-spacing:-.025em}
+.expense-detail-header span{display:block;margin-top:5px;color:#7d8b80;font-size:11px}
+.expense-detail-close{width:32px;height:32px;border:1px solid #e1e9e1;border-radius:9px;background:#fff;color:#617467;font-size:21px;cursor:pointer}
+.expense-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;padding:8px 22px}
+.expense-detail-grid>div{display:grid;align-content:start;gap:6px;padding:14px 10px 14px 0;border-bottom:1px solid #eef2ee}
+.expense-detail-grid span{color:#879388;font-size:10px}
+.expense-detail-grid strong{color:#34483a;font-size:12px;font-weight:700;overflow-wrap:anywhere}
+.expense-detail-grid .detail-amount{color:#2d6944;font-size:21px;font-variant-numeric:tabular-nums}
+.expense-detail-grid .detail-description{grid-column:1/-1}
+.expense-detail-footer{display:flex;justify-content:flex-end;gap:9px;padding:14px 22px;border-top:1px solid #e9eee9;background:#fbfcfb}
+@media(max-width:520px){.expense-detail-backdrop{padding:10px}.expense-detail-header{padding:16px}.expense-detail-grid{padding:6px 16px}.expense-detail-footer{padding:12px 16px}}
 
 </style>
