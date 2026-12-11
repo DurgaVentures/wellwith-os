@@ -11,6 +11,7 @@
     sku: string;
     name: string;
     category: string;
+    subcategory: string;
     hsnCode: string;
     barcode: string;
     description: string;
@@ -39,16 +40,19 @@
   let showForm = $state(false);
   let editingId = $state<string | null>(null);
   let authorized = $state(false);
+  let customCategory = $state('');
+  let useCustomCategory = $state(false);
+  const standardCategories = ['Juice & Pulp', 'Oils', 'Capsules', 'Gummies', 'Tea & Infusions', 'Foods & Spreads', 'Dried Fruits & Berries', 'Powders', 'Grains & Rice', 'Other'];
 
   const blank = () => ({
-    sku: '', name: '', category: 'General', hsnCode: '', barcode: '', description: '', imageUrl: '',
+    sku: '', name: '', category: 'Juice & Pulp', subcategory: '', hsnCode: '', barcode: '', description: '', imageUrl: '',
     gstRate: 5, unit: 'pcs', purchaseCost: 0, retailPrice: 0, b2bPrice: 0, onlinePrice: 0,
     batchTracking: true, expiryTracking: false, reorderLevel: 0, piecesPerPack: 0, piecePrice: 0
   });
   let form = $state(blank());
 
   const categories = $derived(
-    [...new Set(products.map((p) => p.category).filter(Boolean))].sort()
+    [...new Set([...standardCategories, ...products.map((p) => p.category).filter(Boolean)])].sort()
   );
   const filtered = $derived(products.filter((p) => {
     const term = search.trim().toLowerCase();
@@ -78,6 +82,7 @@
           sku: String(v.sku ?? ''),
           name: String(v.name ?? ''),
           category: String(v.category ?? 'General'),
+          subcategory: String(v.subcategory ?? ''),
           hsnCode: String(v.hsnCode ?? ''),
           barcode: String(v.barcode ?? ''),
           description: String(v.description ?? ''),
@@ -105,6 +110,8 @@
   function openCreate() {
     editingId = null;
     form = blank();
+    customCategory = '';
+    useCustomCategory = false;
     notice = '';
     error = '';
     showForm = true;
@@ -113,7 +120,7 @@
   function openEdit(product: Product) {
     editingId = product.id;
     form = {
-      sku: product.sku, name: product.name, category: product.category,
+      sku: product.sku, name: product.name, category: product.category, subcategory: product.subcategory,
       hsnCode: product.hsnCode, barcode: product.barcode, description: product.description, imageUrl: product.imageUrl,
       gstRate: product.gstRate, unit: product.unit, purchaseCost: product.purchaseCost,
       retailPrice: product.retailPrice, b2bPrice: product.b2bPrice,
@@ -121,6 +128,8 @@
       expiryTracking: product.expiryTracking, reorderLevel: product.reorderLevel,
       piecesPerPack: product.piecesPerPack ?? 0, piecePrice: product.piecePrice ?? 0
     };
+    customCategory = '';
+    useCustomCategory = !standardCategories.includes(product.category);
     notice = '';
     error = '';
     showForm = true;
@@ -133,7 +142,8 @@
       error = 'An active WELLWITH OS profile with access to this module is required.';
       return;
     }
-    if (!form.sku.trim() || !form.name.trim() || !form.category.trim()) {
+    const selectedCategory = useCustomCategory ? customCategory.trim() : form.category.trim();
+    if (!form.sku.trim() || !form.name.trim() || !selectedCategory) {
       error = 'SKU, product name and category are required.';
       return;
     }
@@ -152,7 +162,8 @@
       const payload = {
         sku: form.sku.trim(),
         name: form.name.trim(),
-        category: form.category.trim(),
+        category: selectedCategory,
+        subcategory: form.subcategory.trim(),
         hsnCode: form.hsnCode.trim(),
         barcode: form.barcode.trim(),
         description: form.description.trim(),
@@ -241,7 +252,9 @@
     <div class="product-form-grid">
       <label><span>SKU *</span><input bind:value={form.sku} placeholder="e.g. WWSB300" /></label>
       <label><span>Product name *</span><input bind:value={form.name} placeholder="Product name" /></label>
-      <label><span>Category *</span><input bind:value={form.category} placeholder="Juice, Oil, Tea…" /></label>
+      <label><span>Category *</span><select bind:value={form.category} onchange={() => { useCustomCategory = form.category === '__custom__'; }}><option value="Juice & Pulp">Juice & Pulp</option><option value="Oils">Oils</option><option value="Capsules">Capsules</option><option value="Gummies">Gummies</option><option value="Tea & Infusions">Tea & Infusions</option><option value="Foods & Spreads">Foods & Spreads</option><option value="Dried Fruits & Berries">Dried Fruits & Berries</option><option value="Powders">Powders</option><option value="Grains & Rice">Grains & Rice</option><option value="Other">Other</option>{#each categories.filter(c => !standardCategories.includes(c)) as category}<option value={category}>{category}</option>{/each}<option value="__custom__">＋ Add new category</option></select></label>
+      {#if useCustomCategory}<label><span>New category name *</span><input bind:value={customCategory} placeholder="Enter a consistent category name" /></label>{/if}
+      <label><span>Subcategory</span><input bind:value={form.subcategory} placeholder="e.g. 300 ml bottle, Herbal tea" /></label>
       <label><span>Barcode</span><input bind:value={form.barcode} placeholder="Barcode / EAN" /></label>
       <label><span>HSN code</span><input bind:value={form.hsnCode} placeholder="HSN/SAC" /></label>
       <label><span>GST rate (%)</span><input type="number" min="0" step="0.01" bind:value={form.gstRate} /></label>
@@ -287,12 +300,12 @@
   {:else}
     <div class="table-scroll">
       <table class="products-table">
-        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Purchase</th><th>Retail</th><th>B2B</th><th>Online</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Subcategory</th><th>Purchase</th><th>Retail</th><th>B2B</th><th>Online</th><th>Status</th><th></th></tr></thead>
         <tbody>
           {#each filtered as product (product.id)}
             <tr>
               <td><strong>{product.name}</strong><small>{product.hsnCode ? `HSN ${product.hsnCode} · GST ${product.gstRate}%` : `GST ${product.gstRate}%`}</small></td>
-              <td>{product.sku}</td><td>{product.category}</td>
+              <td>{product.sku}</td><td>{product.category}</td><td>{product.subcategory || '—'}</td>
               <td>₹{product.purchaseCost.toFixed(2)}</td><td>₹{product.retailPrice.toFixed(2)}</td><td>₹{product.b2bPrice.toFixed(2)}</td><td>₹{product.onlinePrice.toFixed(2)}</td>
               <td><span class:inactive={product.status === 'inactive'} class="status-pill">{product.status}</span></td>
               <td><div class="row-actions"><button onclick={() => openEdit(product)}>Edit</button><button onclick={() => toggleStatus(product)}>{product.status === 'active' ? 'Disable' : 'Activate'}</button></div></td>
@@ -323,7 +336,7 @@
   .product-form-panel,.product-list-panel { margin-top:14px; }
   .product-form-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:14px; }
   .product-form-grid label { display:grid; gap:6px; font-size:11px; color:var(--muted); }
-  .product-form-grid input,.product-toolbar input,.product-toolbar select { min-width:0; width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:8px; padding:10px 11px; background:#fff; color:#203027; font:inherit; font-size:12px; }
+  .product-form-grid input,.product-form-grid select,.product-toolbar input,.product-toolbar select { min-width:0; width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:8px; padding:10px 11px; background:#fff; color:#203027; font:inherit; font-size:12px; }
   .price-section-title { margin:18px 0 0; font:700 12px Manrope; }
   .toggle-field { align-content:center; }
   .toggle-field span { display:flex; align-items:center; gap:8px; min-height:38px; color:#26372d; }
