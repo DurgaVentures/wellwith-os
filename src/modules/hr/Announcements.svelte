@@ -31,17 +31,17 @@
       currentStaffName=String(profile.data().displayName ?? profile.data().name ?? auth.currentUser.email ?? 'Team member');
       const firestore=db;
       const currentUser=auth.currentUser;
-      const base=collection(firestore,'hrRecords');
+      const base=collection(firestore,'announcements');
       const q=canManage ? query(base,where('recordType','==','announcement')) : query(base,where('recordType','==','announcement'),where('status','==','published'));
       const snap=await getDocs(q);
       notices=snap.docs.map(d=>({id:d.id,...d.data()} as Notice)).sort((a,b)=>b.expiryDate.localeCompare(a.expiryDate));
       const next: Record<string,Receipt[]> = {};
       await Promise.all(notices.map(async n=>{
         if(canManage){
-          const readSnap=await getDocs(collection(firestore,'hrRecords',n.id,'announcementReads'));
+          const readSnap=await getDocs(collection(firestore,'announcements',n.id,'reads'));
           next[n.id]=readSnap.docs.map(d=>d.data() as Receipt);
         } else {
-          const readSnap=await getDoc(doc(firestore,'hrRecords',n.id,'announcementReads',currentUser.uid));
+          const readSnap=await getDoc(doc(firestore,'announcements',n.id,'reads',currentUser.uid));
           next[n.id]=readSnap.exists()?[readSnap.data() as Receipt]:[];
         }
       }));
@@ -58,8 +58,8 @@
     saving=true;
     try {
       const payload={title:title.trim(),body:body.trim(),category,priority,status:'published' as const,expiryDate,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid};
-      if(editingId){await updateDoc(doc(db,'hrRecords',editingId),payload);notice='Announcement updated.';}
-      else {await addDoc(collection(db,'hrRecords'),{recordType:'announcement',...payload,createdBy:auth.currentUser.uid,createdAt:serverTimestamp()});notice='Announcement published to all employees.';}
+      if(editingId){await updateDoc(doc(db,'announcements',editingId),payload);notice='Announcement updated.';}
+      else {await addDoc(collection(db,'announcements'),{recordType:'announcement',...payload,createdBy:auth.currentUser.uid,createdAt:serverTimestamp()});notice='Announcement published to all employees.';}
       resetForm();await load();
     } catch(e){error=e instanceof Error?e.message:'Unable to save announcement.';}
     finally{saving=false;}
@@ -70,7 +70,7 @@
     if(!firestore || !user || saving || receipts[n.id]?.some(r=>r.staffUid===user.uid)) return;
     saving=true;clearMessages();
     try{
-      await setDoc(doc(firestore,'hrRecords',n.id,'announcementReads',user.uid),{staffUid:user.uid,staffName:currentStaffName,announcementId:n.id,readAt:serverTimestamp(),createdBy:user.uid});
+      await setDoc(doc(firestore,'announcements',n.id,'reads',user.uid),{staffUid:user.uid,staffName:currentStaffName,announcementId:n.id,readAt:serverTimestamp(),createdBy:user.uid});
       receipts={...receipts,[n.id]:[...(receipts[n.id]??[]),{staffUid:user.uid,staffName:currentStaffName,announcementId:n.id}]};
       notice='Your acknowledgement has been recorded.';
     }catch(e){error=e instanceof Error?e.message:'Unable to record acknowledgement.';}
@@ -79,7 +79,7 @@
   async function removeNotice(n: Notice){
     if(!db || !canManage || saving || !window.confirm(`Delete “${n.title}” from announcements?`)) return;
     saving=true;clearMessages();
-    try{await deleteDoc(doc(db,'hrRecords',n.id));notice='Announcement deleted.';await load();}
+    try{await deleteDoc(doc(db,'announcements',n.id));notice='Announcement deleted.';await load();}
     catch(e){error=e instanceof Error?e.message:'Unable to delete announcement.';}
     finally{saving=false;}
   }
