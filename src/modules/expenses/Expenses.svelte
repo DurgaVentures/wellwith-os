@@ -124,18 +124,19 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
 {/if}
 
 {#if selectedEntry}
+ {@const detail = selectedEntry}
 <div class="expense-detail-backdrop" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)selectedEntry=null;}}>
  <section class="expense-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="expense-detail-title">
-  <header class="expense-detail-header"><div><p>EXPENSE RECORD</p><h2 id="expense-detail-title">{selectedEntry.expenseNo}</h2><span>{selectedEntry.expenseDate}</span></div><button type="button" class="expense-detail-close" onclick={()=>selectedEntry=null} aria-label="Close expense details">×</button></header>
+  <header class="expense-detail-header"><div><p>EXPENSE RECORD</p><h2 id="expense-detail-title">{detail.expenseNo}</h2><span>{detail.expenseDate}</span></div><button type="button" class="expense-detail-close" onclick={()=>selectedEntry=null} aria-label="Close expense details">×</button></header>
   <div class="expense-detail-grid">
-   <div><span>Amount</span><strong class="detail-amount">{money(selectedEntry.totalAmount)}</strong></div>
-   <div><span>Business activity</span><strong>{units.find(u=>u.value===selectedEntry.businessUnit)?.label??selectedEntry.businessUnit}</strong></div>
-   <div><span>Exhibition</span><strong>{selectedEntry.exhibitionName||'—'}</strong></div>
-   <div><span>Category</span><strong>{selectedEntry.category}</strong></div>
-   <div><span>Subcategory</span><strong>{selectedEntry.subcategory||'—'}</strong></div>
-   <div class="detail-description"><span>Description</span><strong>{selectedEntry.description||'—'}</strong></div>
+   <div><span>Amount</span><strong class="detail-amount">{money(detail.totalAmount)}</strong></div>
+   <div><span>Business activity</span><strong>{units.find(u=>u.value===detail.businessUnit)?.label??detail.businessUnit}</strong></div>
+   <div><span>Exhibition</span><strong>{detail.exhibitionName||'—'}</strong></div>
+   <div><span>Category</span><strong>{detail.category}</strong></div>
+   <div><span>Subcategory</span><strong>{detail.subcategory||'—'}</strong></div>
+   <div class="detail-description"><span>Description</span><strong>{detail.description||'—'}</strong></div>
   </div>
-  <footer class="expense-detail-footer">{#if canManage}<button type="button" class="secondary" onclick={()=>{const entry=selectedEntry!;selectedEntry=null;editEntry(entry);}}>Edit expense</button>{/if}<button type="button" class="primary" onclick={()=>selectedEntry=null}>Close</button></footer>
+  <footer class="expense-detail-footer">{#if canManage}<button type="button" class="secondary" onclick={()=>{const entry=detail;selectedEntry=null;editEntry(entry);}}>Edit expense</button>{/if}<button type="button" class="primary" onclick={()=>selectedEntry=null}>Close</button></footer>
  </section>
 </div>
 {/if}
