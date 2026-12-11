@@ -1780,6 +1780,7 @@ service cloud.firestore {
       }
 
       function validSupplierDebitNoteUpdate() {
+        let debitNote = supplierDebitNoteAfter(request.resource.data.lastDebitNoteId);
         return getChangedKeys().hasOnly([
             'purchaseReturnAmount', 'netBalanceDue', 'lastDebitNoteId',
             'lastPurchaseReturnId', 'updatedAt', 'updatedBy'
@@ -1794,9 +1795,9 @@ service cloud.firestore {
           && request.resource.data.lastPurchaseReturnId is string
           && isUpdatedByCaller()
           && existsAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId))
-          && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseInvoiceId == purchaseId
-          && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseReturnId == request.resource.data.lastPurchaseReturnId
-          && closeTo(supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
+          && debitNote.purchaseInvoiceId == purchaseId
+          && debitNote.purchaseReturnId == request.resource.data.lastPurchaseReturnId
+          && closeTo(debitNote.totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
       }
 
       allow update: if isInventoryAccountsLeadership()
