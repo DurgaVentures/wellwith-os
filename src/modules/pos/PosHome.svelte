@@ -1531,7 +1531,7 @@ authorized = true;
     if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales must be linked to a saved customer in Customer Master.'; return; }
     if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) { error = 'Select a valid credit due date.'; return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) { error = `Sale date must be between ${earliestBackdate} and ${today}.`; return; }
-    if (selectedSaleDate < today && saleDateReason.trim().length < 8) { error = 'Enter a reason of at least 8 characters for backdated billing.'; return; }
+    if (selectedSaleDate < today && !saleDateReason.trim()) { error = 'Enter a reason for backdated billing.'; return; }
     if (channel === 'exhibition') {
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
