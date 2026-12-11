@@ -2041,13 +2041,16 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <button type="button" class:active={channel === 'exhibition'} disabled={!activeExhibition && !invoiceEditExhibition} onclick={() => changeChannel('exhibition')}>⌂ <span>Exhibition</span></button>
     </div>
     {#if !editingExistingInvoice}
-      <div class="next-invoice-preview" aria-live="polite">
-        <label class="pos-sale-date-compact">Sale date
+      <div class="next-invoice-preview pos-invoice-meta" aria-live="polite">
+        <label class="pos-sale-date-compact">
+          <span class="pos-meta-label">SALE DATE</span>
           <input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={today} />
         </label>
-        <span>Next bill number</span>
-        <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
-        <small>{invoicePreviewError || 'Preview only · number is confirmed when the bill is saved'}</small>
+        <div class="pos-next-bill">
+          <span class="pos-meta-label">NEXT BILL NUMBER</span>
+          <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
+          <small>{invoicePreviewError || 'Confirmed when the bill is saved'}</small>
+        </div>
       </div>
     {:else}
       <div class="next-invoice-preview invoice-edit-preview">
@@ -2569,3 +2572,72 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 {/if}
 </div>
 </div>
+
+
+<style>
+  .pos-invoice-meta {
+    display: grid !important;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr);
+    align-items: stretch;
+    gap: 12px;
+    padding: 14px !important;
+    border: 1px solid #dce8df;
+    border-radius: 16px;
+    background: #f5f9f6;
+  }
+  .pos-sale-date-compact,
+  .pos-next-bill {
+    display: flex !important;
+    min-width: 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid #e0e9e2;
+    border-radius: 12px;
+    background: #fff;
+  }
+  .pos-meta-label {
+    color: #66766b;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: .065em;
+    line-height: 1.3;
+  }
+  .pos-sale-date-compact input[type="date"] {
+    display: block;
+    box-sizing: border-box;
+    width: 100% !important;
+    min-width: 0;
+    max-width: 100%;
+    height: 42px;
+    margin: 0;
+    padding: 8px 6px;
+    border: 1px solid #dce6de;
+    border-radius: 8px;
+    background: #f8faf8;
+    color: #203c2d;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    text-align: left;
+    color-scheme: light;
+  }
+  .pos-next-bill strong {
+    overflow-wrap: anywhere;
+    color: #176b3d;
+    font-size: clamp(15px, 3.6vw, 20px);
+    line-height: 1.2;
+    letter-spacing: -.025em;
+  }
+  .pos-next-bill small {
+    color: #78857b;
+    font-size: 10px;
+    line-height: 1.35;
+  }
+  @media (max-width: 390px) {
+    .pos-invoice-meta { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 8px; padding: 10px !important; }
+    .pos-sale-date-compact, .pos-next-bill { padding: 9px; }
+    .pos-sale-date-compact input[type="date"] { font-size: 11px; }
+  }
+</style>
