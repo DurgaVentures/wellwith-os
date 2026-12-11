@@ -292,7 +292,7 @@
       }
       authorized = true;
       const role = String(profile.data().role ?? '').trim().toLowerCase();
-      canEditInvoices = ['super_admin', 'owner', 'manager'].includes(role);
+      canEditInvoices = ['super_admin', 'owner', 'manager', 'cashier'].includes(role);
       canDeleteInvoices = role === 'super_admin';
       const [snapshot, invoiceConfig] = await Promise.all([
         Promise.race([
