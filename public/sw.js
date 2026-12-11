@@ -1,7 +1,7 @@
 const CACHE_PREFIX = 'wellwith-os-shell-';
 // Bump the shell cache whenever a release changes app behavior. This forces
 // installed iOS/Android PWAs to discard stale cached JavaScript bundles.
-const CACHE_NAME = CACHE_PREFIX + 'v2';
+const CACHE_NAME = CACHE_PREFIX + 'v3';
 const APP_SHELL = new URL('./', self.registration.scope).toString();
 
 self.addEventListener('install', event => {
