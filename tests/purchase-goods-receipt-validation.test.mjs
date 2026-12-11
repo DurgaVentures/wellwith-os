@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hasExistingBatchRecord } from '../src/modules/purchases/goodsReceiptValidation.mjs';
+import { hasExistingBatchRecord } from '../src/modules/purchases/goodsReceiptValidation.ts';
 
 test('rejects a duplicate inventory batch', () => {
   assert.equal(hasExistingBatchRecord(true, false), true);
