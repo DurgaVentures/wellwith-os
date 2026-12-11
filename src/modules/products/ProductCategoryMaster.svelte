@@ -40,6 +40,7 @@
     if (!clean) { error='Enter a category name.'; return; }
     if (categories.some(c=>c.name.toLowerCase()===clean.toLowerCase()&&c.id!==editingId)) { error='A category with this name already exists.'; return; }
     saving=true; error=''; notice='';
+    const actorUid = auth.currentUser.uid;
     try {
       const newId=clean.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
       if (editingId) {
@@ -49,14 +50,14 @@
         const matches=snap.docs.filter(d=>String(d.data().category??'').toLowerCase()===old.name.toLowerCase());
         for(let i=0;i<matches.length;i+=400) {
           const batch=writeBatch(db);
-          matches.slice(i,i+400).forEach(d=>batch.update(d.ref,{category:clean,updatedAt:serverTimestamp(),updatedBy:auth.currentUser!.uid}));
+          matches.slice(i,i+400).forEach(d=>batch.update(d.ref,{category:clean,updatedAt:serverTimestamp(),updatedBy:actorUid}));
           await batch.commit();
         }
-        await setDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});
+        await setDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),updatedAt:serverTimestamp(),updatedBy:actorUid},{merge:true});
         if (editingId!==newId) { const oldRef=doc(db,'productCategories',editingId); const oldSnap=await getDoc(oldRef); if(oldSnap.exists()) await deleteDoc(oldRef); }
         notice=`Category renamed to ${clean}. ${matches.length} product(s) updated.`;
       } else {
-        await setDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
+        await setDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),createdAt:serverTimestamp(),createdBy:actorUid});
         notice='Category added.';
       }
       reset(); await load();
