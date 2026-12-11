@@ -2532,16 +2532,8 @@ service cloud.firestore {
         && isCreatedByCaller()
         && (
 
-          // EMPLOYEE ANNOUNCEMENT — management-published staff notice.
-          (request.resource.data.recordType == 'announcement'
-            && request.resource.data.title is string && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 120
-            && request.resource.data.body is string && request.resource.data.body.size() > 0 && request.resource.data.body.size() <= 3000
-            && request.resource.data.category in ['General', 'Important', 'Policy Update', 'Event', 'Urgent']
-            && request.resource.data.priority in ['normal', 'high'] && request.resource.data.status == 'published'
-            && request.resource.data.expiryDate is string && request.resource.data.expiryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-            && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
-            && request.resource.data.updatedBy == request.auth.uid
-            && request.resource.data.keys().hasOnly(['recordType','title','body','category','priority','status','expiryDate','createdAt','createdBy','updatedAt','updatedBy']))
+          // EMPLOYEE ANNOUNCEMENT — only management may publish notices.
+          (request.resource.data.recordType == 'announcement' && request.resource.data.status == 'published')
 
           ||
 
@@ -2766,16 +2758,12 @@ service cloud.firestore {
 
       // ANNOUNCEMENT — only HR, Owner or Super Admin can edit published notices.
       allow update: if isOwnerOrHr()
-        && resource.data.recordType == 'announcement' && request.resource.data.recordType == 'announcement'
-        && request.resource.data.title is string && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 120
-        && request.resource.data.body is string && request.resource.data.body.size() > 0 && request.resource.data.body.size() <= 3000
-        && request.resource.data.category in ['General', 'Important', 'Policy Update', 'Event', 'Urgent']
-        && request.resource.data.priority in ['normal', 'high'] && request.resource.data.status == 'published'
-        && request.resource.data.expiryDate is string && request.resource.data.expiryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && request.resource.data.updatedAt == request.time && request.resource.data.updatedBy == request.auth.uid
+        && resource.data.recordType == 'announcement'
+        && request.resource.data.recordType == 'announcement'
+        && request.resource.data.status == 'published'
+        && request.resource.data.updatedBy == request.auth.uid
         && getChangedKeys().hasOnly(['title','body','category','priority','expiryDate','updatedAt','updatedBy']);
 
-      // COMPANY HOLIDAY — only HR, Owner or Super Admin can edit entries.
       allow update: if isOwnerOrHr()
         && resource.data.recordType == 'companyHoliday'
         && request.resource.data.recordType == 'companyHoliday'
