@@ -3130,7 +3130,8 @@ service cloud.firestore {
           && request.resource.data.assignedToUid == request.auth.uid;
         let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
         let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
-        let posDefaultUid = assignment.get('enabled', false) == true ? assignment.get('defaultAssigneeUid', '') : request.auth.uid;
+        let configuredPosDefaultUid = assignment.get('defaultAssigneeUid', '');
+        let posDefaultUid = assignment.get('enabled', false) == true && configuredPosDefaultUid is string && configuredPosDefaultUid.size() > 0 ? configuredPosDefaultUid : request.auth.uid;
         let posFollowUp = profile.role in ['accounts', 'cashier', 'dispatch', 'hr', 'inventory_manager', 'manager', 'marketing', 'owner', 'super_admin', 'telecaller']
           && request.resource.data.source in ['POS Store', 'POS Online', 'POS B2B', 'POS Exhibition']
           && request.resource.data.assignedToUid == posDefaultUid;
