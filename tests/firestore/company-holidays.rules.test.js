@@ -1,0 +1,22 @@
+import { after,before,beforeEach,describe,it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { initializeTestEnvironment,assertSucceeds,assertFails } from '@firebase/rules-unit-testing';
+import { collection,deleteDoc,doc,getDocs,query,serverTimestamp,setDoc,updateDoc,where } from 'firebase/firestore';
+const projectId='wellwith-os-holidays-test',rulesPath=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../firestore.rules');
+const staffUid='holiday_staff_01',hrUid='holiday_hr_01',managerUid='holiday_manager_01';let env;
+const holiday=(overrides={})=>({recordType:'companyHoliday',title:'Republic Day',date:'2027-01-26',category:'National',description:'National holiday',status:'published',createdBy:hrUid,updatedBy:hrUid,createdAt:serverTimestamp(),updatedAt:serverTimestamp(),...overrides});
+before(async()=>{env=await initializeTestEnvironment({projectId,firestore:{rules:fs.readFileSync(rulesPath,'utf8'),host:'127.0.0.1',port:8080}});});
+after(async()=>{await env?.cleanup();});
+beforeEach(async()=>{await env.clearFirestore();await env.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore();await setDoc(doc(db,'users',staffUid),{role:'cashier',status:'active'});await setDoc(doc(db,'users',hrUid),{role:'hr',status:'active'});await setDoc(doc(db,'users',managerUid),{role:'manager',status:'active'});await setDoc(doc(db,'hrRecords','holiday_public'),holiday());await setDoc(doc(db,'hrRecords','holiday_draft'),holiday({status:'draft',title:'Private draft'}));});});
+describe('Company holiday calendar security',()=>{
+it('allows all active staff to query only published holidays',async()=>{const db=env.authenticatedContext(staffUid).firestore();const snap=await assertSucceeds(getDocs(query(collection(db,'hrRecords'),where('recordType','==','companyHoliday'),where('status','==','published'))));assert.deepEqual(snap.docs.map(d=>d.id),['holiday_public']);});
+it('denies a staff query that could include unpublished holidays',async()=>{const db=env.authenticatedContext(staffUid).firestore();await assertFails(getDocs(query(collection(db,'hrRecords'),where('recordType','==','companyHoliday'))));});
+it('allows HR to publish a valid holiday',async()=>{const db=env.authenticatedContext(hrUid).firestore();await assertSucceeds(setDoc(doc(db,'hrRecords','holiday_new'),holiday({createdBy:hrUid,updatedBy:hrUid})));});
+it('denies ordinary staff from creating holidays',async()=>{const db=env.authenticatedContext(staffUid).firestore();await assertFails(setDoc(doc(db,'hrRecords','holiday_spoof'),holiday({createdBy:staffUid,updatedBy:staffUid})));});
+it('allows HR to edit a holiday but denies staff edits',async()=>{const hr=env.authenticatedContext(hrUid).firestore();await assertSucceeds(updateDoc(doc(hr,'hrRecords','holiday_public'),{title:'Republic Day 2027',updatedBy:hrUid,updatedAt:serverTimestamp()}));const staff=env.authenticatedContext(staffUid).firestore();await assertFails(updateDoc(doc(staff,'hrRecords','holiday_public'),{title:'Changed by staff'}));});
+it('allows HR to delete a holiday but denies staff deletion',async()=>{const hr=env.authenticatedContext(hrUid).firestore();await assertSucceeds(deleteDoc(doc(hr,'hrRecords','holiday_public')));await env.withSecurityRulesDisabled(async ctx=>{await setDoc(doc(ctx.firestore(),'hrRecords','holiday_again'),holiday());});const staff=env.authenticatedContext(staffUid).firestore();await assertFails(deleteDoc(doc(staff,'hrRecords','holiday_again')));});
+it('does not grant managers holiday publishing permissions',async()=>{const db=env.authenticatedContext(managerUid).firestore();await assertFails(setDoc(doc(db,'hrRecords','manager_holiday'),holiday({createdBy:managerUid,updatedBy:managerUid})));});
+});
