@@ -63,7 +63,7 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
     'customerLedger', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
     'fulfilment', 'expenses', 'expensesMaster', 'marketing', 'reports', 'crm', 'exhibition', 'wallet', 'holidayCalendar'
   ],
-  cashier: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet'],
+  cashier: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet', 'holidayCalendar'],
   inventory_manager: ['payslips', 
     'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'exhibitionAnalytics', 'products', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet', 'holidayCalendar'
   ],
@@ -72,10 +72,10 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
     'supplierMaster', 'supplierLedger', 'purchases', 'purchaseOrders', 'returns', 'books', 'gstReports',
     'expenses', 'expensesMaster', 'reports', 'wallet', 'holidayCalendar'
   ],
-  dispatch: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'fulfilment', 'inventory', 'wallet'],
-  hr: ['payslips', 'dashboard', 'pos', 'hr', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview', 'wallet'],
-  marketing: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'wallet'],
-  telecaller: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'crm', 'pos', 'inventory', 'fulfilment', 'wallet']
+  dispatch: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'fulfilment', 'inventory', 'wallet', 'holidayCalendar'],
+  hr: ['payslips', 'dashboard', 'pos', 'hr', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview', 'wallet', 'holidayCalendar'],
+  marketing: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'wallet', 'holidayCalendar'],
+  telecaller: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'crm', 'pos', 'inventory', 'fulfilment', 'wallet', 'holidayCalendar']
 };
 
 export function isAppRole(value: unknown): value is AppRole {
@@ -98,4 +98,4 @@ export function getRoleLabel(role: unknown): string {
 
 export function getRoleModules(role: AppRole): readonly ModuleKey[] {
   return roleModules[role];
-}, 'holidayCalendar'
+}
