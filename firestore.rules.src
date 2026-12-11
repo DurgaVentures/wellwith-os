@@ -2546,6 +2546,7 @@ service cloud.firestore {
             && isCreatedByCaller()
                         && payrollRunAfter().recordType == 'payrollRun'
             && payrollRunAfter().month == request.resource.data.month
+            && payrollRunAfter().employeeIds.hasAny([request.resource.data.employeeId])
             && payrollRunAfter().runNo == request.resource.data.runNo
           )
 
@@ -2559,6 +2560,8 @@ service cloud.firestore {
             && request.resource.data.monthDays is number
             && request.resource.data.employeeCount is number
             && request.resource.data.employeeCount > 0
+            && request.resource.data.employeeIds is list
+            && request.resource.data.employeeIds.size() == request.resource.data.employeeCount
             && request.resource.data.totalGross is number
             && request.resource.data.totalDeductions is number
             && request.resource.data.totalNet is number
