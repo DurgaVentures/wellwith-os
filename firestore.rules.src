@@ -3591,7 +3591,6 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.newLunchStartedAt is timestamp
         && (request.resource.data.newLunchEndedAt == null || request.resource.data.newLunchEndedAt is timestamp)
-        && existsAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId))
         && getAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId)).data.lastCorrectionId == correctionId;
       allow update, delete: if false;
     }
