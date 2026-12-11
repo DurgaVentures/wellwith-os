@@ -3198,12 +3198,10 @@ service cloud.firestore {
 
       function validPosExhibitionLeadCreateEvidence() {
         let saleId = request.resource.data.get('latestSaleId', '');
-        let salePath = /databases/$(database)/documents/sales/$(saleId);
-        let sale = get(salePath).data;
+        let sale = get(/databases/$(database)/documents/sales/$(saleId)).data;
         let invoiceNo = sale.get('invoiceNo', '');
         let customerId = request.resource.data.get('customerId', '');
-        let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
-        let customer = get(customerPath).data;
+        let customer = get(/databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__')).data;
         return saleId is string && saleId.size() > 0
           && customerId is string && customerId.size() > 0
           && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
@@ -3270,9 +3268,7 @@ service cloud.firestore {
         let oldInvoices = resource.data.get('convertedInvoiceNos', []) is list ? resource.data.get('convertedInvoiceNos', []) : [];
         let alreadyCounted = oldInvoices.hasAny([invoiceNo]);
         let previousValue = resource.data.get('estimatedValue', 0);
-        let safePreviousValue = previousValue is number ? previousValue : 0;
-        let expectedValue = alreadyCounted ? safePreviousValue : safePreviousValue + sale.get('total', 0);
-        let changed = getChangedKeys();
+        
         return request.resource.data.customerId == customerId
           && saleId is string && saleId.size() > 0
           && customerId is string && customerId.size() > 0
@@ -3295,13 +3291,13 @@ service cloud.firestore {
           && sale.get('total', -1) is number
           && sale.get('total', -1) >= 0
           && safePreviousValue >= 0
-          && expectedValue >= 0
-          && request.resource.data.estimatedValue == expectedValue
+          && (previousValue is number ? previousValue : 0) >= 0
+          && request.resource.data.estimatedValue == (alreadyCounted ? (previousValue is number ? previousValue : 0) : (previousValue is number ? previousValue : 0) + sale.get('total', 0))
           && request.resource.data.convertedBy == resource.data.get('convertedBy', request.auth.uid)
           && request.resource.data.convertedAt is timestamp
           && isUpdatedByCaller()
           && request.resource.data.updatedAt is timestamp
-          && changed.hasOnly(['stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
+          && getChangedKeys().hasOnly(['stage', 'estimatedValue', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'convertedAt', 'convertedBy', 'updatedAt', 'updatedBy']);
       }
 
       function matchingCallActivity() {
