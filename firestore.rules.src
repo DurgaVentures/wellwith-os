@@ -3096,6 +3096,13 @@ service cloud.firestore {
       return getAfter(/databases/$(database)/documents/leads/$(id)).data;
     }
 
+    // Shared access check for immutable lead child records.
+    function canReadAssignedLeadChild() {
+      return isManagementMarketing()
+        || (isTelecaller()
+          && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
+    }
+
     
 
 
@@ -3462,13 +3469,8 @@ service cloud.firestore {
       }
 
       match /internalNotes/{noteId} {
-        function canReadInternalLeadNote() {
-          return isManagementMarketing()
-            || (isTelecaller()
-              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
-        allow read: if canReadInternalLeadNote();
-        allow create: if canReadInternalLeadNote()
+        allow read: if canReadAssignedLeadChild();
+        allow create: if canReadAssignedLeadChild()
           && request.resource.data.text is string
           && request.resource.data.text.size() >= 2
           && request.resource.data.text.size() <= 1500
@@ -3479,15 +3481,10 @@ service cloud.firestore {
       }
 
       match /communications/{communicationId} {
-        function canReadLeadCommunication() {
-          return isManagementMarketing()
-            || (isTelecaller()
-              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
-        allow read: if canReadLeadCommunication();
+        allow read: if canReadAssignedLeadChild();
         // Manual WhatsApp activity only. These records are immutable and do not
         // represent provider-confirmed delivery or read receipts.
-        allow create: if canReadLeadCommunication()
+        allow create: if canReadAssignedLeadChild()
           && request.resource.data.channel == 'whatsapp'
           && request.resource.data.eventType in ['prepared', 'sent_manual', 'customer_replied']
           && request.resource.data.message is string
@@ -3500,11 +3497,8 @@ service cloud.firestore {
       }
 
       match /activities/{activityId} {
-        function canReadLeadActivity() {
-          return isManagementMarketing() || (isTelecaller() && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
-        allow read: if canReadLeadActivity();
-        allow create: if canReadLeadActivity()
+        allow read: if canReadAssignedLeadChild();
+        allow create: if canReadAssignedLeadChild()
           && request.resource.data.type == 'call'
           && request.resource.data.outcome in ['answered', 'no_answer', 'busy', 'switched_off', 'interested', 'not_interested', 'callback']
           && request.resource.data.notes is string
