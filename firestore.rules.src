@@ -2544,15 +2544,7 @@ service cloud.firestore {
             && request.resource.data.employeeCode is string
             && request.resource.data.employeeName is string
             && request.resource.data.date is string
-            && request.resource.data.status in [
-              'Present',
-              'Half day',
-              'Paid leave',
-              'Unpaid leave',
-              'Absent',
-              'Weekly off',
-              'Holiday'
-            ]
+            && validAttendanceStatus(request.resource.data.status)
             && exists(
               /databases/$(database)/documents/hrRecords/$(request.resource.data.employeeId)
             )
@@ -2811,15 +2803,7 @@ service cloud.firestore {
             ])
           && request.resource.data.employeeId == resource.data.employeeId
           && request.resource.data.date == resource.data.date
-          && request.resource.data.status in [
-            'Present',
-            'Half day',
-            'Paid leave',
-            'Unpaid leave',
-            'Absent',
-            'Weekly off',
-            'Holiday'
-          ]
+          && validAttendanceStatus(request.resource.data.status)
           && isUpdatedByCaller()
         )
 
