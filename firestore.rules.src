@@ -1899,6 +1899,12 @@ service cloud.firestore {
 
     match /purchaseReceiptProgress/{progressId} {
 
+      function receiptMatchesProgress(receiptId, progressId) {
+        let path = /databases/$(database)/documents/purchaseGoodsReceipts/$(receiptId);
+        let receipt = existsAfter(path) ? getAfter(path).data : {};
+        return existsAfter(path) && receipt.progressId == progressId;
+      }
+
       allow read: if isInventoryAccountsLeadership();
 
       allow create: if isInventoryLeadership()
@@ -1914,12 +1920,7 @@ service cloud.firestore {
           <= request.resource.data.orderedQty
         && request.resource.data.lastReceiptId is string
         && isCreatedByCaller()
-        && existsAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        )
-        && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        ).data.progressId == progressId;
+        && receiptMatchesProgress(request.resource.data.lastReceiptId, progressId);
 
       allow update: if isInventoryLeadership()
         && getChangedKeys()
@@ -1940,12 +1941,7 @@ service cloud.firestore {
           <= resource.data.orderedQty
         && request.resource.data.lastReceiptQty > 0
         && isUpdatedByCaller()
-        && existsAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        )
-        && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        ).data.progressId == progressId;
+        && receiptMatchesProgress(request.resource.data.lastReceiptId, progressId);
 
       allow delete: if false;
     }
