@@ -1915,9 +1915,6 @@ service cloud.firestore {
         && get(
           /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
         ).data.supplierId == request.resource.data.supplierId
-        && existsAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
-        )
         && getAfter(
           /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
         ).data.lastReceiptId == receiptId
