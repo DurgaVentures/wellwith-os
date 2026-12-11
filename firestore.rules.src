@@ -12,6 +12,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function validStaffRole(role) {
+      return role in ['owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller'];
+    }
+
     function isSuperAdmin() {
       return hasAnyRole(['super_admin']);
     }
@@ -196,11 +200,6 @@ service cloud.firestore {
 
 
     match /users/{userId} {
-      // Profile-only validation stays scoped to user documents.
-      function validStaffRole(role) {
-        return role in ['owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller'];
-      }
-
       function matchingUserAudit(userId, auditId, action) {
         let auditPath = /databases/$(database)/documents/auditLogs/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
         let audit = getAfter(auditPath).data;
@@ -240,17 +239,7 @@ service cloud.firestore {
         && request.resource.data.displayName.size() > 0
         && request.resource.data.email is string
         && isCreatedByCaller()
-        && request.resource.data.role in [
-          'owner',
-          'manager',
-          'cashier',
-          'inventory_manager',
-          'accounts',
-          'dispatch',
-          'hr',
-          'marketing',
-          'telecaller'
-        ]
+        && validStaffRole(request.resource.data.role)
         && request.resource.data.status == 'active'
 
         && matchingUserAudit(
@@ -2330,7 +2319,7 @@ service cloud.firestore {
           && request.resource.data.linkedAuthEmail is string
           && request.resource.data.mappingUpdatedBy == request.auth.uid
           && (linkedUid == '' || (linkedExists
-            && linkedUser.role in ['owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller']
+            && validStaffRole(linkedUser.role)
             && linkedUser.status == 'active'))
         );
       }
