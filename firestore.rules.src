@@ -2331,7 +2331,7 @@ service cloud.firestore {
 
       function validEntrySalaryPaymentLink() {
         let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)).data;
-          && payment.recordType == 'salaryPayment'
+        return payment.recordType == 'salaryPayment'
           && payment.payrollEntryId == recordId
           && payment.runId == resource.data.runId
           && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.get('paidAmount', 0));
@@ -2339,7 +2339,7 @@ service cloud.firestore {
 
       function validRunSalaryPaymentLink() {
         let payment = getAfter(/databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)).data;
-          && payment.recordType == 'salaryPayment'
+        return payment.recordType == 'salaryPayment'
           && payment.runId == recordId
           && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.get('paidAmount', 0));
       }
