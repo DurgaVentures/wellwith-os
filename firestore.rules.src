@@ -959,7 +959,7 @@ service cloud.firestore {
 
 
         return request.resource.data.get('lastEditHistoryId', '') != resource.data.get('lastEditHistoryId', '')
-          && isManagementTeam()
+          && hasAnyRole(['cashier', 'manager', 'owner', 'super_admin'])
           && validInvoiceEditWithAudit();
       }
 
@@ -1240,7 +1240,7 @@ service cloud.firestore {
     // ==========================================
     match /salesEditHistory/{historyId} {
       allow read: if isFinanceLeadership();
-      allow create: if isManagementTeam()
+      allow create: if hasAnyRole(['cashier', 'manager', 'owner', 'super_admin'])
         && request.resource.data.saleId is string
         && request.resource.data.invoiceNo is string
         && request.resource.data.reason is string
