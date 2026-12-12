@@ -124,6 +124,7 @@
   const todayExceptionCount = $derived(todayAttendance.filter(a=>['Absent','Unpaid leave','Half day'].includes(a.status)).length);
   const todayAttendanceCoverage = $derived(activeEmployees.length?Math.min(100,Math.round(todayAttendance.length/activeEmployees.length*100)):0);
   const openLunchSessionsToday = $derived(lunchSessions.filter(s=>s.date===today()&&s.status==='on_break'));
+  const lunchExceptionsForMonth = $derived(lunchSessionsForMonth.filter(session=>{const duration=lunchDuration(session);return session.status==='on_break'||(duration!==null&&duration>session.allowanceMinutes);}));
   const recentTodayAttendance = $derived(todayAttendance.slice(0,6));
   const attendanceForMonth = $derived(attendance.filter(a=>a.date.slice(0,7)===payrollMonth).sort((a,b)=>a.date.localeCompare(b.date)));
   const lunchSessionsForMonth = $derived(lunchSessions.filter(s=>s.date.slice(0,7)===payrollMonth).sort((a,b)=>b.date.localeCompare(a.date)||a.employeeName.localeCompare(b.employeeName)));
@@ -917,20 +918,34 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
      {/if}
    </section>
 {:else if activeTab==='attendance'}
-  <section class="panel form-panel">
-    <div class="panel-title"><div><h2>Store GPS attendance area</h2><p>Set the store coordinates and permitted radius. Required for employees with GPS enabled.</p></div></div>
+  <section class="attendance-command">
+    <div class="attendance-command-heading">
+      <div><span class="attendance-kicker">WORKFORCE OPERATIONS</span><h2>Attendance management</h2><p>Daily attendance, punch records and lunch exceptions in one place.</p></div>
+      <span class="attendance-date-chip">{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short',year:'numeric'})}</span>
+    </div>
+    <div class="attendance-summary-grid">
+      <article><span>Active employees</span><strong>{activeEmployees.length}</strong><small>Current workforce</small></article>
+      <article><span>Attendance marked</span><strong>{todayAttendance.length}</strong><small>Records for today</small></article>
+      <article><span>Present today</span><strong>{todayPresentCount}</strong><small>Marked present</small></article>
+      <article class="attention"><span>Attendance exceptions</span><strong>{todayExceptionCount}</strong><small>Absent, unpaid leave or half day</small></article>
+      <article><span>Coverage</span><strong>{todayAttendanceCoverage}%</strong><small>Of active employees</small></article>
+    </div>
+    <div class="attendance-command-note"><span>i</span><p>Unmarked employees are not automatically treated as present. Review missing records before payroll sign-off.</p></div>
+  </section>
+  <section class="panel form-panel attendance-config-panel">
+    <div class="panel-title"><div><h2>Store GPS attendance area</h2><p>Configure the store coordinates and permitted radius for employees whose profiles require GPS.</p></div><span class="attendance-config-badge">GPS SETTINGS</span></div>
     <div class="form-actions"><button class="secondary" onclick={fetchCurrentStoreLocation} disabled={locatingStore}>{locatingStore?'Fetching location…':'◎ Fetch current GPS coordinates'}</button></div>
     <div class="form-grid"><label>Latitude<input type="number" step="any" bind:value={geoLatitude} placeholder="e.g. 12.87"/></label><label>Longitude<input type="number" step="any" bind:value={geoLongitude} placeholder="e.g. 74.84"/></label><label>Allowed radius (metres)<input type="number" min="25" max="2000" bind:value={geoRadius}/></label></div>
     {#if geoLocationMessage}<p class="footnote" role="status">{geoLocationMessage}{#if geoLocationAccuracy!==null} GPS accuracy: approximately {geoLocationAccuracy} metres.{/if}</p>{/if}
     <div class="form-actions"><button class="primary" onclick={saveAttendanceGeofence} disabled={savingGeofence}>{savingGeofence?'Saving…':'Save GPS area'}</button></div>
-    <p class="footnote">GPS is checked only at punch time. Device-side distance checks can be spoofed; this is not tamper-proof location verification.</p>
+    <p class="footnote">GPS is checked at punch time. Device-side distance checks can be spoofed; this is not tamper-proof location verification.</p>
   </section>
   <section class="panel form-panel">
-    <div class="panel-title"><div><h2>Mark attendance</h2><p>One attendance record per employee per date. Changes to saved records require a reason and create an immutable before/after audit entry.</p></div></div>
+    <div class="panel-title"><div><h2>Mark or correct attendance</h2><p>One record per employee per date. Saved-record changes require a reason and create an immutable audit entry.</p></div></div>
     <div class="form-grid">
       <label>Employee *<select bind:value={attendanceForm.employeeId}><option value="">Select employee</option>{#each activeEmployees as e}<option value={e.id}>{e.employeeCode} · {e.name}</option>{/each}</select></label>
       <label>Date *<input type="date" bind:value={attendanceForm.date}/></label>
-      <label>Attendance status *<select bind:value={attendanceForm.status}>{#each attendanceStatuses as s}<option>{s}</option>{/each}</select></label>
+      <label>Attendance status *<select bind:value={attendanceForm.status}>{#each attendanceStatuses as status}<option>{status}</option>{/each}</select></label>
       <label>Check-in<input type="time" bind:value={attendanceForm.checkIn}/></label>
       <label>Check-out<input type="time" bind:value={attendanceForm.checkOut}/></label>
       <label>Remarks<input bind:value={attendanceForm.remarks} placeholder="Optional note"/></label>
@@ -938,15 +953,17 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
     <div class="form-actions"><button class="secondary" onclick={()=>{attendanceForm=emptyAttendance();attendanceForm.employeeId=activeEmployees[0]?.id??'';selectedAttendanceId='';}}>Clear</button><button class="primary" onclick={saveAttendance} disabled={saving||!activeEmployees.length}>{saving?'Saving…':'Save attendance'}</button></div>
   </section>
   <section class="panel register-panel">
-    <div class="panel-title"><div><h2>Attendance register</h2><p>Attendance for the selected payroll month.</p></div><label class="inline-month">Month<input type="month" bind:value={payrollMonth} onchange={()=>{payrollPreview=[];attendanceReviewAcknowledged=false;attendanceReviewNote='';}}/></label></div>
-    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Status</th><th>Check-in</th><th>Check-out</th><th>Remarks</th><th></th></tr></thead><tbody>
+    <div class="panel-title"><div><h2>Attendance register</h2><p>Monthly employee attendance and punch-time history.</p></div><label class="inline-month">Month<input type="month" bind:value={payrollMonth} onchange={()=>{payrollPreview=[];attendanceReviewAcknowledged=false;attendanceReviewNote='';}}/></label></div>
+    <div class="attendance-register-meta"><span>{attendanceForMonth.length} attendance record(s)</span><span>{new Set(attendanceForMonth.map(row=>row.employeeId)).size} employee(s) represented</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Status</th><th>Check-in</th><th>Check-out</th><th>Remarks / audit</th><th></th></tr></thead><tbody>
       {#each attendanceForMonth as a (a.id)}<tr><td>{fmtDate(a.date)}</td><td><b>{a.employeeName}</b><small>{a.employeeCode}</small></td><td><span class="status">{a.status}</span></td><td>{a.checkIn||'—'}</td><td>{a.checkOut||'—'}</td><td>{a.remarks||'—'}{#if attendanceCorrectionCounts[a.id]}<small>{attendanceCorrectionCounts[a.id]} audited correction(s)</small>{/if}</td><td><button class="text-button" onclick={()=>editAttendance(a)}>Edit</button></td></tr>
       {:else}<tr><td colspan="7" class="empty-cell">No attendance records for {payrollMonth}.</td></tr>{/each}
     </tbody></table></div>
   </section>
   <section class="panel register-panel">
-    <div class="panel-title"><div><h2>Lunch reconciliation</h2><p>Staff lunch sessions for {payrollMonth}. Review long or unfinished breaks before finalising attendance.</p></div><span class="counter">{lunchSessionsForMonth.length} session(s)</span></div>
-    <div class="callout warning">Lunch duration is an operational review signal only. It does not automatically change attendance status, paid days, salary or deductions. Resolve exceptions with the staff member and use Lunch Corrections for timestamp amendments.</div>
+    <div class="panel-title"><div><h2>Lunch reconciliation</h2><p>Review unfinished or over-allowance breaks before monthly payroll sign-off.</p></div><span class="counter">{lunchExceptionsForMonth.length} exception(s)</span></div>
+    <div class="attendance-lunch-summary"><div><strong>{lunchSessionsForMonth.length}</strong><span>Total sessions</span></div><div><strong>{openLunchSessionsToday.length}</strong><span>Open today</span></div><div><strong>{lunchExceptionsForMonth.length}</strong><span>Needs review</span></div></div>
+    <div class="callout warning">Lunch duration is an operational review signal only. It does not automatically change attendance status, paid days, salary or deductions. Use Lunch Corrections for timestamp amendments.</div>
     <div class="table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Lunch start</th><th>Lunch end</th><th>Duration</th><th>Allowance</th><th>Review</th><th>Correction</th></tr></thead><tbody>
       {#each lunchSessionsForMonth as lunch (lunch.id)}
         {@const duration=lunchDuration(lunch)}
