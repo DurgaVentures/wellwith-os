@@ -122,8 +122,6 @@
   const todayExceptionCount = $derived(todayAttendance.filter(a=>['Absent','Unpaid leave','Half day'].includes(a.status)).length);
   const todayAttendanceCoverage = $derived(activeEmployees.length?Math.min(100,Math.round(todayAttendance.length/activeEmployees.length*100)):0);
   const openLunchSessionsToday = $derived(lunchSessions.filter(s=>s.date===today()&&s.status==='on_break'));
-  const pendingPayrollApprovals = $derived(activePayrollRuns.filter(r=>r.status==='pending_review'||r.approvalStatus==='pending_review'));
-  const pendingPayrollApprovalValue = $derived(round(pendingPayrollApprovals.reduce((sum,r)=>sum+num(r.totalNet),0)));
   const recentTodayAttendance = $derived(todayAttendance.slice(0,6));
   const attendanceForMonth = $derived(attendance.filter(a=>a.date.slice(0,7)===payrollMonth).sort((a,b)=>a.date.localeCompare(b.date)));
   const lunchSessionsForMonth = $derived(lunchSessions.filter(s=>s.date.slice(0,7)===payrollMonth).sort((a,b)=>b.date.localeCompare(a.date)||a.employeeName.localeCompare(b.employeeName)));
@@ -137,6 +135,9 @@
   const filteredPayslips = $derived(payrollEntries.filter(p=>!searchPayslips.trim() || `${p.employeeCode} ${p.employeeName} ${p.runNo} ${p.month}`.toLowerCase().includes(searchPayslips.trim().toLowerCase())));
   const voidedRunIds = $derived(new Set(payrollVoids.map(v=>v.runId)));
   const activePayrollRuns = $derived(payrollRuns.filter(r=>!voidedRunIds.has(r.id)));
+  const pendingPayrollApprovals = $derived(activePayrollRuns.filter(r=>r.status==='pending_review'||r.approvalStatus==='pending_review'));
+  const pendingPayrollApprovalRunIds = $derived(new Set(pendingPayrollApprovals.map(r=>r.id)));
+  const pendingPayrollApprovalValue = $derived(round(payrollEntries.filter(p=>pendingPayrollApprovalRunIds.has(p.runId)).reduce((sum,p)=>sum+num(p.netPayable),0)));
   const unpaidPayrollBalance = $derived(round(payrollEntries.filter(p=>!p.testMode&&!voidedRunIds.has(p.runId)).reduce((s,p)=>s+Math.max(0,num(p.balanceDue ?? (p.netPayable-num(p.paidAmount)))),0)));
   const totalSalaryDisbursed = $derived(round(salaryPayments.filter(p=>!p.testMode&&!voidedRunIds.has(p.runId)).reduce((sum,p)=>sum+(salaryPaymentReversals.some(r=>r.paymentId===p.id)?0:p.amount),0)));
   const outstandingPayrollEntries = $derived(payrollEntries.filter(p=>!p.testMode&&!voidedRunIds.has(p.runId)&&payrollRuns.some(r=>r.id===p.runId&&r.status==='processed_unpaid')&&num(p.balanceDue ?? (p.netPayable-num(p.paidAmount)))>0.009).sort((a,b)=>a.month.localeCompare(b.month)||a.employeeName.localeCompare(b.employeeName)));
