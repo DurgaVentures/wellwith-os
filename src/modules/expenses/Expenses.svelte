@@ -12,7 +12,7 @@ const units:{value:Unit;label:string}[]=[{value:'store',label:'Store'},{value:'o
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
 const money=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n||0);
 let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),canManage=$state(false),saving=$state(false),showForm=$state(false),editingId=$state(''),error=$state(''),notice=$state(''),search=$state(''),dateFrom=$state(''),dateTo=$state(''),filterUnit=$state(''),filterCategory=$state(''),filterExhibition=$state(''),selectedEntry=$state<Entry|null>(null),reviewHistory=$state<ReviewEvent[]>([]),reviewNote=$state(''),reviewing=$state(false),canReview=$state(false);
-let form=$state({date:today(),unit:'general' as Unit,categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:''});
+let form=$state({date:today(),unit:'general' as Unit,categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''});
 const options=$derived(cats.filter(c=>c.businessUnit===form.unit).sort((a,b)=>a.category.localeCompare(b.category)));
 const chosen=$derived(cats.find(c=>c.id===form.categoryId));
 const registerCategories=$derived([...new Set(entries.map(e=>e.category).filter(Boolean))].sort((a,b)=>a.localeCompare(b)));
@@ -47,7 +47,7 @@ async function reviewExpense(action:'approved'|'rejected'){
  try{
   const batch=writeBatch(db),historyRef=doc(collection(db,'expenseReviewHistory')),expenseRef=doc(db,'expenses',entry.id);
   const nextStatus=action;
-  batch.update(expenseRef,{reviewStatus:nextStatus,reviewNote:action==='rejected'?reason:'',reviewedAt:serverTimestamp(),reviewedBy:auth.currentUser.uid,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
+  batch.update(expenseRef,{reviewStatus:nextStatus,reviewNote:action==='rejected'?reason:'',reviewedAt:serverTimestamp(),reviewedBy:auth.currentUser.uid,supplierInvoiceNo:form.supplierInvoiceNo.trim(),paymentReference:form.paymentReference.trim(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
   batch.set(historyRef,{expenseId:entry.id,expenseNo:entry.expenseNo,action,reason:action==='rejected'?reason:'Approved',previousStatus:entry.reviewStatus,newStatus:nextStatus,createdAt:serverTimestamp(),createdBy:auth.currentUser.uid,createdByName:auth.currentUser.displayName??''});
   await batch.commit();
   notice=`Expense ${entry.expenseNo} ${action}.`;
@@ -57,8 +57,8 @@ async function reviewExpense(action:'approved'|'rejected'){
 
 const monthTotal=$derived(entries.filter(e=>e.expenseDate.slice(0,7)===today().slice(0,7)).reduce((s,e)=>s+e.totalAmount,0));
 const allTotal=$derived(entries.reduce((s,e)=>s+e.totalAmount,0));
-function reset(){form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:''};showForm=false;editingId='';}
-function editEntry(entry:Entry){if(!canManage)return;let category=cats.find(c=>c.businessUnit===entry.businessUnit&&c.category===entry.category);if(!category){category={id:`legacy_${entry.id}`,businessUnit:(entry.businessUnit as Unit)||'general',category:entry.category,subcategories:entry.subcategory?[entry.subcategory]:[]};cats=[...cats,category];}form={date:entry.expenseDate||today(),unit:(entry.businessUnit as Unit)||'general',categoryId:category.id,subcategory:entry.subcategory||'',exhibitionId:entry.exhibitionId||'',description:entry.description||'',amount:String(entry.totalAmount??'')};editingId=entry.id;showForm=true;error='';notice='';}
+function reset(){form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''};showForm=false;editingId='';}
+function editEntry(entry:Entry){if(!canManage)return;let category=cats.find(c=>c.businessUnit===entry.businessUnit&&c.category===entry.category);if(!category){category={id:`legacy_${entry.id}`,businessUnit:(entry.businessUnit as Unit)||'general',category:entry.category,subcategories:entry.subcategory?[entry.subcategory]:[]};cats=[...cats,category];}form={date:entry.expenseDate||today(),unit:(entry.businessUnit as Unit)||'general',categoryId:category.id,subcategory:entry.subcategory||'',exhibitionId:entry.exhibitionId||'',description:entry.description||'',amount:String(entry.totalAmount??''),supplierInvoiceNo:entry.supplierInvoiceNo||'',paymentReference:entry.paymentReference||''};editingId=entry.id;showForm=true;error='';notice='';}
 async function deleteEntry(entry:Entry){if(!canManage||!db||!auth?.currentUser)return;const confirmed=window.confirm(`Delete ${entry.expenseNo} — ${entry.description} (${money(entry.totalAmount)})? This cannot be undone.`);if(!confirmed)return;error='';notice='';try{await deleteDoc(doc(db,'expenses',entry.id));entries=entries.filter(x=>x.id!==entry.id);notice=`Expense ${entry.expenseNo} deleted.`;}catch(e){error=e instanceof Error?e.message:'Unable to delete expense.';}}
 async function load(){
  loading=true;error='';
@@ -108,7 +108,7 @@ async function save(){
     const nextSequence=Number(sequenceSnap.exists()?sequenceSnap.data().lastSequence??0:0)+1;
     const formattedNo=`EXP-${dateKey}-${String(nextSequence).padStart(4,'0')}`;
     tx.set(sequenceRef,{lastSequence:nextSequence,updatedAt:serverTimestamp(),updatedBy:userId},{merge:true});
-    tx.set(expenseRef,{expenseNo:formattedNo,expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,amountIncludesGst:true,taxableAmount:amount,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:amount,paymentMode:'UPI',paymentReference:'',vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:'',attachmentUrl:'',attachments:[],paymentStatus:'paid',paidAmount:amount,outstandingAmount:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:'paid',createdAt:serverTimestamp(),createdBy:userId});
+    tx.set(expenseRef,{expenseNo:formattedNo,expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,amountIncludesGst:true,taxableAmount:amount,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:amount,paymentMode:'UPI',paymentReference:form.paymentReference.trim(),vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:form.supplierInvoiceNo.trim(),attachmentUrl:'',attachments:[],paymentStatus:'paid',paidAmount:amount,outstandingAmount:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:'paid',createdAt:serverTimestamp(),createdBy:userId});
     return formattedNo;
    });
    notice=`Expense ${expenseNo} recorded.`;
@@ -143,6 +143,9 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
     <div class="form-grid">
       <label class="wide">Description <span class="required">*</span><input bind:value={form.description} maxlength="180" placeholder="e.g. Store electricity bill for December"/></label>
       <label class="wide expense-amount-field">Amount (₹) <span class="required">*</span><input type="number" min="0" step="0.01" bind:value={form.amount} placeholder="0.00" inputmode="decimal"/></label>
+      <label>Supplier invoice number <span class="optional">Optional · proof for approval</span><input bind:value={form.supplierInvoiceNo} maxlength="80" placeholder="Invoice / bill number"/></label>
+      <label>Payment reference <span class="optional">Optional · proof for approval</span><input bind:value={form.paymentReference} maxlength="100" placeholder="UPI / transaction reference"/></label>
+
     </div>
     <p class="expense-form-hint">Required fields are marked *. The expense will be saved using the existing accounting workflow.</p>
   </div>
