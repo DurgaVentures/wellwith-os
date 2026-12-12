@@ -59,3 +59,79 @@
   .hr-payroll-module .review-check{display:flex;gap:9px;align-items:flex-start;font-weight:600}
   .hr-payroll-module .review-note{display:grid;gap:6px;margin-top:12px}
   .hr-payroll-module .review-note textarea{width:100%;resize:vertical;padding:10px;border:1px solid var(--border,#d7dce2);border-radius:8px;font:inherit}
+
+
+/* V10.4.0 — HR dashboard overview */
+.hr-payroll-module .hr-overview-hero{position:relative;display:flex;align-items:center;justify-content:space-between;gap:20px;overflow:hidden;margin:0 0 14px;padding:26px 30px;border:1px solid #dce8dc;border-radius:18px;background:linear-gradient(115deg,#173f2c 0%,#28583d 58%,#557a55 100%);color:#fff}
+.hr-payroll-module .hr-overview-copy{position:relative;z-index:1;max-width:620px}
+.hr-payroll-module .hr-overview-kicker,.hr-payroll-module .hr-overview-eyebrow{display:block;font-size:9px;font-weight:800;letter-spacing:1.5px}
+.hr-payroll-module .hr-overview-kicker{color:#c9dfc8}
+.hr-payroll-module .hr-overview-copy h2{margin:8px 0 6px;font:800 25px Manrope,system-ui,sans-serif;letter-spacing:-.7px}
+.hr-payroll-module .hr-overview-copy p{max-width:490px;margin:0;color:#e0eadf;font-size:12px;line-height:1.6}
+.hr-payroll-module .hr-overview-date{margin-top:16px;color:#d4e4d2;font-size:10px;font-weight:700}
+.hr-payroll-module .hr-overview-mark{display:grid;place-items:center;flex:0 0 104px;width:104px;height:104px;border:1px solid #ffffff35;border-radius:28px;background:#ffffff12;transform:rotate(-8deg)}
+.hr-payroll-module .hr-overview-mark span{font:800 48px Manrope,system-ui,sans-serif;line-height:1}
+.hr-payroll-module .hr-overview-mark small{font-size:8px;letter-spacing:2px}
+.hr-payroll-module .hr-overview-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.hr-payroll-module .hr-overview-card{min-width:0;padding:15px;border:1px solid #e5ebe5;border-radius:13px;background:#fff;box-shadow:0 3px 12px #26392e08}
+.hr-payroll-module .hr-overview-card-primary{background:#f0f6ef;border-color:#dce9da}
+.hr-payroll-module .hr-overview-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#738076;font-size:10px;font-weight:650}
+.hr-payroll-module .hr-overview-icon{display:grid;place-items:center;width:27px;height:27px;border-radius:9px;background:#edf3ed;color:#315d45;font-size:14px;font-weight:800}
+.hr-payroll-module .hr-overview-card strong{display:block;margin-top:11px;color:#203a2a;font:800 25px Manrope,system-ui,sans-serif;letter-spacing:-.6px}
+.hr-payroll-module .hr-overview-card strong small{color:#8a968b;font-size:13px;font-weight:650}
+.hr-payroll-module .hr-overview-card p{margin:5px 0 0;color:#89948a;font-size:9px;line-height:1.45}
+.hr-payroll-module .hr-progress{height:5px;margin-top:9px;overflow:hidden;border-radius:20px;background:#dfe9dd}
+.hr-payroll-module .hr-progress span{display:block;height:100%;border-radius:20px;background:#39704a;transition:width .25s ease}
+.hr-payroll-module .hr-overview-columns{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.85fr);gap:12px;margin-bottom:12px}
+.hr-payroll-module .hr-overview-panel{min-width:0;padding:17px;border:1px solid #e5ebe5;border-radius:14px;background:#fff;box-shadow:0 3px 12px #26392e08}
+.hr-payroll-module .hr-overview-section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:13px}
+.hr-payroll-module .hr-overview-eyebrow{margin-bottom:5px;color:#879388;font-size:8px}
+.hr-payroll-module .hr-overview-section-head h2{margin:0;color:#26392e;font:750 14px Manrope,system-ui,sans-serif}
+.hr-payroll-module .hr-overview-section-head p{margin:4px 0 0;color:#89948a;font-size:9px}
+.hr-payroll-module .hr-overview-link{flex:0 0 auto;border:0;background:transparent;color:#315d45;font-size:10px;font-weight:750;cursor:pointer}
+.hr-payroll-module .hr-activity-list{display:grid}
+.hr-payroll-module .hr-activity-row{display:flex;align-items:center;gap:10px;min-width:0;padding:10px 0;border-top:1px solid #f0f3f0}
+.hr-payroll-module .hr-avatar{display:grid;place-items:center;flex:0 0 34px;width:34px;height:34px;border-radius:11px;background:#edf4ec;color:#315d45;font-size:10px;font-weight:800}
+.hr-payroll-module .hr-activity-person{display:grid;flex:1;min-width:0;gap:3px}
+.hr-payroll-module .hr-activity-person b{overflow:hidden;color:#34483a;font-size:10px;text-overflow:ellipsis;white-space:nowrap}
+.hr-payroll-module .hr-activity-person small{overflow:hidden;color:#89948a;font-size:8px;text-overflow:ellipsis;white-space:nowrap}
+.hr-payroll-module .hr-activity-status{flex:0 0 auto;padding:5px 8px;border-radius:20px;background:#eaf4ec;color:#39704a;font-size:8px;font-weight:750}
+.hr-payroll-module .hr-activity-status.hr-status-warning{background:#fff3e4;color:#9a6a25}
+.hr-payroll-module .hr-attention-list{display:grid;gap:7px}
+.hr-payroll-module .hr-attention-item{display:flex;align-items:center;gap:10px;width:100%;padding:11px;border:1px solid #edf1ed;border-radius:10px;background:#fbfcfb;text-align:left;cursor:pointer}
+.hr-payroll-module .hr-attention-item:hover,.hr-payroll-module .hr-quick-action:hover{border-color:#cbdacb;background:#f5f9f4}
+.hr-payroll-module .hr-attention-symbol{display:grid;place-items:center;flex:0 0 31px;width:31px;height:31px;border-radius:9px;background:#f1f5ed;color:#315d45;font-size:13px;font-weight:800}
+.hr-payroll-module .hr-attention-item>span:nth-child(2){display:grid;flex:1;min-width:0;gap:3px}
+.hr-payroll-module .hr-attention-item b{color:#35473a;font-size:9px}
+.hr-payroll-module .hr-attention-item small{color:#879187;font-size:8px}
+.hr-payroll-module .hr-attention-arrow{color:#718574;font-size:14px}
+.hr-payroll-module .hr-overview-empty{display:grid;justify-items:center;gap:7px;padding:26px 12px;color:#89948a;text-align:center}
+.hr-payroll-module .hr-overview-empty>span{display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:#edf4ec;color:#39704a;font-size:17px;font-weight:800}
+.hr-payroll-module .hr-overview-empty b{color:#425447;font-size:10px}
+.hr-payroll-module .hr-overview-empty small{max-width:250px;font-size:9px;line-height:1.5}
+.hr-payroll-module .hr-overview-empty button{margin-top:4px;padding:7px 11px;border:1px solid #d9e4d8;border-radius:7px;background:#fff;color:#315d45;font-size:9px;font-weight:750}
+.hr-payroll-module .hr-overview-empty-compact{padding:30px 10px}
+.hr-payroll-module .hr-quick-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.hr-payroll-module .hr-quick-action{position:relative;display:grid;justify-items:start;gap:5px;min-width:0;padding:13px;border:1px solid #e8eee8;border-radius:11px;background:#fff;text-align:left;cursor:pointer}
+.hr-payroll-module .hr-quick-icon{display:grid;place-items:center;width:30px;height:30px;margin-bottom:3px;border-radius:9px;background:#edf4ec;color:#315d45;font-size:15px;font-weight:800}
+.hr-payroll-module .hr-quick-action b{color:#34483a;font-size:10px}
+.hr-payroll-module .hr-quick-action small{color:#89948a;font-size:8px;line-height:1.4}
+.hr-payroll-module .hr-quick-arrow{position:absolute;top:12px;right:12px;color:#819183;font-size:12px}
+@media(max-width:900px){.hr-payroll-module .hr-overview-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-payroll-module .hr-overview-columns{grid-template-columns:1fr}.hr-payroll-module .hr-quick-actions{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){
+ .hr-payroll-module .hr-overview-hero{padding:20px 17px;border-radius:13px}
+ .hr-payroll-module .hr-overview-copy h2{font-size:21px}
+ .hr-payroll-module .hr-overview-copy p{font-size:10px}
+ .hr-payroll-module .hr-overview-mark{flex-basis:66px;width:66px;height:66px;border-radius:19px}
+ .hr-payroll-module .hr-overview-mark span{font-size:32px}
+ .hr-payroll-module .hr-overview-mark small{font-size:6px}
+ .hr-payroll-module .hr-overview-grid{gap:7px}
+ .hr-payroll-module .hr-overview-card{padding:11px;border-radius:10px}
+ .hr-payroll-module .hr-overview-card-top{font-size:9px}
+ .hr-payroll-module .hr-overview-card strong{margin-top:8px;font-size:22px}
+ .hr-payroll-module .hr-overview-card p{font-size:8px}
+ .hr-payroll-module .hr-overview-panel{padding:12px;border-radius:11px}
+ .hr-payroll-module .hr-overview-section-head h2{font-size:13px}
+ .hr-payroll-module .hr-quick-actions{gap:7px}
+ .hr-payroll-module .hr-quick-action{padding:11px}
+}
