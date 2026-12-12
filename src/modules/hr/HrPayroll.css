@@ -188,3 +188,29 @@
 .hr-payroll-module .employee-directory-empty p{max-width:320px;margin:0;font-size:9px;line-height:1.5}
 @media(max-width:760px){.hr-payroll-module .employee-card-grid{grid-template-columns:1fr}.hr-payroll-module .employee-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-payroll-module .employee-directory-heading{align-items:flex-start;padding:14px}.hr-payroll-module .employee-directory-heading h2{font-size:16px}.hr-payroll-module .employee-directory-heading .primary{flex:0 0 auto;min-height:38px;padding:7px 9px;font-size:9px}.hr-payroll-module .employee-directory-tools{align-items:stretch}.hr-payroll-module .employee-search{flex-basis:100%}.hr-payroll-module .employee-result-count{align-self:center}.hr-payroll-module .employee-profile-card{padding:12px}.hr-payroll-module .employee-account .link-control{flex-wrap:wrap}.hr-payroll-module .employee-account .link-control select{flex-basis:100%}}
 @media(max-width:420px){.hr-payroll-module .employee-facts{gap:5px}.hr-payroll-module .employee-facts b{font-size:8px}.hr-payroll-module .employee-contact-grid{gap:9px}.hr-payroll-module .employee-summary article{padding:10px}.hr-payroll-module .employee-summary strong{font-size:20px}}
+
+/* HR attendance management refresh */
+.hr-payroll-module .attendance-command{display:grid;gap:14px;margin-bottom:14px}
+.hr-payroll-module .attendance-command-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;padding:18px 20px;border:1px solid #e4ebe3;border-radius:14px;background:linear-gradient(120deg,#f5f8f2,#fff)}
+.hr-payroll-module .attendance-kicker{color:#718875;font-size:9px;font-weight:850;letter-spacing:1.2px}
+.hr-payroll-module .attendance-command-heading h2{margin:5px 0;color:#263d2d;font-size:20px;font-weight:800}
+.hr-payroll-module .attendance-command-heading p{margin:0;color:#7b897e;font-size:11px}
+.hr-payroll-module .attendance-date-chip{flex:0 0 auto;padding:7px 10px;border:1px solid #e1e9df;border-radius:9px;background:#fff;color:#526c57;font-size:10px;font-weight:750}
+.hr-payroll-module .attendance-summary-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
+.hr-payroll-module .attendance-summary-grid article{display:grid;gap:6px;min-width:0;padding:13px;border:1px solid #e7ece6;border-radius:11px;background:#fff}
+.hr-payroll-module .attendance-summary-grid article>span,.hr-payroll-module .attendance-summary-grid article>small{color:#849087;font-size:9px}
+.hr-payroll-module .attendance-summary-grid article strong{color:#2f4937;font-size:23px;font-weight:850;line-height:1}
+.hr-payroll-module .attendance-summary-grid article.attention strong{color:#a36c2d}
+.hr-payroll-module .attendance-command-note{display:flex;align-items:center;gap:9px;padding:10px 12px;border:1px solid #e8ece3;border-radius:9px;background:#fbfcf9}
+.hr-payroll-module .attendance-command-note>span{display:grid;place-items:center;flex:0 0 19px;width:19px;height:19px;border-radius:50%;background:#edf3e9;color:#56734f;font-size:11px;font-weight:800}
+.hr-payroll-module .attendance-command-note p{margin:0;color:#69796d;font-size:10px;line-height:1.5}
+.hr-payroll-module .attendance-config-panel .panel-title{align-items:flex-start}
+.hr-payroll-module .attendance-config-badge{flex:0 0 auto;padding:5px 8px;border-radius:20px;background:#eef4ec;color:#587453;font-size:8px;font-weight:850;letter-spacing:.6px}
+.hr-payroll-module .attendance-register-meta{display:flex;flex-wrap:wrap;gap:8px;margin:-3px 0 10px}
+.hr-payroll-module .attendance-register-meta span{padding:5px 8px;border-radius:20px;background:#f3f6f1;color:#718075;font-size:9px;font-weight:700}
+.hr-payroll-module .attendance-lunch-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-bottom:12px}
+.hr-payroll-module .attendance-lunch-summary div{display:grid;gap:4px;padding:11px;border:1px solid #e8eee7;border-radius:9px;background:#fafcfa}
+.hr-payroll-module .attendance-lunch-summary strong{color:#344d39;font-size:18px}
+.hr-payroll-module .attendance-lunch-summary span{color:#849087;font-size:9px}
+@media(max-width:760px){.hr-payroll-module .attendance-command-heading{padding:14px;flex-direction:column}.hr-payroll-module .attendance-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-payroll-module .attendance-summary-grid article:last-child{grid-column:1/-1}.hr-payroll-module .attendance-config-badge{display:none}.hr-payroll-module .attendance-lunch-summary{gap:6px}}
+@media(max-width:420px){.hr-payroll-module .attendance-summary-grid article{padding:10px}.hr-payroll-module .attendance-summary-grid article strong{font-size:20px}.hr-payroll-module .attendance-lunch-summary div{padding:9px}}
