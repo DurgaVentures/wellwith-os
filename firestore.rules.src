@@ -309,55 +309,26 @@ service cloud.firestore {
     // ==========================================
 
     match /auditLogs/{auditId} {
-
       allow read: if isSuperAdmin();
 
-      // A user-management audit event must be paired
-      // with the relevant user profile create/update.
-      allow create: if isSuperAdmin()
+      function validUserAuditCreate() {
+        let user = getAfter(/databases/$(database)/documents/users/$(request.resource.data.entityId)).data;
+        return isSuperAdmin()
+          && request.resource.data.entityType == 'user'
+          && request.resource.data.entityId is string
+          && request.resource.data.entityLabel is string
+          && request.resource.data.summary is string
+          && request.resource.data.actorUid == request.auth.uid
+          && request.resource.data.actorName is string
+          && isCreatedByCaller()
+          && request.resource.data.action in ['profile_created', 'profile_updated', 'role_changed', 'status_changed']
+          && user.lastAdminAuditId == auditId
+          && ((request.resource.data.action == 'profile_created' && user.createdBy == request.auth.uid)
+            || (request.resource.data.action in ['profile_updated', 'role_changed', 'status_changed']
+              && user.updatedBy == request.auth.uid));
+      }
 
-        && request.resource.data.entityType == 'user'
-        && request.resource.data.entityId is string
-        && request.resource.data.entityLabel is string
-        && request.resource.data.summary is string
-        && request.resource.data.actorUid == request.auth.uid
-        && request.resource.data.actorName is string
-        && isCreatedByCaller()
-        && request.resource.data.action in [
-          'profile_created',
-          'profile_updated',
-          'role_changed',
-          'status_changed'
-        ]
-
-        && existsAfter(
-          /databases/$(database)/documents/users/$(request.resource.data.entityId)
-        )
-
-        && getAfter(
-          /databases/$(database)/documents/users/$(request.resource.data.entityId)
-        ).data.lastAdminAuditId == auditId
-
-        && (
-          (
-            request.resource.data.action == 'profile_created'
-            && getAfter(
-              /databases/$(database)/documents/users/$(request.resource.data.entityId)
-            ).data.createdBy == request.auth.uid
-          )
-          ||
-          (
-            request.resource.data.action in [
-              'profile_updated',
-              'role_changed',
-              'status_changed'
-            ]
-            && getAfter(
-              /databases/$(database)/documents/users/$(request.resource.data.entityId)
-            ).data.updatedBy == request.auth.uid
-          )
-        );
-
+      allow create: if validUserAuditCreate();
     }
 
     // ==========================================
