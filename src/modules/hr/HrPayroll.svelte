@@ -116,7 +116,9 @@
   let salaryPaymentSearch = $state('');
 
   const activeEmployees = $derived(employees.filter(e=>e.status==='active'));
-  const filteredEmployees = $derived(employees.filter(e=>!employeeSearch.trim() || `${e.employeeCode} ${e.name} ${e.mobile} ${e.designation} ${e.department}`.toLowerCase().includes(employeeSearch.trim().toLowerCase())));
+  let employeeStatusFilter = $state<'all'|'active'|'inactive'>('all');
+  const filteredEmployees = $derived(employees.filter(e=>(employeeStatusFilter==='all'||e.status===employeeStatusFilter)&&(!employeeSearch.trim() || `${e.employeeCode} ${e.name} ${e.mobile} ${e.email} ${e.designation} ${e.department}`.toLowerCase().includes(employeeSearch.trim().toLowerCase()))));
+  const employeeDirectoryStats = $derived({total:employees.length,active:employees.filter(e=>e.status==='active').length,inactive:employees.filter(e=>e.status==='inactive').length,linked:employees.filter(e=>!!e.linkedAuthUid).length});
   const todayAttendance = $derived(attendance.filter(a=>a.date===today()));
   const todayPresentCount = $derived(todayAttendance.filter(a=>a.status==='Present').length);
   const todayExceptionCount = $derived(todayAttendance.filter(a=>['Absent','Unpaid leave','Half day'].includes(a.status)).length);
@@ -856,14 +858,64 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
       {/each}
     </section>
   {/if}
-  <section class="panel register-panel">
-    <div class="panel-title"><div><h2>Employee register</h2><p>Employee records, salary, lunch allowance and verified staff-account mapping.</p></div><span class="counter">{employees.length} records</span></div>
-    <input class="search" bind:value={employeeSearch} placeholder="Search employee ID, name, mobile, designation…"/>
-    <div class="table-wrap"><table><thead><tr><th>Employee</th><th>Department</th><th>Designation</th><th>Joining date</th><th>Type</th><th>Monthly gross</th><th>Status</th><th>Linked staff login</th><th>Lunch allowance</th><th>GPS</th><th></th></tr></thead><tbody>
-      {#each filteredEmployees as e (e.id)}<tr><td><b>{e.name}</b><small>{e.employeeCode} · {e.mobile}</small></td><td>{e.department}</td><td>{e.designation}</td><td>{fmtDate(e.joiningDate)}</td><td>{e.employmentType}</td><td class="amount">{money(monthlyGross(e))}</td><td><span class:inactive={e.status==='inactive'} class="status">{e.status}</span></td><td><div class="link-control"><select value={employeeLinkDrafts[e.id]??e.linkedAuthUid} onchange={(event)=>employeeLinkDrafts={...employeeLinkDrafts,[e.id]:event.currentTarget.value}}><option value="">Not linked</option>{#if e.linkedAuthUid&&!crmTelecallerAccounts.some(a=>a.uid===e.linkedAuthUid)}<option value={e.linkedAuthUid} disabled>Previously linked account (inactive or role changed)</option>{/if}{#each crmTelecallerAccounts as account (account.uid)}<option value={account.uid}>{account.displayName}{account.email?` · ${account.email}`:''} · {account.role}</option>{/each}</select><small>{e.linkedAuthUid?`Linked UID: ${e.linkedAuthUid}`:'Link only after verifying the active staff login.'}</small><button class="text-button" onclick={()=>saveEmployeeCrmLink(e)} disabled={savingEmployeeLink===e.id||(employeeLinkDrafts[e.id]??e.linkedAuthUid)===e.linkedAuthUid}>{savingEmployeeLink===e.id?'Saving…':'Save link'}</button></div></td><td>{e.lunchAllowanceMinutes} min</td><td>{e.gpsRequired===false?'Not required':'Required'}</td><td><button class="text-button" onclick={()=>openEditEmployee(e)}>Edit</button></td></tr>
-      {:else}<tr><td colspan="11" class="empty-cell">No employees found. Add the first employee to begin.</td></tr>{/each}
-    </tbody></table></div>
-  </section>
+  <section class="employee-directory">
+     <div class="employee-directory-heading">
+       <div><span class="employee-kicker">PEOPLE DIRECTORY</span><h2>Employee management</h2><p>Employee profiles, employment details and staff account access in one place.</p></div>
+       <button class="primary" onclick={openNewEmployee}>＋ Add employee</button>
+     </div>
+     <div class="employee-summary">
+       <article><span>Total employees</span><strong>{employeeDirectoryStats.total}</strong><small>All employee records</small></article>
+       <article><span>Active</span><strong>{employeeDirectoryStats.active}</strong><small>Included in active workforce</small></article>
+       <article><span>Inactive</span><strong>{employeeDirectoryStats.inactive}</strong><small>Historical employee records</small></article>
+       <article><span>Login linked</span><strong>{employeeDirectoryStats.linked}</strong><small>{Math.max(0,employeeDirectoryStats.total-employeeDirectoryStats.linked)} without linked login</small></article>
+     </div>
+     <div class="employee-directory-tools">
+       <label class="employee-search"><span>⌕</span><input bind:value={employeeSearch} placeholder="Search name, employee ID, mobile, email or role…"/></label>
+       <label class="employee-filter"><span>Status</span><select bind:value={employeeStatusFilter}><option value="all">All employees</option><option value="active">Active only</option><option value="inactive">Inactive only</option></select></label>
+       <span class="employee-result-count">Showing {filteredEmployees.length} of {employees.length}</span>
+     </div>
+     {#if filteredEmployees.length}
+       <div class="employee-card-grid">
+         {#each filteredEmployees as e (e.id)}
+           <article class="employee-profile-card">
+             <div class="employee-profile-top">
+               <div class="employee-identity">
+                 <span class="employee-avatar">{e.name.trim().split(/\s+/).slice(0,2).map(n=>n[0]??'').join('').toUpperCase()||'—'}</span>
+                 <div><span class="employee-code">{e.employeeCode||'Employee'}</span><h3>{e.name}</h3><p>{e.designation||'Designation not set'} · {e.department}</p></div>
+               </div>
+               <span class:inactive={e.status==='inactive'} class="employee-status">{e.status==='active'?'Active':'Inactive'}</span>
+             </div>
+             <div class="employee-contact-grid">
+               <div><small>Mobile</small><b>{e.mobile||'Not added'}</b></div>
+               <div><small>Email</small><b>{e.email||'Not added'}</b></div>
+               <div><small>Joined</small><b>{fmtDate(e.joiningDate)}</b></div>
+               <div><small>Employment</small><b>{e.employmentType||'Not set'}</b></div>
+             </div>
+             <div class="employee-facts">
+               <div><small>Monthly gross</small><b>{money(monthlyGross(e))}</b></div>
+               <div><small>Lunch allowance</small><b>{e.lunchAllowanceMinutes} min</b></div>
+               <div><small>GPS attendance</small><b>{e.gpsRequired===false?'Not required':'Required'}</b></div>
+             </div>
+             <div class="employee-account">
+               <div class="employee-account-heading"><span>Staff login</span><b class:linked={!!e.linkedAuthUid}>{e.linkedAuthUid?'Linked':'Not linked'}</b></div>
+               <div class="link-control">
+                 <select aria-label={`Staff login for ${e.name}`} value={employeeLinkDrafts[e.id]??e.linkedAuthUid} onchange={(event)=>employeeLinkDrafts={...employeeLinkDrafts,[e.id]:event.currentTarget.value}}>
+                   <option value="">Not linked</option>
+                   {#if e.linkedAuthUid&&!crmTelecallerAccounts.some(a=>a.uid===e.linkedAuthUid)}<option value={e.linkedAuthUid} disabled>Previously linked account (inactive or role changed)</option>{/if}
+                   {#each crmTelecallerAccounts as account (account.uid)}<option value={account.uid}>{account.displayName}{account.email?` · ${account.email}`:''} · {account.role}</option>{/each}
+                 </select>
+                 <button class="text-button" onclick={()=>saveEmployeeCrmLink(e)} disabled={savingEmployeeLink===e.id||(employeeLinkDrafts[e.id]??e.linkedAuthUid)===e.linkedAuthUid}>{savingEmployeeLink===e.id?'Saving…':'Save login link'}</button>
+               </div>
+               {#if e.linkedAuthUid}<small class="employee-uid">UID: {e.linkedAuthUid}</small>{:else}<small class="employee-uid">Link only after verifying the active staff login.</small>{/if}
+             </div>
+             <div class="employee-card-actions"><button class="secondary" onclick={()=>openEditEmployee(e)}>Edit employee profile</button></div>
+           </article>
+         {/each}
+       </div>
+     {:else}
+       <div class="employee-directory-empty"><span>⌕</span><b>{employees.length?'No matching employees':'No employee records yet'}</b><p>{employees.length?'Try another search term or change the status filter.':'Add an employee or import an existing staff login to build the directory.'}</p>{#if !employees.length}<button class="primary" onclick={openNewEmployee}>＋ Add first employee</button>{/if}</div>
+     {/if}
+   </section>
 {:else if activeTab==='attendance'}
   <section class="panel form-panel">
     <div class="panel-title"><div><h2>Store GPS attendance area</h2><p>Set the store coordinates and permitted radius. Required for employees with GPS enabled.</p></div></div>
