@@ -2092,7 +2092,7 @@ service cloud.firestore {
           && getChangedKeys().hasOnly([
             'expenseDate', 'businessUnit', 'exhibitionId', 'exhibitionName', 'category', 'categoryId',
             'subcategory', 'allocationType', 'description', 'amountEntered', 'taxableAmount',
-            'totalAmount', 'paidAmount', 'outstandingAmount', 'updatedAt', 'updatedBy'
+            'totalAmount', 'paidAmount', 'outstandingAmount', 'supplierInvoiceNo', 'paymentReference', 'updatedAt', 'updatedBy'
           ])
           && request.resource.data.expenseDate is string
           && request.resource.data.businessUnit in ['store', 'online', 'exhibition', 'administration', 'general']
@@ -2103,6 +2103,8 @@ service cloud.firestore {
           && request.resource.data.totalAmount > 0
           && request.resource.data.paidAmount is number
           && request.resource.data.outstandingAmount is number
+          && request.resource.data.supplierInvoiceNo is string
+          && request.resource.data.paymentReference is string
           && request.resource.data.paidAmount >= 0
           && request.resource.data.outstandingAmount >= 0
           && request.resource.data.paidAmount + request.resource.data.outstandingAmount == request.resource.data.totalAmount
