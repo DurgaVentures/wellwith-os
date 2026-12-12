@@ -214,3 +214,44 @@
 .hr-payroll-module .attendance-lunch-summary span{color:#849087;font-size:9px}
 @media(max-width:760px){.hr-payroll-module .attendance-command-heading{padding:14px;flex-direction:column}.hr-payroll-module .attendance-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-payroll-module .attendance-summary-grid article:last-child{grid-column:1/-1}.hr-payroll-module .attendance-config-badge{display:none}.hr-payroll-module .attendance-lunch-summary{gap:6px}}
 @media(max-width:420px){.hr-payroll-module .attendance-summary-grid article{padding:10px}.hr-payroll-module .attendance-summary-grid article strong{font-size:20px}.hr-payroll-module .attendance-lunch-summary div{padding:9px}}
+
+
+/* HR payroll and payslip workspace refresh */
+.hr-payroll-module .payroll-command{display:grid;gap:12px;margin-bottom:14px}
+.hr-payroll-module .payroll-command-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:20px 22px;border:1px solid #e2eae1;border-radius:14px;background:linear-gradient(120deg,#f3f8f1,#fff)}
+.hr-payroll-module .payroll-kicker{display:block;margin-bottom:6px;color:#718875;font-size:8px;font-weight:850;letter-spacing:1.4px}
+.hr-payroll-module .payroll-command-heading h2,.hr-payroll-module .payslip-command h2{margin:0;color:#263d2d;font:800 19px Manrope,system-ui,sans-serif;letter-spacing:-.35px}
+.hr-payroll-module .payroll-command-heading p,.hr-payroll-module .payslip-command p{margin:5px 0 0;color:#7b897e;font-size:10px;line-height:1.5}
+.hr-payroll-module .payroll-period-chip{flex:0 0 auto;padding:9px 12px;border:1px solid #dce7d9;border-radius:9px;background:#fff;color:#315d45;font-size:11px;font-weight:800}
+.hr-payroll-module .payroll-summary-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.hr-payroll-module .payroll-summary-grid article{display:grid;gap:5px;min-width:0;padding:13px 14px;border:1px solid #e6ece5;border-radius:11px;background:#fff}
+.hr-payroll-module .payroll-summary-grid article>span{color:#7d8b80;font-size:9px;font-weight:700}
+.hr-payroll-module .payroll-summary-grid article strong{overflow-wrap:anywhere;color:#2d4935;font:800 20px Manrope,system-ui,sans-serif;letter-spacing:-.4px}
+.hr-payroll-module .payroll-summary-grid article small{color:#929c93;font-size:8px;line-height:1.4}
+.hr-payroll-module .payroll-summary-grid article.payroll-summary-attention{border-color:#f0e6d7;background:#fffaf3}
+.hr-payroll-module .payroll-summary-grid article.payroll-summary-attention strong{color:#98682e}
+.hr-payroll-module .payroll-setup-panel,.hr-payroll-module .payroll-preview-panel,.hr-payroll-module .payroll-runs-panel,.hr-payroll-module .payslip-register{border-radius:13px}
+.hr-payroll-module .payroll-setup-panel .panel-title,.hr-payroll-module .payroll-preview-panel .panel-title,.hr-payroll-module .payroll-runs-panel .panel-title{gap:12px}
+.hr-payroll-module .payroll-setup-panel .panel-title h2,.hr-payroll-module .payroll-preview-panel .panel-title h2,.hr-payroll-module .payroll-runs-panel .panel-title h2{color:#2b4432;font:750 14px Manrope,system-ui,sans-serif}
+.hr-payroll-module .payroll-preview-panel .pay-table tbody tr:hover,.hr-payroll-module .payroll-runs-panel tbody tr:hover,.hr-payroll-module .payslip-register tbody tr:hover{background:#f7faf6}
+.hr-payroll-module .payroll-runs-panel .run-detail{margin-top:14px;padding:14px;border:1px solid #e7eee6;border-radius:11px;background:#fbfcfa}
+.hr-payroll-module .payslip-command{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:12px;padding:18px 20px;border:1px solid #e2eae1;border-radius:13px;background:linear-gradient(120deg,#f3f8f1,#fff)}
+.hr-payroll-module .payslip-count{display:grid;justify-items:center;gap:2px;flex:0 0 auto;min-width:82px;padding:9px 12px;border:1px solid #dce7d9;border-radius:10px;background:#fff}
+.hr-payroll-module .payslip-count strong{color:#315d45;font:800 22px Manrope,system-ui,sans-serif}
+.hr-payroll-module .payslip-count span{color:#819083;font-size:8px;font-weight:700}
+.hr-payroll-module .payslip-register .search{max-width:440px;margin:0 0 12px}
+@media(max-width:760px){
+ .hr-payroll-module .payroll-command-heading{align-items:flex-start;padding:15px}
+ .hr-payroll-module .payroll-command-heading h2,.hr-payroll-module .payslip-command h2{font-size:16px}
+ .hr-payroll-module .payroll-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ .hr-payroll-module .payroll-summary-grid article{padding:10px}
+ .hr-payroll-module .payroll-summary-grid article strong{font-size:17px}
+ .hr-payroll-module .payslip-command{padding:14px}
+}
+@media(max-width:420px){
+ .hr-payroll-module .payroll-period-chip{padding:7px 9px;font-size:9px}
+ .hr-payroll-module .payroll-summary-grid article strong{font-size:15px}
+ .hr-payroll-module .payroll-summary-grid article small{font-size:7px}
+ .hr-payroll-module .payslip-count{min-width:65px;padding:7px}
+ .hr-payroll-module .payslip-count strong{font-size:19px}
+}

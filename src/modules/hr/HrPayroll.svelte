@@ -972,7 +972,16 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
     </tbody></table></div>
   </section>
 {:else if activeTab==='payroll'}
-  <section class="panel form-panel">
+  <div class="payroll-command">
+    <div class="payroll-command-heading"><div><span class="payroll-kicker">MONTH-END CONTROL CENTRE</span><h2>Payroll & salary processing</h2><p>Prepare, review, approve and track employee salary disbursements.</p></div><div class="payroll-period-chip">{payrollMonth}</div></div>
+    <div class="payroll-summary-grid">
+      <article><span>Awaiting approval</span><strong>{pendingPayrollApprovals.length}</strong><small>{money(pendingPayrollApprovalValue)} under review</small></article>
+      <article><span>Active payroll runs</span><strong>{activePayrollRuns.length}</strong><small>Processed payroll periods</small></article>
+      <article><span>Salary disbursed</span><strong>{money(totalSalaryDisbursed)}</strong><small>Recorded non-test payments</small></article>
+      <article class="payroll-summary-attention"><span>Outstanding balance</span><strong>{money(unpaidPayrollBalance)}</strong><small>Approved salary still payable</small></article>
+    </div>
+  </div>
+  <section class="panel form-panel payroll-setup-panel">
     <div class="panel-title"><div><h2>Prepare monthly payroll</h2><p>Calendar-day proration from joining date. Only explicit attendance records count as paid days.</p></div><label class="inline-month">Payroll month<input type="month" bind:value={payrollMonth} onchange={()=>{payrollPreview=[];attendanceReviewAcknowledged=false;attendanceReviewNote='';}}/></label></div>
     <label class="test-mode-toggle"><input type="checkbox" bind:checked={testPayrollMode} onchange={()=>{payrollPreview=[];attendanceReviewAcknowledged=false;attendanceReviewNote='';}}/><span><b>Development test mode</b><small>Allows a current open-month test run using attendance recorded through today. Run numbers and salary payment entries are marked TEST. Do not use for actual payroll.</small></span></label>
     <div class="callout warning"><b>Attendance period sign-off:</b> {#if attendancePeriodSignoff}Signed off through {attendancePeriodSignoff.reviewedThrough} for {payrollMonth}.{:else}Not signed off. Complete Attendance Period Review before submitting payroll.{/if}</div>
@@ -980,7 +989,7 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
     <div class="form-actions left-actions"><button class="primary" onclick={preparePayroll} disabled={!activeEmployees.length}>Calculate payroll preview</button></div>
   </section>
   {#if payrollPreview.length}
-    <section class="panel register-panel">
+    <section class="panel register-panel payroll-preview-panel">
       <div class="panel-title"><div><h2>Payroll preview · {payrollMonth}</h2><p>{previewMonthDays} calendar days · {payrollPreview.length} active employee(s). Joining-date proration and attendance coverage are shown below.</p></div></div>
       <div class="table-wrap"><table class="pay-table"><thead><tr><th>Employee</th><th>Joining date</th><th>Eligible dates</th><th>Attendance coverage</th><th>Paid days</th><th>Payable gross</th><th>Other deductions (₹)</th><th>Net payable</th></tr></thead><tbody>
         {#each payrollPreview as row (row.employee.id)}<tr><td><b>{row.employee.name}</b><small>{row.employee.employeeCode}</small></td><td>{fmtDate(row.employee.joiningDate)}</td><td>{row.eligibleCalendarDays}<small>{fmtDate(row.periodStart)} – {fmtDate(row.periodEnd)}</small></td><td>{row.attendanceCount}/{row.eligibleCalendarDays}<small>{row.missingAttendanceDays} date(s) unmarked</small></td><td><b>{row.paidDays}</b><small>From saved attendance only</small></td><td>{money(payableGross(row))}</td><td><input class="small-number" type="number" min="0" step="0.01" bind:value={row.deductions}/></td><td class="amount">{money(payableGross(row)-num(row.deductions))}</td></tr>{/each}
@@ -992,7 +1001,7 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
       <div class="form-actions"><button class="secondary" onclick={()=>payrollPreview=[]}>Discard preview</button><button class="primary" onclick={processPayroll} disabled={saving||!attendancePeriodSignoff||String(attendancePeriodSignoff.reviewedThrough??'')<(payrollMonth===monthNow()?today():`${payrollMonth}-${String(previewMonthDays).padStart(2,'0')}`)||previewTotalNet<0||!previewReady||!attendanceReviewAcknowledged||(previewAttendanceExceptions>0&&attendanceReviewNote.trim().length<8)}>{saving?'Submitting…':'Submit for HR approval'}</button></div>
     </section>
   {/if}
-  <section class="panel register-panel">
+  <section class="panel register-panel payroll-runs-panel">
     <div class="panel-title"><div><h2>Payroll runs</h2><p>Approved payroll remains payable until the full net amount is disbursed.</p></div></div>
     <div class="table-wrap"><table><thead><tr><th>Payroll run</th><th>Month</th><th>Employees</th><th>Gross</th><th>Deductions</th><th>Net payable</th><th>Paid</th><th>Balance</th><th>Status</th><th></th></tr></thead><tbody>
       {#each payrollRuns as r (r.id)}<tr><td><b>{r.runNo}</b>{#if r.testMode}<small class="test-tag">TEST RUN</small>{/if}</td><td>{r.month}</td><td>{r.employeeCount}</td><td>{money(r.totalGross)}</td><td>{money(r.totalDeductions)}</td><td class="amount">{money(r.totalNet)}</td><td>{money(runPaidTotal(r.id))}</td><td>{money(runBalanceTotal(r.id))}</td><td><span class:inactive={isRunVoided(r.id)} class="status">{isRunVoided(r.id)?'Voided':r.status==='pending_review'?'Pending HR approval':`Approved · ${runPaymentStatus(r.id)}`}</span></td><td><button class="text-button" onclick={()=>selectedRunId=selectedRunId===r.id?'':r.id}>{selectedRunId===r.id?'Close':'View'}</button>{#if r.status==='pending_review'&&canApprovePayroll&&!isRunVoided(r.id)}<button class="text-button" onclick={()=>approvePayrollRun(r)} disabled={saving}>Review & approve</button>{/if}{#if !isRunVoided(r.id)&&runPaidTotal(r.id)<=0.009}<button class="text-button danger-button" onclick={()=>voidPayrollRun(r)} disabled={saving}>Void</button>{/if}</td></tr>
@@ -1074,7 +1083,8 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
     <div class="table-wrap"><table><thead><tr><th>Date</th><th>Reference</th><th>Description</th><th>Amount</th><th>Employee</th><th>Result</th></tr></thead><tbody>{#each statementLines.slice(0,250) as r (r.id)}<tr><td>{fmtDate(r.transactionDate)}</td><td>{r.reference}</td><td>{r.description||'—'}</td><td>{money(r.amount)}</td><td>{r.matchedEmployeeName||'—'}</td><td><span class="status" class:inactive={r.reconciliationStatus!=='matched'}>{r.reconciliationStatus.replaceAll('_',' ')}</span></td></tr>{:else}<tr><td colspan="6" class="empty-cell">No reconciliation rows yet.</td></tr>{/each}</tbody></table></div>
   </section>
 {:else if activeTab==='payslips'}
-  <section class="panel register-panel">
+  <div class="payslip-command"><div><span class="payroll-kicker">EMPLOYEE COMPENSATION RECORDS</span><h2>Salary slips</h2><p>Search, review and print approved employee salary statements.</p></div><div class="payslip-count"><strong>{filteredPayslips.filter(p=>!voidedRunIds.has(p.runId)).length}</strong><span>Valid payslips</span></div></div>
+  <section class="panel register-panel payslip-register">
     <div class="panel-title"><div><h2>Employee payslips</h2><p>Printable payroll statements with live recorded payment and balance details.</p></div><button class="secondary" onclick={exportPayroll} disabled={!payrollEntries.length}>Export payroll CSV</button></div>
     <input class="search" bind:value={searchPayslips} placeholder="Search employee, payroll run or month…"/>
     <div class="table-wrap"><table><thead><tr><th>Month</th><th>Employee</th><th>Run</th><th>Paid days</th><th>Gross</th><th>Deductions</th><th>Net payable</th><th>Paid</th><th>Balance</th><th>Status</th><th></th></tr></thead><tbody>{#each filteredPayslips as p (p.id)}<tr><td>{p.month}</td><td><b>{p.employeeName}</b><small>{p.employeeCode}</small></td><td>{p.runNo}</td><td>{p.paidDays}/{p.monthDays}</td><td>{money(p.payableGross)}</td><td>{money(p.deductions)}</td><td class="amount">{money(p.netPayable)}</td><td>{money(p.paidAmount)}</td><td>{money(p.balanceDue)}</td><td><span class:inactive={voidedRunIds.has(p.runId)} class="status">{voidedRunIds.has(p.runId)?'Voided':p.paymentStatus==='paid'?'Paid':p.paymentStatus==='partial'?'Partial':'Unpaid'}</span></td><td><button class="text-button" onclick={()=>selectedPayslipId=p.id}>View</button></td></tr>{:else}<tr><td colspan="11" class="empty-cell">No payslips yet. Process a payroll run first.</td></tr>{/each}</tbody></table></div>
