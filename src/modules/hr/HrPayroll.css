@@ -255,3 +255,43 @@
  .hr-payroll-module .payslip-count{min-width:65px;padding:7px}
  .hr-payroll-module .payslip-count strong{font-size:19px}
 }
+
+
+/* V10.5.0 — salary disbursement control centre */
+.hr-payroll-module .salary-disbursement-hero{display:flex;align-items:center;justify-content:space-between;gap:18px;margin:0 0 12px;padding:22px 24px;border:1px solid #dce8dc;border-radius:16px;background:linear-gradient(112deg,#173f2c 0%,#28583d 62%,#587b58 100%);color:#fff}
+.hr-payroll-module .salary-disbursement-copy{max-width:650px}
+.hr-payroll-module .salary-disbursement-copy h2{margin:7px 0 5px;font:800 23px Manrope,system-ui,sans-serif;letter-spacing:-.5px}
+.hr-payroll-module .salary-disbursement-copy p{max-width:520px;margin:0;color:#e0eadf;font-size:11px;line-height:1.6}
+.hr-payroll-module .salary-disbursement-period{display:grid;justify-items:center;min-width:116px;padding:11px 14px;border:1px solid #ffffff35;border-radius:12px;background:#ffffff12;text-align:center}
+.hr-payroll-module .salary-disbursement-period span{color:#d4e4d2;font-size:8px;font-weight:800;letter-spacing:1.2px}
+.hr-payroll-module .salary-disbursement-period strong{margin:3px 0;font:800 27px Manrope,system-ui,sans-serif}
+.hr-payroll-module .salary-disbursement-period small{color:#e0eadf;font-size:8px}
+.hr-payroll-module .salary-disbursement-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-bottom:10px}
+.hr-payroll-module .salary-disbursement-metric{min-width:0;padding:13px 14px;border:1px solid #e5ebe5;border-radius:11px;background:#fff;box-shadow:0 3px 12px #26392e08}
+.hr-payroll-module .salary-disbursement-metric>span{display:block;color:#77847a;font-size:9px;font-weight:700}
+.hr-payroll-module .salary-disbursement-metric strong{display:block;margin-top:7px;color:#26392e;font:800 19px Manrope,system-ui,sans-serif;letter-spacing:-.4px;overflow-wrap:anywhere}
+.hr-payroll-module .salary-disbursement-metric small{display:block;margin-top:4px;color:#89948a;font-size:8px;line-height:1.4}
+.hr-payroll-module .salary-disbursement-paid{background:#f0f6ef;border-color:#dce9da}
+.hr-payroll-module .salary-disbursement-channel-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;overflow:hidden;margin-bottom:13px;border:1px solid #e5ebe5;border-radius:10px;background:#e5ebe5}
+.hr-payroll-module .salary-disbursement-channel-strip>div{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding:10px 12px;background:#fff}
+.hr-payroll-module .salary-disbursement-channel-strip span{color:#78857b;font-size:9px}
+.hr-payroll-module .salary-disbursement-channel-strip strong{color:#315d45;font-size:10px;white-space:nowrap}
+.hr-payroll-module .salary-disbursement-form{border-top:3px solid #315d45}
+.hr-payroll-module .salary-payment-register{margin-top:12px}
+.hr-payroll-module .salary-payment-register .panel-title{align-items:center}
+@media(max-width:900px){.hr-payroll-module .salary-disbursement-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){
+ .hr-payroll-module .salary-disbursement-hero{align-items:flex-start;padding:15px;gap:10px}
+ .hr-payroll-module .salary-disbursement-copy h2{font-size:19px}
+ .hr-payroll-module .salary-disbursement-copy p{font-size:10px}
+ .hr-payroll-module .salary-disbursement-period{min-width:78px;padding:8px}
+ .hr-payroll-module .salary-disbursement-period strong{font-size:22px}
+ .hr-payroll-module .salary-disbursement-metrics{gap:6px}
+ .hr-payroll-module .salary-disbursement-metric{padding:9px;border-radius:8px}
+ .hr-payroll-module .salary-disbursement-metric strong{font-size:15px;margin-top:5px}
+ .hr-payroll-module .salary-disbursement-channel-strip{grid-template-columns:repeat(2,minmax(0,1fr));gap:1px}
+ .hr-payroll-module .salary-disbursement-channel-strip>div{padding:9px}
+ .hr-payroll-module .salary-disbursement-channel-strip span{font-size:8px}
+ .hr-payroll-module .salary-disbursement-channel-strip strong{font-size:9px}
+}
+@media(max-width:420px){.hr-payroll-module .salary-disbursement-hero{flex-direction:column}.hr-payroll-module .salary-disbursement-period{display:flex;align-items:center;gap:7px;width:auto}.hr-payroll-module .salary-disbursement-period strong{margin:0}.hr-payroll-module .salary-disbursement-period small{margin-left:auto}}

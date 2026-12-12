@@ -1010,13 +1010,27 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
     {#if selectedRun}<div class="run-detail"><div class="panel-title"><div><h3>{selectedRun.runNo} · {selectedRun.month}</h3><p>Employee payroll snapshots · {selectedRunVoid?'VOIDED':selectedRun.status==='pending_review'?'AWAITING HR APPROVAL':selectedRun.testMode?'TEST RUN · Approved unpaid':'Approved unpaid'}</p></div><button class="secondary" onclick={exportPayroll}>Export payroll CSV</button></div>{#if selectedRunVoid}<div class="callout warning"><b>Void audit:</b> {selectedRunVoid.reason}<br/>Voided on {selectedRunVoid.month}. Original run and payslip snapshots are preserved and excluded from unpaid payroll balances.</div>{/if}{#if selectedRun.approvalStatus==='approved'}<div class="callout"><b>Approval audit:</b> approved by {selectedRun.approvedBy||'—'} · {selectedRun.approvalNote||'No note'} · attendance review: {selectedRun.attendanceReviewNote||'—'}</div>{:else if selectedRun.status==='pending_review'}<div class="callout warning">This payroll is awaiting HR approval. No salary payments can be recorded until approval.</div>{/if}<div class="table-wrap"><table><thead><tr><th>Employee</th><th>Paid days</th><th>Gross</th><th>Deductions</th><th>Net payable</th><th>Paid</th><th>Balance</th><th></th></tr></thead><tbody>{#each selectedRunEntries as p (p.id)}<tr><td>{p.employeeName}<small>{p.employeeCode}</small></td><td>{p.paidDays}/{p.monthDays}</td><td>{money(p.payableGross)}</td><td>{money(p.deductions)}</td><td class="amount">{money(p.netPayable)}</td><td>{money(p.paidAmount)}</td><td>{money(p.balanceDue)}</td><td><button class="text-button" onclick={()=>{selectedPayslipId=p.id;activeTab='payslips';}}>Payslip</button>{#if num(p.balanceDue)>0.009&&selectedRun.status==='processed_unpaid'&&!isRunVoided(selectedRun.id)}<button class="text-button" onclick={()=>{salaryPaymentForm={...emptySalaryPayment(),payrollEntryId:p.id,amount:String(p.balanceDue)};activeTab='salaryPayments';}}>Pay</button>{/if}</td></tr>{/each}</tbody></table></div></div>{/if}
   </section>
 {:else if activeTab==='salaryPayments'}
-  <div class="stats">
-    <div class="stat"><span>Total salary disbursed</span><strong>{money(totalSalaryDisbursed)}</strong></div>
-    <div class="stat"><span>Remaining salary payable</span><strong>{money(unpaidPayrollBalance)}</strong></div>
-    <div class="stat"><span>Payment transactions</span><strong>{salaryPayments.filter(p=>!voidedRunIds.has(p.runId)).length}</strong></div>
-    <div class="stat"><span>Employees with unpaid salary</span><strong>{new Set(outstandingPayrollEntries.map(p=>p.employeeId)).size}</strong></div>
+  <div class="salary-disbursement-hero">
+    <div class="salary-disbursement-copy">
+      <span class="payroll-kicker">PAYROLL EXECUTION</span>
+      <h2>Salary disbursement</h2>
+      <p>Record actual employee salary payments, track outstanding balances and retain a clear transaction audit trail.</p>
+    </div>
+    <div class="salary-disbursement-period"><span>PAYROLL CONTROL</span><strong>{payrollRuns.filter(r=>r.status==='processed_unpaid'&&!voidedRunIds.has(r.id)).length}</strong><small>approved runs available</small></div>
   </div>
-  <section class="panel form-panel">
+  <section class="salary-disbursement-metrics" aria-label="Salary disbursement summary">
+    <article class="salary-disbursement-metric salary-disbursement-paid"><span>Total disbursed</span><strong>{money(totalSalaryDisbursed)}</strong><small>Recorded non-test payments, net of reversals</small></article>
+    <article class="salary-disbursement-metric"><span>Outstanding payable</span><strong>{money(unpaidPayrollBalance)}</strong><small>Approved salary balances still due</small></article>
+    <article class="salary-disbursement-metric"><span>Payment transactions</span><strong>{salaryPayments.filter(p=>!voidedRunIds.has(p.runId)).length}</strong><small>Including reversed records for audit</small></article>
+    <article class="salary-disbursement-metric"><span>Employees with dues</span><strong>{new Set(outstandingPayrollEntries.map(p=>p.employeeId)).size}</strong><small>{outstandingPayrollEntries.length} unpaid payroll entries</small></article>
+  </section>
+  <section class="salary-disbursement-channel-strip" aria-label="Payment mode totals">
+    <div><span>Bank transfer</span><strong>{money(salaryPayments.filter(p=>p.paymentMode==='Bank transfer'&&!p.testMode&&!voidedRunIds.has(p.runId)&&!salaryPaymentReversals.some(r=>r.paymentId===p.id)).reduce((sum,p)=>sum+p.amount,0))}</strong></div>
+    <div><span>UPI</span><strong>{money(salaryPayments.filter(p=>p.paymentMode==='UPI'&&!p.testMode&&!voidedRunIds.has(p.runId)&&!salaryPaymentReversals.some(r=>r.paymentId===p.id)).reduce((sum,p)=>sum+p.amount,0))}</strong></div>
+    <div><span>Cash</span><strong>{money(salaryPayments.filter(p=>p.paymentMode==='Cash'&&!p.testMode&&!voidedRunIds.has(p.runId)&&!salaryPaymentReversals.some(r=>r.paymentId===p.id)).reduce((sum,p)=>sum+p.amount,0))}</strong></div>
+    <div><span>Cheque</span><strong>{money(salaryPayments.filter(p=>p.paymentMode==='Cheque'&&!p.testMode&&!voidedRunIds.has(p.runId)&&!salaryPaymentReversals.some(r=>r.paymentId===p.id)).reduce((sum,p)=>sum+p.amount,0))}</strong></div>
+  </section>
+  <section class="panel form-panel salary-disbursement-form">
     <div class="panel-title"><div><h2>Record salary disbursement</h2><p>Record an actual cash, UPI, bank or cheque payment against a processed payroll entry. Partial payments are supported.</p></div></div>
     {#if !outstandingPayrollEntries.length}
       <div class="callout">There are no unpaid salary balances available for payment.</div>
