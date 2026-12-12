@@ -165,7 +165,23 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
    <div><span>Category</span><strong>{detail.category}</strong></div>
    <div><span>Subcategory</span><strong>{detail.subcategory||'—'}</strong></div>
    <div class="detail-description"><span>Description</span><strong>{detail.description||'—'}</strong></div>
+   <div><span>Review status</span><strong class="review-status status-{detail.reviewStatus}">{detail.reviewStatus.replaceAll('_',' ')}</strong></div>
+   <div><span>Vendor</span><strong>{detail.vendorName||'—'}</strong></div>
+   <div><span>Supplier invoice</span><strong>{detail.supplierInvoiceNo||'—'}</strong></div>
+   <div><span>Payment reference</span><strong>{detail.paymentReference||'—'}</strong></div>
+   <div class="detail-description"><span>Supporting attachment</span><strong>{#if detail.attachmentUrl}<a href={detail.attachmentUrl} target="_blank" rel="noreferrer">Open attachment</a>{:else}Not attached{/if}</strong></div>
+   {#if detail.reviewNote}<div class="detail-description"><span>Review note</span><strong>{detail.reviewNote}</strong></div>{/if}
   </div>
+  {#if canReview}
+   <section class="expense-review-panel">
+    <div class="review-panel-heading"><div><h3>Review & approval</h3><p>Approval is available only when supporting proof is recorded.</p></div><span class="review-proof">{[detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim())?'Proof available':'Proof required'}</span></div>
+    {#if ['pending_review','awaiting_document','legacy_unreviewed'].includes(detail.reviewStatus)}
+     <label class="review-note-label">Review note / rejection reason<textarea bind:value={reviewNote} rows="2" maxlength="500" placeholder="Required when rejecting this expense"></textarea></label>
+     <div class="review-actions"><button type="button" class="secondary reject-action" onclick={()=>void reviewExpense('rejected')} disabled={reviewing||reviewNote.trim().length<5}>{reviewing?'Saving…':'Reject expense'}</button><button type="button" class="primary approve-action" onclick={()=>void reviewExpense('approved')} disabled={reviewing||![detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim())}>{reviewing?'Saving…':'Approve expense'}</button></div>
+    {:else}<p class="review-complete">This expense has already been reviewed.</p>{/if}
+    <div class="review-history"><h4>Review history</h4>{#each reviewHistory as item (item.id)}<div class="review-history-item"><div><strong>{item.action}</strong><span>{item.createdByName||'Authorised reviewer'}</span></div><small>{item.reason}</small></div>{:else}<p>No review history yet.</p>{/each}</div>
+   </section>
+  {/if}
   <footer class="expense-detail-footer">{#if canManage}<button type="button" class="secondary" onclick={()=>{const entry=detail;selectedEntry=null;editEntry(entry);}}>Edit expense</button>{/if}<button type="button" class="primary" onclick={()=>selectedEntry=null}>Close</button></footer>
  </section>
 </div>
@@ -287,5 +303,25 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
 .expense-detail-grid .detail-description{grid-column:1/-1}
 .expense-detail-footer{display:flex;justify-content:flex-end;gap:9px;padding:14px 22px;border-top:1px solid #e9eee9;background:#fbfcfb}
 @media(max-width:520px){.expense-detail-backdrop{padding:10px}.expense-detail-header{padding:16px}.expense-detail-grid{padding:6px 16px}.expense-detail-footer{padding:12px 16px}}
+
+
+/* Stage 5 — expense review and approval */
+.review-status{display:inline-flex;width:max-content;padding:5px 8px;border-radius:20px;background:#fff4df;color:#94621b;font-size:10px!important;text-transform:capitalize}
+.status-approved{background:#e8f5eb;color:#2d7045}.status-rejected{background:#fff0ed;color:#a43e2e}
+.expense-review-panel{margin:0 22px 16px;padding:15px;border:1px solid #e4ece4;border-radius:12px;background:#fafcf9}
+.review-panel-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.review-panel-heading h3{margin:0;color:#2d4333;font-size:13px}.review-panel-heading p{margin:4px 0 0;color:#7b897e;font-size:10px;line-height:1.4}
+.review-proof{padding:5px 8px;border-radius:20px;background:#fff3df;color:#94621b;font-size:9px;font-weight:750;white-space:nowrap}
+.review-note-label{display:grid;gap:6px;margin-top:13px;color:#627166;font-size:10px;font-weight:700}
+.review-note-label textarea{box-sizing:border-box;width:100%;padding:10px;border:1px solid #dce6dd;border-radius:8px;background:#fff;color:#34483a;font:inherit;font-size:11px;resize:vertical}
+.review-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+.reject-action{color:#a43e2e;border-color:#efd9d4}.approve-action{background:#2f6845;border-color:#2f6845}
+.review-complete{margin:12px 0 0;color:#64766a;font-size:11px}
+.review-history{margin-top:15px;padding-top:12px;border-top:1px solid #e8eee8}
+.review-history h4{margin:0 0 8px;color:#4a5e4f;font-size:11px}
+.review-history>p{margin:0;color:#879388;font-size:10px}
+.review-history-item{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #edf1ed;font-size:10px}
+.review-history-item div{display:grid;gap:3px}.review-history-item strong{text-transform:capitalize;color:#365a40}.review-history-item span,.review-history-item small{color:#829086}
+@media(max-width:520px){.expense-review-panel{margin:0 15px 14px;padding:12px}.review-panel-heading{flex-direction:column}.review-actions button{flex:1}.review-history-item{flex-direction:column;gap:4px}}
 
 </style>
