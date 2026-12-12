@@ -48,7 +48,7 @@ async function reviewExpense(action:'approved'|'rejected'){
   const batch=writeBatch(db),historyRef=doc(collection(db,'expenseReviewHistory')),expenseRef=doc(db,'expenses',entry.id);
   const nextStatus=action;
   batch.update(expenseRef,{reviewStatus:nextStatus,reviewNote:action==='rejected'?reason:'',reviewedAt:serverTimestamp(),reviewedBy:auth.currentUser.uid,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
-  batch.set(historyRef,{expenseId:entry.id,expenseNo:entry.expenseNo,action,reason:action==='rejected'?reason:'Approved',previousStatus:entry.reviewStatus,newStatus:nextStatus,createdAt:serverTimestamp(),createdBy:auth.currentUser.uid,createdByName:auth.currentUser.displayName??''});
+  batch.set(historyRef,{expenseId:entry.id,action,reason:action==='rejected'?reason:'Approved',createdAt:serverTimestamp(),createdBy:auth.currentUser.uid,createdByName:auth.currentUser.displayName??''});
   await batch.commit();
   notice=`Expense ${entry.expenseNo} ${action}.`;
   selectedEntry=null;await load();
