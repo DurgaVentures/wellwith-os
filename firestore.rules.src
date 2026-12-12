@@ -2138,9 +2138,7 @@ service cloud.firestore {
         && request.resource.data.reason.size() > 0
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
-        && existsAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId))
-        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.reviewStatus == request.resource.data.action
-        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.reviewedBy == request.auth.uid;
+        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.reviewStatus == request.resource.data.action;
       allow update, delete: if false;
     }
 
