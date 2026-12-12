@@ -1247,10 +1247,6 @@ service cloud.firestore {
         && request.resource.data.customerId is string
         && isCreatedByCaller()
 
-        && existsAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        )
-
         && getAfter(
           /databases/$(database)/documents/sales/$(request.resource.data.saleId)
         ).data.lastReceiptId == receiptId
@@ -1877,9 +1873,6 @@ service cloud.firestore {
           <= request.resource.data.orderedQty
         && request.resource.data.lastReceiptId is string
         && isCreatedByCaller()
-        && existsAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        )
         && getAfter(
           /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
         ).data.progressId == progressId;
@@ -1903,9 +1896,6 @@ service cloud.firestore {
           <= resource.data.orderedQty
         && request.resource.data.lastReceiptQty > 0
         && isUpdatedByCaller()
-        && existsAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        )
         && getAfter(
           /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
         ).data.progressId == progressId;
@@ -1934,9 +1924,6 @@ service cloud.firestore {
         && get(
           /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
         ).data.supplierId == request.resource.data.supplierId
-        && existsAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
-        )
         && getAfter(
           /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
         ).data.lastReceiptId == receiptId
@@ -3065,7 +3052,6 @@ service cloud.firestore {
           && request.resource.data.matchedPaymentId is string
           && request.resource.data.matchedEmployeeName is string
           && ((request.resource.data.reconciliationStatus in ['matched','amount_mismatch','date_mismatch'] && request.resource.data.matchedPaymentId.size() > 0) || (request.resource.data.reconciliationStatus in ['duplicate_statement','duplicate_internal','unmatched'] && request.resource.data.matchedPaymentId == ''))
-          && existsAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId))
           && getAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId)).data.createdBy == request.auth.uid
           && isCreatedByCaller();
 
@@ -3633,7 +3619,6 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.newLunchStartedAt is timestamp
         && (request.resource.data.newLunchEndedAt == null || request.resource.data.newLunchEndedAt is timestamp)
-        && existsAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId))
         && getAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId)).data.lastCorrectionId == correctionId;
 
     }
