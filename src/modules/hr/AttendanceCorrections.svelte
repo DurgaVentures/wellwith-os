@@ -19,15 +19,77 @@
   if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
   const stamp=(v:any)=>v?.toDate?v.toDate().toLocaleString('en-IN'):'—';
 </script>
-<section class="corrections"><header><div><p class="eyebrow">HR CONTROL</p><h1>Attendance Corrections</h1><p>Staff requests are reviewed before attendance records change.</p></div><button onclick={load} disabled={loading}>↻ Refresh</button></header>
-{#if error}<p class="msg error">{error}</p>{/if}{#if notice}<p class="msg">{notice}</p>{/if}
-{#if loading}<article>Loading…</article>{:else if isReviewer}
-  <article><h2>Requests awaiting review</h2>{#if rows.filter(r=>r.status==='pending').length===0}<p class="muted">No pending requests.</p>{/if}
-  {#each rows as r (r.id)}<div class="request"><div class="top"><div><b>{r.employeeName}</b><small>{r.employeeCode} · {r.date} · Submitted {stamp(r.createdAt)}</small></div><span class:pending={r.status==='pending'}>{r.status}</span></div><p><b>Requested:</b> {r.requestedStatus} · In {r.requestedCheckIn||'—'} · Out {r.requestedCheckOut||'—'}</p><p><b>Reason:</b> {r.reason}</p>{#if r.status==='pending'}<label>Decision note<textarea rows="2" bind:value={decisionNotes[r.id]} placeholder="Explain approval or rejection (minimum 8 characters)"></textarea></label><div class="actions"><button class="approve" disabled={saving} onclick={()=>decide(r,true)}>Approve & update attendance</button><button class="reject" disabled={saving} onclick={()=>decide(r,false)}>Reject</button></div>{:else}<small>Decision: {r.status} · {r.decisionNote??''}</small>{/if}</div>{/each}</article>
-{:else if employee}
-  <article><h2>Submit a correction request</h2><p class="muted">One request per employee per date. HR approval is required before attendance changes.</p><div class="form"><label>Attendance date<input type="date" bind:value={date} max={new Date().toISOString().slice(0,10)}/></label><label>Correct attendance status<select bind:value={requestedStatus}>{#each statuses as s}<option>{s}</option>{/each}</select></label><label>Correct check-in<input type="time" bind:value={checkIn}/></label><label>Correct check-out<input type="time" bind:value={checkOut}/></label><label class="wide">Reason for correction<textarea rows="3" bind:value={reason} placeholder="Example: I forgot to punch out; supervisor verified my shift end time."></textarea></label><button class="approve wide" onclick={submit} disabled={saving}>{saving?'Submitting…':'Submit to HR'}</button></div></article>
-  <article><h2>My requests</h2>{#if mine.length===0}<p class="muted">No correction requests submitted.</p>{/if}{#each mine as r (r.id)}<div class="request"><div class="top"><b>{r.date}</b><span class:pending={r.status==='pending'}>{r.status}</span></div><p>{r.requestedStatus} · In {r.requestedCheckIn||'—'} · Out {r.requestedCheckOut||'—'}</p><p>{r.reason}</p>{#if r.decisionNote}<small>HR: {r.decisionNote}</small>{/if}</div>{/each}</article>
-{/if}</section>
+
+<section class="corrections">
+  <header class="page-head">
+    <div><p class="eyebrow">PEOPLE OPERATIONS <span>•</span> HR CONTROL</p><h1>Attendance corrections</h1><p>Review staff-submitted changes before attendance records are updated.</p></div>
+    <button class="refresh" onclick={load} disabled={loading}>↻ <span>Refresh</span></button>
+  </header>
+  {#if error}<p class="message error">{error}</p>{/if}{#if notice}<p class="message">{notice}</p>{/if}
+  {#if loading}<article class="empty">Loading attendance correction records…</article>
+  {:else if isReviewer}
+    <section class="metrics" aria-label="Correction request summary">
+      <article class="metric"><span class="metric-icon amber">◷</span><div><strong>{rows.filter(r=>r.status==='pending').length}</strong><span>Awaiting review</span></div></article>
+      <article class="metric"><span class="metric-icon green">✓</span><div><strong>{rows.filter(r=>r.status==='approved').length}</strong><span>Approved</span></div></article>
+      <article class="metric"><span class="metric-icon rose">×</span><div><strong>{rows.filter(r=>r.status==='rejected').length}</strong><span>Rejected</span></div></article>
+      <article class="metric"><span class="metric-icon violet">▤</span><div><strong>{rows.length}</strong><span>Total requests</span></div></article>
+    </section>
+    <article class="workspace">
+      <div class="section-head"><div><h2>Staff requests</h2><p>Approval updates the attendance record and creates an audit entry.</p></div><span class="count">{rows.filter(r=>r.status==='pending').length} pending</span></div>
+      {#if rows.length===0}<div class="empty-state"><span class="empty-icon">✓</span><strong>All clear</strong><p>No attendance correction requests have been submitted.</p></div>{:else}
+        {#each [...rows].sort((a,b)=>(a.status==='pending'?-1:0)-(b.status==='pending'?-1:0)||String(b.date).localeCompare(String(a.date))) as r (r.id)}
+          <div class="request">
+            <div class="request-head"><div class="person"><span class="avatar">{(r.employeeName||'S').slice(0,1).toUpperCase()}</span><div><strong>{r.employeeName}</strong><small>{r.employeeCode||'Employee'} · {r.date}</small></div></div><span class="status" class:pending={r.status==='pending'} class:approved={r.status==='approved'} class:rejected={r.status==='rejected'}>{r.status}</span></div>
+            <div class="request-details"><div><small>Requested status</small><strong>{r.requestedStatus}</strong></div><div><small>Check-in</small><strong>{r.requestedCheckIn||'—'}</strong></div><div><small>Check-out</small><strong>{r.requestedCheckOut||'—'}</strong></div><div><small>Submitted</small><strong>{stamp(r.createdAt)}</strong></div></div>
+            <div class="reason"><small>Staff explanation</small><p>{r.reason}</p></div>
+            {#if r.status==='pending'}
+              <label class="decision-label">HR decision note<textarea rows="2" bind:value={decisionNotes[r.id]} placeholder="Explain the approval or rejection (minimum 8 characters)"></textarea></label>
+              <div class="actions"><button class="approve" disabled={saving} onclick={()=>decide(r,true)}>✓ Approve & update attendance</button><button class="reject" disabled={saving} onclick={()=>decide(r,false)}>Reject request</button></div>
+            {:else}<div class="decision"><small>HR decision</small><p>{r.decisionNote??'No decision note recorded.'}</p></div>{/if}
+          </div>
+        {/each}
+      {/if}
+    </article>
+  {:else if employee}
+    <section class="metrics staff-metrics" aria-label="My correction request summary">
+      <article class="metric"><span class="metric-icon blue">▤</span><div><strong>{mine.length}</strong><span>Requests submitted</span></div></article>
+      <article class="metric"><span class="metric-icon amber">◷</span><div><strong>{mine.filter(r=>r.status==='pending').length}</strong><span>Awaiting HR</span></div></article>
+      <article class="metric"><span class="metric-icon green">✓</span><div><strong>{mine.filter(r=>r.status==='approved').length}</strong><span>Approved</span></div></article>
+      <article class="metric"><span class="metric-icon rose">×</span><div><strong>{mine.filter(r=>r.status==='rejected').length}</strong><span>Rejected</span></div></article>
+    </section>
+    <div class="staff-layout">
+      <article class="editor">
+        <div class="section-head"><div><h2>Submit a correction</h2><p>HR approval is required before your attendance is changed.</p></div></div>
+        <div class="form">
+          <label>Attendance date<input type="date" bind:value={date} max={new Date().toISOString().slice(0,10)}/></label>
+          <label>Correct attendance status<select bind:value={requestedStatus}>{#each statuses as s}<option>{s}</option>{/each}</select></label>
+          <label>Correct check-in<input type="time" bind:value={checkIn}/></label>
+          <label>Correct check-out<input type="time" bind:value={checkOut}/></label>
+          <label class="wide">Reason for correction<textarea rows="4" bind:value={reason} placeholder="Explain what happened and why the attendance record needs correction. Minimum 8 characters."></textarea></label>
+          <button class="primary wide" onclick={submit} disabled={saving}>{saving?'Submitting…':'Submit request to HR'}</button>
+        </div>
+        <p class="helper">One request per employee per date. If a request already exists, contact HR for further review.</p>
+      </article>
+      <article class="history">
+        <div class="section-head"><div><h2>My requests</h2><p>Track the review status of your submissions.</p></div></div>
+        {#if mine.length===0}<div class="empty-state"><span class="empty-icon">▤</span><strong>No requests yet</strong><p>Your submitted correction requests will appear here.</p></div>{:else}
+          {#each mine as r (r.id)}
+            <div class="history-item"><div class="request-head"><strong>{r.date}</strong><span class="status" class:pending={r.status==='pending'} class:approved={r.status==='approved'} class:rejected={r.status==='rejected'}>{r.status}</span></div><p>{r.requestedStatus} · In {r.requestedCheckIn||'—'} · Out {r.requestedCheckOut||'—'}</p><small>{r.reason}</small>{#if r.decisionNote}<div class="decision"><small>HR decision</small><p>{r.decisionNote}</p></div>{/if}</div>
+          {/each}
+        {/if}
+      </article>
+    </div>
+  {/if}
+</section>
 <style>
-.corrections{display:grid;gap:14px;color:#26372d}header,.top{display:flex;justify-content:space-between;align-items:center;gap:12px}h1{margin:0;color:#20392a;font-size:23px}h2{margin:0 0 12px;color:#20392a;font-size:16px}.eyebrow{font-size:10px;font-weight:800;letter-spacing:.12em;color:#718078}header p,.muted,small{font-size:12px;color:#78857c}article{background:#fff;border:1px solid #e4ebe4;border-radius:12px;padding:18px}.request{border-top:1px solid #edf1ed;padding:14px 0}.request p{font-size:13px;color:#536258;margin:8px 0}.top span{font-size:11px;text-transform:capitalize;background:#f1f3f1;padding:5px 9px;border-radius:20px}.top span.pending{background:#fff3df;color:#98621b}.top small{display:block;margin-top:4px}.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.form label,.request label{display:grid;gap:5px;font-size:12px;font-weight:700;color:#526357}.form input,.form select,.form textarea,.request textarea{width:100%;box-sizing:border-box;border:1px solid #d9e2d9;border-radius:8px;padding:10px;font:inherit}.wide{grid-column:1/-1}.actions{display:flex;gap:8px;margin-top:10px}button{border:1px solid #d5dfd5;border-radius:8px;padding:9px 12px;background:white;color:#315d45;font-weight:700;cursor:pointer}.approve{background:#315d45;color:#fff;border-color:#315d45}.reject{color:#9b3e32}.msg{padding:10px;background:#eff6ef;border-radius:8px;font-size:12px}.msg.error{background:#fff0ed;color:#a43e2e}button:disabled{opacity:.5}@media(max-width:600px){.form{grid-template-columns:1fr}.wide{grid-column:auto}header{align-items:flex-start}}
+.corrections{--ink:#1d3929;--green:#245b40;--muted:#78877e;--line:#e5ece6;display:grid;gap:15px;max-width:1100px;margin:0 auto;padding:4px 0 32px;color:var(--ink)}
+.page-head{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:4px 1px 7px}.eyebrow{font-size:9px;letter-spacing:.15em;font-weight:850;color:#89968e;margin:0 0 6px}.eyebrow span{color:#b7c4b9;padding:0 3px}h1{margin:0;color:#173b2b;font-size:clamp(24px,5vw,32px);letter-spacing:-.04em}.page-head p:not(.eyebrow){font-size:12px;color:var(--muted);margin:6px 0 0;line-height:1.5}.refresh{border:1px solid var(--line);border-radius:11px;padding:10px 13px;background:#fff;color:var(--green);font:inherit;font-size:11px;font-weight:750;white-space:nowrap}.refresh:disabled{opacity:.5}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.metric{display:flex;align-items:center;gap:11px;min-width:0;padding:14px;border:1px solid var(--line);border-radius:15px;background:linear-gradient(145deg,#fff,#fbfdfb)}.metric-icon{display:grid;place-items:center;width:36px;height:36px;flex:0 0 36px;border-radius:12px;background:#f7f2e8;color:#95783f;font-size:17px}.metric-icon.green{background:#edf5ee;color:#286044}.metric-icon.rose{background:#fbefed;color:#a45249}.metric-icon.violet{background:#f2eff8;color:#76619a}.metric-icon.blue{background:#edf3fa;color:#4b7098}.metric div{display:grid;gap:3px;min-width:0}.metric strong{font-size:21px;line-height:1.1;letter-spacing:-.04em}.metric div span{font-size:10px;color:var(--muted);white-space:nowrap}
+.workspace,.editor,.history{background:#fff;border:1px solid var(--line);border-radius:17px;padding:18px;box-shadow:0 5px 18px rgba(28,56,38,.035)}.section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}.section-head h2{margin:0;color:#20392a;font-size:16px;letter-spacing:-.02em}.section-head p{font-size:11px;color:var(--muted);margin:5px 0 0;line-height:1.45}.count{font-size:10px;font-weight:750;color:#8a641e;background:#fbf4e7;border-radius:20px;padding:7px 10px;white-space:nowrap}
+.request{padding:16px 0;border-top:1px solid #edf1ed}.request-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.person{display:flex;align-items:center;gap:10px}.avatar{display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:#edf5ee;color:#2f6845;font-size:13px;font-weight:850}.person div{display:grid;gap:3px}.person strong,.request-head>strong{font-size:12px;color:#20392a}.person small{font-size:10px;color:var(--muted)}.status{font-size:10px;text-transform:capitalize;padding:6px 10px;border-radius:20px;background:#f1f3f1;color:#65736a;font-weight:750}.status.pending{background:#fff3df;color:#98621b}.status.approved{background:#edf5ee;color:#286044}.status.rejected{background:#fbefed;color:#a45249}
+.request-details{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:13px 0}.request-details div{display:grid;gap:4px;padding:9px 10px;background:#f8faf8;border-radius:9px;min-width:0}.request-details small,.reason small,.decision small{font-size:9px;color:var(--muted);font-weight:750;text-transform:uppercase;letter-spacing:.06em}.request-details strong{font-size:11px;color:#354b3b;overflow-wrap:anywhere}.reason{padding:10px 12px;background:#f8faf8;border-radius:10px}.reason p,.decision p{font-size:11px;color:#536258;line-height:1.5;margin:5px 0 0;white-space:pre-wrap}.decision{margin-top:10px;padding:10px 12px;background:#f3f7f3;border-radius:9px}.decision-label{display:grid;gap:6px;margin:12px 0 8px;font-size:10px;font-weight:750;color:#53665a}.decision-label textarea,.form input,.form select,.form textarea{width:100%;box-sizing:border-box;min-width:0;border:1px solid #dfe7e0;border-radius:10px;padding:10px 11px;background:#fff;color:var(--ink);font:inherit;font-size:12px}.decision-label textarea,.form textarea{resize:vertical}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.actions button{border-radius:9px;padding:10px 13px;font:inherit;font-size:10px;font-weight:800;cursor:pointer}.approve{background:#245b40;color:#fff;border:1px solid #245b40}.reject{background:#fff;color:#9b3e32;border:1px solid #efd5d1}.actions button:disabled{opacity:.5}
+.staff-layout{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(300px,.95fr);gap:14px;align-items:start}.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.form label{display:grid;gap:6px;font-size:10px;font-weight:750;color:#53665a}.wide{grid-column:1/-1}.primary{width:100%;background:#245b40;color:#fff;border:0;border-radius:11px;padding:12px;font:inherit;font-size:11px;font-weight:800;cursor:pointer}.primary:disabled{opacity:.55}.helper{margin:12px 0 0;padding:10px;background:#f7f9f6;border-radius:9px;font-size:10px;color:var(--muted);line-height:1.5}.history-item{padding:12px 0;border-top:1px solid #edf1ed}.history-item p{font-size:11px;color:#536258;margin:8px 0 5px}.history-item>small{font-size:10px;color:var(--muted);line-height:1.5}.empty-state{display:grid;justify-items:center;text-align:center;padding:32px 15px;color:var(--muted)}.empty-icon{display:grid;place-items:center;width:38px;height:38px;border-radius:13px;background:#edf5ee;color:#286044;font-size:18px;margin-bottom:10px}.empty-state strong{font-size:12px;color:#314b39}.empty-state p{font-size:11px;margin:5px 0 0}.empty{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;color:var(--muted);font-size:12px}
+.message{padding:11px 13px;background:#edf6ed;border-radius:10px;font-size:11px;color:#2f6946}.error{background:#fff0ef;color:#9a322b}
+@media(max-width:760px){.staff-layout{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.page-head{align-items:flex-start}.refresh span{display:none}.workspace,.editor,.history{padding:14px}.request-details{grid-template-columns:repeat(2,minmax(0,1fr))}.form{grid-template-columns:1fr}.wide{grid-column:auto}.metric{padding:11px;gap:8px}.metric-icon{width:32px;height:32px;flex-basis:32px}.metric strong{font-size:19px}.metric div span{font-size:9px}}
 </style>
