@@ -724,12 +724,14 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
 <div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>HR & Payroll</h1><p class="muted">Employee records, attendance, monthly payroll and printable payslips.</p></div><div class="head-actions"><button class="secondary" onclick={load} disabled={loading}>↻ Refresh</button><button class="primary" onclick={openNewEmployee}>＋ Add employee</button></div></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading employee and payroll records…</div>{:else if !authorized}<div class="panel empty">HR & Payroll access unavailable. Check your assigned role and Firestore permissions.</div>{:else}
+{#if activeTab!=='dashboard'}
 <div class="stats">
   <div class="stat"><span>Active employees</span><strong>{activeEmployees.length}</strong></div>
   <div class="stat"><span>Attendance records · {payrollMonth}</span><strong>{currentMonthAttendanceCount}</strong></div>
   <div class="stat"><span>Active payroll runs</span><strong>{activePayrollRuns.length}</strong></div>
   <div class="stat"><span>Salary balance payable</span><strong>{money(unpaidPayrollBalance)}</strong></div>
 </div>
+{/if}
 <div class="tabs">
   <button class:active={activeTab==='dashboard'} onclick={()=>{activeTab='dashboard';clearMessages();}}>Overview</button>
   <button class:active={activeTab==='employees'} onclick={()=>{activeTab='employees';clearMessages();}}>Employees</button>
