@@ -124,13 +124,13 @@
   const todayExceptionCount = $derived(todayAttendance.filter(a=>['Absent','Unpaid leave','Half day'].includes(a.status)).length);
   const todayAttendanceCoverage = $derived(activeEmployees.length?Math.min(100,Math.round(todayAttendance.length/activeEmployees.length*100)):0);
   const openLunchSessionsToday = $derived(lunchSessions.filter(s=>s.date===today()&&s.status==='on_break'));
-  const lunchExceptionsForMonth = $derived(lunchSessionsForMonth.filter(session=>{const duration=lunchDuration(session);return session.status==='on_break'||(duration!==null&&duration>session.allowanceMinutes);}));
   const recentTodayAttendance = $derived(todayAttendance.slice(0,6));
   const attendanceForMonth = $derived(attendance.filter(a=>a.date.slice(0,7)===payrollMonth).sort((a,b)=>a.date.localeCompare(b.date)));
   const lunchSessionsForMonth = $derived(lunchSessions.filter(s=>s.date.slice(0,7)===payrollMonth).sort((a,b)=>b.date.localeCompare(a.date)||a.employeeName.localeCompare(b.employeeName)));
   const lunchDate = (v:unknown):Date|null => v && typeof (v as {toDate?:()=>Date}).toDate==='function' ? (v as {toDate:()=>Date}).toDate() : null;
   const lunchDuration = (s:LunchSession) => { const start=lunchDate(s.lunchStartedAt); if(!start)return null; const end=lunchDate(s.lunchEndedAt)??(s.status==='on_break'?new Date():null); return end?Math.max(0,Math.floor((end.getTime()-start.getTime())/60000)):null; };
   const lunchClock = (v:unknown) => lunchDate(v)?.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})??'—';
+  const lunchExceptionsForMonth = $derived(lunchSessionsForMonth.filter(session=>{const duration=lunchDuration(session);return session.status==='on_break'||(duration!==null&&duration>session.allowanceMinutes);}));
   const previewMonthDays = $derived(daysInMonth(payrollMonth));
   const previewTotalGross = $derived(round(payrollPreview.reduce((s,r)=>s+payableGross(r),0)));
   const previewTotalDeductions = $derived(round(payrollPreview.reduce((s,r)=>s+Math.max(0,num(r.deductions)),0)));
