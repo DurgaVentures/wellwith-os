@@ -10,7 +10,6 @@
   let uid=$state(''); let role=$state(''); let employees=$state<Employee[]>([]); let schedules=$state<Schedule[]>([]); let audits=$state<Audit[]>([]);
   let selectedEmployee=$state(''); let shiftName=$state(''); let startTime=$state('09:00'); let endTime=$state('18:00'); let weeklyOffDays=$state<number[]>([]); let effectiveFrom=$state(new Date().toISOString().slice(0,10)); let notes=$state(''); let reason=$state(''); let loading=$state(true); let saving=$state(false); let error=$state(''); let notice=$state('');
   const selectedSchedule=$derived(schedules.find(s=>s.employeeId===selectedEmployee)??null);
-  const activeEmployees=$derived(employees.filter(e=>e.status==='active').length);
   const unassignedEmployees=$derived(Math.max(0,employees.length-schedules.length));
   const auditedChanges=$derived(audits.length);
   function toggleDay(n:number){weeklyOffDays=weeklyOffDays.includes(n)?weeklyOffDays.filter(v=>v!==n):[...weeklyOffDays,n].sort((a,b)=>a-b);}
