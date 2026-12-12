@@ -98,7 +98,7 @@
   let saving = $state(false);
   let error = $state('');
   let notice = $state('');
-  let activeTab = $state<'employees'|'attendance'|'payroll'|'salaryPayments'|'reconciliation'|'payslips'>('employees');
+  let activeTab = $state<'dashboard'|'employees'|'attendance'|'payroll'|'salaryPayments'|'reconciliation'|'payslips'>('dashboard');
   let employeeSearch = $state('');
   let showEmployeeForm = $state(false);
   let editingEmployeeId = $state('');
@@ -117,6 +117,14 @@
 
   const activeEmployees = $derived(employees.filter(e=>e.status==='active'));
   const filteredEmployees = $derived(employees.filter(e=>!employeeSearch.trim() || `${e.employeeCode} ${e.name} ${e.mobile} ${e.designation} ${e.department}`.toLowerCase().includes(employeeSearch.trim().toLowerCase())));
+  const todayAttendance = $derived(attendance.filter(a=>a.date===today()));
+  const todayPresentCount = $derived(todayAttendance.filter(a=>a.status==='Present').length);
+  const todayExceptionCount = $derived(todayAttendance.filter(a=>['Absent','Unpaid leave','Half day'].includes(a.status)).length);
+  const todayAttendanceCoverage = $derived(activeEmployees.length?Math.min(100,Math.round(todayAttendance.length/activeEmployees.length*100)):0);
+  const openLunchSessionsToday = $derived(lunchSessions.filter(s=>s.date===today()&&s.status==='on_break'));
+  const pendingPayrollApprovals = $derived(activePayrollRuns.filter(r=>r.status==='pending_review'||r.approvalStatus==='pending_review'));
+  const pendingPayrollApprovalValue = $derived(round(pendingPayrollApprovals.reduce((sum,r)=>sum+num(r.totalNet),0)));
+  const recentTodayAttendance = $derived(todayAttendance.slice(0,6));
   const attendanceForMonth = $derived(attendance.filter(a=>a.date.slice(0,7)===payrollMonth).sort((a,b)=>a.date.localeCompare(b.date)));
   const lunchSessionsForMonth = $derived(lunchSessions.filter(s=>s.date.slice(0,7)===payrollMonth).sort((a,b)=>b.date.localeCompare(a.date)||a.employeeName.localeCompare(b.employeeName)));
   const lunchDate = (v:unknown):Date|null => v && typeof (v as {toDate?:()=>Date}).toDate==='function' ? (v as {toDate:()=>Date}).toDate() : null;
@@ -723,6 +731,7 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
   <div class="stat"><span>Salary balance payable</span><strong>{money(unpaidPayrollBalance)}</strong></div>
 </div>
 <div class="tabs">
+  <button class:active={activeTab==='dashboard'} onclick={()=>{activeTab='dashboard';clearMessages();}}>Overview</button>
   <button class:active={activeTab==='employees'} onclick={()=>{activeTab='employees';clearMessages();}}>Employees</button>
   <button class:active={activeTab==='attendance'} onclick={()=>{activeTab='attendance';clearMessages();}}>Attendance</button>
   <button class:active={activeTab==='payroll'} onclick={()=>{activeTab='payroll';clearMessages();}}>Payroll</button>
@@ -731,7 +740,85 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
   <button class:active={activeTab==='payslips'} onclick={()=>{activeTab='payslips';clearMessages();}}>Payslips</button>
 </div>
 
-{#if activeTab==='employees'}
+
+{#if activeTab==='dashboard'}
+  <section class="hr-overview-hero">
+    <div class="hr-overview-copy">
+      <span class="hr-overview-kicker">PEOPLE OPERATIONS</span>
+      <h2>Your team, at a glance.</h2>
+      <p>Monitor attendance, keep employee records current and stay ahead of payroll actions.</p>
+      <div class="hr-overview-date">Today · {new Date().toLocaleDateString('en-IN',{weekday:'long',day:'2-digit',month:'long',year:'numeric'})}</div>
+    </div>
+    <div class="hr-overview-mark" aria-hidden="true"><span>W</span><small>PEOPLE</small></div>
+  </section>
+  <section class="hr-overview-grid" aria-label="Today's workforce summary">
+    <article class="hr-overview-card hr-overview-card-primary">
+      <div class="hr-overview-card-top"><span>Attendance marked today</span><span class="hr-overview-icon">◷</span></div>
+      <strong>{todayAttendance.length}<small> / {activeEmployees.length}</small></strong>
+      <div class="hr-progress"><span style="width: {todayAttendanceCoverage}%"></span></div>
+      <p>{todayAttendanceCoverage}% of active team records captured</p>
+    </article>
+    <article class="hr-overview-card">
+      <div class="hr-overview-card-top"><span>Present today</span><span class="hr-overview-icon">✓</span></div>
+      <strong>{todayPresentCount}</strong><p>Employees marked present</p>
+    </article>
+    <article class="hr-overview-card">
+      <div class="hr-overview-card-top"><span>Attendance exceptions</span><span class="hr-overview-icon">!</span></div>
+      <strong>{todayExceptionCount}</strong><p>Absent, half-day or unpaid leave</p>
+    </article>
+    <article class="hr-overview-card">
+      <div class="hr-overview-card-top"><span>Payroll awaiting review</span><span class="hr-overview-icon">₹</span></div>
+      <strong>{pendingPayrollApprovals.length}</strong><p>{money(pendingPayrollApprovalValue)} pending approval</p>
+    </article>
+  </section>
+  <div class="hr-overview-columns">
+    <section class="hr-overview-panel">
+      <div class="hr-overview-section-head">
+        <div><span class="hr-overview-eyebrow">LIVE ACTIVITY</span><h2>Today's attendance</h2><p>Latest attendance records for {fmtDate(today())}.</p></div>
+        <button class="hr-overview-link" onclick={()=>activeTab='attendance'}>View attendance →</button>
+      </div>
+      {#if recentTodayAttendance.length}
+        <div class="hr-activity-list">
+          {#each recentTodayAttendance as a (a.id)}
+            <div class="hr-activity-row">
+              <span class="hr-avatar">{a.employeeName.trim().split(/\s+/).slice(0,2).map(n=>n[0]??'').join('').toUpperCase()||'—'}</span>
+              <div class="hr-activity-person"><b>{a.employeeName}</b><small>{a.employeeCode} · {a.checkIn||'No check-in'}{a.checkOut?' – '+a.checkOut:''}</small></div>
+              <span class:hr-status-warning={['Absent','Unpaid leave','Half day'].includes(a.status)} class="hr-activity-status">{a.status}</span>
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <div class="hr-overview-empty"><span>◷</span><b>No attendance records yet today</b><small>Records from staff punches and HR entries will appear here.</small><button onclick={()=>activeTab='attendance'}>Open attendance</button></div>
+      {/if}
+    </section>
+    <section class="hr-overview-panel">
+      <div class="hr-overview-section-head"><div><span class="hr-overview-eyebrow">ACTION CENTRE</span><h2>Needs your attention</h2><p>Items that may need an HR follow-up.</p></div></div>
+      <div class="hr-attention-list">
+        {#if pendingPayrollApprovals.length}
+          <button class="hr-attention-item" onclick={()=>activeTab='payroll'}><span class="hr-attention-symbol">₹</span><span><b>{pendingPayrollApprovals.length} payroll run(s) awaiting approval</b><small>{money(pendingPayrollApprovalValue)} total net payroll</small></span><span class="hr-attention-arrow">→</span></button>
+        {/if}
+        {#if openLunchSessionsToday.length}
+          <button class="hr-attention-item" onclick={()=>activeTab='attendance'}><span class="hr-attention-symbol">◷</span><span><b>{openLunchSessionsToday.length} open lunch break(s)</b><small>Review today's unfinished staff break sessions</small></span><span class="hr-attention-arrow">→</span></button>
+        {/if}
+        {#if unlinkedStaffAccounts.length}
+          <button class="hr-attention-item" onclick={()=>activeTab='employees'}><span class="hr-attention-symbol">＋</span><span><b>{unlinkedStaffAccounts.length} staff login(s) not linked</b><small>Complete employee setup and account mapping</small></span><span class="hr-attention-arrow">→</span></button>
+        {/if}
+        {#if !pendingPayrollApprovals.length&&!openLunchSessionsToday.length&&!unlinkedStaffAccounts.length}
+          <div class="hr-overview-empty hr-overview-empty-compact"><span>✓</span><b>You're all caught up</b><small>No pending HR actions were detected in the loaded records.</small></div>
+        {/if}
+      </div>
+    </section>
+  </div>
+  <section class="hr-overview-panel hr-overview-quick-panel">
+    <div class="hr-overview-section-head"><div><span class="hr-overview-eyebrow">WORKSPACE</span><h2>Quick actions</h2><p>Jump directly to the task you need.</p></div></div>
+    <div class="hr-quick-actions">
+      <button class="hr-quick-action" onclick={openNewEmployee}><span class="hr-quick-icon">＋</span><b>Add employee</b><small>Create an employee profile</small><span class="hr-quick-arrow">↗</span></button>
+      <button class="hr-quick-action" onclick={()=>activeTab='attendance'}><span class="hr-quick-icon">◷</span><b>Manage attendance</b><small>Review punches and exceptions</small><span class="hr-quick-arrow">↗</span></button>
+      <button class="hr-quick-action" onclick={()=>activeTab='payroll'}><span class="hr-quick-icon">₹</span><b>Open payroll</b><small>Prepare and review salary runs</small><span class="hr-quick-arrow">↗</span></button>
+      <button class="hr-quick-action" onclick={()=>activeTab='payslips'}><span class="hr-quick-icon">▤</span><b>View payslips</b><small>Find and print salary slips</small><span class="hr-quick-arrow">↗</span></button>
+    </div>
+  </section>
+{:else if activeTab==='employees'}
   {#if showEmployeeForm}
     <section class="panel form-panel">
       <div class="panel-title"><div><h2>{editingEmployeeId?'Edit employee':importingAuthUid?'Import existing staff account':'Add employee'}</h2><p>{importingAuthUid?'Complete the HR details. The existing login will be linked without creating another account.':'Maintain the employee master and fixed monthly salary components.'}</p></div><button class="text-button" onclick={()=>showEmployeeForm=false}>Close</button></div>
