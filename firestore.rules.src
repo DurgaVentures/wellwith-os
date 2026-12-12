@@ -2129,28 +2129,18 @@ service cloud.firestore {
     }
 
     match /expenseReviewHistory/{historyId} {
-      // Finance reviewers can inspect the immutable decision history.
       allow read: if isFinanceLeadership();
       allow create: if isFinanceLeadership()
-        && request.resource.data.keys().hasOnly([
-          'expenseId', 'expenseNo', 'action', 'reason', 'previousStatus',
-          'newStatus', 'createdAt', 'createdBy', 'createdByName'
-        ])
+        && request.resource.data.keys().hasOnly(['expenseId','action','reason','createdAt','createdBy','createdByName'])
         && request.resource.data.expenseId is string
-        && request.resource.data.expenseNo is string
-        && request.resource.data.action in ['approved', 'rejected']
+        && request.resource.data.action in ['approved','rejected']
         && request.resource.data.reason is string
         && request.resource.data.reason.size() > 0
-        && request.resource.data.previousStatus in ['pending_review', 'awaiting_document', 'legacy_unreviewed']
-        && request.resource.data.newStatus == request.resource.data.action
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
-        && request.resource.data.createdByName is string
         && existsAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId))
-        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.expenseNo == request.resource.data.expenseNo
-        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.reviewStatus == request.resource.data.newStatus
-        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.reviewedBy == request.auth.uid
-        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.reviewedAt == request.time;
+        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.reviewStatus == request.resource.data.action
+        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.reviewedBy == request.auth.uid;
       allow update, delete: if false;
     }
 
