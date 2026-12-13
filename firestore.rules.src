@@ -672,10 +672,24 @@ service cloud.firestore {
         && isUpdatedByCaller();
       allow update: if isManagementTeam()
         && isUpdatedByCaller()
-        && getChangedKeys().hasOnly(['status', 'dailySalesTarget', 'updatedAt', 'updatedBy'])
+        && getChangedKeys().hasOnly(['status', 'dailySalesTarget', 'updatedAt', 'updatedBy', 'stockReconciliation', 'closedAt', 'closedBy'])
         && request.resource.data.get('dailySalesTarget', 0) is number
         && request.resource.data.get('dailySalesTarget', 0) >= 0
-        && request.resource.data.get('dailySalesTarget', 0) <= 100000000;
+        && request.resource.data.get('dailySalesTarget', 0) <= 100000000
+        && (request.resource.data.status != 'closed'
+          || (resource.data.status == 'active'
+            && request.resource.data.stockReconciliation is map
+            && request.resource.data.stockReconciliation.status == 'completed'
+            && request.resource.data.stockReconciliation.returnedToStore == true
+            && request.resource.data.stockReconciliation.lines is list
+            && request.resource.data.stockReconciliation.lines.size() > 0
+            && request.resource.data.stockReconciliation.lines.size() <= 100
+            && request.resource.data.stockReconciliation.totalRemainingUnits is number
+            && request.resource.data.stockReconciliation.totalRemainingUnits >= 0
+            && request.resource.data.stockReconciliation.completedBy == request.auth.uid
+            && request.resource.data.stockReconciliation.completedAt is timestamp
+            && request.resource.data.closedBy == request.auth.uid
+            && request.resource.data.closedAt is timestamp));
 
     }
 
