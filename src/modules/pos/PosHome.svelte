@@ -436,6 +436,8 @@
           await refreshOfflineOrderQueue();
         }
       }
+    } catch (syncError) {
+      offlineQueueError = syncError instanceof Error ? syncError.message : 'Unable to process the offline order queue.';
     } finally {
       offlineSyncRunnerActive = false;
     }
