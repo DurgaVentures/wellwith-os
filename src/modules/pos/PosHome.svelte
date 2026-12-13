@@ -5,7 +5,7 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    collection, doc, getDoc, getDocs, query, where, runTransaction, setDoc,
+    addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, where, runTransaction, setDoc,
     serverTimestamp, Timestamp, type DocumentReference
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
@@ -35,6 +35,10 @@
   let customers = $state<Customer[]>([]);
   let crmLeads = $state<CrmLeadOption[]>([]);
   let cart = $state<CartLine[]>([]);
+  type HeldBill = { id: string; channel: Channel; customerName: string; customerMobile: string; createdBy: string; createdByName: string; createdAt?: any; cart: Array<{ productId: string; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' }> };
+  let heldBills = $state<HeldBill[]>([]);
+  let holdingBill = $state(false);
+  let resumingHeldBillId = $state('');
   let queryText = $state('');
   let cameraScannerOpen = $state(false);
   let cameraScannerError = $state('');
@@ -1112,6 +1116,7 @@
       isTelecaller = profile.data().role === 'telecaller';
 if (isTelecaller) channel = 'online';
 authorized = true;
+      void refreshHeldBills();
 
       const canLoadCrmLeads = canAccessModule(profile.data().role, 'crm');
       const leadQuery = !canLoadCrmLeads ? null : isTelecaller
@@ -1205,6 +1210,55 @@ authorized = true;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to load POS data.';
     } finally { loading = false; }
+  }
+
+  async function refreshHeldBills() {
+    if (!db || !authorized) return;
+    try {
+      const snap = await getDocs(query(collection(db, 'posHeldBills'), where('status', '==', 'held')));
+      heldBills = snap.docs.map(d => ({ id: d.id, ...d.data() } as HeldBill)).sort((a,b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to load held bills.'; }
+  }
+  async function holdCurrentBill() {
+    if (!db || !auth?.currentUser || !authorized || !cart.length || editingExistingInvoice || holdingBill) return;
+    holdingBill = true; error = ''; notice = '';
+    try {
+      const user = auth.currentUser;
+      const profile = await getDoc(doc(db, 'users', user.uid));
+      const name = String(profile.data()?.displayName ?? profile.data()?.name ?? profile.data()?.employeeName ?? user.displayName ?? 'POS staff');
+      await addDoc(collection(db, 'posHeldBills'), { status: 'held', channel, customerName: customerName.trim(), customerMobile: customerMobile.trim(), customerId: selectedCustomerId || '', walkInSale, shippingAddress, shippingCity, shippingState, shippingPincode, shippingPostOffice, cart: cart.map(row => ({ productId: row.product.id, qty: row.qty, masterPrice: row.masterPrice, unitPrice: row.unitPrice, isFree: row.isFree === true, saleUnit: row.saleUnit })), createdBy: user.uid, createdByName: name, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: user.uid });
+      cart = []; customerName = ''; customerMobile = ''; customerAlternateMobile = ''; customerSearch = ''; selectedCustomerId = ''; selectedCrmLeadId = ''; walkInSale = false; shippingAddress = ''; shippingCity = ''; shippingState = ''; shippingPincode = ''; shippingPostOffice = '';
+      await refreshHeldBills(); notice = 'Bill held. No invoice number was used and no stock was deducted.';
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to hold bill.'; } finally { holdingBill = false; }
+  }
+  async function resumeHeldBill(held: HeldBill) {
+    if (!db || !auth?.currentUser || !authorized || resumingHeldBillId) return;
+    if (cart.length) { error = 'Hold or clear the current bill before resuming another bill.'; return; }
+    resumingHeldBillId = held.id; error = '';
+    try {
+      const snap = await getDoc(doc(db, 'posHeldBills', held.id));
+      if (!snap.exists() || snap.data().status !== 'held') throw new Error('This held bill is no longer available. Refresh the list.');
+      const data = snap.data();
+      const restored: CartLine[] = (Array.isArray(data.cart) ? data.cart : []).map((line: any) => {
+        const product = products.find(p => p.id === String(line.productId));
+        if (!product || product.status !== 'active') throw new Error('A product in this bill is no longer active.');
+        const saleUnit = line.saleUnit === 'piece' ? 'piece' : 'pack';
+        const qty = Number(line.qty), unitPrice = Number(line.unitPrice), masterPrice = Number(line.masterPrice);
+        if (!Number.isInteger(qty) || qty <= 0 || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(masterPrice)) throw new Error('A saved bill line is invalid.');
+        if (saleUnit === 'piece' && (!Number.isInteger(product.piecesPerPack) || product.piecesPerPack < 2)) throw new Error(product.name + ' no longer supports piece billing.');
+        return { product, qty, masterPrice, unitPrice, isFree: line.isFree === true, saleUnit };
+      });
+      if (!restored.length) throw new Error('This held bill contains no products.');
+      for (const row of restored) if (row.qty * stockFactor(row) > availableFor(row.product.id) + 0.0000001) throw new Error('Insufficient current stock for ' + row.product.name + '. Refresh inventory before resuming.');
+      channel = data.channel; cart = restored; customerName = String(data.customerName ?? ''); customerMobile = String(data.customerMobile ?? ''); selectedCustomerId = String(data.customerId ?? ''); selectedCrmLeadId = ''; walkInSale = data.walkInSale === true; shippingAddress = String(data.shippingAddress ?? ''); shippingCity = String(data.shippingCity ?? ''); shippingState = String(data.shippingState ?? ''); shippingPincode = String(data.shippingPincode ?? ''); shippingPostOffice = String(data.shippingPostOffice ?? '');
+      await deleteDoc(doc(db, 'posHeldBills', held.id)); heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Bill resumed. Review customer details and prices before checkout.';
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to resume held bill.'; } finally { resumingHeldBillId = ''; }
+  }
+  async function discardHeldBill(held: HeldBill) {
+    if (!db || !auth?.currentUser || !authorized) return;
+    if (!confirm('Discard this held bill? No invoice or stock movement will be created.')) return;
+    try { await deleteDoc(doc(db, 'posHeldBills', held.id)); heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Held bill discarded.'; }
+    catch (e) { error = e instanceof Error ? e.message : 'Unable to discard held bill.'; }
   }
 
   function chooseCustomer(customer: Customer) {
@@ -2239,6 +2293,24 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div><h2>{editingExistingInvoice ? 'Revised invoice' : 'Current bill'}</h2><p>{channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? 'Exhibition sale · ' + ((invoiceEditExhibition ?? activeExhibition)?.name ?? '') : 'Online / D2C sale'}</p></div>
       <span class="tag">{cartUnits} units</span>
     </div>
+    {#if !editingExistingInvoice}
+      <div class="held-bills-panel">
+        <div class="held-bills-heading"><strong>Held bills</strong><span>{heldBills.length} waiting</span></div>
+        {#if heldBills.length === 0}
+          <small>No bills on hold.</small>
+        {:else}
+          {#each heldBills as held (held.id)}
+            <div class="held-bill-row">
+              <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
+              <div class="held-bill-actions">
+                <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
+                <button type="button" class="held-bill-discard" onclick={() => discardHeldBill(held)} disabled={!!resumingHeldBillId}>×</button>
+              </div>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    {/if}
     {#if cart.length === 0}
       <div class="cart-empty">Add products to begin a bill.</div>
     {:else}
@@ -2288,6 +2360,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {/each}
     {/if}
     {#if cart.length > 0}
+      {#if !editingExistingInvoice}<button type="button" class="hold-bill-button" onclick={holdCurrentBill} disabled={holdingBill || saving || !authorized}>{holdingBill ? 'Holding bill…' : 'Ⅱ Hold this bill'}</button>{/if}
       <div class="cart-adjustments">
         <div class="cart-total"><span>{editingExistingInvoice ? 'Revised invoice total · GST inclusive' : 'Bill total · GST inclusive'}</span><strong>{money(subtotal)}</strong></div>
         <div class="cart-tax-row"><span>GST included in total</span><strong>{money(includedGst)}</strong></div>
@@ -2535,6 +2608,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 
 
 <style>
+  .held-bills-panel{margin:0 0 14px;padding:12px;border:1px solid #dce8df;border-radius:13px;background:#f7faf7}.held-bills-heading{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;color:#244c34}.held-bills-heading span,.held-bills-panel small{color:#6e7c72;font-size:11px}.held-bill-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid #e4ece5}.held-bill-row>div:first-child{display:grid;gap:3px;min-width:0}.held-bill-row strong{font-size:12px}.held-bill-row small{overflow-wrap:anywhere}.held-bill-actions{display:flex;gap:5px;flex-shrink:0}.held-bill-actions button,.hold-bill-button{border:1px solid #cbdccf;border-radius:8px;background:#fff;color:#176b3d;padding:8px 11px;font-size:12px;font-weight:750}.held-bill-actions .held-bill-discard{color:#a33;border-color:#ead5d5}.hold-bill-button{width:100%;margin:8px 0 12px;background:#eff7f0}.held-bill-actions button:disabled,.hold-bill-button:disabled{opacity:.55}
   .pos-invoice-meta {
     display: grid !important;
     grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr);
