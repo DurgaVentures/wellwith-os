@@ -15,6 +15,12 @@ const DB_NAME = 'wellwith-os-offline';
 const DB_VERSION = 3;
 const STORE = 'offlineOrders';
 
+export function getOfflineSaleDocumentId(queueId: string): string {
+  const normalized = String(queueId ?? '').trim();
+  if (!normalized) throw new Error('An offline queue ID is required to create an idempotent sale reference.');
+  return `offline_${normalized}`;
+}
+
 function openQueueDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === 'undefined') {
     return Promise.reject(new Error('This browser does not support offline order storage.'));
