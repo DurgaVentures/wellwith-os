@@ -105,7 +105,7 @@
   let offlinePreparing = $state(false);
   let offlinePreparedAt = $state('');
   let offlinePreparationError = $state('');
-  let connectivityState = $state<ConnectivityState>('checking');
+  let connectivityState = $state<ConnectivityState>('connecting');
   let offlineOrders = $state<OfflineQueuedOrder[]>([]);
   let offlineQueueSaving = $state(false);
   let offlineQueueError = $state('');
