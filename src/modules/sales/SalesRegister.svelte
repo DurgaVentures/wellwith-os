@@ -371,7 +371,7 @@
     const safeInvoiceFileName = 'BILL-' + String(sale.invoiceNo || 'invoice').replace(/[^a-zA-Z0-9_-]/g, '_') + '.pdf';
     const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeBillHtml(title)} - ${escapeBillHtml(sale.invoiceNo)}</title><style>
       *{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#202820;margin:0;padding:22px;background:#f4f6f3}.toolbar{max-width:900px;margin:0 auto 14px;display:flex;gap:8px;flex-wrap:wrap}.toolbar button,.toolbar a{border:0;border-radius:7px;padding:11px 14px;background:#315d45;color:#fff;font-weight:700;text-decoration:none;font-size:13px;cursor:pointer}.paper{max-width:900px;margin:auto;background:#fff;padding:28px;border:1px solid #e3e8e2}.head{display:flex;justify-content:space-between;gap:18px;border-bottom:2px solid #315d45;padding-bottom:14px}.head h1{font-size:20px;margin:0 0 7px}.head p,.meta p{font-size:11px;line-height:1.5;margin:3px 0}.title{font-size:18px;font-weight:800;white-space:nowrap}.meta{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:18px 0}.meta b{display:block;font-size:11px;margin:3px 0}.items{width:100%;border-collapse:collapse;font-size:10px}.items th{text-align:left;background:#f0f4ef;padding:9px 6px}.items td{padding:9px 6px;border-bottom:1px solid #e7ebe6}.totals{width:min(330px,100%);margin:16px 0 16px auto}.totals div{display:flex;justify-content:space-between;padding:5px 0;font-size:11px}.grand{border-top:1px solid #315d45;margin-top:6px;padding-top:10px!important;font-size:14px!important;font-weight:800}.foot{display:flex;justify-content:space-between;border-top:1px solid #e1e7e0;padding-top:12px;font-size:10px}.muted{color:#68756b}@media(max-width:600px){body{padding:8px}.paper{padding:14px;overflow:auto}.items{min-width:620px}.head{gap:8px}.title{font-size:14px}}@media print{@page{size:A4;margin:12mm}body{padding:0;background:#fff}.toolbar{display:none}.paper{border:0;padding:0;max-width:none}.head,.meta,.items,.totals,.foot{break-inside:avoid}}
-      </style></head><body><div class="toolbar"><button id="bill-back" type="button">← Back to Sales Register</button><button id="bill-pdf" type="button">Download PDF</button><button id="bill-share" type="button">Share PDF</button><button id="bill-image" type="button">Share as Image</button><a id="bill-whatsapp" href="${mobile.length === 10 ? `https://wa.me/91${mobile}?text=${encodeURIComponent(message)}` : `https://wa.me/?text=${encodeURIComponent(message)}`}" target="_blank" rel="noopener">WhatsApp</a><span id="bill-status" role="status"></span></div><main class="paper"><header class="head"><div><h1>${escapeBillHtml(invoiceSettings.legalName)}</h1><p>${escapeBillHtml(invoiceSettings.address)}</p><p>GSTIN: ${escapeBillHtml(invoiceSettings.gstin)} ${invoiceSettings.phone ? ' · Phone: ' + escapeBillHtml(invoiceSettings.phone) : ''}</p></div><div class="title">${title}</div></header><section class="meta"><div><b>Invoice No.</b><p>${escapeBillHtml(sale.invoiceNo)}</p><b>Invoice date</b><p>${escapeBillHtml(date)}</p><b>Sales channel</b><p>${escapeBillHtml(sale.channel.toUpperCase())}</p></div><div><b>Bill to</b><p>${escapeBillHtml(sale.customerName || 'Customer')}</p><p>${escapeBillHtml(sale.customerAddress || '')}</p><p>Mobile: ${escapeBillHtml(sale.customerMobile || mobile)}</p>${sale.customerGstin ? '<p>GSTIN: ' + escapeBillHtml(sale.customerGstin) + '</p>' : ''}<b>Place of supply</b><p>${escapeBillHtml(sale.customerState || invoiceSettings.stateName)} (${escapeBillHtml(sale.customerStateCode || invoiceSettings.stateCode)})</p></div></section><table class="items"><thead><tr><th>#</th><th>Product</th><th>HSN</th><th>Qty</th><th>Rate</th><th>GST</th><th>Taxable</th><th>Total</th></tr></thead><tbody>${rows.map(r => '<tr><td>'+r.index+'</td><td>'+escapeBillHtml(r.name)+'<br><span class="muted">'+escapeBillHtml(r.sku)+'</span></td><td>'+escapeBillHtml(r.hsn || '—')+'</td><td>'+r.qty+' '+escapeBillHtml(r.unit)+'</td><td>'+fmt(r.rate)+'</td><td>'+r.gst+'%</td><td>'+fmt(r.taxable)+'</td><td>'+fmt(r.gross)+'</td></tr>').join('')}</tbody></table><section class="totals"><div><span>Taxable value</span><b>${fmt(taxableTotal)}</b></div>${sameState ? '<div><span>CGST</span><b>'+fmt(cgstTotal)+'</b></div><div><span>SGST</span><b>'+fmt(sgstTotal)+'</b></div>' : '<div><span>IGST</span><b>'+fmt(igstTotal)+'</b></div>'}<div class="grand"><span>Invoice total</span><b>${fmt(total)}</b></div></section><footer class="foot"><div><p>Payment mode: ${escapeBillHtml(sale.paymentMode)}</p><p>${escapeBillHtml(invoiceSettings.invoiceFooter || 'Thank you for your business!')}</p></div><div style="text-align:right">For ${escapeBillHtml(invoiceSettings.legalName)}<br><br>Authorised Signatory</div></footer></main></body></html>`;
+      </style></head><body><div class="toolbar"><button id="bill-back" type="button">← Back to Sales Register</button><button id="bill-print" type="button">Print Invoice</button><button id="bill-pdf" type="button">Download PDF</button><button id="bill-whatsapp-pdf" type="button">WhatsApp + PDF</button><span id="bill-status" role="status" aria-live="polite"></span></div><main class="paper"><header class="head"><div><h1>${escapeBillHtml(invoiceSettings.legalName)}</h1><p>${escapeBillHtml(invoiceSettings.address)}</p><p>GSTIN: ${escapeBillHtml(invoiceSettings.gstin)} ${invoiceSettings.phone ? ' · Phone: ' + escapeBillHtml(invoiceSettings.phone) : ''}</p></div><div class="title">${title}</div></header><section class="meta"><div><b>Invoice No.</b><p>${escapeBillHtml(sale.invoiceNo)}</p><b>Invoice date</b><p>${escapeBillHtml(date)}</p><b>Sales channel</b><p>${escapeBillHtml(sale.channel.toUpperCase())}</p></div><div><b>Bill to</b><p>${escapeBillHtml(sale.customerName || 'Customer')}</p><p>${escapeBillHtml(sale.customerAddress || '')}</p><p>Mobile: ${escapeBillHtml(sale.customerMobile || mobile)}</p>${sale.customerGstin ? '<p>GSTIN: ' + escapeBillHtml(sale.customerGstin) + '</p>' : ''}<b>Place of supply</b><p>${escapeBillHtml(sale.customerState || invoiceSettings.stateName)} (${escapeBillHtml(sale.customerStateCode || invoiceSettings.stateCode)})</p></div></section><table class="items"><thead><tr><th>#</th><th>Product</th><th>HSN</th><th>Qty</th><th>Rate</th><th>GST</th><th>Taxable</th><th>Total</th></tr></thead><tbody>${rows.map(r => '<tr><td>'+r.index+'</td><td>'+escapeBillHtml(r.name)+'<br><span class="muted">'+escapeBillHtml(r.sku)+'</span></td><td>'+escapeBillHtml(r.hsn || '—')+'</td><td>'+r.qty+' '+escapeBillHtml(r.unit)+'</td><td>'+fmt(r.rate)+'</td><td>'+r.gst+'%</td><td>'+fmt(r.taxable)+'</td><td>'+fmt(r.gross)+'</td></tr>').join('')}</tbody></table><section class="totals"><div><span>Taxable value</span><b>${fmt(taxableTotal)}</b></div>${sameState ? '<div><span>CGST</span><b>'+fmt(cgstTotal)+'</b></div><div><span>SGST</span><b>'+fmt(sgstTotal)+'</b></div>' : '<div><span>IGST</span><b>'+fmt(igstTotal)+'</b></div>'}<div class="grand"><span>Invoice total</span><b>${fmt(total)}</b></div></section><footer class="foot"><div><p>Payment mode: ${escapeBillHtml(sale.paymentMode)}</p><p>${escapeBillHtml(invoiceSettings.invoiceFooter || 'Thank you for your business!')}</p></div><div style="text-align:right">For ${escapeBillHtml(invoiceSettings.legalName)}<br><br>Authorised Signatory</div></footer></main></body></html>`;
     const preview = window.open('', '_blank');
     if (!preview) { error = 'Your browser blocked the bill preview. Allow pop-ups for WELLWITH OS and try again.'; return; }
     preview.document.open();
@@ -428,86 +428,93 @@
       txt(M, y - 34, 8, invoiceSettings.invoiceFooter || 'Thank you for your business!');
       txt(405, y - 18, 8, 'For ' + invoiceSettings.legalName, true); txt(405, y - 42, 8, 'Authorised Signatory');
       const stream = ops.join('\n'), enc = new TextEncoder();
-      const objs = [
+      const objects = [
         '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
         '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
         '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H + '] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
         '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
-        '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n'
+        '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
+        '6 0 obj\n<< /Length ' + enc.encode(stream).length + ' >>\nstream\n' + stream + '\nendstream\nendobj\n'
       ];
-      let pdf = '%PDF-1.4\n'; const offsets = [0];
-      for (const obj of objs) { offsets.push(enc.encode(pdf).length); pdf += obj; }
-      offsets.push(enc.encode(pdf).length);
-      pdf += '6 0 obj\n<< /Length ' + enc.encode(stream).length + ' >>\nstream\n' + stream + '\nendstream\nendobj\n';
+      let pdf = '%PDF-1.4\n';
+      const offsets = [0];
+      for (const obj of objects) {
+        offsets.push(enc.encode(pdf).length);
+        pdf += obj;
+      }
       const xref = enc.encode(pdf).length;
-      pdf += 'xref\n0 7\n0000000000 65535 f \n';
-      for (let i = 1; i <= 6; i++) pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
-      pdf += 'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF';
+      pdf += 'xref\n0 ' + (objects.length + 1) + '\n0000000000 65535 f \n';
+      for (let i = 1; i <= objects.length; i++) pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+      pdf += 'trailer\n<< /Size ' + (objects.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF';
       return new Blob([enc.encode(pdf)], { type: 'application/pdf' });
     };
     const downloadBillPdf = (blob: Blob) => {
-      const url = URL.createObjectURL(blob), link = preview.document.createElement('a');
-      link.href = url; link.download = safeInvoiceFileName; preview.document.body.appendChild(link); link.click(); link.remove();
+      const url = URL.createObjectURL(blob);
+      // iOS Safari handles PDF saving from its native document viewer more reliably than
+      // the HTML download attribute. Keep the blob URL alive while that viewer is open.
+      if (/iPad|iPhone|iPod/i.test(preview.navigator.userAgent)) {
+        preview.location.href = url;
+        return;
+      }
+      const link = preview.document.createElement('a');
+      link.href = url;
+      link.download = safeInvoiceFileName;
+      preview.document.body.appendChild(link);
+      link.click();
+      link.remove();
       preview.setTimeout(() => URL.revokeObjectURL(url), 60000);
     };
+    preview.document.getElementById('bill-print')?.addEventListener('click', () => {
+      preview.focus();
+      preview.print();
+    });
     preview.document.getElementById('bill-pdf')?.addEventListener('click', () => {
-      try { downloadBillPdf(buildBillPdf()); }
-      catch (e) { const status = preview.document.getElementById('bill-status'); if (status) status.textContent = e instanceof Error ? e.message : 'Unable to create the PDF bill.'; }
-    });
-    preview.document.getElementById('bill-image')?.addEventListener('click', async () => {
-      const status = preview.document.getElementById('bill-status'), button = preview.document.getElementById('bill-image');
-      if (!status || !button) return;
-      (button as HTMLButtonElement).disabled = true; status.textContent = 'Preparing bill image…';
+      const status = preview.document.getElementById('bill-status');
       try {
-        const paper = preview.document.querySelector('.paper') as HTMLElement | null;
-        if (!paper) throw new Error('Bill preview is not ready.');
-        const clone = paper.cloneNode(true) as HTMLElement; clone.setAttribute('xmlns','http://www.w3.org/1999/xhtml');
-        const width=Math.max(900,paper.scrollWidth),height=Math.max(paper.scrollHeight,paper.offsetHeight);
-        const svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'"><foreignObject width="100%" height="100%">'+new XMLSerializer().serializeToString(clone)+'</foreignObject></svg>';
-        const svgUrl=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}));
-        try {
-          const img=new Image();img.src=svgUrl;
-          await new Promise<void>((resolve,reject)=>{img.onload=()=>resolve();img.onerror=()=>reject(new Error('This browser cannot render the bill as an image.'));});
-          const canvas=preview.document.createElement('canvas');canvas.width=width*2;canvas.height=height*2;
-          const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Image rendering is unavailable.');
-          ctx.scale(2,2);ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);ctx.drawImage(img,0,0,width,height);
-          const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('Could not create bill image.')),'image/png'));
-          const file=new File([blob],'BILL-'+String(sale.invoiceNo||'invoice').replace(/[^a-zA-Z0-9_-]/g,'_')+'.png',{type:'image/png'});
-          const nav=window.navigator as Navigator & {canShare?:(data?:ShareData)=>boolean};
-          if(typeof nav.share==='function'&&nav.canShare?.({files:[file]})){await nav.share({files:[file],title:'Bill '+sale.invoiceNo,text:message});status.textContent='Bill image shared. Select WhatsApp in the share sheet.';}
-          else {const url=URL.createObjectURL(blob),link=preview.document.createElement('a');link.href=url;link.download=file.name;link.click();URL.revokeObjectURL(url);status.textContent='Bill image saved. Attach it in WhatsApp.';}
-        } finally {URL.revokeObjectURL(svgUrl);}
-      } catch(e){status.textContent=e instanceof Error?e.message:'Unable to prepare bill image.';}
-      finally {(button as HTMLButtonElement).disabled=false;}
+        downloadBillPdf(buildBillPdf());
+        if (status) status.textContent = 'PDF prepared. On iPhone or iPad, use the PDF viewer share button to save or send it.';
+      } catch (e) {
+        if (status) status.textContent = e instanceof Error ? e.message : 'Unable to create the PDF bill.';
+      }
     });
-    preview.document.getElementById('bill-share')?.addEventListener('click', async () => {
-      const status = preview.document.getElementById('bill-status'), button = preview.document.getElementById('bill-share');
+    preview.document.getElementById('bill-whatsapp-pdf')?.addEventListener('click', async () => {
+      const status = preview.document.getElementById('bill-status');
+      const button = preview.document.getElementById('bill-whatsapp-pdf');
       if (!status || !button) return;
-      (button as HTMLButtonElement).disabled = true; status.textContent = 'Preparing invoice PDF and WhatsApp message…';
+      (button as HTMLButtonElement).disabled = true;
+      status.textContent = 'Preparing invoice PDF…';
+      const whatsappUrl = mobile.length === 10
+        ? 'https://wa.me/91' + mobile + '?text=' + encodeURIComponent(message)
+        : 'https://wa.me/?text=' + encodeURIComponent(message);
       try {
-        const blob = buildBillPdf(), file = new File([blob], safeInvoiceFileName, { type: 'application/pdf' });
-        // Invoke Web Share from the main WELLWITH OS window, not the separately opened invoice preview.
-        const shareNavigator = window.navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
-        if (forcePdfDownload) {
-          downloadBillPdf(blob);
-          status.textContent = 'Invoice PDF downloaded.';
-        } else if (typeof shareNavigator.share === 'function' && shareNavigator.canShare?.({ files: [file] })) {
+        const blob = buildBillPdf();
+        const file = new File([blob], safeInvoiceFileName, { type: 'application/pdf' });
+        const shareNavigator = preview.navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
+        // Share is invoked in the preview window's own click handler so mobile browsers
+        // retain the user-activation required to attach a file through the native share sheet.
+        if (typeof shareNavigator.share === 'function' && shareNavigator.canShare?.({ files: [file] })) {
           await shareNavigator.share({ files: [file], title: 'Bill ' + sale.invoiceNo, text: message });
-          status.textContent = 'Invoice PDF and message shared. Select WhatsApp in the share sheet and send.';
+          status.textContent = 'Invoice PDF shared. Select WhatsApp in the share sheet, then send it to the customer.';
         } else {
           downloadBillPdf(blob);
-          status.textContent = 'This browser cannot share PDF files directly. The PDF was downloaded; attach it manually in WhatsApp.';
+          preview.open(whatsappUrl, '_blank', 'noopener');
+          status.textContent = 'PDF downloaded. WhatsApp opened; attach the downloaded PDF before sending.';
         }
       } catch (e) {
-        // Do not open the text-only WhatsApp link as if the attachment had been sent.
-        // If native sharing is rejected, keep the PDF available for manual attachment.
-        try {
-          downloadBillPdf(buildBillPdf());
-          status.textContent = 'iPhone blocked PDF sharing. The PDF was downloaded; open WhatsApp and attach it before sending.';
-        } catch (fallbackError) {
-          status.textContent = fallbackError instanceof Error ? fallbackError.message : 'Unable to prepare the invoice PDF.';
+        if (e instanceof DOMException && e.name === 'AbortError') {
+          status.textContent = 'Sharing cancelled. The invoice was not sent.';
+        } else {
+          try {
+            downloadBillPdf(buildBillPdf());
+            preview.open(whatsappUrl, '_blank', 'noopener');
+            status.textContent = 'PDF downloaded. Attach it in the WhatsApp chat before sending.';
+          } catch (fallbackError) {
+            status.textContent = fallbackError instanceof Error ? fallbackError.message : 'Unable to prepare the invoice PDF.';
+          }
         }
-      } finally { forcePdfDownload = false; (button as HTMLButtonElement).disabled = false; }
+      } finally {
+        (button as HTMLButtonElement).disabled = false;
+      }
     });
     error = '';
   }
