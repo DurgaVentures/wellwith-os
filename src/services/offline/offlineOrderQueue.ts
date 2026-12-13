@@ -130,7 +130,11 @@ export async function syncOfflineOrderRecords(
   syncOrder: (order: OfflineQueuedOrder) => Promise<{ saleId: string; invoiceNo: string }>,
   isOnline: () => boolean = () => typeof navigator !== 'undefined' && navigator.onLine
 ): Promise<{ synced: number; pending: number; blocked: number }> {
-  if (!isOnline()) return { synced: 0, pending: 0, blocked: 0 };
+  if (!isOnline()) return {
+    synced: 0,
+    pending: queue.filter(order => order.status !== 'synced' && order.status !== 'blocked').length,
+    blocked: queue.filter(order => order.status === 'blocked').length
+  };
   let synced = 0;
   let pending = 0;
   let blocked = 0;
@@ -168,6 +172,5 @@ export async function syncOfflineOrderQueue(
   syncOrder: (order: OfflineQueuedOrder) => Promise<{ saleId: string; invoiceNo: string }>,
   isOnline: () => boolean = () => typeof navigator !== 'undefined' && navigator.onLine
 ): Promise<{ synced: number; pending: number; blocked: number }> {
-  if (!isOnline()) return { synced: 0, pending: 0, blocked: 0 };
   return syncOfflineOrderRecords(await getOfflineOrderQueue(), updateOfflineOrder, syncOrder, isOnline);
 }
