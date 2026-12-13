@@ -13,7 +13,7 @@
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import { getOfflineExhibitionSnapshot, saveOfflineExhibitionSnapshot } from '../../services/offline/exhibitionCache';
   import { createConnectivityMonitor, type ConnectivityState } from '../../services/offline/connectivityMonitor';
-  import { enqueueOfflineOrder, getOfflineOrderQueue, type OfflineQueuedOrder } from '../../services/offline/offlineOrderQueue';
+  import { enqueueOfflineOrder, getOfflineOrderQueue, updateOfflineOrder, type OfflineQueuedOrder } from '../../services/offline/offlineOrderQueue';
 
   type Product = {
     id: string; sku: string; name: string; category: string; subcategory: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
@@ -292,6 +292,7 @@
           creditDueDate,
           cashAttestedOffline: paymentMode === 'Cash'
         },
+        saleDateReason: saleDateReason.trim(),
         exhibition: activeExhibition ? { ...activeExhibition } : null,
         queuedByName: auth.currentUser.displayName || ''
       };
@@ -328,7 +329,7 @@
           selectedCrmLeadId, appliedCrmLeadId, appliedCrmLeadNo, appliedCrmAssignedToUid, appliedCrmAssignedToName,
           appliedCrmCampaignId, appliedCrmCampaignCode, appliedCrmCampaignName,
           walkInSale, shippingAddress, shippingCity, shippingState, shippingPincode, shippingPostOffice,
-          paymentMode, creditDueDate, activeExhibition, selectedSaleDate, paymentConfirmed,
+          paymentMode, creditDueDate, activeExhibition, exhibitionSelectionError, selectedSaleDate, paymentConfirmed,
           checkoutOpen, mobileCartOpen, lastInvoice, error, notice, saving, saleDateReason,
           cardTerminalTxnRef, cardTerminalRrn, cardTerminalApprovalCode, cardTerminalLast4, splitTenders
         };
@@ -365,7 +366,9 @@
           paymentMode = String(payload.payment?.mode ?? '');
           creditDueDate = String(payload.payment?.creditDueDate ?? creditDueDate);
           activeExhibition = payload.exhibition ?? null;
+          exhibitionSelectionError = '';
           selectedSaleDate = String(payload.saleDate ?? today);
+          saleDateReason = String(payload.saleDateReason ?? '');
           paymentConfirmed = paymentMode === 'Cash';
           checkoutOpen = false;
           mobileCartOpen = false;
@@ -383,7 +386,7 @@
           });
         } catch (syncError) {
           const message = syncError instanceof Error ? syncError.message : 'Unknown synchronization error.';
-          const permanent = /only .* saleable units remain|not authorized|inactive staff|no active exhibition|event is closed|invalid product/i.test(message);
+          const permanent = /only .* saleable units remain|not authorized|permission-denied|insufficient permissions|inactive staff|no active exhibition|event is closed|invalid product/i.test(message);
           await updateOfflineOrder(order.id, { status: permanent ? 'blocked' : 'pending', lastError: message });
           // Preserve FIFO order; do not process later sales around a conflict.
           break;
@@ -412,6 +415,7 @@
           paymentMode = previous.paymentMode;
           creditDueDate = previous.creditDueDate;
           activeExhibition = previous.activeExhibition;
+          exhibitionSelectionError = previous.exhibitionSelectionError;
           selectedSaleDate = previous.selectedSaleDate;
           paymentConfirmed = previous.paymentConfirmed;
           checkoutOpen = previous.checkoutOpen;
