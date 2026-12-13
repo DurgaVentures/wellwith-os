@@ -324,7 +324,7 @@
         // A different signed-in user can retry after the original user signs in.
         if (order.createdByUid !== syncingUid) continue;
         const payload = order.payload as any;
-        const previous = {
+        const previous: Record<string, any> = {
           channel, cart, customerName, customerMobile, customerAlternateMobile, selectedCustomerId,
           selectedCrmLeadId, appliedCrmLeadId, appliedCrmLeadNo, appliedCrmAssignedToUid, appliedCrmAssignedToName, customerSearch,
           appliedCrmCampaignId, appliedCrmCampaignCode, appliedCrmCampaignName,
