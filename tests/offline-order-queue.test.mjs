@@ -73,7 +73,7 @@ test('offline state leaves every queued order pending without attempting a sync'
     called = true;
     return { saleId: 'never', invoiceNo: 'never' };
   }, () => false);
-  assert.deepEqual(result, { synced: 0, pending: 0, blocked: 0 });
+  assert.deepEqual(result, { synced: 0, pending: 1, blocked: 0 });
   assert.equal(called, false);
   assert.equal(queue[0].status, 'pending');
 });
