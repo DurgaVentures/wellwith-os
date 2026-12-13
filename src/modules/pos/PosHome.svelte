@@ -1228,7 +1228,7 @@ authorized = true;
       const name = String(profile.data()?.displayName ?? profile.data()?.name ?? profile.data()?.employeeName ?? user.displayName ?? 'POS staff');
       await addDoc(collection(db, 'posHeldBills'), { status: 'held', channel, customerName: customerName.trim(), customerMobile: customerMobile.trim(), customerId: selectedCustomerId || '', walkInSale, shippingAddress, shippingCity, shippingState, shippingPincode, shippingPostOffice, cart: cart.map(row => ({ productId: row.product.id, qty: row.qty, masterPrice: row.masterPrice, unitPrice: row.unitPrice, isFree: row.isFree === true, saleUnit: row.saleUnit })), createdBy: user.uid, createdByName: name, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: user.uid });
       cart = []; customerName = ''; customerMobile = ''; customerAlternateMobile = ''; customerSearch = ''; selectedCustomerId = ''; selectedCrmLeadId = ''; walkInSale = false; shippingAddress = ''; shippingCity = ''; shippingState = ''; shippingPincode = ''; shippingPostOffice = '';
-      await refreshHeldBills(); notice = 'Bill held. No invoice number was used and no stock was deducted.';
+      await refreshHeldBills(); mobileCartOpen = false; notice = 'Bill held. No invoice number was used and no stock was deducted.';
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to hold bill.'; } finally { holdingBill = false; }
   }
   async function resumeHeldBill(held: HeldBill) {
@@ -2503,6 +2503,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       </div>
     </div>
     <div class="mobile-drawer-footer">
+      {#if !editingExistingInvoice}
+        <button type="button" class="hold-bill-button" onclick={holdCurrentBill} disabled={holdingBill || saving || loading || !authorized || cart.length === 0}>
+          {holdingBill ? 'Holding bill…' : 'Ⅱ Hold this bill'}
+        </button>
+      {/if}
       <button class="primary-button" onclick={openCheckout} disabled={saving || loading || !authorized || cart.length === 0}>
         Review bill, sale date &amp; payment <span>· {money(subtotal)}</span>
       </button>
