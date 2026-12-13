@@ -59,7 +59,7 @@ export type OfflineExhibitionSnapshot = {
 };
 
 const DB_NAME = 'wellwith-os-offline';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const SNAPSHOTS_STORE = 'exhibitionSnapshots';
 const META_STORE = 'metadata';
 const RESERVATIONS_STORE = 'offlineReservations';
