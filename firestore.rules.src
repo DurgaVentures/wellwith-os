@@ -3421,7 +3421,8 @@ service cloud.firestore {
           && request.resource.data.text.size() >= 2
           && request.resource.data.text.size() <= 1500
           && isCreatedByCaller()
-            && request.resource.data.keys().hasOnly(['text', 'createdBy', 'createdByName', 'createdAt']);
+          && request.resource.data.createdByName is string
+          && request.resource.data.keys().hasOnly(['text', 'createdBy', 'createdByName', 'createdAt']);
 
       }
 
@@ -3953,11 +3954,11 @@ service cloud.firestore {
       allow create: if isAllActiveStaff()
         && request.resource.data.status == 'held'
         && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.createdByName is string
         && request.resource.data.channel in ['store', 'b2b', 'online', 'exhibition']
         && request.resource.data.cart is list
         && request.resource.data.cart.size() > 0
-;      allow delete: if isAllActiveStaff();
+;
+      allow delete: if isAllActiveStaff();
     }
 
     match /{document=**} {
