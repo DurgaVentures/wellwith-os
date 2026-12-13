@@ -3956,8 +3956,7 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.channel in ['store', 'b2b', 'online', 'exhibition']
         && request.resource.data.cart is list
-        && request.resource.data.cart.size() > 0
-;
+        && request.resource.data.cart.size() > 0;
       allow delete: if isAllActiveStaff();
     }
 
