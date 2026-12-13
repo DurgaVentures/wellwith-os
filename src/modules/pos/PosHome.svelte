@@ -324,6 +324,8 @@
         const payload = order.payload as any;
         const previous = {
           channel, cart, customerName, customerMobile, customerAlternateMobile, selectedCustomerId,
+          selectedCrmLeadId, appliedCrmLeadId, appliedCrmLeadNo, appliedCrmAssignedToUid, appliedCrmAssignedToName,
+          appliedCrmCampaignId, appliedCrmCampaignCode, appliedCrmCampaignName,
           walkInSale, shippingAddress, shippingCity, shippingState, shippingPincode, shippingPostOffice,
           paymentMode, creditDueDate, activeExhibition, selectedSaleDate, paymentConfirmed,
           checkoutOpen, mobileCartOpen, lastInvoice, error, notice, saving, saleDateReason,
@@ -331,6 +333,15 @@
         };
         try {
           offlineSyncQueueId = order.id;
+          await updateOfflineOrder(order.id, { status: 'syncing', attempts: order.attempts + 1, lastError: '' });
+          selectedCrmLeadId = '';
+          appliedCrmLeadId = '';
+          appliedCrmLeadNo = '';
+          appliedCrmAssignedToUid = '';
+          appliedCrmAssignedToName = '';
+          appliedCrmCampaignId = '';
+          appliedCrmCampaignCode = '';
+          appliedCrmCampaignName = '';
           channel = order.channel;
           cart = Array.isArray(payload.cart) ? payload.cart.map((row: any) => ({
             product: row.product,
@@ -379,6 +390,14 @@
           offlineSyncQueueId = '';
           channel = previous.channel;
           cart = previous.cart;
+          selectedCrmLeadId = previous.selectedCrmLeadId;
+          appliedCrmLeadId = previous.appliedCrmLeadId;
+          appliedCrmLeadNo = previous.appliedCrmLeadNo;
+          appliedCrmAssignedToUid = previous.appliedCrmAssignedToUid;
+          appliedCrmAssignedToName = previous.appliedCrmAssignedToName;
+          appliedCrmCampaignId = previous.appliedCrmCampaignId;
+          appliedCrmCampaignCode = previous.appliedCrmCampaignCode;
+          appliedCrmCampaignName = previous.appliedCrmCampaignName;
           customerName = previous.customerName;
           customerMobile = previous.customerMobile;
           customerAlternateMobile = previous.customerAlternateMobile;
