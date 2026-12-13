@@ -45,6 +45,59 @@ beforeEach(async () => {
   });
 });
 
+
+describe('Exhibition stock reconciliation before closure', () => {
+  async function seedActiveEvent() {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'exhibitionEvents', 'event_close_test'), {
+        eventName: 'Test Exhibition', venue: 'Test Venue', city: 'Mysore',
+        startDate: '2026-12-16', endDate: '2026-12-20', status: 'active',
+        createdBy: 'root_admin', updatedBy: 'root_admin'
+      });
+    });
+  }
+
+  it('allows management to close an exhibition only with a completed stock-return reconciliation', async () => {
+    await seedActiveEvent();
+    const db = testEnv.authenticatedContext('manager_1').firestore();
+    const now = new Date('2026-12-20T18:00:00Z');
+    await assertSucceeds(updateDoc(doc(db, 'exhibitionEvents', 'event_close_test'), {
+      status: 'closed',
+      stockReconciliation: {
+        status: 'completed', returnedToStore: true,
+        lines: [{ productId: 'pulp', productName: 'Sea Buckthorn Pulp', sku: 'SBP', unit: 'bottle', remainingQty: 4 }],
+        totalRemainingUnits: 4, completedAt: now, completedBy: 'manager_1'
+      },
+      closedAt: now, closedBy: 'manager_1', updatedAt: now, updatedBy: 'manager_1'
+    }));
+  });
+
+  it('rejects closing an exhibition without stock reconciliation and return confirmation', async () => {
+    await seedActiveEvent();
+    const db = testEnv.authenticatedContext('manager_1').firestore();
+    const now = new Date('2026-12-20T18:00:00Z');
+    await assertFails(updateDoc(doc(db, 'exhibitionEvents', 'event_close_test'), {
+      status: 'closed', closedAt: now, closedBy: 'manager_1',
+      updatedAt: now, updatedBy: 'manager_1'
+    }));
+  });
+
+  it('does not allow a cashier to close an exhibition even with a stock count', async () => {
+    await seedActiveEvent();
+    const db = testEnv.authenticatedContext('cashier_1').firestore();
+    const now = new Date('2026-12-20T18:00:00Z');
+    await assertFails(updateDoc(doc(db, 'exhibitionEvents', 'event_close_test'), {
+      status: 'closed',
+      stockReconciliation: {
+        status: 'completed', returnedToStore: true,
+        lines: [{ productId: 'pulp', productName: 'Sea Buckthorn Pulp', sku: 'SBP', unit: 'bottle', remainingQty: 4 }],
+        totalRemainingUnits: 4, completedAt: now, completedBy: 'cashier_1'
+      },
+      closedAt: now, closedBy: 'cashier_1', updatedAt: now, updatedBy: 'cashier_1'
+    }));
+  });
+});
+
 describe('POS Exhibition invoice-backed lead creation', () => {
   it('allows POS to create a converted Exhibition lead only from a completed matching invoice', async () => {
     const invoiceNo = 'EX-20261208-0001';
