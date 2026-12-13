@@ -5,12 +5,15 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, where, runTransaction, setDoc,
+    addDoc, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query, where, runTransaction, setDoc,
     serverTimestamp, Timestamp, type DocumentReference
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
   import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
+  import { getOfflineExhibitionSnapshot, saveOfflineExhibitionSnapshot } from '../../services/offline/exhibitionCache';
+  import { createConnectivityMonitor, type ConnectivityState } from '../../services/offline/connectivityMonitor';
+  import { enqueueOfflineOrder, getOfflineOrderQueue, getOfflineSaleDocumentId, updateOfflineOrder, type OfflineQueuedOrder } from '../../services/offline/offlineOrderQueue';
 
   type Product = {
     id: string; sku: string; name: string; category: string; subcategory: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
@@ -99,6 +102,38 @@
   let nextInvoicePreview = $state('');
   let invoicePreviewLoading = $state(false);
   let invoicePreviewError = $state('');
+  let offlinePreparing = $state(false);
+  let offlinePreparedAt = $state('');
+  let offlinePreparationError = $state('');
+  let connectivityState = $state<ConnectivityState>('checking');
+  let offlineOrders = $state<OfflineQueuedOrder[]>([]);
+  let offlineQueueSaving = $state(false);
+  let offlineQueueError = $state('');
+  let offlineSyncQueueId = '';
+  let offlineQueuedByUid = '';
+  let offlineQueuedByName = '';
+  let offlineSyncRunnerActive = false;
+  const pendingOfflineOrders = $derived(offlineOrders.filter(order => order.status !== 'synced'));
+  let connectivityMonitor: ReturnType<typeof createConnectivityMonitor> | null = null;
+  let offlineSyncRetryInterval: ReturnType<typeof setInterval> | null = null;
+  function startConnectivityMonitor() {
+    if (!db || connectivityMonitor) return;
+    connectivityMonitor = createConnectivityMonitor({
+      probe: async () => { await getDocFromServer(doc(db!, 'businessSettings', 'invoice')); },
+      onStateChange: (state) => { connectivityState = state; if (state === 'online') { void refreshOfflineOrderQueue(); void syncQueuedOfflineOrders(); } },
+      intervalMs: 8_000,
+      timeoutMs: 3_500,
+      recoverySuccesses: 2
+    });
+    connectivityMonitor.start();
+    if (!offlineSyncRetryInterval) {
+      offlineSyncRetryInterval = setInterval(() => {
+        if (connectivityState === 'online' && pendingOfflineOrders.some(order => order.status === 'pending' || order.status === 'syncing')) {
+          void syncQueuedOfflineOrders();
+        }
+      }, 15_000);
+    }
+  }
   type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
   let activeExhibition = $state<ActiveExhibition | null>(null);
   let exhibitionSelectionError = $state('');
@@ -182,6 +217,319 @@
       if (selectedChannel === channel) invoicePreviewLoading = false;
     }
   }
+
+  async function refreshOfflineOrderQueue() {
+    try {
+      offlineOrders = await getOfflineOrderQueue();
+    } catch (queueError) {
+      offlineQueueError = queueError instanceof Error ? queueError.message : 'Unable to read the offline order queue.';
+    }
+  }
+
+  async function queueCurrentOrder() {
+    if (offlineQueueSaving || !auth?.currentUser || !authorized) return;
+    if (editingExistingInvoice || appliedCrmLeadId) {
+      offlineQueueError = 'Invoice corrections and CRM-attributed bills must be completed online.';
+      return;
+    }
+    if (!cart.length) {
+      offlineQueueError = 'Add at least one product before queueing this order.';
+      return;
+    }
+    if (cart.some(row => row.qty <= 0 || !Number.isFinite(row.qty) || row.unitPrice < 0 || !Number.isFinite(row.unitPrice) || (row.unitPrice === 0 && row.isFree !== true))) {
+      offlineQueueError = 'Check product quantities and prices before queueing.';
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) {
+      offlineQueueError = 'Select a valid sale date before queueing.';
+      return;
+    }
+    if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) {
+      offlineQueueError = 'Enter a valid customer mobile number or leave it blank.';
+      return;
+    }
+    if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) {
+      offlineQueueError = 'Select a valid credit due date.';
+      return;
+    }
+    if (channel === 'online' && (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\d{6}$/.test(shippingPincode) || !shippingPostOffice.trim() || !resolveStateCode(shippingState))) {
+      offlineQueueError = 'Complete and validate the online recipient and delivery address before queueing.';
+      return;
+    }
+    if (paymentMode !== 'Cash' && paymentMode !== 'Credit' && paymentMode.toLowerCase() !== 'cod') {
+      offlineQueueError = 'For offline queueing, use Cash, Credit or COD. Verify UPI, card and bank payments online before recording them.';
+      return;
+    }
+    if (paymentMode === 'Credit' && !selectedCustomerId) {
+      offlineQueueError = 'Credit orders must be linked to a saved customer before queueing.';
+      return;
+    }
+    if (channel === 'exhibition' && (!activeExhibition || exhibitionSelectionError)) {
+      offlineQueueError = exhibitionSelectionError || 'An active exhibition is required.';
+      return;
+    }
+    offlineQueueSaving = true;
+    offlineQueueError = '';
+    try {
+      const payload = {
+        version: 1,
+        saleDate: selectedSaleDate,
+        channel,
+        cart: cart.map(row => ({
+          product: { ...row.product, purchaseCost: Number(row.product.purchaseCost ?? 0) },
+          qty: row.qty,
+          masterPrice: row.masterPrice,
+          unitPrice: row.unitPrice,
+          isFree: row.isFree === true,
+          saleUnit: row.saleUnit
+        })),
+        customer: {
+          name: customerName.trim(),
+          mobile: customerMobile.trim(),
+          alternateMobile: customerAlternateMobile.trim(),
+          customerId: selectedCustomerId,
+          walkInSale
+        },
+        shipping: {
+          address: shippingAddress.trim(),
+          city: shippingCity.trim(),
+          state: shippingState.trim(),
+          pincode: shippingPincode.trim(),
+          postOffice: shippingPostOffice.trim()
+        },
+        payment: {
+          mode: paymentMode,
+          creditDueDate,
+          cashAttestedOffline: paymentMode === 'Cash'
+        },
+        saleDateReason: saleDateReason.trim(),
+        exhibition: activeExhibition ? { ...activeExhibition } : null,
+        queuedByName: auth.currentUser.displayName || ''
+      };
+      await enqueueOfflineOrder({ createdByUid: auth.currentUser.uid, channel, payload });
+      await refreshOfflineOrderQueue();
+      cart = [];
+      clearCustomer();
+      checkoutOpen = false;
+      mobileCartOpen = false;
+      paymentConfirmed = false;
+      notice = 'Order saved to this device’s queue. It is not an invoice yet; stock and invoice number are confirmed only after server sync.';
+    } catch (queueError) {
+      offlineQueueError = queueError instanceof Error ? queueError.message : 'Unable to save this order offline. Your current bill has been kept.';
+    } finally {
+      offlineQueueSaving = false;
+    }
+  }
+
+  async function syncQueuedOfflineOrders() {
+    const syncingUid = auth?.currentUser?.uid;
+    if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice) return;
+    offlineSyncRunnerActive = true;
+    try {
+      const queue = await getOfflineOrderQueue();
+      for (const order of queue) {
+        if (connectivityState !== 'online' || !navigator.onLine) break;
+        if (order.status === 'synced' || order.status === 'blocked') continue;
+        // Any currently authenticated, authorized staff member may sync the local queue.
+        // Keep the original queue creator as audit metadata; Firestore records the
+        // current staff member as the actor who actually commits the sale.
+        const payload = order.payload as any;
+        const previous: Record<string, any> = {
+          channel, cart, customerName, customerMobile, customerAlternateMobile, selectedCustomerId,
+          selectedCrmLeadId, appliedCrmLeadId, appliedCrmLeadNo, appliedCrmAssignedToUid, appliedCrmAssignedToName, customerSearch,
+          appliedCrmCampaignId, appliedCrmCampaignCode, appliedCrmCampaignName,
+          walkInSale, shippingAddress, shippingCity, shippingState, shippingPincode, shippingPostOffice,
+          paymentMode, creditDueDate, activeExhibition, exhibitionSelectionError, selectedSaleDate, paymentConfirmed,
+          checkoutOpen, mobileCartOpen, lastInvoice, error, notice, saving, saleDateReason,
+          cardTerminalTxnRef, cardTerminalRrn, cardTerminalApprovalCode, cardTerminalLast4, splitTenders
+        };
+        try {
+          offlineSyncQueueId = order.id;
+          offlineQueuedByUid = order.createdByUid;
+          offlineQueuedByName = String(payload.queuedByName ?? '');
+          saving = true;
+          await updateOfflineOrder(order.id, { status: 'syncing', attempts: order.attempts + 1, lastError: '' });
+          selectedCrmLeadId = '';
+          appliedCrmLeadId = '';
+          appliedCrmLeadNo = '';
+          appliedCrmAssignedToUid = '';
+          appliedCrmAssignedToName = '';
+          appliedCrmCampaignId = '';
+          appliedCrmCampaignCode = '';
+          appliedCrmCampaignName = '';
+          channel = order.channel;
+          cart = Array.isArray(payload.cart) ? payload.cart.map((row: any) => ({
+            product: row.product,
+            qty: Number(row.qty),
+            masterPrice: Number(row.masterPrice),
+            unitPrice: Number(row.unitPrice),
+            isFree: row.isFree === true,
+            saleUnit: row.saleUnit === 'piece' ? 'piece' : 'pack'
+          })) : [];
+          customerName = String(payload.customer?.name ?? '');
+          customerMobile = String(payload.customer?.mobile ?? '');
+          customerAlternateMobile = String(payload.customer?.alternateMobile ?? '');
+          selectedCustomerId = String(payload.customer?.customerId ?? '');
+          walkInSale = payload.customer?.walkInSale === true;
+          shippingAddress = String(payload.shipping?.address ?? '');
+          shippingCity = String(payload.shipping?.city ?? '');
+          shippingState = String(payload.shipping?.state ?? '');
+          shippingPincode = String(payload.shipping?.pincode ?? '');
+          shippingPostOffice = String(payload.shipping?.postOffice ?? '');
+          paymentMode = String(payload.payment?.mode ?? '');
+          creditDueDate = String(payload.payment?.creditDueDate ?? creditDueDate);
+          activeExhibition = payload.exhibition ?? null;
+          exhibitionSelectionError = '';
+          selectedSaleDate = String(payload.saleDate ?? today);
+          saleDateReason = String(payload.saleDateReason ?? '');
+          paymentConfirmed = paymentMode === 'Cash';
+          checkoutOpen = false;
+          mobileCartOpen = false;
+          lastInvoice = '';
+          error = '';
+          notice = '';
+          await completeSale();
+          if (error) throw new Error(error);
+          if (!lastInvoice) throw new Error('Firestore did not confirm an invoice number for this queued order.');
+          await updateOfflineOrder(order.id, {
+            status: 'synced',
+            serverSaleId: getOfflineSaleDocumentId(order.id),
+            invoiceNo: lastInvoice,
+            lastError: ''
+          });
+        } catch (syncError) {
+          const message = syncError instanceof Error ? syncError.message : 'Unknown synchronization error.';
+          const permanent = /only .* saleable units remain|not authorized|permission-denied|insufficient permissions|inactive staff|no active exhibition|event is closed|invalid product/i.test(message);
+          await updateOfflineOrder(order.id, { status: permanent ? 'blocked' : 'pending', lastError: message });
+          // Preserve FIFO order; do not process later sales around a conflict.
+          break;
+        } finally {
+          offlineSyncQueueId = '';
+          offlineQueuedByUid = '';
+          offlineQueuedByName = '';
+          channel = previous.channel;
+          cart = previous.cart;
+          selectedCrmLeadId = previous.selectedCrmLeadId;
+          customerSearch = previous.customerSearch;
+          appliedCrmLeadId = previous.appliedCrmLeadId;
+          appliedCrmLeadNo = previous.appliedCrmLeadNo;
+          appliedCrmAssignedToUid = previous.appliedCrmAssignedToUid;
+          appliedCrmAssignedToName = previous.appliedCrmAssignedToName;
+          appliedCrmCampaignId = previous.appliedCrmCampaignId;
+          appliedCrmCampaignCode = previous.appliedCrmCampaignCode;
+          appliedCrmCampaignName = previous.appliedCrmCampaignName;
+          customerName = previous.customerName;
+          customerMobile = previous.customerMobile;
+          customerAlternateMobile = previous.customerAlternateMobile;
+          selectedCustomerId = previous.selectedCustomerId;
+          walkInSale = previous.walkInSale;
+          shippingAddress = previous.shippingAddress;
+          shippingCity = previous.shippingCity;
+          shippingState = previous.shippingState;
+          shippingPincode = previous.shippingPincode;
+          shippingPostOffice = previous.shippingPostOffice;
+          paymentMode = previous.paymentMode;
+          creditDueDate = previous.creditDueDate;
+          activeExhibition = previous.activeExhibition;
+          exhibitionSelectionError = previous.exhibitionSelectionError;
+          selectedSaleDate = previous.selectedSaleDate;
+          paymentConfirmed = previous.paymentConfirmed;
+          checkoutOpen = previous.checkoutOpen;
+          mobileCartOpen = previous.mobileCartOpen;
+          lastInvoice = previous.lastInvoice;
+          error = previous.error;
+          notice = previous.notice;
+          saving = previous.saving;
+          saleDateReason = previous.saleDateReason;
+          cardTerminalTxnRef = previous.cardTerminalTxnRef;
+          cardTerminalRrn = previous.cardTerminalRrn;
+          cardTerminalApprovalCode = previous.cardTerminalApprovalCode;
+          cardTerminalLast4 = previous.cardTerminalLast4;
+          splitTenders = previous.splitTenders;
+          void refreshNextInvoicePreview();
+          await refreshOfflineOrderQueue();
+        }
+      }
+    } catch (syncError) {
+      offlineQueueError = syncError instanceof Error ? syncError.message : 'Unable to process the offline order queue.';
+    } finally {
+      offlineSyncRunnerActive = false;
+    }
+  }
+
+  async function loadOfflinePreparationStatus() {
+    try {
+      const snapshot = await getOfflineExhibitionSnapshot();
+      offlinePreparedAt = snapshot?.preparedAt ?? '';
+    } catch {
+      offlinePreparedAt = '';
+    }
+  }
+
+  async function prepareOfflineExhibition() {
+    if (offlinePreparing) return;
+    if (!db || !auth?.currentUser || !authorized) {
+      offlinePreparationError = 'Sign in with an active staff account before preparing this device.';
+      return;
+    }
+    if (!navigator.onLine) {
+      offlinePreparationError = 'Connect to the internet before preparing offline exhibition data.';
+      return;
+    }
+    if (!activeExhibition || exhibitionSelectionError) {
+      offlinePreparationError = exhibitionSelectionError || 'There is no single active exhibition to prepare.';
+      return;
+    }
+    if (!products.length) {
+      offlinePreparationError = 'The product catalogue is empty. Refresh POS data and try again.';
+      return;
+    }
+
+    offlinePreparing = true;
+    offlinePreparationError = '';
+    error = '';
+    try {
+      const financialYear = currentInvoiceFinancialYear();
+      const sequenceId = `exhibition_${financialYear.replace('-', '_')}`;
+      const sequenceSnap = await getDoc(doc(db, 'invoiceSequences', sequenceId));
+      const invoiceSequenceLastNumber = sequenceSnap.exists()
+        ? Number(sequenceSnap.data().lastNumber ?? 0)
+        : 0;
+      if (!Number.isSafeInteger(invoiceSequenceLastNumber) || invoiceSequenceLastNumber < 0) {
+        throw new Error('The exhibition invoice sequence is invalid. Ask Super Admin to review it.');
+      }
+
+      const snapshot = await saveOfflineExhibitionSnapshot({
+        preparedAt: new Date().toISOString(),
+        preparedByUid: auth.currentUser.uid,
+        event: {
+          id: String(activeExhibition.id ?? ''),
+          name: activeExhibition.name,
+          venue: activeExhibition.venue,
+          city: activeExhibition.city,
+          state: activeExhibition.state,
+          pincode: activeExhibition.pincode,
+          startDate: activeExhibition.startDate,
+          endDate: activeExhibition.endDate
+        },
+        products: products.map(({ purchaseCost: _purchaseCost, ...product }) => product),
+        batches: batches.map(batch => ({ ...batch })),
+        invoicePrefixes: { ...invoicePrefixes },
+        paymentMethods: [...paymentMethods],
+        defaultPaymentMode: paymentMode,
+        financialYear,
+        sequenceId,
+        invoiceSequenceLastNumber
+      });
+      offlinePreparedAt = snapshot.preparedAt;
+      notice = `Offline preparation saved on this device for ${snapshot.event.name}. This is a data backup only; offline billing and invoice reservation are not enabled yet.`;
+    } catch (e) {
+      offlinePreparationError = e instanceof Error ? e.message : 'Unable to prepare offline exhibition data.';
+    } finally {
+      offlinePreparing = false;
+    }
+  }
+
   const channelPaymentMethods = $derived(channel === 'online' ? [...paymentMethods.filter(m => m.toLowerCase() !== 'cod'), 'COD'] : paymentMethods.filter(m => m.toLowerCase() !== 'cod'));
 
   const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
@@ -1116,6 +1464,7 @@
       isTelecaller = profile.data().role === 'telecaller';
 if (isTelecaller) channel = 'online';
 authorized = true;
+      startConnectivityMonitor();
       void refreshHeldBills();
 
       const canLoadCrmLeads = canAccessModule(profile.data().role, 'crm');
@@ -1207,6 +1556,7 @@ authorized = true;
           email:String(v.email ?? ''), customerType:String(v.customerType ?? 'online'), source:String(v.source ?? ''), interest:String(v.interest ?? ''),
           address:String(v.address ?? ''), city:String(v.city ?? ''), state:String(v.state ?? ''), pincode:String(v.pincode ?? ''), postOffice:String(v.postOffice ?? ''), stage:String(v.stage ?? 'new') };
       }).filter(l => isOpenCrmStage(l.stage) && (!isTelecaller || l.assignedToUid === currentUid));
+      void loadOfflinePreparationStatus();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to load POS data.';
     } finally { loading = false; }
@@ -1484,7 +1834,14 @@ authorized = true;
     }
   }
 
-  onDestroy(() => stopCameraBarcodeScanner());
+  onDestroy(() => {
+    stopCameraBarcodeScanner();
+    connectivityMonitor?.stop();
+    connectivityMonitor = null;
+    if (offlineSyncRetryInterval) clearInterval(offlineSyncRetryInterval);
+    offlineSyncRetryInterval = null;
+    document.removeEventListener('visibilitychange', handleOfflineResume);
+  });
 
   function handleProductSearchKeydown(event: KeyboardEvent) {
     if (event.key !== 'Enter') return;
@@ -1622,9 +1979,11 @@ authorized = true;
       // CRM-originated checkouts use a deterministic sale document ID. This is the
       // idempotency boundary: concurrent tabs and retries for the same lead cannot
       // create two invoices or deduct stock twice. Non-CRM walk-in sales retain auto IDs.
-      const saleRef = appliedCrmLeadId
-        ? doc(db, 'sales', `crm_${appliedCrmLeadId}`)
-        : doc(collection(db, 'sales'));
+      const saleRef = offlineSyncQueueId
+        ? doc(db, 'sales', getOfflineSaleDocumentId(offlineSyncQueueId))
+        : appliedCrmLeadId
+          ? doc(db, 'sales', `crm_${appliedCrmLeadId}`)
+          : doc(collection(db, 'sales'));
       const indiaDateParts = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
       }).formatToParts(new Date());
@@ -1688,6 +2047,17 @@ authorized = true;
 
       billingStep = 'starting the stock and invoice transaction';
       await runTransaction(db, async tx => {
+        // Idempotency check must precede invoice allocation and every stock read/write.
+        // If the previous commit succeeded but its response was lost, return its invoice
+        // without consuming another sequence number or deducting stock a second time.
+        if (offlineSyncQueueId) {
+          const priorQueuedSale = await tx.get(saleRef);
+          if (priorQueuedSale.exists()) {
+            invoiceNo = String(priorQueuedSale.data().invoiceNo ?? '');
+            if (!invoiceNo) throw new Error('Existing queued sale has no invoice number; manual review is required.');
+            return;
+          }
+        }
         // Allocate the invoice number inside the same transaction as the sale.
         // Concurrent checkouts contend on this per-channel, per-financial-year counter.
         const sequenceSnap = await tx.get(sequenceRef);
@@ -1926,6 +2296,7 @@ authorized = true;
         tx.set(saleRef, {
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
+          ...(offlineSyncQueueId ? { offlineQueueId: offlineSyncQueueId, offlineQueuedByUid, offlineQueuedByName } : {}),
           ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
           ...(channel === 'exhibition' && activeExhibition ? { acquisitionSource: 'exhibition', exhibitionId: activeExhibition.id ?? '', exhibitionName: activeExhibition.name, exhibitionVenue: activeExhibition.venue, exhibitionCity: activeExhibition.city, exhibitionState: activeExhibition.state, exhibitionPincode: activeExhibition.pincode, exhibitionStartDate: activeExhibition.startDate, exhibitionEndDate: activeExhibition.endDate } : {}),
           paymentStatus: paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod' ? 'unpaid' : 'paid',
@@ -2077,22 +2448,38 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       const detail = e instanceof Error ? e.message : 'Unknown Firestore error';
       const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code ?? '') : '';
       error = `Billing failed while ${billingStep}: ${detail}${code ? ` (${code})` : ''}`;
-    } finally { saving = false; }
+    } finally {
+      saving = false;
+      if (!offlineSyncQueueId && connectivityState === 'online') void syncQueuedOfflineOrders();
+    }
   }
 
-  if (auth) observeComponentAuth(auth, () => { void loadData(); });
+  void refreshOfflineOrderQueue();
+  if (auth) observeComponentAuth(auth, () => { void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
+  const handleOfflineResume = () => { if (document.visibilityState === 'visible') void syncQueuedOfflineOrders(); };
+  document.addEventListener('visibilitychange', handleOfflineResume);
   import './PosHome.css';
 </script>
 <div class="pos-home-module">
 <div class="pos-page">
   <div class="pos-heading-row">
     <div class="pos-title"><span class="pos-title-icon">🛒</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick Billing'}</small></h1><p>{editingExistingInvoice ? 'Correct this original invoice using the standard POS workspace.' : 'Fast checkout · Live stock · Automatic FEFO deduction'}</p></div></div>
-    <div class="pos-heading-meta"><span>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</span><span>{loading ? 'Loading catalogue…' : `${products.length} active products`}</span></div>
+    <div class="pos-heading-meta"><span>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</span><span>{loading ? 'Loading catalogue…' : `${products.length} active products`}</span>
+      {#if authorized}<span class="pos-connectivity-status" class:online={connectivityState === 'online'} class:offline={connectivityState === 'offline'}>{connectivityState === 'online' ? '● Server connected' : connectivityState === 'offline' ? '● Network unavailable' : '● Checking connection'}</span>{/if}
+      {#if pendingOfflineOrders.length > 0}<span class="pos-connectivity-status">{pendingOfflineOrders.length} queued order{pendingOfflineOrders.length === 1 ? '' : 's'}</span>{/if}
+      {#if activeExhibition && !editingExistingInvoice}
+        <button type="button" class="pos-offline-prepare-btn" onclick={prepareOfflineExhibition} disabled={offlinePreparing || loading}>{offlinePreparing ? 'Preparing…' : 'Prepare offline'}</button>
+      {/if}
+    </div>
   </div>
 
 {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
 {#if error}<div class="pos-message error">{error}</div>{/if}
+{#if offlinePreparationError}<div class="pos-message error">{offlinePreparationError}</div>{/if}
+{#if offlineQueueError}<div class="pos-message error">{offlineQueueError}</div>{/if}
+{#if pendingOfflineOrders.length > 0}<div class="pos-message offline-prepared-note"><strong>Offline order queue · {pendingOfflineOrders.length} waiting</strong>{#each pendingOfflineOrders as order (order.id)}<div>{order.channel.toUpperCase()} · {new Date(order.createdAt).toLocaleString('en-IN')} · {order.status === 'blocked' ? 'Needs review: ' + order.lastError : order.status === 'syncing' ? 'Syncing…' : 'Waiting to sync'}</div>{/each}</div>{/if}
+{#if offlinePreparedAt}<div class="pos-message offline-prepared-note">Offline data saved on this device: {new Date(offlinePreparedAt).toLocaleString('en-IN')}. This does not yet enable offline billing.</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
 
 {#if editingExistingInvoice && invoiceEditSale}
@@ -2574,6 +2961,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           {holdingBill ? 'Holding bill…' : 'Ⅱ Hold this bill'}
         </button>
       {/if}
+      {#if connectivityState === 'offline'}
+        <button type="button" class="hold-bill-button" onclick={queueCurrentOrder} disabled={offlineQueueSaving || saving || loading || !authorized}>
+          {offlineQueueSaving ? 'Saving to queue…' : 'Save order to offline queue'}
+        </button>
+      {/if}
       <button class="primary-button" onclick={completeSale}
         disabled={saving || loading || !authorized || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
         {saving ? 'Saving sale…' : 'Confirm &amp; complete sale'} <span>· {money(subtotal)}</span>
@@ -2666,6 +3058,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error">{invoiceEditError}</div>{/if}
       <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock using the existing Firestore transaction. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
+        {#if connectivityState === 'offline' && !editingExistingInvoice}
+          <button type="button" class="checkout-cancel" onclick={queueCurrentOrder} disabled={offlineQueueSaving || saving}>{offlineQueueSaving ? 'Saving to queue…' : 'Save to offline queue'}</button>
+        {/if}
         <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving || invoiceEditSaving}>Back to bill</button>
         <button type="button" class="checkout-confirm" onclick={editingExistingInvoice ? saveExistingInvoiceEdit : completeSale}
           disabled={saving || invoiceEditSaving || (!editingExistingInvoice && !paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
