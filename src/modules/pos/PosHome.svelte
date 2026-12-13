@@ -2437,9 +2437,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 
   void refreshOfflineOrderQueue();
   if (auth) observeComponentAuth(auth, () => { void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
+  else { loading = false; error = 'Firebase Authentication is not configured.'; }
   const handleOfflineResume = () => { if (document.visibilityState === 'visible') void syncQueuedOfflineOrders(); };
   document.addEventListener('visibilitychange', handleOfflineResume);
-  else { loading = false; error = 'Firebase Authentication is not configured.'; }
   import './PosHome.css';
 </script>
 <div class="pos-home-module">
