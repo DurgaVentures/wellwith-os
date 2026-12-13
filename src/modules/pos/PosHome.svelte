@@ -224,6 +224,26 @@
       offlineQueueError = 'Add at least one product before queueing this order.';
       return;
     }
+    if (cart.some(row => row.qty <= 0 || !Number.isFinite(row.qty) || row.unitPrice < 0 || !Number.isFinite(row.unitPrice) || (row.unitPrice === 0 && row.isFree !== true))) {
+      offlineQueueError = 'Check product quantities and prices before queueing.';
+      return;
+    }
+    if (!/\\d{4}-\\d{2}-\\d{2}/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) {
+      offlineQueueError = 'Select a valid sale date before queueing.';
+      return;
+    }
+    if (customerMobile.trim() && !/^[0-9+\\-\\s]{8,15}$/.test(customerMobile.trim())) {
+      offlineQueueError = 'Enter a valid customer mobile number or leave it blank.';
+      return;
+    }
+    if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) {
+      offlineQueueError = 'Select a valid credit due date.';
+      return;
+    }
+    if (channel === 'online' && (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\\d{6}$/.test(shippingPincode) || !shippingPostOffice.trim() || !resolveStateCode(shippingState))) {
+      offlineQueueError = 'Complete and validate the online recipient and delivery address before queueing.';
+      return;
+    }
     if (paymentMode !== 'Cash' && paymentMode !== 'Credit' && paymentMode.toLowerCase() !== 'cod') {
       offlineQueueError = 'For offline queueing, use Cash, Credit or COD. Verify UPI, card and bank payments online before recording them.';
       return;
@@ -2768,6 +2788,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {#if !editingExistingInvoice}
         <button type="button" class="hold-bill-button" onclick={holdCurrentBill} disabled={holdingBill || saving || loading || !authorized || cart.length === 0}>
           {holdingBill ? 'Holding bill…' : 'Ⅱ Hold this bill'}
+        </button>
+      {/if}
+      {#if connectivityState === 'offline'}
+        <button type="button" class="hold-bill-button" onclick={queueCurrentOrder} disabled={offlineQueueSaving || saving || loading || !authorized}>
+          {offlineQueueSaving ? 'Saving to queue…' : 'Save order to offline queue'}
         </button>
       {/if}
       <button class="primary-button" onclick={completeSale}
