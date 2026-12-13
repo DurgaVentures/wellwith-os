@@ -2862,6 +2862,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error">{invoiceEditError}</div>{/if}
       <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock using the existing Firestore transaction. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
+        {#if connectivityState === 'offline' && !editingExistingInvoice}
+          <button type="button" class="checkout-cancel" onclick={queueCurrentOrder} disabled={offlineQueueSaving || saving}>{offlineQueueSaving ? 'Saving to queue…' : 'Save to offline queue'}</button>
+        {/if}
         <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving || invoiceEditSaving}>Back to bill</button>
         <button type="button" class="checkout-confirm" onclick={editingExistingInvoice ? saveExistingInvoiceEdit : completeSale}
           disabled={saving || invoiceEditSaving || (!editingExistingInvoice && !paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
