@@ -1,0 +1,41 @@
+name: Validate WELLWITH OS pull requests
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build and type-check
+        run: npm run build
+
+      - name: Test inventory sales intelligence
+        run: npm run test:inventory-sales
+
+      - name: Test reorder planning calculations
+        run: npm run test:inventory-reorder
+
+      - name: Verify Firestore rules artifact
+        run: npm run rules:check

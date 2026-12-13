@@ -7,6 +7,7 @@
   import { auth, db } from '../../services/firebase/client';
   import { isValidStockMovementQuantity } from './stockMovementValidation.mjs';
   import { buildSalesIntelligence } from './salesIntelligence.mjs';
+  import { buildIncomingStockByProduct, buildReorderPlan } from './reorderPlanning.mjs';
 
   type Product = { id: string; sku: string; name: string; unit: string; purchaseCost: number; reorderLevel: number; batchTracking: boolean; expiryTracking: boolean; status: string };
   type SupplierOption = { id: string; name: string; supplierCode: string; status: string };
@@ -24,6 +25,10 @@
   let movements = $state<Movement[]>([]);
   let intelligenceSales = $state<IntelligenceSale[]>([]);
   let intelligencePurchases = $state<IntelligencePurchase[]>([]);
+  let intelligencePurchaseOrders = $state<IntelligencePurchaseOrder[]>([]);
+  let purchaseDeliveryProgress = $state<PurchaseOrderProgress[]>([]);
+  let purchaseGoodsReceiptProgress = $state<PurchaseOrderProgress[]>([]);
+  let reorderHorizonDays = $state(30);
   let intelligenceLoaded = $state(false);
   let intelligenceLoading = $state(false);
   let intelligenceError = $state('');
@@ -31,6 +36,8 @@
   type IntelligenceSale = { id:string; invoiceNo:string; saleDate:string; status:string; items:IntelligenceSaleItem[] };
   type IntelligencePurchaseItem = { productId?:string; unitCost?:number; quantity?:number };
   type IntelligencePurchase = { id:string; invoiceDate:string; supplierId:string; supplierName:string; status:string; items:IntelligencePurchaseItem[] };
+  type IntelligencePurchaseOrder = { id:string; poNo:string; status:string; items:{productId?:string;quantity?:number}[] };
+  type PurchaseOrderProgress = { id:string; purchaseOrderId:string; lineIndex:number; receivedQty:number };
   type PosStockProjection = { id:string; productId:string; batchNo:string; remainingQty:number; status:string };
   let posStockProjection = $state<PosStockProjection[]>([]);
   type RtoOrder = { id:string; saleId:string; invoiceNo:string; recipientName:string; rtoReason:string; rtoStatus:string; rtoReceivedCondition:string; rtoStockDisposition:string };
@@ -163,6 +170,10 @@
   }).filter(row=>row.sold90>0||row.free90>0||row.returned90>0||(row.reorderLevel>0&&row.available<=row.reorderLevel))
     .sort((a,b)=>(a.daysCover??999999)-(b.daysCover??999999)||b.sold90-a.sold90).slice(0,100));
   const dailySalesRows = $derived(salesIntelligence.dailyRows);
+  const incomingStockByProduct = $derived.by(() => buildIncomingStockByProduct(intelligencePurchaseOrders, purchaseDeliveryProgress, purchaseGoodsReceiptProgress));
+  const reorderPlanRows = $derived.by(() => buildReorderPlan(products, salesDemandByProduct, availableForReorder, incomingStockByProduct, reorderHorizonDays));
+  const reorderPlanUnits = $derived(reorderPlanRows.reduce((sum,row)=>sum+row.recommendedQty,0));
+  const reorderPlanValue = $derived(reorderPlanRows.reduce((sum,row)=>sum+row.estimatedCost,0));
   const unlinkedReturnMovements = $derived(salesIntelligence.unlinkedReturnMovements);
   const deadStockRows = $derived.by(() => products.map(product => {
     const totals = salesDemandByProduct.get(product.id) ?? {gross30:0,gross90:0,returned30:0,returned90:0,lastSaleDate:''};
@@ -416,12 +427,18 @@
     }
     intelligenceLoading=true; intelligenceError='';
     try {
-      const [salesSnap,purchaseSnap]=await Promise.all([
+      const [salesSnap,purchaseSnap,poSnap,deliveryProgressSnap,goodsReceiptProgressSnap]=await Promise.all([
         getDocs(query(collection(db!,'sales'),where('saleDate','>=',dateBeforeDays(89)))),
-        getDocs(query(collection(db!,'purchaseInvoices'),where('invoiceDate','>=',dateBeforeDays(365))))
+        getDocs(query(collection(db!,'purchaseInvoices'),where('invoiceDate','>=',dateBeforeDays(365)))),
+        getDocs(collection(db!,'purchaseOrders')),
+        getDocs(collection(db!,'purchaseOrderLineProgress')),
+        getDocs(collection(db!,'purchaseOrderGoodsReceiptProgress'))
       ]);
       intelligenceSales=salesSnap.docs.map(d=>{const v=d.data();return{id:d.id,invoiceNo:String(v.invoiceNo??d.id),saleDate:String(v.saleDate??''),status:String(v.status??''),items:Array.isArray(v.items)?v.items as IntelligenceSaleItem[]:[]};});
       intelligencePurchases=purchaseSnap.docs.map(d=>{const v=d.data();return{id:d.id,invoiceDate:String(v.invoiceDate??''),supplierId:String(v.supplierId??''),supplierName:String(v.supplierName??''),status:String(v.status??''),items:Array.isArray(v.items)?v.items as IntelligencePurchaseItem[]:[]};});
+      intelligencePurchaseOrders=poSnap.docs.map(d=>{const v=d.data();return{id:d.id,poNo:String(v.poNo??d.id),status:String(v.status??'').toLowerCase(),items:Array.isArray(v.items)?v.items.map((line:any)=>({productId:String(line.productId??''),quantity:Number(line.quantity??0)})):[]};});
+      purchaseDeliveryProgress=deliveryProgressSnap.docs.map(d=>{const v=d.data();return{id:d.id,purchaseOrderId:String(v.purchaseOrderId??''),lineIndex:Number(v.lineIndex??-1),receivedQty:Number(v.receivedQty??0)};});
+      purchaseGoodsReceiptProgress=goodsReceiptProgressSnap.docs.map(d=>{const v=d.data();return{id:d.id,purchaseOrderId:String(v.purchaseOrderId??''),lineIndex:Number(v.lineIndex??-1),receivedQty:Number(v.receivedQty??0)};});
       intelligenceLoaded=true;
     } catch (loadError) {
       intelligenceError=loadError instanceof Error?loadError.message:'Unable to load sales and purchase history for inventory intelligence.';
@@ -752,6 +769,18 @@
       <div><span>Aged dead-stock value</span><strong>{intelligenceMoney(deadStockValue)}</strong></div>
       <div><span>Products with supplier comparisons</span><strong>{supplierPriceComparisonRows.length}</strong></div>
     </div>
+
+    <section class="intelligence-section reorder-intelligence-section">
+      <div class="intelligence-section-head"><div><h3>Reorder & consignment planner</h3><p>Demand-based replenishment using the selected planning horizon, saleable stock and open purchase-order quantities. Recommendations are estimates only; no order or stock record is changed.</p></div>
+        <label class="reorder-horizon-control">Plan for <select bind:value={reorderHorizonDays}><option value={15}>15 days</option><option value={30}>30 days</option><option value={45}>45 days</option><option value={60}>60 days</option></select></label>
+      </div>
+      <div class="reorder-plan-summary"><div><span>Suggested order quantity</span><strong>{reorderPlanUnits.toLocaleString('en-IN')} units</strong></div><div><span>Estimated purchase cost*</span><strong>{intelligenceMoney(reorderPlanValue)}</strong></div><div><span>SKUs to review</span><strong>{reorderPlanRows.filter(row=>row.recommendedQty>0).length}</strong></div><div><span>Open purchase orders</span><strong>{intelligencePurchaseOrders.filter(po=>['issued','partially_received','received'].includes(po.status)).length}</strong></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Product / SKU</th><th>Daily avg.</th><th>Current stock</th><th>Delivered · pending GRN</th><th>PO not yet delivered</th><th>Target stock</th><th>Suggested order</th><th>Est. cost*</th></tr></thead><tbody>
+        {#each reorderPlanRows as row (row.id)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{Math.round(row.dailyVelocity*100)/100}</td><td>{row.available} {row.unit}</td><td>{row.deliveredPendingGr} {row.unit}</td><td>{row.pendingDelivery} {row.unit}</td><td>{Math.ceil(row.target)} {row.unit}</td><td><strong>{row.recommendedQty} {row.unit}</strong>{#if row.recommendedQty>0}<small>Review reorder</small>{:else}<small>Covered by stock / POs</small>{/if}</td><td>{intelligenceMoney(row.estimatedCost)}</td></tr>{/each}
+        {#if reorderPlanRows.length===0}<tr><td colspan="8" class="empty-cell">No sales demand, reorder thresholds or incoming purchase-order lines are available.</td></tr>{/if}
+      </tbody></table></div>
+      <p class="intelligence-footnote">Calculation: target stock = higher of configured reorder level or 90-day average daily net consumption × selected horizon. Suggested order = target less current saleable stock and active PO quantities. Delivered-but-not-yet-GRN quantities and supplier-delivery-pending quantities are shown separately to prevent counting them as physically available. *Estimated cost uses each product's current purchase cost, excludes tax and freight, and is not a supplier quote. Existing supplier dues and payment commitments remain in Supplier Ledger; do not add them to this estimate as though they were new purchases.</p>
+    </section>
 
     <section class="intelligence-section">
       <div class="intelligence-section-head"><div><h3>SKU sales velocity & stock consumption</h3><p>Net stock-unit consumption by original invoice date. Returns are matched to their original completed invoice; free items are shown separately and included in stock consumption.</p></div><span>7 / 30 / 90 days</span></div>
