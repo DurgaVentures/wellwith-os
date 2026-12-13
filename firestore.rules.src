@@ -3925,25 +3925,21 @@ service cloud.firestore {
           && isCreatedByCaller()
           && (request.resource.data.handoverFromShiftId == null
             || validCashierHandover());
+      function validShiftClose() {
+        return resource.data.status == 'open'
+          && request.resource.data.status == 'pending_review'
+          && getChangedKeys().hasOnly([
+            'status', 'closingCash', 'closedAt', 'closedAtClient', 'closingNote', 'closedBy', 'closedByName'
+          ])
+          && request.resource.data.closingCash is number
+          && request.resource.data.closingCash >= 0
+          && request.resource.data.closedBy == request.auth.uid;
+      }
+
       allow update: if shiftId == 'active-control'
         ? isAllActiveStaff() && validShiftControl() && (request.resource.data.status != 'open' || resource.data.status != 'open')
-        : ((signedIn() && resource.data.cashierUid == request.auth.uid
-            && resource.data.status == 'open'
-            && request.resource.data.status == 'pending_review'
-            && getChangedKeys().hasOnly([
-              'status', 'closingCash', 'closedAt', 'closedAtClient', 'closingNote', 'closedBy', 'closedByName'
-            ])
-            && request.resource.data.closingCash is number
-            && request.resource.data.closingCash >= 0
-            && request.resource.data.closedBy == request.auth.uid)
-          || (isFinanceLeadership() && resource.data.status == 'open'
-            && request.resource.data.status == 'pending_review'
-            && getChangedKeys().hasOnly([
-              'status', 'closingCash', 'closedAt', 'closedAtClient', 'closingNote', 'closedBy', 'closedByName'
-            ])
-            && request.resource.data.closingCash is number
-            && request.resource.data.closingCash >= 0
-            && request.resource.data.closedBy == request.auth.uid)
+        : ((validShiftClose()
+            && ((signedIn() && resource.data.cashierUid == request.auth.uid) || isFinanceLeadership()))
           || (isFinanceLeadership()
             && resource.data.status == 'pending_review'
             && request.resource.data.status == 'reviewed'
