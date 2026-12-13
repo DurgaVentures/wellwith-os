@@ -4,8 +4,8 @@
   import { auth, db } from '../../services/firebase/client';
   import { canAccessModule } from '../../permissions/rbac';
 
-  type Product = { id: string; name: string; sku: string; status: string };
-  type ExhibitionEvent = { id: string; eventName: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string; status: string; isPosConfig?: boolean };
+  type Product = { id: string; name: string; sku: string; unit: string; status: string };
+  type ExhibitionEvent = { id: string; eventName: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string; status: string; isPosConfig?: boolean; stockReconciliation?: Record<string, unknown> };
   type Capture = { name: string; mobile: string; interestedProducts: string[]; notes: string; whatsappConsent: boolean };
   const blank = (): Capture => ({ name: '', mobile: '', interestedProducts: [], notes: '', whatsappConsent: false });
 
@@ -24,6 +24,11 @@
   let error = $state('');
   let notice = $state('');
   let savedCount = $state(0);
+  let closingEvent = $state<ExhibitionEvent | null>(null);
+  let closingRows = $state<{ productId: string; productName: string; sku: string; unit: string; remainingQty: string }[]>([]);
+  let closingRemarks = $state('');
+  let closingReturnedConfirmed = $state(false);
+  let closingSaving = $state(false);
 
   const localDateKey = () => {
     const now = new Date();
@@ -63,7 +68,7 @@
         getDocs(collection(db!, 'exhibitionEvents')),
         getDoc(doc(db!, 'businessSettings', 'invoice'))
       ]);
-      products = productSnap.docs.map(d => { const v = d.data(); return { id: d.id, name: String(v.name ?? ''), sku: String(v.sku ?? ''), status: String(v.status ?? 'active') }; }).filter(p => p.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
+      products = productSnap.docs.map(d => { const v = d.data(); return { id: d.id, name: String(v.name ?? ''), sku: String(v.sku ?? ''), unit: String(v.unit ?? 'units'), status: String(v.status ?? 'active') }; }).filter(p => p.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
       const configuredEvents = eventSnap.docs.map(d => ({ id: d.id, ...d.data() } as ExhibitionEvent));
       // Older exhibitions may exist only in Settings > Billing > Exhibition setup.
       // Surface that active POS configuration here instead of showing an empty setup form.
@@ -135,10 +140,61 @@
     finally { eventSaving = false; }
   }
 
+  function openExhibitionClose(event: ExhibitionEvent) {
+    if (!canManageExhibitions || event.isPosConfig || event.status !== 'active') return;
+    error = ''; notice = '';
+    closingEvent = event;
+    closingRows = products.map(p => ({ productId: p.id, productName: p.name, sku: p.sku, unit: p.unit, remainingQty: '' }));
+    closingRemarks = '';
+    closingReturnedConfirmed = false;
+  }
+
+  async function completeExhibitionClose() {
+    error = ''; notice = '';
+    if (!db || !auth?.currentUser || !canManageExhibitions || !closingEvent || closingSaving) return;
+    if (!closingRows.length) { error = 'No active products were found. Load the product master before closing this exhibition.'; return; }
+    const incomplete = closingRows.filter(row => row.remainingQty.trim() === '');
+    if (incomplete.length) { error = `Enter the remaining quantity for all ${incomplete.length} product(s). Enter 0 where no stock is left.`; return; }
+    if (closingRows.some(row => !Number.isInteger(Number(row.remainingQty)) || Number(row.remainingQty) < 0)) { error = 'Remaining quantities must be whole numbers and cannot be negative.'; return; }
+    if (!closingReturnedConfirmed) { error = 'Confirm that all remaining exhibition stock has physically been returned to the main store.'; return; }
+    closingSaving = true;
+    try {
+      const uid = auth!.currentUser!.uid;
+      const lines = closingRows.map(row => ({
+        productId: row.productId, productName: row.productName, sku: row.sku, unit: row.unit,
+        remainingQty: Number(row.remainingQty)
+      }));
+      await updateDoc(doc(db!, 'exhibitionEvents', closingEvent.id), {
+        status: 'closed',
+        stockReconciliation: {
+          status: 'completed', lines,
+          totalRemainingUnits: lines.reduce((sum, row) => sum + row.remainingQty, 0),
+          returnedToStore: true, remarks: closingRemarks.trim(),
+          completedAt: serverTimestamp(), completedBy: uid
+        },
+        closedAt: serverTimestamp(), closedBy: uid,
+        updatedAt: serverTimestamp(), updatedBy: uid
+      });
+      const closedName = closingEvent.eventName;
+      closingEvent = null;
+      closingRows = [];
+      closingRemarks = '';
+      closingReturnedConfirmed = false;
+      if (selectedEventId === closingEvent?.id) selectedEventId = '';
+      await load();
+      notice = `${closedName} closed. Remaining exhibition stock quantities were recorded.`;
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to close exhibition. Stock reconciliation was not saved.'; }
+    finally { closingSaving = false; }
+  }
+
   async function setExhibitionStatus(event: ExhibitionEvent, status: 'active' | 'closed') {
     if (!db || !auth?.currentUser || !canManageExhibitions || event.isPosConfig) return;
-    try { await updateDoc(doc(db!, 'exhibitionEvents', event.id), { status, updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid }); await load(); if (status === 'closed' && selectedEventId === event.id) selectedEventId = ''; notice = status === 'active' ? 'Exhibition activated.' : 'Exhibition closed.'; }
-    catch (e) { error = e instanceof Error ? e.message : 'Unable to update exhibition.'; }
+    if (status === 'closed') { openExhibitionClose(event); return; }
+    try {
+      await updateDoc(doc(db!, 'exhibitionEvents', event.id), { status, updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid });
+      await load();
+      notice = 'Exhibition activated.';
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to update exhibition.'; }
   }
 
   function toggleProduct(id: string) { form.interestedProducts = form.interestedProducts.includes(id) ? form.interestedProducts.filter(x => x !== id) : [...form.interestedProducts, id]; }
@@ -235,8 +291,25 @@
     <section class="panel setup-panel"><div class="section-head"><div><p class="eyebrow">MANAGER / SUPER ADMIN</p><h2>Exhibition Setup</h2><p class="muted">Configure event details before the exhibition begins.</p></div></div>
       <div class="form-grid setup-grid"><label class="wide">Exhibition name *<input bind:value={eventForm.eventName} placeholder="e.g. Bengaluru Cake Show 2026"/></label><label>Venue *<input bind:value={eventForm.venue} placeholder="e.g. Palace Grounds"/></label><label>City *<input bind:value={eventForm.city} placeholder="Bengaluru"/></label><label>State<input bind:value={eventForm.state} placeholder="Karnataka"/></label><label>Venue PIN code<input bind:value={eventForm.pincode} maxlength="6" inputmode="numeric" placeholder="6-digit PIN"/></label><label>Start date *<input type="date" bind:value={eventForm.startDate}/></label><label>End date *<input type="date" bind:value={eventForm.endDate}/></label></div>
       <div class="actions setup-actions"><button class="primary" onclick={createExhibition} disabled={eventSaving}>{eventSaving ? 'Saving…' : 'Create & activate exhibition'}</button></div>
-      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={eventDisplayStatus(event) === 'Active'} class:closed-status={eventDisplayStatus(event) === 'Closed' || eventDisplayStatus(event) === 'Completed'}>{event.isPosConfig ? 'Active in POS settings' : eventDisplayStatus(event)}</span>{#if event.isPosConfig}<button class="secondary compact" onclick={importCurrentPosExhibition} disabled={eventSaving}>{eventSaving ? 'Adding…' : 'Add to management'}</button>{:else if eventDisplayStatus(event) === 'Upcoming' && event.status !== 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Enable for start date</button>{:else if eventDisplayStatus(event) === 'Active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'closed')}>Close</button>{:else if eventDisplayStatus(event) === 'Closed' && eventIsInDateRange(event)}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
+      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={eventDisplayStatus(event) === 'Active'} class:closed-status={eventDisplayStatus(event) === 'Closed' || eventDisplayStatus(event) === 'Completed'}>{event.isPosConfig ? 'Active in POS settings' : eventDisplayStatus(event)}</span>{#if event.isPosConfig}<button class="secondary compact" onclick={importCurrentPosExhibition} disabled={eventSaving}>{eventSaving ? 'Adding…' : 'Add to management'}</button>{:else if eventDisplayStatus(event) === 'Upcoming' && event.status !== 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Enable for start date</button>{:else if eventDisplayStatus(event) === 'Active'}<button class="secondary compact" onclick={() => openExhibitionClose(event)}>Close exhibition</button>{:else if eventDisplayStatus(event) === 'Closed' && eventIsInDateRange(event)}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
     </section>
+  {/if}
+  {#if closingEvent}
+    <div class="close-overlay" role="presentation">
+      <section class="panel close-dialog" role="dialog" aria-modal="true" aria-labelledby="close-exhibition-title">
+        <div class="section-head"><div><p class="eyebrow">MANDATORY STOCK TAKE</p><h2 id="close-exhibition-title">Close {closingEvent.eventName}</h2><p class="muted">Record the physical quantity left for every active product. Enter 0 for products with no stock remaining.</p></div><button class="secondary compact" onclick={() => closingEvent = null} disabled={closingSaving}>Cancel</button></div>
+        <div class="closing-stock-list">
+          <div class="closing-stock-head"><span>Product</span><span>Remaining qty</span></div>
+          {#each closingRows as line, i (line.productId)}
+            <div class="closing-stock-row"><div><strong>{line.productName}</strong><small>{line.sku} · {line.unit}</small></div><input aria-label={"Remaining quantity for " + line.productName} type="number" min="0" step="1" inputmode="numeric" placeholder="0" bind:value={closingRows[i].remainingQty}/></div>
+          {/each}
+        </div>
+        <label class="closing-remarks">Closing remarks (optional)<textarea bind:value={closingRemarks} rows="2" placeholder="Any damaged, missing or transferred stock details…"></textarea></label>
+        <label class="closing-confirm"><input type="checkbox" bind:checked={closingReturnedConfirmed}/><span>I confirm the remaining stock listed above has been physically cleared from the exhibition and returned to the main store.</span></label>
+        <p class="muted close-note">The quantities and confirmation will be saved in this exhibition's permanent closing record. This records the count; it does not automatically increase inventory batch balances.</p>
+        <div class="actions"><button class="secondary" onclick={() => closingEvent = null} disabled={closingSaving}>Cancel</button><button class="primary" onclick={completeExhibitionClose} disabled={closingSaving}>{closingSaving ? 'Saving reconciliation…' : 'Save stock count & close exhibition'}</button></div>
+      </section>
+    </div>
   {/if}
   <div class="active-event-bar"><div><p class="eyebrow">CURRENT EVENT</p><strong>{selectedExhibition ? selectedExhibition.eventName : 'No active exhibition selected'}</strong><small>{selectedExhibition ? `${selectedExhibition.venue}, ${selectedExhibition.city} · ${selectedExhibition.startDate} to ${selectedExhibition.endDate}` : 'Ask Super Admin or Manager to configure and activate an exhibition.'}</small></div>{#if activeExhibitions.length > 1}<label>Select exhibition<select bind:value={selectedEventId}><option value="">Choose active exhibition</option>{#each activeExhibitions as event (event.id)}<option value={event.id}>{event.eventName} — {event.city}</option>{/each}</select></label>{/if}</div>
   <div class="desk-grid"><section class="panel capture-panel"><div class="section-head"><div><p class="eyebrow">NEW VISITOR</p><h2>Quick customer capture</h2></div><span class="required">* Required</span></div>
@@ -247,5 +320,5 @@
 {/if}
 
 <style>
-.page-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:18px}.page-heading h1{margin:0;font-size:25px;color:#24372b}.eyebrow{font-size:9px;letter-spacing:1.1px;font-weight:800;color:#718477;margin:0 0 6px}.muted{font-size:11px;color:#839087}.event-count{display:grid;text-align:right;gap:2px}.event-count strong{font-size:25px;color:#315d45}.event-count span{font-size:10px;color:#7e8a81}.panel{background:#fff;border:1px solid #e4eae4;border-radius:12px;padding:16px;min-width:0}.setup-panel{margin-bottom:14px}.setup-grid{max-width:900px}.setup-actions{justify-content:flex-start}.event-list{margin-top:16px;border-top:1px solid #edf1ed;padding-top:12px;display:grid;gap:7px}.event-list>strong{font-size:11px;color:#344338}.event-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #f0f3f0}.event-row>div{display:grid;gap:3px;flex:1;min-width:0}.event-row b{font-size:11px;color:#304136}.event-row small{font-size:9px;color:#89958c}.event-row>span{font-size:9px;text-transform:uppercase;font-weight:800}.active-status{color:#267247}.closed-status{color:#9a6b50}.compact{padding:6px 10px}.active-event-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;background:#edf5ef;border:1px solid #dce9de;border-radius:10px;padding:12px 15px;margin-bottom:14px}.active-event-bar>div{display:grid;gap:3px}.active-event-bar strong{font-size:13px;color:#294a35}.active-event-bar small{font-size:10px;color:#66796b}.active-event-bar label{display:grid;gap:4px;font-size:10px;color:#526458}.active-event-bar select{border:1px solid #d2dfd4;border-radius:7px;padding:8px;background:#fff;color:#304136}.desk-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,.8fr);gap:14px}.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.section-head h2,.tips h2{font-size:15px;margin:0;color:#2b3d31}.required{font-size:10px;color:#8b968e}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.form-grid>label,.field-label{display:grid;gap:5px;font-size:10px;font-weight:650;color:#657369}.form-grid .wide{grid-column:1/-1}.optional-details{border:1px solid #e6ece6;border-radius:8px;padding:10px}.optional-details summary{cursor:pointer;font-size:11px;font-weight:700;color:#315d45}.optional-content{display:grid;gap:10px;margin-top:12px}.form-grid input,.form-grid textarea{width:100%;box-sizing:border-box;border:1px solid #dce5dc;border-radius:8px;padding:11px 12px;font:inherit;font-size:12px;color:#26372c;background:#fff}.form-grid input:focus,.form-grid textarea:focus{outline:2px solid #c9ddce;border-color:#658b6d}.product-picker{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.product-option{display:flex;align-items:center;gap:8px;border:1px solid #e6ece6;border-radius:8px;padding:8px;font-size:11px;color:#344338}.product-option input,.consent input{width:15px;height:15px;accent-color:#315d45}.product-option span{display:grid;gap:2px}.product-option small{font-size:9px;color:#89958c}.consent{display:flex;align-items:flex-start;gap:9px;margin-top:15px;font-size:11px;color:#35473a}.consent input{flex:0 0 auto;margin-top:0}.consent-note{font-size:9px;color:#89948c;margin:5px 0 0 24px}.actions{display:flex;justify-content:flex-end;gap:8px;margin-top:17px}.primary,.secondary{border:1px solid #315d45;border-radius:8px;padding:10px 15px;font-size:11px;font-weight:750;cursor:pointer}.primary{background:#315d45;color:#fff}.secondary{background:#fff;color:#315d45}.primary:disabled,.secondary:disabled{opacity:.55;cursor:wait}.side-column{display:grid;align-content:start;gap:14px}.tips ol{padding-left:18px;margin:13px 0 0;color:#59695e;font-size:11px;line-height:1.7}.recent-panel .section-head{margin-bottom:8px}.recent-panel .section-head>span{font-size:10px;color:#7c8a80}.recent-list{display:grid}.recent-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid #edf1ed}.recent-row>div{display:grid;gap:3px;min-width:0}.recent-row strong{font-size:11px;color:#314136}.recent-row small{font-size:9px;color:#89958c;overflow-wrap:anywhere}.recent-row>span{font-size:9px;font-weight:700;white-space:nowrap}.yes{color:#267247}.no{color:#8b7462}.message{padding:11px 13px;border-radius:8px;font-size:11px;margin-bottom:12px}.message.error{background:#fff0ed;color:#a43e2e}.message.success{background:#eaf5ee;color:#23633e}.empty{padding:35px;text-align:center;color:#879289;font-size:11px}@media(max-width:900px){.desk-grid{grid-template-columns:1fr}}@media(max-width:560px){.active-event-bar{align-items:stretch;flex-direction:column}.event-row{flex-wrap:wrap}.page-heading{align-items:flex-start}.form-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}.product-picker{grid-template-columns:1fr}.actions{position:sticky;bottom:0;background:#fff;padding:10px 0 0}.actions button{flex:1}}
+.page-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:18px}.page-heading h1{margin:0;font-size:25px;color:#24372b}.eyebrow{font-size:9px;letter-spacing:1.1px;font-weight:800;color:#718477;margin:0 0 6px}.muted{font-size:11px;color:#839087}.event-count{display:grid;text-align:right;gap:2px}.event-count strong{font-size:25px;color:#315d45}.event-count span{font-size:10px;color:#7e8a81}.panel{background:#fff;border:1px solid #e4eae4;border-radius:12px;padding:16px;min-width:0}.setup-panel{margin-bottom:14px}.setup-grid{max-width:900px}.setup-actions{justify-content:flex-start}.event-list{margin-top:16px;border-top:1px solid #edf1ed;padding-top:12px;display:grid;gap:7px}.event-list>strong{font-size:11px;color:#344338}.event-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #f0f3f0}.event-row>div{display:grid;gap:3px;flex:1;min-width:0}.event-row b{font-size:11px;color:#304136}.event-row small{font-size:9px;color:#89958c}.event-row>span{font-size:9px;text-transform:uppercase;font-weight:800}.active-status{color:#267247}.closed-status{color:#9a6b50}.compact{padding:6px 10px}.close-overlay{position:fixed;inset:0;z-index:1000;background:rgba(18,30,22,.55);display:grid;place-items:center;padding:16px;overflow-y:auto}.close-dialog{width:min(680px,100%);max-height:min(88vh,900px);overflow:auto;box-shadow:0 18px 60px rgba(0,0,0,.2)}.close-dialog .section-head{align-items:flex-start}.close-dialog h2{font-size:17px;margin:0 0 5px;color:#2b3d31}.closing-stock-list{border:1px solid #e6ece6;border-radius:9px;overflow:hidden}.closing-stock-head,.closing-stock-row{display:grid;grid-template-columns:minmax(0,1fr) 130px;gap:12px;align-items:center;padding:10px 12px}.closing-stock-head{background:#f4f7f4;font-size:10px;font-weight:800;color:#657369}.closing-stock-row{border-top:1px solid #edf1ed}.closing-stock-row>div{display:grid;gap:3px;min-width:0}.closing-stock-row strong{font-size:11px;color:#304136}.closing-stock-row small{font-size:9px;color:#89958c}.closing-stock-row input{width:100%;box-sizing:border-box;border:1px solid #dce5dc;border-radius:7px;padding:9px;font:inherit;font-size:12px}.closing-remarks{display:grid;gap:5px;margin-top:13px;font-size:10px;font-weight:650;color:#657369}.closing-remarks textarea{width:100%;box-sizing:border-box;border:1px solid #dce5dc;border-radius:7px;padding:10px;font:inherit;font-size:11px}.closing-confirm{display:flex;align-items:flex-start;gap:9px;margin-top:13px;padding:11px;background:#f0f6f1;border-radius:8px;font-size:10px;line-height:1.5;color:#34483a}.closing-confirm input{margin-top:2px;accent-color:#315d45}.close-note{line-height:1.5;margin-top:10px}.close-dialog .actions{position:sticky;bottom:0;background:#fff;padding:12px 0 0}.active-event-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;background:#edf5ef;border:1px solid #dce9de;border-radius:10px;padding:12px 15px;margin-bottom:14px}.active-event-bar>div{display:grid;gap:3px}.active-event-bar strong{font-size:13px;color:#294a35}.active-event-bar small{font-size:10px;color:#66796b}.active-event-bar label{display:grid;gap:4px;font-size:10px;color:#526458}.active-event-bar select{border:1px solid #d2dfd4;border-radius:7px;padding:8px;background:#fff;color:#304136}.desk-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,.8fr);gap:14px}.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.section-head h2,.tips h2{font-size:15px;margin:0;color:#2b3d31}.required{font-size:10px;color:#8b968e}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.form-grid>label,.field-label{display:grid;gap:5px;font-size:10px;font-weight:650;color:#657369}.form-grid .wide{grid-column:1/-1}.optional-details{border:1px solid #e6ece6;border-radius:8px;padding:10px}.optional-details summary{cursor:pointer;font-size:11px;font-weight:700;color:#315d45}.optional-content{display:grid;gap:10px;margin-top:12px}.form-grid input,.form-grid textarea{width:100%;box-sizing:border-box;border:1px solid #dce5dc;border-radius:8px;padding:11px 12px;font:inherit;font-size:12px;color:#26372c;background:#fff}.form-grid input:focus,.form-grid textarea:focus{outline:2px solid #c9ddce;border-color:#658b6d}.product-picker{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.product-option{display:flex;align-items:center;gap:8px;border:1px solid #e6ece6;border-radius:8px;padding:8px;font-size:11px;color:#344338}.product-option input,.consent input{width:15px;height:15px;accent-color:#315d45}.product-option span{display:grid;gap:2px}.product-option small{font-size:9px;color:#89958c}.consent{display:flex;align-items:flex-start;gap:9px;margin-top:15px;font-size:11px;color:#35473a}.consent input{flex:0 0 auto;margin-top:0}.consent-note{font-size:9px;color:#89948c;margin:5px 0 0 24px}.actions{display:flex;justify-content:flex-end;gap:8px;margin-top:17px}.primary,.secondary{border:1px solid #315d45;border-radius:8px;padding:10px 15px;font-size:11px;font-weight:750;cursor:pointer}.primary{background:#315d45;color:#fff}.secondary{background:#fff;color:#315d45}.primary:disabled,.secondary:disabled{opacity:.55;cursor:wait}.side-column{display:grid;align-content:start;gap:14px}.tips ol{padding-left:18px;margin:13px 0 0;color:#59695e;font-size:11px;line-height:1.7}.recent-panel .section-head{margin-bottom:8px}.recent-panel .section-head>span{font-size:10px;color:#7c8a80}.recent-list{display:grid}.recent-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid #edf1ed}.recent-row>div{display:grid;gap:3px;min-width:0}.recent-row strong{font-size:11px;color:#314136}.recent-row small{font-size:9px;color:#89958c;overflow-wrap:anywhere}.recent-row>span{font-size:9px;font-weight:700;white-space:nowrap}.yes{color:#267247}.no{color:#8b7462}.message{padding:11px 13px;border-radius:8px;font-size:11px;margin-bottom:12px}.message.error{background:#fff0ed;color:#a43e2e}.message.success{background:#eaf5ee;color:#23633e}.empty{padding:35px;text-align:center;color:#879289;font-size:11px}@media(max-width:900px){.desk-grid{grid-template-columns:1fr}}@media(max-width:560px){.active-event-bar{align-items:stretch;flex-direction:column}.event-row{flex-wrap:wrap}.page-heading{align-items:flex-start}.form-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}.product-picker{grid-template-columns:1fr}.actions{position:sticky;bottom:0;background:#fff;padding:10px 0 0}.actions button{flex:1}}
 </style>
