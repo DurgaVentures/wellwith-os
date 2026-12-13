@@ -25,7 +25,19 @@
   let notice = $state('');
   let savedCount = $state(0);
 
-  const activeExhibitions = $derived(exhibitions.filter(e => e.status === 'active'));
+  const localDateKey = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  };
+  const eventIsInDateRange = (event: ExhibitionEvent) => !!event.startDate && !!event.endDate && localDateKey() >= event.startDate && localDateKey() <= event.endDate;
+  const eventDisplayStatus = (event: ExhibitionEvent) => {
+    const today = localDateKey();
+    if (event.startDate && today < event.startDate) return 'Upcoming';
+    if (event.endDate && today > event.endDate) return event.status === 'closed' ? 'Closed' : 'Completed';
+    return event.status === 'active' ? 'Active' : 'Closed';
+  };
+  // An event is available for capture/POS only when enabled and within its dates.
+  const activeExhibitions = $derived(exhibitions.filter(e => e.status === 'active' && eventIsInDateRange(e)));
   const selectedExhibition = $derived(activeExhibitions.find(e => e.id === selectedEventId) ?? (activeExhibitions.length === 1 ? activeExhibitions[0] : null));
   const canManageExhibitions = $derived(['super_admin', 'owner', 'manager'].includes(profileRole));
   const digits = (value: string) => value.replace(/\D/g, '');
@@ -223,7 +235,7 @@
     <section class="panel setup-panel"><div class="section-head"><div><p class="eyebrow">MANAGER / SUPER ADMIN</p><h2>Exhibition Setup</h2><p class="muted">Configure event details before the exhibition begins.</p></div></div>
       <div class="form-grid setup-grid"><label class="wide">Exhibition name *<input bind:value={eventForm.eventName} placeholder="e.g. Bengaluru Cake Show 2026"/></label><label>Venue *<input bind:value={eventForm.venue} placeholder="e.g. Palace Grounds"/></label><label>City *<input bind:value={eventForm.city} placeholder="Bengaluru"/></label><label>State<input bind:value={eventForm.state} placeholder="Karnataka"/></label><label>Venue PIN code<input bind:value={eventForm.pincode} maxlength="6" inputmode="numeric" placeholder="6-digit PIN"/></label><label>Start date *<input type="date" bind:value={eventForm.startDate}/></label><label>End date *<input type="date" bind:value={eventForm.endDate}/></label></div>
       <div class="actions setup-actions"><button class="primary" onclick={createExhibition} disabled={eventSaving}>{eventSaving ? 'Saving…' : 'Create & activate exhibition'}</button></div>
-      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={event.status === 'active'} class:closed-status={event.status !== 'active'}>{event.isPosConfig ? 'Active in POS settings' : event.status}</span>{#if event.isPosConfig}<button class="secondary compact" onclick={importCurrentPosExhibition} disabled={eventSaving}>{eventSaving ? 'Adding…' : 'Add to management'}</button>{:else if event.status === 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'closed')}>Close</button>{:else}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
+      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={eventDisplayStatus(event) === 'Active'} class:closed-status={eventDisplayStatus(event) === 'Closed' || eventDisplayStatus(event) === 'Completed'}>{event.isPosConfig ? 'Active in POS settings' : eventDisplayStatus(event)}</span>{#if event.isPosConfig}<button class="secondary compact" onclick={importCurrentPosExhibition} disabled={eventSaving}>{eventSaving ? 'Adding…' : 'Add to management'}</button>{:else if eventDisplayStatus(event) === 'Upcoming' && event.status !== 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Enable for start date</button>{:else if eventDisplayStatus(event) === 'Active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'closed')}>Close</button>{:else if eventDisplayStatus(event) === 'Closed' && eventIsInDateRange(event)}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
     </section>
   {/if}
   <div class="active-event-bar"><div><p class="eyebrow">CURRENT EVENT</p><strong>{selectedExhibition ? selectedExhibition.eventName : 'No active exhibition selected'}</strong><small>{selectedExhibition ? `${selectedExhibition.venue}, ${selectedExhibition.city} · ${selectedExhibition.startDate} to ${selectedExhibition.endDate}` : 'Ask Super Admin or Manager to configure and activate an exhibition.'}</small></div>{#if activeExhibitions.length > 1}<label>Select exhibition<select bind:value={selectedEventId}><option value="">Choose active exhibition</option>{#each activeExhibitions as event (event.id)}<option value={event.id}>{event.eventName} — {event.city}</option>{/each}</select></label>{/if}</div>
