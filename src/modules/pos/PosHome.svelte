@@ -5,7 +5,7 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    collection, doc, getDoc, getDocs, query, where, runTransaction, setDoc,
+    addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, where, runTransaction, setDoc,
     serverTimestamp, Timestamp, type DocumentReference
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
@@ -35,6 +35,10 @@
   let customers = $state<Customer[]>([]);
   let crmLeads = $state<CrmLeadOption[]>([]);
   let cart = $state<CartLine[]>([]);
+  type HeldBill = { id: string; channel: Channel; customerName: string; customerMobile: string; createdBy: string; createdByName: string; createdAt?: any; cart: Array<{ productId: string; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' }> };
+  let heldBills = $state<HeldBill[]>([]);
+  let holdingBill = $state(false);
+  let resumingHeldBillId = $state('');
   let queryText = $state('');
   let cameraScannerOpen = $state(false);
   let cameraScannerError = $state('');
@@ -1205,6 +1209,55 @@ authorized = true;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to load POS data.';
     } finally { loading = false; }
+  }
+
+  async function refreshHeldBills() {
+    if (!db || !authorized) return;
+    try {
+      const snap = await getDocs(query(collection(db, 'posHeldBills'), where('status', '==', 'held')));
+      heldBills = snap.docs.map(d => ({ id: d.id, ...d.data() } as HeldBill)).sort((a,b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to load held bills.'; }
+  }
+  async function holdCurrentBill() {
+    if (!db || !auth?.currentUser || !authorized || !cart.length || editingExistingInvoice || holdingBill) return;
+    holdingBill = true; error = ''; notice = '';
+    try {
+      const user = auth.currentUser;
+      const profile = await getDoc(doc(db, 'users', user.uid));
+      const name = String(profile.data()?.displayName ?? profile.data()?.name ?? profile.data()?.employeeName ?? user.displayName ?? 'POS staff');
+      await addDoc(collection(db, 'posHeldBills'), { status: 'held', channel, customerName: customerName.trim(), customerMobile: customerMobile.trim(), customerId: selectedCustomerId || '', walkInSale, shippingAddress, shippingCity, shippingState, shippingPincode, shippingPostOffice, cart: cart.map(row => ({ productId: row.product.id, qty: row.qty, masterPrice: row.masterPrice, unitPrice: row.unitPrice, isFree: row.isFree === true, saleUnit: row.saleUnit })), createdBy: user.uid, createdByName: name, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: user.uid });
+      cart = []; customerName = ''; customerMobile = ''; customerAlternateMobile = ''; customerSearch = ''; selectedCustomerId = ''; selectedCrmLeadId = ''; walkInSale = false; shippingAddress = ''; shippingCity = ''; shippingState = ''; shippingPincode = ''; shippingPostOffice = '';
+      await refreshHeldBills(); notice = 'Bill held. No invoice number was used and no stock was deducted.';
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to hold bill.'; } finally { holdingBill = false; }
+  }
+  async function resumeHeldBill(held: HeldBill) {
+    if (!db || !auth?.currentUser || !authorized || resumingHeldBillId) return;
+    if (cart.length) { error = 'Hold or clear the current bill before resuming another bill.'; return; }
+    resumingHeldBillId = held.id; error = '';
+    try {
+      const snap = await getDoc(doc(db, 'posHeldBills', held.id));
+      if (!snap.exists() || snap.data().status !== 'held') throw new Error('This held bill is no longer available. Refresh the list.');
+      const data = snap.data();
+      const restored: CartLine[] = (Array.isArray(data.cart) ? data.cart : []).map((line: any) => {
+        const product = products.find(p => p.id === String(line.productId));
+        if (!product || product.status !== 'active') throw new Error('A product in this bill is no longer active.');
+        const saleUnit = line.saleUnit === 'piece' ? 'piece' : 'pack';
+        const qty = Number(line.qty), unitPrice = Number(line.unitPrice), masterPrice = Number(line.masterPrice);
+        if (!Number.isInteger(qty) || qty <= 0 || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(masterPrice)) throw new Error('A saved bill line is invalid.');
+        if (saleUnit === 'piece' && (!Number.isInteger(product.piecesPerPack) || product.piecesPerPack < 2)) throw new Error(product.name + ' no longer supports piece billing.');
+        return { product, qty, masterPrice, unitPrice, isFree: line.isFree === true, saleUnit };
+      });
+      if (!restored.length) throw new Error('This held bill contains no products.');
+      for (const row of restored) if (row.qty * stockFactor(row) > availableFor(row.product.id) + 0.0000001) throw new Error('Insufficient current stock for ' + row.product.name + '. Refresh inventory before resuming.');
+      channel = data.channel; cart = restored; customerName = String(data.customerName ?? ''); customerMobile = String(data.customerMobile ?? ''); selectedCustomerId = String(data.customerId ?? ''); selectedCrmLeadId = ''; walkInSale = data.walkInSale === true; shippingAddress = String(data.shippingAddress ?? ''); shippingCity = String(data.shippingCity ?? ''); shippingState = String(data.shippingState ?? ''); shippingPincode = String(data.shippingPincode ?? ''); shippingPostOffice = String(data.shippingPostOffice ?? '');
+      await deleteDoc(doc(db, 'posHeldBills', held.id)); heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Bill resumed. Review customer details and prices before checkout.';
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to resume held bill.'; } finally { resumingHeldBillId = ''; }
+  }
+  async function discardHeldBill(held: HeldBill) {
+    if (!db || !auth?.currentUser || !authorized) return;
+    if (!confirm('Discard this held bill? No invoice or stock movement will be created.')) return;
+    try { await deleteDoc(doc(db, 'posHeldBills', held.id)); heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Held bill discarded.'; }
+    catch (e) { error = e instanceof Error ? e.message : 'Unable to discard held bill.'; }
   }
 
   function chooseCustomer(customer: Customer) {
