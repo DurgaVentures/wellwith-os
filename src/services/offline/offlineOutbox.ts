@@ -53,6 +53,23 @@ function openOfflineDb(): Promise<IDBDatabase> {
   }
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains('exhibitionSnapshots')) {
+        database.createObjectStore('exhibitionSnapshots', { keyPath: 'id' });
+      }
+      if (!database.objectStoreNames.contains('metadata')) {
+        database.createObjectStore('metadata', { keyPath: 'key' });
+      }
+      if (!database.objectStoreNames.contains(RESERVATIONS_STORE)) {
+        database.createObjectStore(RESERVATIONS_STORE, { keyPath: 'id' });
+      }
+      if (!database.objectStoreNames.contains(SALES_STORE)) {
+        const sales = database.createObjectStore(SALES_STORE, { keyPath: 'id' });
+        sales.createIndex('byStatus', 'status', { unique: false });
+        sales.createIndex('byEventDevice', ['eventId', 'deviceId'], { unique: false });
+      }
+    };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error('Unable to open offline storage.'));
     request.onblocked = () => reject(new Error('Offline storage upgrade is blocked. Close other WELLWITH OS tabs and retry.'));
@@ -130,7 +147,7 @@ export async function saveOfflineDeviceReservation(reservation: OfflineDeviceRes
   const database = await openOfflineDb();
   try {
     const transaction = database.transaction(RESERVATIONS_STORE, 'readwrite');
-    transaction.objectStore(RESERVATIONS_STORE).put(reservation);
+    transaction.objectStore(RESERVATIONS_STORE).add(reservation);
     await new Promise<void>((resolve, reject) => {
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error ?? new Error('Unable to save the device reservation.'));
