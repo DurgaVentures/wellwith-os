@@ -59,9 +59,11 @@ export type OfflineExhibitionSnapshot = {
 };
 
 const DB_NAME = 'wellwith-os-offline';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const SNAPSHOTS_STORE = 'exhibitionSnapshots';
 const META_STORE = 'metadata';
+const RESERVATIONS_STORE = 'offlineReservations';
+const OFFLINE_SALES_STORE = 'offlineSales';
 
 function openOfflineDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === 'undefined') {
@@ -77,6 +79,14 @@ function openOfflineDb(): Promise<IDBDatabase> {
       }
       if (!database.objectStoreNames.contains(META_STORE)) {
         database.createObjectStore(META_STORE, { keyPath: 'key' });
+      }
+      if (!database.objectStoreNames.contains(RESERVATIONS_STORE)) {
+        database.createObjectStore(RESERVATIONS_STORE, { keyPath: 'id' });
+      }
+      if (!database.objectStoreNames.contains(OFFLINE_SALES_STORE)) {
+        const sales = database.createObjectStore(OFFLINE_SALES_STORE, { keyPath: 'id' });
+        sales.createIndex('byStatus', 'status', { unique: false });
+        sales.createIndex('byEventDevice', ['eventId', 'deviceId'], { unique: false });
       }
     };
     request.onsuccess = () => resolve(request.result);
