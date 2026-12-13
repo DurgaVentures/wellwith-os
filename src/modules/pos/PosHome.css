@@ -1305,3 +1305,18 @@
     padding: 0 8px;
   }
 }
+
+/* Held bills are surfaced outside the desktop cart on narrow screens. */
+.pos-home-module .mobile-held-bills-panel{display:none}
+.pos-home-module .held-bills-panel,.pos-home-module .mobile-held-bills-panel{border:1px solid #dfe8df;border-radius:10px;background:#f8fbf8;padding:12px;margin-bottom:12px}
+.pos-home-module .held-bills-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;font-size:12px;color:#254332}
+.pos-home-module .held-bills-heading span,.pos-home-module .held-bills-panel>small,.pos-home-module .mobile-held-bills-panel>small{font-size:10px;color:#718176}
+.pos-home-module .held-bill-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-top:1px solid #e8eee8}
+.pos-home-module .held-bill-row>div:first-child{min-width:0}
+.pos-home-module .held-bill-row strong,.pos-home-module .held-bill-row small{display:block}
+.pos-home-module .held-bill-row strong{font-size:11px;color:#203027}
+.pos-home-module .held-bill-row small{font-size:9px;color:#718176;margin-top:3px}
+.pos-home-module .held-bill-actions{display:flex;gap:6px;flex:0 0 auto}
+.pos-home-module .held-bill-actions button{border:1px solid #b9cdbc;border-radius:6px;background:#fff;color:#315d45;padding:7px 9px;font-size:10px;font-weight:700}
+.pos-home-module .held-bill-actions .held-bill-discard{color:#a43e2e;border-color:#ead0ca}
+@media(max-width:760px){.pos-home-module .mobile-held-bills-panel{display:block}}
