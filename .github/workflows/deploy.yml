@@ -43,6 +43,9 @@ jobs:
       - name: Test inventory movement quantity validation
         run: npm run test:inventory
 
+      - name: Test offline exhibition stock allocation
+        run: npm run test:offline
+
       - name: Test SKU sales intelligence calculations
         run: npm run test:inventory-sales
 
