@@ -176,11 +176,12 @@
         updatedAt: serverTimestamp(), updatedBy: uid
       });
       const closedName = closingEvent.eventName;
+      const closedId = closingEvent.id;
       closingEvent = null;
       closingRows = [];
       closingRemarks = '';
       closingReturnedConfirmed = false;
-      if (selectedEventId === closingEvent?.id) selectedEventId = '';
+      if (selectedEventId === closedId) selectedEventId = '';
       await load();
       notice = `${closedName} closed. Remaining exhibition stock quantities were recorded.`;
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to close exhibition. Stock reconciliation was not saved.'; }
