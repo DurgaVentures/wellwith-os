@@ -1325,3 +1325,8 @@
 .pos-home-module .product-info-add{cursor:pointer;border-radius:7px;padding:4px;margin:-4px;touch-action:manipulation}
 .pos-home-module .product-info-add:focus-visible{outline:2px solid #26764b;outline-offset:3px}
 .pos-home-module .product-info-add[aria-disabled="true"]{cursor:not-allowed;opacity:.55}
+
+/* Offline exhibition preparation is explicit and scoped to the active event. */
+.pos-home-module .pos-offline-prepare-btn{border:1px solid #315d45;border-radius:8px;background:#315d45;color:#fff;padding:8px 11px;font:inherit;font-size:11px;font-weight:700;white-space:nowrap}
+.pos-home-module .pos-offline-prepare-btn:disabled{opacity:.55;cursor:wait}
+.pos-home-module .offline-prepared-note{background:#f3f7f2;border:1px solid #d9e6da;color:#315d45;font-size:11px}
