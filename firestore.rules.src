@@ -677,7 +677,8 @@ service cloud.firestore {
         && request.resource.data.get('dailySalesTarget', 0) >= 0
         && request.resource.data.get('dailySalesTarget', 0) <= 100000000
         && (request.resource.data.status != 'closed'
-          || (resource.data.status == 'active'
+          || ((resource.data.status == 'active'
+              || (resource.data.status == 'closed' && !('stockReconciliation' in resource.data)))
             && request.resource.data.stockReconciliation is map
             && request.resource.data.stockReconciliation.status == 'completed'
             && request.resource.data.stockReconciliation.returnedToStore == true
