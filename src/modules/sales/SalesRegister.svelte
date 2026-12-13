@@ -382,7 +382,6 @@
       if (preview.opener && !preview.opener.closed) { preview.close(); preview.opener.focus(); }
       else preview.history.back();
     });
-    let forcePdfDownload = false;
     const buildBillPdf = () => {
       // Vector/text PDF: no SVG foreignObject or canvas dependency (iOS Safari safe). // Validation trigger.
       const ascii = (value: unknown) => String(value ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '?');
@@ -496,8 +495,8 @@
           await shareNavigator.share({ files: [file], title: 'Bill ' + sale.invoiceNo, text: message });
           status.textContent = 'Invoice PDF shared. Select WhatsApp in the share sheet, then send it to the customer.';
         } else {
-          downloadBillPdf(blob);
           preview.open(whatsappUrl, '_blank', 'noopener');
+          downloadBillPdf(blob);
           status.textContent = 'PDF downloaded. WhatsApp opened; attach the downloaded PDF before sending.';
         }
       } catch (e) {
@@ -505,8 +504,8 @@
           status.textContent = 'Sharing cancelled. The invoice was not sent.';
         } else {
           try {
-            downloadBillPdf(buildBillPdf());
             preview.open(whatsappUrl, '_blank', 'noopener');
+            downloadBillPdf(buildBillPdf());
             status.textContent = 'PDF downloaded. Attach it in the WhatsApp chat before sending.';
           } catch (fallbackError) {
             status.textContent = fallbackError instanceof Error ? fallbackError.message : 'Unable to prepare the invoice PDF.';
