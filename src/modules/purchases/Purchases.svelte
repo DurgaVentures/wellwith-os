@@ -63,7 +63,6 @@
   let grnReceivedDate = $state(today);
   let grnLineDrafts = $state<Record<string,{batchNo:string;mfgDate:string;expiryDate:string;quantity:number;note:string}>>({});
   const selectedGrnInvoice = $derived(invoices.find((inv:PurchaseInvoice)=>inv.id===selectedGrnInvoiceId)??null);
-  const selectedGrnLines = $derived(lineRows.filter((row:LineRow)=>grnSelectedKeys.includes(row.key)&&row.invoice.id===selectedGrnInvoiceId));
 
   const manualSupplier = $derived(suppliers.find((s:Supplier)=>s.id===manualSupplierId)??null);
   const manualTaxableTotal = $derived(manualLines.reduce((n:number,l:ManualInvoiceLine)=>n+Number(l.quantity||0)*Number(l.unitCost||0),0));
@@ -87,6 +86,7 @@
     return rows;
   }, [] as LineRow[]));
   const selectedGrnInvoiceLines = $derived(selectedGrnInvoice ? lineRows.filter((r:LineRow)=>r.invoice.id===selectedGrnInvoice.id) : []);
+  const selectedGrnLines = $derived(lineRows.filter((row:LineRow)=>grnSelectedKeys.includes(row.key)&&row.invoice.id===selectedGrnInvoiceId));
   const searchFiltered = $derived(lineRows.filter((row:LineRow)=>{
     const text=`${row.invoice.purchaseNo} ${row.invoice.supplierInvoiceNo} ${row.invoice.supplierName} ${row.item.productName??''} ${row.item.sku??''}`.toLowerCase();
     const matches=!search.trim()||text.includes(search.trim().toLowerCase());
