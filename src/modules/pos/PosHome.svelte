@@ -1116,6 +1116,7 @@
       isTelecaller = profile.data().role === 'telecaller';
 if (isTelecaller) channel = 'online';
 authorized = true;
+      void refreshHeldBills();
 
       const canLoadCrmLeads = canAccessModule(profile.data().role, 'crm');
       const leadQuery = !canLoadCrmLeads ? null : isTelecaller
@@ -2292,6 +2293,24 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div><h2>{editingExistingInvoice ? 'Revised invoice' : 'Current bill'}</h2><p>{channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? 'Exhibition sale · ' + ((invoiceEditExhibition ?? activeExhibition)?.name ?? '') : 'Online / D2C sale'}</p></div>
       <span class="tag">{cartUnits} units</span>
     </div>
+    {#if !editingExistingInvoice}
+      <div class="held-bills-panel">
+        <div class="held-bills-heading"><strong>Held bills</strong><span>{heldBills.length} waiting</span></div>
+        {#if heldBills.length === 0}
+          <small>No bills on hold.</small>
+        {:else}
+          {#each heldBills as held (held.id)}
+            <div class="held-bill-row">
+              <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
+              <div class="held-bill-actions">
+                <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
+                <button type="button" class="held-bill-discard" onclick={() => discardHeldBill(held)} disabled={!!resumingHeldBillId}>×</button>
+              </div>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    {/if}
     {#if cart.length === 0}
       <div class="cart-empty">Add products to begin a bill.</div>
     {:else}
@@ -2341,6 +2360,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {/each}
     {/if}
     {#if cart.length > 0}
+      {#if !editingExistingInvoice}<button type="button" class="hold-bill-button" onclick={holdCurrentBill} disabled={holdingBill || saving || !authorized}>{holdingBill ? 'Holding bill…' : 'Ⅱ Hold this bill'}</button>{/if}
       <div class="cart-adjustments">
         <div class="cart-total"><span>{editingExistingInvoice ? 'Revised invoice total · GST inclusive' : 'Bill total · GST inclusive'}</span><strong>{money(subtotal)}</strong></div>
         <div class="cart-tax-row"><span>GST included in total</span><strong>{money(includedGst)}</strong></div>
@@ -2588,6 +2608,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 
 
 <style>
+  .held-bills-panel{margin:0 0 14px;padding:12px;border:1px solid #dce8df;border-radius:13px;background:#f7faf7}.held-bills-heading{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;color:#244c34}.held-bills-heading span,.held-bills-panel small{color:#6e7c72;font-size:11px}.held-bill-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid #e4ece5}.held-bill-row>div:first-child{display:grid;gap:3px;min-width:0}.held-bill-row strong{font-size:12px}.held-bill-row small{overflow-wrap:anywhere}.held-bill-actions{display:flex;gap:5px;flex-shrink:0}.held-bill-actions button,.hold-bill-button{border:1px solid #cbdccf;border-radius:8px;background:#fff;color:#176b3d;padding:8px 11px;font-size:12px;font-weight:750}.held-bill-actions .held-bill-discard{color:#a33;border-color:#ead5d5}.hold-bill-button{width:100%;margin:8px 0 12px;background:#eff7f0}.held-bill-actions button:disabled,.hold-bill-button:disabled{opacity:.55}
   .pos-invoice-meta {
     display: grid !important;
     grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr);
