@@ -86,6 +86,7 @@
     });
     return rows;
   }, [] as LineRow[]));
+  const selectedGrnInvoiceLines = $derived(selectedGrnInvoice ? lineRows.filter((r:LineRow)=>r.invoice.id===selectedGrnInvoice.id) : []);
   const searchFiltered = $derived(lineRows.filter((row:LineRow)=>{
     const text=`${row.invoice.purchaseNo} ${row.invoice.supplierInvoiceNo} ${row.invoice.supplierName} ${row.item.productName??''} ${row.item.sku??''}`.toLowerCase();
     const matches=!search.trim()||text.includes(search.trim().toLowerCase());
@@ -129,7 +130,6 @@
   const selectedLine = $derived(lineRows.find((r:LineRow)=>r.key===selectedKey)??null);
   const selectedInvoice = $derived(invoices.find((inv:PurchaseInvoice)=>inv.id===selectedInvoiceId)??null);
   const selectedInvoiceLines = $derived(selectedInvoice ? lineRows.filter((r:LineRow)=>r.invoice.id===selectedInvoice.id) : []);
-  const selectedGrnInvoiceLines = $derived(selectedGrnInvoice ? lineRows.filter((r:LineRow)=>r.invoice.id===selectedGrnInvoice.id) : []);
   const poLinkedLines = $derived(lineRows.filter((r:LineRow)=>Boolean(r.poId)));
   const poDeliveryVarianceLines = $derived(poLinkedLines.filter((r:LineRow)=>r.delivered!==r.ordered));
   const goodsReceiptVarianceLines = $derived(poLinkedLines.filter((r:LineRow)=>r.received!==r.delivered));
