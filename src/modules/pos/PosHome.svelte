@@ -228,11 +228,11 @@
       offlineQueueError = 'Check product quantities and prices before queueing.';
       return;
     }
-    if (!/\\d{4}-\\d{2}-\\d{2}/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) {
       offlineQueueError = 'Select a valid sale date before queueing.';
       return;
     }
-    if (customerMobile.trim() && !/^[0-9+\\-\\s]{8,15}$/.test(customerMobile.trim())) {
+    if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) {
       offlineQueueError = 'Enter a valid customer mobile number or leave it blank.';
       return;
     }
@@ -240,7 +240,7 @@
       offlineQueueError = 'Select a valid credit due date.';
       return;
     }
-    if (channel === 'online' && (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\\d{6}$/.test(shippingPincode) || !shippingPostOffice.trim() || !resolveStateCode(shippingState))) {
+    if (channel === 'online' && (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\d{6}$/.test(shippingPincode) || !shippingPostOffice.trim() || !resolveStateCode(shippingState))) {
       offlineQueueError = 'Complete and validate the online recipient and delivery address before queueing.';
       return;
     }
