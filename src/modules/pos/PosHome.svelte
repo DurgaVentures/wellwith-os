@@ -2294,7 +2294,13 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             {:else}
               <div class="product-thumb product-placeholder">W</div>
             {/if}
-            <div class="product-info"><strong>{product.name}</strong><small>{product.sku} · {product.piecesPerPack > 1 ? Math.floor(availableFor(product.id) * product.piecesPerPack) + ' pieces / ' + availableFor(product.id) + ' packs' : availableFor(product.id) + ' ' + product.unit} available</small></div>
+            <div class="product-info product-info-add" role="button" tabindex="0"
+              aria-label={'Add ' + product.name + ' to current bill'}
+              aria-disabled={(editingExistingInvoice && invoiceEditPaid) || availableFor(product.id) <= lineQty(product.id) || priceFor(product) <= 0}
+              onclick={() => { if (!(editingExistingInvoice && invoiceEditPaid) && availableFor(product.id) > lineQty(product.id) && priceFor(product) > 0) addProduct(product); }}
+              onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!(editingExistingInvoice && invoiceEditPaid) && availableFor(product.id) > lineQty(product.id) && priceFor(product) > 0) addProduct(product); } }}>
+              <strong>{product.name}</strong><small>{product.sku} · {product.piecesPerPack > 1 ? Math.floor(availableFor(product.id) * product.piecesPerPack) + ' pieces / ' + availableFor(product.id) + ' packs' : availableFor(product.id) + ' ' + product.unit} available</small>
+            </div>
             <div class="product-price">{money(priceFor(product))}</div>
             <button class="add-symbol" onclick={() => addProduct(product)} disabled={(editingExistingInvoice && invoiceEditPaid) || availableFor(product.id) <= lineQty(product.id) || priceFor(product) <= 0}>+</button>
             {#if product.piecesPerPack > 1 && product.piecePrice > 0}<button class="piece-add-button" onclick={() => addProduct(product, 'piece')} disabled={(editingExistingInvoice && invoiceEditPaid) || availableFor(product.id) <= 0}>+ 1 pc · {money(product.piecePrice)}</button>{/if}
