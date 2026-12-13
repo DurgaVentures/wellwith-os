@@ -1,6 +1,6 @@
 # WELLWITH POS — Simple Offline Order Queue
 
-Status: implementation foundation added; POS checkout integration and end-to-end sync validation remain required. Offline billing is not yet enabled.
+Status: POS queue capture and an automatic Firestore sync path are implemented on the draft branch. Build/CI validation and real-device offline/reconnect verification are still required before production deployment.
 
 ## Intended user experience
 
@@ -16,7 +16,7 @@ Status: implementation foundation added; POS checkout integration and end-to-end
 - Queue IDs are generated locally and are stable across retries.
 - Do not allocate final invoice numbers while offline. The server assigns the next invoice number in the existing Firestore transaction when it accepts the queued order.
 - The offline queue entry is a provisional order, not a final GST invoice.
-- The server transaction must use the queue ID as an idempotency key. If the response is lost after commit, a retry must find the already-created sale and return its invoice number without deducting stock again.
+- The existing POS Firestore transaction uses a deterministic sale document ID derived from the queue ID. It checks for that sale before allocating an invoice number or reading/writing stock, so an ambiguous commit retry returns the existing invoice without a second deduction.
 - Stock is validated against live Firestore quantities at sync time. If stock is no longer sufficient, the order remains blocked for staff review rather than creating a negative stock balance.
 - Cash may be recorded as locally reported. UPI/card payments must not be marked server-confirmed unless the payment evidence can be verified.
 
@@ -29,17 +29,14 @@ Status: implementation foundation added; POS checkout integration and end-to-end
 - retryable versus business-conflict handling;
 - a sequential sync runner that accepts the POS server-sync callback.
 
-The shared offline IndexedDB schema version is now 3. Existing exhibition snapshot and outbox stores are preserved.
+The shared offline IndexedDB schema version is 3. Existing exhibition snapshot and outbox stores are preserved. POS starts FIFO sync after the Firestore connectivity probe confirms recovery, after auth/data initialization, and when the app returns to the foreground. Sync runs under the original creating staff UID and restores the active bill state after each queued order.
 
-## Remaining implementation work
+## Remaining validation work
 
-1. Add a POS **Queue order** action when Firestore is unreachable. Persist the complete immutable checkout snapshot (channel, event, cart lines/prices, customer/shipping details, payment details, staff UID and sale date).
-2. Add a pending queue count/list in POS and make queued orders visible after app restart.
-3. Implement the sync callback using the existing POS sale transaction, preserving customer, CRM, GST, FEFO and invoice-sequence rules.
-4. Use a deterministic sale document ID derived from the queue ID. Check for an existing sale inside the transaction before allocating an invoice number or touching stock.
-5. Start sync on app load, connectivity recovery and foreground/resume; retry transient failures with backoff. Do not depend on iOS Background Sync.
-6. Add emulator tests for duplicate retry after an ambiguous timeout, concurrent queue sync, insufficient stock, staff authorization, invoice sequencing and atomic stock deduction.
-7. Test real devices in airplane mode and after reconnect. Confirm queued orders survive app restarts and never create duplicate invoices or stock deductions.
+1. Run the pull-request build and existing test suite; the latest commit currently has no reported CI status.
+2. Add focused automated tests for queue persistence, FIFO retry, duplicate retry after an ambiguous commit, insufficient stock, staff authorization, invoice sequencing and atomic stock deduction.
+3. Test on the actual POS device in airplane mode, restore connectivity, restart the app, and verify that each order receives exactly one invoice and one stock deduction.
+4. Confirm the original staff account is signed in when syncing. Orders created by another staff UID remain pending until that account signs in.
 
 ## Deliberately removed from the initial scope
 
