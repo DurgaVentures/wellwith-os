@@ -17,12 +17,18 @@ test('plans non-overlapping invoice ranges and independent device stock allocati
   assert.deepEqual(plan.devices.map(device => [device.firstSequenceNumber, device.lastSequenceNumber]), [[121, 170], [171, 210]]);
   assert.equal(plan.firstSequenceNumber, 121);
   assert.equal(plan.lastSequenceNumber, 210);
-  const used = new Map();
+  const usedByBatch = new Map();
   for (const device of plan.devices) {
+    const seenInDevice = new Set();
     for (const batch of device.batches) {
-      assert.equal(used.has(batch.batchId + ':' + device.deviceId), false);
-      used.set(batch.batchId + ':' + device.deviceId, batch.allocatedQty);
+      assert.equal(seenInDevice.has(batch.batchId), false, 'a batch appears only once per device');
+      seenInDevice.add(batch.batchId);
+      usedByBatch.set(batch.batchId, (usedByBatch.get(batch.batchId) ?? 0) + batch.allocatedQty);
     }
+  }
+  for (const [batchId, allocated] of usedByBatch) {
+    const source = stockBatches.find(batch => batch.batchId === batchId);
+    assert.ok(allocated <= source.remainingQty, 'combined terminal allocations cannot exceed physical stock');
   }
   assert.equal(plan.devices[0].batches.reduce((sum, batch) => sum + batch.allocatedQty, 0), 14);
   assert.equal(plan.devices[1].batches.reduce((sum, batch) => sum + batch.allocatedQty, 0), 18);
