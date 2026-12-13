@@ -11,6 +11,7 @@
   import { auth, db } from '../../services/firebase/client';
   import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
+  import { getOfflineExhibitionSnapshot, saveOfflineExhibitionSnapshot } from '../../services/offline/exhibitionCache';
 
   type Product = {
     id: string; sku: string; name: string; category: string; subcategory: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
@@ -99,6 +100,9 @@
   let nextInvoicePreview = $state('');
   let invoicePreviewLoading = $state(false);
   let invoicePreviewError = $state('');
+  let offlinePreparing = $state(false);
+  let offlinePreparedAt = $state('');
+  let offlinePreparationError = $state('');
   type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
   let activeExhibition = $state<ActiveExhibition | null>(null);
   let exhibitionSelectionError = $state('');
@@ -182,6 +186,79 @@
       if (selectedChannel === channel) invoicePreviewLoading = false;
     }
   }
+  async function loadOfflinePreparationStatus() {
+    try {
+      const snapshot = await getOfflineExhibitionSnapshot();
+      offlinePreparedAt = snapshot?.preparedAt ?? '';
+    } catch {
+      offlinePreparedAt = '';
+    }
+  }
+
+  async function prepareOfflineExhibition() {
+    if (offlinePreparing) return;
+    if (!db || !auth?.currentUser || !authorized) {
+      offlinePreparationError = 'Sign in with an active staff account before preparing this device.';
+      return;
+    }
+    if (!navigator.onLine) {
+      offlinePreparationError = 'Connect to the internet before preparing offline exhibition data.';
+      return;
+    }
+    if (!activeExhibition || exhibitionSelectionError) {
+      offlinePreparationError = exhibitionSelectionError || 'There is no single active exhibition to prepare.';
+      return;
+    }
+    if (!products.length) {
+      offlinePreparationError = 'The product catalogue is empty. Refresh POS data and try again.';
+      return;
+    }
+
+    offlinePreparing = true;
+    offlinePreparationError = '';
+    error = '';
+    try {
+      const financialYear = currentInvoiceFinancialYear();
+      const sequenceId = `exhibition_${financialYear.replace('-', '_')}`;
+      const sequenceSnap = await getDoc(doc(db, 'invoiceSequences', sequenceId));
+      const invoiceSequenceLastNumber = sequenceSnap.exists()
+        ? Number(sequenceSnap.data().lastNumber ?? 0)
+        : 0;
+      if (!Number.isSafeInteger(invoiceSequenceLastNumber) || invoiceSequenceLastNumber < 0) {
+        throw new Error('The exhibition invoice sequence is invalid. Ask Super Admin to review it.');
+      }
+
+      const snapshot = await saveOfflineExhibitionSnapshot({
+        preparedAt: new Date().toISOString(),
+        preparedByUid: auth.currentUser.uid,
+        event: {
+          id: String(activeExhibition.id ?? ''),
+          name: activeExhibition.name,
+          venue: activeExhibition.venue,
+          city: activeExhibition.city,
+          state: activeExhibition.state,
+          pincode: activeExhibition.pincode,
+          startDate: activeExhibition.startDate,
+          endDate: activeExhibition.endDate
+        },
+        products: products.map(({ purchaseCost: _purchaseCost, ...product }) => product),
+        batches: batches.map(batch => ({ ...batch })),
+        invoicePrefixes: { ...invoicePrefixes },
+        paymentMethods: [...paymentMethods],
+        defaultPaymentMode: paymentMode,
+        financialYear,
+        sequenceId,
+        invoiceSequenceLastNumber
+      });
+      offlinePreparedAt = snapshot.preparedAt;
+      notice = `Offline preparation saved on this device for ${snapshot.event.name}. This is a data backup only; offline billing and invoice reservation are not enabled yet.`;
+    } catch (e) {
+      offlinePreparationError = e instanceof Error ? e.message : 'Unable to prepare offline exhibition data.';
+    } finally {
+      offlinePreparing = false;
+    }
+  }
+
   const channelPaymentMethods = $derived(channel === 'online' ? [...paymentMethods.filter(m => m.toLowerCase() !== 'cod'), 'COD'] : paymentMethods.filter(m => m.toLowerCase() !== 'cod'));
 
   const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
@@ -1207,6 +1284,7 @@ authorized = true;
           email:String(v.email ?? ''), customerType:String(v.customerType ?? 'online'), source:String(v.source ?? ''), interest:String(v.interest ?? ''),
           address:String(v.address ?? ''), city:String(v.city ?? ''), state:String(v.state ?? ''), pincode:String(v.pincode ?? ''), postOffice:String(v.postOffice ?? ''), stage:String(v.stage ?? 'new') };
       }).filter(l => isOpenCrmStage(l.stage) && (!isTelecaller || l.assignedToUid === currentUid));
+      void loadOfflinePreparationStatus();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to load POS data.';
     } finally { loading = false; }
@@ -2088,11 +2166,17 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 <div class="pos-page">
   <div class="pos-heading-row">
     <div class="pos-title"><span class="pos-title-icon">🛒</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick Billing'}</small></h1><p>{editingExistingInvoice ? 'Correct this original invoice using the standard POS workspace.' : 'Fast checkout · Live stock · Automatic FEFO deduction'}</p></div></div>
-    <div class="pos-heading-meta"><span>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</span><span>{loading ? 'Loading catalogue…' : `${products.length} active products`}</span></div>
+    <div class="pos-heading-meta"><span>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</span><span>{loading ? 'Loading catalogue…' : `${products.length} active products`}</span>
+      {#if activeExhibition && !editingExistingInvoice}
+        <button type="button" class="pos-offline-prepare-btn" onclick={prepareOfflineExhibition} disabled={offlinePreparing || loading}>{offlinePreparing ? 'Preparing…' : 'Prepare offline'}</button>
+      {/if}
+    </div>
   </div>
 
 {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
 {#if error}<div class="pos-message error">{error}</div>{/if}
+{#if offlinePreparationError}<div class="pos-message error">{offlinePreparationError}</div>{/if}
+{#if offlinePreparedAt}<div class="pos-message offline-prepared-note">Offline data saved on this device: {new Date(offlinePreparedAt).toLocaleString('en-IN')}. This does not yet enable offline billing.</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
 
 {#if editingExistingInvoice && invoiceEditSale}
