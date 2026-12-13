@@ -326,7 +326,7 @@
         const payload = order.payload as any;
         const previous = {
           channel, cart, customerName, customerMobile, customerAlternateMobile, selectedCustomerId,
-          selectedCrmLeadId, appliedCrmLeadId, appliedCrmLeadNo, appliedCrmAssignedToUid, appliedCrmAssignedToName,
+          selectedCrmLeadId, appliedCrmLeadId, appliedCrmLeadNo, appliedCrmAssignedToUid, appliedCrmAssignedToName, customerSearch,
           appliedCrmCampaignId, appliedCrmCampaignCode, appliedCrmCampaignName,
           walkInSale, shippingAddress, shippingCity, shippingState, shippingPincode, shippingPostOffice,
           paymentMode, creditDueDate, activeExhibition, exhibitionSelectionError, selectedSaleDate, paymentConfirmed,
@@ -395,6 +395,7 @@
           channel = previous.channel;
           cart = previous.cart;
           selectedCrmLeadId = previous.selectedCrmLeadId;
+          customerSearch = previous.customerSearch;
           appliedCrmLeadId = previous.appliedCrmLeadId;
           appliedCrmLeadNo = previous.appliedCrmLeadNo;
           appliedCrmAssignedToUid = previous.appliedCrmAssignedToUid;
@@ -430,6 +431,7 @@
           cardTerminalApprovalCode = previous.cardTerminalApprovalCode;
           cardTerminalLast4 = previous.cardTerminalLast4;
           splitTenders = previous.splitTenders;
+          void refreshNextInvoicePreview();
           await refreshOfflineOrderQueue();
         }
       }
@@ -2426,7 +2428,10 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       const detail = e instanceof Error ? e.message : 'Unknown Firestore error';
       const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code ?? '') : '';
       error = `Billing failed while ${billingStep}: ${detail}${code ? ` (${code})` : ''}`;
-    } finally { saving = false; }
+    } finally {
+      saving = false;
+      if (!offlineSyncQueueId && connectivityState === 'online') void syncQueuedOfflineOrders();
+    }
   }
 
   void refreshOfflineOrderQueue();
