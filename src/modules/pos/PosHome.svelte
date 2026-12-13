@@ -2511,6 +2511,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <div><span>Bill total · GST inclusive</span><strong>{money(subtotal)}</strong></div>
         <small>GST included: {money(includedGst)}</small>
       </div>
+      <label class="cart-payment-select mobile-payment-select">Sale date
+        <input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={today} />
+      </label>
       <div class="mobile-payment-section">
         <div class="cart-payment-heading">Select payment method <span>*</span></div>
         <div class="cart-payment-options mobile-payment-options" role="group" aria-label="Select payment method">
@@ -2521,7 +2524,47 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <label class="cart-payment-select mobile-payment-select">Other payment / settlement
           <select value={paymentMode} onchange={(e) => { if (e.currentTarget.value === 'Split') setSplitPayment(true); else changePaymentMode(e.currentTarget.value); }}><option value="Split">Split payment</option>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
         </label>
-        <p class="mobile-payment-hint">Payment receipt and final confirmation will be handled in the next step.</p>
+        {#if paymentMode === 'Credit'}
+          <label class="cart-payment-select mobile-payment-select">Credit due date
+            <input type="date" bind:value={creditDueDate} min={today} />
+          </label>
+        {/if}
+        {#if paymentMode === 'Split'}
+          <div class="split-payment-editor mobile-split-payment-editor">
+            <div class="split-payment-heading"><strong>Split payment allocation</strong><span>{money(splitPaidTotal)} / {money(subtotal)}</span></div>
+            {#each splitTenders as tender, i}
+              <div class="split-payment-row">
+                <label>Method
+                  <select value={tender.method} onchange={(e) => updateSplitTender(i, { method: e.currentTarget.value as SplitTender['method'], reference: '' })}>
+                    <option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Card">Card</option><option value="Bank transfer">Bank transfer</option>
+                  </select>
+                </label>
+                <label>Amount (₹)
+                  <input type="number" min="0" step="0.01" value={tender.amount} oninput={(e) => updateSplitTender(i, { amount: Number(e.currentTarget.value) })} />
+                </label>
+                {#if tender.method !== 'Cash'}
+                  <label class="split-reference">Reference (optional)
+                    <input value={tender.reference} maxlength="64" oninput={(e) => updateSplitTender(i, { reference: e.currentTarget.value })} placeholder="Transaction reference" />
+                  </label>
+                {/if}
+                {#if splitTenders.length > 2}<button type="button" class="split-remove" onclick={() => removeSplitTender(i)} aria-label="Remove payment row">×</button>{/if}
+              </div>
+            {/each}
+            <div class="split-payment-footer">
+              <button type="button" onclick={addSplitTender} disabled={splitTenders.length >= 4}>＋ Add payment method</button>
+              <strong class:split-balanced={splitIsBalanced} class:split-unbalanced={!splitIsBalanced}>{splitIsBalanced ? 'Fully allocated' : 'Difference: ' + money(subtotal - splitPaidTotal)}</strong>
+            </div>
+          </div>
+        {/if}
+        {#if !paymentIsUnpaid}
+          <label class="payment-confirm-check mobile-payment-confirm-check">
+            <input type="checkbox" bind:checked={paymentConfirmed} />
+            <span>I have received and verified the full payment of <strong>{money(subtotal)}</strong>{paymentMode === 'Split' ? ' across the selected payment methods' : paymentMode.toLowerCase() === 'card' ? ' on the physical terminal' : ' through ' + paymentMode}.</span>
+          </label>
+        {:else}
+          <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
+        {/if}
+        <p class="mobile-payment-hint">Confirming records the sale and deducts stock. No automatic payment verification is connected.</p>
         {#if error}<div class="pos-message error mobile-checkout-error">{error}</div>{/if}
       </div>
     </div>
@@ -2531,8 +2574,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           {holdingBill ? 'Holding bill…' : 'Ⅱ Hold this bill'}
         </button>
       {/if}
-      <button class="primary-button" onclick={openCheckout} disabled={saving || loading || !authorized || cart.length === 0}>
-        Review bill, sale date &amp; payment <span>· {money(subtotal)}</span>
+      <button class="primary-button" onclick={completeSale}
+        disabled={saving || loading || !authorized || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
+        {saving ? 'Saving sale…' : 'Confirm &amp; complete sale'} <span>· {money(subtotal)}</span>
       </button>
     </div>
   </section>
