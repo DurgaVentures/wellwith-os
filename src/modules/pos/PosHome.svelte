@@ -1540,13 +1540,10 @@ authorized = true;
     }
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     if (!paymentIsUnpaid && !paymentConfirmed) { error = 'Confirm that the customer payment has actually been received before completing this sale.'; return; }
-    if (paymentMode.toLowerCase() === 'card' && !cardTerminalTxnRef.trim() && !cardTerminalRrn.trim()) { error = 'Enter the Paytm EDC transaction reference or RRN from the terminal receipt before recording this card payment.'; return; }
     if (paymentMode === 'Split') {
       if (splitTenders.length < 2 || splitTenders.some(t => !Number.isFinite(Number(t.amount)) || Number(t.amount) <= 0)) { error = 'Enter a positive amount for each split payment method.'; return; }
       if (!splitIsBalanced) { error = 'Split payments must total exactly ' + money(subtotal) + '. Current allocation: ' + money(splitPaidTotal) + '.'; return; }
-      if (splitTenders.some(t => t.method === 'Card' && !t.reference.trim())) { error = 'Enter the card terminal transaction reference or RRN for each card payment.'; return; }
     }
-    if (paymentMode.toLowerCase() === 'card' && cardTerminalLast4.trim() && !/^\d{4}$/.test(cardTerminalLast4.trim())) { error = 'Enter only the last four digits of the card, or leave the field blank.'; return; }
     if (cart.some(row => row.qty <= 0 || row.unitPrice < 0 || !Number.isFinite(row.unitPrice) || (row.unitPrice === 0 && row.isFree !== true))) { error = 'Check product quantities and selling prices. Zero-price lines must be marked as free items.'; return; }
     if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) { error = 'Enter a valid customer mobile number or leave it blank.'; return; }
     if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales must be linked to a saved customer in Customer Master.'; return; }
@@ -1876,7 +1873,6 @@ authorized = true;
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
           ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
-          ...(paymentMode.toLowerCase() === 'card' ? { paymentTerminal: { provider: cardTerminalProvider, integrationStatus: 'manual_terminal_confirmation', transactionReference: cardTerminalTxnRef.trim(), rrn: cardTerminalRrn.trim(), approvalCode: cardTerminalApprovalCode.trim(), cardLast4: cardTerminalLast4.trim(), recordedAt: serverTimestamp(), recordedBy: auth!.currentUser!.uid } } : {}),
           ...(channel === 'exhibition' && activeExhibition ? { acquisitionSource: 'exhibition', exhibitionId: activeExhibition.id ?? '', exhibitionName: activeExhibition.name, exhibitionVenue: activeExhibition.venue, exhibitionCity: activeExhibition.city, exhibitionState: activeExhibition.state, exhibitionPincode: activeExhibition.pincode, exhibitionStartDate: activeExhibition.startDate, exhibitionEndDate: activeExhibition.endDate } : {}),
           paymentStatus: paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod' ? 'unpaid' : 'paid',
           paidAmount: paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod' ? 0 : subtotal,
@@ -2342,9 +2338,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
                   <label>Amount (₹)
                     <input type="number" min="0.01" step="0.01" value={tender.amount || ''} oninput={(e) => updateSplitTender(i, { amount: Number(e.currentTarget.value) })} />
                   </label>
-                  {#if tender.method === 'Card' || tender.method === 'UPI' || tender.method === 'Bank transfer'}
-                    <label class="split-reference">Reference {tender.method === 'Card' ? '*' : '(optional)'}
-                      <input value={tender.reference} maxlength="64" oninput={(e) => updateSplitTender(i, { reference: e.currentTarget.value })} placeholder={tender.method === 'Card' ? 'Terminal transaction ID / RRN' : 'Transaction reference'} />
+                  {#if tender.method === 'UPI' || tender.method === 'Bank transfer'}
+                    <label class="split-reference">Reference (optional)
+                      <input value={tender.reference} maxlength="64" oninput={(e) => updateSplitTender(i, { reference: e.currentTarget.value })} placeholder="Transaction reference" />
                     </label>
                   {/if}
                   {#if splitTenders.length > 2}<button type="button" class="split-remove" onclick={() => removeSplitTender(i)} aria-label="Remove payment row">×</button>{/if}
@@ -2354,7 +2350,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
                 <button type="button" onclick={addSplitTender} disabled={splitTenders.length >= 4}>＋ Add payment method</button>
                 <strong class:split-balanced={splitIsBalanced} class:split-unbalanced={!splitIsBalanced}>{splitIsBalanced ? 'Fully allocated' : !splitHasValidRows ? 'Enter both amounts' : 'Difference: ' + money(subtotal - splitPaidTotal)}</strong>
               </div>
-              <p class="split-payment-hint">Divide the bill between payment methods. The total must match the bill exactly. Card payments need a terminal reference or RRN.</p>
+              <p class="split-payment-hint">Divide the bill between payment methods. The total must match the bill exactly.</p>
             </div>
           {/if}
           {#if paymentMode === 'Credit'}
@@ -2517,18 +2513,6 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
           {:else}
             <div class="checkout-payment-status paid"><strong>Record as paid</strong><span>Verify receipt of {money(subtotal)} through {paymentMode} before confirming.</span></div>
-            {#if paymentMode.toLowerCase() === 'card'}
-              <div class="edc-capture-panel">
-                <div class="edc-capture-heading"><strong>Card terminal details</strong><span>Manual capture · Paytm EDC</span></div>
-                <label>Terminal transaction reference<input bind:value={cardTerminalTxnRef} maxlength="64" placeholder="Transaction ID from terminal receipt" /></label>
-                <div class="edc-capture-grid">
-                  <label>RRN / retrieval reference<input bind:value={cardTerminalRrn} maxlength="32" placeholder="RRN" /></label>
-                  <label>Approval code <small>(optional)</small><input bind:value={cardTerminalApprovalCode} maxlength="20" placeholder="Approval code" /></label>
-                  <label>Card last 4 digits <small>(optional)</small><input bind:value={cardTerminalLast4} maxlength="4" inputmode="numeric" placeholder="1234" /></label>
-                </div>
-                <p>Enter the transaction reference or RRN printed by the terminal. Do not enter the full card number, PIN or CVV. WELLWITH OS is not yet initiating or verifying Paytm terminal transactions automatically.</p>
-              </div>
-            {/if}
             <label class="payment-confirm-check"><input type="checkbox" bind:checked={paymentConfirmed} /><span>I have received and verified the full payment of <strong>{money(subtotal)}</strong>{paymentMode.toLowerCase() === 'card' ? ' on the physical terminal' : ''}.</span></label>
           {/if}
         {/if}
