@@ -335,6 +335,7 @@
         };
         try {
           offlineSyncQueueId = order.id;
+          saving = true;
           await updateOfflineOrder(order.id, { status: 'syncing', attempts: order.attempts + 1, lastError: '' });
           selectedCrmLeadId = '';
           appliedCrmLeadId = '';
