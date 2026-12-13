@@ -110,6 +110,8 @@
   let offlineQueueSaving = $state(false);
   let offlineQueueError = $state('');
   let offlineSyncQueueId = '';
+  let offlineQueuedByUid = '';
+  let offlineQueuedByName = '';
   let offlineSyncRunnerActive = false;
   const pendingOfflineOrders = $derived(offlineOrders.filter(order => order.status !== 'synced'));
   let connectivityMonitor: ReturnType<typeof createConnectivityMonitor> | null = null;
@@ -320,9 +322,9 @@
       for (const order of queue) {
         if (connectivityState !== 'online' || !navigator.onLine) break;
         if (order.status === 'synced' || order.status === 'blocked') continue;
-        // Sales must be committed under the staff identity that captured them.
-        // A different signed-in user can retry after the original user signs in.
-        if (order.createdByUid !== syncingUid) continue;
+        // Any currently authenticated, authorized staff member may sync the local queue.
+        // Keep the original queue creator as audit metadata; Firestore records the
+        // current staff member as the actor who actually commits the sale.
         const payload = order.payload as any;
         const previous: Record<string, any> = {
           channel, cart, customerName, customerMobile, customerAlternateMobile, selectedCustomerId,
@@ -335,6 +337,8 @@
         };
         try {
           offlineSyncQueueId = order.id;
+          offlineQueuedByUid = order.createdByUid;
+          offlineQueuedByName = String(payload.queuedByName ?? '');
           saving = true;
           await updateOfflineOrder(order.id, { status: 'syncing', attempts: order.attempts + 1, lastError: '' });
           selectedCrmLeadId = '';
@@ -393,6 +397,8 @@
           break;
         } finally {
           offlineSyncQueueId = '';
+          offlineQueuedByUid = '';
+          offlineQueuedByName = '';
           channel = previous.channel;
           cart = previous.cart;
           selectedCrmLeadId = previous.selectedCrmLeadId;
@@ -2280,6 +2286,7 @@ authorized = true;
         tx.set(saleRef, {
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
+          ...(offlineSyncQueueId ? { offlineQueueId: offlineSyncQueueId, offlineQueuedByUid, offlineQueuedByName } : {}),
           ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
           ...(channel === 'exhibition' && activeExhibition ? { acquisitionSource: 'exhibition', exhibitionId: activeExhibition.id ?? '', exhibitionName: activeExhibition.name, exhibitionVenue: activeExhibition.venue, exhibitionCity: activeExhibition.city, exhibitionState: activeExhibition.state, exhibitionPincode: activeExhibition.pincode, exhibitionStartDate: activeExhibition.startDate, exhibitionEndDate: activeExhibition.endDate } : {}),
           paymentStatus: paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod' ? 'unpaid' : 'paid',
