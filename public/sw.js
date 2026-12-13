@@ -1,13 +1,62 @@
 const CACHE_PREFIX = 'wellwith-os-shell-';
-// Bump the shell cache whenever a release changes app behavior. This forces
-// installed iOS/Android PWAs to discard stale cached JavaScript bundles.
-const CACHE_NAME = CACHE_PREFIX + 'v3';
-const APP_SHELL = new URL('./', self.registration.scope).toString();
+// Bump this when the offline shell or its precache strategy changes.
+const CACHE_NAME = CACHE_PREFIX + 'v4';
+const APP_BASE = new URL('./', self.registration.scope);
+const APP_SHELL = APP_BASE.toString();
+const BUILD_MANIFEST = new URL('.vite/manifest.json', APP_BASE).toString();
+
+function addManifestAssets(manifest) {
+  const entries = Object.entries(manifest || {});
+  const mainEntry = entries.find(([key, value]) => key.endsWith('/src/main.ts') || key === 'src/main.ts' || value?.isEntry && /main\.[jt]s$/.test(key));
+  const posEntry = entries.find(([key]) => key.endsWith('/modules/pos/PosHome.svelte') || key === 'src/modules/pos/PosHome.svelte');
+  const assets = new Set();
+
+  function visit(key, visited = new Set()) {
+    if (!key || visited.has(key)) return;
+    visited.add(key);
+    const entry = manifest[key];
+    if (!entry) return;
+    if (entry.file) assets.add(entry.file);
+    for (const file of [...(entry.css || []), ...(entry.assets || [])]) assets.add(file);
+    for (const dependency of entry.imports || []) visit(dependency, visited);
+    // Only expand dynamic imports beneath the POS entry. This keeps the
+    // offline installation focused on the app shell and exhibition billing.
+    if (key === posEntry?.[0]) {
+      for (const dependency of entry.dynamicImports || []) visit(dependency, visited);
+    }
+  }
+
+  if (mainEntry) visit(mainEntry[0]);
+  if (posEntry) visit(posEntry[0]);
+  return [...assets].map(file => new URL(file, APP_BASE).toString());
+}
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     await cache.add(new Request(APP_SHELL, { cache: 'reload' }));
+
+    // Vite's build manifest lets the worker precache the application entry
+    // and the lazy-loaded POS module before the device loses connectivity.
+    try {
+      const response = await fetch(BUILD_MANIFEST, { cache: 'no-store' });
+      if (response.ok) {
+        const manifest = await response.json();
+        const urls = addManifestAssets(manifest);
+        await Promise.all(urls.map(async url => {
+          try {
+            const asset = await fetch(new Request(url, { cache: 'reload' }));
+            if (asset.ok && asset.type !== 'opaque') await cache.put(url, asset);
+          } catch {
+            // A failed optional asset must not prevent the basic app shell
+            // from installing. Readiness checks will report missing POS data.
+          }
+        }));
+      }
+    } catch {
+      // Keep the app shell available even if a deployment omits its manifest.
+    }
+
     await self.skipWaiting();
   })());
 });
