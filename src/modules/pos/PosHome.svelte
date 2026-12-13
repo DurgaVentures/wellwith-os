@@ -266,7 +266,7 @@
         saleDate: selectedSaleDate,
         channel,
         cart: cart.map(row => ({
-          product: { ...row.product, purchaseCost: undefined },
+          product: { ...row.product, purchaseCost: Number(row.product.purchaseCost ?? 0) },
           qty: row.qty,
           masterPrice: row.masterPrice,
           unitPrice: row.unitPrice,
