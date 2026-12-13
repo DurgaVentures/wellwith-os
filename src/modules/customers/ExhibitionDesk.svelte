@@ -46,15 +46,34 @@
       // Load core desk data independently from the recent-activity query. The latter
       // requires a composite index and must not block staff from using the capture form
       // while Firebase is still building that index.
-      const [productSnap, eventSnap] = await Promise.all([
+      const [productSnap, eventSnap, settingsSnap] = await Promise.all([
         getDocs(collection(db!, 'products')),
-        getDocs(collection(db!, 'exhibitionEvents'))
+        getDocs(collection(db!, 'exhibitionEvents')),
+        getDoc(doc(db!, 'businessSettings', 'invoice'))
       ]);
       products = productSnap.docs.map(d => { const v = d.data(); return { id: d.id, name: String(v.name ?? ''), sku: String(v.sku ?? ''), status: String(v.status ?? 'active') }; }).filter(p => p.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
-      exhibitions = eventSnap.docs.map(d => ({ id: d.id, ...d.data() } as ExhibitionEvent)).sort((a,b) => a.startDate.localeCompare(b.startDate));
+      const configuredEvents = eventSnap.docs.map(d => ({ id: d.id, ...d.data() } as ExhibitionEvent));
+      // Older exhibitions may exist only in Settings > Billing > Exhibition setup.
+      // Surface that active POS configuration here instead of showing an empty setup form.
+      const legacy = settingsSnap.exists() ? settingsSnap.data().activeExhibition as Record<string, unknown> | undefined : undefined;
+      const legacyName = String(legacy?.name ?? '').trim();
+      const legacyStart = String(legacy?.startDate ?? '');
+      const legacyEnd = String(legacy?.endDate ?? '');
+      if (legacy?.enabled === true && legacyName && legacyStart && legacyEnd) {
+        const alreadyManaged = configuredEvents.some(e => e.eventName.trim().toLowerCase() === legacyName.toLowerCase() && e.startDate === legacyStart && e.endDate === legacyEnd);
+        if (!alreadyManaged) configuredEvents.push({
+          id: '__legacy_pos_exhibition__', eventName: legacyName, venue: String(legacy.venue ?? ''),
+          city: String(legacy.city ?? ''), state: String(legacy.state ?? 'Karnataka'),
+          pincode: String(legacy.pincode ?? ''), startDate: legacyStart, endDate: legacyEnd,
+          status: 'active', isPosConfig: true
+        });
+      }
+      exhibitions = configuredEvents.sort((a,b) => b.startDate.localeCompare(a.startDate));
       await loadRecent();
       const active = exhibitions.filter(e => e.status === 'active');
-      if (!active.some(e => e.id === selectedEventId)) selectedEventId = active.length === 1 ? active[0].id : '';
+      if (!active.some(e => e.id === selectedEventId)) {
+        selectedEventId = active.find(e => e.isPosConfig)?.id ?? (active.length === 1 ? active[0].id : '');
+      }
     } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load Exhibition Desk.'; }
     finally { loading = false; }
   }
@@ -76,8 +95,36 @@
     finally { eventSaving = false; }
   }
 
+  async function importCurrentPosExhibition() {
+    error = ''; notice = '';
+    if (!db || !auth?.currentUser || !canManageExhibitions || eventSaving) return;
+    const legacy = exhibitions.find(e => e.isPosConfig && e.id === selectedEventId) ?? exhibitions.find(e => e.isPosConfig);
+    if (!legacy) { error = 'No legacy POS exhibition configuration is available to import.'; return; }
+    eventSaving = true;
+    try {
+      const existing = exhibitions.find(e => !e.isPosConfig && e.eventName.trim().toLowerCase() === legacy.eventName.trim().toLowerCase() && e.startDate === legacy.startDate && e.endDate === legacy.endDate);
+      if (existing) {
+        selectedEventId = existing.id;
+        notice = 'This exhibition is already registered in Exhibition Management.';
+        return;
+      }
+      const ref = doc(collection(db!, 'exhibitionEvents'));
+      const now = serverTimestamp();
+      await setDoc(ref, {
+        eventName: legacy.eventName, venue: legacy.venue, city: legacy.city, state: legacy.state,
+        pincode: legacy.pincode, startDate: legacy.startDate, endDate: legacy.endDate,
+        status: 'active', migratedFrom: 'businessSettings/invoice.activeExhibition',
+        createdAt: now, createdBy: auth!.currentUser!.uid, updatedAt: now, updatedBy: auth!.currentUser!.uid
+      });
+      await load();
+      selectedEventId = ref.id;
+      notice = 'Current POS exhibition added to Exhibition Management. Existing sales and expenses were not changed.';
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to import the current POS exhibition.'; }
+    finally { eventSaving = false; }
+  }
+
   async function setExhibitionStatus(event: ExhibitionEvent, status: 'active' | 'closed') {
-    if (!db || !auth?.currentUser || !canManageExhibitions) return;
+    if (!db || !auth?.currentUser || !canManageExhibitions || event.isPosConfig) return;
     try { await updateDoc(doc(db!, 'exhibitionEvents', event.id), { status, updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid }); await load(); if (status === 'closed' && selectedEventId === event.id) selectedEventId = ''; notice = status === 'active' ? 'Exhibition activated.' : 'Exhibition closed.'; }
     catch (e) { error = e instanceof Error ? e.message : 'Unable to update exhibition.'; }
   }
@@ -176,7 +223,7 @@
     <section class="panel setup-panel"><div class="section-head"><div><p class="eyebrow">MANAGER / SUPER ADMIN</p><h2>Exhibition Setup</h2><p class="muted">Configure event details before the exhibition begins.</p></div></div>
       <div class="form-grid setup-grid"><label class="wide">Exhibition name *<input bind:value={eventForm.eventName} placeholder="e.g. Bengaluru Cake Show 2026"/></label><label>Venue *<input bind:value={eventForm.venue} placeholder="e.g. Palace Grounds"/></label><label>City *<input bind:value={eventForm.city} placeholder="Bengaluru"/></label><label>State<input bind:value={eventForm.state} placeholder="Karnataka"/></label><label>Venue PIN code<input bind:value={eventForm.pincode} maxlength="6" inputmode="numeric" placeholder="6-digit PIN"/></label><label>Start date *<input type="date" bind:value={eventForm.startDate}/></label><label>End date *<input type="date" bind:value={eventForm.endDate}/></label></div>
       <div class="actions setup-actions"><button class="primary" onclick={createExhibition} disabled={eventSaving}>{eventSaving ? 'Saving…' : 'Create & activate exhibition'}</button></div>
-      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={event.status === 'active'} class:closed-status={event.status !== 'active'}>{event.status}</span>{#if event.status === 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'closed')}>Close</button>{:else}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
+      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={event.status === 'active'} class:closed-status={event.status !== 'active'}>{event.isPosConfig ? 'Active in POS settings' : event.status}</span>{#if event.isPosConfig}<button class="secondary compact" onclick={importCurrentPosExhibition} disabled={eventSaving}>{eventSaving ? 'Adding…' : 'Add to management'}</button>{:else if event.status === 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'closed')}>Close</button>{:else}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
     </section>
   {/if}
   <div class="active-event-bar"><div><p class="eyebrow">CURRENT EVENT</p><strong>{selectedExhibition ? selectedExhibition.eventName : 'No active exhibition selected'}</strong><small>{selectedExhibition ? `${selectedExhibition.venue}, ${selectedExhibition.city} · ${selectedExhibition.startDate} to ${selectedExhibition.endDate}` : 'Ask Super Admin or Manager to configure and activate an exhibition.'}</small></div>{#if activeExhibitions.length > 1}<label>Select exhibition<select bind:value={selectedEventId}><option value="">Choose active exhibition</option>{#each activeExhibitions as event (event.id)}<option value={event.id}>{event.eventName} — {event.city}</option>{/each}</select></label>{/if}</div>
