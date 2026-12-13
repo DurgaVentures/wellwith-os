@@ -13,7 +13,7 @@
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import { getOfflineExhibitionSnapshot, saveOfflineExhibitionSnapshot } from '../../services/offline/exhibitionCache';
   import { createConnectivityMonitor, type ConnectivityState } from '../../services/offline/connectivityMonitor';
-  import { enqueueOfflineOrder, getOfflineOrderQueue, updateOfflineOrder, type OfflineQueuedOrder } from '../../services/offline/offlineOrderQueue';
+  import { enqueueOfflineOrder, getOfflineOrderQueue, getOfflineSaleDocumentId, updateOfflineOrder, type OfflineQueuedOrder } from '../../services/offline/offlineOrderQueue';
 
   type Product = {
     id: string; sku: string; name: string; category: string; subcategory: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
@@ -393,7 +393,7 @@
           if (!lastInvoice) throw new Error('Firestore did not confirm an invoice number for this queued order.');
           await updateOfflineOrder(order.id, {
             status: 'synced',
-            serverSaleId: `offline_${order.id}`,
+            serverSaleId: getOfflineSaleDocumentId(order.id),
             invoiceNo: lastInvoice,
             lastError: ''
           });
@@ -1980,7 +1980,7 @@ authorized = true;
       // idempotency boundary: concurrent tabs and retries for the same lead cannot
       // create two invoices or deduct stock twice. Non-CRM walk-in sales retain auto IDs.
       const saleRef = offlineSyncQueueId
-        ? doc(db, 'sales', `offline_${offlineSyncQueueId}`)
+        ? doc(db, 'sales', getOfflineSaleDocumentId(offlineSyncQueueId))
         : appliedCrmLeadId
           ? doc(db, 'sales', `crm_${appliedCrmLeadId}`)
           : doc(collection(db, 'sales'));
