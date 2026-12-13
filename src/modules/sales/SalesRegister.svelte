@@ -476,41 +476,28 @@
         if (status) status.textContent = e instanceof Error ? e.message : 'Unable to create the PDF bill.';
       }
     });
-    preview.document.getElementById('bill-whatsapp-pdf')?.addEventListener('click', async () => {
+    preview.document.getElementById('bill-whatsapp-pdf')?.addEventListener('click', () => {
       const status = preview.document.getElementById('bill-status');
       const button = preview.document.getElementById('bill-whatsapp-pdf');
       if (!status || !button) return;
+      if (mobile.length !== 10) {
+        status.textContent = 'A valid 10-digit customer mobile number is required. Update the customer number before sharing.';
+        return;
+      }
       (button as HTMLButtonElement).disabled = true;
-      status.textContent = 'Preparing invoice PDF…';
-      const whatsappUrl = mobile.length === 10
-        ? 'https://wa.me/91' + mobile + '?text=' + encodeURIComponent(message)
-        : 'https://wa.me/?text=' + encodeURIComponent(message);
+      status.textContent = 'Opening the customer WhatsApp chat and preparing the PDF…';
       try {
         const blob = buildBillPdf();
-        const file = new File([blob], safeInvoiceFileName, { type: 'application/pdf' });
-        const shareNavigator = preview.navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
-        // Share is invoked in the preview window's own click handler so mobile browsers
-        // retain the user-activation required to attach a file through the native share sheet.
-        if (typeof shareNavigator.share === 'function' && shareNavigator.canShare?.({ files: [file] })) {
-          await shareNavigator.share({ files: [file], title: 'Bill ' + sale.invoiceNo, text: message });
-          status.textContent = 'Invoice PDF shared. Select WhatsApp in the share sheet, then send it to the customer.';
-        } else {
-          preview.open(whatsappUrl, '_blank', 'noopener');
-          downloadBillPdf(blob);
-          status.textContent = 'PDF downloaded. WhatsApp opened; attach the downloaded PDF before sending.';
-        }
+        const whatsappUrl = 'https://wa.me/91' + mobile + '?text=' + encodeURIComponent(message);
+        // wa.me can target a specific customer number and prefill the message.
+        // WhatsApp does not allow a web link to silently attach a local PDF file.
+        const chat = preview.open(whatsappUrl, '_blank');
+        downloadBillPdf(blob);
+        status.textContent = chat
+          ? 'Customer WhatsApp chat opened. The PDF is ready; attach it in that chat and tap Send.'
+          : 'The browser blocked the WhatsApp tab. Allow pop-ups, then retry. The PDF is ready to attach.';
       } catch (e) {
-        if (e instanceof DOMException && e.name === 'AbortError') {
-          status.textContent = 'Sharing cancelled. The invoice was not sent.';
-        } else {
-          try {
-            preview.open(whatsappUrl, '_blank', 'noopener');
-            downloadBillPdf(buildBillPdf());
-            status.textContent = 'PDF downloaded. Attach it in the WhatsApp chat before sending.';
-          } catch (fallbackError) {
-            status.textContent = fallbackError instanceof Error ? fallbackError.message : 'Unable to prepare the invoice PDF.';
-          }
-        }
+        status.textContent = e instanceof Error ? e.message : 'Unable to prepare the invoice PDF.';
       } finally {
         (button as HTMLButtonElement).disabled = false;
       }
