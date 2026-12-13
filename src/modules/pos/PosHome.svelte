@@ -115,6 +115,7 @@
   let offlineSyncRunnerActive = false;
   const pendingOfflineOrders = $derived(offlineOrders.filter(order => order.status !== 'synced'));
   let connectivityMonitor: ReturnType<typeof createConnectivityMonitor> | null = null;
+  let offlineSyncRetryInterval: ReturnType<typeof setInterval> | null = null;
   function startConnectivityMonitor() {
     if (!db || connectivityMonitor) return;
     connectivityMonitor = createConnectivityMonitor({
@@ -125,6 +126,13 @@
       recoverySuccesses: 2
     });
     connectivityMonitor.start();
+    if (!offlineSyncRetryInterval) {
+      offlineSyncRetryInterval = setInterval(() => {
+        if (connectivityState === 'online' && pendingOfflineOrders.some(order => order.status === 'pending' || order.status === 'syncing')) {
+          void syncQueuedOfflineOrders();
+        }
+      }, 15_000);
+    }
   }
   type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
   let activeExhibition = $state<ActiveExhibition | null>(null);
@@ -1830,6 +1838,8 @@ authorized = true;
     stopCameraBarcodeScanner();
     connectivityMonitor?.stop();
     connectivityMonitor = null;
+    if (offlineSyncRetryInterval) clearInterval(offlineSyncRetryInterval);
+    offlineSyncRetryInterval = null;
     document.removeEventListener('visibilitychange', handleOfflineResume);
   });
 
