@@ -5,6 +5,7 @@
   import { auth, db } from '../../services/firebase/client';
   import { hasExistingBatchRecord } from './goodsReceiptValidation';
 
+  type ExhibitionOption = { id:string; eventName:string; city:string; status:string };
   type PurchaseLine = { productId?: string; productName?: string; sku?: string; hsn?: string; unit?: string; quantity?: number; unitCost?: number; gstRate?: number; taxableValue?: number; lineTotal?: number; purchaseOrderId?: string; purchaseOrderLineIndex?: number };
   type PurchaseInvoice = { id:string; purchaseOrderId:string; purchaseNo:string; supplierInvoiceNo:string; supplierId:string; supplierName:string; supplierGstin:string; invoiceDate:string; dueDate:string; status:string; paymentStatus:string; totalAmount:number; taxableTotal:number; taxType:string; cgstTotal:number; sgstTotal:number; igstTotal:number; paidAmount:number; balanceDue:number; purchaseReturnAmount:number; netBalanceDue:number; notes:string; items:PurchaseLine[] };
   type Product = { id:string; name:string; sku:string; unit:string; purchaseCost:number; batchTracking:boolean; expiryTracking:boolean; status:string };
@@ -33,6 +34,7 @@
   let poGoodsRows = $state<any[]>([]);
   let batches = $state<Batch[]>([]);
   let receipts = $state<Receipt[]>([]);
+  let exhibitions = $state<ExhibitionOption[]>([]);
   let canReceiveStock = $state(false);
   let loading = $state(true);
   let authorized = $state(false);
@@ -54,7 +56,7 @@
   let invoiceCancelReason = $state('');
   let invoiceActionSaving = $state(false);
   let purchaseInvoiceAuditRows = $state<any[]>([]);
-  let receiptDraft = $state({ batchNo:'', mfgDate:'', expiryDate:'', receivedDate:today, quantity:1, note:'' });
+  let receiptDraft = $state({ batchNo:'', mfgDate:'', expiryDate:'', receivedDate:today, quantity:1, note:'', exhibitionId:'' });
 
   const manualSupplier = $derived(suppliers.find((s:Supplier)=>s.id===manualSupplierId)??null);
   const manualTaxableTotal = $derived(manualLines.reduce((n:number,l:ManualInvoiceLine)=>n+Number(l.quantity||0)*Number(l.unitCost||0),0));
@@ -168,7 +170,7 @@
   function openReceipt(row:LineRow){
     if(!canReceiveStock){error='Only Owner, Manager or Inventory Manager can record physical goods receipts.';return;}
     error='';notice='';selectedKey=row.key;
-    receiptDraft={batchNo:'',mfgDate:'',expiryDate:'',receivedDate:today,quantity:Math.max(1,row.poId?Math.min(row.pending,row.deliveryPending):row.pending),note:''};
+    receiptDraft={batchNo:'',mfgDate:'',expiryDate:'',receivedDate:today,quantity:Math.max(1,row.poId?Math.min(row.pending,row.deliveryPending):row.pending),note:'',exhibitionId:''};
   }
   function closeReceipt(){selectedKey='';}
   function openInvoice(invoice:PurchaseInvoice){selectedInvoiceId=invoice.id;selectedKey='';error='';notice='';}
@@ -220,7 +222,7 @@
       canReceiveStock = ['super_admin', 'owner', 'manager', 'inventory_manager'].includes(String(profile.data().role));
       canCreateInvoice = canReceiveStock;
       canMaintainInvoice = ['super_admin', 'owner', 'manager', 'accounts'].includes(String(profile.data().role));
-      const [invoiceSnap,productSnap,supplierSnap,progressSnap,batchSnap,receiptSnap,poDeliverySnap,poGoodsSnap,auditSnap]=await Promise.all([
+      const [invoiceSnap,productSnap,supplierSnap,progressSnap,batchSnap,receiptSnap,poDeliverySnap,poGoodsSnap,auditSnap,eventSnap]=await Promise.all([
         getDocs(collection(db!,'purchaseInvoices')),
         getDocs(collection(db!,'products')),
         getDocs(collection(db!,'suppliers')),
@@ -229,9 +231,11 @@
         getDocs(collection(db!,'purchaseGoodsReceipts')),
         getDocs(collection(db!,'purchaseOrderLineProgress')),
         getDocs(collection(db!,'purchaseOrderGoodsReceiptProgress')),
-        getDocs(collection(db!,'purchaseInvoiceAudit'))
+        getDocs(collection(db!,'purchaseInvoiceAudit')),
+        getDocs(collection(db!,'exhibitionEvents'))
       ]);
       purchaseInvoiceAuditRows=auditSnap.docs.map(d=>({id:d.id,...d.data()}));
+      exhibitions=eventSnap.docs.map(d=>({id:d.id,eventName:String(d.data().eventName??''),city:String(d.data().city??''),status:String(d.data().status??'')})).filter(e=>e.id&&e.eventName).sort((a,b)=>b.eventName.localeCompare(a.eventName));
       invoices=invoiceSnap.docs.map(d=>{const v=d.data();return{id:d.id,purchaseOrderId:String(v.purchaseOrderId??''),purchaseNo:String(v.purchaseNo??d.id),supplierInvoiceNo:String(v.supplierInvoiceNo??''),supplierId:String(v.supplierId??''),supplierName:String(v.supplierName??''),supplierGstin:String(v.supplierGstin??''),invoiceDate:String(v.invoiceDate??''),dueDate:String(v.dueDate??''),status:String(v.status??'active'),paymentStatus:String(v.paymentStatus??'unpaid'),totalAmount:Number(v.totalAmount??0),taxableTotal:Number(v.taxableTotal??0),taxType:String(v.taxType??''),cgstTotal:Number(v.cgstTotal??0),sgstTotal:Number(v.sgstTotal??0),igstTotal:Number(v.igstTotal??0),paidAmount:Number(v.paidAmount??0),balanceDue:Number(v.balanceDue??0),purchaseReturnAmount:Number(v.purchaseReturnAmount??0),netBalanceDue:Number(v.netBalanceDue??0),notes:String(v.notes??''),items:Array.isArray(v.items)?v.items as PurchaseLine[]:[]};}).filter(i=>i.status==='active').sort((a,b)=>b.invoiceDate.localeCompare(a.invoiceDate));
       products=productSnap.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name??''),sku:String(v.sku??''),unit:String(v.unit??'pcs'),purchaseCost:Number(v.purchaseCost??0),batchTracking:v.batchTracking!==false,expiryTracking:v.expiryTracking===true,status:String(v.status??'active')};}).filter(p=>p.status==='active');
       suppliers=supplierSnap.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name??v.supplierName??''),gstin:String(v.gstin??''),paymentTermsDays:Number(v.paymentTermsDays??0),stateCode:String(v.stateCode??'')};}).filter(s=>s.name&&String(supplierSnap.docs.find(d=>d.id===s.id)?.data().status??'active')==='active').sort((a,b)=>a.name.localeCompare(b.name));
@@ -315,10 +319,10 @@
         const purchaseNo=String(invoice.purchaseNo??selectedLine.invoice.purchaseNo);
         const supplierInvoiceNo=String(invoice.supplierInvoiceNo??selectedLine.invoice.supplierInvoiceNo);
         const totalReceived=prior+qty;
-        const receiptPayload={receiptNo,purchaseOrderId:selectedLine.poId||'',purchaseOrderLineIndex:selectedLine.poLineIndex,purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierInvoiceNo,supplierId,supplierName,progressId:progressRef.id,lineIndex:selectedLine.lineIndex,productId:selectedLine.item.productId,productName,sku,batchId:batchRef.id,batchNo,mfgDate:receiptDraft.mfgDate,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,quantity:qty,unit,unitCost,note:receiptDraft.note.trim(),createdAt:serverTimestamp(),createdBy:uid};
-        tx.set(batchRef,{productId:selectedLine.item.productId,productName,sku,initialMovementId:movementRef.id,batchNo,normalizedBatchNo,mfgDate:receiptDraft.mfgDate,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,quantityReceived:qty,remainingQty:qty,unitCost,status:'active',purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierInvoiceNo,goodsReceiptId:receiptRef.id,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
+        const receiptPayload={receiptNo,purchaseOrderId:selectedLine.poId||'',purchaseOrderLineIndex:selectedLine.poLineIndex,purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierInvoiceNo,supplierId,supplierName,progressId:progressRef.id,lineIndex:selectedLine.lineIndex,productId:selectedLine.item.productId,productName,sku,batchId:batchRef.id,batchNo,mfgDate:receiptDraft.mfgDate,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,quantity:qty,unit,unitCost,note:receiptDraft.note.trim(),...(linkedExhibition?{exhibitionId:linkedExhibition.id,exhibitionName:linkedExhibition.eventName,exhibitionCity:linkedExhibition.city}:{}),createdAt:serverTimestamp(),createdBy:uid};
+        tx.set(batchRef,{productId:selectedLine.item.productId,productName,sku,initialMovementId:movementRef.id,batchNo,normalizedBatchNo,mfgDate:receiptDraft.mfgDate,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,quantityReceived:qty,remainingQty:qty,unitCost,status:'active',purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierInvoiceNo,goodsReceiptId:receiptRef.id,...(linkedExhibition?{exhibitionId:linkedExhibition.id,exhibitionName:linkedExhibition.eventName}:{}),createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
         tx.set(posBatchRef,{productId:selectedLine.item.productId,productName,sku,batchNo,normalizedBatchNo,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,remainingQty:qty,status:'active',lastMovementId:movementRef.id,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
-        tx.set(movementRef,{type:'purchase_inward',batchId:batchRef.id,productId:selectedLine.item.productId,productName,sku,batchNo,quantity:qty,unitCost,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,goodsReceiptId:receiptRef.id,receiptNo,sourceType:'goods_receipt',sourceId:receiptRef.id,sourceDocumentNo:receiptNo,movementDate:receiptDraft.receivedDate,note:`Goods received against ${supplierInvoiceNo||purchaseNo}`,createdAt:serverTimestamp(),createdBy:uid});
+        tx.set(movementRef,{type:'purchase_inward',batchId:batchRef.id,productId:selectedLine.item.productId,productName,sku,batchNo,quantity:qty,unitCost,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,goodsReceiptId:receiptRef.id,receiptNo,sourceType:'goods_receipt',sourceId:receiptRef.id,sourceDocumentNo:receiptNo,movementDate:receiptDraft.receivedDate,note:`Goods received against ${supplierInvoiceNo||purchaseNo}`,...(linkedExhibition?{exhibitionId:linkedExhibition.id,exhibitionName:linkedExhibition.eventName}:{}),createdAt:serverTimestamp(),createdBy:uid});
         tx.set(receiptRef,receiptPayload);
         tx.set(progressRef,{purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierId,supplierName,lineIndex:selectedLine.lineIndex,productId:selectedLine.item.productId,orderedQty:ordered,receivedQty:totalReceived,lastReceiptId:receiptRef.id,lastReceiptQty:qty,lastReceiptDate:receiptDraft.receivedDate,updatedAt:serverTimestamp(),updatedBy:uid,...(!progressSnap.exists()?{createdAt:serverTimestamp(),createdBy:uid}:{})},{merge:true});
         if(selectedLine.poId&&poGoodsProgressRef){const poAlready=poGoodsSnap?.exists()?Number(poGoodsSnap.data().receivedQty??0):prior;tx.set(poGoodsProgressRef,{purchaseOrderId:selectedLine.poId,lineIndex:selectedLine.poLineIndex,poNo:String(invoice.purchaseNo??''),purchaseInvoiceId:selectedLine.invoice.id,productId:selectedLine.item.productId,receivedQty:poAlready+qty,lastReceiptId:receiptRef.id,lastReceiptQty:qty,updatedAt:serverTimestamp(),updatedBy:uid,...(!poGoodsSnap?.exists()?{createdAt:serverTimestamp(),createdBy:uid}:{})},{merge:true});}
@@ -448,7 +452,7 @@
 {#if selectedLine}
 <section class="panel receipt-form"><div class="section-head"><div><p class="eyebrow">GOODS RECEIPT</p><h2>{selectedLine.item.productName}</h2><p class="muted">{selectedLine.invoice.purchaseNo} · Supplier invoice {selectedLine.invoice.supplierInvoiceNo}</p></div><button class="text-button" onclick={closeReceipt}>Close</button></div>
 <div class="receipt-summary"><div><span>Supplier</span><b>{selectedLine.invoice.supplierName}</b></div><div><span>Ordered</span><b>{selectedLine.ordered} {selectedLine.item.unit||'units'}</b></div><div><span>Already in stock</span><b>{selectedLine.received}</b></div><div><span>Delivered by supplier</span><b>{selectedLine.poId?selectedLine.delivered:'Not PO-linked'}</b></div><div><span>Available for receipt</span><b class="pending">{selectedLine.poId?selectedLine.deliveryPending:selectedLine.pending}</b></div><div><span>Unit cost (before GST)</span><b>{fmt(selectedLine.unitCost)}</b></div></div>
-<div class="form-grid"><label>Manufacturer batch number *<input bind:value={receiptDraft.batchNo} placeholder="Batch number from product pack"/></label><label>Quantity received *<input type="number" min="1" max={selectedLine.poId?Math.min(selectedLine.pending,selectedLine.deliveryPending):selectedLine.pending} step="1" bind:value={receiptDraft.quantity}/></label><label>Manufacturing date<input type="date" bind:value={receiptDraft.mfgDate}/></label><label>Expiry date{selectedLine.product?.expiryTracking?' *':''}<input type="date" bind:value={receiptDraft.expiryDate}/></label><label>Received date *<input type="date" bind:value={receiptDraft.receivedDate}/></label><label>Receipt note<input bind:value={receiptDraft.note} placeholder="Optional condition / remarks"/></label></div>
+<div class="form-grid"><label>Manufacturer batch number *<input bind:value={receiptDraft.batchNo} placeholder="Batch number from product pack"/></label><label>Quantity received *<input type="number" min="1" max={selectedLine.poId?Math.min(selectedLine.pending,selectedLine.deliveryPending):selectedLine.pending} step="1" bind:value={receiptDraft.quantity}/></label><label>Manufacturing date<input type="date" bind:value={receiptDraft.mfgDate}/></label><label>Expiry date{selectedLine.product?.expiryTracking?' *':''}<input type="date" bind:value={receiptDraft.expiryDate}/></label><label>Received date *<input type="date" bind:value={receiptDraft.receivedDate}/></label><label>Allocate to exhibition (optional)<select bind:value={receiptDraft.exhibitionId}><option value="">General store stock</option>{#each exhibitions as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.status})</option>{/each}</select></label><label>Receipt note<input bind:value={receiptDraft.note} placeholder="Optional condition / remarks"/></label></div>
 <p class="hint">Saving creates an inventory batch, an inward stock movement and a goods-receipt audit record together. For PO-linked invoices, only supplier-delivered quantities can be received. Goods Receipt posts stock once and reconciles the PO delivery record.</p>
 <div class="actions"><button class="secondary" onclick={closeReceipt}>Cancel</button><button class="primary" onclick={receiveGoods} disabled={saving||selectedLine.pending<=0||(Boolean(selectedLine.poId)&&selectedLine.deliveryPending<=0)}>{saving?'Recording…':'Confirm goods receipt'}</button></div></section>
 {/if}
