@@ -1,80 +1,51 @@
-# Offline Exhibition POS — Firestore Reservation Ledger Design
+# WELLWITH POS — Simple Offline Order Queue
 
-Status: Stage 6 design specification. Not enabled in production.
+Status: implementation foundation added; POS checkout integration and end-to-end sync validation remain required. Offline billing is not yet enabled.
 
-## Verified current behaviour
+## Intended user experience
 
-- POS checkout reads `posStockBatches` and allocates FEFO stock inside the sale transaction.
-- The same checkout decrements both `posStockBatches.remainingQty` and `inventoryBatches.remainingQty`, creates a `sales_out` movement, creates the sale, and increments the existing `invoiceSequences` counter in one Firestore transaction.
-- Firestore rules currently validate the stock projections through the linked movement and sale. They do not have an offline-reservation collection or reservation-aware stock floor.
-- The invoice rule requires a normal sale's `invoiceSequenceNumber` to equal the pre-transaction `lastNumber + 1`. Advancing that counter to reserve a future range would break normal checkout.
+1. POS continues to work normally while the server is reachable.
+2. If internet is unavailable, the staff member can save the current order to a local **Pending Sync Queue**.
+3. The order is stored in IndexedDB on that device and shown as pending.
+4. When connectivity returns, WELLWITH OS syncs queued orders automatically, in creation order.
+5. A successful server commit marks the order synced and records its final invoice number.
+6. A temporary network failure leaves the order pending for retry. A genuine business conflict (for example, insufficient stock) is marked blocked for staff review.
 
-## Required invariant
+## Data and numbering rules
 
-For every physical batch:
+- Queue IDs are generated locally and are stable across retries.
+- Do not allocate final invoice numbers while offline. The server assigns the next invoice number in the existing Firestore transaction when it accepts the queued order.
+- The offline queue entry is a provisional order, not a final GST invoice.
+- The server transaction must use the queue ID as an idempotency key. If the response is lost after commit, a retry must find the already-created sale and return its invoice number without deducting stock again.
+- Stock is validated against live Firestore quantities at sync time. If stock is no longer sufficient, the order remains blocked for staff review rather than creating a negative stock balance.
+- Cash may be recorded as locally reported. UPI/card payments must not be marked server-confirmed unless the payment evidence can be verified.
 
-`0 <= reservedQty <= remainingQty`
+## Current code foundation
 
-A normal online sale may reduce physical `remainingQty`, but its resulting quantity must never be below the reservation ledger's `reservedQty`.
+`src/services/offline/offlineOrderQueue.ts` adds:
+- IndexedDB queue persistence;
+- FIFO listing of queued orders;
+- pending/syncing/synced/blocked states;
+- retryable versus business-conflict handling;
+- a sequential sync runner that accepts the POS server-sync callback.
 
-An offline-synced sale must atomically:
-1. prove it belongs to an active device reservation;
-2. prove the sale quantity is within that device's remaining allocation;
-3. reduce physical batch quantity;
-4. reduce the reserved quantity by the same amount;
-5. create the sale and stock movement with an idempotency key.
+The shared offline IndexedDB schema version is now 3. Existing exhibition snapshot and outbox stores are preserved.
 
-This makes the reserved units unavailable to every ordinary POS checkout, while preserving the existing meaning of `remainingQty` as physical stock not yet sold.
+## Remaining implementation work
 
-## Proposed Firestore documents
+1. Add a POS **Queue order** action when Firestore is unreachable. Persist the complete immutable checkout snapshot (channel, event, cart lines/prices, customer/shipping details, payment details, staff UID and sale date).
+2. Add a pending queue count/list in POS and make queued orders visible after app restart.
+3. Implement the sync callback using the existing POS sale transaction, preserving customer, CRM, GST, FEFO and invoice-sequence rules.
+4. Use a deterministic sale document ID derived from the queue ID. Check for an existing sale inside the transaction before allocating an invoice number or touching stock.
+5. Start sync on app load, connectivity recovery and foreground/resume; retry transient failures with backoff. Do not depend on iOS Background Sync.
+6. Add emulator tests for duplicate retry after an ambiguous timeout, concurrent queue sync, insufficient stock, staff authorization, invoice sequencing and atomic stock deduction.
+7. Test real devices in airplane mode and after reconnect. Confirm queued orders survive app restarts and never create duplicate invoices or stock deductions.
 
-### `offlineStockLocks/{batchId}`
+## Deliberately removed from the initial scope
 
-One contention document per stock batch:
+- No Firestore stock reservation ledger.
+- No per-device reserved stock pools.
+- No preallocated invoice number ranges.
+- No complicated two-terminal allocation planner as a prerequisite to queueing.
 
-- `batchId`: same as document ID
-- `reservedQty`: aggregate quantity reserved across devices
-- `allocations`: map keyed by opaque device reservation ID; each value contains `deviceId`, `eventId`, `uid`, `quantity`, `remainingQty`, `status`
-- `updatedAt`, `updatedBy`
-
-All reservations for a given batch must read and update this same document in one Firestore transaction. This serializes concurrent reservation attempts and prevents two terminals from both reserving the same units. Do not implement this as a query over separate reservation documents: Firestore transactions do not lock query phantoms.
-
-### `offlineDeviceReservations/{reservationId}`
-
-A reservation manifest containing:
-
-- event ID and event date window;
-- device ID and assigned staff UID;
-- state: `active`, `closed`, or `reconciled`;
-- immutable batch allocations and reserved invoice range metadata;
-- creation and closure audit fields.
-
-Reservation creation must be online, authorized, and atomic with every affected `offlineStockLocks` update. Only the designated device identity and assigned staff UID may use that reservation. The reservation must be tied to one exhibition event.
-
-## Required changes before enabling reservations
-
-1. Add a reservation transaction service. It must read every affected POS stock batch, inventory batch, lock document, active event and staff authorization before any write. Reject if requested allocation exceeds `remainingQty - reservedQty`.
-2. Add strict rules for lock and reservation documents. Client writes must be limited to a valid reservation transaction with matching `getAfter()` records, caller identity, event, batch, and aggregate quantities. Clients must not be able to directly raise or lower `reservedQty`.
-3. Extend both `posStockBatches` and `inventoryBatches` update rules so the resulting `remainingQty` cannot fall below the lock's post-transaction `reservedQty`. Preserve existing movement/sale linkage checks.
-4. Update ordinary POS stock reads and transaction allocation to use `availableQty = remainingQty - reservedQty`. The Firestore rules remain the enforcement boundary; the UI calculation is not authorization.
-5. Implement an explicit close/release workflow. Never release a reservation solely because a timestamp expired: an offline device may still be operating and could otherwise sell stock that has been reassigned. Release requires the device to reconnect and attest that its local queue is empty or has been fully uploaded/reconciled.
-6. Implement sync as idempotent transactions. A deterministic sale ID / outbox ID must be checked before any stock or reservation mutation. If a prior attempt committed but its response was lost, retry must return the existing sale and must not deduct stock again.
-7. Add Firestore emulator tests for concurrent reservations, oversubscription, normal online sale blocked by reserved floor, authorized offline sync consuming only its allocation, cross-device access denial, invalid release, duplicate sync, and reservation release after reconciliation.
-8. Measure compiled rules size and run the complete existing Firestore rules suite before considering any deployment.
-
-## Invoice numbering is deliberately separate
-
-Do not advance `invoiceSequences.lastNumber` to reserve offline ranges. Existing sale validation expects the next number to be exactly the previous committed number plus one. A separate reservation collection and a carefully audited sync path are required. Until that exists, offline checkout must use provisional local receipt IDs and must not present them as final GST invoice numbers.
-
-## Operational safeguards
-
-- A reservation is per device; do not let two disconnected devices share one device ID.
-- No customer or CRM records are needed for the stock reservation foundation.
-- Cash received offline may be recorded as locally attested. UPI/card must remain pending/unverified without evidence.
-- Offline receipts remain provisional until server sync succeeds.
-- IndexedDB persistence can be evicted or the device can be lost; this cannot be treated as durable server backup.
-- Firebase Spark compatibility is a constraint: this design uses Firestore client transactions and security rules, not Cloud Functions.
-
-## Go/no-go gate
-
-Do not enable offline checkout until all emulator tests pass, the rules size remains below the repository's 256 KB budget, both terminals pass simultaneous-use tests, and a real-device airplane-mode/reconnect test proves no duplicate invoices, duplicate stock deductions, or overselling.
+The queue is a local pending-order buffer. Firestore remains the source of truth when orders sync. Because stock is not reserved during a network outage, a queued order can be blocked if stock is sold elsewhere before it reconnects; this must be visible rather than silently overselling.
