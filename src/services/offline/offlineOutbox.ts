@@ -43,7 +43,7 @@ export type OfflineSaleQueueRecord = {
 };
 
 const DB_NAME = 'wellwith-os-offline';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const RESERVATIONS_STORE = 'offlineReservations';
 const SALES_STORE = 'offlineSales';
 
