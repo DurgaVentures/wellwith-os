@@ -1320,3 +1320,8 @@
 .pos-home-module .held-bill-actions button{border:1px solid #b9cdbc;border-radius:6px;background:#fff;color:#315d45;padding:7px 9px;font-size:10px;font-weight:700}
 .pos-home-module .held-bill-actions .held-bill-discard{color:#a43e2e;border-color:#ead0ca}
 @media(max-width:760px){.pos-home-module .mobile-held-bills-panel{display:block}}
+
+/* Product name/details are a direct add-to-cart target on touch and desktop. */
+.pos-home-module .product-info-add{cursor:pointer;border-radius:7px;padding:4px;margin:-4px;touch-action:manipulation}
+.pos-home-module .product-info-add:focus-visible{outline:2px solid #26764b;outline-offset:3px}
+.pos-home-module .product-info-add[aria-disabled="true"]{cursor:not-allowed;opacity:.55}
