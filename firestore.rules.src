@@ -2351,9 +2351,7 @@ service cloud.firestore {
         && request.resource.data.days is number
         && request.resource.data.days >= 1
         && request.resource.data.days <= 366
-        && request.resource.data.reason is string
-        && request.resource.data.reason.size() >= 8
-        && request.resource.data.reason.size() <= 500
+        && validReason(request.resource.data.reason, 8, 500)
         && request.resource.data.status == 'pending'
         && request.resource.data.createdAt == request.time
         && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
@@ -2458,9 +2456,7 @@ service cloud.firestore {
             && request.resource.data.runId is string
             && request.resource.data.runNo is string
             && request.resource.data.month is string
-            && request.resource.data.reason is string
-            && request.resource.data.reason.size() >= 8
-            && request.resource.data.reason.size() <= 500
+            && validReason(request.resource.data.reason, 8, 500)
             && request.resource.data.entryCount is number
             && request.resource.data.entryCount > 0
             && request.resource.data.totalGross is number
@@ -2488,9 +2484,7 @@ service cloud.firestore {
         && validAttendanceStatus(request.resource.data.requestedStatus)
         && request.resource.data.requestedCheckIn is string
         && request.resource.data.requestedCheckOut is string
-        && request.resource.data.reason is string
-        && request.resource.data.reason.size() >= 8
-        && request.resource.data.reason.size() <= 500
+        && validReason(request.resource.data.reason, 8, 500)
         && request.resource.data.status == 'pending'
         && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
         && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
@@ -2630,9 +2624,7 @@ service cloud.firestore {
             && request.resource.data.newCheckOut is string
             && request.resource.data.oldRemarks is string
             && request.resource.data.newRemarks is string
-            && request.resource.data.reason is string
-            && request.resource.data.reason.size() >= 8
-            && request.resource.data.reason.size() <= 500
+            && validReason(request.resource.data.reason, 8, 500)
           )
 
           ||
@@ -2688,9 +2680,7 @@ service cloud.firestore {
             && request.resource.data.runId is string
             && request.resource.data.amount is number
             && request.resource.data.amount > 0
-            && request.resource.data.reason is string
-            && request.resource.data.reason.size() >= 8
-            && request.resource.data.reason.size() <= 500
+            && validReason(request.resource.data.reason, 8, 500)
             && request.resource.data.reversedBy == request.auth.uid
             && isCreatedByCaller()
             && exists(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId))
@@ -2716,8 +2706,7 @@ service cloud.firestore {
         && request.resource.data.decidedAt == request.time
         && request.resource.data.updatedAt == request.time
         && request.resource.data.decisionNote is string
-        && request.resource.data.decisionNote.size() >= 8
-        && request.resource.data.decisionNote.size() <= 500
+        && validReason(request.resource.data.decisionNote, 8, 500)
         && getChangedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt']);
 
       allow update: if isOwnerOrHr()
@@ -2788,8 +2777,7 @@ service cloud.firestore {
           && request.resource.data.status in ['approved','rejected']
           && request.resource.data.decidedBy == request.auth.uid
           && request.resource.data.decisionNote is string
-          && request.resource.data.decisionNote.size() >= 8
-          && request.resource.data.decisionNote.size() <= 500
+          && validReason(request.resource.data.decisionNote, 8, 500)
           && getChangedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt'])
         )
 
@@ -2839,8 +2827,7 @@ service cloud.firestore {
           && request.resource.data.approvedBy == request.auth.uid
           && request.resource.data.approvedBy != resource.data.createdBy
           && request.resource.data.approvalNote is string
-          && request.resource.data.approvalNote.size() >= 8
-          && request.resource.data.approvalNote.size() <= 500
+          && validReason(request.resource.data.approvalNote, 8, 500)
           && resource.data.attendanceReviewStatus == 'reviewed'
           && resource.data.attendanceReviewedBy is string
           && !exists(/databases/$(database)/documents/hrRecords/$( 'payrollVoid_' + recordId ))
@@ -3403,9 +3390,7 @@ service cloud.firestore {
         allow create: if isManagementMarketing()
           && request.resource.data.previousAssignedToUid is string
           && request.resource.data.newAssignedToUid is string
-          && request.resource.data.reason is string
-          && request.resource.data.reason.size() >= 3
-          && request.resource.data.reason.size() <= 500
+          && validReason(request.resource.data.reason, 3, 500)
           && request.resource.data.changedBy == request.auth.uid
           && afterDocLeads(leadId).lastAssignmentHistoryId == historyId
           && afterDocLeads(leadId).assignedToUid == request.resource.data.newAssignedToUid;
@@ -3417,9 +3402,7 @@ service cloud.firestore {
         allow create: if isManagementMarketing()
           && request.resource.data.leadId == leadId
           && request.resource.data.leadNo is string
-          && request.resource.data.reason is string
-          && request.resource.data.reason.size() >= 3
-          && request.resource.data.reason.size() <= 500
+          && validReason(request.resource.data.reason, 3, 500)
           && request.resource.data.changedFields is list
           && request.resource.data.changedFields.size() > 0
           && request.resource.data.changedFields.hasOnly(['source', 'priority', 'followUpDate', 'stage'])
