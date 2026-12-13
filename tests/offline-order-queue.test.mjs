@@ -33,7 +33,7 @@ test('IndexedDB queue preserves FIFO order and retries transient failures withou
     [first.id, second.id]
   );
 
-  const firstAttempts: string[] = [];
+  const firstAttempts = [];
   const firstPass = await syncOfflineOrderQueue(async order => {
     firstAttempts.push(order.id);
     if (order.id === second.id) throw new Error('temporary network interruption');
