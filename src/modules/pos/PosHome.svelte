@@ -5,13 +5,14 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, where, runTransaction, setDoc,
+    addDoc, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query, where, runTransaction, setDoc,
     serverTimestamp, Timestamp, type DocumentReference
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
   import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import { getOfflineExhibitionSnapshot, saveOfflineExhibitionSnapshot } from '../../services/offline/exhibitionCache';
+  import { createConnectivityMonitor, type ConnectivityState } from '../../services/offline/connectivityMonitor';
 
   type Product = {
     id: string; sku: string; name: string; category: string; subcategory: string; unit: string; gstRate: number; hsn: string; imageUrl: string;
@@ -103,6 +104,19 @@
   let offlinePreparing = $state(false);
   let offlinePreparedAt = $state('');
   let offlinePreparationError = $state('');
+  let connectivityState = $state<ConnectivityState>('checking');
+  let connectivityMonitor: ReturnType<typeof createConnectivityMonitor> | null = null;
+  function startConnectivityMonitor() {
+    if (!db || connectivityMonitor) return;
+    connectivityMonitor = createConnectivityMonitor({
+      probe: async () => { await getDocFromServer(doc(db!, 'businessSettings', 'invoice')); },
+      onStateChange: (state) => { connectivityState = state; },
+      intervalMs: 8_000,
+      timeoutMs: 3_500,
+      recoverySuccesses: 2
+    });
+    connectivityMonitor.start();
+  }
   type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
   let activeExhibition = $state<ActiveExhibition | null>(null);
   let exhibitionSelectionError = $state('');
@@ -1193,6 +1207,7 @@
       isTelecaller = profile.data().role === 'telecaller';
 if (isTelecaller) channel = 'online';
 authorized = true;
+      startConnectivityMonitor();
       void refreshHeldBills();
 
       const canLoadCrmLeads = canAccessModule(profile.data().role, 'crm');
@@ -1562,7 +1577,11 @@ authorized = true;
     }
   }
 
-  onDestroy(() => stopCameraBarcodeScanner());
+  onDestroy(() => {
+    stopCameraBarcodeScanner();
+    connectivityMonitor?.stop();
+    connectivityMonitor = null;
+  });
 
   function handleProductSearchKeydown(event: KeyboardEvent) {
     if (event.key !== 'Enter') return;
@@ -2167,6 +2186,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   <div class="pos-heading-row">
     <div class="pos-title"><span class="pos-title-icon">🛒</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick Billing'}</small></h1><p>{editingExistingInvoice ? 'Correct this original invoice using the standard POS workspace.' : 'Fast checkout · Live stock · Automatic FEFO deduction'}</p></div></div>
     <div class="pos-heading-meta"><span>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</span><span>{loading ? 'Loading catalogue…' : `${products.length} active products`}</span>
+      {#if authorized}<span class="pos-connectivity-status" class:online={connectivityState === 'online'} class:offline={connectivityState === 'offline'}>{connectivityState === 'online' ? '● Server connected' : connectivityState === 'offline' ? '● Network unavailable' : '● Checking connection'}</span>{/if}
       {#if activeExhibition && !editingExistingInvoice}
         <button type="button" class="pos-offline-prepare-btn" onclick={prepareOfflineExhibition} disabled={offlinePreparing || loading}>{offlinePreparing ? 'Preparing…' : 'Prepare offline'}</button>
       {/if}
