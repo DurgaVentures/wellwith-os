@@ -57,6 +57,13 @@
   let invoiceActionSaving = $state(false);
   let purchaseInvoiceAuditRows = $state<any[]>([]);
   let receiptDraft = $state({ batchNo:'', mfgDate:'', expiryDate:'', receivedDate:today, quantity:1, note:'', warehouseId:'store' });
+  let selectedGrnInvoiceId = $state('');
+  let grnSelectedKeys = $state<string[]>([]);
+  let grnWarehouseId = $state('store');
+  let grnReceivedDate = $state(today);
+  let grnLineDrafts = $state<Record<string,{batchNo:string;mfgDate:string;expiryDate:string;quantity:number;note:string}>>({});
+  const selectedGrnInvoice = $derived(invoices.find((inv:PurchaseInvoice)=>inv.id===selectedGrnInvoiceId)??null);
+  const selectedGrnLines = $derived(lineRows.filter((row:LineRow)=>grnSelectedKeys.includes(row.key)&&row.invoice.id===selectedGrnInvoiceId));
 
   const manualSupplier = $derived(suppliers.find((s:Supplier)=>s.id===manualSupplierId)??null);
   const manualTaxableTotal = $derived(manualLines.reduce((n:number,l:ManualInvoiceLine)=>n+Number(l.quantity||0)*Number(l.unitCost||0),0));
@@ -122,6 +129,7 @@
   const selectedLine = $derived(lineRows.find((r:LineRow)=>r.key===selectedKey)??null);
   const selectedInvoice = $derived(invoices.find((inv:PurchaseInvoice)=>inv.id===selectedInvoiceId)??null);
   const selectedInvoiceLines = $derived(selectedInvoice ? lineRows.filter((r:LineRow)=>r.invoice.id===selectedInvoice.id) : []);
+  const selectedGrnInvoiceLines = $derived(selectedGrnInvoice ? lineRows.filter((r:LineRow)=>r.invoice.id===selectedGrnInvoice.id) : []);
   const poLinkedLines = $derived(lineRows.filter((r:LineRow)=>Boolean(r.poId)));
   const poDeliveryVarianceLines = $derived(poLinkedLines.filter((r:LineRow)=>r.delivered!==r.ordered));
   const goodsReceiptVarianceLines = $derived(poLinkedLines.filter((r:LineRow)=>r.received!==r.delivered));
@@ -167,12 +175,16 @@
 
   function receivedFor(invoiceId:string,lineIndex:number){return progressMap.get(`${invoiceId}|${lineIndex}`)?.receivedQty??0;}
   function statusFor(row:LineRow){return row.pending<=0?'Received':row.received>0?'Part received':'Pending';}
-  function openReceipt(row:LineRow){
+  function openGrn(row:LineRow){
     if(!canReceiveStock){error='Only Owner, Manager or Inventory Manager can record physical goods receipts.';return;}
-    error='';notice='';selectedKey=row.key;
-    receiptDraft={batchNo:'',mfgDate:'',expiryDate:'',receivedDate:today,quantity:Math.max(1,row.poId?Math.min(row.pending,row.deliveryPending):row.pending),note:'',warehouseId:'store'};
+    error='';notice='';selectedKey='';selectedGrnInvoiceId=row.invoice.id;grnWarehouseId='store';grnReceivedDate=today;
+    const eligible=lineRows.filter((line:LineRow)=>line.invoice.id===row.invoice.id&&line.product&&(line.poId?line.deliveryPending>0:line.pending>0));
+    grnSelectedKeys=eligible.map((line:LineRow)=>line.key);
+    grnLineDrafts=Object.fromEntries(eligible.map((line:LineRow)=>[line.key,{batchNo:'',mfgDate:'',expiryDate:'',quantity:Math.max(1,line.poId?Math.min(line.pending,line.deliveryPending):line.pending),note:''}]));
   }
-  function closeReceipt(){selectedKey='';}
+  function closeGrn(){selectedGrnInvoiceId='';grnSelectedKeys=[];grnLineDrafts={};}
+  function toggleGrnLine(key:string,checked:boolean){grnSelectedKeys=checked?[...grnSelectedKeys,key]:grnSelectedKeys.filter(k=>k!==key);}
+  function updateGrnDraft(key:string,field:'batchNo'|'mfgDate'|'expiryDate'|'quantity'|'note',value:string|number){grnLineDrafts={...grnLineDrafts,[key]:{...grnLineDrafts[key], [field]:value}};}
   function openInvoice(invoice:PurchaseInvoice){selectedInvoiceId=invoice.id;selectedKey='';error='';notice='';}
   function closeInvoice(){selectedInvoiceId='';invoiceEditOpen=false;}
   function startInvoiceEdit(){if(!selectedInvoice||!canMaintainInvoice)return;invoiceEditDraft={supplierInvoiceNo:selectedInvoice.supplierInvoiceNo,invoiceDate:selectedInvoice.invoiceDate||today,dueDate:selectedInvoice.dueDate||today,notes:selectedInvoice.notes||'',reason:''};invoiceEditOpen=true;}
@@ -249,92 +261,93 @@
     finally{loading=false;}
   }
 
+  async function postGrnLine(row:LineRow,draft:{batchNo:string;mfgDate:string;expiryDate:string;quantity:number;note:string},receivedDate:string,warehouseId:string,receiptNo:string,uid:string){
+    const qty=Number(draft.quantity),batchNo=draft.batchNo.trim();
+    if(!batchNo)throw new Error(`${row.item.productName}: manufacturer batch number is required.`);
+    if(!Number.isInteger(qty)||qty<=0)throw new Error(`${row.item.productName}: receipt quantity must be a whole number greater than zero.`);
+    if(qty>row.pending)throw new Error(`${row.item.productName}: only ${row.pending} units remain pending.`);
+    if(row.poId&&qty>row.deliveryPending)throw new Error(`${row.item.productName}: only ${row.deliveryPending} delivered units are available for receipt.`);
+    if(row.product?.expiryTracking&&!draft.expiryDate)throw new Error(`${row.item.productName}: expiry date is required.`);
+    if(draft.mfgDate&&draft.expiryDate&&draft.expiryDate<draft.mfgDate)throw new Error(`${row.item.productName}: expiry date cannot be earlier than manufacturing date.`);
+    if(draft.expiryDate&&draft.expiryDate<today)throw new Error(`${row.item.productName}: expired batches cannot be received into saleable stock.`);
+    if(batches.some(b=>b.productId===row.item.productId&&b.batchNo.toLowerCase()===batchNo.toLowerCase()))throw new Error(`${row.item.productName}: this batch number already exists.`);
+    const invoiceRef=doc(db!,'purchaseInvoices',row.invoice.id),productRef=doc(db!,'products',String(row.item.productId));
+    const progressRef=doc(db!,'purchaseReceiptProgress',progressId(row.invoice.id,row.lineIndex));
+    const poProgressRef=row.poId?doc(db!,'purchaseOrderLineProgress',`${row.poId}_${row.poLineIndex}`):null;
+    const poGoodsProgressRef=row.poId?doc(db!,'purchaseOrderGoodsReceiptProgress',`${row.poId}_${row.poLineIndex}`):null;
+    const normalizedBatchNo=batchNo.toLowerCase(),batchRef=doc(db!,'inventoryBatches',batchIdentity(String(row.item.productId),batchNo));
+    const posBatchRef=doc(db!,'posStockBatches',batchRef.id),movementRef=doc(collection(db!,'inventoryMovements')),receiptRef=doc(collection(db!,'purchaseGoodsReceipts'));
+    let warehouseName='';
+    await runTransaction(db!,async tx=>{
+      const invoiceSnap=await tx.get(invoiceRef),productSnap=await tx.get(productRef),progressSnap=await tx.get(progressRef);
+      const poProgressSnap=poProgressRef?await tx.get(poProgressRef):null,poGoodsSnap=poGoodsProgressRef?await tx.get(poGoodsProgressRef):null;
+      const existingBatchSnap=await tx.get(batchRef),existingPosBatchSnap=await tx.get(posBatchRef);
+      if(!invoiceSnap.exists())throw new Error('Purchase invoice no longer exists. Refresh and retry.');
+      if(!productSnap.exists())throw new Error('The selected product no longer exists in Product Master.');
+      if(hasExistingBatchRecord(existingBatchSnap.exists(),existingPosBatchSnap.exists()))throw new Error(`${row.item.productName}: batch already exists in Inventory or POS stock records. No stock was changed for this line.`);
+      const invoice=invoiceSnap.data(),product=productSnap.data();
+      if(String(invoice.status??'active')!=='active')throw new Error('Only active purchase invoices can receive goods.');
+      const items=Array.isArray(invoice.items)?invoice.items as PurchaseLine[]:[];
+      const line=items[row.lineIndex];
+      if(row.poId&&String(invoice.purchaseOrderId??'')!==row.poId)throw new Error('Purchase Order link changed. Refresh and retry.');
+      if(row.poId&&line&&line.purchaseOrderId&&String(line.purchaseOrderId)!==row.poId)throw new Error('Purchase Order line link changed. Refresh and retry.');
+      if(!line||String(line.productId??'')!==String(row.item.productId))throw new Error('The purchase invoice line changed. Refresh and retry.');
+      if(product.status==='inactive')throw new Error('This product is inactive in Product Master.');
+      const ordered=Math.max(0,Number(line.quantity??0)),prior=progressSnap.exists()?Number(progressSnap.data().receivedQty??0):0,pending=Math.max(0,ordered-prior);
+      if(qty>pending)throw new Error(`Only ${pending} units remain to be received. Refresh and retry.`);
+      if(row.poId){
+        if(!poProgressSnap?.exists())throw new Error('No supplier delivery has been recorded for this PO line. Record supplier delivery first.');
+        const delivered=Number(poProgressSnap.data().receivedQty??0),alreadyPosted=poGoodsSnap?.exists()?Number(poGoodsSnap.data().receivedQty??0):prior,available=Math.max(0,delivered-alreadyPosted);
+        if(delivered>ordered)throw new Error('Recorded supplier delivery exceeds the linked invoice quantity.');
+        if(qty>available)throw new Error(`Only ${available} delivered units remain available for Goods Receipt. Refresh and retry.`);
+      }
+      if(product.expiryTracking===true&&!draft.expiryDate)throw new Error('Expiry date is required for this product.');
+      const productName=String(product.name??line.productName??''),sku=String(product.sku??line.sku??''),unit=String(product.unit??line.unit??'pcs'),unitCost=Number(line.unitCost??product.purchaseCost??0);
+      const supplierId=String(invoice.supplierId??''),supplierName=String(invoice.supplierName??''),purchaseNo=String(invoice.purchaseNo??row.invoice.purchaseNo),supplierInvoiceNo=String(invoice.supplierInvoiceNo??row.invoice.supplierInvoiceNo),totalReceived=prior+qty;
+      const selectedExhibition=exhibitions.find(e=>`exhibition:${e.id}`===warehouseId);
+      const warehouseType=selectedExhibition?'exhibition':warehouseId,warehouseIdValue=selectedExhibition?selectedExhibition.id:warehouseId;
+      warehouseName=selectedExhibition?`${selectedExhibition.eventName} · ${selectedExhibition.city}`:warehouseType==='store'?'Store Warehouse':'Online Warehouse';
+      const exhibitionFields=selectedExhibition?{exhibitionId:selectedExhibition.id,exhibitionName:selectedExhibition.eventName,exhibitionCity:selectedExhibition.city}:{};
+      const receiptPayload={receiptNo,purchaseOrderId:row.poId||'',purchaseOrderLineIndex:row.poLineIndex,purchaseInvoiceId:row.invoice.id,purchaseNo,supplierInvoiceNo,supplierId,supplierName,progressId:progressRef.id,lineIndex:row.lineIndex,productId:row.item.productId,productName,sku,batchId:batchRef.id,batchNo,mfgDate:draft.mfgDate,expiryDate:draft.expiryDate,receivedDate,quantity:qty,unit,unitCost,note:draft.note.trim(),warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,createdAt:serverTimestamp(),createdBy:uid};
+      tx.set(batchRef,{productId:row.item.productId,productName,sku,initialMovementId:movementRef.id,batchNo,normalizedBatchNo,mfgDate:draft.mfgDate,expiryDate:draft.expiryDate,receivedDate,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,quantityReceived:qty,remainingQty:qty,unitCost,status:'active',purchaseInvoiceId:row.invoice.id,purchaseNo,supplierInvoiceNo,goodsReceiptId:receiptRef.id,receiptNo,warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
+      tx.set(posBatchRef,{productId:row.item.productId,productName,sku,batchNo,normalizedBatchNo,expiryDate:draft.expiryDate,receivedDate,remainingQty:qty,status:'active',warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,lastMovementId:movementRef.id,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+      tx.set(movementRef,{type:'purchase_inward',batchId:batchRef.id,productId:row.item.productId,productName,sku,batchNo,quantity:qty,unitCost,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,purchaseInvoiceId:row.invoice.id,purchaseNo,goodsReceiptId:receiptRef.id,receiptNo,sourceType:'goods_receipt',sourceId:receiptRef.id,sourceDocumentNo:receiptNo,movementDate:receivedDate,note:`Goods received against ${supplierInvoiceNo||purchaseNo}`,warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,createdAt:serverTimestamp(),createdBy:uid});
+      tx.set(receiptRef,receiptPayload);
+      tx.set(progressRef,{purchaseInvoiceId:row.invoice.id,purchaseNo,supplierId,supplierName,lineIndex:row.lineIndex,productId:row.item.productId,orderedQty:ordered,receivedQty:totalReceived,lastReceiptId:receiptRef.id,lastReceiptQty:qty,lastReceiptDate:receivedDate,updatedAt:serverTimestamp(),updatedBy:uid,...(!progressSnap.exists()?{createdAt:serverTimestamp(),createdBy:uid}:{})},{merge:true});
+      if(row.poId&&poGoodsProgressRef){const poAlready=poGoodsSnap?.exists()?Number(poGoodsSnap.data().receivedQty??0):prior;tx.set(poGoodsProgressRef,{purchaseOrderId:row.poId,lineIndex:row.poLineIndex,poNo:String(invoice.purchaseNo??''),purchaseInvoiceId:row.invoice.id,productId:row.item.productId,receivedQty:poAlready+qty,lastReceiptId:receiptRef.id,lastReceiptQty:qty,updatedAt:serverTimestamp(),updatedBy:uid,...(!poGoodsSnap?.exists()?{createdAt:serverTimestamp(),createdBy:uid}:{})},{merge:true});}
+    });
+    return {qty,warehouseName,productName:row.item.productName||row.item.sku||'Product'};
+  }
   async function receiveGoods(){
     if(!canReceiveStock){error='Your role cannot record physical goods receipts.';return;}
     error='';notice='';
-    if(!db||!auth?.currentUser||!authorized||!selectedLine){error='Select a valid purchase invoice line.';return;}
-    const qty=Number(receiptDraft.quantity);
-    const batchNo=receiptDraft.batchNo.trim();
-    if(!batchNo){error='Manufacturer batch number is required.';return;}
-    if(!Number.isInteger(qty)||qty<=0){error='Receipt quantity must be a whole number greater than zero.';return;}
-    if(qty>selectedLine.pending){error=`Only ${selectedLine.pending} units remain pending on this purchase invoice line.`;return;}
-    if(selectedLine.poId&&qty>selectedLine.deliveryPending){error=`Only ${selectedLine.deliveryPending} delivered units are available for Goods Receipt. Record supplier delivery in Purchase Orders first.`;return;}
-    if(selectedLine.product?.expiryTracking&&!receiptDraft.expiryDate){error='Expiry date is required for this product.';return;}
-    if(receiptDraft.mfgDate&&receiptDraft.expiryDate&&receiptDraft.expiryDate<receiptDraft.mfgDate){error='Expiry date cannot be earlier than manufacturing date.';return;}
-    if(receiptDraft.expiryDate&&receiptDraft.expiryDate<today){error='This batch is already expired and cannot be received into saleable stock.';return;}
-    if(batches.some(b=>b.productId===selectedLine.item.productId&&b.batchNo.toLowerCase()===batchNo.toLowerCase())){error='This product batch number is already recorded. Use a distinct physical batch number or resolve the existing batch first.';return;}
+    if(!db||!auth?.currentUser||!authorized||!selectedGrnInvoice||selectedGrnLines.length===0){error='Select at least one eligible product line for this GRN.';return;}
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(grnReceivedDate)){error='Enter a valid GRN received date.';return;}
+    if(selectedGrnLines.length>20){error='A GRN can contain at most 20 product lines. Split the delivery into separate GRNs.';return;}
+    const lines=selectedGrnLines.map(row=>({row,draft:grnLineDrafts[row.key]}));
+    for(const {row,draft} of lines){
+      if(!draft){error=`Missing batch details for ${row.item.productName}.`;return;}
+      const qty=Number(draft.quantity),batchNo=draft.batchNo.trim();
+      if(!batchNo){error=`${row.item.productName}: manufacturer batch number is required.`;return;}
+      if(!Number.isInteger(qty)||qty<=0||qty>row.pending||(row.poId&&qty>row.deliveryPending)){error=`${row.item.productName}: enter a valid quantity within the pending and delivered limits.`;return;}
+      if(row.product?.expiryTracking&&!draft.expiryDate){error=`${row.item.productName}: expiry date is required.`;return;}
+      if(draft.mfgDate&&draft.expiryDate&&draft.expiryDate<draft.mfgDate){error=`${row.item.productName}: expiry date cannot be earlier than manufacturing date.`;return;}
+      if(draft.expiryDate&&draft.expiryDate<today){error=`${row.item.productName}: expired stock cannot be received.`;return;}
+    }
+    const batchKeys=lines.map(({row,draft})=>`${row.item.productId}| ${draft.batchNo.trim().toLowerCase()}`);
+    if(new Set(batchKeys).size!==batchKeys.length){error='The same product batch number is entered more than once in this GRN.';return;}
     saving=true;
+    const uid=auth!.currentUser!.uid,grnSeed=doc(collection(db!,'purchaseGoodsReceipts')),receiptNo=`GRN-${grnReceivedDate.replace(/-/g,'')}-${grnSeed.id.slice(0,6).toUpperCase()}`;
+    const completed:string[]=[],failures:string[]=[];
     try{
-      const uid=auth!.currentUser!.uid;
-      const invoiceRef=doc(db!,'purchaseInvoices',selectedLine.invoice.id);
-      const productRef=doc(db!,'products',String(selectedLine.item.productId));
-      const progressRef=doc(db!,'purchaseReceiptProgress',progressId(selectedLine.invoice.id,selectedLine.lineIndex));
-      const poProgressRef=selectedLine.poId?doc(db!,'purchaseOrderLineProgress',`${selectedLine.poId}_${selectedLine.poLineIndex}`):null;
-      const poGoodsProgressRef=selectedLine.poId?doc(db!,'purchaseOrderGoodsReceiptProgress',`${selectedLine.poId}_${selectedLine.poLineIndex}`):null;
-      const normalizedBatchNo=batchNo.toLowerCase();
-      const batchRef=doc(db!,'inventoryBatches',batchIdentity(String(selectedLine.item.productId),batchNo));
-      const posBatchRef=doc(db!,'posStockBatches',batchRef.id);
-      const movementRef=doc(collection(db!,'inventoryMovements'));
-      const receiptRef=doc(collection(db!,'purchaseGoodsReceipts'));
-      const receiptNo=`GRN-${today.replace(/-/g,'')}-${receiptRef.id.slice(0,6).toUpperCase()}`;
-      await runTransaction(db!,async tx=>{
-        const invoiceSnap=await tx.get(invoiceRef);
-        const productSnap=await tx.get(productRef);
-        const progressSnap=await tx.get(progressRef);
-        const poProgressSnap=poProgressRef?await tx.get(poProgressRef):null;
-        const poGoodsSnap=poGoodsProgressRef?await tx.get(poGoodsProgressRef):null;
-        const existingBatchSnap=await tx.get(batchRef);
-        const existingPosBatchSnap=await tx.get(posBatchRef);
-        if(!invoiceSnap.exists())throw new Error('Purchase invoice no longer exists. Refresh and retry.');
-        if(!productSnap.exists())throw new Error('The selected product no longer exists in Product Master.');
-        if(hasExistingBatchRecord(existingBatchSnap.exists(),existingPosBatchSnap.exists()))throw new Error('This batch already exists in Inventory or POS stock records. No stock was changed. Reconcile the existing batch records before retrying.');
-        const invoice=invoiceSnap.data();
-        const product=productSnap.data();
-        if(String(invoice.status??'active')!=='active')throw new Error('Only active purchase invoices can receive goods.');
-        const items=Array.isArray(invoice.items)?invoice.items as PurchaseLine[]:[];
-        const line=items[selectedLine.lineIndex];
-        if(selectedLine.poId&&String(invoice.purchaseOrderId??'')!==selectedLine.poId)throw new Error('Purchase Order link changed. Refresh and retry.');
-        if(selectedLine.poId&&line&&line.purchaseOrderId&&String(line.purchaseOrderId)!==selectedLine.poId)throw new Error('Purchase Order line link changed. Refresh and retry.');
-        if(!line||String(line.productId??'')!==String(selectedLine.item.productId))throw new Error('The purchase invoice line changed. Refresh and retry.');
-        if(product.status==='inactive')throw new Error('This product is inactive in Product Master.');
-        const ordered=Math.max(0,Number(line.quantity??0));
-        const prior=progressSnap.exists()?Number(progressSnap.data().receivedQty??0):0;
-        const pending=Math.max(0,ordered-prior);
-        if(qty>pending)throw new Error(`Only ${pending} units remain to be received. Refresh and retry.`);
-        if(selectedLine.poId){
-          if(!poProgressSnap?.exists())throw new Error('No supplier delivery has been recorded for this PO line. Record delivery in Purchase Orders first.');
-          const delivered=Number(poProgressSnap.data().receivedQty??0);
-          const alreadyPosted=poGoodsSnap?.exists()?Number(poGoodsSnap.data().receivedQty??0):prior;
-          const available=Math.max(0,delivered-alreadyPosted);
-          if(delivered>ordered)throw new Error('Recorded supplier delivery exceeds the linked invoice quantity. Resolve the invoice discrepancy before receiving stock.');
-          if(qty>available)throw new Error(`Only ${available} delivered units remain available for Goods Receipt. Refresh and retry.`);
-        }
-        if(product.expiryTracking===true&&!receiptDraft.expiryDate)throw new Error('Expiry date is required for this product.');
-        const productName=String(product.name??line.productName??'');
-        const sku=String(product.sku??line.sku??'');
-        const unit=String(product.unit??line.unit??'pcs');
-        const unitCost=Number(line.unitCost??product.purchaseCost??0);
-        const supplierId=String(invoice.supplierId??'');
-        const supplierName=String(invoice.supplierName??'');
-        const purchaseNo=String(invoice.purchaseNo??selectedLine.invoice.purchaseNo);
-        const supplierInvoiceNo=String(invoice.supplierInvoiceNo??selectedLine.invoice.supplierInvoiceNo);
-        const totalReceived=prior+qty;
-        const selectedExhibition=exhibitions.find(e=>`exhibition:${e.id}`===receiptDraft.warehouseId);
-        const warehouseType=selectedExhibition?'exhibition':receiptDraft.warehouseId;
-        const warehouseId=selectedExhibition?selectedExhibition.id:receiptDraft.warehouseId;
-        const warehouseName=selectedExhibition?`${selectedExhibition.eventName} · ${selectedExhibition.city}`:warehouseType==='store'?'Store Warehouse':'Online Warehouse';
-        const receiptPayload={receiptNo,purchaseOrderId:selectedLine.poId||'',purchaseOrderLineIndex:selectedLine.poLineIndex,purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierInvoiceNo,supplierId,supplierName,progressId:progressRef.id,lineIndex:selectedLine.lineIndex,productId:selectedLine.item.productId,productName,sku,batchId:batchRef.id,batchNo,mfgDate:receiptDraft.mfgDate,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,quantity:qty,unit,unitCost,note:receiptDraft.note.trim(),warehouseId,warehouseType,warehouseName,...(selectedExhibition?{exhibitionId:selectedExhibition.id,exhibitionName:selectedExhibition.eventName,exhibitionCity:selectedExhibition.city}:{}),createdAt:serverTimestamp(),createdBy:uid};
-        tx.set(batchRef,{productId:selectedLine.item.productId,productName,sku,initialMovementId:movementRef.id,batchNo,normalizedBatchNo,mfgDate:receiptDraft.mfgDate,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,quantityReceived:qty,remainingQty:qty,unitCost,status:'active',purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierInvoiceNo,goodsReceiptId:receiptRef.id,warehouseId,warehouseType,warehouseName,...(selectedExhibition?{exhibitionId:selectedExhibition.id,exhibitionName:selectedExhibition.eventName}:{}),createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
-        tx.set(posBatchRef,{productId:selectedLine.item.productId,productName,sku,batchNo,normalizedBatchNo,expiryDate:receiptDraft.expiryDate,receivedDate:receiptDraft.receivedDate,remainingQty:qty,status:'active',warehouseId,warehouseType,warehouseName,...(selectedExhibition?{exhibitionId:selectedExhibition.id,exhibitionName:selectedExhibition.eventName}:{}),lastMovementId:movementRef.id,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
-        tx.set(movementRef,{type:'purchase_inward',batchId:batchRef.id,productId:selectedLine.item.productId,productName,sku,batchNo,quantity:qty,unitCost,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,goodsReceiptId:receiptRef.id,receiptNo,sourceType:'goods_receipt',sourceId:receiptRef.id,sourceDocumentNo:receiptNo,movementDate:receiptDraft.receivedDate,note:`Goods received against ${supplierInvoiceNo||purchaseNo}`,warehouseId,warehouseType,warehouseName,...(selectedExhibition?{exhibitionId:selectedExhibition.id,exhibitionName:selectedExhibition.eventName}:{}),createdAt:serverTimestamp(),createdBy:uid});
-        tx.set(receiptRef,receiptPayload);
-        tx.set(progressRef,{purchaseInvoiceId:selectedLine.invoice.id,purchaseNo,supplierId,supplierName,lineIndex:selectedLine.lineIndex,productId:selectedLine.item.productId,orderedQty:ordered,receivedQty:totalReceived,lastReceiptId:receiptRef.id,lastReceiptQty:qty,lastReceiptDate:receiptDraft.receivedDate,updatedAt:serverTimestamp(),updatedBy:uid,...(!progressSnap.exists()?{createdAt:serverTimestamp(),createdBy:uid}:{})},{merge:true});
-        if(selectedLine.poId&&poGoodsProgressRef){const poAlready=poGoodsSnap?.exists()?Number(poGoodsSnap.data().receivedQty??0):prior;tx.set(poGoodsProgressRef,{purchaseOrderId:selectedLine.poId,lineIndex:selectedLine.poLineIndex,poNo:String(invoice.purchaseNo??''),purchaseInvoiceId:selectedLine.invoice.id,productId:selectedLine.item.productId,receivedQty:poAlready+qty,lastReceiptId:receiptRef.id,lastReceiptQty:qty,updatedAt:serverTimestamp(),updatedBy:uid,...(!poGoodsSnap?.exists()?{createdAt:serverTimestamp(),createdBy:uid}:{})},{merge:true});}
-      });
-      notice=`Goods receipt ${receiptNo} recorded. ${qty} ${selectedLine.item.unit||'units'} received into ${warehouseName}.`;
-      selectedKey='';
+      for(const {row,draft} of lines){
+        try{const result=await postGrnLine(row,draft,grnReceivedDate,grnWarehouseId,receiptNo,uid);completed.push(`${result.productName}: ${result.qty}`);}
+        catch(e){failures.push(`${row.item.productName}: ${e instanceof Error?e.message:'posting failed'}`);}
+      }
       await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to record goods receipt.';}
+      if(failures.length){error=`GRN ${receiptNo} partially completed. Successfully posted: ${completed.length}/${lines.length} lines. Failed lines: ${failures.join(' | ')}. Refresh and retry only the outstanding lines; already posted batches are protected from duplicates.`;notice=completed.length?`GRN ${receiptNo}: ${completed.join(', ')} posted successfully.`:'';}
+      else{notice=`GRN ${receiptNo} completed successfully. ${completed.length} product lines posted to ${exhibitions.find(e=>`exhibition:${e.id}`===grnWarehouseId)?'the selected exhibition':grnWarehouseId==='store'?'Store Warehouse':'Online Warehouse'}: ${completed.join(', ')}.`;closeGrn();}
+    }catch(e){error=e instanceof Error?e.message:'Unable to complete Goods Receipt Note.';}
     finally{saving=false;}
   }
 
@@ -453,18 +466,38 @@
   </div>
  </section>
 {/if}
-{#if selectedLine}
-<section class="panel receipt-form"><div class="section-head"><div><p class="eyebrow">GOODS RECEIPT</p><h2>{selectedLine.item.productName}</h2><p class="muted">{selectedLine.invoice.purchaseNo} · Supplier invoice {selectedLine.invoice.supplierInvoiceNo}</p></div><button class="text-button" onclick={closeReceipt}>Close</button></div>
-<div class="receipt-summary"><div><span>Supplier</span><b>{selectedLine.invoice.supplierName}</b></div><div><span>Ordered</span><b>{selectedLine.ordered} {selectedLine.item.unit||'units'}</b></div><div><span>Already in stock</span><b>{selectedLine.received}</b></div><div><span>Delivered by supplier</span><b>{selectedLine.poId?selectedLine.delivered:'Not PO-linked'}</b></div><div><span>Available for receipt</span><b class="pending">{selectedLine.poId?selectedLine.deliveryPending:selectedLine.pending}</b></div><div><span>Unit cost (before GST)</span><b>{fmt(selectedLine.unitCost)}</b></div></div>
-<div class="form-grid"><label>Manufacturer batch number *<input bind:value={receiptDraft.batchNo} placeholder="Batch number from product pack"/></label><label>Quantity received *<input type="number" min="1" max={selectedLine.poId?Math.min(selectedLine.pending,selectedLine.deliveryPending):selectedLine.pending} step="1" bind:value={receiptDraft.quantity}/></label><label>Manufacturing date<input type="date" bind:value={receiptDraft.mfgDate}/></label><label>Expiry date{selectedLine.product?.expiryTracking?' *':''}<input type="date" bind:value={receiptDraft.expiryDate}/></label><label>Received date *<input type="date" bind:value={receiptDraft.receivedDate}/></label><label>Destination warehouse *<select bind:value={receiptDraft.warehouseId}><option value="store">Store Warehouse</option><option value="online">Online Warehouse</option>{#each exhibitions as event (event.id)}<option value={`exhibition:${event.id}`}>Exhibition · {event.eventName} · {event.city}</option>{/each}</select></label><label>Receipt note<input bind:value={receiptDraft.note} placeholder="Optional condition / remarks"/></label></div>
-<p class="hint">Select one destination for this Goods Receipt. Every item received under this GRN is posted to that warehouse. Use separate GRNs if one supplier bill is split across warehouses. Batch, inward movement and receipt audit all retain the warehouse. For PO-linked invoices, only supplier-delivered quantities can be received. Goods Receipt posts stock once and reconciles the PO delivery record.</p>
-<div class="actions"><button class="secondary" onclick={closeReceipt}>Cancel</button><button class="primary" onclick={receiveGoods} disabled={saving||selectedLine.pending<=0||(Boolean(selectedLine.poId)&&selectedLine.deliveryPending<=0)}>{saving?'Recording…':'Confirm goods receipt'}</button></div></section>
+{#if selectedGrnInvoice}
+<section class="panel receipt-form">
+ <div class="section-head"><div><p class="eyebrow">GOODS RECEIPT NOTE · MULTI-PRODUCT</p><h2>{selectedGrnInvoice.purchaseNo} · {selectedGrnInvoice.supplierInvoiceNo}</h2><p class="muted">{selectedGrnInvoice.supplierName} · Select product lines and enter batch-wise details.</p></div><button class="text-button" onclick={closeGrn}>Close</button></div>
+ <div class="form-grid grn-header">
+  <label>GRN received date *<input type="date" bind:value={grnReceivedDate}/></label>
+  <label>Destination warehouse *<select bind:value={grnWarehouseId}><option value="store">Store Warehouse</option><option value="online">Online Warehouse</option>{#each exhibitions as event (event.id)}<option value={`exhibition:${event.id}`}>Exhibition · {event.eventName} · {event.city}</option>{/each}</select></label>
+  <div class="grn-selected-count"><b>{selectedGrnLines.length}</b><span>product lines selected</span></div>
+ </div>
+ <div class="table-wrap"><table class="grn-lines"><thead><tr><th>Include</th><th>Product</th><th>Pending / delivered</th><th>Batch number *</th><th>Qty *</th><th>Mfg date</th><th>Expiry date</th><th>Line note</th></tr></thead><tbody>
+ {#each selectedGrnInvoiceLines as row (row.key)}
+  {@const draft=grnLineDrafts[row.key]}
+  <tr><td><input type="checkbox" checked={grnSelectedKeys.includes(row.key)} disabled={saving||(!row.product)||(row.poId?row.deliveryPending<=0:row.pending<=0)} onchange={(e)=>toggleGrnLine(row.key,e.currentTarget.checked)}/></td>
+   <td><b>{row.item.productName||'Unmapped product'}</b><small>{row.item.sku||'No SKU'} · {row.product?.expiryTracking?'Expiry tracked':'Standard batch'}</small></td>
+   <td>{row.poId?row.deliveryPending:row.pending} / {row.pending}</td>
+   <td><input value={draft?.batchNo??''} disabled={!grnSelectedKeys.includes(row.key)||saving} placeholder="Batch no." oninput={(e)=>updateGrnDraft(row.key,'batchNo',e.currentTarget.value)}/></td>
+   <td><input type="number" min="1" max={row.poId?Math.min(row.pending,row.deliveryPending):row.pending} step="1" value={draft?.quantity??1} disabled={!grnSelectedKeys.includes(row.key)||saving} oninput={(e)=>updateGrnDraft(row.key,'quantity',Number(e.currentTarget.value))}/></td>
+   <td><input type="date" value={draft?.mfgDate??''} disabled={!grnSelectedKeys.includes(row.key)||saving} oninput={(e)=>updateGrnDraft(row.key,'mfgDate',e.currentTarget.value)}/></td>
+   <td><input type="date" value={draft?.expiryDate??''} disabled={!grnSelectedKeys.includes(row.key)||saving} oninput={(e)=>updateGrnDraft(row.key,'expiryDate',e.currentTarget.value)}/></td>
+   <td><input value={draft?.note??''} disabled={!grnSelectedKeys.includes(row.key)||saving} placeholder="Optional" oninput={(e)=>updateGrnDraft(row.key,'note',e.currentTarget.value)}/></td>
+  </tr>
+ {/each}
+ {#if selectedGrnInvoiceLines.length===0}<tr><td colspan="8" class="empty-cell">No product lines found for this invoice.</td></tr>{/if}
+ </tbody></table></div>
+ <p class="hint">All selected product lines share one GRN number, received date and destination warehouse. Each product keeps its own batch, expiry and quantity. Stock is committed line-by-line in separate secure transactions; if a line fails, successful lines remain recorded and only outstanding lines can be retried. Maximum 20 lines per GRN.</p>
+ <div class="actions"><button class="secondary" onclick={closeGrn} disabled={saving}>Cancel</button><button class="primary" onclick={receiveGoods} disabled={saving||selectedGrnLines.length===0}>{saving?'Posting GRN lines…':`Confirm GRN · ${selectedGrnLines.length} lines`}</button></div>
+</section>
 {/if}
 <section class="panel"><div class="toolbar"><input bind:value={search} placeholder="Search purchase no., supplier, product, SKU…"/><select bind:value={statusFilter}><option value="all">All receipt statuses</option><option value="pending">Pending</option><option value="partial">Part received</option><option value="received">Received</option></select></div>
 <div class="table-wrap"><table><thead><tr><th>Purchase / Supplier invoice</th><th>Supplier</th><th>Product</th><th>Ordered</th><th>In stock / delivered</th><th>Available to receive</th><th>Unit cost</th><th>Status</th><th></th></tr></thead><tbody>
-{#each searchFiltered as row (row.key)}<tr><td><button class="invoice-link" onclick={()=>openInvoice(row.invoice)} title="Open purchase invoice details">{row.invoice.purchaseNo}</button><small>{row.invoice.supplierInvoiceNo} · {row.invoice.invoiceDate}</small></td><td>{row.invoice.supplierName}</td><td><b>{row.item.productName||'Unmapped invoice line'}</b><small>{row.item.sku||'No SKU'}</small></td><td>{row.ordered}</td><td>{row.received}<small>{row.poId?`${row.delivered} delivered`:'Invoice-only'}</small></td><td><b class:pending={row.pending>0}>{row.poId?row.deliveryPending:row.pending}</b></td><td>{fmt(row.unitCost)}</td><td><span class="status" class:done={row.pending<=0} class:partial={row.received>0&&row.pending>0}>{statusFor(row)}</span></td><td>{#if row.pending>0&&row.product&&canReceiveStock}<button class="text-action" onclick={()=>openReceipt(row)}>Receive</button>{:else if row.pending>0&&row.product}<span class="hint">Inventory team receives</span>{:else if !row.product}<span class="hint">No product link</span>{:else}<span class="hint">Complete</span>{/if}</td></tr>{/each}
+{#each searchFiltered as row (row.key)}<tr><td><button class="invoice-link" onclick={()=>openInvoice(row.invoice)} title="Open purchase invoice details">{row.invoice.purchaseNo}</button><small>{row.invoice.supplierInvoiceNo} · {row.invoice.invoiceDate}</small></td><td>{row.invoice.supplierName}</td><td><b>{row.item.productName||'Unmapped invoice line'}</b><small>{row.item.sku||'No SKU'}</small></td><td>{row.ordered}</td><td>{row.received}<small>{row.poId?`${row.delivered} delivered`:'Invoice-only'}</small></td><td><b class:pending={row.pending>0}>{row.poId?row.deliveryPending:row.pending}</b></td><td>{fmt(row.unitCost)}</td><td><span class="status" class:done={row.pending<=0} class:partial={row.received>0&&row.pending>0}>{statusFor(row)}</span></td><td>{#if row.pending>0&&row.product&&canReceiveStock}<button class="text-action" onclick={()=>openGrn(row)}>Create GRN</button>{:else if row.pending>0&&row.product}<span class="hint">Inventory team receives</span>{:else if !row.product}<span class="hint">No product link</span>{:else}<span class="hint">Complete</span>{/if}</td></tr>{/each}
 {#if searchFiltered.length===0}<tr><td colspan="9" class="empty-cell">No purchase invoice lines match the selected filter.</td></tr>{/if}
-</tbody></table></div><p class="footer-note">For PO-linked invoices, supplier delivery is recorded once in Purchase Orders and reused here. Goods Receipt is the only step that posts stock; each receipt creates an Inventory batch and purchase_inward movement. Supplier payable is not changed by physical stock receipt.</p></section>
+</tbody></table></div><p class="footer-note">For PO-linked invoices, supplier delivery is recorded once in Purchase Orders and reused here. A multi-product GRN groups selected lines under one receipt number and warehouse; each line creates its own Inventory batch and purchase_inward movement. Supplier payable is not changed by physical stock receipt.</p></section>
 <section class="panel"><div class="section-head"><div><h2>Recent goods receipts</h2><p class="muted">Latest 100 receipts across suppliers.</p></div></div><div class="table-wrap"><table><thead><tr><th>Receipt no.</th><th>Date</th><th>Purchase no.</th><th>Supplier</th><th>Product / SKU</th><th>Batch</th><th>Qty</th></tr></thead><tbody>{#each receipts as r (r.id)}<tr><td><b>{r.receiptNo}</b></td><td>{r.receivedDate}</td><td>{r.purchaseNo}</td><td>{r.supplierName}</td><td>{r.productName}<small>{r.sku}</small></td><td>{r.batchNo}</td><td>{r.quantity}</td></tr>{/each}{#if receipts.length===0}<tr><td colspan="7" class="empty-cell">No goods receipts recorded yet.</td></tr>{/if}</tbody></table></div></section>
 {/if}
 </div>
