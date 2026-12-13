@@ -5,7 +5,7 @@
   import { canAccessModule } from '../../permissions/rbac';
 
   type Product = { id: string; name: string; sku: string; status: string };
-  type ExhibitionEvent = { id: string; eventName: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string; status: string };
+  type ExhibitionEvent = { id: string; eventName: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string; status: string; isPosConfig?: boolean };
   type Capture = { name: string; mobile: string; interestedProducts: string[]; notes: string; whatsappConsent: boolean };
   const blank = (): Capture => ({ name: '', mobile: '', interestedProducts: [], notes: '', whatsappConsent: false });
 
