@@ -84,6 +84,12 @@
     for(const p of parts){const key=String(p.method||'Other');const found=rows.find(x=>x.method===key);if(found)found.amount+=Number(p.amount)||0;else rows.push({method:key,amount:Number(p.amount)||0});}
     return rows;
   },[] as {method:string;amount:number}[]).sort((a,b)=>b.amount-a.amount));
+  const hourRange = (hourSort:number) => {
+    const start = new Date(Date.UTC(2020,0,1,hourSort));
+    const end = new Date(Date.UTC(2020,0,1,hourSort+1));
+    const format = new Intl.DateTimeFormat('en-IN',{hour:'numeric',hour12:true,timeZone:'UTC'});
+    return format.format(start)+' – '+format.format(end);
+  };
   // Aggregate the selected reporting period by clock hour, across all exhibition dates.
   const hourlyRows = $derived(reportSales.reduce((rows,s)=>{
     const d=s.createdAt?.toDate?s.createdAt.toDate():null;
@@ -173,7 +179,7 @@
     {#if target}<div class="progress"><div style={'width:'+targetPct+'%'}></div></div>{/if}
     <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">PRODUCT MIX</p><h2>Best-selling products</h2></div><span>{productRows.length} SKUs</span></div>{#if productRows.length}<div class="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Sales</th></tr></thead><tbody>{#each productRows.slice(0,12) as row (row.key)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.qty}</td><td>{money(row.revenue)}</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No completed exhibition sales yet.</p>{/if}</section>
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">PAYMENT COLLECTIONS</p><h2>Payment method split</h2></div></div>{#if paymentRows.length}{#each paymentRows as row (row.method)}<div class="payment-row"><span>{row.method}</span><strong>{money(row.amount)}</strong><div class="bar"><i style={'width:'+(revenue?Math.min(100,row.amount/revenue*100):0)+'%'}></i></div></div>{/each}{:else}<p class="muted">No payment data yet.</p>{/if}</section></div>
-    <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">COMBINED HOURLY SUMMARY</p><h2>Revenue by hour</h2><small class="section-note">Totals combined across all dates in the selected period</small></div></div>{#if hourlyRows.length}{#each hourlyRows as row (row.hourSort)}<div class="hour-row"><span>{row.hour}</span><div class="hour-detail"><div class="bar"><i style={'width:'+Math.max(4,row.revenue/Math.max(1,...hourlyRows.map(x=>x.revenue))*100)+'%'}></i></div><small>{row.bills} {row.bills===1?'bill':'bills'}</small></div><strong>{money(row.revenue)}</strong></div>{/each}{:else}<p class="muted">No timestamped sales in this period.</p>{/if}</section>
+    <div class="columns"><section class="panel"><div class="panel-title"><div><p class="eyebrow">COMBINED HOURLY SUMMARY</p><h2>Revenue by hour</h2><small class="section-note">Totals combined across all dates in the selected period</small></div></div>{#if hourlyRows.length}{#each hourlyRows as row (row.hourSort)}<div class="hour-row"><span>{hourRange(row.hourSort)}</span><div class="hour-detail"><div class="bar"><i style={'width:'+Math.max(4,row.revenue/Math.max(1,...hourlyRows.map(x=>x.revenue))*100)+'%'}></i></div><small>{row.bills} {row.bills===1?'bill':'bills'}</small></div><strong>{money(row.revenue)}</strong></div>{/each}{:else}<p class="muted">No timestamped sales in this period.</p>{/if}</section>
     <section class="panel"><div class="panel-title"><div><p class="eyebrow">EVENT TREND</p><h2>Daily sales</h2></div></div>{#if dailyRows.length}{#each dailyRows as row (row.date)}<div class="daily-row"><span>{row.date}</span><strong>{money(row.revenue)}</strong><small>{row.bills} bills</small></div>{/each}{:else}<p class="muted">No completed sales recorded for this event.</p>{/if}</section></div>
     <p class="footnote">Sales are sourced from completed POS invoices tagged to this exhibition. Exhibition expenses are matched by the selected event and expense date. Net profit here is revenue minus recorded direct exhibition expenses only; it excludes unrecorded expenses, product cost of goods sold, and shared/administrative costs.</p>
   {/if}
