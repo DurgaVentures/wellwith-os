@@ -2250,6 +2250,23 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   <div class="pos-message success">Exhibition: <strong>{(invoiceEditExhibition ?? activeExhibition)?.name}</strong>{#if (invoiceEditExhibition ?? activeExhibition)?.venue} · {(invoiceEditExhibition ?? activeExhibition)?.venue}{/if}{#if (invoiceEditExhibition ?? activeExhibition)?.city} · {(invoiceEditExhibition ?? activeExhibition)?.city}{/if}{#if editingExistingInvoice} · Original event attribution preserved unless explicitly corrected{/if}</div>
 {/if}
 
+<div class="panel mobile-held-bills-panel">
+  <div class="held-bills-heading"><strong>Held bills</strong><span>{heldBills.length} waiting</span></div>
+  {#if heldBills.length === 0}
+    <small>No bills on hold.</small>
+  {:else}
+    {#each heldBills as held (held.id)}
+      <div class="held-bill-row">
+        <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
+        <div class="held-bill-actions">
+          <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
+          <button type="button" class="held-bill-discard" onclick={() => discardHeldBill(held)} disabled={!!resumingHeldBillId}>×</button>
+        </div>
+      </div>
+    {/each}
+  {/if}
+</div>
+
 <div class="pos-layout">
   <section class="panel product-panel">
     <div class="panel-title"><div><h2>Select products</h2><p>Only active products with saleable batch stock are shown.</p></div></div>
