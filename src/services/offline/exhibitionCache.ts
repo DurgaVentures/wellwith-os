@@ -97,25 +97,32 @@ export async function getOfflineDeviceId(): Promise<string> {
   try {
     const transaction = database.transaction(META_STORE, 'readwrite');
     const store = transaction.objectStore(META_STORE);
-    const existing = await requestResult<{ key: string; value: string } | undefined>(store.get('deviceId'));
-    if (existing?.value) return existing.value;
-
-    if (!globalThis.crypto?.randomUUID) {
-      throw new Error('Secure device identification is unavailable. Open WELLWITH OS using its HTTPS address.');
-    }
-    const deviceId = globalThis.crypto.randomUUID();
-    store.put({ key: 'deviceId', value: deviceId });
+    let deviceId = '';
+    const request = store.get('deviceId');
+    request.onsuccess = () => {
+      const existing = request.result as { key: string; value: string } | undefined;
+      if (existing?.value) {
+        deviceId = existing.value;
+        return;
+      }
+      if (!globalThis.crypto?.randomUUID) {
+        transaction.abort();
+        return;
+      }
+      deviceId = globalThis.crypto.randomUUID();
+      store.put({ key: 'deviceId', value: deviceId });
+    };
     await new Promise<void>((resolve, reject) => {
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error ?? new Error('Unable to save this device identity.'));
-      transaction.onabort = () => reject(transaction.error ?? new Error('Saving this device identity was interrupted.'));
+      transaction.onabort = () => reject(new Error('Secure device identification is unavailable or saving was interrupted. Open WELLWITH OS using its HTTPS address.'));
     });
+    if (!deviceId) throw new Error('Unable to establish a persistent identity for this device.');
     return deviceId;
   } finally {
     database.close();
   }
 }
-
 export async function saveOfflineExhibitionSnapshot(
   snapshot: Omit<OfflineExhibitionSnapshot, 'id' | 'schemaVersion' | 'deviceId'>
 ): Promise<OfflineExhibitionSnapshot> {
