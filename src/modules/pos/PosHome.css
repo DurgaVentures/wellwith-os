@@ -1336,3 +1336,4 @@
 .pos-home-module .pos-connectivity-status{display:inline-flex;align-items:center;gap:5px;padding:5px 8px;border-radius:999px;background:#f1f3f1;color:#59665d;font-size:10px;font-weight:700;white-space:nowrap}
 .pos-home-module .pos-connectivity-status.online{background:#eaf5ee;color:#23633e}
 .pos-home-module .pos-connectivity-status.offline{background:#fff0ed;color:#a43e2e}
+.pos-home-module .pos-connectivity-status.connecting{background:#fff7e6;color:#8a5a08}
