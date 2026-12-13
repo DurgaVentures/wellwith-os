@@ -124,7 +124,9 @@ export async function updateOfflineOrder(
   }
 }
 
-export async function syncOfflineOrderQueue(
+export async function syncOfflineOrderRecords(
+  queue: OfflineQueuedOrder[],
+  updateOrder: (id: string, update: Partial<Pick<OfflineQueuedOrder, 'status' | 'serverSaleId' | 'invoiceNo' | 'lastError' | 'attempts'>>) => Promise<void>,
   syncOrder: (order: OfflineQueuedOrder) => Promise<{ saleId: string; invoiceNo: string }>,
   isOnline: () => boolean = () => typeof navigator !== 'undefined' && navigator.onLine
 ): Promise<{ synced: number; pending: number; blocked: number }> {
@@ -132,15 +134,14 @@ export async function syncOfflineOrderQueue(
   let synced = 0;
   let pending = 0;
   let blocked = 0;
-  const queue = await getOfflineOrderQueue();
   for (const order of queue) {
     if (order.status === 'synced') continue;
     if (order.status === 'blocked') { blocked += 1; continue; }
     if (!isOnline()) { pending += 1; break; }
-    await updateOfflineOrder(order.id, { status: 'syncing', attempts: order.attempts + 1, lastError: '' });
+    await updateOrder(order.id, { status: 'syncing', attempts: order.attempts + 1, lastError: '' });
     try {
       const result = await syncOrder(order);
-      await updateOfflineOrder(order.id, {
+      await updateOrder(order.id, {
         status: 'synced',
         serverSaleId: result.saleId,
         invoiceNo: result.invoiceNo,
@@ -150,7 +151,7 @@ export async function syncOfflineOrderQueue(
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown synchronization error.';
       const permanent = /insufficient stock|invalid product|inactive staff|not authorized|event is closed/i.test(message);
-      await updateOfflineOrder(order.id, {
+      await updateOrder(order.id, {
         status: permanent ? 'blocked' : 'pending',
         lastError: message
       });
@@ -161,4 +162,12 @@ export async function syncOfflineOrderQueue(
     }
   }
   return { synced, pending, blocked };
+}
+
+export async function syncOfflineOrderQueue(
+  syncOrder: (order: OfflineQueuedOrder) => Promise<{ saleId: string; invoiceNo: string }>,
+  isOnline: () => boolean = () => typeof navigator !== 'undefined' && navigator.onLine
+): Promise<{ synced: number; pending: number; blocked: number }> {
+  if (!isOnline()) return { synced: 0, pending: 0, blocked: 0 };
+  return syncOfflineOrderRecords(await getOfflineOrderQueue(), updateOfflineOrder, syncOrder, isOnline);
 }
