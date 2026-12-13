@@ -1,4 +1,4 @@
-export type ConnectivityState = 'checking' | 'online' | 'offline';
+export type ConnectivityState = 'connecting' | 'online' | 'offline';
 
 export type ConnectivityMonitorOptions = {
   probe: () => Promise<unknown>;
@@ -12,8 +12,9 @@ export function createConnectivityMonitor(options: ConnectivityMonitorOptions) {
   const intervalMs = Math.max(2_000, options.intervalMs ?? 8_000);
   const timeoutMs = Math.max(1_000, options.timeoutMs ?? 3_500);
   const recoverySuccesses = Math.max(2, options.recoverySuccesses ?? 2);
-  let state: ConnectivityState = 'checking';
+  let state: ConnectivityState = 'connecting';
   let successes = 0;
+  let failures = 0;
   let running = false;
   let inFlight = false;
   let intervalId: ReturnType<typeof setInterval> | undefined;
@@ -35,12 +36,20 @@ export function createConnectivityMonitor(options: ConnectivityMonitorOptions) {
           timeoutId = setTimeout(() => reject(new Error('Connectivity probe timed out.')), timeoutMs);
         })
       ]);
+      failures = 0;
       successes += 1;
+      if (state === 'offline' && successes === 1) publish('connecting');
       if (state !== 'online' && successes >= recoverySuccesses) publish('online');
-      else if (state === 'checking' && successes >= recoverySuccesses) publish('online');
     } catch {
       successes = 0;
-      publish('offline');
+      failures += 1;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        publish('offline');
+      } else if (failures >= 2) {
+        publish('offline');
+      } else {
+        publish('connecting');
+      }
     } finally {
       if (timeoutId !== undefined) clearTimeout(timeoutId);
       inFlight = false;
@@ -49,11 +58,13 @@ export function createConnectivityMonitor(options: ConnectivityMonitorOptions) {
 
   const handleOffline = () => {
     successes = 0;
+    failures = 0;
     publish('offline');
   };
   const handleOnline = () => {
     successes = 0;
-    publish('checking');
+    failures = 0;
+    publish('connecting');
     void probe();
   };
 
@@ -66,7 +77,9 @@ export function createConnectivityMonitor(options: ConnectivityMonitorOptions) {
         window.addEventListener('offline', handleOffline);
         window.addEventListener('online', handleOnline);
       }
-      publish('checking');
+      successes = 0;
+      failures = 0;
+      publish('connecting');
       void probe();
       intervalId = setInterval(() => void probe(), intervalMs);
     },
