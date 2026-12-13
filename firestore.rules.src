@@ -47,6 +47,10 @@ service cloud.firestore {
     function isCreatedByCaller() { return request.resource.data.createdBy == request.auth.uid; }
     function isUpdatedByCaller() { return request.resource.data.updatedBy == request.auth.uid; }
 
+    function validReason(reason, minimum, maximum) {
+      return reason is string && reason.size() >= minimum && reason.size() <= maximum;
+    }
+
     function closeTo(a, b) {
       return a is number
         && b is number
@@ -1650,9 +1654,7 @@ service cloud.firestore {
         && request.resource.data.purchaseInvoiceId is string
         && request.resource.data.action == 'metadata_edit'
         && request.resource.data.changedBy == request.auth.uid
-        && request.resource.data.reason is string
-        && request.resource.data.reason.size() >= 5
-        && request.resource.data.reason.size() <= 500
+        && validReason(request.resource.data.reason, 5, 500)
         && request.resource.data.before is map
         && request.resource.data.after is map
         && afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId).lastEditAuditId == auditId
@@ -2264,9 +2266,7 @@ service cloud.firestore {
           && request.resource.data.employeeId is string
           && request.resource.data.employeeName is string
           && request.resource.data.action in ['created','updated']
-          && request.resource.data.reason is string
-          && request.resource.data.reason.size() >= 8
-          && request.resource.data.reason.size() <= 500
+          && validReason(request.resource.data.reason, 8, 500)
           && isCreatedByCaller()
           && request.resource.data.scheduleId is string
           && request.resource.data.scheduleId == 'employeeSchedule_' + request.resource.data.employeeId
