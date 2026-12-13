@@ -311,7 +311,8 @@
   }
 
   async function syncQueuedOfflineOrders() {
-    if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !auth?.currentUser || !db || saving || editingExistingInvoice) return;
+    const syncingUid = auth?.currentUser?.uid;
+    if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice) return;
     offlineSyncRunnerActive = true;
     try {
       const queue = await getOfflineOrderQueue();
@@ -320,7 +321,7 @@
         if (order.status === 'synced' || order.status === 'blocked') continue;
         // Sales must be committed under the staff identity that captured them.
         // A different signed-in user can retry after the original user signs in.
-        if (order.createdByUid !== auth.currentUser.uid) continue;
+        if (order.createdByUid !== syncingUid) continue;
         const payload = order.payload as any;
         const previous = {
           channel, cart, customerName, customerMobile, customerAlternateMobile, selectedCustomerId,
