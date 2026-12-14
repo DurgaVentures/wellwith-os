@@ -12,6 +12,7 @@ on:
       - 'firebase.json'
       - '.github/workflows/pr-build-validation.yml'
       - '.github/workflows/deploy.yml'
+      - '.github/workflows/deploy-role-claim-functions.yml'
       - 'scripts/validate-workflows.mjs'
   workflow_dispatch:
 
