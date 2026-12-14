@@ -73,3 +73,9 @@ jobs:
       - name: Build Functions and test role claim policy
         working-directory: functions
         run: npm run test:claims
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@15.38.1
+
+      - name: Test callable role synchronization in Firebase emulators
+        run: firebase emulators:exec --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:claims:emulator"
