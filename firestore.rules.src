@@ -1953,33 +1953,6 @@ service cloud.firestore {
     // ==========================================
     // WAREHOUSE MASTER — STABLE LOCATION IDENTITIES
     // ==========================================
-    match /warehouseLocations/{warehouseId} {
-      allow read: if isAllActiveStaff();
-      function validWarehouseWrite() {
-        let data = request.resource.data;
-        return isInventoryLeadership()
-          && data.keys().hasOnly(['type','name','status','eventId','location','createdAt','createdBy','updatedAt','updatedBy'])
-          && data.type in ['store','online','exhibition']
-          && data.name is string && data.name.size() > 0
-          && data.status in ['active','inactive']
-          && data.eventId is string && data.location is string
-          && data.updatedBy == request.auth.uid
-          && ((warehouseId == 'store' && data.type == 'store' && data.eventId == '')
-            || (warehouseId == 'online' && data.type == 'online' && data.eventId == '')
-            || (data.type == 'exhibition' && warehouseId == 'exhibition_' + data.eventId
-              && data.eventId.size() > 0
-              && exists(/databases/$(database)/documents/exhibitionEvents/$(data.eventId))));
-      }
-      allow create: if validWarehouseWrite()
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.createdAt is timestamp;
-      allow update: if validWarehouseWrite()
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.createdBy == resource.data.createdBy
-        && request.resource.data.type == resource.data.type
-        && request.resource.data.eventId == resource.data.eventId;
-    }
-
     // ==========================================
     // BUSINESS SETTINGS
     // ==========================================
