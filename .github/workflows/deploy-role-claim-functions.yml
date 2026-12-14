@@ -63,7 +63,3 @@ jobs:
       - name: Deploy role-claim Functions
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim --project wellwithosnew --non-interactive --force
- 
-      - name: Remove retired India Post Functions
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: firebase functions:delete indiaPostApi indiaPostWebhook --region asia-south1 --project wellwithosnew --force --non-interactive
