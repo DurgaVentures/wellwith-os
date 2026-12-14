@@ -304,10 +304,10 @@
       if(product.expiryTracking===true&&!draft.expiryDate)throw new Error('Expiry date is required for this product.');
       const productName=String(product.name??line.productName??''),sku=String(product.sku??line.sku??''),unit=String(product.unit??line.unit??'pcs'),unitCost=Number(line.unitCost??product.purchaseCost??0);
       const supplierId=String(invoice.supplierId??''),supplierName=String(invoice.supplierName??''),purchaseNo=String(invoice.purchaseNo??row.invoice.purchaseNo),supplierInvoiceNo=String(invoice.supplierInvoiceNo??row.invoice.supplierInvoiceNo),totalReceived=prior+qty;
-      const selectedExhibition=exhibitions.find(e=>`exhibition:${e.id}`===warehouseId);
-      const warehouseType=selectedExhibition?'exhibition':warehouseId,warehouseIdValue=selectedExhibition?selectedExhibition.id:warehouseId;
-      warehouseName=selectedExhibition?`${selectedExhibition.eventName} · ${selectedExhibition.city}`:warehouseType==='store'?'Store Warehouse':'Online Warehouse';
-      const exhibitionFields=selectedExhibition?{exhibitionId:selectedExhibition.id,exhibitionName:selectedExhibition.eventName,exhibitionCity:selectedExhibition.city}:{};
+      if(!['store','online','exhibition'].includes(warehouseId))throw new Error('Select a valid destination warehouse.');
+      const warehouseType=warehouseId,warehouseIdValue=warehouseId;
+      warehouseName=warehouseType==='store'?'Store Warehouse':warehouseType==='online'?'Online Warehouse':'Exhibition Warehouse';
+      const exhibitionFields=warehouseType==='exhibition'?{exhibitionId:'',exhibitionName:'Shared Exhibition Warehouse'}:{};
       const receiptPayload={receiptNo,purchaseOrderId:row.poId||'',purchaseOrderLineIndex:row.poLineIndex,purchaseInvoiceId:row.invoice.id,purchaseNo,supplierInvoiceNo,supplierId,supplierName,progressId:progressRef.id,lineIndex:row.lineIndex,productId:row.item.productId,productName,sku,batchId:batchRef.id,batchNo,mfgDate:draft.mfgDate,expiryDate:draft.expiryDate,receivedDate,quantity:qty,unit,unitCost,note:draft.note.trim(),warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,createdAt:serverTimestamp(),createdBy:uid};
       tx.set(batchRef,{productId:row.item.productId,productName,sku,initialMovementId:movementRef.id,batchNo,normalizedBatchNo,mfgDate:draft.mfgDate,expiryDate:draft.expiryDate,receivedDate,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,quantityReceived:qty,remainingQty:qty,unitCost,status:'active',purchaseInvoiceId:row.invoice.id,purchaseNo,supplierInvoiceNo,goodsReceiptId:receiptRef.id,receiptNo,warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
       tx.set(posBatchRef,{productId:row.item.productId,productName,sku,batchNo,normalizedBatchNo,expiryDate:draft.expiryDate,receivedDate,remainingQty:qty,status:'active',warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,lastMovementId:movementRef.id,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
@@ -346,7 +346,7 @@
       }
       await load();
       if(failures.length){error=`GRN ${receiptNo} partially completed. Successfully posted: ${completed.length}/${lines.length} lines. Failed lines: ${failures.join(' | ')}. Refresh and retry only the outstanding lines; already posted batches are protected from duplicates.`;notice=completed.length?`GRN ${receiptNo}: ${completed.join(', ')} posted successfully.`:'';}
-      else{notice=`GRN ${receiptNo} completed successfully. ${completed.length} product lines posted to ${exhibitions.find(e=>`exhibition:${e.id}`===grnWarehouseId)?'the selected exhibition':grnWarehouseId==='store'?'Store Warehouse':'Online Warehouse'}: ${completed.join(', ')}.`;closeGrn();}
+      else{notice=`GRN ${receiptNo} completed successfully. ${completed.length} product lines posted to ${grnWarehouseId==='store'?'Store Warehouse':grnWarehouseId==='online'?'Online Warehouse':'shared Exhibition Warehouse'}: ${completed.join(', ')}.`;closeGrn();}
     }catch(e){error=e instanceof Error?e.message:'Unable to complete Goods Receipt Note.';}
     finally{saving=false;}
   }
@@ -471,7 +471,7 @@
  <div class="section-head"><div><p class="eyebrow">GOODS RECEIPT NOTE · MULTI-PRODUCT</p><h2>{selectedGrnInvoice.purchaseNo} · {selectedGrnInvoice.supplierInvoiceNo}</h2><p class="muted">{selectedGrnInvoice.supplierName} · Select product lines and enter batch-wise details.</p></div><button class="text-button" onclick={closeGrn}>Close</button></div>
  <div class="form-grid grn-header">
   <label>GRN received date *<input type="date" bind:value={grnReceivedDate}/></label>
-  <label>Destination warehouse *<select bind:value={grnWarehouseId}><option value="store">Store Warehouse</option><option value="online">Online Warehouse</option>{#each exhibitions as event (event.id)}<option value={`exhibition:${event.id}`}>Exhibition · {event.eventName} · {event.city}</option>{/each}</select></label>
+  <label>Destination warehouse *<select bind:value={grnWarehouseId}><option value="store">Store Warehouse</option><option value="online">Online Warehouse</option><option value="exhibition">Exhibition Warehouse (shared across all events)</option></select></label>
   <div class="grn-selected-count"><b>{selectedGrnLines.length}</b><span>product lines selected</span></div>
  </div>
  <div class="table-wrap"><table class="grn-lines"><thead><tr><th>Include</th><th>Product</th><th>Pending / delivered</th><th>Batch number *</th><th>Qty *</th><th>Mfg date</th><th>Expiry date</th><th>Line note</th></tr></thead><tbody>
