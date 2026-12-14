@@ -8,6 +8,10 @@ service cloud.firestore {
     // AUTHENTICATION AND COMMON VALIDATION
     // ==========================================
 
+    function documentPath(collection, id) {
+      return /databases/$(database)/documents/$(collection)/$(id);
+    }
+
     function signedIn() {
       return request.auth != null;
     }
@@ -76,15 +80,15 @@ service cloud.firestore {
         }
     
         function afterDocInventoryMovements(id) {
-          return getAfter(/databases/$(database)/documents/inventoryMovements/$(id)).data;
+          return getAfter(documentPath('inventoryMovements', id)).data;
         }
     
         function afterDocSales(id) {
-          return getAfter(/databases/$(database)/documents/sales/$(id)).data;
+          return getAfter(documentPath('sales', id)).data;
         }
     
         function validInvoiceDeletionReversalAudit(auditId, saleId, movementId, sourceMovementId, invoiceNo) {
-          let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+          let auditPath = documentPath('salesDeletionAudits', auditId is string && auditId.size() > 0 ? auditId : '__missing__');
           let audit = getAfter(auditPath).data;
           return auditId is string && auditId.size() > 0
             && audit.saleId == saleId
@@ -94,12 +98,12 @@ service cloud.firestore {
         }
     
         function afterDocRtoStockReceipts(id) {
-          return getAfter(/databases/$(database)/documents/rtoStockReceipts/$(id)).data;
+          return getAfter(documentPath('rtoStockReceipts', id)).data;
         }
     
         function validCashierHandover() {
           let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-          let handoverPath = /databases/$(database)/documents/cashierShifts/$(request.resource.data.handoverFromShiftId);
+          let handoverPath = documentPath('cashierShifts', request.resource.data.handoverFromShiftId);
           let control = get(controlPath);
           let handover = get(handoverPath);
           return control.data.lastClosedShiftId == request.resource.data.handoverFromShiftId
@@ -134,7 +138,7 @@ service cloud.firestore {
         }
     
         function beforeDocLeads(id) {
-          return get(/databases/$(database)/documents/leads/$(id)).data;
+          return get(documentPath('leads', id)).data;
         }
 
         function canReadAssignedLeadRecord(leadId) {
@@ -146,11 +150,11 @@ service cloud.firestore {
         function isTelecaller() { return hasAnyRole(['telecaller']); }
     
         function afterDocDispatchOrders(id) {
-          return getAfter(/databases/$(database)/documents/dispatchOrders/$(id)).data;
+          return getAfter(documentPath('dispatchOrders', id)).data;
         }
     
         function afterDocPurchaseInvoices(id) {
-          return getAfter(/databases/$(database)/documents/purchaseInvoices/$(id)).data;
+          return getAfter(documentPath('purchaseInvoices', id)).data;
         }
     
         function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
@@ -158,7 +162,7 @@ service cloud.firestore {
         function isCashier() { return hasAnyRole(['cashier']); }
     
         function beforeDocStaffAttendanceProfiles(id) {
-          return get(/databases/$(database)/documents/staffAttendanceProfiles/$(id)).data;
+          return get(documentPath('staffAttendanceProfiles', id)).data;
         }
     
         function isManagementMarketing() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin']); }
@@ -198,7 +202,7 @@ service cloud.firestore {
 
 
     function beforeDocUsers(id) {
-      return get(/databases/$(database)/documents/users/$(id)).data;
+      return get(documentPath('users', id)).data;
     }
 
 
@@ -215,7 +219,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       function matchingUserAudit(userId, auditId, action) {
-        let auditPath = /databases/$(database)/documents/auditLogs/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
+        let auditPath = documentPath('auditLogs', auditId is string && auditId.size() > 0 ? auditId : '__missing__');
         let audit = getAfter(auditPath).data;
         return auditId is string && auditId.size() > 0
           && audit.entityType == 'user'
@@ -326,7 +330,7 @@ service cloud.firestore {
       allow read: if isSuperAdmin();
 
       function validUserAuditCreate() {
-        let user = getAfter(/databases/$(database)/documents/users/$(request.resource.data.entityId)).data;
+        let user = getAfter(documentPath('users', request.resource.data.entityId)).data;
         return isSuperAdmin()
           && request.resource.data.entityType == 'user'
           && request.resource.data.entityId is string
@@ -442,32 +446,32 @@ service cloud.firestore {
         return afterDocInventoryMovements(request.resource.data.lastMovementId);
       }
       function posStockAfter() {
-        return getAfter(/databases/$(database)/documents/posStockBatches/$(batchId)).data;
+        return getAfter(documentPath('posStockBatches', batchId)).data;
       }
       function saleAfter() {
         return afterDocSales(request.resource.data.lastSaleId);
       }
       function purchaseReturnAfter() {
-        return getAfter(/databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)).data;
+        return getAfter(documentPath('purchaseReturns', request.resource.data.lastPurchaseReturnId)).data;
       }
       function salesReturnAfter() {
-        return getAfter(/databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)).data;
+        return getAfter(documentPath('salesReturns', request.resource.data.lastSalesReturnId)).data;
       }
       function rtoReceiptAfter() {
         return afterDocRtoStockReceipts(request.resource.data.lastRtoReceiptId);
       }
       function sourceTransferAfter() {
-        return getAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId)).data;
+        return getAfter(documentPath('warehouseTransfers', request.resource.data.sourceTransferId)).data;
       }
       function movementTransferAfter() {
-        return getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data;
+        return getAfter(documentPath('warehouseTransfers', movementAfter().sourceId)).data;
       }
 
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
       allow create: if isInventoryLeadership()
         && request.resource.data.initialMovementId is string
         && existsAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)
+          documentPath('inventoryMovements', request.resource.data.initialMovementId)
         )
         && initialMovementAfter().type == 'purchase_inward'
         && initialMovementAfter().batchId == batchId
@@ -476,8 +480,8 @@ service cloud.firestore {
         && initialMovementAfter().createdBy == request.auth.uid
         || (isInventoryLeadership()
           && request.resource.data.sourceTransferId is string
-          && existsAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId))
-          && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId))
+          && existsAfter(documentPath('warehouseTransfers', request.resource.data.sourceTransferId))
+          && existsAfter(documentPath('inventoryMovements', request.resource.data.initialMovementId))
           && initialMovementAfter().type == 'warehouse_transfer_in'
           && initialMovementAfter().batchId == batchId
           && initialMovementAfter().createdBy == request.auth.uid
@@ -503,11 +507,11 @@ service cloud.firestore {
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
         && isUpdatedByCaller()
-        && existsAfter(/databases/$(database)/documents/posStockBatches/$(batchId))
+        && existsAfter(documentPath('posStockBatches', batchId))
         && posStockAfter().remainingQty == request.resource.data.remainingQty
         && request.resource.data.lastMovementId is string
         && existsAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)
+          documentPath('inventoryMovements', request.resource.data.lastMovementId)
         )
         && movementAfter().batchId == batchId
         && movementAfter().createdBy == request.auth.uid
@@ -524,7 +528,7 @@ service cloud.firestore {
                 movementAfter().type == 'sales_out'
                 && request.resource.data.lastSaleId is string
                 && existsAfter(
-                  /databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)
+                  documentPath('sales', request.resource.data.lastSaleId)
                 )
                 && saleAfter().invoiceNo == movementAfter().referenceNo
                 && saleAfter().createdBy == request.auth.uid
@@ -541,7 +545,7 @@ service cloud.firestore {
                 movementAfter().type == 'warehouse_transfer_out'
                 && isInventoryLeadership()
                 && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
-                && existsAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId))
+                && existsAfter(documentPath('warehouseTransfers', movementAfter().sourceId))
                 && movementTransferAfter().sourceBatchId == batchId
                 && movementTransferAfter().destinationBatchId == movementAfter().relatedBatchId
                 && movementTransferAfter().quantity == movementAfter().quantity
@@ -554,7 +558,7 @@ service cloud.firestore {
                 && isInventoryLeadership()
                 && request.resource.data.lastPurchaseReturnId is string
                 && existsAfter(
-                  /databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)
+                  documentPath('purchaseReturns', request.resource.data.lastPurchaseReturnId)
                 )
                 && purchaseReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
                 && purchaseReturnAfter().batchId == batchId
@@ -647,13 +651,13 @@ service cloud.firestore {
     // and both immutable movement records in one atomic transaction.
     match /warehouseTransfers/{transferId} {
       function validWarehouseTransferProjection() {
-        let sourceBefore = get(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data;
-        let sourceAfter = getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data;
-        let destinationAfter = getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId)).data;
-        let sourceMovement = getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data;
-        let destinationMovement = getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data;
-        let posSourceAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.sourceBatchId)).data;
-        let posDestinationAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.destinationBatchId)).data;
+        let sourceBefore = get(documentPath('inventoryBatches', request.resource.data.sourceBatchId)).data;
+        let sourceAfter = getAfter(documentPath('inventoryBatches', request.resource.data.sourceBatchId)).data;
+        let destinationAfter = getAfter(documentPath('inventoryBatches', request.resource.data.destinationBatchId)).data;
+        let sourceMovement = getAfter(documentPath('inventoryMovements', request.resource.data.sourceMovementId)).data;
+        let destinationMovement = getAfter(documentPath('inventoryMovements', request.resource.data.destinationMovementId)).data;
+        let posSourceAfter = getAfter(documentPath('posStockBatches', request.resource.data.sourceBatchId)).data;
+        let posDestinationAfter = getAfter(documentPath('posStockBatches', request.resource.data.destinationBatchId)).data;
         return destinationAfter.sourceTransferId == transferId
           && destinationAfter.remainingQty == request.resource.data.quantity
           && sourceMovement.type == 'warehouse_transfer_out'
@@ -678,8 +682,8 @@ service cloud.firestore {
         && request.resource.data.fromWarehouse in ['store','exhibition','online']
         && request.resource.data.toWarehouse in ['store','exhibition','online']
         && request.resource.data.fromWarehouse != request.resource.data.toWarehouse
-        && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId))
-        && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId))
+        && existsAfter(documentPath('inventoryBatches', request.resource.data.sourceBatchId))
+        && existsAfter(documentPath('inventoryBatches', request.resource.data.destinationBatchId))
         && validWarehouseTransferProjection();
       allow update, delete: if false;
     }
@@ -695,7 +699,7 @@ service cloud.firestore {
       // This validation is used only for invoice-deletion reversal movements.
       function validInvoiceDeleteReversalMovement(movementId) {
         let movement = request.resource.data;
-        let sourcePath = /databases/$(database)/documents/inventoryMovements/$(movement.reversalOfMovementId is string && movement.reversalOfMovementId.size() > 0 ? movement.reversalOfMovementId : '__missing__');
+        let sourcePath = documentPath('inventoryMovements', movement.reversalOfMovementId is string && movement.reversalOfMovementId.size() > 0 ? movement.reversalOfMovementId : '__missing__');
         let source = get(sourcePath).data;
         return isSuperAdmin()
           && movement.type == 'invoice_delete_reversal'
@@ -821,10 +825,10 @@ service cloud.firestore {
     match /invoiceSequences/{sequenceId} {
       function isMarketingLeadTeam() { return hasAnyRole(['manager', 'marketing', 'owner', 'super_admin', 'telecaller']); }
       function validLinkedSale() {
-        let salePath = /databases/$(database)/documents/sales/$(request.resource.data.get('lastSaleId', '__missing__'));
+        let salePath = documentPath('sales', request.resource.data.get('lastSaleId', '__missing__'));
         let sale = getAfter(salePath).data;
         let historyId = sale.get('lastEditHistoryId', '');
-        let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
+        let historyPath = documentPath('salesEditHistory', historyId is string && historyId.size() > 0 ? historyId : '__missing__');
         let historyExists = historyId is string && historyId.size() > 0 && existsAfter(historyPath);
         let history = historyExists ? getAfter(historyPath).data : {};
         return request.resource.data.lastSaleId is string && request.resource.data.lastSaleId.size() > 0
@@ -963,14 +967,14 @@ service cloud.firestore {
     
 
     function existsAfterDocDispatchOrders(id) {
-      return existsAfter(/databases/$(database)/documents/dispatchOrders/$(id));
+      return existsAfter(documentPath('dispatchOrders', id));
     }
 
 
       
       // Sale-deletion audit lookup is relevant only to the sales collection.
       function validSalesDeletionAudit(saleId, saleData) {
-        let auditPath = /databases/$(database)/documents/salesDeletionAudits/$(saleId);
+        let auditPath = documentPath('salesDeletionAudits', saleId);
         let audit = getAfter(auditPath).data;
         return validSalesDeletionAuditRecord(saleId, saleData, audit);
       }
@@ -978,7 +982,7 @@ service cloud.firestore {
       function validInvoiceSequence() {
         let sequenceId = request.resource.data.get('invoiceSequenceId', '');
         let sequenceNumber = request.resource.data.get('invoiceSequenceNumber', 0);
-        let sequencePath = /databases/$(database)/documents/invoiceSequences/$(sequenceId is string && sequenceId.size() > 0 ? sequenceId : '__missing__');
+        let sequencePath = documentPath('invoiceSequences', sequenceId is string && sequenceId.size() > 0 ? sequenceId : '__missing__');
         let sequence = get(sequencePath).data;
         return sequenceId is string && sequenceId.size() > 0
           && sequenceNumber is int
@@ -1000,7 +1004,7 @@ service cloud.firestore {
         let creditNotes = resource.data.get('creditNoteAmount', 0);
         let expectedDue = total - creditNotes - nextPaid;
         let receiptId = request.resource.data.get('lastReceiptId', '');
-        let receiptPath = /databases/$(database)/documents/customerReceipts/$(receiptId is string && receiptId.size() > 0 ? receiptId : '__missing__');
+        let receiptPath = documentPath('customerReceipts', receiptId is string && receiptId.size() > 0 ? receiptId : '__missing__');
         let receipt = getAfter(receiptPath).data;
 
         return getChangedKeys()
@@ -1100,7 +1104,7 @@ service cloud.firestore {
 
       function validInvoiceEditWithAudit() {
         let historyId = request.resource.data.get('lastEditHistoryId', '');
-        let history = getAfter(/databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__')).data;
+        let history = getAfter(documentPath('salesEditHistory', historyId is string && historyId.size() > 0 ? historyId : '__missing__')).data;
         let paymentMode = resource.data.get('paymentMode', 'Credit');
         let paidAmount = resource.data.get('paidAmount', 0);
         let paid = paidAmount is number && paidAmount > 0 ? paidAmount : (
@@ -1120,7 +1124,7 @@ service cloud.firestore {
               && (resource.data.get('customerId', null) == null || resource.data.get('customerId', '') == '')
               && request.resource.data.get('customerId', '') is string
               && request.resource.data.get('customerId', '').size() > 0
-              && exists(/databases/$(database)/documents/customers/$(request.resource.data.customerId))
+              && exists(documentPath('customers', request.resource.data.customerId))
             )
           )
           && validInvoiceEditAllowedKeys(paid, history.get('transferType', '') == 'store_to_exhibition')
@@ -1152,7 +1156,7 @@ service cloud.firestore {
         );
 
         let newCredit = request.resource.data.creditNoteAmount;
-        let creditNotePath = /databases/$(database)/documents/customerCreditNotes/$(request.resource.data.get('lastCreditNoteId', '__missing__'));
+        let creditNotePath = documentPath('customerCreditNotes', request.resource.data.get('lastCreditNoteId', '__missing__'));
         let creditNote = getAfter(creditNotePath).data;
         let revisedTotal = total - newCredit;
 
@@ -1213,7 +1217,7 @@ service cloud.firestore {
       function validCrmSalesAttribution() {
         let hasLead = 'sourceLeadId' in request.resource.data;
         let leadId = request.resource.data.get('sourceLeadId', '__missing__');
-        let leadPath = /databases/$(database)/documents/leads/$(leadId is string && leadId.size() > 0 ? leadId : '__missing__');
+        let leadPath = documentPath('leads', leadId is string && leadId.size() > 0 ? leadId : '__missing__');
         let lead = hasLead ? get(leadPath).data : {};
         return !hasLead
           || (leadId is string
@@ -1234,7 +1238,7 @@ service cloud.firestore {
           && resource.data.get('channel', '') == 'online'
           && (resource.data.get('sourceLeadAssignedToUid', '') == request.auth.uid
             || (resource.data.get('sourceLeadId', '') is string
-              && exists(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId))
+              && exists(documentPath('leads', resource.data.sourceLeadId))
               && beforeDocLeads(resource.data.sourceLeadId).get('assignedToUid', '') == request.auth.uid));
       }
       function canReadPostSaleTaskSale() {
@@ -1261,7 +1265,7 @@ service cloud.firestore {
         let newData = request.resource.data;
         let previous = oldData.get('crmFollowUp', null);
         let next = newData.get('crmFollowUp', null);
-        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
+        let dispatchPath = documentPath('dispatchOrders', saleId);
         return newData.diff(oldData).affectedKeys().hasOnly(['crmFollowUp','updatedAt','updatedBy'])
           && newData.updatedBy == request.auth.uid
           && next is map
@@ -1279,7 +1283,7 @@ service cloud.firestore {
               && next.assignedToUid == previous.assignedToUid
               && next.status in ['pending','in_progress','completed']));
       }
-      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || canReadPostSaleTaskSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
+      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || canReadPostSaleTaskSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(documentPath('marketingCampaigns', resource.data.sourceLeadCampaignId)));
       allow create: if validInvoiceSequence()
         && validCrmSalesAttribution()
         && validExhibitionPostSaleTaskCreate()
@@ -1314,7 +1318,7 @@ service cloud.firestore {
 
       // Audit creation validation is scoped to append-only deletion audit records.
       function validSalesDeletionAuditCreate(saleId) {
-        let salePath = /databases/$(database)/documents/sales/$(saleId is string && saleId.size() > 0 ? saleId : '__missing__');
+        let salePath = documentPath('sales', saleId is string && saleId.size() > 0 ? saleId : '__missing__');
         let sale = get(salePath).data;
         return isSuperAdmin()
           && !existsAfter(salePath)
@@ -1338,8 +1342,8 @@ service cloud.firestore {
         && isCreatedByCaller()
         && request.resource.data.before is map
         && request.resource.data.after is map
-        && exists(/databases/$(database)/documents/sales/$(request.resource.data.saleId))
-        && get(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.invoiceNo == request.resource.data.invoiceNo
+        && exists(documentPath('sales', request.resource.data.saleId))
+        && get(documentPath('sales', request.resource.data.saleId)).data.invoiceNo == request.resource.data.invoiceNo
 ;
 
     }
@@ -1363,20 +1367,20 @@ service cloud.firestore {
         && isCreatedByCaller()
 
         && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
+          documentPath('sales', request.resource.data.saleId)
         ).data.lastReceiptId == receiptId
 
         && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
+          documentPath('sales', request.resource.data.saleId)
         ).data.customerId == request.resource.data.customerId
 
         && closeTo(
           request.resource.data.amount,
           getAfter(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
+            documentPath('sales', request.resource.data.saleId)
           ).data.paidAmount
           - get(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
+            documentPath('sales', request.resource.data.saleId)
           ).data.get('paidAmount', 0)
         );
 
@@ -1419,7 +1423,7 @@ service cloud.firestore {
       allow read: if isFinanceLeadership();
 
       function validAccountsQuarantinedReturn() {
-        let returnDoc = getAfter(/databases/$(database)/documents/salesReturns/$(request.resource.data.lastReturnId)).data;
+        let returnDoc = getAfter(documentPath('salesReturns', request.resource.data.lastReturnId)).data;
         return isAccounts()
           && request.resource.data.lastReturnId is string
           && returnDoc.restockStatus == 'quarantined'
@@ -1492,7 +1496,7 @@ service cloud.firestore {
         let sale = afterDocSales(request.resource.data.saleId);
         let sourceMovement = afterDocInventoryMovements(request.resource.data.sourceMovementId);
         let inventoryMovement = afterDocInventoryMovements(request.resource.data.inventoryMovementId);
-        let progress = getAfter(/databases/$(database)/documents/rtoStockReceiptProgress/$(request.resource.data.sourceMovementId)).data;
+        let progress = getAfter(documentPath('rtoStockReceiptProgress', request.resource.data.sourceMovementId)).data;
         return isInventoryLeadership()
         && request.resource.data.saleId is string
         && request.resource.data.invoiceNo is string
@@ -1625,7 +1629,7 @@ service cloud.firestore {
         && request.resource.data.grandTotal > 0
         && request.resource.data.status in ['draft', 'issued']
         && isCreatedByCaller()
-        && exists(/databases/$(database)/documents/suppliers/$(request.resource.data.supplierId));
+        && exists(documentPath('suppliers', request.resource.data.supplierId));
       allow update: if isInventoryLeadership() && (
         (resource.data.status == 'draft'
           && request.resource.data.status == 'issued'
@@ -1644,7 +1648,7 @@ service cloud.firestore {
           && request.resource.data.linkedPurchaseInvoiceId is string
           && request.resource.data.purchaseNo is string
           && getChangedKeys().hasOnly(['linkedPurchaseInvoiceId', 'purchaseNo', 'invoiceLinkedAt', 'updatedAt'])
-          && existsAfter(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.linkedPurchaseInvoiceId)))
+          && existsAfter(documentPath('purchaseInvoices', request.resource.data.linkedPurchaseInvoiceId)))
       );
 
     }
@@ -1659,7 +1663,7 @@ service cloud.firestore {
         && request.resource.data.receivedQty > 0
         && request.resource.data.receivedQty <= request.resource.data.orderedQty
         && isUpdatedByCaller()
-        && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId));
+        && exists(documentPath('purchaseOrders', request.resource.data.purchaseOrderId));
       allow update: if isInventoryLeadership()
         && request.resource.data.purchaseOrderId == resource.data.purchaseOrderId
         && request.resource.data.lineIndex == resource.data.lineIndex
@@ -1680,7 +1684,7 @@ service cloud.firestore {
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0
         && isCreatedByCaller()
-        && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId));
+        && exists(documentPath('purchaseOrders', request.resource.data.purchaseOrderId));
 
     }
 
@@ -1690,7 +1694,7 @@ service cloud.firestore {
 
     match /purchaseOrderGoodsReceiptProgress/{progressId} {
     function afterDocPurchaseGoodsReceipts(id) {
-      return getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(id)).data;
+      return getAfter(documentPath('purchaseGoodsReceipts', id)).data;
     }
 
 
@@ -1707,7 +1711,7 @@ service cloud.firestore {
         && request.resource.data.lastReceiptQty > 0
         && request.resource.data.receivedQty >= request.resource.data.lastReceiptQty
         && isUpdatedByCaller()
-        && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId))
+        && exists(documentPath('purchaseOrders', request.resource.data.purchaseOrderId))
         && receipt.purchaseOrderId == request.resource.data.purchaseOrderId
         && receipt.purchaseOrderLineIndex == request.resource.data.lineIndex
         && receipt.quantity == request.resource.data.lastReceiptQty;
@@ -1784,11 +1788,11 @@ service cloud.firestore {
               || (request.resource.data.poVariance.reason is string
                 && request.resource.data.poVariance.reason.size() >= 5))))
         && exists(
-          /databases/$(database)/documents/suppliers/$(request.resource.data.supplierId)
+          documentPath('suppliers', request.resource.data.supplierId)
         );
 
       function validPurchaseInvoiceMetadataEdit() {
-        let auditPath = /databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId);
+        let auditPath = documentPath('purchaseInvoiceAudit', request.resource.data.lastEditAuditId);
         let audit = getAfter(auditPath);
         return isFinanceLeadership()
           && getChangedKeys().hasOnly([
@@ -1824,11 +1828,11 @@ service cloud.firestore {
       }
 
       function supplierPaymentAfter(paymentId) {
-        return getAfter(/databases/$(database)/documents/supplierPayments/$(paymentId)).data;
+        return getAfter(documentPath('supplierPayments', paymentId)).data;
       }
 
       function supplierDebitNoteAfter(debitNoteId) {
-        return getAfter(/databases/$(database)/documents/supplierDebitNotes/$(debitNoteId)).data;
+        return getAfter(documentPath('supplierDebitNotes', debitNoteId)).data;
       }
 
       function validSupplierPaymentUpdate() {
@@ -1846,7 +1850,7 @@ service cloud.firestore {
           && request.resource.data.paymentStatus in ['partial', 'paid']
           && request.resource.data.lastPaymentId is string
           && isUpdatedByCaller()
-          && existsAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId))
+          && existsAfter(documentPath('supplierPayments', request.resource.data.lastPaymentId))
           && payment.purchaseInvoiceId == purchaseId
           && payment.supplierId == resource.data.supplierId
           && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.paidAmount);
@@ -1867,7 +1871,7 @@ service cloud.firestore {
           && request.resource.data.lastDebitNoteId is string
           && request.resource.data.lastPurchaseReturnId is string
           && isUpdatedByCaller()
-          && existsAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId))
+          && existsAfter(documentPath('supplierDebitNotes', request.resource.data.lastDebitNoteId))
           && debitNote.purchaseInvoiceId == purchaseId
           && debitNote.purchaseReturnId == request.resource.data.lastPurchaseReturnId
           && closeTo(debitNote.totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
@@ -1894,7 +1898,7 @@ service cloud.firestore {
 
       function validSupplierPaymentCreate(paymentId) {
         let invoiceAfter = afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId);
-        let invoiceBefore = get(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)).data;
+        let invoiceBefore = get(documentPath('purchaseInvoices', request.resource.data.purchaseInvoiceId)).data;
         return isOwnerAccountsLeadership()
           && request.resource.data.amount is number
           && request.resource.data.amount > 0
@@ -1983,7 +1987,7 @@ service cloud.firestore {
         && request.resource.data.lastReceiptId is string
         && isCreatedByCaller()
         && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
+          documentPath('purchaseGoodsReceipts', request.resource.data.lastReceiptId)
         ).data.progressId == progressId;
 
       allow update: if isInventoryLeadership()
@@ -2006,7 +2010,7 @@ service cloud.firestore {
         && request.resource.data.lastReceiptQty > 0
         && isUpdatedByCaller()
         && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
+          documentPath('purchaseGoodsReceipts', request.resource.data.lastReceiptId)
         ).data.progressId == progressId;
 
     }
@@ -2028,16 +2032,16 @@ service cloud.firestore {
         && request.resource.data.supplierId is string
         && isCreatedByCaller()
         && exists(
-          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
+          documentPath('purchaseInvoices', request.resource.data.purchaseInvoiceId)
         )
         && get(
-          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
+          documentPath('purchaseInvoices', request.resource.data.purchaseInvoiceId)
         ).data.supplierId == request.resource.data.supplierId
         && getAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
+          documentPath('purchaseReceiptProgress', request.resource.data.progressId)
         ).data.lastReceiptId == receiptId
         && getAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
+          documentPath('purchaseReceiptProgress', request.resource.data.progressId)
         ).data.lastReceiptQty == request.resource.data.quantity;
 
     }
@@ -2054,7 +2058,7 @@ service cloud.firestore {
       allow list: if false;
       function validCrmAssignmentSetting() {
         let uid = request.resource.data.defaultAssigneeUid;
-        let userPath = /databases/$(database)/documents/users/$(uid);
+        let userPath = documentPath('users', uid);
         let user = uid == '' ? {} : get(userPath).data;
         return request.resource.data.keys().hasOnly(['enabled', 'defaultAssigneeUid', 'defaultAssigneeName', 'updatedAt', 'updatedBy'])
           && request.resource.data.enabled is bool
@@ -2120,7 +2124,7 @@ service cloud.firestore {
         let newData = request.resource.data;
         let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
         let control = get(controlPath).data;
-        let shiftPath = /databases/$(database)/documents/cashierShifts/$(newData.cashierShiftId is string ? newData.cashierShiftId : '__missing__');
+        let shiftPath = documentPath('cashierShifts', newData.cashierShiftId is string ? newData.cashierShiftId : '__missing__');
         let shift = get(shiftPath).data;
         return isCashier()
           && newData.keys().hasOnly([
@@ -2208,7 +2212,7 @@ service cloud.firestore {
         && request.resource.data.reason.size() > 0
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
-        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.reviewStatus == request.resource.data.action;
+        && getAfter(documentPath('expenses', request.resource.data.expenseId)).data.reviewStatus == request.resource.data.action;
       allow update, delete: if false;
     }
 
@@ -2254,10 +2258,10 @@ service cloud.firestore {
 
       // HR-only document access helpers are scoped here to avoid expanding every rules match.
     function afterDocHrRecords(id) {
-      return getAfter(/databases/$(database)/documents/hrRecords/$(id)).data;
+      return getAfter(documentPath('hrRecords', id)).data;
     }
     function beforeDocHrRecords(id) {
-      return get(/databases/$(database)/documents/hrRecords/$(id)).data;
+      return get(documentPath('hrRecords', id)).data;
     }
       function payrollRunBefore() {
         return beforeDocHrRecords(request.resource.data.runId);
@@ -2332,8 +2336,8 @@ service cloud.firestore {
       }
 
       function scheduleCreateIsValid() {
-        let employeePath = /databases/$(database)/documents/hrRecords/$(request.resource.data.employeeId);
-        let auditPath = /databases/$(database)/documents/hrRecords/$(request.resource.data.lastAuditId);
+        let employeePath = documentPath('hrRecords', request.resource.data.employeeId);
+        let auditPath = documentPath('hrRecords', request.resource.data.lastAuditId);
         let employeeDoc = get(employeePath);
         let auditDoc = getAfter(auditPath);
         return request.resource.data.recordType == 'employeeSchedule'
@@ -2354,7 +2358,7 @@ service cloud.firestore {
       }
 
       function scheduleAuditCreateIsValid() {
-        let schedulePath = /databases/$(database)/documents/hrRecords/$(request.resource.data.scheduleId);
+        let schedulePath = documentPath('hrRecords', request.resource.data.scheduleId);
         let scheduleDoc = getAfter(schedulePath);
         return request.resource.data.recordType == 'employeeScheduleAudit'
           && validEmployeeIdentity()
@@ -2372,7 +2376,7 @@ service cloud.firestore {
       }
 
       function scheduleUpdateIsValid() {
-        let auditPath = /databases/$(database)/documents/hrRecords/$(request.resource.data.lastAuditId);
+        let auditPath = documentPath('hrRecords', request.resource.data.lastAuditId);
         let auditDoc = getAfter(auditPath);
         return resource.data.recordType == 'employeeSchedule'
           && request.resource.data.recordType == 'employeeSchedule'
@@ -2396,7 +2400,7 @@ service cloud.firestore {
           'linkedAuthUid', 'linkedAuthName', 'linkedAuthEmail', 'mappingUpdatedAt', 'mappingUpdatedBy'
         ]);
         let linkedUid = request.resource.data.linkedAuthUid;
-        let linkedPath = /databases/$(database)/documents/users/$(linkedUid is string && linkedUid != '' ? linkedUid : '__missing__');
+        let linkedPath = documentPath('users', linkedUid is string && linkedUid != '' ? linkedUid : '__missing__');
         let linkedExists = linkedUid is string && linkedUid != '' && exists(linkedPath);
         let linkedUser = linkedExists ? get(linkedPath).data : {};
         return !mappingChanged || (
@@ -2414,7 +2418,7 @@ service cloud.firestore {
         || (isAllActiveStaff() && resource.data.recordType == 'companyHoliday' && resource.data.status == 'published')
         || (isAllActiveStaff() && (resource.data.keys().hasAny(['recordType']) && (resource.data.recordType == 'attendanceCorrectionRequest' || resource.data.recordType == 'leaveRequest') && resource.data.staffUid == request.auth.uid))
         || (isAllActiveStaff()
-          && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
+          && exists(documentPath('staffAttendanceProfiles', request.auth.uid))
           && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
           && (
             ((resource.data.recordType == 'payrollEntry'
@@ -2446,7 +2450,7 @@ service cloud.firestore {
         && validReason(request.resource.data.reason, 8, 500)
         && request.resource.data.status == 'pending'
         && request.resource.data.createdAt == request.time
-        && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
+        && exists(documentPath('staffAttendanceProfiles', request.auth.uid))
         && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
         && beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId == request.resource.data.employeeId
         && request.resource.data.keys().hasOnly(['recordType','staffUid','employeeId','employeeName','leaveType','startDate','endDate','days','reason','status','createdBy','createdAt']);
@@ -2484,7 +2488,7 @@ service cloud.firestore {
             && request.resource.data.referenceNormalized.matches('^[A-Z0-9]*$')
             && request.resource.data.referenceIndexId is string
             && request.resource.data.notes is string
-            && ((request.resource.data.paymentMode == 'Cash' && request.resource.data.referenceIndexId == '') || (request.resource.data.paymentMode != 'Cash' && request.resource.data.referenceNormalized.size() > 0 && request.resource.data.referenceIndexId == request.resource.data.referenceNormalized && existsAfter(/databases/$(database)/documents/salaryPaymentReferences/$(request.resource.data.referenceIndexId)) && getAfter(/databases/$(database)/documents/salaryPaymentReferences/$(request.resource.data.referenceIndexId)).data.paymentId == recordId))
+            && ((request.resource.data.paymentMode == 'Cash' && request.resource.data.referenceIndexId == '') || (request.resource.data.paymentMode != 'Cash' && request.resource.data.referenceNormalized.size() > 0 && request.resource.data.referenceIndexId == request.resource.data.referenceNormalized && existsAfter(documentPath('salaryPaymentReferences', request.resource.data.referenceIndexId)) && getAfter(documentPath('salaryPaymentReferences', request.resource.data.referenceIndexId)).data.paymentId == recordId))
             && (
               request.resource.data.paymentMode == 'Cash'
               || request.resource.data.reference.size() > 0
@@ -2516,7 +2520,7 @@ service cloud.firestore {
       // Read each linked payroll document once per validation branch.
       function validPayrollPaymentLink(paymentIdField, isEntry) {
         let paymentId = request.resource.data.get(paymentIdField, '');
-        let payment = getAfter(/databases/$(database)/documents/hrRecords/$(paymentId));
+        let payment = getAfter(documentPath('hrRecords', paymentId));
         return payment.data.recordType == 'salaryPayment'
           && (isEntry
             ? payment.data.payrollEntryId == recordId && payment.data.runId == resource.data.runId
@@ -2577,7 +2581,7 @@ service cloud.firestore {
         && request.resource.data.requestedCheckOut is string
         && validReason(request.resource.data.reason, 8, 500)
         && request.resource.data.status == 'pending'
-        && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
+        && exists(documentPath('staffAttendanceProfiles', request.auth.uid))
         && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
         && beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId == request.resource.data.employeeId;
 
@@ -2643,10 +2647,10 @@ service cloud.firestore {
               'Holiday'
             ]
             && exists(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.employeeId)
+              documentPath('hrRecords', request.resource.data.employeeId)
             )
             && get(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.employeeId)
+              documentPath('hrRecords', request.resource.data.employeeId)
             ).data.recordType == 'employee'
           )
 
@@ -2744,7 +2748,7 @@ service cloud.firestore {
             )
             && request.resource.data.paymentStatus == 'unpaid'
             && existsAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
+              documentPath('hrRecords', request.resource.data.runId)
             )
             && payrollRunAfter().recordType == 'payrollRun'
             && payrollRunAfter().month == request.resource.data.month
@@ -2774,12 +2778,12 @@ service cloud.firestore {
             && validReason(request.resource.data.reason, 8, 500)
             && request.resource.data.reversedBy == request.auth.uid
             && isCreatedByCaller()
-            && exists(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId))
+            && exists(documentPath('hrRecords', request.resource.data.paymentId))
             && salaryPaymentBefore().recordType == 'salaryPayment'
             && salaryPaymentBefore().payrollEntryId == request.resource.data.payrollEntryId
             && salaryPaymentBefore().runId == request.resource.data.runId
             && closeTo(request.resource.data.amount, salaryPaymentBefore().amount)
-            && !exists(/databases/$(database)/documents/hrRecords/$(recordId))
+            && !exists(documentPath('hrRecords', recordId))
                                     && payrollEntryAfter().lastPaymentReversalId == recordId
             && payrollRunAfter().lastPaymentReversalId == recordId
             && closeTo(request.resource.data.amount, payrollEntryBefore().get('paidAmount', 0) - payrollEntryAfter().paidAmount)
@@ -2921,7 +2925,7 @@ service cloud.firestore {
           && validReason(request.resource.data.approvalNote, 8, 500)
           && resource.data.attendanceReviewStatus == 'reviewed'
           && resource.data.attendanceReviewedBy is string
-          && !exists(/databases/$(database)/documents/hrRecords/$( 'payrollVoid_' + recordId ))
+          && !exists(documentPath('hrRecords',  'payrollVoid_' + recordId ))
           && getChangedKeys().hasOnly(['status','approvalStatus','approvedBy','approvedAt','approvalNote','updatedBy','updatedAt'])
           && isUpdatedByCaller()
         )
@@ -2951,9 +2955,9 @@ service cloud.firestore {
           && request.resource.data.runNo is string
           && request.resource.data.lastVoidRecordId == ''
           && isUpdatedByCaller()
-          && exists(/databases/$(database)/documents/hrRecords/$(resource.data.runId))
+          && exists(documentPath('hrRecords', resource.data.runId))
           && resource.data.get('lastVoidRecordId', '') == 'payrollVoid_' + resource.data.runId
-          && exists(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId))
+          && exists(documentPath('hrRecords', resource.data.lastVoidRecordId))
           && beforeDocHrRecords(resource.data.lastVoidRecordId).recordType == 'payrollVoid'
           && beforeDocHrRecords(resource.data.lastVoidRecordId).runId == resource.data.runId
                     && payrollRunAfter().recordType == 'payrollRun'
@@ -2988,7 +2992,7 @@ service cloud.firestore {
           && request.resource.data.lastPaymentId is string
           && isUpdatedByCaller()
           && existsAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
+            documentPath('hrRecords', request.resource.data.lastPaymentId)
           )
           && validPayrollPaymentLink('lastPaymentId', true)
         )
@@ -3038,7 +3042,7 @@ service cloud.firestore {
           && request.resource.data.lastSalaryPaymentId is string
           && isUpdatedByCaller()
           && existsAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
+            documentPath('hrRecords', request.resource.data.lastSalaryPaymentId)
           )
           && validPayrollPaymentLink('lastSalaryPaymentId', false)
         )
@@ -3085,7 +3089,7 @@ service cloud.firestore {
     // ==========================================
     match /salaryPaymentReferences/{referenceId} {
       function salaryPaymentAfter(paymentId) {
-        return getAfter(/databases/$(database)/documents/hrRecords/$(paymentId)).data;
+        return getAfter(documentPath('hrRecords', paymentId)).data;
       }
 
       allow read: if isOwnerOrHr();
@@ -3145,7 +3149,7 @@ service cloud.firestore {
           && request.resource.data.matchedPaymentId is string
           && request.resource.data.matchedEmployeeName is string
           && ((request.resource.data.reconciliationStatus in ['matched','amount_mismatch','date_mismatch'] && request.resource.data.matchedPaymentId.size() > 0) || (request.resource.data.reconciliationStatus in ['duplicate_statement','duplicate_internal','unmatched'] && request.resource.data.matchedPaymentId == ''))
-          && getAfter(/databases/$(database)/documents/salaryStatementImports/$(batchId)).data.createdBy == request.auth.uid
+          && getAfter(documentPath('salaryStatementImports', batchId)).data.createdBy == request.auth.uid
           && isCreatedByCaller();
 
       }
@@ -3157,7 +3161,7 @@ service cloud.firestore {
 
     match /leads/{leadId} {
     function afterDocLeads(id) {
-      return getAfter(/databases/$(database)/documents/leads/$(id)).data;
+      return getAfter(documentPath('leads', id)).data;
     }
 
     
@@ -3183,7 +3187,7 @@ service cloud.firestore {
           || (campaignId is string && validLeadCampaignReference(campaignId));
       }
       function validLeadCampaignReference(campaignId) {
-        let campaignPath = /databases/$(database)/documents/marketingCampaigns/$(campaignId);
+        let campaignPath = documentPath('marketingCampaigns', campaignId);
         let campaign = get(campaignPath).data;
         return campaignId is string && campaignId.size() > 0
           && request.resource.data.campaignCode == campaign.get('campaignCode', '')
@@ -3214,7 +3218,7 @@ service cloud.firestore {
       }
       function validAssignmentTarget() {
         let assignedUid = request.resource.data.get('assignedToUid', '');
-        let userPath = /databases/$(database)/documents/users/$(assignedUid is string && assignedUid.size() > 0 ? assignedUid : '__missing__');
+        let userPath = documentPath('users', assignedUid is string && assignedUid.size() > 0 ? assignedUid : '__missing__');
         let user = get(userPath).data;
         let assignmentPath = /databases/$(database)/documents/businessSettings/crmAssignment;
         let assignment = exists(assignmentPath) ? get(assignmentPath).data : {};
@@ -3226,7 +3230,7 @@ service cloud.firestore {
       }
       function matchingAssignmentHistory() {
         let historyId = request.resource.data.get('lastAssignmentHistoryId', '');
-        let historyPath = /databases/$(database)/documents/leads/$(leadId)/assignmentHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
+        let historyPath = documentPath('leads', leadId)/assignmentHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
         let history = getAfter(historyPath).data;
         return historyId is string && historyId.size() > 0
           && history.newAssignedToUid == request.resource.data.assignedToUid
@@ -3234,7 +3238,7 @@ service cloud.firestore {
       }
       function matchingDataCorrectionHistory() {
         let historyId = request.resource.data.get('lastDataCorrectionHistoryId', '');
-        let historyPath = /databases/$(database)/documents/leads/$(leadId)/dataCorrectionHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
+        let historyPath = documentPath('leads', leadId)/dataCorrectionHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
         let history = getAfter(historyPath).data;
         return historyId is string && historyId.size() > 0
           && history.leadId == leadId
@@ -3257,10 +3261,10 @@ service cloud.firestore {
 
       function validPosExhibitionLeadCreateEvidence() {
         let saleId = request.resource.data.get('latestSaleId', '');
-        let sale = get(/databases/$(database)/documents/sales/$(saleId)).data;
+        let sale = get(documentPath('sales', saleId)).data;
         let invoiceNo = sale.get('invoiceNo', '');
         let customerId = request.resource.data.get('customerId', '');
-        let customer = get(/databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__')).data;
+        let customer = get(documentPath('customers', customerId is string && customerId.size() > 0 ? customerId : '__missing__')).data;
         return saleId is string && saleId.size() > 0
           && customerId is string && customerId.size() > 0
           && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
@@ -3283,10 +3287,10 @@ service cloud.firestore {
 
       function matchingLeadConversion() {
         let customerId = request.resource.data.get('customerId', '');
-        let customerPath = /databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__');
+        let customerPath = documentPath('customers', customerId is string && customerId.size() > 0 ? customerId : '__missing__');
         let customer = getAfter(customerPath).data;
         let saleId = 'crm_' + leadId;
-        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let salePath = documentPath('sales', saleId);
         let saleExistsBefore = exists(salePath);
         let sale = getAfter(salePath).data;
         let invoiceNo = sale.get('invoiceNo', '');
@@ -3318,10 +3322,10 @@ service cloud.firestore {
 
       function validPosExhibitionLeadRepeatSaleEvidence() {
         let saleId = request.resource.data.get('latestSaleId', '');
-        let sale = get(/databases/$(database)/documents/sales/$(saleId)).data;
+        let sale = get(documentPath('sales', saleId)).data;
         let invoiceNo = sale.get('invoiceNo', '');
         let customerId = resource.data.get('customerId', '');
-        let customer = get(/databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__')).data;
+        let customer = get(documentPath('customers', customerId is string && customerId.size() > 0 ? customerId : '__missing__')).data;
         let oldInvoices = resource.data.get('convertedInvoiceNos', []) is list ? resource.data.get('convertedInvoiceNos', []) : [];
         let alreadyCounted = oldInvoices.hasAny([invoiceNo]);
         let previousValue = resource.data.get('estimatedValue', 0);
@@ -3358,7 +3362,7 @@ service cloud.firestore {
 
       function matchingCallActivity() {
         let activityId = request.resource.data.get('lastCallActivityId', '');
-        let activityPath = /databases/$(database)/documents/leads/$(leadId)/activities/$(activityId is string && activityId.size() > 0 ? activityId : '__missing__');
+        let activityPath = documentPath('leads', leadId)/activities/$(activityId is string && activityId.size() > 0 ? activityId : '__missing__');
         let activity = getAfter(activityPath).data;
         let oldStage = resource.data.get('stage', 'new');
         return activityId is string && activityId.size() > 0
@@ -3637,7 +3641,7 @@ service cloud.firestore {
 
       // Lunch correction lookup is only needed by this collection.
     function afterDocStaffLunchCorrections(id) {
-      return getAfter(/databases/$(database)/documents/staffLunchCorrections/$(id)).data;
+      return getAfter(documentPath('staffLunchCorrections', id)).data;
     }
       function linkedActiveEmployee() {
         let profile = beforeDocStaffAttendanceProfiles(request.auth.uid);
@@ -3705,7 +3709,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.newLunchStartedAt is timestamp
         && (request.resource.data.newLunchEndedAt == null || request.resource.data.newLunchEndedAt is timestamp)
-        && getAfter(/databases/$(database)/documents/staffLunchSessions/$(request.resource.data.sessionId)).data.lastCorrectionId == correctionId;
+        && getAfter(documentPath('staffLunchSessions', request.resource.data.sessionId)).data.lastCorrectionId == correctionId;
 
     }
 
@@ -3729,7 +3733,7 @@ service cloud.firestore {
       // credit for the same sale, even if the status is later edited.
       function validStaffWalletDispatchCredit() {
         let dispatch = afterDocDispatchOrders(request.resource.data.sourceId);
-        let event = getAfter(/databases/$(database)/documents/dispatchOrders/$(request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data;
+        let event = getAfter(documentPath('dispatchOrders', request.resource.data.sourceId)/statusHistory/$(request.resource.data.historyEventId)).data;
         return isDispatchInventoryLeadership()
         && request.resource.data.sourceId is string
         && request.resource.data.historyEventId is string
@@ -3772,17 +3776,17 @@ service cloud.firestore {
       
 
       function linkedOnlineSale() {
-        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let salePath = documentPath('sales', saleId);
         let sale = get(salePath).data;
         return sale.channel == 'online'
           && sale.status == 'completed';
       }
 
       function canReadOwnCrmDispatch() {
-        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let salePath = documentPath('sales', saleId);
         let sale = get(salePath).data;
         let leadId = sale.get('sourceLeadId', '');
-        let leadPath = /databases/$(database)/documents/leads/$(leadId is string ? leadId : '__missing__');
+        let leadPath = documentPath('leads', leadId is string ? leadId : '__missing__');
         let leadExists = leadId is string && exists(leadPath);
         let lead = leadExists ? get(leadPath).data : {};
         return isTelecaller()
@@ -3829,7 +3833,7 @@ service cloud.firestore {
 
       function validInvoiceEditDispatchUpdate() {
         let historyId = request.resource.data.get('lastInvoiceEditHistoryId', '');
-        let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
+        let historyPath = documentPath('salesEditHistory', historyId is string && historyId.size() > 0 ? historyId : '__missing__');
         let history = getAfter(historyPath).data;
         let dispatchChange = history.get('dispatchChange', {});
         return historyId != resource.data.get('lastInvoiceEditHistoryId', '')
@@ -3923,7 +3927,7 @@ service cloud.firestore {
     
 
     function afterDocCashierShifts(id) {
-      return getAfter(/databases/$(database)/documents/cashierShifts/$(id)).data;
+      return getAfter(documentPath('cashierShifts', id)).data;
     }
 
 
