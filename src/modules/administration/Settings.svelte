@@ -3,8 +3,9 @@
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction, setDoc, updateDoc, where, writeBatch, serverTimestamp } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
+  import WarehouseMaster from './WarehouseMaster.svelte';
 
-  type Tab = 'company' | 'billing' | 'exhibition' | 'printer' | 'operations' | 'lead-numbering';
+  type Tab = 'company' | 'billing' | 'exhibition' | 'printer' | 'operations' | 'lead-numbering' | 'warehouses';
   type Config = {
     legalName: string;
     gstin: string;
@@ -569,7 +570,8 @@
       <button class:active={activeTab==='exhibition'} onclick={()=>activeTab='exhibition'}><span>03</span><b>Exhibition setup</b><small>Configure event once before billing</small></button>
       <button class:active={activeTab==='printer'} onclick={()=>activeTab='printer'}><span>04</span><b>Printer</b><small>Thermal printer configuration</small></button>
       <button class:active={activeTab==='operations'} onclick={()=>activeTab='operations'}><span>05</span><b>Operations</b><small>Payment and system defaults</small></button>
-      {#if isSuperAdmin}<button class:active={activeTab==='lead-numbering'} onclick={()=>activeTab='lead-numbering'}><span>06</span><b>Lead numbering</b><small>Manage and safely renumber permanent lead IDs</small></button>{/if}
+      <button class:active={activeTab==='warehouses'} onclick={()=>activeTab='warehouses'}><span>06</span><b>Warehouse master</b><small>Store, Online and Exhibition locations</small></button>
+      {#if isSuperAdmin}<button class:active={activeTab==='lead-numbering'} onclick={()=>activeTab='lead-numbering'}><span>07</span><b>Lead numbering</b><small>Manage and safely renumber permanent lead IDs</small></button>{/if}
     </nav>
 
     <section class="panel settings-panel">
@@ -642,6 +644,8 @@
           <label>Serial baud rate<select bind:value={form.printerBaudRate} onchange={()=>dirty=true}><option value={9600}>9600</option><option value={19200}>19200</option><option value={38400}>38400</option><option value={57600}>57600</option><option value={115200}>115200</option></select></label>
         </div>
         <div class="info-note"><b>Current printer setup:</b> 2-inch / 58 mm · COM4 · 9600 baud. Chrome/Edge Web Serial does not let a website force COM4 by its name; use the device picker and choose the serial device mapped to COM4.</div>
+      {:else if activeTab==='warehouses'}
+        <WarehouseMaster />
       {:else if activeTab==='lead-numbering' && isSuperAdmin}
         <div class="section-head"><div><h2>Permanent lead numbering</h2><p>Manage the next ID and perform a controlled renumbering of existing numeric LD-series leads.</p></div><span class="status-chip">Super Admin only</span></div>
         {#if leadNumberError}<div class="message error">{leadNumberError}</div>{/if}
@@ -671,7 +675,7 @@
         <div class="info-note">Payment options are stored here. POS payment selection will use the saved list after the next POS integration refresh. Salary and supplier payment modes remain controlled by their own workflows.</div>
       {/if}
 
-      {#if activeTab !== 'lead-numbering'}<div class="panel-footer"><button class="secondary" onclick={resetDefaults} disabled={saving}>Load defaults</button><button class="primary" onclick={save} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save changes'}</button></div>{/if}
+      {#if activeTab !== 'lead-numbering' && activeTab !== 'warehouses'}<div class="panel-footer"><button class="secondary" onclick={resetDefaults} disabled={saving}>Load defaults</button><button class="primary" onclick={save} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save changes'}</button></div>{/if}
     </section>
   </div>
 {/if}
