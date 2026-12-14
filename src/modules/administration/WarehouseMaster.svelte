@@ -76,20 +76,35 @@
   {:else if rows.length===0}
     <div class="info-note">No warehouse records exist yet. Initialize the three permanent warehouses.</div>
   {:else}
-    <div class="table-wrap"><table>
-      <thead><tr><th>Warehouse</th><th>Type</th><th>Purpose</th><th>Status</th><th>Action</th></tr></thead>
-      <tbody>
-        {#each rows as row (row.id)}
-          <tr>
-            <td><strong>{row.name}</strong><small>{row.id}</small></td>
-            <td>{row.type.replaceAll('_',' ')}</td>
-            <td>{row.id==='exhibition'?'Shared across Bangalore Exhibition, Swadeshi Mela and all future events':row.id==='store'?'Physical store stock':'Online operations stock'}</td>
-            <td><span class="status-chip">{row.status}</span></td>
-            <td>{#if row.id!=='store'&&row.id!=='online'}<button class="secondary" onclick={()=>setStatus(row,row.status==='active'?'inactive':'active')} disabled={syncing}>{row.status==='active'?'Deactivate':'Activate'}</button>{:else}<span class="muted">Permanent</span>{/if}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table></div>
+    <div class="warehouse-list">
+      {#each rows as row (row.id)}
+        <article class="warehouse-card">
+          <div class="warehouse-card-top">
+            <div class="warehouse-name"><strong>{row.name}</strong><small>{row.id}</small></div>
+            <span class="status-chip">{row.status}</span>
+          </div>
+          <div class="warehouse-meta"><span class="warehouse-label">Type</span><span>{row.type.replaceAll('_',' ')}</span></div>
+          <div class="warehouse-meta"><span class="warehouse-label">Purpose</span><span>{row.id==='exhibition'?'Shared stock pool for Bangalore Exhibition, Swadeshi Mela and all future events':row.id==='store'?'Physical store stock':'Online operations stock'}</span></div>
+          {#if row.id!=='store'&&row.id!=='online'}
+            <div class="warehouse-actions"><button class="secondary" onclick={()=>setStatus(row,row.status==='active'?'inactive':'active')} disabled={syncing}>{row.status==='active'?'Deactivate':'Activate'}</button></div>
+          {/if}
+        </article>
+      {/each}
+    </div>
   {/if}
   <div class="info-note"><b>Stock handling:</b> this setup only defines warehouse identities. It does not create, move, duplicate or reclassify stock. Event-wise quantities and sales remain attached to their exhibition event for performance reporting. Unsold exhibition stock can remain in the shared Exhibition Warehouse and carry forward to the next event.</div>
 </section>
+
+<style>
+  .warehouse-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;width:100%;min-width:0}
+  .warehouse-card{min-width:0;border:1px solid var(--border-color,#dce5df);border-radius:14px;padding:14px;background:var(--card-background,#fff);display:flex;flex-direction:column;gap:10px}
+  .warehouse-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .warehouse-name{min-width:0;display:flex;flex-direction:column;gap:3px}
+  .warehouse-name strong{overflow-wrap:anywhere}
+  .warehouse-name small{font-size:11px;color:var(--text-muted,#718078);overflow-wrap:anywhere}
+  .warehouse-meta{display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px;font-size:13px;line-height:1.4;min-width:0}
+  .warehouse-meta span:last-child{overflow-wrap:anywhere}
+  .warehouse-label{color:var(--text-muted,#718078);font-weight:600}
+  .warehouse-actions{display:flex;justify-content:flex-end}
+  @media(max-width:600px){.warehouse-list{grid-template-columns:minmax(0,1fr)}.warehouse-card{padding:12px}}
+</style>
