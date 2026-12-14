@@ -646,6 +646,27 @@ service cloud.firestore {
     // Warehouse transfer records link the source deduction, destination batch
     // and both immutable movement records in one atomic transaction.
     match /warehouseTransfers/{transferId} {
+      function validWarehouseTransferProjection() {
+        let sourceBefore = get(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data;
+        let sourceAfter = getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data;
+        let destinationAfter = getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId)).data;
+        let sourceMovement = getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data;
+        let destinationMovement = getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data;
+        let posSourceAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.sourceBatchId)).data;
+        let posDestinationAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.destinationBatchId)).data;
+        return destinationAfter.sourceTransferId == transferId
+          && destinationAfter.remainingQty == request.resource.data.quantity
+          && sourceMovement.type == 'warehouse_transfer_out'
+          && sourceMovement.batchId == request.resource.data.sourceBatchId
+          && destinationMovement.type == 'warehouse_transfer_in'
+          && destinationMovement.batchId == request.resource.data.destinationBatchId
+          && sourceMovement.quantity == request.resource.data.quantity
+          && destinationMovement.quantity == request.resource.data.quantity
+          && sourceAfter.remainingQty == sourceBefore.remainingQty - request.resource.data.quantity
+          && posSourceAfter.remainingQty == sourceAfter.remainingQty
+          && posDestinationAfter.remainingQty == request.resource.data.quantity
+          && posDestinationAfter.warehouseType == request.resource.data.toWarehouse;
+      }
       allow read: if isInventoryLeadership();
       allow create: if isInventoryLeadership()
         && request.resource.data.status == 'completed'
@@ -659,18 +680,7 @@ service cloud.firestore {
         && request.resource.data.fromWarehouse != request.resource.data.toWarehouse
         && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId))
         && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId))
-        && getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId)).data.sourceTransferId == transferId
-        && getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId)).data.remainingQty == request.resource.data.quantity
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.type == 'warehouse_transfer_out'
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.batchId == request.resource.data.sourceBatchId
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.type == 'warehouse_transfer_in'
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.batchId == request.resource.data.destinationBatchId
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.quantity == request.resource.data.quantity
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.quantity == request.resource.data.quantity
-        && getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data.remainingQty == get(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data.remainingQty - request.resource.data.quantity
-        && getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.sourceBatchId)).data.remainingQty == getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data.remainingQty
-        && getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.destinationBatchId)).data.remainingQty == request.resource.data.quantity
-        && getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.destinationBatchId)).data.warehouseType == request.resource.data.toWarehouse;
+        && validWarehouseTransferProjection();
       allow update, delete: if false;
     }
 
