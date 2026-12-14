@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { collection, doc, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
 
   type Warehouse = { id:string; name:string; type:string; status:string; eventId:string; location:string };
+  const masterRef=()=>doc(db!,'businessSettings','warehouseLocations');
   let rows = $state<Warehouse[]>([]);
   let loading = $state(true);
   let syncing = $state(false);
@@ -13,8 +14,9 @@
     if (!db || !auth?.currentUser) { error='Sign in to manage warehouse locations.'; loading=false; return; }
     loading=true; error=''; notice='';
     try {
-      const snap=await getDocs(collection(db,'warehouseLocations'));
-      rows=snap.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name??''),type:String(v.type??''),status:String(v.status??'inactive'),eventId:String(v.eventId??''),location:String(v.location??'')};}).sort((a,b)=>a.type.localeCompare(b.type)||a.name.localeCompare(b.name));
+      const snap=await getDoc(masterRef());
+      const locations=snap.exists()&&snap.data().locations&&typeof snap.data().locations==='object'?snap.data().locations as Record<string,Record<string,unknown>>:{};
+      rows=Object.entries(locations).map(([id,v])=>({id,name:String(v.name??''),type:String(v.type??''),status:String(v.status??'inactive'),eventId:String(v.eventId??''),location:String(v.location??'')})).sort((a,b)=>a.type.localeCompare(b.type)||a.name.localeCompare(b.name));
     } catch(e) { error=e instanceof Error?e.message:'Unable to load warehouse locations.'; }
     finally { loading=false; }
   }
@@ -23,13 +25,13 @@
     if(!db||!auth?.currentUser)return;
     syncing=true;error='';notice='';
     try {
+      const snap=await getDoc(masterRef());
+      const locations=snap.exists()&&snap.data().locations&&typeof snap.data().locations==='object'?{...snap.data().locations as Record<string,Record<string,unknown>>}:{};
       for(const item of [{id:'store',type:'store',name:'Store Warehouse'},{id:'online',type:'online',name:'Online Warehouse'}]) {
-        const existing=rows.find(r=>r.id===item.id);
-        await setDoc(doc(db,'warehouseLocations',item.id),{
-          ...item,status:existing?.status??'active',eventId:'',location:'',
-          ...(existing?{}:{createdAt:serverTimestamp(),createdBy:auth.currentUser.uid}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid
-        },{merge:true});
+        const existing=locations[item.id]??{};
+        locations[item.id]={...existing,...item,status:String(existing.status??'active'),eventId:'',location:String(existing.location??'')};
       }
+      await setDoc(masterRef(),{locations,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});
       await load();notice='Store and Online warehouse records are ready.';
     } catch(e){error=e instanceof Error?e.message:'Unable to initialize standard warehouses.';}
     finally{syncing=false;}
@@ -39,16 +41,14 @@
     if(!db||!auth?.currentUser)return;
     syncing=true;error='';notice='';
     try {
-      const snap=await getDocs(collection(db,'exhibitionEvents'));
-      const events=snap.docs.map(d=>({id:d.id,data:d.data()}));
+      const [eventsSnap,masterSnap]=await Promise.all([getDocs(collection(db,'exhibitionEvents')),getDoc(masterRef())]);
+      const locations=masterSnap.exists()&&masterSnap.data().locations&&typeof masterSnap.data().locations==='object'?{...masterSnap.data().locations as Record<string,Record<string,unknown>>}:{};
+      const events=eventsSnap.docs;
       for(const event of events) {
-        const v=event.data, id='exhibition_'+event.id, existing=rows.find(r=>r.id===id);
-        await setDoc(doc(db,'warehouseLocations',id),{
-          type:'exhibition',name:String(v.eventName??'Exhibition'),status:String(v.status??'active')==='active'?'active':'inactive',
-          eventId:event.id,location:[v.venue,v.city,v.state].filter(Boolean).map(String).join(', '),
-          ...(existing?{}:{createdAt:serverTimestamp(),createdBy:auth.currentUser.uid}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid
-        },{merge:true});
+        const v=event.data(),id='exhibition_'+event.id,existing=locations[id]??{};
+        locations[id]={...existing,type:'exhibition',name:String(v.eventName??'Exhibition'),status:String(v.status??'active')==='active'?'active':'inactive',eventId:event.id,location:[v.venue,v.city,v.state].filter(Boolean).map(String).join(', ')};
       }
+      await setDoc(masterRef(),{locations,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});
       await load();notice=`Synchronized ${events.length} exhibition location(s). Existing stock has not been moved.`;
     } catch(e){error=e instanceof Error?e.message:'Unable to synchronize exhibition locations.';}
     finally{syncing=false;}
@@ -58,7 +58,11 @@
     if(!db||!auth?.currentUser||!['active','inactive'].includes(status))return;
     syncing=true;error='';notice='';
     try {
-      await setDoc(doc(db,'warehouseLocations',row.id),{status,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});
+      const snap=await getDoc(masterRef());
+      if(!snap.exists())throw new Error('Initialize the warehouse master first.');
+      const current=snap.data().locations as Record<string,Record<string,unknown>>;
+      const locations={...current,[row.id]:{...current[row.id],status}};
+      await setDoc(masterRef(),{locations,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});
       await load();notice=`${row.name} marked ${status}.`;
     } catch(e){error=e instanceof Error?e.message:'Unable to update warehouse status.';}
     finally{syncing=false;}
