@@ -1832,6 +1832,7 @@ service cloud.firestore {
       }
 
       function validSupplierPaymentUpdate() {
+        let payment = supplierPaymentAfter(request.resource.data.lastPaymentId);
         return getChangedKeys().hasOnly([
             'paidAmount', 'balanceDue', 'netBalanceDue', 'paymentStatus',
             'lastPaymentId', 'updatedAt', 'updatedBy'
@@ -1846,12 +1847,13 @@ service cloud.firestore {
           && request.resource.data.lastPaymentId is string
           && isUpdatedByCaller()
           && existsAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId))
-          && supplierPaymentAfter(request.resource.data.lastPaymentId).purchaseInvoiceId == purchaseId
-          && supplierPaymentAfter(request.resource.data.lastPaymentId).supplierId == resource.data.supplierId
-          && closeTo(supplierPaymentAfter(request.resource.data.lastPaymentId).amount, request.resource.data.paidAmount - resource.data.paidAmount);
+          && payment.purchaseInvoiceId == purchaseId
+          && payment.supplierId == resource.data.supplierId
+          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.paidAmount);
       }
 
       function validSupplierDebitNoteUpdate() {
+        let debitNote = supplierDebitNoteAfter(request.resource.data.lastDebitNoteId);
         return getChangedKeys().hasOnly([
             'purchaseReturnAmount', 'netBalanceDue', 'lastDebitNoteId',
             'lastPurchaseReturnId', 'updatedAt', 'updatedBy'
@@ -1866,9 +1868,9 @@ service cloud.firestore {
           && request.resource.data.lastPurchaseReturnId is string
           && isUpdatedByCaller()
           && existsAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId))
-          && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseInvoiceId == purchaseId
-          && supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).purchaseReturnId == request.resource.data.lastPurchaseReturnId
-          && closeTo(supplierDebitNoteAfter(request.resource.data.lastDebitNoteId).totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
+          && debitNote.purchaseInvoiceId == purchaseId
+          && debitNote.purchaseReturnId == request.resource.data.lastPurchaseReturnId
+          && closeTo(debitNote.totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
       }
 
       allow update: if isInventoryAccountsLeadership()
