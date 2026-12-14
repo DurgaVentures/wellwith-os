@@ -15,6 +15,7 @@ export const syncUserRoleClaims = onDocumentWritten(
   {
     document: 'users/{uid}',
     region: 'asia-south1',
+    serviceAccount: 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',
     retry: true
   },
   async (event) => {
@@ -25,7 +26,16 @@ export const syncUserRoleClaims = onDocumentWritten(
       : undefined;
 
     const auth = getAuth();
-    const user = await auth.getUser(uid);
+    let user;
+    try {
+      user = await auth.getUser(uid);
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'auth/user-not-found') {
+        logger.debug('Skipping role-claim sync because the Auth user no longer exists', { uid });
+        return;
+      }
+      throw error;
+    }
     const role = user.disabled ? null : resolveActiveRole(profile);
     const nextClaims = mergeRoleClaim(
       user.customClaims as Record<string, unknown> | undefined,

@@ -1,21 +1,11 @@
 import { initializeApp } from 'firebase-admin/app';
-import { setGlobalOptions } from 'firebase-functions/v2';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
-import { syncUserRoleClaims } from './auth/syncUserRole.js';
-import { ensureMyRoleClaim } from './auth/ensureMyRoleClaim.js';
-
-setGlobalOptions({
-  region: 'asia-south1',
-  serviceAccount: 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'
-});
 
 initializeApp();
 const db = getFirestore();
-
-export { syncUserRoleClaims, ensureMyRoleClaim };
 
 const indiaPostWebhookSecret = defineSecret('INDIAPOST_WEBHOOK_SECRET');
 const indiaPostCustomerId = defineString('INDIAPOST_CUSTOMER_ID', { default: '9999731795' });

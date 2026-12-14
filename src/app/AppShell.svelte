@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-  import { httpsCallable } from 'firebase/functions';
   import { doc, onSnapshot } from 'firebase/firestore';
   // Keep feature modules out of the initial application bundle. Each module is
   // downloaded only when an authorised user opens it.
@@ -47,7 +46,7 @@
     settings: () => import('../modules/administration/Settings.svelte'),
     admin: () => import('../modules/administration/SuperAdmin.svelte')
   };
-  import { auth, db, functions, hasConfig } from '../services/firebase/client';
+  import { auth, db, hasConfig } from '../services/firebase/client';
   import { canAccessModule, getRoleLabel, type AppRole, type ModuleKey } from '../permissions/rbac';
 
   type HomeAction = 'menu' | 'dashboard' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
@@ -264,59 +263,25 @@
 
       sessionState = 'loading';
       sessionError = '';
-      let lastRoleSignature = '';
       stopProfile = onSnapshot(doc(firestore, 'users', user.uid), snapshot => {
-        void (async () => {
-          if (!alive) return;
-          if (!snapshot.exists() || snapshot.data().status !== 'active') {
-            lastRoleSignature = 'inactive';
-            currentRole = null;
-            sessionState = 'inactive';
-            sessionError = 'No active WELLWITH OS profile is linked to this Firebase account. Ask Super Admin to link or reactivate the profile.';
-            return;
-          }
-
-          const profile = snapshot.data();
-          const role = profile.role;
-          if (typeof role !== 'string' || !canAccessModule(role, 'dashboard')) {
-            lastRoleSignature = 'invalid';
-            currentRole = null;
-            sessionState = 'inactive';
-            sessionError = 'This profile has an unsupported role. Ask Super Admin to correct the user profile.';
-            return;
-          }
-
-          const roleSignature = `active:${role}`;
-          if (roleSignature !== lastRoleSignature) {
-            if (!functions) throw new Error('Firebase Functions is not configured.');
-            sessionState = 'loading';
-            const ensureClaim = httpsCallable<Record<string, never>, { role: string; updated: boolean }>(
-              functions,
-              'ensureMyRoleClaim'
-            );
-            const result = await ensureClaim({});
-            await user.getIdToken(true);
-            const token = await user.getIdTokenResult();
-            if (token.claims.role !== role || result.data.role !== role) {
-              throw new Error('The refreshed authentication token does not contain the current WELLWITH role. Please retry.');
-            }
-            lastRoleSignature = roleSignature;
-          }
-
-          if (!alive) return;
-          currentRole = role as AppRole;
-          currentName = String(profile.displayName ?? profile.name ?? user.email ?? 'Team member');
-          sessionState = 'ready';
-          sessionError = '';
-          if (!canAccessModule(currentRole, active)) active = 'dashboard';
-        })().catch((error: unknown) => {
-          if (!alive) return;
+        if (!alive) return;
+        if (!snapshot.exists() || snapshot.data().status !== 'active') {
           currentRole = null;
-          sessionState = 'error';
-          sessionError = error instanceof Error
-            ? `Unable to refresh your WELLWITH role claim: ${error.message}`
-            : 'Unable to refresh your WELLWITH role claim.';
-        });
+          sessionState = 'inactive';
+          sessionError = 'No active WELLWITH OS profile is linked to this Firebase account. Ask Super Admin to link or reactivate the profile.';
+          return;
+        }
+        const role = snapshot.data().role;
+        if (typeof role !== 'string' || !canAccessModule(role, 'dashboard')) {
+          currentRole = null;
+          sessionState = 'inactive';
+          sessionError = 'This profile has an unsupported role. Ask Super Admin to correct the user profile.';
+          return;
+        }
+        currentRole = role as AppRole;
+        currentName = String(snapshot.data().displayName ?? snapshot.data().name ?? user.email ?? 'Team member');
+        sessionState = 'ready';
+        if (!canAccessModule(currentRole, active)) active = 'dashboard';
       }, error => {
         if (!alive) return;
         currentRole = null;

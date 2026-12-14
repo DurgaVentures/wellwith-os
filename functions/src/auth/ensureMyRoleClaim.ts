@@ -9,7 +9,7 @@ import { mergeRoleClaim, resolveActiveRole } from './roleClaims.js';
  * Firestore profile. The client cannot supply a UID or role.
  */
 export const ensureMyRoleClaim = onCall(
-  { cors: callableCors },
+  { cors: callableCors, region: 'asia-south1', serviceAccount: 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com' },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
