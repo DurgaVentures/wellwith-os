@@ -1983,8 +1983,8 @@ service cloud.firestore {
       allow read: if isAllActiveStaff();
       allow create: if isInventoryLeadership()
         && validWarehouseIdentity()
-        && data.createdBy == request.auth.uid
-        && data.createdAt is timestamp;
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt is timestamp;
       allow update: if isInventoryLeadership()
         && validWarehouseIdentity()
         && request.resource.data.createdAt == resource.data.createdAt
