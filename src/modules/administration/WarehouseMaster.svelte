@@ -27,7 +27,7 @@
         const existing=rows.find(r=>r.id===item.id);
         await setDoc(doc(db,'warehouseLocations',item.id),{
           ...item,status:existing?.status??'active',eventId:'',venue:'',city:'',state:'',pincode:'',startDate:'',endDate:'',
-          createdAt:serverTimestamp(),createdBy:auth.currentUser.uid,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid
+          ...(existing?{}:{createdAt:serverTimestamp(),createdBy:auth.currentUser.uid}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid
         },{merge:true});
       }
       await load();notice='Store and Online warehouse records are ready.';
@@ -42,12 +42,12 @@
       const snap=await getDocs(collection(db,'exhibitionEvents'));
       const events=snap.docs.map(d=>({id:d.id,data:d.data()}));
       for(const event of events) {
-        const v=event.data, id='exhibition_'+event.id;
+        const v=event.data, id='exhibition_'+event.id, existing=rows.find(r=>r.id===id);
         await setDoc(doc(db,'warehouseLocations',id),{
           type:'exhibition',name:String(v.eventName??'Exhibition'),status:String(v.status??'active')==='active'?'active':'inactive',
           eventId:event.id,venue:String(v.venue??''),city:String(v.city??''),state:String(v.state??''),pincode:String(v.pincode??''),
           startDate:String(v.startDate??''),endDate:String(v.endDate??''),
-          createdAt:serverTimestamp(),createdBy:auth.currentUser.uid,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid
+          ...(existing?{}:{createdAt:serverTimestamp(),createdBy:auth.currentUser.uid}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid
         },{merge:true});
       }
       await load();notice=`Synchronized ${events.length} exhibition location(s). Existing stock has not been moved.`;
