@@ -1,0 +1,56 @@
+name: Deploy WELLWITH role-claim Functions
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'functions/**'
+      - 'firebase.json'
+      - '.github/workflows/deploy-role-claim-functions.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wellwith-role-claim-functions
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js for Functions
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Functions dependencies
+        run: npm --prefix functions install --no-audit --no-fund
+
+      - name: Build Functions and test role claim policy
+        run: npm --prefix functions run test:claims
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@15.38.1
+
+      - name: Test callable role synchronization in Firebase emulators
+        run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:claims:emulator"
+
+      - name: Authenticate to Google Cloud with Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: wellwithosnew
+          workload_identity_provider: projects/368553456605/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
+
+      - name: Deploy role-claim Functions
+        run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim --project wellwithosnew --non-interactive
