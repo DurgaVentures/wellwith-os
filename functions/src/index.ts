@@ -3,9 +3,12 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
+import { syncUserRoleClaims } from './auth/syncUserRole.js';
 
 initializeApp();
 const db = getFirestore();
+
+export { syncUserRoleClaims };
 
 const indiaPostWebhookSecret = defineSecret('INDIAPOST_WEBHOOK_SECRET');
 const indiaPostCustomerId = defineString('INDIAPOST_CUSTOMER_ID', { default: '9999731795' });
@@ -111,7 +114,6 @@ export const indiaPostApi = onRequest(
         return;
       }
       if (req.method === 'GET' && path === '/status') {
-        // A status check deliberately performs a real sandbox login. Never return credentials or tokens.
         await indiaPostToken();
         res.status(200).json({
           success: true,
@@ -151,7 +153,6 @@ export const indiaPostApi = onRequest(
         const contractId = indiaPostContractId.value();
         if (!/^\d{10}$/.test(customerId)) { sendError(res, 500, 'India Post customer ID is not configured correctly.'); return; }
         if (!/^\d{8}$/.test(contractId)) { sendError(res, 500, 'India Post contract ID must be the 8-digit contract ID issued for this sandbox customer.'); return; }
-        // Customer and contract identifiers are injected server-side; clients cannot override them.
         await proxyJson(res, `/process-articles/${customerId}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ articles: articles.map((article: any) => ({ ...article, bulk_customer_id: customerId, contract_id: contractId })) })
         });
