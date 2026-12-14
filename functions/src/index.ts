@@ -7,7 +7,10 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { syncUserRoleClaims } from './auth/syncUserRole.js';
 import { ensureMyRoleClaim } from './auth/ensureMyRoleClaim.js';
 
-setGlobalOptions({ region: 'asia-south1' });
+setGlobalOptions({
+  region: 'asia-south1',
+  serviceAccount: 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'
+});
 
 initializeApp();
 const db = getFirestore();
