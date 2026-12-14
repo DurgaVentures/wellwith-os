@@ -403,7 +403,7 @@ service cloud.firestore {
         && stockMovementAfter().createdBy == request.auth.uid
         && (
           (isInventoryLeadership()
-            && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment','warehouse_assignment'])
+            && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment','warehouse_assignment','warehouse_transfer_out'])
           || (stockMovementAfter().type == 'sales_out'
             && request.resource.data.lastSaleId is string
                         && stockSaleAfter().invoiceNo == stockMovementAfter().referenceNo
@@ -467,7 +467,19 @@ service cloud.firestore {
         && initialMovementAfter().batchId == batchId
         && initialMovementAfter().quantity == request.resource.data.quantityReceived
         && request.resource.data.remainingQty == request.resource.data.quantityReceived
-        && initialMovementAfter().createdBy == request.auth.uid;
+        && initialMovementAfter().createdBy == request.auth.uid
+        || (isInventoryLeadership()
+          && request.resource.data.sourceTransferId is string
+          && existsAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId))
+          && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId))
+          && afterDocInventoryMovements(request.resource.data.initialMovementId).type == 'warehouse_transfer_in'
+          && afterDocInventoryMovements(request.resource.data.initialMovementId).batchId == batchId
+          && afterDocInventoryMovements(request.resource.data.initialMovementId).createdBy == request.auth.uid
+          && getAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId)).data.destinationBatchId == batchId
+          && getAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId)).data.quantity == request.resource.data.quantityReceived
+          && request.resource.data.remainingQty == request.resource.data.quantityReceived
+          && request.resource.data.warehouseId == getAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId)).data.toWarehouse
+          && request.resource.data.warehouseType == request.resource.data.warehouseId);
 
       allow update: if isAllActiveStaff()
         && getChangedKeys().hasOnly([
@@ -517,6 +529,17 @@ service cloud.firestore {
                 movementAfter().type in ['manual_issue','physical_count_adjustment']
                 && isManagementTeam()
                 && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
+              )
+              ||
+              (
+                movementAfter().type == 'warehouse_transfer_out'
+                && isInventoryLeadership()
+                && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
+                && existsAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId))
+                && getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data.sourceBatchId == batchId
+                && getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data.destinationBatchId == movementAfter().relatedBatchId
+                && getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data.quantity == movementAfter().quantity
+                && getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data.fromWarehouse == resource.data.warehouseType
               )
               ||
               // Supplier returns must have a matching purchase-return record in this transaction.
@@ -612,6 +635,33 @@ service cloud.firestore {
         && resource.data.createdBy == request.auth.uid
       );
 
+    }
+
+    // Warehouse transfer records link the source deduction, destination batch
+    // and both immutable movement records in one atomic transaction.
+    match /warehouseTransfers/{transferId} {
+      allow read: if isInventoryLeadership();
+      allow create: if isInventoryLeadership()
+        && request.resource.data.status == 'completed'
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.quantity is number
+        && request.resource.data.quantity > 0
+        && request.resource.data.sourceBatchId is string
+        && request.resource.data.destinationBatchId is string
+        && request.resource.data.fromWarehouse in ['store','exhibition','online']
+        && request.resource.data.toWarehouse in ['store','exhibition','online']
+        && request.resource.data.fromWarehouse != request.resource.data.toWarehouse
+        && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId))
+        && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId))
+        && getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId)).data.sourceTransferId == transferId
+        && getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId)).data.remainingQty == request.resource.data.quantity
+        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.type == 'warehouse_transfer_out'
+        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.batchId == request.resource.data.sourceBatchId
+        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.type == 'warehouse_transfer_in'
+        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.batchId == request.resource.data.destinationBatchId
+        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.quantity == request.resource.data.quantity
+        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.quantity == request.resource.data.quantity;
+      allow update, delete: if false;
     }
 
     // ==========================================
