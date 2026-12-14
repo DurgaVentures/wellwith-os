@@ -559,30 +559,40 @@ service cloud.firestore {
             )
           )
           ||
-          // Shared stock-in conditions are evaluated once across return and adjustment paths.
+          // RESALABLE CUSTOMER RETURN: linked sales return and matching inward movement.
           (
             request.resource.data.remainingQty > resource.data.remainingQty
             && request.resource.data.status == 'active'
+            && isManagementTeam()
+            && request.resource.data.lastSalesReturnId is string
+                        && salesReturnAfter().batchId == batchId
+            && salesReturnAfter().restockStatus == 'restocked'
+            && salesReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
+            && movementAfter().type == 'customer_return_in'
             && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-            && (
-              (isManagementTeam() && (
-                (request.resource.data.lastSalesReturnId is string
-                  && salesReturnAfter().batchId == batchId
-                  && salesReturnAfter().restockStatus == 'restocked'
-                  && salesReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
-                  && movementAfter().type == 'customer_return_in'
-                  && salesReturnAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty)
-                || movementAfter().type == 'physical_count_adjustment'
-              ))
-              || (isInventoryLeadership()
-                && request.resource.data.lastRtoReceiptId is string
-                && rtoReceiptAfter().batchId == batchId
-                && rtoReceiptAfter().disposition == 'saleable'
-                && rtoReceiptAfter().inventoryMovementId == request.resource.data.lastMovementId
-                && rtoReceiptAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-                && movementAfter().type == 'customer_return_in'
-                && movementAfter().rtoReceiptId == request.resource.data.lastRtoReceiptId)
-            )
+            && salesReturnAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+          )
+          ||
+          // RTO stock reconciliation: only a linked, received RTO can increase stock.
+          (
+            request.resource.data.remainingQty > resource.data.remainingQty
+            && request.resource.data.status == 'active'
+            && isInventoryLeadership()
+            && request.resource.data.lastRtoReceiptId is string
+                        && rtoReceiptAfter().batchId == batchId
+            && rtoReceiptAfter().disposition == 'saleable'
+            && rtoReceiptAfter().inventoryMovementId == request.resource.data.lastMovementId
+            && rtoReceiptAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+            && movementAfter().type == 'customer_return_in'
+            && movementAfter().rtoReceiptId == request.resource.data.lastRtoReceiptId
+            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+          )
+          || (
+            request.resource.data.remainingQty > resource.data.remainingQty
+            && request.resource.data.status == 'active'
+            && isManagementTeam()
+            && movementAfter().type == 'physical_count_adjustment'
+            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
           )
           ||
           (
@@ -858,110 +868,68 @@ service cloud.firestore {
           && isCreatedByCaller()
           && isUpdatedByCaller());
 
-      allow update: if isSuperAdmin() && (
-          (sequenceId == 'crm_leads_permanent'
-            && resource.data.series == 'crm_leads'
-            && resource.data.financialYear == 'PERMANENT'
-            && request.resource.data.series == 'crm_leads'
-            && request.resource.data.financialYear == 'PERMANENT'
-            && (
-              (getChangedKeys().hasOnly([
-                'lastNumber', 'renumbering', 'leadNumberMigration', 'updatedAt', 'updatedBy'
-              ])
-                && request.resource.data.renumbering is bool
-                && request.resource.data.leadNumberMigration is map
-                && isUpdatedByCaller()
-                && ((request.resource.data.renumbering == true
-                    && request.resource.data.lastNumber == resource.data.lastNumber
-                    && request.resource.data.leadNumberMigration.status == 'running')
-                  || (resource.data.get('renumbering', false) == true
-                    && request.resource.data.renumbering == false
-                    && request.resource.data.leadNumberMigration.status == 'completed'
-                    && request.resource.data.lastNumber is int
-                    && request.resource.data.lastNumber >= 0)))
-              || (getChangedKeys().hasOnly([
-                'lastNumber', 'updatedAt', 'updatedBy',
-                'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
-                'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
-              ])
-                && resource.data.get('renumbering', false) != true
-                && request.resource.data.lastNumber is int
-                && request.resource.data.lastNumber > resource.data.lastNumber
-                && request.resource.data.lastManualAdjustmentAt is timestamp
-                && request.resource.data.lastManualAdjustmentBy == request.auth.uid
-                && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
-                && request.resource.data.lastManualAdjustmentTo is int
-                && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
-                && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
-                && isUpdatedByCaller())
-            )
-          )
-          || (sequenceId == resource.data.series + '_' + resource.data.financialYear.replace('-', '_')
-            && resource.data.series in ['store', 'b2b', 'online', 'exhibition']
-            && resource.data.financialYear is string
-            && resource.data.financialYear.matches('^[0-9]{4}-[0-9]{2}
-        || (isAllActiveStaff()
-          && getChangedKeys().hasOnly([
-            'lastNumber', 'lastInvoiceNo', 'lastSaleId', 'updatedAt', 'updatedBy'
-          ])
-          && request.resource.data.series == resource.data.series
-          && request.resource.data.financialYear == resource.data.financialYear
-          && request.resource.data.lastNumber is int
-          && request.resource.data.lastNumber == resource.data.lastNumber + 1
-          && isUpdatedByCaller()
-          && validLinkedSale())
-        || (isMarketingLeadTeam()
+      allow update: if (isSuperAdmin()
           && sequenceId == 'crm_leads_permanent'
           && resource.data.series == 'crm_leads'
           && resource.data.financialYear == 'PERMANENT'
           && request.resource.data.series == 'crm_leads'
           && request.resource.data.financialYear == 'PERMANENT'
-          && getChangedKeys().hasOnly(['lastNumber', 'updatedAt', 'updatedBy'])
-          && resource.data.get('renumbering', false) != true
-          && request.resource.data.lastNumber is int
-          && request.resource.data.lastNumber == resource.data.lastNumber + 1
-          && isUpdatedByCaller());
-
-    }
-)
-            && request.resource.data.series == resource.data.series
-            && request.resource.data.financialYear == resource.data.financialYear
-            && getChangedKeys().hasOnly([
-              'lastNumber', 'updatedAt', 'updatedBy',
-              'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
-              'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
-            ])
-            && request.resource.data.lastNumber is int
-            && request.resource.data.lastNumber > resource.data.lastNumber
-            && request.resource.data.lastManualAdjustmentAt == request.time
-            && request.resource.data.lastManualAdjustmentBy == request.auth.uid
-            && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
-            && request.resource.data.lastManualAdjustmentTo is int
-            && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
-            && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
-            && isUpdatedByCaller())
-        )
-        || (isAllActiveStaff()
           && getChangedKeys().hasOnly([
-            'lastNumber', 'lastInvoiceNo', 'lastSaleId', 'updatedAt', 'updatedBy'
+            'lastNumber', 'renumbering', 'leadNumberMigration', 'updatedAt', 'updatedBy'
           ])
-          && request.resource.data.series == resource.data.series
-          && request.resource.data.financialYear == resource.data.financialYear
-          && request.resource.data.lastNumber is int
-          && request.resource.data.lastNumber == resource.data.lastNumber + 1
+          && request.resource.data.renumbering is bool
+          && request.resource.data.leadNumberMigration is map
           && isUpdatedByCaller()
-          && validLinkedSale())
-        || (isMarketingLeadTeam()
+          && ((request.resource.data.renumbering == true
+              && request.resource.data.lastNumber == resource.data.lastNumber
+              && request.resource.data.leadNumberMigration.status == 'running')
+            || (resource.data.get('renumbering', false) == true
+              && request.resource.data.renumbering == false
+              && request.resource.data.leadNumberMigration.status == 'completed'
+              && request.resource.data.lastNumber is int
+              && request.resource.data.lastNumber >= 0)))
+        || (isSuperAdmin()
           && sequenceId == 'crm_leads_permanent'
           && resource.data.series == 'crm_leads'
           && resource.data.financialYear == 'PERMANENT'
           && request.resource.data.series == 'crm_leads'
           && request.resource.data.financialYear == 'PERMANENT'
-          && getChangedKeys().hasOnly(['lastNumber', 'updatedAt', 'updatedBy'])
+          && getChangedKeys().hasOnly([
+            'lastNumber', 'updatedAt', 'updatedBy',
+            'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
+            'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
+          ])
           && resource.data.get('renumbering', false) != true
           && request.resource.data.lastNumber is int
-          && request.resource.data.lastNumber == resource.data.lastNumber + 1
-          && isUpdatedByCaller());
+          && request.resource.data.lastNumber > resource.data.lastNumber
+          && request.resource.data.lastManualAdjustmentAt is timestamp
+          && request.resource.data.lastManualAdjustmentBy == request.auth.uid
+          && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
+          && request.resource.data.lastManualAdjustmentTo is int
+          && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
+          && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
+          && isUpdatedByCaller())
+        || (isSuperAdmin()
+          && sequenceId == resource.data.series + '_' + resource.data.financialYear.replace('-', '_')
+          && resource.data.series in ['store', 'b2b', 'online', 'exhibition']
+          && resource.data.financialYear is string
+          && resource.data.financialYear.matches('^[0-9]{4}-[0-9]{2}$')
+          && request.resource.data.series == resource.data.series
+          && request.resource.data.financialYear == resource.data.financialYear
+          && getChangedKeys().hasOnly([
+            'lastNumber', 'updatedAt', 'updatedBy',
+            'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
+            'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
+          ])
+          && request.resource.data.lastNumber is int
+          && request.resource.data.lastNumber > resource.data.lastNumber
+          && request.resource.data.lastManualAdjustmentAt == request.time
+          && request.resource.data.lastManualAdjustmentBy == request.auth.uid
+          && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
+          && request.resource.data.lastManualAdjustmentTo is int
+          && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
+          && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
+          && isUpdatedByCaller())
         || (isAllActiveStaff()
           && getChangedKeys().hasOnly([
             'lastNumber', 'lastInvoiceNo', 'lastSaleId', 'updatedAt', 'updatedBy'
