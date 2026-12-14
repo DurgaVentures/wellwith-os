@@ -660,7 +660,11 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.type == 'warehouse_transfer_in'
         && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.batchId == request.resource.data.destinationBatchId
         && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data.quantity == request.resource.data.quantity
-        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.quantity == request.resource.data.quantity;
+        && getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data.quantity == request.resource.data.quantity
+        && getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data.remainingQty == get(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data.remainingQty - request.resource.data.quantity
+        && getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.sourceBatchId)).data.remainingQty == getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data.remainingQty
+        && getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.destinationBatchId)).data.remainingQty == request.resource.data.quantity
+        && getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.destinationBatchId)).data.warehouseType == request.resource.data.toWarehouse;
       allow update, delete: if false;
     }
 
