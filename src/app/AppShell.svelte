@@ -250,12 +250,14 @@
     const firestore = db;
     let stopProfile: (() => void) | null = null;
     let alive = true;
+    let profileRevision = 0;
 
     const stopAuth = onAuthStateChanged(auth, user => {
       stopProfile?.();
       stopProfile = null;
       currentRole = null;
       currentName = '';
+      profileRevision += 1;
       if (!user) {
         sessionState = 'signed_out';
         sessionError = 'Sign in with your Firebase Authentication account to continue.';
@@ -266,6 +268,7 @@
       sessionError = '';
       let lastRoleSignature = '';
       stopProfile = onSnapshot(doc(firestore, 'users', user.uid), snapshot => {
+        const revision = ++profileRevision;
         void (async () => {
           if (!alive) return;
           if (!snapshot.exists() || snapshot.data().status !== 'active') {
@@ -297,20 +300,21 @@
             const result = await ensureClaim({});
             await user.getIdToken(true);
             const token = await user.getIdTokenResult();
+            if (!alive || revision !== profileRevision) return;
             if (token.claims.role !== role || result.data.role !== role) {
               throw new Error('The refreshed authentication token does not contain the current WELLWITH role. Please retry.');
             }
             lastRoleSignature = roleSignature;
           }
 
-          if (!alive) return;
+          if (!alive || revision !== profileRevision) return;
           currentRole = role as AppRole;
           currentName = String(profile.displayName ?? profile.name ?? user.email ?? 'Team member');
           sessionState = 'ready';
           sessionError = '';
           if (!canAccessModule(currentRole, active)) active = 'dashboard';
         })().catch((error: unknown) => {
-          if (!alive) return;
+          if (!alive || revision !== profileRevision) return;
           currentRole = null;
           sessionState = 'error';
           sessionError = error instanceof Error
