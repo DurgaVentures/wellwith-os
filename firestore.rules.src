@@ -3406,6 +3406,12 @@ service cloud.firestore {
           'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'exhibitionId', 'exhibitionName', 'exhibitionVenue', 'exhibitionCity', 'latestInvoiceNo', 'convertedInvoiceNos', 'latestSaleId'
         ]);
 
+      function validLeadRenumberingSequence(migrationId) {
+        let sequence = get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data;
+        return sequence.get('renumbering', false) == true
+          && sequence.leadNumberMigration.migrationId == migrationId;
+      }
+
       function validSuperAdminExhibitionReconciliation() {
         let changed = getChangedKeys();
         return isSuperAdmin()
@@ -3425,8 +3431,10 @@ service cloud.firestore {
           ]);
       }
 
-      allow update: if validPosExhibitionLeadRepeatSaleUpdate() || ((isSuperAdmin()
-          && getChangedKeys().hasOnly([
+      function validLeadUpdate() {
+        let changed = getChangedKeys();
+        return validPosExhibitionLeadRepeatSaleUpdate() || ((isSuperAdmin()
+          && changed.hasOnly([
             'leadNo', 'leadNoBeforeRenumbering', 'leadNoRenumberedAt', 'leadNoRenumberedBy', 'leadNoMigrationId'
           ])
           && resource.data.leadNo is string
@@ -3438,23 +3446,22 @@ service cloud.firestore {
           && request.resource.data.leadNoRenumberedBy == request.auth.uid
           && request.resource.data.leadNoMigrationId is string
           && request.resource.data.leadNoMigrationId.size() > 0
-          && get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data.get('renumbering', false) == true
-          && get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data.leadNumberMigration.migrationId == request.resource.data.leadNoMigrationId
+          && validLeadRenumberingSequence(request.resource.data.leadNoMigrationId)
           && request.resource.data.leadNoBeforeRenumbering == resource.data.get('leadNoBeforeRenumbering', resource.data.get('leadNo', '')))
         || (isManagementMarketing() || isAssignedTelecaller())
-        && (!getChangedKeys().hasAny(['source', 'priority'])
+        && (!changed.hasAny(['source', 'priority'])
           || (isManagementMarketing() && matchingDataCorrectionHistory()))
         && (resource.data.get('stage', 'new') != 'converted' || request.resource.data.stage == 'converted')
-        && (!getChangedKeys().hasAny(['followUpDate', 'stage'])
+        && (!changed.hasAny(['followUpDate', 'stage'])
           || (request.resource.data.stage == 'converted'
             ? (matchingLeadConversion() || validSuperAdminExhibitionReconciliation())
             : ((isManagementMarketing() && matchingDataCorrectionHistory())
               || matchingCallActivity()
               || validPosExhibitionFollowUpPreparation()
               || validSuperAdminExhibitionReconciliation())))
-        && (!getChangedKeys().hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
+        && (!changed.hasAny(['callCount', 'lastCallOutcome', 'lastContactAt', 'lastCallActivityId'])
           || matchingCallActivity())
-        && (!getChangedKeys().hasAny(['assignedToUid', 'assignedTo'])
+        && (!changed.hasAny(['assignedToUid', 'assignedTo'])
           || (isManagementMarketing()
             && validAssignmentTarget()
             && request.resource.data.assignedToUid != resource.data.get('assignedToUid', '')
@@ -3472,11 +3479,14 @@ service cloud.firestore {
         && request.resource.data.createdAt == resource.data.createdAt
         && isUpdatedByCaller()
         && (isManagementMarketing() || request.resource.data.assignedToUid == resource.data.get('assignedToUid', ''))
-        && getChangedKeys().hasOnly([
+        && changed.hasOnly([
           'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest', 'source',
           'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate', 'estimatedValue',
           'notes', 'customerId', 'lostReason', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'updatedAt', 'updatedBy', 'lastContactAt', 'lastCallOutcome', 'lastCallActivityId', 'callCount', 'lastAssignmentHistoryId', 'lastDataCorrectionHistoryId', 'convertedAt', 'convertedBy', 'convertedInvoiceNos', 'latestInvoiceNo', 'latestSaleId', 'lostAt', 'lostBy'
         ]));
+      }
+
+      allow update: if validLeadUpdate();
 
       // Only the root Super Admin may delete a lead document. Child history
       // subcollections remain immutable and are intentionally retained.
