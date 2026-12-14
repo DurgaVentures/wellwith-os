@@ -2281,6 +2281,14 @@ service cloud.firestore {
         return afterDocHrRecords(request.resource.data.lastVoidRecordId);
       }
 
+      function isCompanyHolidayDecisionKeysOnly() {
+        return getChangedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt']);
+      }
+
+      function isPayrollPaymentReversalKeysOnly() {
+        return getChangedKeys().hasOnly(['paidAmount','balanceDue','paymentStatus','lastPaymentReversalId','updatedAt','updatedBy']);
+      }
+
       function validAttendanceStatus(status) {
         return status in ['Present', 'Half day', 'Paid leave', 'Unpaid leave', 'Absent', 'Weekly off', 'Holiday'];
       }
@@ -2798,7 +2806,7 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time
         && request.resource.data.decisionNote is string
         && validReason(request.resource.data.decisionNote, 8, 500)
-        && getChangedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt']);
+        && isCompanyHolidayDecisionKeysOnly();
 
       allow update: if isOwnerOrHr()
         && resource.data.recordType == 'companyHoliday'
@@ -2869,7 +2877,7 @@ service cloud.firestore {
           && request.resource.data.decidedBy == request.auth.uid
           && request.resource.data.decisionNote is string
           && validReason(request.resource.data.decisionNote, 8, 500)
-          && getChangedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt'])
+          && isCompanyHolidayDecisionKeysOnly()
         )
 
         ||
@@ -2999,7 +3007,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'payrollEntry'
           && request.resource.data.recordType == 'payrollEntry'
-          && getChangedKeys().hasOnly(['paidAmount','balanceDue','paymentStatus','lastPaymentReversalId','updatedAt','updatedBy'])
+          && isPayrollPaymentReversalKeysOnly()
           && request.resource.data.paidAmount is number
           && request.resource.data.paidAmount >= 0
           && request.resource.data.paidAmount < resource.data.get('paidAmount', 0)
@@ -3049,7 +3057,7 @@ service cloud.firestore {
         (
           resource.data.recordType == 'payrollRun'
           && request.resource.data.recordType == 'payrollRun'
-          && getChangedKeys().hasOnly(['paidAmount','balanceDue','paymentStatus','lastPaymentReversalId','updatedAt','updatedBy'])
+          && isPayrollPaymentReversalKeysOnly()
           && request.resource.data.paidAmount is number
           && request.resource.data.paidAmount >= 0
           && request.resource.data.paidAmount < resource.data.get('paidAmount', 0)
