@@ -23,6 +23,19 @@ async function signInWithCustomToken(customToken) {
   return body.idToken;
 }
 
+async function waitForRoleClaim(uid, expectedRole) {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const claims = (await auth.getUser(uid)).customClaims || {};
+    const matches = expectedRole === null
+      ? !Object.prototype.hasOwnProperty.call(claims, 'role')
+      : claims.role === expectedRole;
+    if (matches) return claims;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`Timed out waiting for role claim ${String(expectedRole)} for ${uid}.`);
+}
+
 async function callEnsure(idToken) {
   return fetch(baseUrl, {
     method: 'POST',
@@ -48,6 +61,16 @@ try {
     role: 'cashier',
     displayName: 'Emulator Cashier'
   });
+  // The Firestore trigger may synchronize the claim before the callable runs.
+  // Wait for that trigger, then deliberately make the claim stale to exercise
+  // the callable's own reconciliation path deterministically.
+  await waitForRoleClaim(uid, 'cashier');
+  await auth.setCustomUserClaims(uid, {
+    tenant: 'wellwith-test',
+    featureFlag: true,
+    stale: 'keep',
+    role: 'stale'
+  });
 
   const unauthenticated = await callEnsure();
   assert.equal(unauthenticated.status, 401, 'callable must reject unauthenticated requests');
@@ -68,6 +91,13 @@ try {
   assert.equal(claims.stale, 'keep');
 
   await db.collection('users').doc(uid).update({ role: 'manager' });
+  await waitForRoleClaim(uid, 'manager');
+  await auth.setCustomUserClaims(uid, {
+    tenant: 'wellwith-test',
+    featureFlag: true,
+    stale: 'keep',
+    role: 'cashier'
+  });
   const secondResponse = await callEnsure(refreshedIdToken);
   const secondPayload = await secondResponse.json();
   assert.equal(secondResponse.ok, true, JSON.stringify(secondPayload));
@@ -77,6 +107,7 @@ try {
   assert.equal(secondDecoded.role, 'manager');
 
   await db.collection('users').doc(uid).update({ status: 'inactive' });
+  await waitForRoleClaim(uid, null);
   const inactiveResponse = await callEnsure(secondToken);
   assert.equal(inactiveResponse.status,  failedPreconditionStatus());
   console.log('PASS: callable rejects unauthenticated users, synchronizes active roles, preserves unrelated claims, refreshes changed roles, and rejects inactive profiles.');
