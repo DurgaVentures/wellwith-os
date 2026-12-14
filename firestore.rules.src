@@ -3253,6 +3253,26 @@ service cloud.firestore {
           && validPosExhibitionLeadCreateEvidence();
       }
 
+      function validPosExhibitionSaleCore(sale, customer, customerId, mobile, exhibition, allowEmptyExhibition) {
+        return customer.get('mobileNormalized', customer.get('mobile', '')) == mobile
+          && sale.get('channel', '') == 'exhibition'
+          && sale.get('status', '') == 'completed'
+          && sale.get('customerId', '') == customerId
+          && (allowEmptyExhibition
+            ? (exhibition.get('id', '') == '' || sale.get('exhibitionId', '') == exhibition.get('id', ''))
+            : sale.get('exhibitionId', '') == exhibition.get('id', ''))
+          && (allowEmptyExhibition
+            ? (exhibition.get('name', '') == '' || sale.get('exhibitionName', '') == exhibition.get('name', ''))
+            : sale.get('exhibitionName', '') == exhibition.get('name', ''))
+          && (allowEmptyExhibition
+            ? (exhibition.get('venue', '') == '' || sale.get('exhibitionVenue', '') == exhibition.get('venue', ''))
+            : sale.get('exhibitionVenue', '') == exhibition.get('venue', ''))
+          && (allowEmptyExhibition
+            ? (exhibition.get('city', '') == '' || sale.get('exhibitionCity', '') == exhibition.get('city', ''))
+            : sale.get('exhibitionCity', '') == exhibition.get('city', ''))
+          && sale.get('createdBy', '') == request.auth.uid;
+      }
+
       function validPosExhibitionLeadCreateEvidence() {
         let saleId = request.resource.data.get('latestSaleId', '');
         let sale = get(/databases/$(database)/documents/sales/$(saleId)).data;
@@ -3261,15 +3281,13 @@ service cloud.firestore {
         let customer = get(/databases/$(database)/documents/customers/$(customerId is string && customerId.size() > 0 ? customerId : '__missing__')).data;
         return saleId is string && saleId.size() > 0
           && customerId is string && customerId.size() > 0
-          && customer.get('mobileNormalized', customer.get('mobile', '')) == request.resource.data.mobile
-          && sale.get('channel', '') == 'exhibition'
-          && sale.get('status', '') == 'completed'
-          && sale.get('customerId', '') == customerId
+          && validPosExhibitionSaleCore(sale, customer, customerId, request.resource.data.mobile, {
+            'id': request.resource.data.get('exhibitionId', ''),
+            'name': request.resource.data.get('exhibitionName', ''),
+            'venue': request.resource.data.get('exhibitionVenue', ''),
+            'city': request.resource.data.get('exhibitionCity', '')
+          }, false)
           && sale.get('total', -1) == request.resource.data.estimatedValue
-          && sale.get('exhibitionId', '') == request.resource.data.get('exhibitionId', '')
-          && sale.get('exhibitionName', '') == request.resource.data.get('exhibitionName', '')
-          && sale.get('exhibitionVenue', '') == request.resource.data.get('exhibitionVenue', '')
-          && sale.get('exhibitionCity', '') == request.resource.data.get('exhibitionCity', '')
           && invoiceNo is string && invoiceNo.size() > 0
           && request.resource.data.get('latestInvoiceNo', '') == invoiceNo
           && request.resource.data.get('convertedInvoiceNos', []).hasAny([invoiceNo])
@@ -3327,15 +3345,12 @@ service cloud.firestore {
         return request.resource.data.customerId == customerId
           && saleId is string && saleId.size() > 0
           && customerId is string && customerId.size() > 0
-          && customer.get('mobileNormalized', customer.get('mobile', '')) == resource.data.mobile
-          && sale.get('channel', '') == 'exhibition'
-          && sale.get('status', '') == 'completed'
-          && sale.get('customerId', '') == customerId
-          && (resource.data.get('exhibitionId', '') == '' || sale.get('exhibitionId', '') == resource.data.get('exhibitionId', ''))
-          && (resource.data.get('exhibitionName', '') == '' || sale.get('exhibitionName', '') == resource.data.get('exhibitionName', ''))
-          && (resource.data.get('exhibitionVenue', '') == '' || sale.get('exhibitionVenue', '') == resource.data.get('exhibitionVenue', ''))
-          && (resource.data.get('exhibitionCity', '') == '' || sale.get('exhibitionCity', '') == resource.data.get('exhibitionCity', ''))
-          && sale.get('createdBy', '') == request.auth.uid
+          && validPosExhibitionSaleCore(sale, customer, customerId, resource.data.mobile, {
+            'id': resource.data.get('exhibitionId', ''),
+            'name': resource.data.get('exhibitionName', ''),
+            'venue': resource.data.get('exhibitionVenue', ''),
+            'city': resource.data.get('exhibitionCity', '')
+          }, true)
           && invoiceNo is string && invoiceNo.size() > 0
           && request.resource.data.latestInvoiceNo == invoiceNo
           && request.resource.data.latestSaleId == saleId
