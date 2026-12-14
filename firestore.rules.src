@@ -1951,6 +1951,49 @@ service cloud.firestore {
     }
 
     // ==========================================
+    // WAREHOUSE MASTER — STABLE LOCATION IDENTITIES
+    // ==========================================
+    match /warehouseLocations/{warehouseId} {
+      function validWarehouseIdentity() {
+        let data = request.resource.data;
+        return data.keys().hasOnly([
+          'type','name','status','eventId','venue','city','state','pincode',
+          'startDate','endDate','createdAt','createdBy','updatedAt','updatedBy'
+        ])
+        && data.type in ['store','online','exhibition']
+        && data.name is string && data.name.size() > 0
+        && data.status in ['active','inactive']
+        && data.eventId is string
+        && data.venue is string && data.city is string && data.state is string
+        && data.pincode is string && data.startDate is string && data.endDate is string
+        && data.createdBy is string && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp
+        && (
+          (warehouseId == 'store' && data.type == 'store' && data.name == 'Store Warehouse' && data.eventId == '')
+          || (warehouseId == 'online' && data.type == 'online' && data.name == 'Online Warehouse' && data.eventId == '')
+          || (
+            data.type == 'exhibition'
+            && warehouseId == 'exhibition_' + data.eventId
+            && data.eventId.size() > 0
+            && exists(/databases/$(database)/documents/exhibitionEvents/$(data.eventId))
+            && get(/databases/$(database)/documents/exhibitionEvents/$(data.eventId)).data.eventName == data.name
+          )
+        );
+      }
+      allow read: if isAllActiveStaff();
+      allow create: if isInventoryLeadership()
+        && validWarehouseIdentity()
+        && data.createdBy == request.auth.uid
+        && data.createdAt is timestamp;
+      allow update: if isInventoryLeadership()
+        && validWarehouseIdentity()
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.type == resource.data.type
+        && request.resource.data.eventId == resource.data.eventId;
+    }
+
+    // ==========================================
     // BUSINESS SETTINGS
     // ==========================================
 
