@@ -35,7 +35,7 @@ const counts = {
   extraClaimsWithoutActiveProfile: 0,
   profileDocsWithoutAuthUsers: 0
 };
-const findings = [];
+const findingsByType = {};
 
 for await (const user of allAuthUsers()) {
   authUids.add(user.uid);
@@ -43,7 +43,7 @@ for await (const user of allAuthUsers()) {
   const snapshot = await db.collection('users').doc(user.uid).get();
   if (!snapshot.exists) {
     counts.missingProfiles += 1;
-    findings.push({ uid: user.uid, finding: 'missing_profile', claimRole: user.customClaims?.role ?? null });
+    findingsByType.missing_profile = (findingsByType.missing_profile || 0) + 1;
     continue;
   }
 
@@ -53,7 +53,7 @@ for await (const user of allAuthUsers()) {
     counts.inactiveProfiles += 1;
     if (Object.prototype.hasOwnProperty.call(user.customClaims || {}, 'role')) {
       counts.extraClaimsWithoutActiveProfile += 1;
-      findings.push({ uid: user.uid, finding: 'claim_present_but_profile_inactive', profileStatus: profile.status ?? null, claimRole: user.customClaims.role });
+      findingsByType.claim_present_but_profile_inactive = (findingsByType.claim_present_but_profile_inactive || 0) + 1;
     }
     continue;
   }
@@ -61,7 +61,7 @@ for await (const user of allAuthUsers()) {
   counts.activeProfiles += 1;
   if (typeof role !== 'string' || !validRoles.has(role)) {
     counts.invalidRoles += 1;
-    findings.push({ uid: user.uid, finding: 'invalid_active_profile_role', profileRole: role ?? null, claimRole: user.customClaims?.role ?? null });
+    findingsByType.invalid_active_profile_role = (findingsByType.invalid_active_profile_role || 0) + 1;
     continue;
   }
 
@@ -69,10 +69,10 @@ for await (const user of allAuthUsers()) {
   const claimRole = user.customClaims?.role;
   if (claimRole === undefined) {
     counts.missingClaims += 1;
-    findings.push({ uid: user.uid, finding: 'missing_role_claim', profileRole: role });
+    findingsByType.missing_role_claim = (findingsByType.missing_role_claim || 0) + 1;
   } else if (claimRole !== role) {
     counts.mismatchedClaims += 1;
-    findings.push({ uid: user.uid, finding: 'role_mismatch', profileRole: role, claimRole });
+    findingsByType.role_mismatch = (findingsByType.role_mismatch || 0) + 1;
   }
 }
 
@@ -81,7 +81,7 @@ counts.profileDocs = profiles.size;
 for (const profileDoc of profiles.docs) {
   if (!authUids.has(profileDoc.id)) {
     counts.profileDocsWithoutAuthUsers += 1;
-    findings.push({ uid: profileDoc.id, finding: 'profile_without_auth_user' });
+    findingsByType.profile_without_auth_user = (findingsByType.profile_without_auth_user || 0) + 1;
   }
 }
 
@@ -91,6 +91,6 @@ const report = {
   generatedAt: new Date().toISOString(),
   note: 'No Authentication custom claims or Firestore documents were modified.',
   counts,
-  findings
+  findingsByType
 };
 console.log(JSON.stringify(report, null, 2));
