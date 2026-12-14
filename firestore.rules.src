@@ -456,6 +456,12 @@ service cloud.firestore {
       function rtoReceiptAfter() {
         return afterDocRtoStockReceipts(request.resource.data.lastRtoReceiptId);
       }
+      function sourceTransferAfter() {
+        return getAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId)).data;
+      }
+      function movementTransferAfter() {
+        return getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data;
+      }
 
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
       allow create: if isInventoryLeadership()
@@ -472,13 +478,13 @@ service cloud.firestore {
           && request.resource.data.sourceTransferId is string
           && existsAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId))
           && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId))
-          && afterDocInventoryMovements(request.resource.data.initialMovementId).type == 'warehouse_transfer_in'
-          && afterDocInventoryMovements(request.resource.data.initialMovementId).batchId == batchId
-          && afterDocInventoryMovements(request.resource.data.initialMovementId).createdBy == request.auth.uid
-          && getAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId)).data.destinationBatchId == batchId
-          && getAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId)).data.quantity == request.resource.data.quantityReceived
+          && initialMovementAfter().type == 'warehouse_transfer_in'
+          && initialMovementAfter().batchId == batchId
+          && initialMovementAfter().createdBy == request.auth.uid
+          && sourceTransferAfter().destinationBatchId == batchId
+          && sourceTransferAfter().quantity == request.resource.data.quantityReceived
           && request.resource.data.remainingQty == request.resource.data.quantityReceived
-          && request.resource.data.warehouseId == getAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId)).data.toWarehouse
+          && request.resource.data.warehouseId == sourceTransferAfter().toWarehouse
           && request.resource.data.warehouseType == request.resource.data.warehouseId);
 
       allow update: if isAllActiveStaff()
@@ -536,10 +542,10 @@ service cloud.firestore {
                 && isInventoryLeadership()
                 && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
                 && existsAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId))
-                && getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data.sourceBatchId == batchId
-                && getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data.destinationBatchId == movementAfter().relatedBatchId
-                && getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data.quantity == movementAfter().quantity
-                && getAfter(/databases/$(database)/documents/warehouseTransfers/$(movementAfter().sourceId)).data.fromWarehouse == resource.data.warehouseType
+                && movementTransferAfter().sourceBatchId == batchId
+                && movementTransferAfter().destinationBatchId == movementAfter().relatedBatchId
+                && movementTransferAfter().quantity == movementAfter().quantity
+                && movementTransferAfter().fromWarehouse == resource.data.warehouseType
               )
               ||
               // Supplier returns must have a matching purchase-return record in this transaction.
