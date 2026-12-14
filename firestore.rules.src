@@ -108,6 +108,16 @@ service cloud.firestore {
             && request.resource.data.handoverConfirmed == true
             && request.resource.data.handoverConfirmedBy == request.auth.uid;
         }
+
+        function validOptionalCashierHandover() {
+          return request.resource.data.handoverFromShiftId == null
+            || validCashierHandover();
+        }
+
+        function validEmployeeIdentity() {
+          return request.resource.data.employeeId is string
+            && request.resource.data.employeeName is string;
+        }
     
         function validSalesDeletionAuditRecord(saleId, saleData, audit) {
           return audit.saleId == saleId
@@ -590,8 +600,7 @@ service cloud.firestore {
       allow create: if isInventoryLeadership()
         && request.resource.data.status in ['draft','submitted']
         && isCreatedByCaller()
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
+          && validOptionalCashierHandover();
       allow update: if (
         isManagementTeam()
         && resource.data.status == 'submitted'
@@ -1324,8 +1333,7 @@ service cloud.firestore {
         && request.resource.data.totalAmount is number
         && request.resource.data.totalAmount > 0
         && isCreatedByCaller()
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
+          && validOptionalCashierHandover();
 
     }
 
@@ -1365,8 +1373,7 @@ service cloud.firestore {
           <= request.resource.data.sourceQuantity
         && request.resource.data.lastReturnId is string
         && isCreatedByCaller()
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
+          && validOptionalCashierHandover();
 
       allow update: if (
           isManagementTeam()
@@ -1478,8 +1485,7 @@ service cloud.firestore {
         && afterDocInventoryMovements(sourceMovementId).quantity == request.resource.data.sourceQuantity
                 && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
         && isCreatedByCaller()
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
+          && validOptionalCashierHandover();
       allow update: if isInventoryLeadership()
         && getChangedKeys().hasOnly(['receivedQty','lastReceiptId','lastReceiptQty','updatedAt','updatedBy'])
         && request.resource.data.receivedQty == resource.data.receivedQty + request.resource.data.lastReceiptQty
@@ -1520,8 +1526,7 @@ service cloud.firestore {
         && request.resource.data.restockStatus
           in ['restocked', 'quarantined']
         && isCreatedByCaller()
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
+          && validOptionalCashierHandover();
 
     }
 
@@ -1854,8 +1859,7 @@ service cloud.firestore {
         && request.resource.data.totalAmount is number
         && request.resource.data.totalAmount > 0
         && isCreatedByCaller()
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
+          && validOptionalCashierHandover();
 
     }
 
@@ -1881,8 +1885,7 @@ service cloud.firestore {
         && request.resource.data.totalAmount is number
         && request.resource.data.totalAmount > 0
         && isCreatedByCaller()
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
+          && validOptionalCashierHandover();
 
     }
 
@@ -2165,8 +2168,7 @@ service cloud.firestore {
           request.resource.data.totalCredit
         )
         && isCreatedByCaller()
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
+          && validOptionalCashierHandover();
 
     }
 
@@ -2283,8 +2285,7 @@ service cloud.firestore {
         let schedulePath = /databases/$(database)/documents/hrRecords/$(request.resource.data.scheduleId);
         let scheduleDoc = getAfter(schedulePath);
         return request.resource.data.recordType == 'employeeScheduleAudit'
-          && request.resource.data.employeeId is string
-          && request.resource.data.employeeName is string
+          && validEmployeeIdentity()
           && request.resource.data.action in ['created','updated']
           && validReason(request.resource.data.reason, 8, 500)
           && isCreatedByCaller()
@@ -2360,8 +2361,7 @@ service cloud.firestore {
         && request.resource.data.recordType == 'leaveRequest'
         && request.resource.data.staffUid == request.auth.uid
         && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.employeeId is string
-        && request.resource.data.employeeName is string
+        && validEmployeeIdentity()
         && request.resource.data.leaveType in ['Casual leave', 'Sick leave', 'Paid leave', 'Unpaid leave', 'Week-off swap']
         && request.resource.data.startDate is string
         && request.resource.data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
@@ -2496,8 +2496,7 @@ service cloud.firestore {
         && isCreatedByCaller()
         && request.resource.data.staffUid == request.auth.uid
         && recordId == 'attendanceCorrectionRequest_' + request.auth.uid + '_' + request.resource.data.date.replace('-', '').replace('-', '')
-        && request.resource.data.employeeId is string
-        && request.resource.data.employeeName is string
+        && validEmployeeIdentity()
         && request.resource.data.employeeCode is string
         && request.resource.data.date is string
         && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
@@ -3494,8 +3493,7 @@ service cloud.firestore {
       allow get: if signedIn() && (request.auth.uid == staffUid || isOwnerOrHr());
       allow list: if isOwnerOrHr();
       allow create, update: if isOwnerOrHr()
-        && request.resource.data.employeeId is string
-        && request.resource.data.employeeName is string
+        && validEmployeeIdentity()
         && request.resource.data.lunchAllowanceMinutes is number
         && request.resource.data.lunchAllowanceMinutes >= 0
         && request.resource.data.lunchAllowanceMinutes <= 1440
@@ -3535,8 +3533,7 @@ service cloud.firestore {
         && sessionId == request.auth.uid + '_' + request.resource.data.date.replace('-', '').replace('-', '')
         && request.resource.data.keys().hasOnly(['employeeId','staffUid','employeeName','date','status','checkInAt','checkOutAt','checkInLocation','checkOutLocation','createdAt'])
         && request.resource.data.staffUid == request.auth.uid
-        && request.resource.data.employeeId is string
-        && request.resource.data.employeeName is string
+        && validEmployeeIdentity()
         && request.resource.data.date is string
         && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && request.resource.data.status == 'checked_in'
@@ -3590,8 +3587,7 @@ service cloud.firestore {
         && request.resource.data.staffUid == request.auth.uid
         && request.resource.data.status == 'on_break'
         && request.resource.data.date is string
-        && request.resource.data.employeeId is string
-        && request.resource.data.employeeName is string
+        && validEmployeeIdentity()
         && request.resource.data.allowanceMinutes is number
         && request.resource.data.allowanceMinutes >= 0
         && request.resource.data.allowanceMinutes <= 1440
@@ -3926,8 +3922,7 @@ service cloud.firestore {
           && request.resource.data.status == 'open'
           && request.resource.data.cashierUid == request.auth.uid
           && isCreatedByCaller()
-          && (request.resource.data.handoverFromShiftId == null
-            || validCashierHandover());
+          && validOptionalCashierHandover();
       function validShiftClose() {
         return resource.data.status == 'open'
           && request.resource.data.status == 'pending_review'
