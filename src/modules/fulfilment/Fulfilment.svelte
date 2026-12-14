@@ -389,8 +389,6 @@
 {#if error}<div class="message error">{error}</div>{/if}
 {#if notice}<div class="message success">{notice}</div>{/if}
 {#if authorized}
-  {#if !isTelecaller}
-  {/if}
   <div class="metrics">
     <div><span>Online orders</span><strong>{queued.length}</strong></div>
     <div><span>Pending / packed</span><strong>{pendingCount}</strong></div>
