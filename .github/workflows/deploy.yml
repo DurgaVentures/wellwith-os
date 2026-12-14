@@ -132,45 +132,6 @@ jobs:
 
   deploy-functions:
     # Publish the role-claim functions before the frontend begins calling them.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success' && needs.deploy-functions.result == 'success'
-    permissions:
-      contents: read
-      id-token: write
-    runs-on: ubuntu-latest
-    needs:
-      - build
-      - validate-firestore-rules
-      - deploy-functions
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Detect Functions changes in this commit
-        id: functions-change
-        shell: bash
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || git show --format= --name-only HEAD | grep -Eq '^(functions/|firebase.json)    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs:
-      - build
-      - deploy-functions
-      - deploy-firestore-rules
-
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
-
-  deploy-firestore-rules:
-    # Run only on main after successful validation. The WIF provider is restricted
-    # to this branch, and a rejected Firestore release blocks the Pages rollout.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success'
     permissions:
       contents: read
@@ -184,42 +145,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Detect Firestore configuration changes in this commit
-        id: rules-change
+      - name: Detect Functions changes in this commit
+        id: functions-change
         shell: bash
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || git show --format= --name-only HEAD | grep -Eq '^(firestore.rules|firestore.rules.src|scripts/build-firestore-rules.mjs|firestore.indexes.json)$'; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Setup Node.js
-        if: steps.rules-change.outputs.changed == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Verify generated Firestore rules artifact
-        if: steps.rules-change.outputs.changed == 'true'
-        run: npm run rules:check
-
-      - name: Authenticate to Google Cloud with Workload Identity Federation
-        if: steps.rules-change.outputs.changed == 'true'
-        uses: google-github-actions/auth@v2
-        with:
-          project_id: wellwithosnew
-          workload_identity_provider: projects/368553456605/locations/global/workloadIdentityPools/github-actions/providers/github
-          service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
-
-      - name: Install Firebase CLI
-        if: steps.rules-change.outputs.changed == 'true'
-        run: npm install --global firebase-tools@15.38.1
-
-      - name: Deploy Firestore rules and indexes
-        if: steps.rules-change.outputs.changed == 'true'
-        run: firebase deploy --only firestore:rules,firestore:indexes --project wellwithosnew --non-interactive --debug
-; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || git show --format= --name-only HEAD | grep -Eq '^(functions/|firebase.json)$'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -255,6 +185,7 @@ jobs:
         if: steps.functions-change.outputs.changed == 'true'
         run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim --project wellwithosnew --non-interactive
 
+
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
@@ -266,6 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - build
+      - deploy-functions
       - deploy-firestore-rules
 
     steps:
@@ -276,7 +208,7 @@ jobs:
   deploy-firestore-rules:
     # Run only on main after successful validation. The WIF provider is restricted
     # to this branch, and a rejected Firestore release blocks the Pages rollout.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success' && needs.deploy-functions.result == 'success'
     permissions:
       contents: read
       id-token: write
@@ -284,6 +216,7 @@ jobs:
     needs:
       - build
       - validate-firestore-rules
+      - deploy-functions
 
     steps:
       - name: Checkout repository
