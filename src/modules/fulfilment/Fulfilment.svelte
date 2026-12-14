@@ -3,7 +3,6 @@
   import { addDoc, collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
-  import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
 
   type Sale = {
     id: string; invoiceNo: string; channel: string; status: string; paymentMode: string;
@@ -37,22 +36,6 @@
   let cameraOpen = $state(false); let cameraError = $state(''); let videoElement = $state<HTMLVideoElement>(); let cameraStream: MediaStream | null = null; let scanActive = false;
   let currentUid = ''; let currentRole = $state<AppRole | null>(null);
   const isTelecaller = $derived(currentRole === 'telecaller');
-  let matchingDispatchPostOffices = $state<PostalOffice[]>([]);
-  $effect(() => {
-    const pin = draft?.pincode ?? '';
-    let current = true;
-    if (!/^\d{6}$/.test(pin)) {
-      matchingDispatchPostOffices = [];
-      return;
-    }
-    void findPostOfficesByPin(pin).then((offices) => {
-      if (current && draft?.pincode === pin) matchingDispatchPostOffices = offices;
-    }).catch(() => {
-      if (current && draft?.pincode === pin) matchingDispatchPostOffices = [];
-    });
-    return () => { current = false; };
-  });
-
   function eventDate(value: unknown) {
     let date: Date | null = null;
     if (value && typeof value === 'object' && 'toDate' in value && typeof (value as {toDate?:unknown}).toDate === 'function') {
@@ -314,8 +297,8 @@
   async function saveDispatch() {
     if (isTelecaller || !db || !draft || !selected || !currentUid || saving) return;
     error=''; notice='';
-    if (!draft.recipientName.trim() || !draft.recipientMobile.trim() || !draft.addressLine.trim() || !draft.city.trim() || !draft.state.trim() || !/^\d{6}$/.test(draft.pincode.trim()) || !draft.postOffice.trim()) {
-      error='Complete recipient name, mobile, address, city, state, 6-digit PIN code and post office.'; return;
+    if (!draft.recipientName.trim() || !draft.recipientMobile.trim() || !draft.addressLine.trim() || !draft.city.trim() || !draft.state.trim() || !/^\d{6}$/.test(draft.pincode.trim())) {
+      error='Complete recipient name, mobile, address, city, state and 6-digit PIN code.'; return;
     }
     if (draft.trackingNumber.trim() && !draft.courier.trim()) { error='Select or enter the courier before adding a tracking number.'; return; }
     if (draft.codAmount < 0 || draft.shippingCharge < 0) { error='COD amount and shipping charge cannot be negative.'; return; }
@@ -336,11 +319,6 @@
         saleId:selected.id, invoiceNo:selected.invoiceNo, recipientName:draft.recipientName.trim(), recipientMobile:draft.recipientMobile.trim(),
         addressLine:draft.addressLine.trim(), city:draft.city.trim(), state:draft.state.trim(), pincode:draft.pincode.trim(),
         postOffice:draft.postOffice.trim(),
-        postOfficeType:(matchingDispatchPostOffices.find(o=>o.officeName===draft!.postOffice)?.officeType ?? draft.postOfficeType),
-        postOfficeDeliveryStatus:(matchingDispatchPostOffices.find(o=>o.officeName===draft!.postOffice)?.deliveryStatus ?? draft.postOfficeDeliveryStatus),
-        postOfficeCircle:(matchingDispatchPostOffices.find(o=>o.officeName===draft!.postOffice)?.circle ?? draft.postOfficeCircle),
-        postOfficeRegion:(matchingDispatchPostOffices.find(o=>o.officeName===draft!.postOffice)?.region ?? draft.postOfficeRegion),
-        postOfficeDivision:(matchingDispatchPostOffices.find(o=>o.officeName===draft!.postOffice)?.division ?? draft.postOfficeDivision),
         courier:draft.courier.trim(), trackingNumber:draft.trackingNumber.trim(), status:draft.status,
         codAmount:Number(draft.codAmount||0), shippingCharge:Number(draft.shippingCharge||0), notes:draft.notes.trim(),
         rtoReason:draft.rtoReason.trim(), rtoStatus:draft.status === 'returned' ? draft.rtoStatus : (draft.rtoStatus || 'not_started'),
@@ -479,10 +457,9 @@
         <label class="wide">Full address *<textarea rows="2" bind:value={draft.addressLine}></textarea></label>
         <label>City *<input bind:value={draft.city}/></label><label>State *<input bind:value={draft.state}/></label>
         <label>PIN code *<input maxlength="6" inputmode="numeric" value={draft.pincode} oninput={handleDispatchPinInput}/></label>
-        <label>Delivery post office *{#if matchingDispatchPostOffices.length}<select bind:value={draft.postOffice}><option value="">Select post office</option>{#each matchingDispatchPostOffices as office (office.officeName)}<option value={office.officeName}>{office.officeName} · {office.officeType}</option>{/each}</select>{:else}<input bind:value={draft.postOffice} placeholder="Enter post office manually"/>{/if}</label>
+        <label>Area / locality (optional)<input bind:value={draft.postOffice} placeholder="Neighbourhood or delivery locality"/></label>
         <label>Dispatch status<select bind:value={draft.status}>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></label>
         <label>Courier / service<input bind:value={draft.courier} placeholder="Enter courier / service name"/></label>
-        {#if draft.postOfficeDeliveryStatus}<div class="postal-office-note wide"><strong>{draft.postOfficeDeliveryStatus} office</strong><span>{draft.postOfficeType} · {draft.postOfficeRegion} · {draft.postOfficeDivision}</span></div>{/if}
         <label class="wide">Tracking / Consignment number<input bind:value={draft.trackingNumber} placeholder="Scan or enter courier tracking number"/><span class="field-help">A USB/Bluetooth 2D scanner works here like a keyboard. Click the camera option to scan with a supported mobile browser.</span></label>
         <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan}>▣ Scan with camera</button><button type="button" class="secondary" onclick={printParcelLabel}>Print parcel label</button></div>
         {#if cameraError}<p class="camera-error wide">{cameraError}</p>{/if}
@@ -506,9 +483,9 @@
         {/if}
       </div>
       <section class="print-label" aria-label="Parcel sender and recipient label">
-        <div class="label-brand"><strong>WELLWITH STORE MANGALURU</strong><span>INDIA POST · SPEED POST</span></div>
+        <div class="label-brand"><strong>WELLWITH STORE MANGALURU</strong><span>COURIER DISPATCH LABEL</span></div>
         <div class="label-grid"><div><b>FROM / SENDER</b><strong>Wellwith Store Mangaluru</strong><span>Shop No 6, Kadri Market Complex</span><span>Mangaluru 575002, Karnataka</span><span>Phone: 8618486377</span><span>GSTIN: 29ABAFD3264A1ZV</span></div>
-        <div><b>TO / RECIPIENT</b><strong>{draft.recipientName}</strong><span>{draft.recipientMobile}</span><span>{draft.addressLine}</span><span>{draft.city}, {draft.state}</span><span>PIN: <b>{draft.pincode}</b></span><span>Post Office: {draft.postOffice}</span></div></div>
+        <div><b>TO / RECIPIENT</b><strong>{draft.recipientName}</strong><span>{draft.recipientMobile}</span><span>{draft.addressLine}</span><span>{draft.city}, {draft.state}</span><span>PIN: <b>{draft.pincode}</b></span><span>Area / locality: {draft.postOffice}</span></div></div>
         <div class="label-bottom"><span>Invoice: {draft.invoiceNo}</span><strong>CONSIGNMENT: {draft.trackingNumber || 'PENDING – ENTER AFTER BOOKING'}</strong><span>{draft.codAmount > 0 ? `COD – ${money(draft.codAmount)}` : 'PREPAID'}</span></div>
       </section>
       <div class="drawer-foot"><span class="hint">This updates the separate dispatch record; the original sales invoice and stock movements remain unchanged.</span><button class="primary" onclick={saveDispatch} disabled={saving}>{saving?'Saving…':'Save dispatch details'}</button></div>
