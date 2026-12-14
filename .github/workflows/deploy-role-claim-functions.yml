@@ -1,6 +1,13 @@
 name: Deploy WELLWITH role-claim Functions
 
 on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'functions/**'
+      - 'firebase.json'
+      - '.github/workflows/deploy-role-claim-functions.yml'
   push:
     branches:
       - main
@@ -31,7 +38,7 @@ jobs:
       - name: Set up Node.js for Functions
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install Functions dependencies
         run: npm --prefix functions install --no-audit --no-fund
@@ -46,6 +53,7 @@ jobs:
         run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:claims:emulator"
 
       - name: Authenticate to Google Cloud with Workload Identity Federation
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: google-github-actions/auth@v2
         with:
           project_id: wellwithosnew
@@ -53,4 +61,5 @@ jobs:
           service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
 
       - name: Deploy role-claim Functions
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim --project wellwithosnew --non-interactive
