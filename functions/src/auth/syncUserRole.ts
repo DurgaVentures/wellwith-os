@@ -4,8 +4,6 @@ import { logger } from 'firebase-functions';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { mergeRoleClaim, resolveActiveRole } from './roleClaims.js';
 
-const db = getFirestore();
-
 /**
  * Mirrors the latest active WELLWITH user role into Firebase Auth custom
  * claims. It deliberately reads the current document rather than trusting an
@@ -21,12 +19,13 @@ export const syncUserRoleClaims = onDocumentWritten(
   },
   async (event) => {
     const uid = event.params.uid;
-    const profileSnapshot = await db.collection('users').doc(uid).get();
+    const profileSnapshot = await getFirestore().collection('users').doc(uid).get();
     const profile = profileSnapshot.exists
       ? profileSnapshot.data() as Record<string, unknown>
       : undefined;
 
-    const user = await getAuth().getUser(uid);
+    const auth = getAuth();
+    const user = await auth.getUser(uid);
     const role = user.disabled ? null : resolveActiveRole(profile);
     const nextClaims = mergeRoleClaim(
       user.customClaims as Record<string, unknown> | undefined,
@@ -43,7 +42,7 @@ export const syncUserRoleClaims = onDocumentWritten(
       return;
     }
 
-    await getAuth().setCustomUserClaims(uid, nextClaims);
+    await auth.setCustomUserClaims(uid, nextClaims);
     logger.info('WELLWITH role claim synchronized', {
       uid,
       role: role ?? null,
