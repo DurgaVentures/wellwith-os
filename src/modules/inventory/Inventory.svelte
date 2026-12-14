@@ -56,6 +56,8 @@
   let search = $state('');
   let statusFilter = $state('all');
   let activeInventoryPanel = $state('');
+  let warehouseFilter = $state('store');
+  let warehouseSearch = $state('');
   let showMovementHistory = $state(false);
   let showStockHealth = $state(false);
   let showReorderPlanner = $state(false);
@@ -93,6 +95,30 @@
   const nearExpiryLimit = nearExpiryDate.toISOString().slice(0, 10);
   const selectedProduct = $derived(products.find(p => p.id === form.productId));
   const totalUnits = $derived(batches.reduce((sum, b) => sum + (batchStatus(b) === 'depleted' || batchStatus(b) === 'expired' ? 0 : Math.max(0, b.remainingQty)), 0));
+  function warehouseKey(batch:Batch) {
+    const raw=String(batch.warehouseType||batch.warehouseId||'').toLowerCase().replace(/[^a-z]/g,'');
+    if(raw.includes('exhibition')) return 'exhibition';
+    if(raw.includes('online')||raw.includes('ecommerce')||raw.includes('ecom')) return 'online';
+    if(raw==='store'||raw.includes('storewarehouse')||raw==='physicalstore') return 'store';
+    return 'unassigned';
+  }
+  const warehouseBatchRows = $derived(batches.filter(b=>warehouseKey(b)===warehouseFilter && b.remainingQty>0)
+    .filter(b=>{const q=warehouseSearch.trim().toLowerCase();return !q||[b.productName,b.sku,b.batchNo,b.supplier].some(v=>v.toLowerCase().includes(q));})
+    .sort((a,b)=>a.productName.localeCompare(b.productName)||(a.expiryDate||'9999').localeCompare(b.expiryDate||'9999')));
+  const warehouseTotals = $derived.by(()=>{
+    const keys=['store','exhibition','online','unassigned'] as const;
+    const result:Record<string,{units:number;value:number;batches:number;expiredUnits:number}>={};
+    for(const key of keys){
+      const rows=batches.filter(b=>warehouseKey(b)===key&&b.remainingQty>0);
+      result[key]={units:rows.reduce((n,b)=>n+(batchStatus(b)==='expired'?0:Math.max(0,b.remainingQty)),0),value:rows.reduce((n,b)=>n+Math.max(0,b.remainingQty)*Math.max(0,b.unitCost),0),batches:rows.length,expiredUnits:rows.filter(b=>batchStatus(b)==='expired').reduce((n,b)=>n+b.remainingQty,0)};
+    }
+    return result;
+  });
+  const warehouseComparisonRows = $derived(products.map(p=>{
+    const rows=batches.filter(b=>b.productId===p.id&&b.remainingQty>0);
+    const qty=(key:string)=>rows.filter(b=>warehouseKey(b)===key&&batchStatus(b)!=='expired').reduce((n,b)=>n+Math.max(0,b.remainingQty),0);
+    return {id:p.id,name:p.name,sku:p.sku,unit:p.unit,store:qty('store'),exhibition:qty('exhibition'),online:qty('online'),unassigned:qty('unassigned'),total:qty('store')+qty('exhibition')+qty('online')+qty('unassigned')};
+  }).filter(p=>p.total>0).sort((a,b)=>a.name.localeCompare(b.name)));
   const projectionDriftRows = $derived(batches.flatMap(b => { const p=posStockProjection.find(x=>x.id===b.id); if(!p)return [{batch:b,reasons:['missing POS projection']}]; const reasons:string[]=[]; if(p.productId!==b.productId)reasons.push('product link'); if(p.batchNo!==b.batchNo)reasons.push('batch number'); if(p.remainingQty!==b.remainingQty)reasons.push(`quantity ${p.remainingQty} vs ${b.remainingQty}`); if(p.status!==b.status && !(b.remainingQty<=0 && p.status==='depleted'))reasons.push(`status ${p.status} vs ${b.status}`); return reasons.length?[{batch:b,reasons}]:[]; }));
   const orphanPosProjectionRows = $derived(posStockProjection.filter(p=>!batches.some(b=>b.id===p.id)));
   const movementIntegrityRows = $derived(movements.flatMap(m => { const b=batches.find(x=>x.id===m.batchId); const reasons:string[]=[]; if(!m.batchId)reasons.push('missing batch link'); else if(!b)reasons.push('batch not found'); else if(m.productId && m.productId!==b.productId)reasons.push('product/batch mismatch'); if(!isValidStockMovementQuantity(m.quantity))reasons.push('invalid quantity'); return reasons.length?[{movement:m,reasons}]:[]; }));
@@ -685,6 +711,7 @@
   <div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Inventory</h1><p class="muted">{isDispatch ? 'Read-only stock availability for dispatch planning. Stock adjustments and financial details are restricted.' : isTelecaller ? 'Read-only stock availability for customer enquiries and online orders.' : 'Batch-wise stock, inward receipts and expiry visibility.'}</p></div>
   <div class="inventory-nav" aria-label="Inventory sections">
     <button class:active={activeInventoryPanel===''} onclick={()=>setInventoryPanel('')}>Stock</button>
+    {#if !isReadOnlyStockViewer}<button class:active={activeInventoryPanel==='warehouses'} onclick={()=>{setInventoryPanel('warehouses');warehouseFilter='store';}}>Warehouses</button>{/if}
     {#if !isReadOnlyStockViewer}
       <button class:active={activeInventoryPanel==='receive'} onclick={openReceive} disabled={!authorized || products.length===0}>＋ Receive</button>
       <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0}>− Issue</button>
@@ -738,6 +765,43 @@
     </div>{/if}
   </section>
 {/if}
+{#if activeInventoryPanel==='warehouses' && authorized && !isReadOnlyStockViewer}
+<section class="panel warehouse-stock-panel">
+  <div class="panel-title"><div><h2>Warehouse stock</h2><p>Live batch balances by assigned warehouse. This is a read-only view; it does not move or adjust stock.</p></div><button class="secondary-action" onclick={loadData}>Refresh</button></div>
+  <div class="warehouse-tabs" role="tablist" aria-label="Warehouse stock">
+    <button class:active={warehouseFilter==='store'} onclick={()=>warehouseFilter='store'}>Store <strong>{warehouseTotals.store.units}</strong></button>
+    <button class:active={warehouseFilter==='exhibition'} onclick={()=>warehouseFilter='exhibition'}>Exhibition <strong>{warehouseTotals.exhibition.units}</strong></button>
+    <button class:active={warehouseFilter==='online'} onclick={()=>warehouseFilter='online'}>Online <strong>{warehouseTotals.online.units}</strong></button>
+    <button class:active={warehouseFilter==='unassigned'} onclick={()=>warehouseFilter='unassigned'}>Unassigned <strong>{warehouseTotals.unassigned.units}</strong></button>
+  </div>
+  <div class="warehouse-kpis">
+    <div><span>Available units</span><strong>{warehouseTotals[warehouseFilter].units}</strong></div>
+    <div><span>Stock value at cost</span><strong>₹{warehouseTotals[warehouseFilter].value.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>
+    <div><span>Active batch records</span><strong>{warehouseTotals[warehouseFilter].batches}</strong></div>
+    <div><span>Expired units</span><strong>{warehouseTotals[warehouseFilter].expiredUnits}</strong></div>
+  </div>
+  {#if warehouseFilter==='unassigned' && warehouseTotals.unassigned.units>0}<p class="message warning-message">These batches do not have a recognized warehouse assignment. Review their source records before allocating them. They are not counted as Store, Exhibition or Online stock.</p>{/if}
+  <div class="product-toolbar"><input class="product-search" bind:value={warehouseSearch} placeholder="Search product, SKU or batch…" /></div>
+  {#if warehouseBatchRows.length===0}
+    <div class="empty-state">No remaining batches are assigned to this warehouse.</div>
+  {:else}
+    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th><th>Unit cost</th><th>Stock value</th><th>Status</th></tr></thead><tbody>
+      {#each warehouseBatchRows as b (b.id)}
+        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td><td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td><td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td></tr>
+      {/each}
+    </tbody></table></div>
+  {/if}
+  <div class="table-footer">Showing {warehouseBatchRows.length} batches · Batch ledger source: Firestore inventoryBatches.</div>
+  <div class="intelligence-section"><div class="intelligence-section-head"><div><h3>Product-wise warehouse comparison</h3><p>Available, non-expired quantities across all warehouse assignments.</p></div></div>
+    {#if warehouseComparisonRows.length===0}<div class="empty-state">No remaining stock is recorded.</div>{:else}
+      <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Store</th><th>Exhibition</th><th>Online</th><th>Unassigned</th><th>Total</th></tr></thead><tbody>
+        {#each warehouseComparisonRows as row (row.id)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.store} {row.unit}</td><td>{row.exhibition} {row.unit}</td><td>{row.online} {row.unit}</td><td>{row.unassigned} {row.unit}</td><td><strong>{row.total} {row.unit}</strong></td></tr>{/each}
+      </tbody></table></div>
+    {/if}
+  </div>
+</section>
+{/if}
+
 <div class="inventory-metrics">
   <div><span>Total available units</span><strong>{totalUnits.toLocaleString('en-IN')}</strong></div>
   {#if !isReadOnlyStockViewer}<div><span>Stock value</span><strong>₹{stockValue.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
