@@ -43,6 +43,10 @@
   let rtoSaving = $state(false);
   let warehouseTransferSaving = $state(false);
   let warehouseTransferResult = $state('');
+  let stockTransferSaving = $state(false);
+  let showStockTransfer = $state(false);
+  let stockTransferForm = $state({batchId:'',destination:'exhibition',quantity:'',movementDate:new Date().toISOString().slice(0,10),note:''});
+
   let currentRole = $state('');
   const canReconcileRto = $derived(['super_admin','owner','manager','inventory_manager'].includes(currentRole));
   let loading = $state(true);
@@ -399,6 +403,59 @@
     } catch(e) { error=e instanceof Error?e.message:'Legacy stock transfer failed. Check the inventory audit before retrying.'; }
     finally { warehouseTransferSaving=false; }
   }
+  function openWarehouseTransfer(batch:Batch) {
+    error='';notice='';
+    stockTransferForm={batchId:batch.id,destination:warehouseKey(batch)==='store'?'exhibition':'store',quantity:String(batch.remainingQty),movementDate:today,note:''};
+    showStockTransfer=true;
+  }
+  async function transferWarehouseStock() {
+    error='';notice='';
+    if(!db||!auth?.currentUser||!canReconcileRto||stockTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
+    const selected=batches.find(b=>b.id===stockTransferForm.batchId);
+    const destination=stockTransferForm.destination;
+    const quantity=Number(stockTransferForm.quantity);
+    const names:Record<string,string>={store:'Store Warehouse',exhibition:'Exhibition Warehouse',online:'Online Warehouse'};
+    if(!selected||!['store','exhibition','online'].includes(destination)){error='Select a valid source batch and destination warehouse.';return;}
+    if(warehouseKey(selected)==='unassigned'){error='Assign this legacy batch to a warehouse before transferring it.';return;}
+    if(warehouseKey(selected)===destination){error='Source and destination warehouses must be different.';return;}
+    if(!Number.isFinite(quantity)||quantity<=0||quantity>selected.remainingQty){error='Enter a quantity greater than zero and no more than '+selected.remainingQty+'.';return;}
+    if(!Number.isInteger(quantity)){error='Transfer quantity must be a whole number.';return;}
+    if(!stockTransferForm.movementDate){error='Transfer date is required.';return;}
+    stockTransferSaving=true;
+    try {
+      const uid=auth.currentUser.uid;
+      const transferRef=doc(collection(db,'warehouseTransfers'));
+      const sourceMovementRef=doc(collection(db,'inventoryMovements'));
+      const destinationMovementRef=doc(collection(db,'inventoryMovements'));
+      const destinationBatchRef=doc(collection(db,'inventoryBatches'));
+      await runTransaction(db,async tx=>{
+        const sourceRef=doc(db!,'inventoryBatches',selected.id);
+        const sourcePosRef=doc(db!,'posStockBatches',selected.id);
+        const [sourceSnap,sourcePosSnap]=await Promise.all([tx.get(sourceRef),tx.get(sourcePosRef)]);
+        if(!sourceSnap.exists()||!sourcePosSnap.exists())throw new Error('Source batch or POS stock projection is missing.');
+        const source=sourceSnap.data(),sourcePos=sourcePosSnap.data();
+        const current=Number(source.remainingQty??0);
+        if(current!==Number(sourcePos.remainingQty??-1)||current<quantity)throw new Error('Source stock changed or POS quantity does not match. Refresh and retry.');
+        const sourceKey=String(source.warehouseType??source.warehouseId??'').toLowerCase();
+        if(sourceKey!==warehouseKey(selected))throw new Error('Source warehouse changed. Refresh and retry.');
+        const next=current-quantity;
+        const transferData={sourceBatchId:selected.id,destinationBatchId:destinationBatchRef.id,productId:selected.productId,productName:selected.productName,sku:selected.sku,batchNo:selected.batchNo,quantity,fromWarehouse:warehouseKey(selected),toWarehouse:destination,fromWarehouseName:String(source.warehouseName??names[warehouseKey(selected)]??'Unassigned'),toWarehouseName:names[destination],movementDate:stockTransferForm.movementDate,note:stockTransferForm.note.trim(),status:'completed',createdAt:serverTimestamp(),createdBy:uid,sourceMovementId:sourceMovementRef.id,destinationMovementId:destinationMovementRef.id};
+        const movementBase={productId:selected.productId,productName:selected.productName,sku:selected.sku,batchNo:selected.batchNo,quantity,movementDate:stockTransferForm.movementDate,referenceNo:transferRef.id,sourceType:'warehouse_transfer',sourceId:transferRef.id,sourceDocumentNo:transferRef.id,warehouseFrom:transferData.fromWarehouseName,warehouseTo:names[destination],createdBy:uid,createdAt:serverTimestamp(),note:stockTransferForm.note.trim()||'Warehouse stock transfer'};
+        tx.set(transferRef,transferData);
+        tx.set(sourceMovementRef,{...movementBase,type:'warehouse_transfer_out',batchId:selected.id,relatedBatchId:destinationBatchRef.id});
+        tx.set(destinationMovementRef,{...movementBase,type:'warehouse_transfer_in',batchId:destinationBatchRef.id,relatedBatchId:selected.id});
+        tx.update(sourceRef,{remainingQty:next,status:next<=0?'depleted':'active',lastMovementId:sourceMovementRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
+        tx.update(sourcePosRef,{remainingQty:next,status:next<=0?'depleted':'active',lastMovementId:sourceMovementRef.id,updatedAt:serverTimestamp()});
+        const destinationBatch={productId:source.productId,productName:source.productName,sku:source.sku,batchNo:source.batchNo,mfgDate:String(source.mfgDate??''),expiryDate:String(source.expiryDate??''),receivedDate:String(source.receivedDate??''),supplier:String(source.supplier??''),supplierId:String(source.supplierId??''),referenceNo:String(source.referenceNo??''),quantityReceived:quantity,remainingQty:quantity,unitCost:Number(source.unitCost??0),status:'active',initialMovementId:destinationMovementRef.id,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid,warehouseId:destination,warehouseType:destination,warehouseName:names[destination],exhibitionId:'',exhibitionName:destination==='exhibition'?'Shared Exhibition Warehouse':'',sourceBatchId:selected.id,sourceTransferId:transferRef.id};
+        tx.set(destinationBatchRef,destinationBatch);
+        tx.set(doc(db!,'posStockBatches',destinationBatchRef.id),{productId:source.productId,productName:source.productName,sku:source.sku,batchNo:source.batchNo,expiryDate:String(source.expiryDate??''),receivedDate:String(source.receivedDate??''),remainingQty:quantity,status:'active',lastMovementId:destinationMovementRef.id,warehouseId:destination,warehouseType:destination,warehouseName:names[destination],exhibitionId:'',exhibitionName:destination==='exhibition'?'Shared Exhibition Warehouse':'',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+      });
+      notice='Transferred '+quantity+' '+(products.find(p=>p.id===selected.productId)?.unit??'units')+' of '+selected.productName+' from '+(selected.warehouseName||warehouseKey(selected))+' to '+names[destination]+'.';
+      showStockTransfer=false;await loadData();
+    }catch(e){error=e instanceof Error?e.message:'Warehouse transfer failed. No transfer should be assumed until the ledger is refreshed.';}
+    finally{stockTransferSaving=false;}
+  }
+
   async function openRtoReconciliation(order:RtoOrder) {
     error=''; notice=''; selectedRto=order; selectedRtoAllocations=[];
     try {
@@ -785,13 +842,28 @@
   {#if warehouseBatchRows.length===0}
     <div class="empty-state">No remaining batches are assigned to this warehouse.</div>
   {:else}
-    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th><th>Unit cost</th><th>Stock value</th><th>Status</th></tr></thead><tbody>
+    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th><th>Unit cost</th><th>Stock value</th><th>Status</th><th>Action</th></tr></thead><tbody>
       {#each warehouseBatchRows as b (b.id)}
-        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td><td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td><td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td></tr>
+        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td><td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td><td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td><td><button class="secondary-action" onclick={()=>openWarehouseTransfer(b)} disabled={batchStatus(b)==='expired'||b.remainingQty<=0}>Transfer</button></td></tr>
       {/each}
     </tbody></table></div>
   {/if}
   <div class="table-footer">Showing {warehouseBatchRows.length} batches · Batch ledger source: Firestore inventoryBatches.</div>
+  {#if showStockTransfer}
+    <div class="warehouse-transfer-form">
+      <div class="intelligence-section-head"><div><h3>Transfer stock between warehouses</h3><p>Stock moves as a linked batch split. Original batch, expiry, supplier and unit cost are preserved.</p></div><button class="text-button" onclick={()=>showStockTransfer=false}>Close</button></div>
+      <div class="inventory-form-grid">
+        <label><span>Product / batch</span><input value={selectedProduct?.name??batches.find(b=>b.id===stockTransferForm.batchId)?.productName??''} disabled /></label>
+        <label><span>Available in source</span><input value={String(batches.find(b=>b.id===stockTransferForm.batchId)?.remainingQty??0)} disabled /></label>
+        <label><span>Destination warehouse *</span><select bind:value={stockTransferForm.destination}><option value="store">Store Warehouse</option><option value="exhibition">Exhibition Warehouse</option><option value="online">Online Warehouse</option></select></label>
+        <label><span>Quantity to transfer *</span><input type="number" min="1" step="1" bind:value={stockTransferForm.quantity} /></label>
+        <label><span>Transfer date *</span><input type="date" bind:value={stockTransferForm.movementDate} /></label>
+        <label><span>Reason / note</span><input bind:value={stockTransferForm.note} placeholder="Optional transfer note" /></label>
+      </div>
+      <p class="form-hint">The source batch will decrease and a linked batch will be created in the destination warehouse. Total company stock remains unchanged. This action is recorded in stock history.</p>
+      <div class="actions"><button class="primary-action" onclick={transferWarehouseStock} disabled={stockTransferSaving}>{stockTransferSaving?'Transferring…':'Confirm stock transfer'}</button><button class="secondary-action" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving}>Cancel</button></div>
+    </div>
+  {/if}
   <div class="intelligence-section"><div class="intelligence-section-head"><div><h3>Product-wise warehouse comparison</h3><p>Available, non-expired quantities across all warehouse assignments.</p></div></div>
     {#if warehouseComparisonRows.length===0}<div class="empty-state">No remaining stock is recorded.</div>{:else}
       <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Store</th><th>Exhibition</th><th>Online</th><th>Unassigned</th><th>Total</th></tr></thead><tbody>
