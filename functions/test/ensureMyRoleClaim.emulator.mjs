@@ -9,7 +9,7 @@ process.env.FIRESTORE_EMULATOR_HOST ||= '127.0.0.1:8080';
 const app = initializeApp({ projectId }, 'ensure-role-claim-emulator-test');
 const auth = getAuth(app);
 const db = getFirestore(app);
-const baseUrl = `http://127.0.0.1:5001/${projectId}/asia-south1/ensureMyRoleClaim';
+const baseUrl = `http://127.0.0.1:5001/${projectId}/asia-south1/ensureMyRoleClaim`;
 const apiKey = 'fake-api-key';
 
 async function signInWithCustomToken(customToken) {
