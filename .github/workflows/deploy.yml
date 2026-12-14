@@ -132,7 +132,7 @@ jobs:
 
   deploy-functions:
     # Publish the role-claim functions before the frontend begins calling them.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       id-token: write
@@ -209,7 +209,7 @@ jobs:
   deploy-firestore-rules:
     # Run only on main after successful validation. The WIF provider is restricted
     # to this branch, and a rejected Firestore release blocks the Pages rollout.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success' && needs.deploy-functions.result == 'success'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       id-token: write
