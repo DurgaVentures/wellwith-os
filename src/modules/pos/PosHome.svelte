@@ -9,7 +9,6 @@
     serverTimestamp, Timestamp, type DocumentReference
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
-  import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import { createConnectivityMonitor, type ConnectivityState } from '../../services/offline/connectivityMonitor';
   import { enqueueOfflineOrder, getOfflineOrderQueue, getOfflineSaleDocumentId, updateOfflineOrder, type OfflineQueuedOrder } from '../../services/offline/offlineOrderQueue';
@@ -248,7 +247,7 @@
       offlineQueueError = 'Select a valid credit due date.';
       return;
     }
-    if (channel === 'online' && (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\d{6}$/.test(shippingPincode) || !shippingPostOffice.trim() || !resolveStateCode(shippingState))) {
+    if (channel === 'online' && (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\d{6}$/.test(shippingPincode) || !resolveStateCode(shippingState))) {
       offlineQueueError = 'Complete and validate the online recipient and delivery address before queueing.';
       return;
     }
@@ -501,22 +500,6 @@
     paymentConfirmed = false;
     if (next.toLowerCase() !== 'card') { cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = ''; }
   }
-  let matchingShippingPostOffices = $state<PostalOffice[]>([]);
-  $effect(() => {
-    const pin = shippingPincode;
-    let current = true;
-    if (!/^\d{6}$/.test(pin)) {
-      matchingShippingPostOffices = [];
-      return;
-    }
-    void findPostOfficesByPin(pin).then((offices) => {
-      if (current && shippingPincode === pin) matchingShippingPostOffices = offices;
-    }).catch(() => {
-      if (current && shippingPincode === pin) matchingShippingPostOffices = [];
-    });
-    return () => { current = false; };
-  });
-  const selectedShippingPostOffice = $derived(matchingShippingPostOffices.find(o => o.officeName === shippingPostOffice) ?? null);
   function changeGstRate(productId: string, rawValue: string) {
     if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'GST changes are locked on invoices with recorded payment.'; return; }
     const rate = Number(rawValue);
@@ -708,11 +691,11 @@
     }
     if (channel === 'online') {
       if (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\d{6}$/.test(shippingPincode) || !shippingPostOffice.trim()) {
-        invoiceEditError = 'Complete the recipient name, mobile, delivery address, city, state, 6-digit PIN and India Post office.';
+        invoiceEditError = 'Complete the recipient name, mobile, delivery address, city, state and 6-digit PIN.';
         return;
       }
       if (!resolveStateCode(shippingState)) { invoiceEditError = 'Enter a recognised Indian state for GST place-of-supply.'; return; }
-      if (!selectedShippingPostOffice) { invoiceEditError = 'Select a valid India Post office returned for the current PIN code.'; return; }
+
     }
     const exhibition = channel === 'exhibition' ? (invoiceEditExhibition ?? activeExhibition) : null;
     if (channel === 'exhibition' && !exhibition) { invoiceEditError = 'Select an active exhibition before changing this invoice to the Exhibition channel.'; return; }
@@ -856,17 +839,7 @@
         shippingState: shippingState.trim(), shippingPincode: shippingPincode.trim(),
         shippingPostOffice: shippingPostOffice.trim()
       };
-      const selectedPostOffice = matchingShippingPostOffices.find(office => office.officeName === currentShipping.shippingPostOffice) ?? null;
-      const shippingMetadata = currentChannel === 'online' ? {
-        shippingPostOfficeType: selectedPostOffice?.officeType ?? String(sale.shippingPostOfficeType ?? ''),
-        shippingPostOfficeDeliveryStatus: selectedPostOffice?.deliveryStatus ?? String(sale.shippingPostOfficeDeliveryStatus ?? ''),
-        shippingPostOfficeCircle: selectedPostOffice?.circle ?? String(sale.shippingPostOfficeCircle ?? ''),
-        shippingPostOfficeRegion: selectedPostOffice?.region ?? String(sale.shippingPostOfficeRegion ?? ''),
-        shippingPostOfficeDivision: selectedPostOffice?.division ?? String(sale.shippingPostOfficeDivision ?? '')
-      } : {
-        shippingPostOfficeType: '', shippingPostOfficeDeliveryStatus: '',
-        shippingPostOfficeCircle: '', shippingPostOfficeRegion: '', shippingPostOfficeDivision: ''
-      };
+      const shippingMetadata = { shippingPostOfficeType: '', shippingPostOfficeDeliveryStatus: '', shippingPostOfficeCircle: '', shippingPostOfficeRegion: '', shippingPostOfficeDivision: '' };
       const currentPaymentMode = paymentMode;
       const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
       const currentExhibition = exhibition;
@@ -1893,7 +1866,7 @@ authorized = true;
       if (!customerName.trim() || !customerMobile.trim()) { error = 'Enter the online recipient name and mobile number.'; return; }
       if (!shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim()) { error = 'Complete the online delivery address, city and state.'; return; }
       if (!/^\d{6}$/.test(shippingPincode)) { error = 'Enter a valid 6-digit delivery PIN code.'; return; }
-      if (!shippingPostOffice.trim()) { error = 'Select or enter the India Post post office for this PIN code.'; return; }
+      if (!shippingPostOffice.trim()) { error = ''; return; }
       if (!resolveStateCode(shippingState)) { error = 'Enter a recognised Indian state or union territory name so the invoice applies the correct place-of-supply GST treatment.'; return; }
     }
 
@@ -2243,12 +2216,7 @@ authorized = true;
               : (matchedCustomer?.stateCode || resolveStateCode(matchedCustomer?.state ?? 'Karnataka', '29')),
           ...(channel === 'online' ? {
             shippingAddress: shippingAddress.trim(), shippingCity: shippingCity.trim(), shippingState: shippingState.trim(),
-            shippingPincode: shippingPincode.trim(), shippingPostOffice: shippingPostOffice.trim(),
-            shippingPostOfficeType: selectedShippingPostOffice?.officeType ?? '',
-            shippingPostOfficeDeliveryStatus: selectedShippingPostOffice?.deliveryStatus ?? '',
-            shippingPostOfficeCircle: selectedShippingPostOffice?.circle ?? '',
-            shippingPostOfficeRegion: selectedShippingPostOffice?.region ?? '',
-            shippingPostOfficeDivision: selectedShippingPostOffice?.division ?? ''
+            shippingPincode: shippingPincode.trim(), shippingPostOffice: shippingPostOffice.trim()
           } : {}),
           items: saleLines, subtotal, total: subtotal, currency: 'INR',
           gstSnapshot: {
@@ -2515,7 +2483,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 
 {#if channel === 'online'}
   <section class="panel shipping-panel">
-    <div class="shipping-heading"><div><h2>Online delivery details</h2><p>Required for India Post Speed Post dispatch. These details will be saved with the sale and carried into Dispatch & Fulfilment.</p></div><span class="shipping-tag">Shipping address</span></div>
+    <div class="shipping-heading"><div><h2>Online delivery details</h2><p>Enter the recipient's delivery address. These details will be saved with the sale and carried into Dispatch & Fulfilment.</p></div><span class="shipping-tag">Shipping address</span></div>
     <div class="shipping-grid">
       <label class="shipping-wide">Full delivery address *
         <textarea rows="2" bind:value={shippingAddress} placeholder="House / flat, street, area, landmark"></textarea>
@@ -2530,23 +2498,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <label>PIN code *
         <input value={shippingPincode} oninput={handleShippingPinInput} maxlength="6" inputmode="numeric" placeholder="6-digit PIN" autocomplete="postal-code" />
       </label>
-      <label>India Post post office *
-        {#if matchingShippingPostOffices.length > 0}
-          <select bind:value={shippingPostOffice}>
-            <option value="">Select post office</option>
-            {#each matchingShippingPostOffices as office (office.officeName)}
-              <option value={office.officeName}>{office.officeName} · {office.officeType}</option>
-            {/each}
-          </select>
-          <small>{matchingShippingPostOffices.length} delivery office{matchingShippingPostOffices.length===1?'':'s'} found for PIN {shippingPincode}.</small>
-        {:else}
-          <input bind:value={shippingPostOffice} placeholder={shippingPincode.length===6?'Enter post office manually':'Enter PIN code first'} />
-          <small>{shippingPincode.length===6?'No matching Karnataka office in the local master. Enter the post office manually.':'Enter a PIN code to look up Karnataka post offices.'}</small>
-        {/if}
-      </label>
-      {#if selectedShippingPostOffice}
-        <div class="postal-match shipping-wide"><strong>{selectedShippingPostOffice.deliveryStatus} office</strong><span>{selectedShippingPostOffice.officeType} · {selectedShippingPostOffice.region} · {selectedShippingPostOffice.division}</span></div>
-      {/if}
+      <label>Area / locality (optional)<input bind:value={shippingPostOffice} placeholder="Neighbourhood or delivery locality" /></label>
     </div>
   </section>
 {/if}

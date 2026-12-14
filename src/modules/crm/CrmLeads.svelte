@@ -7,7 +7,6 @@
   } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
   import { canAccessModule } from '../../permissions/rbac';
-  import { findPostOfficesByPin, type PostalOffice } from '../../services/postal/postOfficeDirectory';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import CrmWorkspaceNav from './components/CrmWorkspaceNav.svelte';
   import PostSaleTasks from './components/PostSaleTasks.svelte';
@@ -109,22 +108,6 @@
   }
   let customers = $state<CustomerOption[]>([]);
   let form = $state<LeadForm>(blank());
-  let matchingPostOffices = $state<PostalOffice[]>([]);
-  $effect(() => {
-    const pin = form.pincode;
-    let current = true;
-    if (!/^\d{6}$/.test(pin)) {
-      matchingPostOffices = [];
-      return;
-    }
-    void findPostOfficesByPin(pin).then((offices) => {
-      if (current && form.pincode === pin) matchingPostOffices = offices;
-    }).catch(() => {
-      if (current && form.pincode === pin) matchingPostOffices = [];
-    });
-    return () => { current = false; };
-  });
-  const selectedPostOffice = $derived(matchingPostOffices.find(o => o.officeName === form.postOffice) ?? null);
   let editingId = $state('');
   let formOpen = $state(false);
   let loading = $state(true);
@@ -2273,23 +2256,7 @@ Reason: ${reason}`;
           <label class="wide">Full delivery address<textarea bind:value={form.address} rows="2" maxlength="500" placeholder="House / flat, street, area and landmark" autocomplete="street-address"></textarea></label>
           <label>City / town<input bind:value={form.city} maxlength="100" placeholder="City or town" autocomplete="address-level2"/></label><label>State<input bind:value={form.state} maxlength="100" placeholder="State" autocomplete="address-level1"/></label>
           <label>PIN code<input value={form.pincode} oninput={handleLeadPinInput} inputmode="numeric" maxlength="6" placeholder="6-digit PIN code" autocomplete="postal-code"/></label>
-          <label>Post office
-            {#if matchingPostOffices.length > 0}
-              <select bind:value={form.postOffice}>
-                <option value="">Select post office</option>
-                {#each matchingPostOffices as office (office.officeName)}
-                  <option value={office.officeName}>{office.officeName} · {office.officeType}</option>
-                {/each}
-              </select>
-              <small>{matchingPostOffices.length} post office{matchingPostOffices.length===1?'':'s'} found for PIN {form.pincode}.</small>
-            {:else}
-              <input bind:value={form.postOffice} maxlength="120" placeholder={form.pincode.length===6?'Enter post office manually':'Enter PIN code first'}/>
-              <small>{form.pincode.length===6?'No matching Karnataka office in the local master. Enter the post office manually.':'Enter a PIN code to look up Karnataka post offices.'}</small>
-            {/if}
-          </label>
-          {#if selectedPostOffice}
-            <div class="postal-match"><strong>{selectedPostOffice.deliveryStatus} office</strong><span>{selectedPostOffice.officeType} · {selectedPostOffice.circle} Circle · {selectedPostOffice.region} Region · {selectedPostOffice.division} Division</span></div>
-          {/if}
+          <label>Post office<input bind:value={form.postOffice} maxlength="120" placeholder="Enter post office manually"/></label>
         </div></section>
         <section class="form-section"><div class="section-title"><span class="section-icon">03</span><div><h3>Lead qualification</h3><p>Track the enquiry and next action.</p></div></div><div class="form-grid">
           <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<select bind:value={form.source}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>{#if userRole !== 'telecaller'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
