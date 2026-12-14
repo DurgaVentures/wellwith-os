@@ -384,7 +384,7 @@ service cloud.firestore {
         && request.resource.data.remainingQty >= 0;
       allow update: if isAllActiveStaff()
         && getChangedKeys().hasOnly([
-          'remainingQty','status','lastMovementId','lastSaleId','updatedAt'
+          'remainingQty','status','lastMovementId','lastSaleId','updatedAt','warehouseId','warehouseType','warehouseName','exhibitionId','exhibitionName','warehouseAssignedAt','warehouseAssignedBy'
         ])
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
@@ -393,7 +393,7 @@ service cloud.firestore {
         && stockMovementAfter().createdBy == request.auth.uid
         && (
           (isInventoryLeadership()
-            && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment'])
+            && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment','warehouse_assignment'])
           || (stockMovementAfter().type == 'sales_out'
             && request.resource.data.lastSaleId is string
                         && stockSaleAfter().invoiceNo == stockMovementAfter().referenceNo
@@ -468,6 +468,7 @@ service cloud.firestore {
           'lastSaleId',
           'lastPurchaseReturnId',
           'lastRtoReceiptId',
+          'warehouseId','warehouseType','warehouseName','exhibitionId','exhibitionName','warehouseAssignedAt','warehouseAssignedBy',
           'updatedAt',
           'updatedBy'
         ])
@@ -556,6 +557,22 @@ service cloud.firestore {
             && isManagementTeam()
             && movementAfter().type == 'physical_count_adjustment'
             && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+          )
+          ||
+          (
+            isInventoryLeadership()
+            && request.resource.data.remainingQty == resource.data.remainingQty
+            && request.resource.data.status == resource.data.status
+            && movementAfter().type == 'warehouse_assignment'
+            && movementAfter().quantity == 0
+            && movementAfter().warehouseTo == 'Exhibition Warehouse'
+            && request.resource.data.warehouseId == 'exhibition'
+            && request.resource.data.warehouseType == 'exhibition'
+            && request.resource.data.warehouseName == 'Exhibition Warehouse'
+            && posStockAfter().warehouseId == 'exhibition'
+            && posStockAfter().warehouseType == 'exhibition'
+            && posStockAfter().warehouseName == 'Exhibition Warehouse'
+            && posStockAfter().lastMovementId == request.resource.data.lastMovementId
           )
           || validInvoiceDeleteReversalBatch(batchId, resource.data.remainingQty, request.resource.data.remainingQty, request.resource.data.status)
         );
