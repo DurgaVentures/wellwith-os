@@ -11,6 +11,8 @@ on:
       - 'functions/**'
       - 'firebase.json'
       - '.github/workflows/pr-build-validation.yml'
+      - '.github/workflows/deploy.yml'
+      - 'scripts/validate-workflows.mjs'
   workflow_dispatch:
 
 permissions:
@@ -22,6 +24,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate GitHub Actions workflow YAML
+        run: node scripts/validate-workflows.mjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
