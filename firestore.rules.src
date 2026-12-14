@@ -464,18 +464,15 @@ service cloud.firestore {
       }
 
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
-      allow create: if isInventoryLeadership()
-        && request.resource.data.initialMovementId is string
-        && existsAfter(
-          /databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId)
-        )
-        && initialMovementAfter().type == 'purchase_inward'
-        && initialMovementAfter().batchId == batchId
-        && initialMovementAfter().quantity == request.resource.data.quantityReceived
-        && request.resource.data.remainingQty == request.resource.data.quantityReceived
-        && initialMovementAfter().createdBy == request.auth.uid
-        || (isInventoryLeadership()
-          && request.resource.data.sourceTransferId is string
+      allow create: if isInventoryLeadership() && (
+        (request.resource.data.initialMovementId is string
+          && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId))
+          && initialMovementAfter().type == 'purchase_inward'
+          && initialMovementAfter().batchId == batchId
+          && initialMovementAfter().quantity == request.resource.data.quantityReceived
+          && request.resource.data.remainingQty == request.resource.data.quantityReceived
+          && initialMovementAfter().createdBy == request.auth.uid)
+        || (request.resource.data.sourceTransferId is string
           && existsAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId))
           && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId))
           && initialMovementAfter().type == 'warehouse_transfer_in'
@@ -485,7 +482,7 @@ service cloud.firestore {
           && sourceTransferAfter().quantity == request.resource.data.quantityReceived
           && request.resource.data.remainingQty == request.resource.data.quantityReceived
           && request.resource.data.warehouseId == sourceTransferAfter().toWarehouse
-          && request.resource.data.warehouseType == request.resource.data.warehouseId);
+          && request.resource.data.warehouseType == request.resource.data.warehouseId));
 
       allow update: if isAllActiveStaff()
         && getChangedKeys().hasOnly([
@@ -562,40 +559,30 @@ service cloud.firestore {
             )
           )
           ||
-          // RESALABLE CUSTOMER RETURN: linked sales return and matching inward movement.
+          // Shared stock-in conditions are evaluated once across return and adjustment paths.
           (
             request.resource.data.remainingQty > resource.data.remainingQty
             && request.resource.data.status == 'active'
-            && isManagementTeam()
-            && request.resource.data.lastSalesReturnId is string
-                        && salesReturnAfter().batchId == batchId
-            && salesReturnAfter().restockStatus == 'restocked'
-            && salesReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
-            && movementAfter().type == 'customer_return_in'
             && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-            && salesReturnAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-          )
-          ||
-          // RTO stock reconciliation: only a linked, received RTO can increase stock.
-          (
-            request.resource.data.remainingQty > resource.data.remainingQty
-            && request.resource.data.status == 'active'
-            && isInventoryLeadership()
-            && request.resource.data.lastRtoReceiptId is string
-                        && rtoReceiptAfter().batchId == batchId
-            && rtoReceiptAfter().disposition == 'saleable'
-            && rtoReceiptAfter().inventoryMovementId == request.resource.data.lastMovementId
-            && rtoReceiptAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-            && movementAfter().type == 'customer_return_in'
-            && movementAfter().rtoReceiptId == request.resource.data.lastRtoReceiptId
-            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-          )
-          || (
-            request.resource.data.remainingQty > resource.data.remainingQty
-            && request.resource.data.status == 'active'
-            && isManagementTeam()
-            && movementAfter().type == 'physical_count_adjustment'
-            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+            && (
+              (isManagementTeam() && (
+                (request.resource.data.lastSalesReturnId is string
+                  && salesReturnAfter().batchId == batchId
+                  && salesReturnAfter().restockStatus == 'restocked'
+                  && salesReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
+                  && movementAfter().type == 'customer_return_in'
+                  && salesReturnAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty)
+                || movementAfter().type == 'physical_count_adjustment'
+              ))
+              || (isInventoryLeadership()
+                && request.resource.data.lastRtoReceiptId is string
+                && rtoReceiptAfter().batchId == batchId
+                && rtoReceiptAfter().disposition == 'saleable'
+                && rtoReceiptAfter().inventoryMovementId == request.resource.data.lastMovementId
+                && rtoReceiptAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
+                && movementAfter().type == 'customer_return_in'
+                && movementAfter().rtoReceiptId == request.resource.data.lastRtoReceiptId)
+            )
           )
           ||
           (
@@ -871,68 +858,110 @@ service cloud.firestore {
           && isCreatedByCaller()
           && isUpdatedByCaller());
 
-      allow update: if (isSuperAdmin()
-          && sequenceId == 'crm_leads_permanent'
-          && resource.data.series == 'crm_leads'
-          && resource.data.financialYear == 'PERMANENT'
-          && request.resource.data.series == 'crm_leads'
-          && request.resource.data.financialYear == 'PERMANENT'
+      allow update: if isSuperAdmin() && (
+          (sequenceId == 'crm_leads_permanent'
+            && resource.data.series == 'crm_leads'
+            && resource.data.financialYear == 'PERMANENT'
+            && request.resource.data.series == 'crm_leads'
+            && request.resource.data.financialYear == 'PERMANENT'
+            && (
+              (getChangedKeys().hasOnly([
+                'lastNumber', 'renumbering', 'leadNumberMigration', 'updatedAt', 'updatedBy'
+              ])
+                && request.resource.data.renumbering is bool
+                && request.resource.data.leadNumberMigration is map
+                && isUpdatedByCaller()
+                && ((request.resource.data.renumbering == true
+                    && request.resource.data.lastNumber == resource.data.lastNumber
+                    && request.resource.data.leadNumberMigration.status == 'running')
+                  || (resource.data.get('renumbering', false) == true
+                    && request.resource.data.renumbering == false
+                    && request.resource.data.leadNumberMigration.status == 'completed'
+                    && request.resource.data.lastNumber is int
+                    && request.resource.data.lastNumber >= 0)))
+              || (getChangedKeys().hasOnly([
+                'lastNumber', 'updatedAt', 'updatedBy',
+                'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
+                'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
+              ])
+                && resource.data.get('renumbering', false) != true
+                && request.resource.data.lastNumber is int
+                && request.resource.data.lastNumber > resource.data.lastNumber
+                && request.resource.data.lastManualAdjustmentAt is timestamp
+                && request.resource.data.lastManualAdjustmentBy == request.auth.uid
+                && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
+                && request.resource.data.lastManualAdjustmentTo is int
+                && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
+                && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
+                && isUpdatedByCaller())
+            )
+          )
+          || (sequenceId == resource.data.series + '_' + resource.data.financialYear.replace('-', '_')
+            && resource.data.series in ['store', 'b2b', 'online', 'exhibition']
+            && resource.data.financialYear is string
+            && resource.data.financialYear.matches('^[0-9]{4}-[0-9]{2}
+        || (isAllActiveStaff()
           && getChangedKeys().hasOnly([
-            'lastNumber', 'renumbering', 'leadNumberMigration', 'updatedAt', 'updatedBy'
+            'lastNumber', 'lastInvoiceNo', 'lastSaleId', 'updatedAt', 'updatedBy'
           ])
-          && request.resource.data.renumbering is bool
-          && request.resource.data.leadNumberMigration is map
-          && isUpdatedByCaller()
-          && ((request.resource.data.renumbering == true
-              && request.resource.data.lastNumber == resource.data.lastNumber
-              && request.resource.data.leadNumberMigration.status == 'running')
-            || (resource.data.get('renumbering', false) == true
-              && request.resource.data.renumbering == false
-              && request.resource.data.leadNumberMigration.status == 'completed'
-              && request.resource.data.lastNumber is int
-              && request.resource.data.lastNumber >= 0)))
-        || (isSuperAdmin()
-          && sequenceId == 'crm_leads_permanent'
-          && resource.data.series == 'crm_leads'
-          && resource.data.financialYear == 'PERMANENT'
-          && request.resource.data.series == 'crm_leads'
-          && request.resource.data.financialYear == 'PERMANENT'
-          && getChangedKeys().hasOnly([
-            'lastNumber', 'updatedAt', 'updatedBy',
-            'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
-            'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
-          ])
-          && resource.data.get('renumbering', false) != true
-          && request.resource.data.lastNumber is int
-          && request.resource.data.lastNumber > resource.data.lastNumber
-          && request.resource.data.lastManualAdjustmentAt is timestamp
-          && request.resource.data.lastManualAdjustmentBy == request.auth.uid
-          && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
-          && request.resource.data.lastManualAdjustmentTo is int
-          && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
-          && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
-          && isUpdatedByCaller())
-        || (isSuperAdmin()
-          && sequenceId == resource.data.series + '_' + resource.data.financialYear.replace('-', '_')
-          && resource.data.series in ['store', 'b2b', 'online', 'exhibition']
-          && resource.data.financialYear is string
-          && resource.data.financialYear.matches('^[0-9]{4}-[0-9]{2}$')
           && request.resource.data.series == resource.data.series
           && request.resource.data.financialYear == resource.data.financialYear
-          && getChangedKeys().hasOnly([
-            'lastNumber', 'updatedAt', 'updatedBy',
-            'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
-            'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
-          ])
           && request.resource.data.lastNumber is int
-          && request.resource.data.lastNumber > resource.data.lastNumber
-          && request.resource.data.lastManualAdjustmentAt == request.time
-          && request.resource.data.lastManualAdjustmentBy == request.auth.uid
-          && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
-          && request.resource.data.lastManualAdjustmentTo is int
-          && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
-          && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
-          && isUpdatedByCaller())
+          && request.resource.data.lastNumber == resource.data.lastNumber + 1
+          && isUpdatedByCaller()
+          && validLinkedSale())
+        || (isMarketingLeadTeam()
+          && sequenceId == 'crm_leads_permanent'
+          && resource.data.series == 'crm_leads'
+          && resource.data.financialYear == 'PERMANENT'
+          && request.resource.data.series == 'crm_leads'
+          && request.resource.data.financialYear == 'PERMANENT'
+          && getChangedKeys().hasOnly(['lastNumber', 'updatedAt', 'updatedBy'])
+          && resource.data.get('renumbering', false) != true
+          && request.resource.data.lastNumber is int
+          && request.resource.data.lastNumber == resource.data.lastNumber + 1
+          && isUpdatedByCaller());
+
+    }
+)
+            && request.resource.data.series == resource.data.series
+            && request.resource.data.financialYear == resource.data.financialYear
+            && getChangedKeys().hasOnly([
+              'lastNumber', 'updatedAt', 'updatedBy',
+              'lastManualAdjustmentAt', 'lastManualAdjustmentBy',
+              'lastManualAdjustmentFrom', 'lastManualAdjustmentTo'
+            ])
+            && request.resource.data.lastNumber is int
+            && request.resource.data.lastNumber > resource.data.lastNumber
+            && request.resource.data.lastManualAdjustmentAt == request.time
+            && request.resource.data.lastManualAdjustmentBy == request.auth.uid
+            && request.resource.data.lastManualAdjustmentFrom == resource.data.lastNumber + 1
+            && request.resource.data.lastManualAdjustmentTo is int
+            && request.resource.data.lastManualAdjustmentTo > resource.data.lastNumber + 1
+            && request.resource.data.lastNumber == request.resource.data.lastManualAdjustmentTo - 1
+            && isUpdatedByCaller())
+        )
+        || (isAllActiveStaff()
+          && getChangedKeys().hasOnly([
+            'lastNumber', 'lastInvoiceNo', 'lastSaleId', 'updatedAt', 'updatedBy'
+          ])
+          && request.resource.data.series == resource.data.series
+          && request.resource.data.financialYear == resource.data.financialYear
+          && request.resource.data.lastNumber is int
+          && request.resource.data.lastNumber == resource.data.lastNumber + 1
+          && isUpdatedByCaller()
+          && validLinkedSale())
+        || (isMarketingLeadTeam()
+          && sequenceId == 'crm_leads_permanent'
+          && resource.data.series == 'crm_leads'
+          && resource.data.financialYear == 'PERMANENT'
+          && request.resource.data.series == 'crm_leads'
+          && request.resource.data.financialYear == 'PERMANENT'
+          && getChangedKeys().hasOnly(['lastNumber', 'updatedAt', 'updatedBy'])
+          && resource.data.get('renumbering', false) != true
+          && request.resource.data.lastNumber is int
+          && request.resource.data.lastNumber == resource.data.lastNumber + 1
+          && isUpdatedByCaller());
         || (isAllActiveStaff()
           && getChangedKeys().hasOnly([
             'lastNumber', 'lastInvoiceNo', 'lastSaleId', 'updatedAt', 'updatedBy'
@@ -2424,21 +2453,24 @@ service cloud.firestore {
       }
 
       allow read: if isOwnerOrHr()
-        || (isAllActiveStaff() && resource.data.recordType == 'companyHoliday' && resource.data.status == 'published')
-        || (isAllActiveStaff() && (resource.data.keys().hasAny(['recordType']) && (resource.data.recordType == 'attendanceCorrectionRequest' || resource.data.recordType == 'leaveRequest') && resource.data.staffUid == request.auth.uid))
         || (isAllActiveStaff()
-          && exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
-          && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
           && (
-            ((resource.data.recordType == 'payrollEntry'
-              && resource.data.testMode == false
-              && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId)
-            || (resource.data.recordType == 'salaryPayment'
-              && resource.data.get('testMode', false) != true
-              && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId))
-            || (resource.data.recordType in ['payrollRun', 'payrollVoid']
-              && resource.data.employeeIds is list
-              && resource.data.employeeIds.hasAny([beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId]))
+            (resource.data.recordType == 'companyHoliday' && resource.data.status == 'published')
+            || ((resource.data.recordType == 'attendanceCorrectionRequest' || resource.data.recordType == 'leaveRequest')
+              && resource.data.staffUid == request.auth.uid)
+            || (exists(/databases/$(database)/documents/staffAttendanceProfiles/$(request.auth.uid))
+              && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
+              && (
+                (resource.data.recordType == 'payrollEntry'
+                  && resource.data.testMode == false
+                  && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId)
+                || (resource.data.recordType == 'salaryPayment'
+                  && resource.data.get('testMode', false) != true
+                  && resource.data.employeeId == beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId)
+                || (resource.data.recordType in ['payrollRun', 'payrollVoid']
+                  && resource.data.employeeIds is list
+                  && resource.data.employeeIds.hasAny([beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId]))
+              ))
           ));
 
       // STAFF SELF-SERVICE LEAVE REQUEST — staff can create only their own request.
