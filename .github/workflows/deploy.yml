@@ -130,62 +130,6 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: firebase deploy --only firestore:rules --project wellwithosnew --non-interactive --dry-run
 
-  deploy-functions:
-    # Publish the role-claim functions before the frontend begins calling them.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-      id-token: write
-    runs-on: ubuntu-latest
-    needs:
-      - build
-      - validate-firestore-rules
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Detect Functions changes in this commit
-        id: functions-change
-        shell: bash
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || git show --format= --name-only HEAD | grep -Eq '^(functions/|firebase.json)$'; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Set up Node.js for Functions
-        if: steps.functions-change.outputs.changed == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Install Functions dependencies
-        if: steps.functions-change.outputs.changed == 'true'
-        run: npm --prefix functions install --no-audit --no-fund
-
-      - name: Build Functions
-        if: steps.functions-change.outputs.changed == 'true'
-        run: npm --prefix functions run build
-
-      - name: Authenticate to Google Cloud with Workload Identity Federation
-        if: steps.functions-change.outputs.changed == 'true'
-        uses: google-github-actions/auth@v2
-        with:
-          project_id: wellwithosnew
-          workload_identity_provider: projects/368553456605/locations/global/workloadIdentityPools/github-actions/providers/github
-          service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
-
-      - name: Install Firebase CLI
-        if: steps.functions-change.outputs.changed == 'true'
-        run: npm install --global firebase-tools@15.38.1
-
-      - name: Deploy role-claim Functions before frontend
-        if: steps.functions-change.outputs.changed == 'true'
-        run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim --project wellwithosnew --non-interactive
-
-
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
@@ -197,7 +141,6 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - build
-      - deploy-functions
       - deploy-firestore-rules
 
     steps:
@@ -205,11 +148,10 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
-  # Firestore release follows successful Functions deployment.
   deploy-firestore-rules:
     # Run only on main after successful validation. The WIF provider is restricted
     # to this branch, and a rejected Firestore release blocks the Pages rollout.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success'
     permissions:
       contents: read
       id-token: write
@@ -217,7 +159,6 @@ jobs:
     needs:
       - build
       - validate-firestore-rules
-      - deploy-functions
 
     steps:
       - name: Checkout repository
