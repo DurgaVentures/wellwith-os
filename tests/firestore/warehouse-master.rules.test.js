@@ -21,9 +21,7 @@ beforeEach(async()=>{
 });
 const location=(uid,type='store',eventId='')=>({
   type,name:type==='store'?'Store Warehouse':type==='online'?'Online Warehouse':'Bengaluru Expo',
-  status:'active',eventId,venue:type==='exhibition'?'Ground':'',city:type==='exhibition'?'Bengaluru':'',
-  state:type==='exhibition'?'Karnataka':'',pincode:type==='exhibition'?'560001':'',
-  startDate:type==='exhibition'?'2026-12-01':'',endDate:type==='exhibition'?'2026-12-10':'',
+  status:'active',eventId,location:type==='exhibition'?'Ground, Bengaluru, Karnataka':'',
   createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid
 });
 
