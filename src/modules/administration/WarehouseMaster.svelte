@@ -2,7 +2,7 @@
   import { collection, doc, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
 
-  type Warehouse = { id:string; name:string; type:string; status:string; eventId:string; venue:string; city:string; state:string; pincode:string; startDate:string; endDate:string };
+  type Warehouse = { id:string; name:string; type:string; status:string; eventId:string; location:string };
   let rows = $state<Warehouse[]>([]);
   let loading = $state(true);
   let syncing = $state(false);
@@ -14,7 +14,7 @@
     loading=true; error=''; notice='';
     try {
       const snap=await getDocs(collection(db,'warehouseLocations'));
-      rows=snap.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name??''),type:String(v.type??''),status:String(v.status??'inactive'),eventId:String(v.eventId??''),venue:String(v.venue??''),city:String(v.city??''),state:String(v.state??''),pincode:String(v.pincode??''),startDate:String(v.startDate??''),endDate:String(v.endDate??'')};}).sort((a,b)=>a.type.localeCompare(b.type)||a.name.localeCompare(b.name));
+      rows=snap.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name??''),type:String(v.type??''),status:String(v.status??'inactive'),eventId:String(v.eventId??''),location:String(v.location??'')};}).sort((a,b)=>a.type.localeCompare(b.type)||a.name.localeCompare(b.name));
     } catch(e) { error=e instanceof Error?e.message:'Unable to load warehouse locations.'; }
     finally { loading=false; }
   }
@@ -26,7 +26,7 @@
       for(const item of [{id:'store',type:'store',name:'Store Warehouse'},{id:'online',type:'online',name:'Online Warehouse'}]) {
         const existing=rows.find(r=>r.id===item.id);
         await setDoc(doc(db,'warehouseLocations',item.id),{
-          ...item,status:existing?.status??'active',eventId:'',venue:'',city:'',state:'',pincode:'',startDate:'',endDate:'',
+          ...item,status:existing?.status??'active',eventId:'',location:'',
           ...(existing?{}:{createdAt:serverTimestamp(),createdBy:auth.currentUser.uid}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid
         },{merge:true});
       }
@@ -45,8 +45,7 @@
         const v=event.data, id='exhibition_'+event.id, existing=rows.find(r=>r.id===id);
         await setDoc(doc(db,'warehouseLocations',id),{
           type:'exhibition',name:String(v.eventName??'Exhibition'),status:String(v.status??'active')==='active'?'active':'inactive',
-          eventId:event.id,venue:String(v.venue??''),city:String(v.city??''),state:String(v.state??''),pincode:String(v.pincode??''),
-          startDate:String(v.startDate??''),endDate:String(v.endDate??''),
+          eventId:event.id,location:[v.venue,v.city,v.state].filter(Boolean).map(String).join(', '),
           ...(existing?{}:{createdAt:serverTimestamp(),createdBy:auth.currentUser.uid}),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid
         },{merge:true});
       }
@@ -92,7 +91,7 @@
           <tr>
             <td><strong>{row.name}</strong><small>{row.id}</small></td>
             <td>{row.type.replaceAll('_',' ')}</td>
-            <td>{row.type==='exhibition'?[row.venue,row.city,row.state].filter(Boolean).join(', ')||'Event details not set':'Permanent location'}</td>
+            <td>{row.type==='exhibition'?row.location||'Event details not set':'Permanent location'}</td>
             <td><span class="status-chip">{row.status}</span></td>
             <td>{#if row.id!=='store'&&row.id!=='online'}<button class="secondary" onclick={()=>setStatus(row,row.status==='active'?'inactive':'active')} disabled={syncing}>{row.status==='active'?'Deactivate':'Activate'}</button>{:else}<span class="muted">Permanent</span>{/if}</td>
           </tr>
