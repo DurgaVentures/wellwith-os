@@ -205,6 +205,7 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
+  # Firestore release follows successful Functions deployment.
   deploy-firestore-rules:
     # Run only on main after successful validation. The WIF provider is restricted
     # to this branch, and a rejected Firestore release blocks the Pages rollout.
