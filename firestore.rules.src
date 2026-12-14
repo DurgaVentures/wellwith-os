@@ -1003,7 +1003,8 @@ service cloud.firestore {
         let receiptPath = /databases/$(database)/documents/customerReceipts/$(receiptId is string && receiptId.size() > 0 ? receiptId : '__missing__');
         let receipt = getAfter(receiptPath).data;
 
-        return getChangedKeys()
+        let changed = getChangedKeys();
+        return changed
           .hasOnly([
             'paidAmount',
             'balanceDue',
@@ -1068,8 +1069,9 @@ service cloud.firestore {
           'paymentStatus','customerId','paymentMode','dueDate'
         ]) : paidMetadataKeys;
         let transferSequenceKeys = ['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'];
-        return getChangedKeys().hasOnly(allowedEditKeys)
-          || (isTransfer && getChangedKeys().hasOnly(allowedEditKeys.concat(transferSequenceKeys)));
+        let changed = getChangedKeys();
+        return changed.hasOnly(allowedEditKeys)
+          || (isTransfer && changed.hasOnly(allowedEditKeys.concat(transferSequenceKeys)));
       }
 
       function validInvoiceEditAudit(historyId, history) {
@@ -1162,7 +1164,8 @@ service cloud.firestore {
         let expectedCustomerCredit = paid > revisedTotal
           ? paid - revisedTotal : 0;
 
-        return getChangedKeys()
+        let changed = getChangedKeys();
+        return changed
           .hasOnly([
             'creditNoteAmount',
             'balanceDue',
@@ -1230,12 +1233,14 @@ service cloud.firestore {
       }
 
       function canReadAttributedCrmSale() {
+        let leadId = resource.data.get('sourceLeadId', '');
+        let leadPath = /databases/$(database)/documents/leads/$(leadId is string && leadId.size() > 0 ? leadId : '__missing__');
+        let leadExists = leadId is string && exists(leadPath);
+        let lead = leadExists ? get(leadPath).data : {};
         return isTelecaller()
           && resource.data.get('channel', '') == 'online'
           && (resource.data.get('sourceLeadAssignedToUid', '') == request.auth.uid
-            || (resource.data.get('sourceLeadId', '') is string
-              && exists(/databases/$(database)/documents/leads/$(resource.data.sourceLeadId))
-              && beforeDocLeads(resource.data.sourceLeadId).get('assignedToUid', '') == request.auth.uid));
+            || (leadExists && lead.get('assignedToUid', '') == request.auth.uid));
       }
       function canReadPostSaleTaskSale() {
         return (isTelecaller() && resource.data.get('crmFollowUp', {}).get('assignedToUid', '') == request.auth.uid)
