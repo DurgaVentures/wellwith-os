@@ -28,13 +28,14 @@
       const snap=await getDoc(masterRef());
       const locations=snap.exists()&&snap.data().locations&&typeof snap.data().locations==='object'?{...snap.data().locations as Record<string,Record<string,unknown>>}:{};
       const legacyExhibitionIds=Object.keys(locations).filter(id=>id.startsWith('exhibition_')&&id!=='exhibition');
-      const oldExhibitionRecords=legacyExhibitionIds.map(id=>locations[id]);
       const existingExhibition=locations.exhibition??{};
       locations.store={...locations.store,id:'store',type:'store',name:'Store Warehouse',status:String(locations.store?.status??'active'),eventId:'',location:''};
       locations.online={...locations.online,id:'online',type:'online',name:'Online Warehouse',status:String(locations.online?.status??'active'),eventId:'',location:''};
       locations.exhibition={...existingExhibition,id:'exhibition',type:'exhibition',name:'Exhibition Warehouse',status:String(existingExhibition.status??'active'),eventId:'',location:'Shared stock pool for all exhibition events'};
       for(const id of legacyExhibitionIds) delete locations[id];
-      await setDoc(masterRef(),{locations,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});
+      // Replace the dedicated warehouse master document so deleted event keys are actually removed.
+      // merge:true recursively retained omitted nested map keys, which is why old event warehouses remained visible.
+      await setDoc(masterRef(),{locations,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
       await load();
       notice=legacyExhibitionIds.length
         ? `Shared Exhibition Warehouse created. Consolidated ${legacyExhibitionIds.length} old event-specific location record(s). No stock quantities were moved or changed.`
