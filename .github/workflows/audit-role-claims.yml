@@ -2,6 +2,12 @@ name: Audit WELLWITH Firebase Auth role claims
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/audit-role-claims.yml'
+      - 'functions/scripts/audit-role-claims.mjs'
+      - 'functions/package.json'
 
 permissions:
   contents: read
