@@ -52,6 +52,9 @@ jobs:
       - name: Test callable role synchronization in Firebase emulators
         run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:claims:emulator"
 
+      - name: Test staff attendance callable in Firebase emulators
+        run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:attendance:emulator"
+
       - name: Authenticate to Google Cloud with Workload Identity Federation
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: google-github-actions/auth@v2
