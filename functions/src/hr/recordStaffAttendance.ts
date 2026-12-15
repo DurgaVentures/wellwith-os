@@ -4,6 +4,7 @@ import { callableCors } from '../config/cors.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
+const ACTIVE_STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller']);
 const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 type Action = 'check_in' | 'check_out' | 'start_lunch' | 'end_lunch';
 type Location = { latitude: number; longitude: number; accuracy: number } | null;
@@ -52,7 +53,7 @@ export const recordStaffAttendance = onCall(
       db.collection('attendanceSettings').doc('store').get()
     ]);
     const user = userSnap.data(), staff = staffSnap.data();
-    if (!userSnap.exists || user?.status !== 'active' || !staffSnap.exists || staff?.status !== 'active') {
+    if (!userSnap.exists || user?.status !== 'active' || !ACTIVE_STAFF_ROLES.has(String(user.role)) || !staffSnap.exists || staff?.status !== 'active') {
       throw new HttpsError('permission-denied', 'Your active login is not linked to an active employee record.');
     }
     const employeeId = String(staff.employeeId ?? '');
