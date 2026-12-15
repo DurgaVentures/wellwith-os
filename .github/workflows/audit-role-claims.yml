@@ -30,7 +30,7 @@ jobs:
           node-version: 22
 
       - name: Install Functions dependencies
-        run: npm --prefix functions ci --no-audit --no-fund
+        run: npm --prefix functions install --no-audit --no-fund
 
       - name: Authenticate to Google Cloud with Workload Identity Federation
         uses: google-github-actions/auth@v2
