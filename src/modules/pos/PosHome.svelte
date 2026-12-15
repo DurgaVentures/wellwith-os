@@ -2004,7 +2004,7 @@ authorized = true;
               ref: snapshot.ref,
               data: snapshot.data() as Record<string, unknown>
             }))
-            .filter(b => Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today))
+            .filter(b => Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today) && (channel !== 'exhibition' || (String(b.data.warehouseType ?? b.data.warehouseId ?? '') === 'exhibition' && String(b.data.exhibitionId ?? '') === String(activeExhibition?.id ?? ''))))
             .sort((a,b) => String(a.data.expiryDate || '9999-12-31').localeCompare(String(b.data.expiryDate || '9999-12-31')) || String(a.data.receivedDate || '').localeCompare(String(b.data.receivedDate || '')));
           candidatesByProduct.set(row.product.id, eligible);
         }
