@@ -46,7 +46,7 @@
   let stockTransferSaving = $state(false);
   let showStockTransfer = $state(false);
   let stockTransferForm = $state({batchId:'',destination:'exhibition',exhibitionId:'',quantity:'',movementDate:new Date().toISOString().slice(0,10),note:''});
-  type ExhibitionOption = {id:string;eventName:string;venue:string;city:string;status:string;stockReconciliation?:Record<string,unknown>};
+  type ExhibitionOption = {id:string;eventName:string;venue:string;city:string;startDate:string;endDate:string;status:string;stockReconciliation?:Record<string,unknown>};
   let exhibitionOptions = $state<ExhibitionOption[]>([]);
 
   let currentRole = $state('');
@@ -117,7 +117,7 @@
     const keys=['store','exhibition','online','unassigned'] as const;
     const result:Record<string,{units:number;value:number;batches:number;expiredUnits:number}>={};
     for(const key of keys){
-      const rows=batches.filter(b=>warehouseKey(b)===key&&b.remainingQty>0);
+      const rows=batches.filter(b=>warehouseKey(b)===key&&b.remainingQty>0&&(key!=='exhibition'||exhibitionStockFilter==='all'||String(b.exhibitionId??'')===exhibitionStockFilter));
       result[key]={units:rows.reduce((n,b)=>n+(batchStatus(b)==='expired'?0:Math.max(0,b.remainingQty)),0),value:rows.reduce((n,b)=>n+Math.max(0,b.remainingQty)*Math.max(0,b.unitCost),0),batches:rows.length,expiredUnits:rows.filter(b=>batchStatus(b)==='expired').reduce((n,b)=>n+b.remainingQty,0)};
     }
     return result;
@@ -412,7 +412,7 @@
     stockTransferForm={batchId:batch.id,destination:warehouseKey(batch)==='store'?'exhibition':'store',exhibitionId:'',quantity:String(batch.remainingQty),movementDate:today,note:''};
     exhibitionOptions=[];
     showStockTransfer=true;
-    if(db) void getDocs(collection(db,'exhibitionEvents')).then(snap=>{exhibitionOptions=snap.docs.map(d=>({id:d.id,eventName:String(d.data().eventName??''),venue:String(d.data().venue??''),city:String(d.data().city??''),status:String(d.data().status??''),stockReconciliation:d.data().stockReconciliation as Record<string,unknown>|undefined})).filter(e=>e.status==='active'&&e.stockReconciliation?.status!=='completed').sort((a,b)=>a.eventName.localeCompare(b.eventName));}).catch(e=>{error=e instanceof Error?e.message:'Unable to load exhibition events.';});
+    if(db) void getDocs(collection(db,'exhibitionEvents')).then(snap=>{exhibitionOptions=snap.docs.map(d=>({id:d.id,eventName:String(d.data().eventName??''),venue:String(d.data().venue??''),city:String(d.data().city??''),startDate:String(d.data().startDate??''),endDate:String(d.data().endDate??''),status:String(d.data().status??''),stockReconciliation:d.data().stockReconciliation as Record<string,unknown>|undefined})).filter(e=>e.status==='active'&&(!e.endDate||e.endDate>=today)&&e.stockReconciliation?.status!=='completed').sort((a,b)=>a.eventName.localeCompare(b.eventName));}).catch(e=>{error=e instanceof Error?e.message:'Unable to load exhibition events.';});
   }
   async function transferWarehouseStock() {
     error='';notice='';
