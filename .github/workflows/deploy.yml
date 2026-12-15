@@ -1,5 +1,5 @@
 name: Deploy WELLWITH OS to GitHub Pages
-# Main-branch pushes deploy the latest merged application and Firestore rules.
+# Main pushes deploy the app; production Firestore Rules releases require an explicit manual opt-in.
 
 on:
   push:
@@ -9,6 +9,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      release_firestore_rules:
+        description: 'Explicitly authorize a production Firestore Rules and indexes release'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -141,7 +147,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - build
-      - deploy-firestore-rules
+      - validate-firestore-rules
 
     steps:
       - name: Deploy to GitHub Pages
@@ -149,9 +155,9 @@ jobs:
         uses: actions/deploy-pages@v4
 
   deploy-firestore-rules:
-    # Run only on main after successful validation. The WIF provider is restricted
-    # to this branch, and a rejected Firestore release blocks the Pages rollout.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success'
+    # Production Rules releases are never triggered by ordinary pushes. They require
+    # an explicit workflow_dispatch input, in addition to successful validation.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_firestore_rules == true && needs.build.result == 'success' && needs.validate-firestore-rules.result == 'success'
     permissions:
       contents: read
       id-token: write
