@@ -654,8 +654,8 @@ service cloud.firestore {
         return destinationAfter.sourceTransferId == transferId
           && sourceBefore.get('exhibitionId', '') == request.resource.data.get('fromExhibitionId', '')
           && sourceAfter.get('exhibitionId', '') == sourceBefore.get('exhibitionId', '')
-          && destinationAfter.exhibitionId == request.resource.data.get('toExhibitionId', '')
-          && destinationAfter.exhibitionName == request.resource.data.get('toExhibitionName', '')
+          && destinationAfter.get('exhibitionId', '') == request.resource.data.get('toExhibitionId', '')
+          && destinationAfter.get('exhibitionName', '') == request.resource.data.get('toExhibitionName', '')
           && destinationAfter.remainingQty == request.resource.data.quantity
           && sourceMovement.type == 'warehouse_transfer_out'
           && sourceMovement.batchId == request.resource.data.sourceBatchId
@@ -667,8 +667,8 @@ service cloud.firestore {
           && posSourceAfter.remainingQty == sourceAfter.remainingQty
           && posDestinationAfter.remainingQty == request.resource.data.quantity
           && posDestinationAfter.warehouseType == request.resource.data.toWarehouse
-          && posDestinationAfter.exhibitionId == request.resource.data.toExhibitionId
-          && posDestinationAfter.exhibitionName == request.resource.data.toExhibitionName;
+          && posDestinationAfter.get('exhibitionId', '') == request.resource.data.toExhibitionId
+          && posDestinationAfter.get('exhibitionName', '') == request.resource.data.toExhibitionName;
       }
       allow read: if isInventoryLeadership();
       allow create: if isInventoryLeadership()
