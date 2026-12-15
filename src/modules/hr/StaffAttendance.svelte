@@ -1,7 +1,8 @@
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { onDestroy } from 'svelte';
-  import { collection, doc, getDoc, getDocs, limit, query, runTransaction, serverTimestamp, where } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
+  import { getFunctions, httpsCallable } from 'firebase/functions';
   import { auth, db } from '../../services/firebase/client';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
 
@@ -23,8 +24,8 @@
   const haversine = (a:number,b:number,c:number,d:number) => { const rad=(v:number)=>v*Math.PI/180; const x=rad(c-a),y=rad(d-b); const h=Math.sin(x/2)**2+Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(y/2)**2; return 6371000*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h)); };
   async function currentLocation() { if(!navigator.geolocation) throw new Error('This device does not provide GPS location. Enable location services and try again.'); return await new Promise<GeolocationPosition>((resolve,reject)=>navigator.geolocation.getCurrentPosition(resolve,()=>reject(new Error('Location permission is required to punch attendance. Enable location access and try again.')),{enableHighAccuracy:true,timeout:15000,maximumAge:0})); }
   async function validatedLocation() { if(!employee?.gpsRequired) return null; if(!geofence) throw new Error('The store attendance location has not been configured by HR. Please contact the administrator.'); const pos=await currentLocation(); const {latitude,longitude,accuracy}=pos.coords; if(accuracy>100) throw new Error('GPS accuracy is too low. Move to an open area and try again.'); const distance=haversine(latitude,longitude,geofence.latitude,geofence.longitude); if(distance>geofence.radiusMeters) throw new Error(`You are outside the permitted attendance area (${Math.round(distance)} m away).`); return {latitude,longitude,accuracy}; }
-  async function punch(action:'check_in'|'check_out') { if(!db||!auth?.currentUser||!employee||busy)return; busy=true;error='';notice=''; const uid=auth.currentUser.uid; const id=shiftId(uid,today()); const ref=doc(db,'staffShiftSessions',id); try { const location=await validatedLocation(); await runTransaction(db,async tx=>{ const snap=await tx.get(ref); const data=snap.exists()?snap.data():null; if(action==='check_in'){ if(data) throw new Error('Attendance has already been started for today. Contact HR if a correction is needed.'); tx.set(ref,{employeeId:employee!.id,staffUid:uid,employeeName:employee!.name,date:today(),status:'checked_in',checkInAt:serverTimestamp(),checkInLocation:location,createdAt:serverTimestamp()}); } else { if(!data||data.status!=='checked_in'||data.staffUid!==uid) throw new Error('No open check-in was found for today.'); tx.update(ref,{status:'completed',checkOutAt:serverTimestamp(),checkOutLocation:location}); } }); notice=action==='check_in'?'Check-in recorded. Have a productive day.':'Check-out recorded. Have a good day.'; await load(); } catch(e){error=e instanceof Error?e.message:'Unable to record attendance.';} finally{busy=false;} }
-  const started = $derived(asDate(session?.lunchStartedAt));
+  async function recordAttendance(action:'check_in'|'check_out'|'start_lunch'|'end_lunch',location:any=null) { const call=httpsCallable(getFunctions(undefined,'asia-south1'),'recordStaffAttendance'); await call({action,date:today(),location}); }
+  async function punch(action:'check_in'|'check_out') { if(!db||!auth?.currentUser||!employee||busy)return; busy=true;error='';notice=''; try { const location=await validatedLocation(); await recordAttendance(action,location); notice=action==='check_in'?'Check-in recorded. Have a productive day.':'Check-out recorded. Have a good day.'; await load(); } catch(e){error=e instanceof Error?e.message:'Unable to record attendance.';} finally{busy=false;} }
   const ended = $derived(asDate(session?.lunchEndedAt));
   const elapsed = $derived(started ? Math.max(0,Math.floor(((ended?.getTime()??now)-started.getTime())/60000)) : 0);
   const overdue = $derived(Boolean(session?.status==='on_break' && elapsed>=(session?.allowanceMinutes??0)));
@@ -51,14 +52,14 @@
   }
   async function startLunch() {
     if(!db||!auth?.currentUser||!employee||busy) return;
-    busy=true;error='';notice=''; const uid=auth.currentUser.uid; const id=sessionId(uid,today()); const ref=doc(db,'staffLunchSessions',id);
-    try { await runTransaction(db,async tx=>{ const snap=await tx.get(ref); if(snap.exists()&&snap.data().status==='on_break') throw new Error('Your lunch break is already running.'); if(snap.exists()) throw new Error('A lunch session is already recorded for today. Contact HR if it needs correction.'); tx.set(ref,{employeeId:employee!.id,staffUid:uid,employeeName:employee!.name,date:today(),allowanceMinutes:employee!.allowance,lunchStartedAt:serverTimestamp(),startedBy:uid,status:'on_break',createdAt:serverTimestamp()}); }); notice='Lunch break started. Remember to resume when you return.'; await load(); }
+    busy=true;error='';notice='';
+    try { await recordAttendance('start_lunch'); notice='Lunch break started. Remember to resume when you return.'; await load(); }
     catch(e){error=e instanceof Error?e.message:'Unable to start lunch.';} finally{busy=false;}
   }
   async function endLunch() {
     if(!db||!auth?.currentUser||!session||session.status!=='on_break'||busy) return;
-    busy=true;error='';notice=''; const uid=auth.currentUser.uid; const ref=doc(db,'staffLunchSessions',session.id);
-    try { await runTransaction(db,async tx=>{ const snap=await tx.get(ref); if(!snap.exists()||snap.data().status!=='on_break') throw new Error('No active lunch break was found. Refresh and try again.'); if(snap.data().staffUid!==uid) throw new Error('You cannot end another staff member’s lunch break.'); tx.update(ref,{lunchEndedAt:serverTimestamp(),endedBy:uid,status:'completed'}); }); notice='Lunch break ended and recorded.'; await load(); }
+    busy=true;error='';notice='';
+    try { await recordAttendance('end_lunch'); notice='Lunch break ended and recorded.'; await load(); }
     catch(e){error=e instanceof Error?e.message:'Unable to end lunch.';} finally{busy=false;}
   }
   if(auth) observeComponentAuth(auth,()=>{void load();}); else {loading=false;error='Firebase Authentication is not configured.';}
