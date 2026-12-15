@@ -64,6 +64,7 @@
   let activeInventoryPanel = $state('');
   let warehouseFilter = $state('store');
   let warehouseSearch = $state('');
+  let exhibitionStockFilter = $state('all');
   let showMovementHistory = $state(false);
   let showStockHealth = $state(false);
   let showReorderPlanner = $state(false);
@@ -108,7 +109,8 @@
     if(raw==='store'||raw.includes('storewarehouse')||raw==='physicalstore') return 'store';
     return 'unassigned';
   }
-  const warehouseBatchRows = $derived(batches.filter(b=>warehouseKey(b)===warehouseFilter && b.remainingQty>0)
+  const exhibitionWarehouseEvents = $derived([...new Map(batches.filter(b=>warehouseKey(b)==='exhibition'&&b.exhibitionId).map(b=>[String(b.exhibitionId),{id:String(b.exhibitionId),name:String(b.exhibitionName??b.exhibitionId)}])).values()].sort((a,b)=>a.name.localeCompare(b.name)));
+  const warehouseBatchRows = $derived(batches.filter(b=>warehouseKey(b)===warehouseFilter && b.remainingQty>0 && (warehouseFilter!=='exhibition'||exhibitionStockFilter==='all'||String(b.exhibitionId??'')===exhibitionStockFilter))
     .filter(b=>{const q=warehouseSearch.trim().toLowerCase();return !q||[b.productName,b.sku,b.batchNo,b.supplier].some(v=>v.toLowerCase().includes(q));})
     .sort((a,b)=>a.productName.localeCompare(b.productName)||(a.expiryDate||'9999').localeCompare(b.expiryDate||'9999')));
   const warehouseTotals = $derived.by(()=>{
@@ -438,16 +440,19 @@
       await runTransaction(db,async tx=>{
         const sourceRef=doc(db!,'inventoryBatches',selected.id);
         const sourcePosRef=doc(db!,'posStockBatches',selected.id);
-        const [sourceSnap,sourcePosSnap]=await Promise.all([tx.get(sourceRef),tx.get(sourcePosRef)]);
+        const targetEventRef=targetEvent?doc(db!,'exhibitionEvents',targetEvent.id):null;
+         const [sourceSnap,sourcePosSnap,eventSnap]=await Promise.all([tx.get(sourceRef),tx.get(sourcePosRef),targetEventRef?tx.get(targetEventRef):Promise.resolve(null)]);
         if(!sourceSnap.exists()||!sourcePosSnap.exists())throw new Error('Source batch or POS stock projection is missing.');
         const source=sourceSnap.data(),sourcePos=sourcePosSnap.data();
         const current=Number(source.remainingQty??0);
         if(current!==Number(sourcePos.remainingQty??-1)||current<quantity)throw new Error('Source stock changed or POS quantity does not match. Refresh and retry.');
+         if(String(source.exhibitionId??'')!==String(selected.exhibitionId??'')||String(sourcePos.exhibitionId??'')!==String(source.exhibitionId??''))throw new Error('Source exhibition allocation changed or inventory and POS allocation differ. Refresh and retry.');
+         if(targetEvent&&(!eventSnap?.exists()||String(eventSnap.data().status??'')!=='active'||String(eventSnap.data().eventName??'')!==targetEvent.eventName||eventSnap.data().stockReconciliation?.status==='completed'))throw new Error('The selected exhibition is no longer active for stock allocation. Refresh and select an active event.');
         const sourceKey=String(source.warehouseType??source.warehouseId??'').toLowerCase();
         if(sourceKey!==warehouseKey(selected))throw new Error('Source warehouse changed. Refresh and retry.');
         const next=current-quantity;
         const transferData={sourceBatchId:selected.id,destinationBatchId:destinationBatchRef.id,productId:selected.productId,productName:selected.productName,sku:selected.sku,batchNo:selected.batchNo,quantity,fromWarehouse:warehouseKey(selected),toWarehouse:destination,fromExhibitionId:String(source.exhibitionId??''),fromExhibitionName:String(source.exhibitionName??''),toExhibitionId:targetEvent?.id??'',toExhibitionName:targetEvent?.eventName??'',fromWarehouseName:String(source.warehouseName??names[warehouseKey(selected)]??'Unassigned'),toWarehouseName:names[destination],movementDate:stockTransferForm.movementDate,note:stockTransferForm.note.trim(),status:'completed',createdAt:serverTimestamp(),createdBy:uid,sourceMovementId:sourceMovementRef.id,destinationMovementId:destinationMovementRef.id};
-        const movementBase={productId:selected.productId,productName:selected.productName,sku:selected.sku,batchNo:selected.batchNo,quantity,movementDate:stockTransferForm.movementDate,referenceNo:transferRef.id,sourceType:'warehouse_transfer',sourceId:transferRef.id,sourceDocumentNo:transferRef.id,warehouseFrom:transferData.fromWarehouseName,warehouseTo:names[destination],createdBy:uid,createdAt:serverTimestamp(),note:stockTransferForm.note.trim()||'Warehouse stock transfer'};
+        const movementBase={productId:selected.productId,productName:selected.productName,sku:selected.sku,batchNo:selected.batchNo,quantity,movementDate:stockTransferForm.movementDate,referenceNo:transferRef.id,sourceType:'warehouse_transfer',sourceId:transferRef.id,sourceDocumentNo:transferRef.id,warehouseFrom:transferData.fromWarehouseName,warehouseTo:names[destination],fromExhibitionId:transferData.fromExhibitionId,fromExhibitionName:transferData.fromExhibitionName,toExhibitionId:transferData.toExhibitionId,toExhibitionName:transferData.toExhibitionName,createdBy:uid,createdAt:serverTimestamp(),note:stockTransferForm.note.trim()||'Warehouse stock transfer'};
         tx.set(transferRef,transferData);
         tx.set(sourceMovementRef,{...movementBase,type:'warehouse_transfer_out',batchId:selected.id,relatedBatchId:destinationBatchRef.id});
         tx.set(destinationMovementRef,{...movementBase,type:'warehouse_transfer_in',batchId:destinationBatchRef.id,relatedBatchId:selected.id});
@@ -845,13 +850,13 @@
     <div><span>Expired units</span><strong>{warehouseTotals[warehouseFilter].expiredUnits}</strong></div>
   </div>
   {#if warehouseFilter==='unassigned' && warehouseTotals.unassigned.units>0}<p class="message warning-message">These batches do not have a recognized warehouse assignment. Review their source records before allocating them. They are not counted as Store, Exhibition or Online Orders stock.</p>{/if}
-  <div class="product-toolbar"><input class="product-search" bind:value={warehouseSearch} placeholder="Search product, SKU or batch…" /></div>
+  {#if warehouseFilter==='exhibition'}<div class="product-toolbar"><select bind:value={exhibitionStockFilter}><option value="all">All exhibition allocations</option>{#each exhibitionWarehouseEvents as event (event.id)}<option value={event.id}>{event.name}</option>{/each}<option value="">Shared / unallocated exhibition stock</option></select></div>{/if}<div class="product-toolbar"><input class="product-search" bind:value={warehouseSearch} placeholder="Search product, SKU or batch…" /></div>
   {#if warehouseBatchRows.length===0}
     <div class="empty-state">No remaining batches are assigned to this warehouse.</div>
   {:else}
-    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th><th>Unit cost</th><th>Stock value</th><th>Status</th><th>Action</th></tr></thead><tbody>
+    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th>{#if warehouseFilter==='exhibition'}<th>Event allocation</th>{/if}<th>Available</th><th>Expiry</th><th>Unit cost</th><th>Stock value</th><th>Status</th><th>Action</th></tr></thead><tbody>
       {#each warehouseBatchRows as b (b.id)}
-        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td><td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td><td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td><td><button class="secondary-action" onclick={()=>openWarehouseTransfer(b)} disabled={batchStatus(b)==='expired'||b.remainingQty<=0}>Transfer</button></td></tr>
+        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td>{#if warehouseFilter==='exhibition'}<td>{b.exhibitionName||'Shared / unallocated'}</td>{/if}<td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td><td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td><td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td><td><button class="secondary-action" onclick={()=>openWarehouseTransfer(b)} disabled={batchStatus(b)==='expired'||b.remainingQty<=0}>Transfer</button></td></tr>
       {/each}
     </tbody></table></div>
   {/if}
