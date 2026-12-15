@@ -1,6 +1,7 @@
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, query, where, serverTimestamp, writeBatch } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
+  import { getFunctions, httpsCallable } from 'firebase/functions';
   import { auth, db } from '../../services/firebase/client';
 
   type Employee = { id:string; name:string; employeeCode?:string; joiningDate?:string; status?:string };
@@ -16,7 +17,36 @@
   function dateLabel(v:string){if(!v)return '—';const [y,m,d]=v.split('-').map(Number);return new Date(y,m-1,d).toLocaleDateString('en-IN');}
   async function load(){if(!db||!auth?.currentUser){loading=false;error='Sign in to continue.';return;}loading=true;error='';try{uid=auth.currentUser.uid;const profile=await getDoc(doc(db,'users',uid));if(!profile.exists()||profile.data().status!=='active'||!['super_admin','owner','hr'].includes(String(profile.data().role)))throw new Error('Only HR, Owner and Super Admin can manage employee schedules.');role=String(profile.data().role);const snap=await getDocs(query(collection(db,'hrRecords'),where('recordType','in',['employee','employeeSchedule','employeeScheduleAudit'])));const rows=snap.docs.map(d=>({id:d.id,...d.data()} as any));employees=rows.filter(r=>r.recordType==='employee').map(r=>({id:r.id,name:String(r.name??''),employeeCode:String(r.employeeCode??''),joiningDate:String(r.joiningDate??''),status:String(r.status??'active')})).sort((a,b)=>a.name.localeCompare(b.name));schedules=rows.filter(r=>r.recordType==='employeeSchedule') as Schedule[];audits=rows.filter(r=>r.recordType==='employeeScheduleAudit') as Audit[];if(!selectedEmployee)selectedEmployee=employees.find(e=>e.status==='active')?.id??employees[0]?.id??'';loadDraft();}catch(e){error=e instanceof Error?e.message:'Unable to load schedules.';}finally{loading=false;}}
   function loadDraft(){const s=schedules.find(x=>x.employeeId===selectedEmployee);if(s){shiftName=s.shiftName;startTime=s.startTime;endTime=s.endTime;weeklyOffDays=[...s.weeklyOffDays];effectiveFrom=s.effectiveFrom;notes=s.notes??'';reason='';}else{shiftName='';startTime='09:00';endTime='18:00';weeklyOffDays=[];effectiveFrom=employees.find(e=>e.id===selectedEmployee)?.joiningDate||new Date().toISOString().slice(0,10);notes='';reason='';}}
-  async function save(){if(!db||!uid||saving)return;const employee=employees.find(e=>e.id===selectedEmployee);if(!employee){error='Select an employee.';return;}if(!shiftName.trim()||shiftName.trim().length>60){error='Enter a shift name (maximum 60 characters).';return;}if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime)||startTime===endTime){error='Enter valid start and end times. Overnight shifts are not supported in this release.';return;}if(!effectiveFrom){error='Choose an effective date.';return;}if(reason.trim().length<8){error='Enter a change reason of at least 8 characters.';return;}if(weeklyOffDays.length>6){error='A schedule must have at least one working day.';return;}saving=true;error='';notice='';try{const scheduleId=`employeeSchedule_${employee.id}`;const scheduleRef=doc(db,'hrRecords',scheduleId);const auditRef=doc(collection(db,'hrRecords'));const before=selectedSchedule?{shiftName:selectedSchedule.shiftName,startTime:selectedSchedule.startTime,endTime:selectedSchedule.endTime,weeklyOffDays:selectedSchedule.weeklyOffDays,effectiveFrom:selectedSchedule.effectiveFrom,notes:selectedSchedule.notes??''}:null;const snapshot={shiftName:shiftName.trim(),startTime,endTime,weeklyOffDays:[...weeklyOffDays].sort((a,b)=>a-b),effectiveFrom,notes:notes.trim()};const auditPayload={recordType:'employeeScheduleAudit',scheduleId:scheduleId,employeeId:employee.id,employeeName:employee.name,action:selectedSchedule?'updated':'created',reason:reason.trim(),previousSnapshot:before,nextSnapshot:snapshot,createdAt:serverTimestamp(),createdBy:uid};const batch=writeBatch(db);batch.set(auditRef,auditPayload);const schedulePayload={recordType:'employeeSchedule',employeeId:employee.id,employeeName:employee.name,...snapshot,lastAuditId:auditRef.id,updatedAt:serverTimestamp(),updatedBy:uid};if(selectedSchedule)batch.update(scheduleRef,schedulePayload);else batch.set(scheduleRef,{...schedulePayload,createdAt:serverTimestamp(),createdBy:uid});await batch.commit();notice=`Schedule ${selectedSchedule?'updated':'created'} for ${employee.name}. Historical change evidence was recorded.`;reason='';await load();}catch(e){error=e instanceof Error?e.message:'Unable to save schedule. Check Firestore rules.';}finally{saving=false;}}
+  async function save(){
+    if(!db||!uid||saving)return;
+    const employee=employees.find(e=>e.id===selectedEmployee);
+    if(!employee){error='Select an employee.';return;}
+    if(!shiftName.trim()||shiftName.trim().length>60){error='Enter a shift name (maximum 60 characters).';return;}
+    if(!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(startTime)||!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(endTime)||startTime===endTime){error='Enter valid start and end times. Overnight shifts are not supported in this release.';return;}
+    if(!effectiveFrom){error='Choose an effective date.';return;}
+    if(reason.trim().length<8){error='Enter a change reason of at least 8 characters.';return;}
+    if(weeklyOffDays.length>6){error='A schedule must have at least one working day.';return;}
+    saving=true;error='';notice='';
+    try{
+      const functions=getFunctions(undefined,'asia-south1');
+      const saveSchedule=httpsCallable(functions,'saveEmployeeSchedule');
+      const result=await saveSchedule({
+        employeeId:employee.id,
+        shiftName:shiftName.trim(),
+        startTime,
+        endTime,
+        weeklyOffDays:[...weeklyOffDays].sort((a,b)=>a-b),
+        effectiveFrom,
+        notes:notes.trim(),
+        reason:reason.trim()
+      });
+      const data=result.data as {action?:string};
+      notice=`Schedule ${data.action==='updated'?'updated':'created'} for ${employee.name}. Historical change evidence was recorded.`;
+      reason='';
+      await load();
+    }catch(e){error=e instanceof Error?e.message:'Unable to save schedule.';}
+    finally{saving=false;}
+  }
   if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
   $effect(()=>{selectedEmployee; if(!loading)loadDraft();});
 </script>

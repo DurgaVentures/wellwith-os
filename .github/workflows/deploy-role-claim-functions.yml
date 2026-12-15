@@ -62,4 +62,4 @@ jobs:
 
       - name: Deploy role-claim Functions
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim --project wellwithosnew --non-interactive --force
+        run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim,functions:saveEmployeeSchedule --project wellwithosnew --non-interactive --force
