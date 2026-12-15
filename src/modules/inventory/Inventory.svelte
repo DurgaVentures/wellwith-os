@@ -414,7 +414,7 @@
     const selected=batches.find(b=>b.id===stockTransferForm.batchId);
     const destination=stockTransferForm.destination;
     const quantity=Number(stockTransferForm.quantity);
-    const names:Record<string,string>={store:'Store Warehouse',exhibition:'Exhibition Warehouse',online:'Online Warehouse'};
+    const names:Record<string,string>={store:'Store Warehouse',exhibition:'Exhibition Warehouse',online:'Online Orders Warehouse'};
     if(!selected||!['store','exhibition','online'].includes(destination)){error='Select a valid source batch and destination warehouse.';return;}
     if(warehouseKey(selected)==='unassigned'){error='Assign this legacy batch to a warehouse before transferring it.';return;}
     if(warehouseKey(selected)===destination){error='Source and destination warehouses must be different.';return;}
@@ -828,7 +828,7 @@
   <div class="warehouse-tabs" role="tablist" aria-label="Warehouse stock">
     <button class:active={warehouseFilter==='store'} onclick={()=>warehouseFilter='store'}>Store <strong>{warehouseTotals.store.units}</strong></button>
     <button class:active={warehouseFilter==='exhibition'} onclick={()=>warehouseFilter='exhibition'}>Exhibition <strong>{warehouseTotals.exhibition.units}</strong></button>
-    <button class:active={warehouseFilter==='online'} onclick={()=>warehouseFilter='online'}>Online <strong>{warehouseTotals.online.units}</strong></button>
+    <button class:active={warehouseFilter==='online'} onclick={()=>warehouseFilter='online'} >Online Orders <strong>{warehouseTotals.online.units}</strong></button>
     <button class:active={warehouseFilter==='unassigned'} onclick={()=>warehouseFilter='unassigned'}>Unassigned <strong>{warehouseTotals.unassigned.units}</strong></button>
   </div>
   <div class="warehouse-kpis">
@@ -837,7 +837,7 @@
     <div><span>Active batch records</span><strong>{warehouseTotals[warehouseFilter].batches}</strong></div>
     <div><span>Expired units</span><strong>{warehouseTotals[warehouseFilter].expiredUnits}</strong></div>
   </div>
-  {#if warehouseFilter==='unassigned' && warehouseTotals.unassigned.units>0}<p class="message warning-message">These batches do not have a recognized warehouse assignment. Review their source records before allocating them. They are not counted as Store, Exhibition or Online stock.</p>{/if}
+  {#if warehouseFilter==='unassigned' && warehouseTotals.unassigned.units>0}<p class="message warning-message">These batches do not have a recognized warehouse assignment. Review their source records before allocating them. They are not counted as Store, Exhibition or Online Orders stock.</p>{/if}
   <div class="product-toolbar"><input class="product-search" bind:value={warehouseSearch} placeholder="Search product, SKU or batch…" /></div>
   {#if warehouseBatchRows.length===0}
     <div class="empty-state">No remaining batches are assigned to this warehouse.</div>
@@ -855,7 +855,7 @@
       <div class="inventory-form-grid">
         <label><span>Product / batch</span><input value={selectedProduct?.name??batches.find(b=>b.id===stockTransferForm.batchId)?.productName??''} disabled /></label>
         <label><span>Available in source</span><input value={String(batches.find(b=>b.id===stockTransferForm.batchId)?.remainingQty??0)} disabled /></label>
-        <label><span>Destination warehouse *</span><select bind:value={stockTransferForm.destination}><option value="store">Store Warehouse</option><option value="exhibition">Exhibition Warehouse</option><option value="online">Online Warehouse</option></select></label>
+        <label><span>Destination warehouse *</span><select bind:value={stockTransferForm.destination}><option value="store">Store Warehouse</option><option value="exhibition">Exhibition Warehouse</option><option value="online">Online Orders Warehouse</option></select></label>
         <label><span>Quantity to transfer *</span><input type="number" min="1" step="1" bind:value={stockTransferForm.quantity} /></label>
         <label><span>Transfer date *</span><input type="date" bind:value={stockTransferForm.movementDate} /></label>
         <label><span>Reason / note</span><input bind:value={stockTransferForm.note} placeholder="Optional transfer note" /></label>
@@ -866,7 +866,7 @@
   {/if}
   <div class="intelligence-section"><div class="intelligence-section-head"><div><h3>Product-wise warehouse comparison</h3><p>Available, non-expired quantities across all warehouse assignments.</p></div></div>
     {#if warehouseComparisonRows.length===0}<div class="empty-state">No remaining stock is recorded.</div>{:else}
-      <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Store</th><th>Exhibition</th><th>Online</th><th>Unassigned</th><th>Total</th></tr></thead><tbody>
+      <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Store</th><th>Exhibition</th><th>Online Orders</th><th>Unassigned</th><th>Total</th></tr></thead><tbody>
         {#each warehouseComparisonRows as row (row.id)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.store} {row.unit}</td><td>{row.exhibition} {row.unit}</td><td>{row.online} {row.unit}</td><td>{row.unassigned} {row.unit}</td><td><strong>{row.total} {row.unit}</strong></td></tr>{/each}
       </tbody></table></div>
     {/if}
