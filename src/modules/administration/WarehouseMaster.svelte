@@ -30,7 +30,7 @@
       const legacyExhibitionIds=Object.keys(locations).filter(id=>id.startsWith('exhibition_')&&id!=='exhibition');
       const existingExhibition=locations.exhibition??{};
       locations.store={...locations.store,id:'store',type:'store',name:'Store Warehouse',status:String(locations.store?.status??'active'),eventId:'',location:''};
-      locations.online={...locations.online,id:'online',type:'online',name:'Online Warehouse',status:String(locations.online?.status??'active'),eventId:'',location:''};
+      locations.online={...locations.online,id:'online',type:'online',name:'Online Orders Warehouse',status:String(locations.online?.status??'active'),eventId:'',location:''};
       locations.exhibition={...existingExhibition,id:'exhibition',type:'exhibition',name:'Exhibition Warehouse',status:String(existingExhibition.status??'active'),eventId:'',location:'Shared stock pool for all exhibition events'};
       for(const id of legacyExhibitionIds) delete locations[id];
       // Replace the dedicated warehouse master document so deleted event keys are actually removed.
@@ -39,7 +39,7 @@
       await load();
       notice=legacyExhibitionIds.length
         ? `Shared Exhibition Warehouse created. Consolidated ${legacyExhibitionIds.length} old event-specific location record(s). No stock quantities were moved or changed.`
-        : 'Store, Online and shared Exhibition warehouses are ready.';
+        : 'Store, Exhibition and Online Orders warehouses are ready.';
     } catch(e){error=e instanceof Error?e.message:'Unable to initialize standard warehouses.';}
     finally{syncing=false;}
   }
@@ -85,7 +85,7 @@
             <span class="status-chip">{row.status}</span>
           </div>
           <div class="warehouse-meta"><span class="warehouse-label">Type</span><span>{row.type.replaceAll('_',' ')}</span></div>
-          <div class="warehouse-meta"><span class="warehouse-label">Purpose</span><span>{row.id==='exhibition'?'Shared stock pool for Bangalore Exhibition, Swadeshi Mela and all future events':row.id==='store'?'Physical store stock':'Online operations stock'}</span></div>
+          <div class="warehouse-meta"><span class="warehouse-label">Purpose</span><span>{row.id==='exhibition'?'Shared stock pool for Bangalore Exhibition, Swadeshi Mela and all future events':row.id==='store'?'Physical store stock':'Stock reserved for online orders'}</span></div>
           {#if row.id!=='store'&&row.id!=='online'}
             <div class="warehouse-actions"><button class="secondary" onclick={()=>setStatus(row,row.status==='active'?'inactive':'active')} disabled={syncing}>{row.status==='active'?'Deactivate':'Activate'}</button></div>
           {/if}
