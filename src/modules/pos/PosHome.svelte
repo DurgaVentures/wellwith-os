@@ -1859,6 +1859,7 @@ authorized = true;
     if (channel === 'exhibition') {
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
+      if (!activeExhibition.id) { error = 'This exhibition must be created in Exhibition Desk before billing. Allocate stock to that event in Inventory first.'; return; }
       // Anonymous walk-in exhibition sales are valid; CRM follow-up is only for identified customers.
       if (!resolveStateCode(activeExhibition.state)) { error = 'The configured exhibition state is not recognised for GST place-of-supply. Correct it in Settings before billing.'; return; }
     }
