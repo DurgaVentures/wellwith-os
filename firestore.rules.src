@@ -2312,95 +2312,6 @@ service cloud.firestore {
             : data.updatedAt == request.time);
       }
 
-      // Cache related documents once per rule evaluation. Repeated getAfter()
-      // expressions against the same path inflate rule evaluation complexity.
-      function validEmployeeScheduleFields(schedule) {
-        return schedule.shiftName is string
-          && schedule.shiftName.size() > 0
-          && schedule.shiftName.size() <= 60
-          && schedule.startTime is string
-          && schedule.startTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
-          && schedule.endTime is string
-          && schedule.endTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
-          && schedule.startTime != schedule.endTime
-          && schedule.weeklyOffDays is list
-          && schedule.weeklyOffDays.size() <= 6
-          && schedule.weeklyOffDays.hasOnly([0,1,2,3,4,5,6])
-          && schedule.effectiveFrom is string
-          && schedule.effectiveFrom.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-          && schedule.notes is string
-          && schedule.notes.size() <= 500;
-      }
-
-      function matchesEmployeeScheduleSnapshot(snapshot, schedule) {
-        return snapshot.shiftName == schedule.shiftName
-          && snapshot.startTime == schedule.startTime
-          && snapshot.endTime == schedule.endTime
-          && snapshot.weeklyOffDays == schedule.weeklyOffDays
-          && snapshot.effectiveFrom == schedule.effectiveFrom
-          && snapshot.notes == schedule.get('notes', '');
-      }
-
-      function scheduleCreateIsValid() {
-        let employeePath = /databases/$(database)/documents/hrRecords/$(request.resource.data.employeeId);
-        let auditPath = /databases/$(database)/documents/hrRecords/$(request.resource.data.lastAuditId);
-        let employeeDoc = get(employeePath);
-        let auditDoc = getAfter(auditPath);
-        return request.resource.data.recordType == 'employeeSchedule'
-          && request.resource.data.employeeId is string
-          && recordId == 'employeeSchedule_' + request.resource.data.employeeId
-          && request.resource.data.employeeName is string
-          && validEmployeeScheduleFields(request.resource.data)
-          && request.resource.data.lastAuditId is string
-          && isCreatedByCaller()
-          && isUpdatedByCaller()
-          && request.resource.data.keys().hasOnly(['recordType','employeeId','employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','createdAt','createdBy','updatedAt','updatedBy'])
-          && employeeDoc.data.recordType == 'employee'
-          && auditDoc.data.recordType == 'employeeScheduleAudit'
-          && auditDoc.data.employeeId == request.resource.data.employeeId
-          && auditDoc.data.action == 'created'
-          && auditDoc.data.createdBy == request.auth.uid
-          && matchesEmployeeScheduleSnapshot(auditDoc.data.nextSnapshot, request.resource.data);
-      }
-
-      function scheduleAuditCreateIsValid() {
-        let schedulePath = /databases/$(database)/documents/hrRecords/$(request.resource.data.scheduleId);
-        let scheduleDoc = getAfter(schedulePath);
-        return request.resource.data.recordType == 'employeeScheduleAudit'
-          && validEmployeeIdentity()
-          && request.resource.data.action in ['created','updated']
-          && validReason(request.resource.data.reason, 8, 500)
-          && isCreatedByCaller()
-          && request.resource.data.scheduleId is string
-          && request.resource.data.scheduleId == 'employeeSchedule_' + request.resource.data.employeeId
-          && request.resource.data.keys().hasOnly(['recordType','scheduleId','employeeId','employeeName','action','reason','previousSnapshot','nextSnapshot','createdAt','createdBy'])
-          && ((request.resource.data.action == 'created' && request.resource.data.previousSnapshot == null) || (request.resource.data.action == 'updated' && request.resource.data.previousSnapshot is map))
-          && request.resource.data.nextSnapshot is map
-          && scheduleDoc.data.lastAuditId == recordId
-          && scheduleDoc.data.employeeId == request.resource.data.employeeId
-          && scheduleDoc.data.updatedBy == request.auth.uid;
-      }
-
-      function scheduleUpdateIsValid() {
-        let auditPath = /databases/$(database)/documents/hrRecords/$(request.resource.data.lastAuditId);
-        let auditDoc = getAfter(auditPath);
-        return resource.data.recordType == 'employeeSchedule'
-          && request.resource.data.recordType == 'employeeSchedule'
-          && recordId == 'employeeSchedule_' + resource.data.employeeId
-          && request.resource.data.employeeId == resource.data.employeeId
-          && getChangedKeys().hasOnly(['employeeName','shiftName','startTime','endTime','weeklyOffDays','effectiveFrom','notes','lastAuditId','updatedAt','updatedBy'])
-          && validEmployeeScheduleFields(request.resource.data)
-          && request.resource.data.lastAuditId is string
-          && request.resource.data.lastAuditId != resource.data.lastAuditId
-          && isUpdatedByCaller()
-          && auditDoc.data.recordType == 'employeeScheduleAudit'
-          && auditDoc.data.employeeId == resource.data.employeeId
-          && auditDoc.data.action == 'updated'
-          && auditDoc.data.createdBy == request.auth.uid
-          && matchesEmployeeScheduleSnapshot(auditDoc.data.previousSnapshot, resource.data)
-          && matchesEmployeeScheduleSnapshot(auditDoc.data.nextSnapshot, request.resource.data);
-      }
-
       function employeeMappingUpdateIsValid() {
         let mappingChanged = getChangedKeys().hasAny([
           'linkedAuthUid', 'linkedAuthName', 'linkedAuthEmail', 'mappingUpdatedAt', 'mappingUpdatedBy'
@@ -2603,16 +2514,6 @@ service cloud.firestore {
           (request.resource.data.recordType == 'companyHoliday'
             && validCompanyHoliday(request.resource.data, true)
             && request.resource.data.keys().hasOnly(['recordType','title','date','category','description','status','createdAt','createdBy','updatedAt','updatedBy']))
-
-          ||
-
-          // EMPLOYEE SHIFT SCHEDULE — deterministic current document, paired with immutable audit.
-          (request.resource.data.recordType == 'employeeSchedule' && scheduleCreateIsValid())
-
-          ||
-
-          // IMMUTABLE EMPLOYEE SHIFT SCHEDULE AUDIT — linked by schedule in same batch.
-          (request.resource.data.recordType == 'employeeScheduleAudit' && scheduleAuditCreateIsValid())
 
           ||
 
@@ -2821,11 +2722,6 @@ service cloud.firestore {
 
       // UPDATES
       allow update: if isOwnerOrHr() && (
-
-        // EMPLOYEE SHIFT SCHEDULE UPDATE — restricted fields and paired audit in same batch.
-        (resource.data.recordType == 'employeeSchedule' && scheduleUpdateIsValid())
-
-        ||
 
         // EMPLOYEE PROFILE
         (
