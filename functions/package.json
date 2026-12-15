@@ -12,7 +12,8 @@
     "deploy": "npm run build && firebase deploy --only functions",
     "serve": "npm run build && firebase emulators:start --only functions,auth,firestore",
     "test:claims:emulator": "node test/ensureMyRoleClaim.emulator.mjs",
-    "test:attendance:emulator": "node test/recordStaffAttendance.emulator.mjs"
+    "test:attendance:emulator": "node test/recordStaffAttendance.emulator.mjs",
+    "test:hr:emulator": "node test/manageHrRecords.emulator.mjs"
   },
   "dependencies": {
     "firebase-admin": "^13.6.0",
