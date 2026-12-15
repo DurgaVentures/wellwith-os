@@ -2,7 +2,8 @@
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { auth, db } from '../../services/firebase/client';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
-  import { addDoc, collection, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
+  import { getFunctions, httpsCallable } from 'firebase/functions';
 
   type LeaveType = 'Casual leave' | 'Sick leave' | 'Paid leave' | 'Unpaid leave' | 'Week-off swap';
   type LeaveRequest = { id:string; recordType?:string; staffUid:string; employeeId:string; employeeName:string; leaveType:LeaveType; startDate:string; endDate:string; days:number; reason:string; status:'pending'|'approved'|'rejected'; decisionNote?:string; createdAt?:any; decidedAt?:any };
@@ -55,15 +56,12 @@
     clearMessages();
     if(!db||!auth?.currentUser||!staff||saving)return;
     if(days<1){error='Choose a valid date range.';return;}
-    if(!reason.trim()||reason.trim().length<8){error='Please enter a reason of at least 8 characters.';return;}
+    if(reason.trim().length<8){error='Please enter a reason of at least 8 characters.';return;}
     if(startDate<today()){error='Leave requests cannot start in the past. Contact HR for a correction.';return;}
     saving=true;
     try{
-      await addDoc(collection(db,'hrRecords'),{
-        recordType:'leaveRequest',staffUid:staff.uid,employeeId:staff.employeeId,employeeName:staff.name,
-        leaveType,startDate,endDate,days,reason:reason.trim(),status:'pending',
-        createdBy:staff.uid,createdAt:serverTimestamp()
-      });
+      const submit=httpsCallable(getFunctions(undefined,'asia-south1'),'manageHrRecords');
+      await submit({action:'submitLeaveRequest',leaveType,startDate,endDate,reason:reason.trim()});
       reason='';startDate=today();endDate=today();notice='Leave request submitted to HR.';await load();
     }catch(e){error=e instanceof Error?e.message:'Unable to submit leave request.';}
     finally{saving=false;}
@@ -75,7 +73,8 @@
     if(decisionNote.trim().length<8){error='Add a decision note of at least 8 characters.';return;}
     saving=true;
     try{
-      await updateDoc(doc(db,'hrRecords',id),{status,decisionNote:decisionNote.trim(),decidedBy:auth.currentUser.uid,decidedAt:serverTimestamp(),updatedAt:serverTimestamp()});
+      const decideRequest=httpsCallable(getFunctions(undefined,'asia-south1'),'manageHrRecords');
+      await decideRequest({action:'decideLeaveRequest',id,status,decisionNote:decisionNote.trim()});
       decisionId='';decisionNote='';notice=status==='approved'?'Leave request approved.':'Leave request rejected.';await load();
     }catch(e){error=e instanceof Error?e.message:'Unable to update leave request.';}
     finally{saving=false;}
