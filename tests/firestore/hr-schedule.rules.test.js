@@ -61,13 +61,13 @@ beforeEach(async () => {
 });
 
 describe('HR schedule Firestore rules', () => {
-  it('allows an HR user to create a schedule and its audit atomically', async () => {
+  it('denies direct HR schedule and audit creation after migration to the callable', async () => {
     const db = testEnv.authenticatedContext(userId).firestore();
     const auditRef = doc(db, 'hrRecords', 'audit_create_01');
     const batch = writeBatch(db);
     batch.set(auditRef, audit('audit_create_01'));
     batch.set(doc(db, 'hrRecords', scheduleId), schedule('audit_create_01'));
-    await assertSucceeds(batch.commit());
+    await assertFails(batch.commit());
   });
 
   it('rejects schedule creation without the paired audit', async () => {
@@ -98,7 +98,7 @@ describe('HR schedule Firestore rules', () => {
     await assertFails(getDoc(doc(db, 'hrRecords', scheduleId)));
   });
 
-  it('allows a valid schedule update with a matching immutable audit', async () => {
+  it('denies direct schedule updates even when a matching audit is supplied', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       await setDoc(doc(db, 'hrRecords', scheduleId), {
@@ -116,7 +116,7 @@ describe('HR schedule Firestore rules', () => {
     batch.set(doc(db, 'hrRecords', 'audit_update_01'), {
       ...audit('audit_update_01', 'updated', previousSnapshot), nextSnapshot
     });
-    await assertSucceeds(batch.commit());
+    await assertFails(batch.commit());
   });
 
   it('rejects a schedule update without its paired audit', async () => {
