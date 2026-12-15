@@ -40,3 +40,6 @@ jobs:
 
       - name: Test callable role synchronization in Firebase emulators
         run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:claims:emulator"
+
+      - name: Test HR holiday and leave callables in Firebase emulators
+        run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:hr:emulator"
