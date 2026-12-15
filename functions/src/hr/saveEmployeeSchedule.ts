@@ -58,6 +58,7 @@ function validateSchedule(input: ScheduleInput) {
   if (notes.length > 500) throw new HttpsError('invalid-argument', 'Notes cannot exceed 500 characters.');
   const reason = requiredText(input.reason, 'Change reason', 8, 500);
   const employeeId = requiredText(input.employeeId, 'Employee', 1, 160);
+  if (employeeId.includes('/')) throw new HttpsError('invalid-argument', 'Invalid employee identifier.');
   return { employeeId, shiftName, startTime, endTime, weeklyOffDays, effectiveFrom, notes, reason };
 }
 
@@ -84,15 +85,13 @@ export const saveEmployeeSchedule = onCall(
     const scheduleId = `employeeSchedule_${input.employeeId}`;
     const scheduleRef = db.collection('hrRecords').doc(scheduleId);
     const auditRef = db.collection('hrRecords').doc(randomUUID());
-    const employeeSnap = await employeeRef.get();
-    if (!employeeSnap.exists || employeeSnap.data()?.recordType !== 'employee') {
-      throw new HttpsError('not-found', 'The selected employee record was not found.');
-    }
-    const employeeName = String(employeeSnap.data()?.name ?? '').trim();
-    if (!employeeName) throw new HttpsError('failed-precondition', 'The employee record has no valid name.');
-
     return db.runTransaction(async (tx) => {
-      const currentSnap = await tx.get(scheduleRef);
+      const [employeeSnap, currentSnap] = await Promise.all([tx.get(employeeRef), tx.get(scheduleRef)]);
+      if (!employeeSnap.exists || employeeSnap.data()?.recordType !== 'employee') {
+        throw new HttpsError('not-found', 'The selected employee record was not found.');
+      }
+      const employeeName = String(employeeSnap.data()?.name ?? '').trim();
+      if (!employeeName) throw new HttpsError('failed-precondition', 'The employee record has no valid name.');
       const current = currentSnap.exists ? currentSnap.data()! : null;
       if (current && (current.recordType !== 'employeeSchedule' || current.employeeId !== input.employeeId)) {
         throw new HttpsError('already-exists', 'The employee schedule record is inconsistent. Contact an administrator.');
