@@ -652,10 +652,10 @@ service cloud.firestore {
         let posSourceAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.sourceBatchId)).data;
         let posDestinationAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.destinationBatchId)).data;
         return destinationAfter.sourceTransferId == transferId
-          && sourceBefore.get('exhibitionId', '') == request.resource.data.fromExhibitionId
+          && sourceBefore.get('exhibitionId', '') == request.resource.data.get('fromExhibitionId', '')
           && sourceAfter.get('exhibitionId', '') == sourceBefore.get('exhibitionId', '')
-          && destinationAfter.exhibitionId == request.resource.data.toExhibitionId
-          && destinationAfter.exhibitionName == request.resource.data.toExhibitionName
+          && destinationAfter.exhibitionId == request.resource.data.get('toExhibitionId', '')
+          && destinationAfter.exhibitionName == request.resource.data.get('toExhibitionName', '')
           && destinationAfter.remainingQty == request.resource.data.quantity
           && sourceMovement.type == 'warehouse_transfer_out'
           && sourceMovement.batchId == request.resource.data.sourceBatchId
