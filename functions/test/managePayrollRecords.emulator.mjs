@@ -35,7 +35,7 @@ try{
  await db.collection('hrRecords').doc(employeeId).set(employee);createdDocs.push(['hrRecords',employeeId]);
  for(let day=1;day<=monthDays;day++){
   const date=`${period}-${String(day).padStart(2,'0')}`, id=`att_${employeeId}_${date.replaceAll('-','')}`;
-  await db.collection('hrRecords').doc(id).set({recordType:'attendance',employeeId,employeeCode,employeeName:employee.name,date,status:'Present',checkIn:'09:00',checkOut:'18:00'});
+  await db.collection('hrRecords').doc(id).set({recordType:'attendance',employeeId,employeeCode:employee.employeeCode,employeeName:employee.name,date,status:'Present',checkIn:'09:00',checkOut:'18:00'});
   createdDocs.push(['hrRecords',id]);
  }
  await db.collection('hrRecords').doc(reviewId).set({recordType:'attendancePeriodReview',month:period,status:'signed_off',reviewedThrough:`${period}-${String(monthDays).padStart(2,'0')}`,createdBy:preparer});
