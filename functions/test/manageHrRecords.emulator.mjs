@@ -15,6 +15,7 @@ const suffix = Date.now();
 const hrUid = `hr-manager-${suffix}`;
 const staffUid = `hr-staff-${suffix}`;
 const managerUid = `hr-nonhr-${suffix}`;
+const superUid = `hr-super-${suffix}`;
 const users = [];
 const docs = [];
 
@@ -56,9 +57,11 @@ try {
   await identity(hrUid, 'hr');
   await identity(staffUid, 'cashier', true);
   await identity(managerUid, 'manager');
+  await identity(superUid, 'super_admin');
   const hrToken = await tokenFor(hrUid);
   const staffToken = await tokenFor(staffUid);
   const managerToken = await tokenFor(managerUid);
+  const superToken = await tokenFor(superUid);
 
   await rejected(await call(null, { action: 'saveHoliday', title: 'Holiday', date: '2027-01-26', category: 'National' }), 'unauthenticated');
   await rejected(await call(staffToken, { action: 'saveHoliday', title: 'Holiday', date: '2027-01-26', category: 'National' }), 'staff holiday write');
@@ -129,7 +132,72 @@ try {
   assert.equal(correctionAudit.size, 1);
   docs.push(['hrRecords', correctionAudit.docs[0].id]);
 
-  console.log('PASS: HR callable authentication, role enforcement, holiday CRUD validation, leave identity/date validation, approval authorization and duplicate decision prevention.');
+
+  // Attendance period sign-off and reopen are server-owned atomic operations.
+  const currentParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
+  const cy = Number(currentParts.find(p => p.type === 'year')?.value);
+  const cm = Number(currentParts.find(p => p.type === 'month')?.value);
+  const prior = new Date(Date.UTC(cy, cm - 2, 1));
+  const period = `${prior.getUTCFullYear()}-${String(prior.getUTCMonth() + 1).padStart(2, '0')}`;
+  const signoff = await call(hrToken, { action: 'signoffAttendancePeriod', month: period, note: 'Monthly attendance reviewed and reconciled', attendanceCount: 12, employeeCount: 3 });
+  const signoffBody = await signoff.json();
+  assert.equal(signoff.ok, true, JSON.stringify(signoffBody));
+  const reviewId = signoffBody.result?.id;
+  assert.equal(reviewId, `attendancePeriodReview_${period}`);
+  docs.push(['hrRecords', reviewId], ['hrRecords', `attendancePeriodControl_${period}`]);
+  const control = await db.collection('hrRecords').doc(`attendancePeriodControl_${period}`).get();
+  assert.equal(control.data()?.status, 'locked');
+  assert.equal(control.data()?.currentReviewId, reviewId);
+  await rejected(await call(managerToken, { action: 'reopenAttendancePeriod', month: period, reason: 'Need to adjust records' }), 'manager period reopen');
+  const reopen = await call(hrToken, { action: 'reopenAttendancePeriod', month: period, reason: 'Verified late attendance correction' });
+  const reopenBody = await reopen.json();
+  assert.equal(reopen.ok, true, JSON.stringify(reopenBody));
+  docs.push(['hrRecords', reopenBody.result?.id]);
+  const reopenedControl = await db.collection('hrRecords').doc(`attendancePeriodControl_${period}`).get();
+  assert.equal(reopenedControl.data()?.status, 'open');
+  assert.equal(reopenedControl.data()?.revision, 2);
+  assert.equal(reopenedControl.data()?.lastReopenAuditId, reopenBody.result?.id);
+
+  // Payroll lock blocks reopening unless its linked void audit exists.
+  const period2Date = new Date(Date.UTC(cy, cm - 3, 1));
+  const period2 = `${period2Date.getUTCFullYear()}-${String(period2Date.getUTCMonth() + 1).padStart(2, '0')}`;
+  const period2Signoff = await call(hrToken, { action: 'signoffAttendancePeriod', month: period2, note: 'Attendance reviewed for payroll period' });
+  const period2Body = await period2Signoff.json();
+  assert.equal(period2Signoff.ok, true, JSON.stringify(period2Body));
+  docs.push(['hrRecords', period2Body.result?.id], ['hrRecords', `attendancePeriodControl_${period2}`], ['hrRecords', `payrollMonthLock_${period2}`]);
+  const runId = `run-test-${suffix}`;
+  await db.collection('hrRecords').doc(`payrollMonthLock_${period2}`).set({ recordType: 'payrollMonthLock', month: period2, runId });
+  await rejected(await call(hrToken, { action: 'reopenAttendancePeriod', month: period2, reason: 'Payroll lock must block this' }), 'active payroll lock blocks reopen');
+  const voidId = `payrollVoid_${runId}`;
+  await db.collection('hrRecords').doc(voidId).set({ recordType: 'payrollVoid', runId, month: period2, status: 'voided' });
+  docs.push(['hrRecords', voidId]);
+  const period2Reopen = await call(hrToken, { action: 'reopenAttendancePeriod', month: period2, reason: 'Payroll run voided and verified' });
+  const period2ReopenBody = await period2Reopen.json();
+  assert.equal(period2Reopen.ok, true, JSON.stringify(period2ReopenBody));
+  docs.push(['hrRecords', period2ReopenBody.result?.id]);
+
+  // Lunch correction is restricted to Super Admin and writes session + audit together.
+  const lunchDate = `${currentParts.find(p => p.type === 'year')?.value}-${currentParts.find(p => p.type === 'month')?.value}-${currentParts.find(p => p.type === 'day')?.value}`;
+  const lunchId = `lunch-session-${suffix}`;
+  await db.collection('staffLunchSessions').doc(lunchId).set({
+    staffUid, employeeId: `EMP-${staffUid}`, employeeName: staffUid, date: lunchDate,
+    allowanceMinutes: 60, lunchStartedAt: new Date(), lunchEndedAt: new Date(), status: 'completed', startedBy: staffUid
+  });
+  docs.push(['staffLunchSessions', lunchId]);
+  await rejected(await call(hrToken, { action: 'correctLunchSession', sessionId: lunchId, date: lunchDate, startTime: '13:00', endTime: '13:30', reason: 'Correcting lunch timestamp' }), 'HR cannot correct lunch');
+  await rejected(await call(superToken, { action: 'correctLunchSession', sessionId: lunchId, date: lunchDate, startTime: '14:00', endTime: '13:30', reason: 'Invalid end time' }), 'invalid lunch time range');
+  const lunchCorrection = await call(superToken, { action: 'correctLunchSession', sessionId: lunchId, date: lunchDate, startTime: '13:00', endTime: '13:30', reason: 'Verified by store supervisor' });
+  const lunchBody = await lunchCorrection.json();
+  assert.equal(lunchCorrection.ok, true, JSON.stringify(lunchBody));
+  const correctedLunch = await db.collection('staffLunchSessions').doc(lunchId).get();
+  assert.equal(correctedLunch.data()?.lastCorrectionId, lunchBody.result?.id);
+  assert.equal(correctedLunch.data()?.correctedBy, superUid);
+  const lunchAudit = await db.collection('staffLunchCorrections').doc(lunchBody.result?.id).get();
+  assert.equal(lunchAudit.exists, true);
+  assert.equal(lunchAudit.data()?.staffUid, staffUid);
+  docs.push(['staffLunchCorrections', lunchBody.result?.id]);
+
+  console.log('PASS: HR role enforcement, leave and correction workflows, attendance period sign-off/reopen, payroll lock protection, and Super Admin lunch correction audit.');
 } finally {
   for (const [collection, id] of docs.reverse()) await db.collection(collection).doc(id).delete().catch(() => undefined);
   for (const uid of users) await auth.deleteUser(uid).catch(() => undefined);
