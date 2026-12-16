@@ -127,6 +127,89 @@ export const manageHrRecords = onCall(
       return { id, action: status };
     }
 
+
+    if (action === 'submitAttendanceCorrection') {
+      const profileSnap = await db.collection('staffAttendanceProfiles').doc(uid).get();
+      const profile = profileSnap.data();
+      if (!profileSnap.exists || profile?.status !== 'active' || typeof profile.employeeId !== 'string' || !profile.employeeId) {
+        throw new HttpsError('failed-precondition', 'Your login is not linked to an active employee record.');
+      }
+      const correctionDate = date(data.date, 'attendance date');
+      if (correctionDate > indiaToday()) throw new HttpsError('invalid-argument', 'Attendance corrections cannot be submitted for a future date.');
+      const requestedStatus = text(data.requestedStatus, 'Attendance status', 1, 30);
+      const allowedStatuses = new Set(['Present', 'Half day', 'Paid leave', 'Unpaid leave', 'Absent', 'Weekly off', 'Holiday']);
+      if (!allowedStatuses.has(requestedStatus)) throw new HttpsError('invalid-argument', 'Choose a valid attendance status.');
+      const requestedCheckIn = typeof data.requestedCheckIn === 'string' ? data.requestedCheckIn : '';
+      const requestedCheckOut = typeof data.requestedCheckOut === 'string' ? data.requestedCheckOut : '';
+      const validTime = (value: string) => value === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+      if (!validTime(requestedCheckIn) || !validTime(requestedCheckOut)) throw new HttpsError('invalid-argument', 'Enter valid 24-hour attendance times.');
+      const reason = text(data.reason, 'Reason', 8, 500);
+      const id = `attendanceCorrectionRequest_${uid}_${correctionDate.replaceAll('-', '')}`;
+      const ref = db.collection('hrRecords').doc(id);
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (snap.exists) throw new HttpsError('already-exists', 'A request already exists for this date. Contact HR for further review.');
+        tx.create(ref, {
+          recordType: 'attendanceCorrectionRequest', staffUid: uid,
+          employeeId: profile.employeeId, employeeName: String(profile.employeeName ?? user.displayName ?? 'Staff'),
+          employeeCode: String(profile.employeeCode ?? ''), date: correctionDate,
+          requestedStatus, requestedCheckIn, requestedCheckOut, reason, status: 'pending',
+          createdBy: uid, createdAt: FieldValue.serverTimestamp()
+        });
+      });
+      return { id, action: 'submitted' };
+    }
+
+    if (action === 'decideAttendanceCorrection') {
+      if (!isHr) throw new HttpsError('permission-denied', 'Only active HR, Owner or Super Admin accounts can decide attendance corrections.');
+      const id = text(data.id, 'Correction request identifier', 1, 160);
+      if (id.includes('/')) throw new HttpsError('invalid-argument', 'Invalid correction request identifier.');
+      const status = data.status;
+      if (status !== 'approved' && status !== 'rejected') throw new HttpsError('invalid-argument', 'Choose approve or reject.');
+      const decisionNote = text(data.decisionNote, 'Decision note', 8, 500);
+      const requestRef = db.collection('hrRecords').doc(id);
+      await db.runTransaction(async (tx) => {
+        const requestSnap = await tx.get(requestRef);
+        const requestData = requestSnap.data();
+        if (!requestSnap.exists || requestData?.recordType !== 'attendanceCorrectionRequest') throw new HttpsError('not-found', 'The attendance correction request was not found.');
+        if (requestData.status !== 'pending') throw new HttpsError('failed-precondition', 'This correction request has already been decided.');
+        if (status === 'approved') {
+          const matches = await tx.get(db.collection('hrRecords')
+            .where('recordType', '==', 'attendance')
+            .where('employeeId', '==', requestData.employeeId)
+            .where('date', '==', requestData.date));
+          if (matches.size > 1) throw new HttpsError('failed-precondition', 'Multiple attendance records exist for this employee and date. Resolve the duplicate records before approval.');
+          const existing = matches.docs[0];
+          const attendanceRef = existing ? existing.ref : db.collection('hrRecords').doc();
+          const old = existing?.data();
+          const remarks = `Staff correction request approved: ${decisionNote}`;
+          const attendance = {
+            recordType: 'attendance', employeeId: requestData.employeeId,
+            employeeCode: requestData.employeeCode ?? '', employeeName: requestData.employeeName,
+            date: requestData.date, status: requestData.requestedStatus,
+            checkIn: requestData.requestedCheckIn ?? '', checkOut: requestData.requestedCheckOut ?? '',
+            remarks, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
+          };
+          if (existing) tx.update(attendanceRef, attendance);
+          else tx.create(attendanceRef, { ...attendance, createdBy: uid });
+          const auditRef = db.collection('hrRecords').doc();
+          tx.create(auditRef, {
+            recordType: 'attendanceCorrection', attendanceId: attendanceRef.id,
+            employeeId: requestData.employeeId, employeeCode: requestData.employeeCode ?? '',
+            employeeName: requestData.employeeName, date: requestData.date,
+            oldStatus: old?.status ?? 'Absent', newStatus: requestData.requestedStatus,
+            oldCheckIn: old?.checkIn ?? '', newCheckIn: requestData.requestedCheckIn ?? '',
+            oldCheckOut: old?.checkOut ?? '', newCheckOut: requestData.requestedCheckOut ?? '',
+            oldRemarks: old?.remarks ?? '', newRemarks: remarks,
+            reason: `Staff request: ${requestData.reason} | HR decision: ${decisionNote}`,
+            createdAt: FieldValue.serverTimestamp(), createdBy: uid
+          });
+        }
+        tx.update(requestRef, { status, decisionNote, decidedBy: uid, decidedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+      });
+      return { id, action: status };
+    }
+
     throw new HttpsError('invalid-argument', 'Unsupported HR operation.');
   }
 );
