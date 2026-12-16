@@ -26,6 +26,7 @@ async function rejected(response,label){
 }
 try{
  const preparerToken=await token(preparer,'hr'), approverToken=await token(approver,'owner'), staffToken=await token(staff,'cashier');
+ const paymentDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit'}).formatToParts(new Date());
  const year=Number(parts.find(p=>p.type==='year').value), month=Number(parts.find(p=>p.type==='month').value);
  const previous=new Date(Date.UTC(year,month-2,1)), period=`${previous.getUTCFullYear()}-${String(previous.getUTCMonth()+1).padStart(2,'0')}`;
@@ -60,12 +61,12 @@ try{
  await rejected(await call(approverToken,{action:'approvePayrollRun',runId,note:'Duplicate approval attempt'}),'duplicate approval');
  await rejected(await call(preparerToken,{action:'createPayrollRun',month:period,testMode:false,attendancePeriodReviewId:reviewId,deductions:{[employeeId]:500},attendanceReviewAcknowledged:true,attendanceReviewNote:'Reviewed all attendance entries'}),'duplicate payroll run');
 
- await rejected(await call(staffToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:new Date().toISOString().slice(0,10),paymentMode:'UPI',reference:'PAYROLL-TEST-001'}),'cashier salary payment');
- const paymentResponse=await call(preparerToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:new Date().toISOString().slice(0,10),paymentMode:'UPI',reference:`PAYROLL-TEST-${suffix}`,notes:'Emulator payment'});
+ await rejected(await call(staffToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:paymentDate,paymentMode:'UPI',reference:'PAYROLL-TEST-001'}),'cashier salary payment');
+ const paymentResponse=await call(preparerToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:paymentDate,paymentMode:'UPI',reference:`PAYROLL-TEST-${suffix}`,notes:'Emulator payment'});
  const paymentBody=await paymentResponse.json();assert.equal(paymentResponse.ok,true,JSON.stringify(paymentBody));
  const paymentId=paymentBody.result?.id;assert.ok(paymentId);createdDocs.push(['hrRecords',paymentId],['salaryPaymentReferences',`PAYROLLTEST${suffix}`]);
  assert.equal((await db.collection('hrRecords').doc(entryQuery.docs[0].id).get()).data().paidAmount,1000);
- await rejected(await call(preparerToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:new Date().toISOString().slice(0,10),paymentMode:'UPI',reference:`PAYROLL-TEST-${suffix}`}), 'duplicate payment reference');
+ await rejected(await call(preparerToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:paymentDate,paymentMode:'UPI',reference:`PAYROLL-TEST-${suffix}`}), 'duplicate payment reference');
  const reversalResponse=await call(preparerToken,{action:'reverseSalaryPayment',paymentId,reason:'Emulator reversal validation'});
  const reversalBody=await reversalResponse.json();assert.equal(reversalResponse.ok,true,JSON.stringify(reversalBody));
  const reversalId=`salaryPaymentReversal_${paymentId}`;createdDocs.push(['hrRecords',reversalId]);
