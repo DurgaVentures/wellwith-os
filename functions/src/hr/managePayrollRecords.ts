@@ -185,7 +185,11 @@ export const managePayrollRecords = onCall({ cors: callableCors, region: REGION,
     const normalized = reference.toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!entryId || entryId.includes('/') || entryId.length > 160) throw new HttpsError('invalid-argument', 'Select a valid payroll entry.');
     if (!Number.isFinite(amount) || amount <= 0) throw new HttpsError('invalid-argument', 'Enter a payment amount greater than zero.');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate) || paymentDate > indiaToday()) throw new HttpsError('invalid-argument', 'Enter a valid actual payment date that is not in the future.');
+    const parsedPaymentDate = new Date(`${paymentDate}T00:00:00.000Z`);
+    const validPaymentDate = /^\d{4}-\d{2}-\d{2}$/.test(paymentDate)
+      && Number.isFinite(parsedPaymentDate.getTime())
+      && parsedPaymentDate.toISOString().slice(0, 10) === paymentDate;
+    if (!validPaymentDate || paymentDate > indiaToday()) throw new HttpsError('invalid-argument', 'Enter a valid actual payment date that is not in the future.');
     if (!['Bank transfer', 'UPI', 'Cash', 'Cheque'].includes(String(paymentMode))) throw new HttpsError('invalid-argument', 'Choose a valid salary payment mode.');
     if (reference.length > 120 || notes.length > 500) throw new HttpsError('invalid-argument', 'Payment reference or notes exceed the allowed length.');
     if (paymentMode !== 'Cash' && (!reference || !normalized)) throw new HttpsError('invalid-argument', 'Enter a valid UTR, bank reference, UPI transaction ID or cheque number.');
