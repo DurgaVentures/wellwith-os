@@ -139,6 +139,7 @@ try {
   const cm = Number(currentParts.find(p => p.type === 'month')?.value);
   const prior = new Date(Date.UTC(cy, cm - 2, 1));
   const period = `${prior.getUTCFullYear()}-${String(prior.getUTCMonth() + 1).padStart(2, '0')}`;
+  await rejected(await call(hrToken, { action: 'signoffAttendancePeriod', month: '2026-13', note: 'Invalid month test' }), 'invalid attendance month');
   const signoff = await call(hrToken, { action: 'signoffAttendancePeriod', month: period, note: 'Monthly attendance reviewed and reconciled', attendanceCount: 12, employeeCount: 3 });
   const signoffBody = await signoff.json();
   assert.equal(signoff.ok, true, JSON.stringify(signoffBody));
@@ -185,6 +186,7 @@ try {
   });
   docs.push(['staffLunchSessions', lunchId]);
   await rejected(await call(hrToken, { action: 'correctLunchSession', sessionId: lunchId, date: lunchDate, startTime: '13:00', endTime: '13:30', reason: 'Correcting lunch timestamp' }), 'HR cannot correct lunch');
+  await rejected(await call(superToken, { action: 'correctLunchSession', sessionId: lunchId, date: lunchDate, startTime: '99:99', endTime: '13:30', reason: 'Invalid time format' }), 'invalid lunch time format');
   await rejected(await call(superToken, { action: 'correctLunchSession', sessionId: lunchId, date: lunchDate, startTime: '14:00', endTime: '13:30', reason: 'Invalid end time' }), 'invalid lunch time range');
   const lunchCorrection = await call(superToken, { action: 'correctLunchSession', sessionId: lunchId, date: lunchDate, startTime: '13:00', endTime: '13:30', reason: 'Verified by store supervisor' });
   const lunchBody = await lunchCorrection.json();
