@@ -96,12 +96,23 @@ export const customerStoreLogin = onCall(
       throw new HttpsError('unauthenticated', 'Mobile number or PIN is incorrect.');
     }
     if (!matchesPin(pin, credential.pinSalt, credential.pinHash)) {
-      const attempts = Number(rate?.failedAttempts ?? 0) + 1;
-      await rateRef.set({
-        failedAttempts: attempts >= 5 ? 0 : attempts,
-        lockedUntil: attempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null,
-        updatedAt: FieldValue.serverTimestamp()
+      let locked = false;
+      await db.runTransaction(async tx => {
+        const latest = (await tx.get(rateRef)).data();
+        const latestLock = latest?.lockedUntil?.toDate?.();
+        if (latestLock instanceof Date && latestLock.getTime() > Date.now()) {
+          locked = true;
+          return;
+        }
+        const attempts = Number(latest?.failedAttempts ?? 0) + 1;
+        locked = attempts >= 5;
+        tx.set(rateRef, {
+          failedAttempts: locked ? 0 : attempts,
+          lockedUntil: locked ? new Date(Date.now() + 15 * 60 * 1000) : null,
+          updatedAt: FieldValue.serverTimestamp()
+        });
       });
+      if (locked) throw new HttpsError('resource-exhausted', 'Too many attempts. Ask the store to reset your PIN.');
       throw new HttpsError('unauthenticated', 'Mobile number or PIN is incorrect.');
     }
     await rateRef.delete().catch(() => undefined);
