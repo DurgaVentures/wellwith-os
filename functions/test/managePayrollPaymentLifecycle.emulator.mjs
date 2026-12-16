@@ -46,8 +46,8 @@ try{
  let run=(await db.collection('hrRecords').doc(runId).get()).data();
  assert.equal(entry.paidAmount,250);assert.equal(entry.balanceDue,750);assert.equal(run.paidAmount,250);
  const duplicateRun=`run-duplicate-${suffix}`,duplicateEntry=`entry-duplicate-${suffix}`;
- await createRun(duplicateRun,duplicateEntry,`employee-duplicate-${suffix}`);
- await rejected(await call(hrToken,{action:'recordSalaryPayment',payrollEntryId:duplicateEntry,amount:100,paymentDate:'2026-12-16',paymentMode:'UPI',reference:`UTR-${suffix}',notes:''}),'duplicate transaction reference');
+ await createRun(duplicateRun,duplicateEntry,`employee-duplicate-${suffix}`,{month:'2026-10'});
+ await rejected(await call(hrToken,{action:'recordSalaryPayment',payrollEntryId:duplicateEntry,amount:100,paymentDate:'2026-12-16',paymentMode:'UPI',reference:`UTR-${suffix}`,notes:''}),'duplicate transaction reference');
  const reverse=await call(hrToken,{action:'reverseSalaryPayment',paymentId,reason:'Incorrect UPI payment recorded'});
  const reverseBody=await reverse.json();assert.equal(reverse.ok,true,JSON.stringify(reverseBody));
  const reversalId=`salaryPaymentReversal_${paymentId}`;remember('hrRecords',reversalId);
@@ -61,10 +61,10 @@ try{
  assert.equal(lock.lastVoidRecordId,`payrollVoid_${runId}`);
  await rejected(await call(hrToken,{action:'recordSalaryPayment',payrollEntryId:entryId,amount:100,paymentDate:'2026-12-16',paymentMode:'Cash',reference:'',notes:''}),'payment after void');
  const paidRun=`run-paid-${suffix}`,paidEntry=`entry-paid-${suffix}`;
- await createRun(paidRun,paidEntry,`employee-paid-${suffix}`,{paid:100});
+ await createRun(paidRun,paidEntry,`employee-paid-${suffix}`,{paid:100,month:'2026-09'});
  await rejected(await call(hrToken,{action:'voidPayrollRun',runId:paidRun,reason:'Try voiding a paid run'}),'void run with existing payment');
  const testRun=`run-test-${suffix}`,testEntry=`entry-test-${suffix}`;
- await createRun(testRun,testEntry,`employee-test-${suffix}`,{testMode:true});
+ await createRun(testRun,testEntry,`employee-test-${suffix}`,{testMode:true,month:'2026-08'});
  await rejected(await call(hrToken,{action:'recordSalaryPayment',payrollEntryId:testEntry,amount:100,paymentDate:'2026-12-16',paymentMode:'Cash',reference:'',notes:''}),'test payroll payment');
  console.log('PASS: payment recording, duplicate-reference protection, overpayment checks, reversal audit, payroll voiding, and role/test-mode restrictions');
 }catch(error){console.error(error);process.exitCode=1;}
