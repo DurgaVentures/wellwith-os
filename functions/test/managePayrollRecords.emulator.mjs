@@ -59,7 +59,25 @@ try{
  assert.equal((await db.collection('hrRecords').doc(runId).get()).data().status,'processed_unpaid');
  await rejected(await call(approverToken,{action:'approvePayrollRun',runId,note:'Duplicate approval attempt'}),'duplicate approval');
  await rejected(await call(preparerToken,{action:'createPayrollRun',month:period,testMode:false,attendancePeriodReviewId:reviewId,deductions:{[employeeId]:500},attendanceReviewAcknowledged:true,attendanceReviewNote:'Reviewed all attendance entries'}),'duplicate payroll run');
- console.log('PASS: payroll creation, server-side calculation, role checks, attendance lock, and independent approval');
+
+ await rejected(await call(staffToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:new Date().toISOString().slice(0,10),paymentMode:'UPI',reference:'PAYROLL-TEST-001'}),'cashier salary payment');
+ const paymentResponse=await call(preparerToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:new Date().toISOString().slice(0,10),paymentMode:'UPI',reference:`PAYROLL-TEST-${suffix}`,notes:'Emulator payment'});
+ const paymentBody=await paymentResponse.json();assert.equal(paymentResponse.ok,true,JSON.stringify(paymentBody));
+ const paymentId=paymentBody.result?.id;assert.ok(paymentId);createdDocs.push(['hrRecords',paymentId],['salaryPaymentReferences',`PAYROLLTEST${suffix}`]);
+ assert.equal((await db.collection('hrRecords').doc(entryQuery.docs[0].id).get()).data().paidAmount,1000);
+ await rejected(await call(preparerToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:new Date().toISOString().slice(0,10),paymentMode:'UPI',reference:`PAYROLL-TEST-${suffix}`}), 'duplicate payment reference');
+ const reversalResponse=await call(preparerToken,{action:'reverseSalaryPayment',paymentId,reason:'Emulator reversal validation'});
+ const reversalBody=await reversalResponse.json();assert.equal(reversalResponse.ok,true,JSON.stringify(reversalBody));
+ const reversalId=`salaryPaymentReversal_${paymentId}`;createdDocs.push(['hrRecords',reversalId]);
+ assert.equal((await db.collection('hrRecords').doc(entryQuery.docs[0].id).get()).data().paidAmount,0);
+ await rejected(await call(preparerToken,{action:'reverseSalaryPayment',paymentId,reason:'Duplicate reversal attempt'}),'duplicate payment reversal');
+ await rejected(await call(staffToken,{action:'voidPayrollRun',runId,reason:'Unauthorised void attempt'}),'cashier payroll void');
+ const voidResponse=await call(preparerToken,{action:'voidPayrollRun',runId,reason:'Emulator void after full payment reversal'});
+ const voidBody=await voidResponse.json();assert.equal(voidResponse.ok,true,JSON.stringify(voidBody));
+ const voidId=`payrollVoid_${runId}`;createdDocs.push(['hrRecords',voidId]);
+ assert.equal((await db.collection('hrRecords').doc(voidId).get()).data().status,'voided');
+ await rejected(await call(preparerToken,{action:'voidPayrollRun',runId,reason:'Duplicate void attempt'}),'duplicate payroll void');
+ console.log('PASS: payroll creation/approval, payment recording, duplicate-reference protection, payment reversal, void-after-reversal, and role checks');
 }catch(error){console.error(error);process.exitCode=1;}
 finally{
  for(const [collection,id] of createdDocs){try{await db.collection(collection).doc(id).delete();}catch{}}
