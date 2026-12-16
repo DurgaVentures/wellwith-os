@@ -134,7 +134,7 @@ try {
 
 
   // Attendance period sign-off and reopen are server-owned atomic operations.
-  const currentParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
+  const currentParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
   const cy = Number(currentParts.find(p => p.type === 'year')?.value);
   const cm = Number(currentParts.find(p => p.type === 'month')?.value);
   const prior = new Date(Date.UTC(cy, cm - 2, 1));
