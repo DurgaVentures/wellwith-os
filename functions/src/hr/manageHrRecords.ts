@@ -210,6 +210,155 @@ export const manageHrRecords = onCall(
       return { id, action: status };
     }
 
+
+    if (action === 'signoffAttendancePeriod' || action === 'reopenAttendancePeriod') {
+      if (!isHr) throw new HttpsError('permission-denied', 'Only active HR, Owner or Super Admin accounts can manage attendance period sign-off.');
+      const month = text(data.month, 'Attendance month', 7, 7);
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new HttpsError('invalid-argument', 'Choose a valid attendance month.');
+      const [year, monthNumber] = month.split('-').map(Number);
+      const monthLastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+      const lastDate = `${month}-${String(monthLastDay).padStart(2, '0')}`;
+      const today = indiaToday();
+      const currentMonth = today.slice(0, 7);
+      if (month > currentMonth) throw new HttpsError('failed-precondition', 'A future attendance period cannot be changed.');
+      const controlRef = db.collection('hrRecords').doc(`attendancePeriodControl_${month}`);
+      if (action === 'signoffAttendancePeriod') {
+        const note = text(data.note, 'Review note', 8, 500);
+        const reviewedThrough = month === currentMonth ? today : lastDate;
+        if (month === currentMonth && today !== lastDate) throw new HttpsError('failed-precondition', `Final sign-off is available only on the last day of the month (${lastDate}).`);
+        const reviewCollection = db.collection('hrRecords');
+        const pendingQuery = db.collection('hrRecords').where('recordType', '==', 'attendanceCorrectionRequest');
+        const openLunchQuery = db.collection('staffLunchSessions').where('date', '>=', `${month}-01`).where('date', '<=', lastDate);
+        const legacyQuery = db.collection('hrRecords').where('recordType', '==', 'attendancePeriodReview').limit(500);
+        let reviewId = '';
+        await db.runTransaction(async (tx) => {
+          const [controlSnap, pendingSnap, lunchSnap, legacySnap] = await Promise.all([
+            tx.get(controlRef), tx.get(pendingQuery), tx.get(openLunchQuery), tx.get(legacyQuery)
+          ]);
+          const control = controlSnap.data();
+          if (controlSnap.exists && control?.status === 'locked') throw new HttpsError('failed-precondition', 'This period is already locked. Reopen it before signing off again.');
+          const pendingCount = pendingSnap.docs.filter((doc) => doc.data().status === 'pending' && typeof doc.data().date === 'string' && doc.data().date >= `${month}-01` && doc.data().date <= lastDate).length;
+          const openLunchCount = lunchSnap.docs.filter((doc) => doc.data().status === 'on_break').length;
+          const hasLegacyReview = legacySnap.docs.some((doc) => doc.data().month === month);
+          if (pendingCount) throw new HttpsError('failed-precondition', 'Resolve all pending staff correction requests before sign-off.');
+          if (openLunchCount) throw new HttpsError('failed-precondition', 'Resolve all open lunch sessions before sign-off.');
+          const revision: number = controlSnap.exists ? Number(control?.revision ?? 1) : 1;
+          const id: string = revision === 1 ? `attendancePeriodReview_${month}` : `attendancePeriodReview_${month}_r${revision}`;
+          const reviewRef = reviewCollection.doc(id);
+          const existingReview = await tx.get(reviewRef);
+          reviewId = id;
+          if (!controlSnap.exists && hasLegacyReview) throw new HttpsError('failed-precondition', 'A legacy sign-off exists. Reopen it through the controlled workflow first.');
+          if (existingReview.exists) throw new HttpsError('already-exists', 'This sign-off revision already exists. Refresh the period and retry.');
+          const metric = (key: string) => {
+            const value = Number(data[key] ?? 0);
+            if (!Number.isInteger(value) || value < 0 || value > 100000) throw new HttpsError('invalid-argument', `Invalid review metric: ${key}.`);
+            return value;
+          };
+          const now = FieldValue.serverTimestamp();
+          tx.create(reviewRef, {
+            recordType: 'attendancePeriodReview', month, revision, reviewedThrough, status: 'signed_off',
+            reviewedBy: uid, note, attendanceCount: metric('attendanceCount'), missingPunchCount: metric('missingPunchCount'),
+            missingAttendanceCount: metric('missingAttendanceCount'), unpaidLeaveCount: metric('unpaidLeaveCount'),
+            openLunchCount, overAllowanceCount: metric('overAllowanceCount'),
+            pendingCorrectionCount: pendingCount, employeeCount: metric('employeeCount'),
+            createdAt: now, createdBy: uid
+          });
+          const controlPayload = {
+            recordType: 'attendancePeriodControl', month, status: 'locked', revision, currentReviewId: id,
+            lockedBy: uid, lockedAt: now, updatedBy: uid, updatedAt: now,
+            ...(!controlSnap.exists ? { createdBy: uid } : {})
+          };
+          tx.set(controlRef, controlPayload, { merge: true });
+        });
+        return { id: reviewId, action: 'signed_off' };
+      }
+
+      const reason = text(data.reason, 'Reopen reason', 8, 500);
+      const payrollLockRef = db.collection('hrRecords').doc(`payrollMonthLock_${month}`);
+      const legacyQuery = db.collection('hrRecords').where('recordType', '==', 'attendancePeriodReview').limit(500);
+      const auditRef = db.collection('hrRecords').doc();
+      await db.runTransaction(async (tx) => {
+        const [controlSnap, payrollLockSnap, legacySnap] = await Promise.all([tx.get(controlRef), tx.get(payrollLockRef), tx.get(legacyQuery)]);
+        const control = controlSnap.data();
+        const legacyReview = legacySnap.docs.find((doc) => doc.data().month === month);
+        const previousReviewId = controlSnap.exists ? String(control?.currentReviewId ?? '') : String(legacyReview?.id ?? '');
+        const previousRevision = controlSnap.exists ? Number(control?.revision ?? 1) : 1;
+        const locked = (controlSnap.exists && control?.status === 'locked') || (!controlSnap.exists && !!previousReviewId);
+        if (!locked || !previousReviewId) throw new HttpsError('failed-precondition', 'Only a signed-off period can be reopened.');
+        if (payrollLockSnap.exists) {
+          const lock = payrollLockSnap.data()!;
+          const runId = String(lock.runId ?? '');
+          const voidId = String(lock.lastVoidRecordId ?? `payrollVoid_${runId}`);
+          const voidSnap = runId ? await tx.get(db.collection('hrRecords').doc(voidId)) : null;
+          const voided = !!voidSnap?.exists && voidSnap.data()?.recordType === 'payrollVoid' && voidSnap.data()?.runId === runId;
+          if (!voided) throw new HttpsError('failed-precondition', 'An active payroll run exists for this month. Void it before reopening attendance.');
+        }
+        const now = FieldValue.serverTimestamp();
+        tx.create(auditRef, {
+          recordType: 'attendancePeriodReopen', month, controlId: controlRef.id, previousReviewId,
+          previousRevision, newRevision: previousRevision + 1, reason, reopenedBy: uid,
+          reopenedAt: now, createdAt: now, createdBy: uid
+        });
+        const controlUpdate = {
+          recordType: 'attendancePeriodControl', month, status: 'open', revision: previousRevision + 1,
+          currentReviewId: previousReviewId, lastReopenAuditId: auditRef.id, reopenReason: reason,
+          reopenedBy: uid, reopenedAt: now, updatedBy: uid, updatedAt: now,
+          ...(!controlSnap.exists ? { createdBy: uid } : {})
+        };
+        tx.set(controlRef, controlUpdate, { merge: true });
+      });
+      return { id: auditRef.id, action: 'reopened' };
+    }
+
+    if (action === 'correctLunchSession') {
+      if (role !== 'super_admin') throw new HttpsError('permission-denied', 'Only an active Super Admin can correct lunch sessions.');
+      const sessionId = text(data.sessionId, 'Lunch session identifier', 1, 160);
+      if (sessionId.includes('/')) throw new HttpsError('invalid-argument', 'Invalid lunch session identifier.');
+      const dateValue = date(data.date, 'lunch date');
+      const start = text(data.startTime, 'Lunch start time', 5, 5);
+      const end = typeof data.endTime === 'string' ? data.endTime.trim() : '';
+      const validTime = (v: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+      if (!validTime(start) || (end !== '' && !validTime(end))) throw new HttpsError('invalid-argument', 'Enter valid 24-hour lunch times.');
+      if (end && end < start) throw new HttpsError('invalid-argument', 'Lunch end time cannot be earlier than start time.');
+      const reason = text(data.reason, 'Correction reason', 1, 500);
+      if (data.date !== dateValue) throw new HttpsError('invalid-argument', 'Invalid lunch date.');
+      const toIndiaTimestamp = (time: string) => {
+        const [y, m, d] = dateValue.split('-').map(Number);
+        const [h, minute] = time.split(':').map(Number);
+        const instant = Date.UTC(y, m - 1, d, h - 5, minute - 30);
+        return new Date(instant);
+      };
+      const sessionRef = db.collection('staffLunchSessions').doc(sessionId);
+      const correctionRef = db.collection('staffLunchCorrections').doc();
+      await db.runTransaction(async (tx) => {
+        const sessionSnap = await tx.get(sessionRef);
+        if (!sessionSnap.exists) throw new HttpsError('not-found', 'The lunch session was not found.');
+        const session = sessionSnap.data()!;
+        if (session.date !== dateValue || typeof session.staffUid !== 'string' || !session.staffUid ||
+            typeof session.employeeId !== 'string' || !session.employeeId || typeof session.employeeName !== 'string') {
+          throw new HttpsError('failed-precondition', 'The lunch session identity or date is incomplete. Refresh the record before correcting it.');
+        }
+        if (session.status !== 'on_break' && session.status !== 'completed') throw new HttpsError('failed-precondition', 'This lunch session has an unsupported status.');
+        if (session.status === 'completed' && !end) throw new HttpsError('invalid-argument', 'A completed lunch record must have an end time.');
+        const startDate = toIndiaTimestamp(start);
+        const endDate = end ? toIndiaTimestamp(end) : null;
+        const oldStart = session.lunchStartedAt ?? null;
+        const oldEnd = session.lunchEndedAt ?? null;
+        const now = FieldValue.serverTimestamp();
+        tx.create(correctionRef, {
+          sessionId, staffUid: session.staffUid, employeeId: session.employeeId, employeeName: session.employeeName,
+          date: dateValue, oldLunchStartedAt: oldStart, oldLunchEndedAt: oldEnd,
+          newLunchStartedAt: startDate, newLunchEndedAt: endDate, reason,
+          correctedBy: uid, createdAt: now
+        });
+        tx.update(sessionRef, {
+          lunchStartedAt: startDate, lunchEndedAt: endDate, status: endDate ? 'completed' : 'on_break',
+          lastCorrectionId: correctionRef.id, correctedAt: now, correctedBy: uid
+        });
+      });
+      return { id: correctionRef.id, action: 'corrected' };
+    }
+
     throw new HttpsError('invalid-argument', 'Unsupported HR operation.');
   }
 );

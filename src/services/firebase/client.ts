@@ -1,6 +1,7 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, type Auth } from 'firebase/auth';
 import { getFirestore, connectFirestoreEmulator, type Firestore } from 'firebase/firestore';
+import { getFunctions, type Functions } from 'firebase/functions';
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -15,11 +16,13 @@ const hasConfig = Boolean(config.apiKey && config.authDomain && config.projectId
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
+let functions: Functions | null = null;
 
 if (hasConfig) {
   app = getApps().length ? getApps()[0] : initializeApp(config);
   auth = getAuth(app);
   db = getFirestore(app);
+  functions = getFunctions(app, 'asia-south1');
 
   // Development must use the local emulators when explicitly enabled.
   // Production builds never connect to emulator endpoints.
@@ -33,4 +36,4 @@ if (hasConfig) {
   }
 }
 
-export { app, auth, db, hasConfig };
+export { app, auth, db, functions, hasConfig };
