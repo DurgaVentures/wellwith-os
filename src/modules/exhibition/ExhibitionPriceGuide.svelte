@@ -65,7 +65,7 @@
           unit: String(value.unit ?? 'pcs'),
           mrp: Number(value.retailPrice ?? 0),
           cost: Number(value.purchaseCost ?? 0),
-          status: value.status === 'inactive' ? 'inactive' : 'active'
+          status: value.status === 'inactive' ? 'inactive' as const : 'active' as const
         };
       }).sort((a, b) => a.name.localeCompare(b.name));
     } catch (cause) {
