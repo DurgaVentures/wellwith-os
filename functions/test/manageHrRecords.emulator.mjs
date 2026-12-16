@@ -107,7 +107,9 @@ try {
   await rejected(await call(hrToken, { action: 'decideLeaveRequest', id: leaveId, status: 'rejected', decisionNote: 'Second decision' }), 'duplicate leave decision');
 
 
-  const correctionDate = tomorrow;
+  const indiaParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const indiaPart = (type) => indiaParts.find((part) => part.type === type)?.value ?? '';
+  const correctionDate = `${indiaPart('year')}-${indiaPart('month')}-${indiaPart('day')}`;
   await rejected(await call(managerToken, { action: 'submitAttendanceCorrection', date: correctionDate, requestedStatus: 'Present', requestedCheckIn: '09:00', requestedCheckOut: '18:00', reason: 'Forgot to punch in and out' }), 'unlinked correction profile');
   const correction = await call(staffToken, { action: 'submitAttendanceCorrection', date: correctionDate, requestedStatus: 'Present', requestedCheckIn: '09:00', requestedCheckOut: '18:00', reason: 'Forgot to punch in and out' });
   const correctionBody = await correction.json();
