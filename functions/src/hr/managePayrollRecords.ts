@@ -168,7 +168,7 @@ export const managePayrollRecords = onCall({ cors: callableCors, region: REGION,
         totalGross: Number(stored.totalGross ?? 0), totalDeductions: Number(stored.totalDeductions ?? 0),
         totalNet: Number(stored.totalNet ?? 0), createdAt: FieldValue.serverTimestamp(), createdBy: uid
       });
-      if (lock.exists() && lock.data()?.runId === runId) {
+      if (lock.exists && lock.data()?.runId === runId) {
         tx.update(monthLockRef, { lastVoidRecordId: voidId, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
       }
     });
