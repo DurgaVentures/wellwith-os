@@ -38,7 +38,7 @@
     error='';notice='';
     if(!functions||!auth?.currentUser||!authorised||!selected||saving) return;
     if(!reason.trim()) { error='Enter a correction reason for the audit trail.';return; }
-    if(!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(startTime)|| (endTime&&!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(endTime))) { error='Enter valid 24-hour times.';return; }
+    if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)|| (endTime&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime))) { error='Enter valid 24-hour times.';return; }
     if(selected.status==='completed'&&!endTime) { error='A completed lunch record must have an end time.';return; }
     if(endTime&&endTime<startTime) { error='End time cannot be earlier than start time.';return; }
     const sessionId=selected.id;
