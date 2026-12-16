@@ -62,6 +62,7 @@ try{
  await rejected(await call(preparerToken,{action:'createPayrollRun',month:period,testMode:false,attendancePeriodReviewId:reviewId,deductions:{[employeeId]:500},attendanceReviewAcknowledged:true,attendanceReviewNote:'Reviewed all attendance entries'}),'duplicate payroll run');
 
  await rejected(await call(staffToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:paymentDate,paymentMode:'UPI',reference:'PAYROLL-TEST-001'}),'cashier salary payment');
+ await rejected(await call(preparerToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:'2026-02-30',paymentMode:'UPI',reference:`INVALID-DATE-${suffix}`}),'impossible calendar payment date');
  const paymentResponse=await call(preparerToken,{action:'recordSalaryPayment',payrollEntryId:entryQuery.docs[0].id,amount:1000,paymentDate:paymentDate,paymentMode:'UPI',reference:`PAYROLL-TEST-${suffix}`,notes:'Emulator payment'});
  const paymentBody=await paymentResponse.json();assert.equal(paymentResponse.ok,true,JSON.stringify(paymentBody));
  const paymentId=paymentBody.result?.id;assert.ok(paymentId);createdDocs.push(['hrRecords',paymentId],['salaryPaymentReferences',`PAYROLLTEST${suffix}`]);
