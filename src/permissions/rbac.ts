@@ -17,7 +17,7 @@ export type AppRole =
   | 'telecaller';
 
 export type ModuleKey =
-  | 'dashboard' | 'pos' | 'sales' | 'exhibitionAnalytics' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
+  | 'dashboard' | 'pos' | 'sales' | 'exhibitionPriceGuide' | 'exhibitionAnalytics' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
   | 'productCategories' | 'customerLedger' | 'supplierMaster' | 'supplierLedger' | 'returns' | 'products' | 'crm' | 'books'
   | 'inventory' | 'fulfilment' | 'purchases' | 'purchaseOrders' | 'salesReturns' | 'expenses' | 'expensesMaster' | 'hr'
   | 'marketing' | 'reports' | 'settings' | 'admin' | 'exhibition' | 'wallet' | 'staffAttendance' | 'leaveRequests' | 'lunchAdmin' | 'attendanceCorrections' | 'attendancePeriodReview' | 'shiftSchedules' | 'shiftAttendanceReview' | 'payslips' | 'holidayCalendar' | 'announcements';
@@ -49,7 +49,7 @@ export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
 };
 
 const allBusinessModules: ModuleKey[] = [
-  'dashboard', 'staffAttendance', 'payslips', 'leaveRequests', 'holidayCalendar', 'announcements', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+  'dashboard', 'exhibitionPriceGuide', 'staffAttendance', 'payslips', 'leaveRequests', 'holidayCalendar', 'announcements', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
   'customerLedger', 'supplierMaster', 'supplierLedger', 'crm', 'products', 'productCategories', 'inventory',
   'purchases', 'purchaseOrders', 'returns', 'fulfilment', 'books', 'gstReports', 'expenses', 'expensesMaster', 'hr',
   'marketing', 'reports', 'settings', 'exhibition'
@@ -59,11 +59,11 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
   super_admin: [...allBusinessModules, 'admin', 'wallet', 'payslips', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
   owner: [...allBusinessModules, 'wallet', 'payslips', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
   manager: [
-    'dashboard', 'staffAttendance', 'payslips', 'leaveRequests', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+    'dashboard', 'exhibitionPriceGuide', 'staffAttendance', 'payslips', 'leaveRequests', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
     'customerLedger', 'products', 'productCategories', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
     'fulfilment', 'expenses', 'expensesMaster', 'marketing', 'reports', 'crm', 'exhibition', 'wallet', 'holidayCalendar', 'announcements'
   ],
-  cashier: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet', 'holidayCalendar', 'announcements'],
+  cashier: ['payslips', 'dashboard', 'exhibitionPriceGuide', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet', 'holidayCalendar', 'announcements'],
   inventory_manager: ['payslips', 
     'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'exhibitionAnalytics', 'products', 'productCategories', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet', 'holidayCalendar', 'announcements'
   ],
