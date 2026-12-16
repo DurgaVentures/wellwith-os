@@ -159,10 +159,17 @@ export const changeCustomerStorePin = onCall(
 );
 
 
-function requireCustomer(request: any): string {
+async function requireCustomer(request: any): Promise<string> {
   const claims = request.auth?.token as Record<string, unknown> | undefined;
   if (!request.auth?.uid || claims?.[CUSTOMER_CLAIM] !== true || typeof claims.customerId !== 'string') {
     throw new HttpsError('permission-denied', 'A customer store session is required.');
+  }
+  const credential = await getFirestore().collection('customerStoreCredentials').doc(claims.customerId).get();
+  if (!credential.exists || credential.data()?.enabled !== true) {
+    throw new HttpsError('permission-denied', 'Customer store access is disabled.');
+  }
+  if (credential.data()?.mustChangePin === true) {
+    throw new HttpsError('failed-precondition', 'Change your temporary PIN before continuing.');
   }
   return claims.customerId;
 }
@@ -170,7 +177,7 @@ function requireCustomer(request: any): string {
 export const getCustomerStoreData = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   async request => {
-    const customerId = requireCustomer(request);
+    const customerId = await requireCustomer(request);
     const db = getFirestore();
     const [customerSnap, productsSnap, salesSnap] = await Promise.all([
       db.collection('customers').doc(customerId).get(),
