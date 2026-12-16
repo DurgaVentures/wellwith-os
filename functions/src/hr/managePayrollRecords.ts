@@ -146,8 +146,6 @@ export const managePayrollRecords = onCall({ cors: callableCors, region: REGION,
     const runData = runSnap.data()!;
     const entryQuery = await db.collection('hrRecords').where('recordType', '==', 'payrollEntry').where('runId', '==', runId).get();
     if (!entryQuery.size) throw new HttpsError('failed-precondition', 'No payroll entry snapshots were found. The run cannot be safely voided.');
-    const paymentQuery = await db.collection('hrRecords').where('recordType', '==', 'salaryPayment').where('runId', '==', runId).limit(1).get();
-    if (!paymentQuery.empty || Number(runData.salaryPaymentCount ?? 0) > 0) throw new HttpsError('failed-precondition', 'This payroll run has salary payment history. Reconcile it before voiding.');
     const monthLockRef = db.collection('hrRecords').doc(`payrollMonthLock_${String(runData.month ?? '')}`);
     await db.runTransaction(async tx => {
       const [currentRun, currentVoid, lock, ...entries] = await Promise.all([
@@ -159,7 +157,7 @@ export const managePayrollRecords = onCall({ cors: callableCors, region: REGION,
       }
       if (currentVoid.exists) throw new HttpsError('already-exists', 'This payroll run is already voided.');
       const stored = currentRun.data()!;
-      if (Number(stored.paidAmount ?? 0) > 0.009 || Number(stored.salaryPaymentCount ?? 0) > 0) throw new HttpsError('failed-precondition', 'This payroll run has recorded salary disbursements and cannot be voided.');
+      if (Number(stored.paidAmount ?? 0) > 0.009) throw new HttpsError('failed-precondition', 'This payroll run has recorded salary disbursements and cannot be voided.');
       if (entries.some(s => !s.exists || s.data()?.recordType !== 'payrollEntry' || Number(s.data()?.paidAmount ?? 0) > 0.009)) {
         throw new HttpsError('failed-precondition', 'A payroll entry is missing or has a recorded salary payment.');
       }
@@ -220,7 +218,7 @@ export const managePayrollRecords = onCall({ cors: callableCors, region: REGION,
       const nextPaid = round(oldPaid + amount), nextDue = round(Math.max(0, netPayable - nextPaid));
       const nextRunPaid = round(oldRunPaid + amount), nextRunDue = round(Math.max(0, runNet - nextRunPaid));
       tx.update(entryRef, { paidAmount: nextPaid, balanceDue: nextDue, paymentStatus: nextDue <= 0.009 ? 'paid' : 'partial', lastPaymentId: paymentRef.id, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
-      tx.update(runRef, { paidAmount: nextRunPaid, balanceDue: nextRunDue, paymentStatus: nextRunDue <= 0.009 ? 'paid' : 'partial', lastSalaryPaymentId: paymentRef.id, salaryPaymentCount: Number(run.salaryPaymentCount ?? 0) + 1, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
+      tx.update(runRef, { paidAmount: nextRunPaid, balanceDue: nextRunDue, paymentStatus: nextRunDue <= 0.009 ? 'paid' : 'partial', lastSalaryPaymentId: paymentRef.id, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
       tx.create(paymentRef, {
         recordType: 'salaryPayment', payrollEntryId: entryId, runId: String(entry.runId), runNo: String(entry.runNo ?? ''),
         month: String(entry.month ?? ''), employeeId: String(entry.employeeId ?? ''), employeeCode: String(entry.employeeCode ?? ''),
