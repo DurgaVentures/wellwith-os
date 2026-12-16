@@ -141,7 +141,7 @@ export const manageHrRecords = onCall(
       if (!allowedStatuses.has(requestedStatus)) throw new HttpsError('invalid-argument', 'Choose a valid attendance status.');
       const requestedCheckIn = typeof data.requestedCheckIn === 'string' ? data.requestedCheckIn : '';
       const requestedCheckOut = typeof data.requestedCheckOut === 'string' ? data.requestedCheckOut : '';
-      const validTime = (value: string) => value === '' || /^([01]\\d|2[0-3]):[0-5]\\d$/.test(value);
+      const validTime = (value: string) => value === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
       if (!validTime(requestedCheckIn) || !validTime(requestedCheckOut)) throw new HttpsError('invalid-argument', 'Enter valid 24-hour attendance times.');
       const reason = text(data.reason, 'Reason', 8, 500);
       const id = `attendanceCorrectionRequest_${uid}_${correctionDate.replaceAll('-', '')}`;
