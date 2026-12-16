@@ -8,17 +8,16 @@ const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'cashier']);
 const CUSTOMER_CLAIM = 'wellwithCustomer';
-type Payload = Record<string, unknown>;
 
 function normalizeMobile(value: unknown): string {
   if (typeof value !== 'string') throw new HttpsError('invalid-argument', 'Enter the registered mobile number.');
-  const digits = value.replace(/\\D/g, '');
+  const digits = value.replace(/\D/g, '');
   const mobile = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits;
-  if (!/^\\d{10}$/.test(mobile)) throw new HttpsError('invalid-argument', 'Enter a valid 10-digit Indian mobile number.');
+  if (!/^\d{10}$/.test(mobile)) throw new HttpsError('invalid-argument', 'Enter a valid 10-digit Indian mobile number.');
   return mobile;
 }
 function pinValue(value: unknown): string {
-  if (typeof value !== 'string' || !/^\\d{4}$/.test(value)) throw new HttpsError('invalid-argument', 'PIN must contain exactly 4 digits.');
+  if (typeof value !== 'string' || !/^\d{4}$/.test(value)) throw new HttpsError('invalid-argument', 'PIN must contain exactly 4 digits.');
   return value;
 }
 function hashPin(pin: string, salt: string): string {
@@ -123,12 +122,8 @@ export const customerStoreLogin = onCall(
     }
     const auth = getAuth();
     const customerUid = `customer_${customerId}`;
-    let user;
-    try {
-      user = await auth.getUser(customerUid);
-    } catch {
-      user = await auth.createUser({ uid: customerUid, displayName: String(customerSnap.data()?.name ?? 'WELLWITH Customer') });
-    }
+    try { await auth.getUser(customerUid); }
+    catch { await auth.createUser({ uid: customerUid, displayName: String(customerSnap.data()?.name ?? 'WELLWITH Customer') }); }
     await auth.setCustomUserClaims(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
     const customToken = await auth.createCustomToken(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
     return { customToken, mustChangePin: credential.mustChangePin === true };
@@ -160,5 +155,108 @@ export const changeCustomerStorePin = onCall(
       failedAttempts: 0, lockedUntil: null, updatedAt: FieldValue.serverTimestamp()
     });
     return { changed: true };
+  }
+);
+
+
+function requireCustomer(request: any): string {
+  const claims = request.auth?.token as Record<string, unknown> | undefined;
+  if (!request.auth?.uid || claims?.[CUSTOMER_CLAIM] !== true || typeof claims.customerId !== 'string') {
+    throw new HttpsError('permission-denied', 'A customer store session is required.');
+  }
+  return claims.customerId;
+}
+
+export const getCustomerStoreData = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const customerId = requireCustomer(request);
+    const db = getFirestore();
+    const [customerSnap, productsSnap, salesSnap] = await Promise.all([
+      db.collection('customers').doc(customerId).get(),
+      db.collection('products').where('status', '==', 'active').get(),
+      db.collection('sales').where('customerId', '==', customerId).limit(20).get()
+    ]);
+    if (!customerSnap.exists || customerSnap.data()?.status === 'inactive') {
+      throw new HttpsError('permission-denied', 'Customer account is inactive.');
+    }
+    const customer = customerSnap.data()!;
+    const products = productsSnap.docs.map(doc => {
+      const p = doc.data();
+      const price = Number(p.onlinePrice ?? 0);
+      return {
+        id: doc.id, sku: String(p.sku ?? ''), name: String(p.name ?? ''),
+        category: String(p.category ?? 'Other'), description: String(p.description ?? ''),
+        imageUrl: String(p.imageUrl ?? ''), unit: String(p.unit ?? 'pcs'),
+        price: Number.isFinite(price) && price > 0 ? price : null
+      };
+    }).filter(p => p.price !== null).sort((a,b) => a.name.localeCompare(b.name));
+    const history = salesSnap.docs.map(doc => {
+      const sale = doc.data();
+      return {
+        id: doc.id, invoiceNo: String(sale.invoiceNo ?? ''),
+        date: sale.saleDate?.toDate?.()?.toISOString?.() ?? '',
+        total: Number(sale.total ?? 0), status: String(sale.status ?? ''),
+        items: Array.isArray(sale.items) ? sale.items.slice(0, 30).map((item: any) => ({
+          name: String(item.name ?? item.productName ?? ''),
+          quantity: Number(item.quantity ?? item.qty ?? 0)
+        })) : []
+      };
+    });
+    return {
+      customer: {
+        name: String(customer.name ?? ''), mobile: String(customer.mobile ?? ''),
+        shippingAddress: String(customer.shippingAddress ?? customer.billingAddress ?? ''),
+        city: String(customer.city ?? ''), state: String(customer.state ?? ''),
+        pincode: String(customer.pincode ?? '')
+      },
+      products, history
+    };
+  }
+);
+
+export const submitCustomerReorder = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const customerId = requireCustomer(request);
+    const items = request.data?.items;
+    const address = typeof request.data?.address === 'string' ? request.data.address.trim() : '';
+    if (!Array.isArray(items) || items.length < 1 || items.length > 30) {
+      throw new HttpsError('invalid-argument', 'Your cart must contain between 1 and 30 products.');
+    }
+    if (address.length < 8 || address.length > 500) throw new HttpsError('invalid-argument', 'Enter a complete delivery address.');
+    const db = getFirestore();
+    const customerSnap = await db.collection('customers').doc(customerId).get();
+    if (!customerSnap.exists || customerSnap.data()?.status === 'inactive') throw new HttpsError('permission-denied', 'Customer account is inactive.');
+    const customer = customerSnap.data()!;
+    const normalizedItems = new Map<string, number>();
+    for (const item of items) {
+      if (!item || typeof item.productId !== 'string' || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 50) {
+        throw new HttpsError('invalid-argument', 'A cart item or quantity is invalid.');
+      }
+      normalizedItems.set(item.productId, (normalizedItems.get(item.productId) ?? 0) + item.quantity);
+    }
+    if ([...normalizedItems.values()].some(q => q > 50)) throw new HttpsError('invalid-argument', 'Maximum quantity per product is 50.');
+    const productRefs = [...normalizedItems.keys()].map(id => db.collection('products').doc(id));
+    const productSnaps = await db.getAll(...productRefs);
+    const orderItems = productSnaps.map(snap => {
+      const quantity = normalizedItems.get(snap.id)!;
+      const p = snap.data();
+      const price = Number(p?.onlinePrice ?? 0);
+      if (!snap.exists || p?.status !== 'active' || !Number.isFinite(price) || price <= 0) {
+        throw new HttpsError('failed-precondition', 'One or more products are no longer available for online ordering.');
+      }
+      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), quantity, unitPrice: price, lineTotal: price * quantity };
+    });
+    const total = orderItems.reduce((sum, item) => sum + item.lineTotal, 0);
+    if (!Number.isFinite(total) || total <= 0) throw new HttpsError('failed-precondition', 'Unable to calculate your order total.');
+    const ref = db.collection('customerReorderOrders').doc();
+    await ref.set({
+      customerId, customerName: String(customer.name ?? ''), customerMobile: String(customer.mobile ?? ''),
+      items: orderItems, total, deliveryAddress: address,
+      status: 'pending_review', channel: 'customer_reorder_store',
+      createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+    });
+    return { requestId: ref.id, total, status: 'pending_review' };
   }
 );
