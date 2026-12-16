@@ -146,9 +146,28 @@ export const changeCustomerStorePin = onCall(
     const snap = await ref.get();
     if (!snap.exists || snap.data()?.enabled !== true) throw new HttpsError('permission-denied', 'Customer store access is disabled.');
     const credential = snap.data()!;
+    const attemptsRef = db.collection('customerStoreLoginAttempts').doc(String(credential.mobile));
+    const attemptState = (await attemptsRef.get()).data();
+    const lockExpiry = attemptState?.lockedUntil?.toDate?.();
+    if (lockExpiry instanceof Date && lockExpiry.getTime() > Date.now()) {
+      throw new HttpsError('resource-exhausted', 'Too many attempts. Ask the store to reset your PIN.');
+    }
     if (!matchesPin(currentPin, String(credential.pinSalt), String(credential.pinHash))) {
+      let locked = false;
+      await db.runTransaction(async tx => {
+        const latest = (await tx.get(attemptsRef)).data();
+        const attempts = Number(latest?.failedAttempts ?? 0) + 1;
+        locked = attempts >= 5;
+        tx.set(attemptsRef, {
+          failedAttempts: locked ? 0 : attempts,
+          lockedUntil: locked ? new Date(Date.now() + 15 * 60 * 1000) : null,
+          updatedAt: FieldValue.serverTimestamp()
+        });
+      });
+      if (locked) throw new HttpsError('resource-exhausted', 'Too many attempts. Ask the store to reset your PIN.');
       throw new HttpsError('unauthenticated', 'Current PIN is incorrect.');
     }
+    await attemptsRef.delete().catch(() => undefined);
     const salt = randomBytes(16).toString('hex');
     await ref.update({
       pinSalt: salt, pinHash: hashPin(nextPin, salt), mustChangePin: false,
