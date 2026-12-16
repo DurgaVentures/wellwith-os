@@ -58,6 +58,9 @@ jobs:
       - name: Test HR holiday and leave callables in Firebase emulators
         run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:hr:emulator"
 
+      - name: Test payroll creation and approval callables in Firebase emulators
+        run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:payroll:emulator"
+
       - name: Authenticate to Google Cloud with Workload Identity Federation
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: google-github-actions/auth@v2
@@ -68,4 +71,4 @@ jobs:
 
       - name: Deploy role-claim Functions
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim,functions:saveEmployeeSchedule,functions:recordStaffAttendance,functions:manageHrRecords --project wellwithosnew --non-interactive --force
+        run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim,functions:saveEmployeeSchedule,functions:recordStaffAttendance,functions:manageHrRecords,functions:managePayrollRecords --project wellwithosnew --non-interactive --force

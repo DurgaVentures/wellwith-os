@@ -4,7 +4,8 @@ import { ensureMyRoleClaim } from './auth/ensureMyRoleClaim.js';
 import { saveEmployeeSchedule } from './hr/saveEmployeeSchedule.js';
 import { recordStaffAttendance } from './hr/recordStaffAttendance.js';
 import { manageHrRecords } from './hr/manageHrRecords.js';
+import { managePayrollRecords } from './hr/managePayrollRecords.js';
 
 initializeApp();
 
-export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords };
+export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords, managePayrollRecords };

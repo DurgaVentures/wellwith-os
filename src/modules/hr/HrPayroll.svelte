@@ -2,7 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, where, runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
 
   type EmployeeStatus = 'active' | 'inactive';
   type AttendanceStatus = 'Present' | 'Half day' | 'Paid leave' | 'Unpaid leave' | 'Absent' | 'Weekly off' | 'Holiday';
@@ -378,90 +379,52 @@ Enter the reason for this correction (minimum 8 characters):`,'Verified attendan
 
   async function processPayroll() {
     clearMessages();
-    if(!db||!auth?.currentUser||!authorized) { error='An active WELLWITH OS profile with access to this module is required.';return; }
+    if(!functions||!auth?.currentUser||!authorized) { error='An active WELLWITH OS profile with access to this module is required.';return; }
     if(!payrollPreview.length) { error='Prepare a payroll preview first.';return; }
     if(payrollMonth>monthNow()) { error='Payroll cannot be processed for a future month.';return; }
-    if(payrollMonth===monthNow() && !testPayrollMode) { error='This payroll month is still open. Enable Development test mode only for test records, or process after month-end.';return; }
-    if(!attendancePeriodSignoff) { error='A separate Attendance Period Review sign-off is required before payroll can be submitted. Complete it in the Attendance Period Review module.';return; }
+    if(payrollMonth===monthNow()&&!testPayrollMode) { error='This payroll month is still open. Enable Development test mode only for test records, or process after month-end.';return; }
+    if(!attendancePeriodSignoff) { error='A separate Attendance Period Review sign-off is required before payroll can be submitted.';return; }
     const requiredReviewThrough=payrollMonth===monthNow()?today():`${payrollMonth}-${String(daysInMonth(payrollMonth)).padStart(2,'0')}`;
     if(String(attendancePeriodSignoff.reviewedThrough??'')<requiredReviewThrough) { error=`The attendance sign-off covers only through ${String(attendancePeriodSignoff.reviewedThrough??'unknown')}. Review through ${requiredReviewThrough} before processing payroll.`;return; }
-    if(!attendanceReviewAcknowledged) { error='Review the attendance and lunch exceptions for this payroll month and confirm the review before processing.';return; }
-    if(previewAttendanceExceptions>0 && attendanceReviewNote.trim().length<8) { error='Enter an attendance review note of at least 8 characters to explain the reviewed exceptions.';return; }
-    if(previewMissingAttendance>0) { error=`Payroll is blocked: ${previewMissingAttendance} eligible calendar date(s) have no attendance record. Mark each date as Present, Half day, Paid leave, Unpaid leave, Absent, Weekly off or Holiday.`;return; }
+    if(!attendanceReviewAcknowledged) { error='Review the attendance and lunch exceptions and confirm the review before processing.';return; }
+    if(previewAttendanceExceptions>0&&attendanceReviewNote.trim().length<8) { error='Enter an attendance review note of at least 8 characters to explain the reviewed exceptions.';return; }
+    if(previewMissingAttendance>0) { error=`Payroll is blocked: ${previewMissingAttendance} eligible calendar date(s) have no attendance record.`;return; }
     if(payrollRuns.some(r=>r.month===payrollMonth&&!voidedRunIds.has(r.id))) { error='An active payroll run already exists for this month. Void it before creating a replacement.';return; }
-    const monthDays=daysInMonth(payrollMonth);
-    for(const row of payrollPreview){
-      if(num(row.paidDays)<0||num(row.paidDays)>row.eligibleCalendarDays||num(row.deductions)<0) { error=`Check paid days and deductions for ${row.employee.name}.`;return; }
-      if(row.missingAttendanceDays!==0) { error=`Attendance is incomplete for ${row.employee.name}.`;return; }
-      if(round(payableGross(row)-num(row.deductions))<0) { error=`Deductions exceed gross payable for ${row.employee.name}.`;return; }
-    }
     if(payrollPreview.length>450) { error='V1 supports up to 450 employees per payroll run.';return; }
+    for(const row of payrollPreview) {
+      if(num(row.paidDays)<0||num(row.paidDays)>row.eligibleCalendarDays||num(row.deductions)<0||round(payableGross(row)-num(row.deductions))<0) { error=`Check paid days and deductions for ${row.employee.name}.`;return; }
+    }
     saving=true;
     try {
-      const firestore=db;
-      if(!firestore) throw new Error('Firebase database is not configured.');
-      const runNo=`${testPayrollMode?'TEST-':''}PAY-${payrollMonth.replace('-','')}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
-      const runRef=doc(collection(firestore,'hrRecords'));
-      const monthLockRef=doc(firestore,'hrRecords',`payrollMonthLock_${payrollMonth}`);
-      const attendanceControlRef=doc(firestore,'hrRecords',`attendancePeriodControl_${payrollMonth}`);
-      const attendanceReviewRef=doc(firestore,'hrRecords',String(attendancePeriodSignoff?.id??''));
-      const runGross=round(payrollPreview.reduce((sum,row)=>sum+payableGross(row),0));
-      const runDeductions=round(payrollPreview.reduce((sum,row)=>sum+num(row.deductions),0));
-      const runNet=round(runGross-runDeductions);
-      const actorUid=auth.currentUser.uid;
-      const entryWrites=payrollPreview.map(row=>{
-        const entryRef=doc(collection(firestore,'hrRecords'));
-        const e=row.employee; const gross=payableGross(row); const deductions=round(num(row.deductions));
-        return {ref:entryRef,data:{recordType:'payrollEntry',runId:runRef.id,runNo,month:payrollMonth,testMode:testPayrollMode,employeeId:e.id,employeeCode:e.employeeCode,employeeName:e.name,designation:e.designation,department:e.department,joiningDate:e.joiningDate,basicSalary:e.basicSalary,hra:e.hra,fixedAllowance:e.fixedAllowance,otherAllowance:e.otherAllowance,monthlyGross:monthlyGross(e),monthDays,periodStart:row.periodStart,periodEnd:row.periodEnd,eligibleCalendarDays:row.eligibleCalendarDays,attendanceCount:row.attendanceCount,attendancePaidDays:row.attendancePaidDays,paidDays:round(num(row.paidDays)),payableGross:gross,deductions,netPayable:round(gross-deductions),paidAmount:0,balanceDue:round(gross-deductions),paymentStatus:'unpaid',createdAt:serverTimestamp(),createdBy:actorUid}};
+      const operation=httpsCallable(functions,'managePayrollRecords');
+      const response=await operation({
+        action:'createPayrollRun',month:payrollMonth,testMode:testPayrollMode,
+        attendancePeriodReviewId:attendancePeriodSignoff.id,
+        attendanceReviewAcknowledged,
+        attendanceReviewNote:attendanceReviewNote.trim(),
+        deductions:Object.fromEntries(payrollPreview.map(row=>[row.employee.id,round(num(row.deductions))]))
       });
-      await runTransaction(firestore,async transaction=>{
-        const attendanceControlSnap=await transaction.get(attendanceControlRef);
-        const attendanceReviewSnap=await transaction.get(attendanceReviewRef);
-        if(!attendanceControlSnap.exists()||attendanceControlSnap.data().status!=='locked'||attendanceControlSnap.data().currentReviewId!==attendancePeriodSignoff?.id||!attendanceReviewSnap.exists()||attendanceReviewSnap.data().status!=='signed_off') throw new Error('Attendance period is not currently signed off and locked. Complete HR sign-off before creating payroll.');
-        const lockSnap=await transaction.get(monthLockRef);
-        if(lockSnap.exists()) {
-          const previousRunId=String(lockSnap.data().runId??'');
-          if(!previousRunId) throw new Error('Payroll month lock is invalid. Contact Super Admin before processing payroll.');
-          const previousVoidSnap=await transaction.get(doc(firestore,'hrRecords',`payrollVoid_${previousRunId}`));
-          if(!previousVoidSnap.exists()) throw new Error(`Payroll for ${payrollMonth} is already locked by ${String(lockSnap.data().runNo??previousRunId)}. Void that unpaid run before replacement.`);
-          transaction.update(monthLockRef,{runId:runRef.id,runNo,lastVoidRecordId:'',updatedBy:actorUid,updatedAt:serverTimestamp()});
-        } else {
-          const legacyActiveRun=payrollRuns.find(run=>run.month===payrollMonth&&!voidedRunIds.has(run.id));
-          if(legacyActiveRun) throw new Error(`An existing payroll run (${legacyActiveRun.runNo}) predates month locking. Void or reconcile it before processing a replacement.`);
-          transaction.set(monthLockRef,{recordType:'payrollMonthLock',month:payrollMonth,runId:runRef.id,runNo,lastVoidRecordId:'',createdBy:actorUid,createdAt:serverTimestamp(),updatedBy:actorUid,updatedAt:serverTimestamp()});
-        }
-        transaction.set(runRef,{recordType:'payrollRun',runNo,month:payrollMonth,monthDays,employeeCount:payrollPreview.length,totalGross:runGross,totalDeductions:runDeductions,totalNet:runNet,paidAmount:0,balanceDue:runNet,paymentStatus:'unpaid',status:'pending_review',approvalStatus:'pending_review',attendanceExceptionCount:previewAttendanceExceptions,attendancePeriodReviewId:String(attendancePeriodSignoff.id),attendancePeriodReviewedThrough:String(attendancePeriodSignoff.reviewedThrough??''),attendancePeriodReviewedAt:attendancePeriodSignoff.createdAt??null,attendanceReviewStatus:'reviewed',attendanceReviewNote:attendanceReviewNote.trim(),attendanceReviewedBy:actorUid,attendanceReviewedAt:serverTimestamp(),employeeIds:payrollPreview.map(row=>row.employee.id),testMode:testPayrollMode,createdAt:serverTimestamp(),createdBy:actorUid});
-        for(const entry of entryWrites) transaction.set(entry.ref,entry.data);
-      });
-      notice=`${testPayrollMode?'TEST payroll':'Payroll'} ${runNo} created and sent for approval. Salary payments remain locked until an authorised HR reviewer approves it.`;
-      payrollPreview=[];selectedRunId=runRef.id;await load();activeTab='payroll';
+      const result=response.data as {id:string;runNo:string;totalNet:number};
+      notice=`${testPayrollMode?'TEST payroll':'Payroll'} ${result.runNo} created and sent for independent approval. Salary payments remain locked until approval.`;
+      payrollPreview=[];selectedRunId=result.id;await load();activeTab='payroll';
     } catch(e) { error=e instanceof Error?e.message:'Unable to process payroll.'; }
     finally { saving=false; }
   }
 
   async function approvePayrollRun(run:PayrollRun) {
     clearMessages();
-    if(!db||!auth?.currentUser||!authorized||!canApprovePayroll) { error='Only Super Admin, Owner or HR can approve payroll.';return; }
+    if(!functions||!auth?.currentUser||!authorized||!canApprovePayroll) { error='Only Super Admin, Owner or HR can approve payroll.';return; }
     if(run.status!=='pending_review'||run.approvalStatus!=='pending_review'||voidedRunIds.has(run.id)) { error='This payroll run is not awaiting approval or has already been voided.';return; }
     if(run.createdBy===auth.currentUser.uid) { error='A different authorised user must approve this payroll. The preparer cannot approve their own run.';return; }
-    const note=window.prompt(`Approve payroll ${run.runNo} for ${run.month}. Confirm that attendance, lunch exceptions and deductions have been reviewed.\n\nEnter approval note (minimum 8 characters):`,'Attendance and payroll figures reviewed');
+    const note=window.prompt(`Approve payroll ${run.runNo} for ${run.month}. Confirm that attendance, lunch exceptions and deductions have been reviewed.\\n\\nEnter approval note (minimum 8 characters):`,'Attendance and payroll figures reviewed');
     if(note===null)return;
     if(note.trim().length<8) { error='Enter an approval note of at least 8 characters.';return; }
-    const firestore=db; const actorUid=auth.currentUser.uid; saving=true;
+    saving=true;
     try {
-      const runRef=doc(firestore,'hrRecords',run.id);
-      await runTransaction(firestore,async transaction=>{
-        const snap=await transaction.get(runRef);
-        if(!snap.exists()||snap.data().recordType!=='payrollRun') throw new Error('Payroll run was not found. Refresh and try again.');
-        const current=snap.data();
-        if(current.status!=='pending_review'||current.approvalStatus!=='pending_review') throw new Error('This payroll run has already been reviewed or is no longer awaiting approval.');
-        if((await transaction.get(doc(firestore,'hrRecords',`payrollVoid_${run.id}`))).exists()) throw new Error('A voided payroll run cannot be approved.');
-        if(current.createdBy===actorUid) throw new Error('A different authorised user must approve this payroll. The preparer cannot approve their own run.');
-        if(current.attendanceReviewStatus!=='reviewed'||typeof current.attendanceReviewNote!=='string') throw new Error('Attendance review is incomplete. Recreate the payroll run after reviewing attendance.');
-        transaction.update(runRef,{status:'processed_unpaid',approvalStatus:'approved',approvedBy:actorUid,approvedAt:serverTimestamp(),approvalNote:note.trim(),updatedBy:actorUid,updatedAt:serverTimestamp()});
-      });
+      const operation=httpsCallable(functions,'managePayrollRecords');
+      await operation({action:'approvePayrollRun',runId:run.id,note:note.trim()});
       notice=`Payroll ${run.runNo} approved. Salary payments can now be recorded against this run.`;
-      await load(); activeTab='payroll';
+      await load();activeTab='payroll';
     } catch(e) { error=e instanceof Error?e.message:'Unable to approve payroll.'; }
     finally { saving=false; }
   }
