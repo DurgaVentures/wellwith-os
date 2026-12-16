@@ -24,8 +24,7 @@ async function rejected(response,label){
  const body=await response.json();assert.equal(response.ok,false,`${label}: ${JSON.stringify(body)}`);assert.ok(body.error?.status,`${label}: missing callable error status`);
 }
 function remember(collection,id){createdDocs.push([collection,id]);}
-async function createRun(runId,entryId,employeeId,{paid=0,testMode=false,status='processed_unpaid'}={}){
- const month='2026-11';
+async function createRun(runId,entryId,employeeId,{paid=0,testMode=false,status='processed_unpaid',month='2026-11'}={}){
  await db.collection('hrRecords').doc(runId).set({recordType:'payrollRun',runNo:`PAY-${runId}`,month,employeeCount:1,employeeIds:[employeeId],totalGross:1000,totalDeductions:0,totalNet:1000,paidAmount:paid,balanceDue:1000-paid,paymentStatus:paid?'partial':'unpaid',status,approvalStatus:status==='processed_unpaid'?'approved':'pending_review',testMode,createdBy:'another-hr'});
  await db.collection('hrRecords').doc(entryId).set({recordType:'payrollEntry',runId,runNo:`PAY-${runId}`,month,employeeId,employeeCode:employeeId,employeeName:'Payment Test Employee',netPayable:1000,paidAmount:paid,balanceDue:1000-paid,paymentStatus:paid?'partial':'unpaid',testMode});
  await db.collection('hrRecords').doc(`payrollMonthLock_${month}`).set({recordType:'payrollMonthLock',month,runId,runNo:`PAY-${runId}`,lastVoidRecordId:''});
