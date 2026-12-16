@@ -226,10 +226,10 @@ export const manageHrRecords = onCall(
         const note = text(data.note, 'Review note', 8, 500);
         const reviewedThrough = month === currentMonth ? today : lastDate;
         if (month === currentMonth && today !== lastDate) throw new HttpsError('failed-precondition', `Final sign-off is available only on the last day of the month (${lastDate}).`);
-        const reviewRef = db.collection('hrRecords').doc(`attendancePeriodReview_${month}${Number(data.revision ?? 1) > 1 ? `_r${Number(data.revision)}` : ''}`);
-        const pendingQuery = db.collection('hrRecords').where('recordType', '==', 'attendanceCorrectionRequest').where('date', '>=', `${month}-01`).where('date', '<=', lastDate).where('status', '==', 'pending');
-        const openLunchQuery = db.collection('staffLunchSessions').where('date', '>=', `${month}-01`).where('date', '<=', lastDate).where('status', '==', 'on_break');
-        const legacyQuery = db.collection('hrRecords').where('recordType', '==', 'attendancePeriodReview').where('month', '==', month).limit(1);
+        const reviewCollection = db.collection('hrRecords');
+        const pendingQuery = db.collection('hrRecords').where('recordType', '==', 'attendanceCorrectionRequest');
+        const openLunchQuery = db.collection('staffLunchSessions').where('date', '>=', `${month}-01`).where('date', '<=', lastDate);
+        const legacyQuery = db.collection('hrRecords').where('recordType', '==', 'attendancePeriodReview').limit(500);
         await db.runTransaction(async (tx) => {
           const [controlSnap, reviewSnap, pendingSnap, lunchSnap, legacySnap] = await Promise.all([
             tx.get(controlRef), tx.get(reviewRef), tx.get(pendingQuery), tx.get(openLunchQuery), tx.get(legacyQuery)
@@ -237,11 +237,17 @@ export const manageHrRecords = onCall(
           const control = controlSnap.data();
           if (controlSnap.exists && control?.status === 'locked') throw new HttpsError('failed-precondition', 'This period is already locked. Reopen it before signing off again.');
           if (!controlSnap.exists && !legacySnap.empty) throw new HttpsError('failed-precondition', 'A legacy sign-off exists. Reopen it through the controlled workflow first.');
-          if (pendingSnap.size) throw new HttpsError('failed-precondition', 'Resolve all pending staff correction requests before sign-off.');
-          if (lunchSnap.size) throw new HttpsError('failed-precondition', 'Resolve all open lunch sessions before sign-off.');
+          const pendingCount = pendingSnap.docs.filter((doc) => doc.data().status === 'pending' && typeof doc.data().date === 'string' && doc.data().date >= `${month}-01` && doc.data().date <= lastDate).length;
+          const openLunchCount = lunchSnap.docs.filter((doc) => doc.data().status === 'on_break').length;
+          const hasLegacyReview = legacySnap.docs.some((doc) => doc.data().month === month);
+          if (pendingCount) throw new HttpsError('failed-precondition', 'Resolve all pending staff correction requests before sign-off.');
+          if (openLunchCount) throw new HttpsError('failed-precondition', 'Resolve all open lunch sessions before sign-off.');
           const revision = controlSnap.exists ? Number(control?.revision ?? 1) : 1;
           const id = revision === 1 ? `attendancePeriodReview_${month}` : `attendancePeriodReview_${month}_r${revision}`;
-          if (reviewSnap.exists) throw new HttpsError('already-exists', 'This sign-off revision already exists. Refresh the period and retry.');
+          const reviewRef = reviewCollection.doc(id);
+          const existingReview = await tx.get(reviewRef);
+          if (!controlSnap.exists && hasLegacyReview) throw new HttpsError('failed-precondition', 'A legacy sign-off exists. Reopen it through the controlled workflow first.');
+          if (existingReview.exists) throw new HttpsError('already-exists', 'This sign-off revision already exists. Refresh the period and retry.');
           const metric = (key: string) => {
             const value = Number(data[key] ?? 0);
             if (!Number.isInteger(value) || value < 0 || value > 100000) throw new HttpsError('invalid-argument', `Invalid review metric: ${key}.`);
@@ -252,8 +258,8 @@ export const manageHrRecords = onCall(
             recordType: 'attendancePeriodReview', month, revision, reviewedThrough, status: 'signed_off',
             reviewedBy: uid, note, attendanceCount: metric('attendanceCount'), missingPunchCount: metric('missingPunchCount'),
             missingAttendanceCount: metric('missingAttendanceCount'), unpaidLeaveCount: metric('unpaidLeaveCount'),
-            openLunchCount: lunchSnap.size, overAllowanceCount: metric('overAllowanceCount'),
-            pendingCorrectionCount: pendingSnap.size, employeeCount: metric('employeeCount'),
+            openLunchCount, overAllowanceCount: metric('overAllowanceCount'),
+            pendingCorrectionCount: pendingCount, employeeCount: metric('employeeCount'),
             createdAt: now, createdBy: uid
           });
           const controlPayload = {
@@ -268,12 +274,13 @@ export const manageHrRecords = onCall(
 
       const reason = text(data.reason, 'Reopen reason', 8, 500);
       const payrollLockRef = db.collection('hrRecords').doc(`payrollMonthLock_${month}`);
-      const legacyQuery = db.collection('hrRecords').where('recordType', '==', 'attendancePeriodReview').where('month', '==', month).orderBy('createdAt', 'desc').limit(1);
+      const legacyQuery = db.collection('hrRecords').where('recordType', '==', 'attendancePeriodReview').limit(500);
       const auditRef = db.collection('hrRecords').doc();
       await db.runTransaction(async (tx) => {
         const [controlSnap, payrollLockSnap, legacySnap] = await Promise.all([tx.get(controlRef), tx.get(payrollLockRef), tx.get(legacyQuery)]);
         const control = controlSnap.data();
-        const previousReviewId = controlSnap.exists ? String(control?.currentReviewId ?? '') : String(legacySnap.docs[0]?.id ?? '');
+        const legacyReview = legacySnap.docs.find((doc) => doc.data().month === month);
+        const previousReviewId = controlSnap.exists ? String(control?.currentReviewId ?? '') : String(legacyReview?.id ?? '');
         const previousRevision = controlSnap.exists ? Number(control?.revision ?? 1) : 1;
         const locked = (controlSnap.exists && control?.status === 'locked') || (!controlSnap.exists && !!previousReviewId);
         if (!locked || !previousReviewId) throw new HttpsError('failed-precondition', 'Only a signed-off period can be reopened.');
