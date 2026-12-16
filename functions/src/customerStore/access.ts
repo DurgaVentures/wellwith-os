@@ -225,7 +225,7 @@ export const getCustomerStoreData = onCall(
 export const submitCustomerReorder = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   async request => {
-    const customerId = requireCustomer(request);
+    const customerId = await requireCustomer(request);
     const items = request.data?.items;
     const address = typeof request.data?.address === 'string' ? request.data.address.trim() : '';
     if (!Array.isArray(items) || items.length < 1 || items.length > 30) {
