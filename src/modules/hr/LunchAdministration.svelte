@@ -1,8 +1,9 @@
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { onDestroy } from 'svelte';
-  import { collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, Timestamp, writeBatch } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { collection, doc, getDoc, getDocs, limit, orderBy, query } from 'firebase/firestore';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
 
   type LunchRecord = { id:string; staffUid:string; employeeId:string; employeeName:string; date:string; allowanceMinutes:number; lunchStartedAt?:any; lunchEndedAt?:any; status:'on_break'|'completed'; startedBy:string; endedBy?:string };
   let records = $state<LunchRecord[]>([]);
@@ -18,7 +19,6 @@
   const selected = $derived(records.find(r=>r.id===selectedId) ?? null);
   const asDate = (v:any):Date|null => v?.toDate ? v.toDate() : null;
   const toInput = (v:any) => { const d=asDate(v); return d ? `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}` : ''; };
-  const localTimestamp = (date:string,time:string) => { const [h,m]=time.split(':').map(Number); const d=new Date(`${date}T00:00:00`); d.setHours(h,m,0,0); return Timestamp.fromDate(d); };
   function choose(id:string) { selectedId=id; const r=records.find(x=>x.id===id); if(r){startTime=toInput(r.lunchStartedAt);endTime=toInput(r.lunchEndedAt);reason='';} }
   async function load() {
     loading=true;error='';
@@ -36,23 +36,19 @@
   }
   async function saveCorrection() {
     error='';notice='';
-    if(!db||!auth?.currentUser||!authorised||!selected||saving) return;
+    if(!functions||!auth?.currentUser||!authorised||!selected||saving) return;
     if(!reason.trim()) { error='Enter a correction reason for the audit trail.';return; }
-    if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)|| (endTime&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime))) { error='Enter valid 24-hour times.';return; }
+    if(!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(startTime)|| (endTime&&!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(endTime))) { error='Enter valid 24-hour times.';return; }
     if(selected.status==='completed'&&!endTime) { error='A completed lunch record must have an end time.';return; }
     if(endTime&&endTime<startTime) { error='End time cannot be earlier than start time.';return; }
-    const uid=auth.currentUser.uid; const newStart=localTimestamp(selected.date,startTime); const newEnd=endTime?localTimestamp(selected.date,endTime):null;
-    const correctionRef=doc(collection(db,'staffLunchCorrections'));
-    const sessionRef=doc(db,'staffLunchSessions',selected.id);
+    const sessionId=selected.id;
     saving=true;
     try {
-      const batch=writeBatch(db);
-      batch.update(sessionRef,{lunchStartedAt:newStart,lunchEndedAt:newEnd,status:newEnd?'completed':'on_break',lastCorrectionId:correctionRef.id,correctedAt:serverTimestamp(),correctedBy:uid});
-      batch.set(correctionRef,{sessionId:selected.id,staffUid:selected.staffUid,employeeId:selected.employeeId,employeeName:selected.employeeName,date:selected.date,oldLunchStartedAt:selected.lunchStartedAt??null,oldLunchEndedAt:selected.lunchEndedAt??null,newLunchStartedAt:newStart,newLunchEndedAt:newEnd,reason:reason.trim(),correctedBy:uid,createdAt:serverTimestamp()});
-      await batch.commit();
+      const operation=httpsCallable(functions,'manageHrRecords');
+      await operation({action:'correctLunchSession',sessionId,date:selected.date,startTime,endTime,reason:reason.trim()});
       notice='Lunch timestamps corrected. The previous values and reason were retained in the audit log.';
-      reason='';await load();choose(selected.id);
-    } catch(e) { error=e instanceof Error?e.message:'Unable to save correction. Check Firestore rules and try again.'; }
+      reason='';await load();choose(sessionId);
+    } catch(e) { error=e instanceof Error?e.message:'Unable to save correction.'; }
     finally { saving=false; }
   }
   let unsubscribe:(()=>void)|undefined;
