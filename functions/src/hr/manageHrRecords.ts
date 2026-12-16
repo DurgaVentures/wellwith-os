@@ -214,7 +214,7 @@ export const manageHrRecords = onCall(
     if (action === 'signoffAttendancePeriod' || action === 'reopenAttendancePeriod') {
       if (!isHr) throw new HttpsError('permission-denied', 'Only active HR, Owner or Super Admin accounts can manage attendance period sign-off.');
       const month = text(data.month, 'Attendance month', 7, 7);
-      if (!/^\\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new HttpsError('invalid-argument', 'Choose a valid attendance month.');
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new HttpsError('invalid-argument', 'Choose a valid attendance month.');
       const [year, monthNumber] = month.split('-').map(Number);
       const monthLastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
       const lastDate = `${month}-${String(monthLastDay).padStart(2, '0')}`;
@@ -317,7 +317,7 @@ export const manageHrRecords = onCall(
       const dateValue = date(data.date, 'lunch date');
       const start = text(data.startTime, 'Lunch start time', 5, 5);
       const end = typeof data.endTime === 'string' ? data.endTime.trim() : '';
-      const validTime = (v: string) => /^([01]\\d|2[0-3]):[0-5]\\d$/.test(v);
+      const validTime = (v: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
       if (!validTime(start) || (end !== '' && !validTime(end))) throw new HttpsError('invalid-argument', 'Enter valid 24-hour lunch times.');
       if (end && end < start) throw new HttpsError('invalid-argument', 'Lunch end time cannot be earlier than start time.');
       const reason = text(data.reason, 'Correction reason', 1, 500);
