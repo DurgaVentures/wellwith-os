@@ -28,11 +28,11 @@
   const total = $derived(cartItems.reduce((sum,p)=>sum+p.price*(cart[p.id]??0),0));
   const filtered = $derived(products.filter(p => `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(query.trim().toLowerCase())));
 
-  async function finishCustomerLogin(customToken:string) {
+  async function finishCustomerLogin(customToken:string, forcePinChange=false) {
     await signInWithCustomToken(auth!,customToken);
-    mustChangePin=false;
+    mustChangePin=forcePinChange;
     pin='';
-    await loadStore();
+    if (!forcePinChange) await loadStore();
   }
   async function login() {
     error=''; notice='';
@@ -42,8 +42,8 @@
     try {
       const call=httpsCallable(functions,'customerStoreLogin');
       const result=await call({mobile,pin});
-      const data=result.data as {customToken:string};
-      await finishCustomerLogin(data.customToken);
+      const data=result.data as {customToken:string;mustChangePin?:boolean};
+      await finishCustomerLogin(data.customToken,data.mustChangePin===true);
     } catch(e) { error=e instanceof Error?e.message:'Unable to sign in. Check your details.'; }
     finally {busy=false;}
   }
