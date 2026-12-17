@@ -512,11 +512,15 @@ export const manageCustomerReorderQueue = onCall(
       if (!orderId || orderId.includes('/') || !allowed.has(status)) {
         throw new HttpsError('invalid-argument', 'Choose a valid request and status.');
       }
-      const ref = db.collection('customerReorderOrders').doc(orderId);
-      const snap = await ref.get();
-      if (!snap.exists || snap.data()?.channel !== 'customer_reorder_store') {
-        throw new HttpsError('not-found', 'Customer reorder request not found.');
+      const reorderRef = db.collection('customerReorderOrders').doc(orderId);
+      const storeOrderRef = db.collection('customerStoreOrders').doc(orderId);
+      const [reorderSnap, storeOrderSnap] = await Promise.all([reorderRef.get(), storeOrderRef.get()]);
+      const isReorder = reorderSnap.exists && reorderSnap.data()?.channel === 'customer_reorder_store';
+      const isPaidStoreOrder = storeOrderSnap.exists && storeOrderSnap.data()?.status === 'paid_pending_stock_check';
+      if (!isReorder && !isPaidStoreOrder) {
+        throw new HttpsError('not-found', 'Customer reorder or paid online order not found.');
       }
+      const ref = isPaidStoreOrder ? storeOrderRef : reorderRef;
       await ref.update({
         status, staffNote: note,
         reviewedAt: FieldValue.serverTimestamp(), reviewedBy: uid,
