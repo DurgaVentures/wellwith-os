@@ -384,7 +384,7 @@ export const getCustomerStoreData = onCall(
       return {
         id: doc.id, sku: String(p.sku ?? ''), name: String(p.name ?? ''),
         category: String(p.category ?? 'Other'), description: String(p.description ?? ''),
-        imageUrl: String(p.imageUrl ?? ''), unit: String(p.unit ?? 'pcs'),
+        imageUrl: String(p.imageUrl ?? ''), isFeatured: p.isFeatured === true, unit: String(p.unit ?? 'pcs'),
         price: Number.isFinite(price) && price > 0 ? price : null
       };
     }).filter(p => p.price !== null).sort((a,b) => a.name.localeCompare(b.name));
