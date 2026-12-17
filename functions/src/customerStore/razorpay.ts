@@ -65,19 +65,86 @@ export const createCustomerCheckoutOrder = onCall(
     if ([...quantities.values()].some(q => q > 50)) throw new HttpsError('invalid-argument', 'Maximum quantity per product is 50.');
 
     const db = getFirestore();
+    const customerRef = db.collection('customers').doc(customerId);
     const [customerSnap, ...productSnaps] = await Promise.all([
-      db.collection('customers').doc(customerId).get(),
+      customerRef.get(),
       ...[...quantities.keys()].map(id => db.collection('products').doc(id).get())
     ]);
     if (!customerSnap.exists || customerSnap.data()?.status === 'inactive') throw new HttpsError('permission-denied', 'Customer account is inactive.');
+    const customer = customerSnap.data()!;
+    const mobile = String(customer.mobileNormalized ?? customer.mobile ?? '').replace(/\D/g, '');
+    const normalizedMobile = mobile.length === 12 && mobile.startsWith('91') ? mobile.slice(2) : mobile;
+    const mobileCandidates = [...new Set([normalizedMobile, normalizedMobile ? `+91${normalizedMobile}` : '', normalizedMobile ? `91${normalizedMobile}` : '', normalizedMobile ? `0${normalizedMobile}` : ''].filter(Boolean))];
+    const saleQueries = [
+      db.collection('sales').where('customerId', '==', customerId).limit(100).get(),
+      ...mobileCandidates.map(value => db.collection('sales').where('customerMobile', '==', value).limit(100).get()),
+      db.collection('customerStoreOrders').where('customerId', '==', customerId).limit(100).get()
+    ];
+    const saleSnapshots = await Promise.all(saleQueries);
+    const salesById = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+    for (const snapshot of saleSnapshots) {
+      for (const saleDoc of snapshot.docs) {
+        const sale = saleDoc.data();
+        const saleMobile = String(sale.customerMobile ?? '').replace(/\D/g, '');
+        const normalizedSaleMobile = saleMobile.length === 12 && saleMobile.startsWith('91') ? saleMobile.slice(2) : saleMobile;
+        if (String(sale.customerId ?? '') === customerId || (normalizedMobile.length === 10 && normalizedSaleMobile === normalizedMobile)) salesById.set(saleDoc.id, saleDoc);
+      }
+    }
+    const orderedSales = [...salesById.values()].sort((left, right) => {
+      const stamp = (snapshot: FirebaseFirestore.QueryDocumentSnapshot) => {
+        const data = snapshot.data();
+        const created = data.createdAt?.toDate?.()?.getTime?.();
+        if (Number.isFinite(created)) return created;
+        const parsed = Date.parse(String(data.saleDate ?? ''));
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      return stamp(right) - stamp(left);
+    });
+    const latestPurchasePriceByProduct = new Map<string, { price: number; timestamp: number }>();
+    const recordLatestItems = (items: any[], timestamp: number) => {
+      for (const item of items) {
+        const productId = String(item.productId ?? item.id ?? '');
+        const rawUnitPrice = Number(item.unitPrice ?? 0);
+        const unitPrice = String(item.saleUnit ?? 'pack') === 'piece'
+          ? rawUnitPrice * Math.max(1, Number(item.piecesPerPack ?? 1)) : rawUnitPrice;
+        if (!productId || item.isFree === true || item.lineType === 'free_item' ||
+            !Number.isFinite(unitPrice) || unitPrice <= 0) continue;
+        const previous = latestPurchasePriceByProduct.get(productId);
+        if (!previous || timestamp > previous.timestamp) latestPurchasePriceByProduct.set(productId, { price: unitPrice, timestamp });
+      }
+    };
+    for (const saleDoc of orderedSales) {
+      const sale = saleDoc.data();
+      const channel = String(sale.channel || sale.transactionChannel || '').toLowerCase();
+      const paymentStatus = String(sale.paymentStatus ?? '').toLowerCase();
+      const total = Number(sale.total ?? sale.subtotal ?? 0);
+      const paidAmount = Number(sale.paidAmount ?? 0);
+      const fullyPaid = paymentStatus === 'paid' || (total > 0 && paidAmount >= total);
+      if (sale.status !== 'completed' || channel === 'b2b' || !fullyPaid || !Array.isArray(sale.items)) continue;
+      const created = sale.createdAt?.toDate?.()?.getTime?.();
+      const parsed = Date.parse(String(sale.saleDate ?? ''));
+      recordLatestItems(sale.items, Number.isFinite(created) ? created : Number.isFinite(parsed) ? parsed : 0);
+    }
+    for (const orderDoc of saleSnapshots[saleSnapshots.length - 1]?.docs ?? []) {
+      const order = orderDoc.data();
+      if (!['paid_pending_stock_check', 'completed', 'delivered'].includes(String(order.status ?? '').toLowerCase()) ||
+          String(order.payment?.status ?? '').toLowerCase() !== 'captured' || !Array.isArray(order.items)) continue;
+      const created = order.createdAt?.toDate?.()?.getTime?.();
+      recordLatestItems(order.items, Number.isFinite(created) ? created : 0);
+    }
     const items = productSnaps.map(snap => {
       const p = snap.data();
       const quantity = quantities.get(snap.id)!;
-      const unitPrice = Number(p?.onlinePrice ?? 0);
+      const onlinePrice = Number(p?.onlinePrice ?? 0);
+      const minimumOnlinePrice = Math.max(0, Number(p?.minimumOnlinePrice ?? 0) || 0);
+      const previousPurchase = latestPurchasePriceByProduct.get(snap.id);
+      const previousPurchasePrice = previousPurchase?.price;
+      const hasPurchasePrice = Number.isFinite(previousPurchasePrice) && Number(previousPurchasePrice) > 0;
+      const unitPrice = Math.max(hasPurchasePrice ? Number(previousPurchasePrice) : onlinePrice, minimumOnlinePrice);
       if (!snap.exists || p?.status !== 'active' || !Number.isFinite(unitPrice) || unitPrice <= 0) {
         throw new HttpsError('failed-precondition', 'A product is unavailable for online purchase.');
       }
-      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100 };
+      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice };
     });
     const amount = items.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0);
     if (!Number.isSafeInteger(amount) || amount < 100 || amount > 100000000) throw new HttpsError('failed-precondition', 'Order total is outside the supported payment range.');
@@ -87,7 +154,6 @@ export const createCustomerCheckoutOrder = onCall(
       amount, currency: 'INR', receipt: orderRef.id,
       notes: { internalOrderId: orderRef.id, customerId }
     });
-    const customer = customerSnap.data()!;
     await orderRef.set({
       customerId, customerName: String(customer.name ?? ''), deliveryName, customerMobile: String(customer.mobile ?? ''),
       items, subtotal: amount / 100, deliveryCharge: 0, total: amount / 100,

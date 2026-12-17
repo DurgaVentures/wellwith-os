@@ -21,6 +21,7 @@
     retailPrice: number;
     b2bPrice: number;
     onlinePrice: number;
+    minimumOnlinePrice: number;
     isFeatured: boolean;
     purchaseCost: number;
     batchTracking: boolean;
@@ -48,7 +49,7 @@
 
   const blank = () => ({
     sku: '', name: '', category: 'Juice & Pulp', subcategory: '', hsnCode: '', barcode: '', description: '', imageUrl: '',
-    gstRate: 5, unit: 'pcs', purchaseCost: 0, retailPrice: 0, b2bPrice: 0, onlinePrice: 0, isFeatured: false,
+    gstRate: 5, unit: 'pcs', purchaseCost: 0, retailPrice: 0, b2bPrice: 0, onlinePrice: 0, minimumOnlinePrice: 0, isFeatured: false,
     batchTracking: true, expiryTracking: false, reorderLevel: 0, piecesPerPack: 0, piecePrice: 0
   });
   let form = $state(blank());
@@ -95,6 +96,7 @@
           retailPrice: Number(v.retailPrice ?? 0),
           b2bPrice: Number(v.b2bPrice ?? 0),
           onlinePrice: Number(v.onlinePrice ?? 0),
+          minimumOnlinePrice: Number(v.minimumOnlinePrice ?? 0),
           isFeatured: v.isFeatured === true,
           piecesPerPack: Number(v.piecesPerPack ?? 0), piecePrice: Number(v.piecePrice ?? 0),
           purchaseCost: Number(v.purchaseCost ?? 0),
@@ -128,7 +130,7 @@
       hsnCode: product.hsnCode, barcode: product.barcode, description: product.description, imageUrl: product.imageUrl,
       gstRate: product.gstRate, unit: product.unit, purchaseCost: product.purchaseCost,
       retailPrice: product.retailPrice, b2bPrice: product.b2bPrice,
-      onlinePrice: product.onlinePrice, isFeatured: product.isFeatured, batchTracking: product.batchTracking,
+      onlinePrice: product.onlinePrice, minimumOnlinePrice: product.minimumOnlinePrice ?? 0, isFeatured: product.isFeatured, batchTracking: product.batchTracking,
       expiryTracking: product.expiryTracking, reorderLevel: product.reorderLevel,
       piecesPerPack: product.piecesPerPack ?? 0, piecePrice: product.piecePrice ?? 0
     };
@@ -151,7 +153,7 @@
       error = 'SKU, product name and category are required.';
       return;
     }
-    if ([form.gstRate, form.purchaseCost, form.retailPrice, form.b2bPrice, form.onlinePrice, form.reorderLevel, form.piecesPerPack, form.piecePrice].some(v => !Number.isFinite(v) || v < 0)) {
+    if ([form.gstRate, form.purchaseCost, form.retailPrice, form.b2bPrice, form.onlinePrice, form.minimumOnlinePrice, form.reorderLevel, form.piecesPerPack, form.piecePrice].some(v => !Number.isFinite(v) || v < 0)) {
       error = 'Tax rate and prices must be valid non-negative numbers.';
       return;
     }
@@ -177,6 +179,7 @@
         retailPrice: Number(form.retailPrice),
         b2bPrice: Number(form.b2bPrice),
         onlinePrice: Number(form.onlinePrice),
+        minimumOnlinePrice: Number(form.minimumOnlinePrice),
         isFeatured: Boolean(form.isFeatured),
         piecesPerPack: Number(form.piecesPerPack), piecePrice: Number(form.piecePrice),
         purchaseCost: Number(form.purchaseCost),
@@ -275,7 +278,8 @@
       <label><span>Purchase cost</span><input type="number" min="0" step="0.01" bind:value={form.purchaseCost} /></label>
       <label><span>Retail / Store</span><input type="number" min="0" step="0.01" bind:value={form.retailPrice} /></label>
       <label><span>B2B</span><input type="number" min="0" step="0.01" bind:value={form.b2bPrice} /></label>
-      <label><span>Online / D2C</span><input type="number" min="0" step="0.01" bind:value={form.onlinePrice} /></label>
+      <label><span>Online / D2C selling price</span><input type="number" min="0" step="0.01" bind:value={form.onlinePrice} /></label>
+      <label><span>Minimum online selling price (₹)</span><input type="number" min="0" step="0.01" bind:value={form.minimumOnlinePrice} /><small>Leave 0 for no minimum. Online orders cannot be priced below this amount.</small></label>
       <label class="toggle-field"><span><input type="checkbox" bind:checked={form.isFeatured} /> Show in customer store Popular products</span></label>
     </div>
     <h4 class="price-section-title">Individual piece selling (optional)</h4>
@@ -310,13 +314,13 @@
   {:else}
     <div class="table-scroll desktop-products">
       <table class="products-table">
-        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Subcategory</th><th>Purchase</th><th>Retail</th><th>B2B</th><th>Online</th><th>Status</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Subcategory</th><th>Purchase</th><th>Retail</th><th>B2B</th><th>Online</th><th>Min. online</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>
           {#each filtered as product (product.id)}
             <tr>
               <td><strong>{product.name}</strong><small>{product.hsnCode ? `HSN ${product.hsnCode} · GST ${product.gstRate}%` : `GST ${product.gstRate}%`}</small></td>
               <td>{product.sku}</td><td>{product.category}</td><td>{product.subcategory || '—'}</td>
-              <td>₹{product.purchaseCost.toFixed(2)}</td><td>₹{product.retailPrice.toFixed(2)}</td><td>₹{product.b2bPrice.toFixed(2)}</td><td>₹{product.onlinePrice.toFixed(2)}</td>
+              <td>₹{product.purchaseCost.toFixed(2)}</td><td>₹{product.retailPrice.toFixed(2)}</td><td>₹{product.b2bPrice.toFixed(2)}</td><td>₹{product.onlinePrice.toFixed(2)}</td><td>₹{product.minimumOnlinePrice.toFixed(2)}</td>
               <td><span class:inactive={product.status === 'inactive'} class="status-pill">{product.status}</span></td>
               <td><div class="row-actions"><button onclick={() => openEdit(product)}>Edit</button><button onclick={() => toggleStatus(product)}>{product.status === 'active' ? 'Disable' : 'Activate'}</button></div></td>
             </tr>
@@ -338,6 +342,7 @@
             <div><span>Retail / Store</span><strong>₹{product.retailPrice.toFixed(2)}</strong></div>
             <div><span>B2B</span><strong>₹{product.b2bPrice.toFixed(2)}</strong></div>
             <div><span>Online / D2C</span><strong>₹{product.onlinePrice.toFixed(2)}</strong></div>
+            <div><span>Min. online</span><strong>₹{product.minimumOnlinePrice.toFixed(2)}</strong></div>
           </div>
           <div class="mobile-card-actions">
             <button class="mobile-edit" onclick={() => openEdit(product)}>Edit product</button>

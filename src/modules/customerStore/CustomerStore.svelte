@@ -4,7 +4,7 @@
   import { httpsCallable } from 'firebase/functions';
   import { auth, functions } from '../../services/firebase/client';
 
-  type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; isFeatured?: boolean };
+  type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice?: number; lineTotal?: number }[] };
   type OnlineOrder = { id:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{productId:string;name:string;quantity:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
@@ -324,7 +324,7 @@
     {#if featuredProducts.length>0}<section class="home-section"><div class="section-title"><div><h2>Popular products</h2><p>Discover our featured WELLWITH favourites.</p></div><button class="text-link" onclick={()=>view='shop'}>View all →</button></div>
       <div class="product-grid home-products">{#each featuredProducts as p}<article class="product-card">
         {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
-        <small>{p.category}</small><h3>{p.name}</h3><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
+        <small>{p.category}</small><h3>{p.name}</h3><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
         <button class="add-button" onclick={()=>{changeQty(p.id,1);view='cart';}}>Add to cart +</button>
       </article>{/each}</div>
     </section>{/if}
@@ -337,7 +337,7 @@
     <section class="catalog">
       {#if filtered.length===0}<div class="shop-empty"><strong>No products found</strong><span>Try another search or category.</span><button onclick={()=>{query='';selectedCategory='All';}}>Clear filters</button></div>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card compact-product">
         {#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}
-        <small>{p.category}</small><h3>{p.name}</h3><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
+        <small>{p.category}</small><h3>{p.name}</h3><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
         {#if (cart[p.id]??0)>0}
           <div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
         {:else}
@@ -462,6 +462,7 @@
  .product-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.product-card{background:#fff;border:1px solid #e7e8df;border-radius:15px;padding:13px;min-width:0;display:flex;flex-direction:column;transition:box-shadow .18s,border-color .18s,transform .18s}.product-card:hover{border-color:#cbd3c1;box-shadow:0 10px 28px #2634260c;transform:translateY(-2px)}
  .product-card img,.product-placeholder{width:100%;height:155px;object-fit:contain;background:#f7f7f1;border-radius:10px}.product-placeholder{display:grid;place-items:center;font-size:38px;color:#aab29c;font-weight:900}
  .product-card>small{display:block;color:#8b7b43;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin-top:12px}.product-card h3{font-size:15px;line-height:1.3;margin:5px 0 6px;min-height:38px}.product-card p{font-size:11px;line-height:1.45;min-height:34px;margin:0 0 12px}.product-card>strong{font-size:16px;margin-top:auto}.product-card>strong small{font-size:10px;color:#7c8577}
+ .product-price-row{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin-top:auto}.product-price-row del{color:#8a8f83;font-size:11px}.product-price-row>strong{font-size:15px;color:#263d2b}.product-price-row>strong span{display:block;font-size:10px;color:#6d7868;font-weight:650}.product-price-row>strong small{font-size:10px;color:#7c8577}
  .quantity{display:flex;align-items:center;gap:11px;margin-top:12px;padding-top:11px;border-top:1px solid #f0f1eb}.quantity button{width:32px;height:32px;border-radius:9px;background:#edf0e7;color:#344326;font-size:20px;line-height:1}.quantity button:hover{background:#dfe6d6}.quantity b{min-width:16px;text-align:center;font-size:13px}
  .cart{position:sticky;top:16px;background:#fff;border:1px solid #dfe4d8;border-radius:16px;padding:20px;box-shadow:0 12px 30px #2634260a}.cart h2{font-size:19px;margin-bottom:4px}.cart-line{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:10px 0;border-bottom:1px solid #f0f1eb}.cart-total{display:flex;justify-content:space-between;align-items:center;padding:14px 0;font-size:13px}.cart-total strong{font-size:20px}.cart textarea{resize:vertical;min-height:96px}.cart label{margin:10px 0 14px}.cart small{margin-top:11px}.cart .primary{margin-top:2px}
  footer{display:flex;justify-content:space-between;border-top:1px solid #e4e6dc;margin-top:38px;padding-top:18px;color:#67715e;font-size:12px}footer span{color:#92988a}
