@@ -460,7 +460,7 @@ export const manageCustomerReorderQueue = onCall(
     const db = getFirestore();
     const profile = (await db.collection('users').doc(uid).get()).data();
     const role = String(profile?.role ?? '');
-    if (profile?.status !== 'active' || !new Set(['super_admin','owner','manager']).has(role)) {
+    if (profile?.status !== 'active' || !new Set(['super_admin','owner','manager','dispatch']).has(role)) {
       throw new HttpsError('permission-denied', 'Only Super Admin, Owner or Manager can manage customer reorder requests.');
     }
     const action = request.data?.action;
@@ -508,7 +508,7 @@ export const manageCustomerReorderQueue = onCall(
       const orderId = typeof request.data?.orderId === 'string' ? request.data.orderId.trim() : '';
       const status = request.data?.status;
       const note = typeof request.data?.staffNote === 'string' ? request.data.staffNote.trim().slice(0,500) : '';
-      const allowed = new Set(['pending_review','accepted','rejected','contact_customer','ready_for_fulfilment']);
+      const allowed = new Set(['pending_review','accepted','rejected','contact_customer','ready_for_fulfilment','ready_to_pack','packed','dispatched','delivered']);
       if (!orderId || orderId.includes('/') || !allowed.has(status)) {
         throw new HttpsError('invalid-argument', 'Choose a valid request and status.');
       }
@@ -525,6 +525,20 @@ export const manageCustomerReorderQueue = onCall(
         throw new HttpsError('not-found', 'Customer reorder or paid online order not found.');
       }
       const ref = isPaidStoreOrder ? storeOrderRef : reorderRef;
+      if (isPaidStoreOrder) {
+        const current = String(paidStoreOrder?.status ?? 'paid_pending_stock_check');
+        const transitions: Record<string, string[]> = {
+          paid_pending_stock_check: ['accepted','rejected','contact_customer'],
+          contact_customer: ['accepted','rejected'],
+          accepted: ['ready_to_pack'],
+          ready_to_pack: ['packed'],
+          packed: ['dispatched'],
+          dispatched: ['delivered']
+        };
+        if (!(transitions[current] ?? []).includes(status)) {
+          throw new HttpsError('failed-precondition', `Cannot move an app order from ${current.replaceAll('_',' ')} to ${String(status).replaceAll('_',' ')}.`);
+        }
+      }
       await ref.update({
         status, staffNote: note,
         reviewedAt: FieldValue.serverTimestamp(), reviewedBy: uid,
