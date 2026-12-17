@@ -3,7 +3,7 @@
   import { functions } from '../../services/firebase/client';
 
   type Item={productId:string;sku:string;name:string;quantity:number;unitPrice:number;lineTotal:number};
-  type Order={id:string;customerId:string;customerName:string;customerMobile:string;items:Item[];total:number;deliveryAddress:string;status:string;createdAt:string;staffNote:string};
+  type Order={id:string;customerId:string;customerName:string;customerMobile:string;items:Item[];total:number;deliveryAddress:string;status:string;createdAt:string;staffNote:string;paymentStatus?:string;orderType?:string};
   let orders=$state<Order[]>([]);
   let selectedId=$state('');
   let notes=$state<Record<string,string>>({});
@@ -60,6 +60,7 @@
     <button class:chosen={selectedId===order.id} class="order-row" onclick={()=>selectedId=order.id}>
      <span class="row-top"><strong>{order.customerName||'Customer'}</strong><small>{date(order.createdAt)}</small></span>
      <span class="row-bottom"><span>{order.items.length} product line(s) · {order.customerMobile}</span><b>{fmt(order.total)}</b></span>
+     {#if order.orderType==='paid_online_order'}<span class="status paid-status">PAID · RAZORPAY</span>{/if}
      <span class="status">{order.status.replaceAll('_',' ')}</span>
     </button>
    {/each}
@@ -67,7 +68,8 @@
  </section>
  <section class="detail-panel">
   {#if !selected}<div class="empty">Select a request to review its details.</div>{:else}
-   <div class="detail-head"><div><p class="eyebrow">REQUEST DETAILS</p><h2>{selected.customerName||'Customer reorder'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><span class="status">{selected.status.replaceAll('_',' ')}</span></div>
+   <div class="detail-head"><div><p class="eyebrow">REQUEST DETAILS</p><h2>{selected.customerName||'Customer reorder'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><div class="detail-badges">{#if selected.orderType==='paid_online_order'}<span class="status paid-status">PAYMENT RECEIVED · RAZORPAY</span>{:else}<span class="status">REORDER REQUEST</span>{/if}<span class="status">{selected.status.replaceAll('_',' ')}</span></div></div>
+   {#if selected.orderType==='paid_online_order'}<div class="payment-notice"><strong>Payment received: {fmt(selected.total)}</strong><p>Customer has already paid through Razorpay. Check stock before accepting. If you reject this order, the payment is <strong>not refunded automatically</strong>; process any approved refund separately in Razorpay.</p></div>{/if}
    <h3>Items requested</h3>
    <div class="items">{#each selected.items as item}<div class="item"><div><strong>{item.name}</strong><small>{item.sku} · {fmt(item.unitPrice)} × {item.quantity}</small></div><b>{fmt(item.lineTotal)}</b></div>{/each}</div>
    <div class="total"><span>Customer's estimated total</span><strong>{fmt(selected.total)}</strong></div>
@@ -75,11 +77,11 @@
    <label>Internal staff note<textarea rows="3" bind:value={notes[selected.id]} placeholder="Call customer, confirm availability, delivery details…"></textarea></label>
    <div class="actions">
     <button class="secondary" onclick={()=>void updateStatus(selected,'contact_customer')} disabled={!!savingId}>Contact customer</button>
-    <button class="secondary" onclick={()=>void updateStatus(selected,'rejected')} disabled={!!savingId}>Reject</button>
+    <button class="secondary reject-action" onclick={()=>void updateStatus(selected,'rejected')} disabled={!!savingId}>Reject{selected.orderType==='paid_online_order'?' · refund separately':''}</button>
     <button class="primary" onclick={()=>void updateStatus(selected,'accepted')} disabled={!!savingId}>{savingId===selected.id?'Saving…':'Accept request'}</button>
     <button class="primary" onclick={()=>void updateStatus(selected,'ready_for_fulfilment')} disabled={!!savingId}>Mark ready for fulfilment</button>
    </div>
-   <p class="footnote">Status updates only. This queue does not create a sales invoice, reserve stock, or deduct inventory. Complete billing and fulfilment through the existing WELLWITH OS workflow.</p>
+   <p class="footnote">Status updates only. This queue does not create a sales invoice, reserve stock, deduct inventory, or automatically refund payments. Complete any approved Razorpay refund separately, then handle billing and fulfilment through the existing WELLWITH OS workflow.</p>
   {/if}
  </section>
 </div>
@@ -87,7 +89,7 @@
  .queue-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}.queue-stats>div{background:#fff;border:1px solid #e7e9e0;border-radius:10px;padding:14px}.queue-stats span,.queue-stats strong{display:block}.queue-stats span{font-size:12px;color:#788071}.queue-stats strong{font-size:24px;margin-top:5px;color:#344326}
  .queue-layout{display:grid;grid-template-columns:minmax(280px, .85fr) minmax(0,1.5fr);gap:16px;align-items:start}.list-panel,.detail-panel{background:#fff;border:1px solid #e7e9e0;border-radius:12px;padding:16px;min-width:0}.list-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.list-head h2{font-size:17px}.list-head select{border:1px solid #dfe2d8;border-radius:7px;padding:8px;background:white;max-width:155px}
  .order-row{display:block;width:100%;text-align:left;background:#fff;border:1px solid #eceee8;border-radius:9px;padding:12px;margin-top:9px;color:#273426}.order-row.chosen{border-color:#78896b;background:#f7f8f2}.row-top,.row-bottom{display:flex;justify-content:space-between;gap:8px;align-items:center}.row-top small,.row-bottom span{font-size:11px;color:#788071}.row-bottom{margin-top:8px;font-size:12px}.status{display:inline-block;margin-top:8px;padding:4px 8px;border-radius:20px;background:#f0f1eb;color:#536049;font-size:10px;text-transform:capitalize;font-weight:700}
- .detail-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border-bottom:1px solid #edf0e9;padding-bottom:12px}.detail-head h2{margin-bottom:4px}.detail-head .status{white-space:nowrap}.detail-panel h3{font-size:13px;margin:18px 0 8px}.items{border:1px solid #edf0e9;border-radius:8px;padding:0 12px}.item{display:flex;justify-content:space-between;gap:10px;padding:11px 0;border-bottom:1px solid #f0f1ed;font-size:12px}.item:last-child{border:0}.item small{display:block;color:#7d8576;font-size:11px;margin-top:4px}.total{display:flex;justify-content:space-between;padding:14px 0;font-size:13px}.total strong{font-size:18px}.address{background:#f7f8f4;border-radius:8px;padding:12px;font-size:13px;white-space:pre-wrap}.detail-panel label{display:block;font-size:12px;font-weight:700}.detail-panel textarea{width:100%;margin-top:7px;padding:10px;border:1px solid #dfe2d8;border-radius:8px;font:inherit;resize:vertical}
+ .detail-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border-bottom:1px solid #edf0e9;padding-bottom:12px}.detail-head h2{margin-bottom:4px}.detail-head .status{white-space:nowrap}.detail-badges{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.paid-status{background:#e8f1df;color:#315b27;border:1px solid #cbdcbd}.payment-notice{margin:14px 0;padding:12px 14px;border:1px solid #e5c98a;background:#fff9e9;border-radius:8px;color:#58451c;font-size:12px;line-height:1.5}.payment-notice p{margin:5px 0 0}.reject-action{border:1px solid #d8b5ae}.detail-panel h3{font-size:13px;margin:18px 0 8px}.items{border:1px solid #edf0e9;border-radius:8px;padding:0 12px}.item{display:flex;justify-content:space-between;gap:10px;padding:11px 0;border-bottom:1px solid #f0f1ed;font-size:12px}.item:last-child{border:0}.item small{display:block;color:#7d8576;font-size:11px;margin-top:4px}.total{display:flex;justify-content:space-between;padding:14px 0;font-size:13px}.total strong{font-size:18px}.address{background:#f7f8f4;border-radius:8px;padding:12px;font-size:13px;white-space:pre-wrap}.detail-panel label{display:block;font-size:12px;font-weight:700}.detail-panel textarea{width:100%;margin-top:7px;padding:10px;border:1px solid #dfe2d8;border-radius:8px;font:inherit;resize:vertical}
  .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.actions button,.page-heading button{border-radius:7px;padding:10px 13px;font-weight:700;font-size:12px}.secondary{background:#edf0e8;color:#344326}.primary{background:#344326;color:#fff}.actions button:disabled{opacity:.5}.footnote{font-size:11px;color:#7d8576;margin:14px 0 0;line-height:1.5}.empty{padding:30px 12px;text-align:center;color:#818979;font-size:13px}.alert{padding:11px 14px;border-radius:8px;margin:12px 0;font-size:13px}.error{background:#fcebea;color:#9b302b}.success{background:#edf4e9;color:#385a32}
  @media(max-width:800px){.queue-layout{grid-template-columns:1fr}.queue-stats{grid-template-columns:repeat(2,1fr)}}
 </style>
