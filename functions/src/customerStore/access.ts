@@ -321,15 +321,48 @@ export const getCustomerStoreData = onCall(
   async request => {
     const customerId = await requireCustomer(request);
     const db = getFirestore();
-    const [customerSnap, productsSnap, salesSnap] = await Promise.all([
-      db.collection('customers').doc(customerId).get(),
-      db.collection('products').where('status', '==', 'active').get(),
-      db.collection('sales').where('customerId', '==', customerId).limit(20).get()
-    ]);
+    const customerSnap = await db.collection('customers').doc(customerId).get();
     if (!customerSnap.exists || customerSnap.data()?.status === 'inactive') {
       throw new HttpsError('permission-denied', 'Customer account is inactive.');
     }
     const customer = customerSnap.data()!;
+    const mobile = String(customer.mobileNormalized ?? customer.mobile ?? '').replace(/\\D/g, '');
+    const normalizedMobile = mobile.length === 12 && mobile.startsWith('91') ? mobile.slice(2) : mobile;
+    const mobileCandidates = [...new Set([
+      normalizedMobile,
+      normalizedMobile ? `+91${normalizedMobile}` : '',
+      normalizedMobile ? `91${normalizedMobile}` : '',
+      normalizedMobile ? `0${normalizedMobile}` : ''
+    ].filter(Boolean))];
+    const salesQueries = [
+      db.collection('sales').where('customerId', '==', customerId).limit(50).get(),
+      ...mobileCandidates.map(value => db.collection('sales').where('customerMobile', '==', value).limit(50).get())
+    ];
+    const [productsSnap, ...salesSnapshots] = await Promise.all([
+      db.collection('products').where('status', '==', 'active').get(),
+      ...salesQueries
+    ]);
+    const salesById = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+    for (const snapshot of salesSnapshots) {
+      for (const saleDoc of snapshot.docs) {
+        const sale = saleDoc.data();
+        const saleMobile = String(sale.customerMobile ?? '').replace(/\\D/g, '');
+        const normalizedSaleMobile = saleMobile.length === 12 && saleMobile.startsWith('91') ? saleMobile.slice(2) : saleMobile;
+        if (String(sale.customerId ?? '') === customerId || (normalizedMobile.length === 10 && normalizedSaleMobile === normalizedMobile)) {
+          salesById.set(saleDoc.id, saleDoc);
+        }
+      }
+    }
+    const recentSales = [...salesById.values()].sort((a, b) => {
+      const dateValue = (sale: FirebaseFirestore.QueryDocumentSnapshot) => {
+        const data = sale.data();
+        const timestamp = data.createdAt?.toDate?.()?.getTime?.();
+        if (Number.isFinite(timestamp)) return timestamp;
+        const parsed = Date.parse(String(data.saleDate ?? ''));
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      return dateValue(b) - dateValue(a);
+    }).slice(0, 20);
     const products = productsSnap.docs.map(doc => {
       const p = doc.data();
       const price = Number(p.onlinePrice ?? 0);
@@ -340,11 +373,11 @@ export const getCustomerStoreData = onCall(
         price: Number.isFinite(price) && price > 0 ? price : null
       };
     }).filter(p => p.price !== null).sort((a,b) => a.name.localeCompare(b.name));
-    const history = salesSnap.docs.map(doc => {
+    const history = recentSales.map(doc => {
       const sale = doc.data();
       return {
         id: doc.id, invoiceNo: String(sale.invoiceNo ?? ''),
-        date: sale.saleDate?.toDate?.()?.toISOString?.() ?? '',
+        date: sale.createdAt?.toDate?.()?.toISOString?.() ?? (typeof sale.saleDate === 'string' ? sale.saleDate : sale.saleDate?.toDate?.()?.toISOString?.() ?? ''),
         total: Number(sale.total ?? 0), status: String(sale.status ?? ''),
         items: Array.isArray(sale.items) ? sale.items.slice(0, 30).map((item: any) => ({
           name: String(item.name ?? item.productName ?? ''),
