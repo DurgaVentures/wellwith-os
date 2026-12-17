@@ -57,7 +57,7 @@ export const manageCustomerStoreAccess = onCall(
       if (credentialSnap.exists) await credentialRef.set({ enabled: false, invitationHash: null, invitationExpiresAt: null, updatedAt: now, updatedBy: uid }, { merge: true });
       return { action: 'disabled' };
     }
-    if (credentialSnap.exists && credentialSnap.data()?.enabled === true && credentialSnap.data()?.pinHash) {
+    if (action === 'createInvite' && credentialSnap.exists && credentialSnap.data()?.enabled === true && credentialSnap.data()?.pinHash) {
       throw new HttpsError('already-exists', 'Customer store access is already active. Disable it before creating a new invitation.');
     }
     const invitationToken = randomBytes(32).toString('hex');
