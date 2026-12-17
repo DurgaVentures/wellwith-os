@@ -5,6 +5,7 @@
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice?: number; lineTotal?: number }[] };
+  declare global { interface Window { Razorpay?: new (options: Record<string, unknown>) => { open: () => void; on: (event: string, callback: (data: any) => void) => void }; } }
   let mobile = $state('');
   let pin = $state('');
   let step = $state('mobile');
@@ -80,6 +81,16 @@
     const next=Math.max(0,Math.min(50,(cart[id]??0)+delta));
     cart={...cart,[id]:next};
   }
+  async function loadRazorpay(): Promise<void> {
+    if (window.Razorpay) return;
+    await new Promise<void>((resolve,reject) => {
+      const script=document.createElement('script');
+      script.src='https://checkout.razorpay.com/v1/checkout.js';
+      script.onload=()=>resolve();
+      script.onerror=()=>reject(new Error('Unable to load Razorpay Checkout. Please try again.'));
+      document.head.appendChild(script);
+    });
+  }
   async function placeOrder() {
     error='';notice='';
     if (!functions) return;
@@ -87,23 +98,50 @@
     if (address.trim().length<8) {error='Enter a complete delivery address.';return;}
     busy=true;
     try {
-      const call=httpsCallable(functions,'submitCustomerReorder');
-      const result=await call({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),address:address.trim()});
-      const data=result.data as {requestId:string;total:number};
-      notice=`Reorder request ${data.requestId} submitted. Total: ${fmt(data.total)}. The store will review and confirm it.`;
-      cart={};
-    } catch(e) {error=e instanceof Error?e.message:'Unable to submit reorder request.';}
+      await loadRazorpay();
+      const create=httpsCallable(functions,'createCustomerCheckoutOrder');
+      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),address:address.trim()});
+      const order=result.data as {internalOrderId:string;razorpayOrderId:string;amount:number;currency:string;keyId:string;customerName:string;customerMobile:string};
+      const checkout=new window.Razorpay!({
+        key:order.keyId, order_id:order.razorpayOrderId, amount:order.amount, currency:order.currency,
+        name:'WELLWITH', description:'WELLWITH online purchase', image:'',
+        prefill:{name:order.customerName,contact:order.customerMobile},
+        notes:{internalOrderId:order.internalOrderId},
+        theme:{color:'#344326'},
+        handler:async (response:any)=>{
+          busy=true;error='';notice='';
+          try {
+            const verify=httpsCallable(functions!,'verifyCustomerCheckoutPayment');
+            const verified=await verify({
+              internalOrderId:order.internalOrderId,
+              razorpayPaymentId:response.razorpay_payment_id,
+              razorpaySignature:response.razorpay_signature
+            });
+            const payment=verified.data as {verified:boolean;orderId:string;total:number};
+            if (!payment.verified) throw new Error('Payment confirmation is pending. Please contact WELLWITH before trying again.');
+            notice=`Payment successful. Order ${payment.orderId} confirmed — ${fmt(payment.total)}.`;
+            cart={};
+            await loadStore();
+          } catch(e) {
+            error=e instanceof Error?e.message:'Payment was received but confirmation is pending. Please contact WELLWITH.';
+          } finally {busy=false;}
+        },
+        modal:{ondismiss:()=>{notice='Checkout closed. Your order is not confirmed unless payment is completed.';}}
+      });
+      checkout.on('payment.failed',(response:any)=>{error=response?.error?.description||'Payment failed. Please try again.';});
+      checkout.open();
+    } catch(e) {error=e instanceof Error?e.message:'Unable to start checkout.';}
     finally {busy=false;}
   }
   async function logout() { if(auth) await signOut(auth); products=[];history=[];acquisitionChannel='';acquisitionLocation='';cart={};mustChangePin=false; }
 </script>
 
-<svelte:head><title>WELLWITH · Customer Reorder Store</title><meta name="description" content="Reorder your WELLWITH products online."/></svelte:head>
+<svelte:head><title>WELLWITH · Online Store</title><meta name="description" content="Shop WELLWITH products online with secure checkout."/></svelte:head>
 <div class="store-shell">
  <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Customer Store</small></div></div>{#if customerName}<button class="quiet" onclick={logout}>Sign out</button>{/if}</header>
  {#if error}<div class="alert error">{error}</div>{/if}{#if notice}<div class="alert success">{notice}</div>{/if}
  {#if !customerName && !mustChangePin}
-  <section class="login-card"><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Reorder with ease.</h1><p>Enter your mobile number to access your customer store.</p>
+  <section class="login-card"><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Shop WELLWITH.</h1><p>Enter your mobile number to access the online store.</p>
    {#if step==='mobile'}
     <label>Mobile number<input bind:value={mobile} inputmode="numeric" autocomplete="tel" maxlength="10" placeholder="10-digit mobile number"/></label>
     <button class="primary" onclick={checkMobile} disabled={busy}>{busy?'Checking…':'Continue'}</button>
@@ -119,24 +157,24 @@
    {/if}<small>Your PIN is securely stored. No SMS OTP is required.</small>
   </section>
  {:else}
-  <section class="welcome"><div><p class="eyebrow">YOUR WELLWITH STORE</p><h1>Hello, {customerName}</h1><p>Browse products and send a reorder request directly to our team.</p></div></section>
+  <section class="welcome"><div><p class="eyebrow">YOUR WELLWITH STORE</p><h1>Hello, {customerName}</h1><p>Browse products, add them to your cart and pay securely online.</p></div></section>
   {#if acquisitionChannel}<section class="origin-card"><div><p class="eyebrow">YOUR FIRST WELLWITH PURCHASE</p><strong>{acquisitionChannel.toLowerCase()==='exhibition'?'Exhibition':acquisitionChannel.toLowerCase()==='online'?'Online':acquisitionChannel.toLowerCase()==='b2b'?'B2B / Business':'WELLWITH Store'}</strong>{#if acquisitionLocation}<small>{acquisitionLocation}</small>{/if}</div><span>Original purchase source</span></section>{/if}
   <section class="history"><h2>Recent orders & invoices</h2>{#if history.length===0}<p class="muted">No previous orders found.</p>{:else}<div class="history-list">{#each history as h}<article class="history-order">
     <div class="history-summary"><div><strong>{h.invoiceNo||'Previous order'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN'):'Date unavailable'} · {h.status||'Status unavailable'} · Purchased via {h.channel==='exhibition'?'Exhibition':h.channel==='online'?'Online':h.channel==='b2b'?'B2B':'Store'}{h.purchaseLocation?' · '+h.purchaseLocation:''}</small></div><div class="history-actions"><b>{fmt(h.total)}</b><button class="view-invoice" onclick={()=>expandedInvoice=expandedInvoice===h.id?null:h.id}>{expandedInvoice===h.id?'Hide details':'View invoice'}</button></div></div>
     {#if expandedInvoice===h.id}<div class="invoice-details"><strong>Products purchased</strong>{#if h.items.length===0}<p class="muted">Product details are not available for this invoice.</p>{:else}{#each h.items as item}<div class="invoice-item"><span>{item.name||'Product'} × {item.quantity}</span>{#if item.lineTotal!==undefined && item.lineTotal>0}<b>{fmt(item.lineTotal)}</b>{:else if item.unitPrice!==undefined && item.unitPrice>0}<b>{fmt(item.unitPrice*item.quantity)}</b>{/if}</div>{/each}{/if}<div class="invoice-total"><span>Invoice total</span><b>{fmt(h.total)}</b></div></div>{/if}
    </article>{/each}</div>{/if}</section>
-  <div class="catalog-layout"><section class="catalog"><div class="section-head"><div><h2>Shop products</h2><p>Online prices · Final confirmation by store team</p></div><input bind:value={query} placeholder="Search products…"/></div>
+  <div class="catalog-layout"><section class="catalog"><div class="section-head"><div><h2>Shop products</h2><p>Online prices · Secure online checkout</p></div><input bind:value={query} placeholder="Search products…"/></div>
    {#if filtered.length===0}<p class="muted">No products match your search.</p>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card">
     {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
     <small>{p.category}</small><h3>{p.name}</h3><p>{p.description}</p><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
     <div class="quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]??0}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
    </article>{/each}</div>{/if}
   </section>
-  <aside class="cart"><h2>Your reorder</h2>{#if cartItems.length===0}<p class="muted">Your cart is empty.</p>{:else}{#each cartItems as p}<div class="cart-line"><span>{p.name} × {cart[p.id]}</span><b>{fmt(p.price*(cart[p.id]??0))}</b></div>{/each}{/if}
-   <div class="cart-total"><span>Estimated total</span><strong>{fmt(total)}</strong></div>
+  <aside class="cart"><h2>Your cart</h2>{#if cartItems.length===0}<p class="muted">Your cart is empty.</p>{:else}{#each cartItems as p}<div class="cart-line"><span>{p.name} × {cart[p.id]}</span><b>{fmt(p.price*(cart[p.id]??0))}</b></div>{/each}{/if}
+   <div class="cart-total"><span>Product total</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total"><span>Payable now</span><strong>{fmt(total)}</strong></div>
    <label>Delivery address<textarea bind:value={address} rows="4" placeholder="Enter complete delivery address"></textarea></label>
-   <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Submitting…':'Submit reorder request'}</button>
-   <small>Your request is reviewed by the store. This does not reserve stock or create a tax invoice.</small>
+   <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Proceed to secure payment'}</button>
+   <small>Delivery charge is currently ₹0. Your order is confirmed only after Razorpay payment verification. Tax invoice and delivery workflow will be handled separately.</small>
   </aside></div>
  {/if}
  <footer>WELLWITH · Mangaluru <span>Questions? Contact the store.</span></footer>
