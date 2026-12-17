@@ -5,7 +5,8 @@ import { saveEmployeeSchedule } from './hr/saveEmployeeSchedule.js';
 import { recordStaffAttendance } from './hr/recordStaffAttendance.js';
 import { manageHrRecords } from './hr/manageHrRecords.js';
 import { managePayrollRecords } from './hr/managePayrollRecords.js';
+import { manageCustomerStoreAccess, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue } from './customerStore/access.js';
 
 initializeApp();
 
-export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords, managePayrollRecords };
+export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords, managePayrollRecords, manageCustomerStoreAccess, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue };
