@@ -352,8 +352,8 @@ export const getCustomerStoreData = onCall(
         paymentStatus: String(order.payment?.status ?? 'created'),
         createdAt: order.createdAt?.toDate?.()?.toISOString?.() ?? '',
         items: Array.isArray(order.items) ? order.items.slice(0, 30).map((item: any) => ({
-          name: String(item.name ?? ''), quantity: Number(item.quantity ?? 0),
-          lineTotal: Number(item.lineTotal ?? 0)
+          productId: String(item.productId ?? ''), name: String(item.name ?? ''),
+          quantity: Number(item.quantity ?? 0), lineTotal: Number(item.lineTotal ?? 0)
         })) : []
       };
     }).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
