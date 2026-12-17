@@ -69,7 +69,6 @@
     <p class="eyebrow">WELCOME TO WELLWITH</p><h1>Reorder with ease.</h1><p>Enter the mobile number registered with WELLWITH to continue.</p>
     <label>Mobile number<input bind:value={mobile} inputmode="numeric" autocomplete="tel" maxlength="10" placeholder="10-digit mobile number"/></label>
     <button class="primary" onclick={continueWithMobile} disabled={busy}>{busy?'Checking…':'Next'}</button>
-    <button class="text-button" onclick={()=>{step='new';error='';}}>New customer? Create an account</button>
    {:else if step==='pin'}
     <p class="eyebrow">EXISTING CUSTOMER</p><h1>Welcome back.</h1><p>Enter your 4-digit PIN to open your WELLWITH store.</p>
     <label>Mobile number<input value={mobile} readonly/></label><label>4-digit PIN<input bind:value={pin} inputmode="numeric" autocomplete="current-password" maxlength="4" type="password" placeholder="••••"/></label>
