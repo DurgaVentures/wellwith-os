@@ -314,13 +314,13 @@
   {:else}
     <div class="table-scroll desktop-products">
       <table class="products-table">
-        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Subcategory</th><th>Purchase</th><th>Retail</th><th>B2B</th><th>Online</th><th>Status</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Subcategory</th><th>Purchase</th><th>Retail</th><th>B2B</th><th>Online</th><th>Min. online</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>
           {#each filtered as product (product.id)}
             <tr>
               <td><strong>{product.name}</strong><small>{product.hsnCode ? `HSN ${product.hsnCode} · GST ${product.gstRate}%` : `GST ${product.gstRate}%`}</small></td>
               <td>{product.sku}</td><td>{product.category}</td><td>{product.subcategory || '—'}</td>
-              <td>₹{product.purchaseCost.toFixed(2)}</td><td>₹{product.retailPrice.toFixed(2)}</td><td>₹{product.b2bPrice.toFixed(2)}</td><td>₹{product.onlinePrice.toFixed(2)}</td>
+              <td>₹{product.purchaseCost.toFixed(2)}</td><td>₹{product.retailPrice.toFixed(2)}</td><td>₹{product.b2bPrice.toFixed(2)}</td><td>₹{product.onlinePrice.toFixed(2)}</td><td>₹{product.minimumOnlinePrice.toFixed(2)}</td>
               <td><span class:inactive={product.status === 'inactive'} class="status-pill">{product.status}</span></td>
               <td><div class="row-actions"><button onclick={() => openEdit(product)}>Edit</button><button onclick={() => toggleStatus(product)}>{product.status === 'active' ? 'Disable' : 'Activate'}</button></div></td>
             </tr>
@@ -342,6 +342,7 @@
             <div><span>Retail / Store</span><strong>₹{product.retailPrice.toFixed(2)}</strong></div>
             <div><span>B2B</span><strong>₹{product.b2bPrice.toFixed(2)}</strong></div>
             <div><span>Online / D2C</span><strong>₹{product.onlinePrice.toFixed(2)}</strong></div>
+            <div><span>Min. online</span><strong>₹{product.minimumOnlinePrice.toFixed(2)}</strong></div>
           </div>
           <div class="mobile-card-actions">
             <button class="mobile-edit" onclick={() => openEdit(product)}>Edit product</button>
