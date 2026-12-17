@@ -326,7 +326,7 @@ export const getCustomerStoreData = onCall(
       throw new HttpsError('permission-denied', 'Customer account is inactive.');
     }
     const customer = customerSnap.data()!;
-    const mobile = String(customer.mobileNormalized ?? customer.mobile ?? '').replace(/\\D/g, '');
+    const mobile = String(customer.mobileNormalized ?? customer.mobile ?? '').replace(/\D/g, '');
     const normalizedMobile = mobile.length === 12 && mobile.startsWith('91') ? mobile.slice(2) : mobile;
     const mobileCandidates = [...new Set([
       normalizedMobile,
@@ -361,7 +361,7 @@ export const getCustomerStoreData = onCall(
     for (const snapshot of salesSnapshots) {
       for (const saleDoc of snapshot.docs) {
         const sale = saleDoc.data();
-        const saleMobile = String(sale.customerMobile ?? '').replace(/\\D/g, '');
+        const saleMobile = String(sale.customerMobile ?? '').replace(/\D/g, '');
         const normalizedSaleMobile = saleMobile.length === 12 && saleMobile.startsWith('91') ? saleMobile.slice(2) : saleMobile;
         if (String(sale.customerId ?? '') === customerId || (normalizedMobile.length === 10 && normalizedSaleMobile === normalizedMobile)) {
           salesById.set(saleDoc.id, saleDoc);
@@ -387,7 +387,8 @@ export const getCustomerStoreData = onCall(
       if (!Array.isArray(sale.items)) continue;
       for (const item of sale.items) {
         const productId = String(item.productId ?? '');
-        const unitPrice = Number(item.unitPrice ?? 0);
+        const rawUnitPrice = Number(item.unitPrice ?? 0);
+        const unitPrice = String(item.saleUnit ?? 'pack') === 'piece' ? rawUnitPrice * Math.max(1, Number(item.piecesPerPack ?? 1)) : rawUnitPrice;
         if (!productId || latestPurchasePriceByProduct.has(productId) || item.isFree === true || !Number.isFinite(unitPrice) || unitPrice <= 0) continue;
         latestPurchasePriceByProduct.set(productId, unitPrice);
       }
