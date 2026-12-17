@@ -4,5 +4,7 @@
  */
 export const callableCors = [
   'https://durgaventures.github.io',
+  'https://wellwithkarnataka.in',
+  'https://www.wellwithkarnataka.in',
   /^http:\/\/localhost(?::\d+)?$/
 ];
