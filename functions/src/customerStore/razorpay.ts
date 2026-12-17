@@ -51,12 +51,12 @@ export const createCustomerCheckoutOrder = onCall(
     const addressLine = typeof request.data?.addressLine === 'string' ? request.data.addressLine.trim() : '';
     const city = typeof request.data?.city === 'string' ? request.data.city.trim() : '';
     const state = typeof request.data?.state === 'string' ? request.data.state.trim() : '';
-    const pincode = typeof request.data?.pincode === 'string' ? request.data.pincode.replace(/\\D/g, '').slice(0, 6) : '';
+    const pincode = typeof request.data?.pincode === 'string' ? request.data.pincode.replace(/\D/g, '').slice(0, 6) : '';
     const address = [addressLine, city, state, pincode].filter(Boolean).join(', ');
     const deliveryName = typeof request.data?.deliveryName === 'string' ? request.data.deliveryName.trim() : '';
     if (deliveryName.length < 2 || deliveryName.length > 100) throw new HttpsError('invalid-argument', 'Enter a valid delivery recipient name.');
     if (!Array.isArray(input) || input.length < 1 || input.length > 30) throw new HttpsError('invalid-argument', 'Your cart must contain 1–30 products.');
-    if (addressLine.length < 8 || addressLine.length > 400 || !city || !state || !/^\\d{6}$/.test(pincode)) throw new HttpsError('invalid-argument', 'Enter a complete address with PIN code, city and state.');
+    if (addressLine.length < 8 || addressLine.length > 400 || !city || !state || !/^\d{6}$/.test(pincode)) throw new HttpsError('invalid-argument', 'Enter a complete address with PIN code, city and state.');
 
     const quantities = new Map<string, number>();
     for (const item of input) {
@@ -199,6 +199,7 @@ export const verifyCustomerCheckoutPayment = onCall(
     await db.runTransaction(async tx => {
       const latest = await tx.get(ref);
       const customerLatest = await tx.get(customerRef);
+      if (!customerLatest.exists) throw new HttpsError('not-found', 'Customer profile not found.');
       if (!latest.exists || latest.data()?.customerId !== customerId) throw new HttpsError('not-found', 'Checkout order not found.');
       if (latest.data()?.status === 'paid_pending_stock_check') {
         if (latest.data()?.payment?.paymentId !== paymentId) throw new HttpsError('already-exists', 'Order is already linked to another payment.');
