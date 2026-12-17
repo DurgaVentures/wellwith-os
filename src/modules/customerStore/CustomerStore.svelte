@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { signInWithCustomToken, signOut } from 'firebase/auth';
+  import { onAuthStateChanged, signInWithCustomToken, signOut } from 'firebase/auth';
+  import { onMount } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
   import { auth, functions } from '../../services/firebase/client';
 
@@ -40,6 +41,26 @@
   const featuredProducts = $derived(products.filter(p => p.isFeatured).slice(0,4));
   const total = $derived(cartItems.reduce((sum,p)=>sum+p.price*(cart[p.id]??0),0));
   const filtered = $derived(products.filter(p => `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(query.trim().toLowerCase())));
+
+  // Restore the existing Firebase customer session after a browser refresh.
+  // Firebase Auth's persisted session is the source of truth; do not send the
+  // customer back to the PIN screen merely because component state restarted.
+  onMount(() => {
+    if (!auth) return;
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!user || customerName) return;
+      busy = true;
+      error = '';
+      try {
+        await loadStore();
+      } catch (e) {
+        error = e instanceof Error ? e.message : 'Unable to restore your customer session. Please refresh again.';
+      } finally {
+        busy = false;
+      }
+    });
+    return unsubscribe;
+  });
 
   async function checkMobile() {
     error=''; notice=''; const normalized=mobile.replace(/\D/g,'');
