@@ -1,0 +1,181 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { defineSecret } from 'firebase-functions/params';
+import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
+import { callableCors } from '../config/cors.js';
+
+const REGION = 'asia-south1';
+const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
+const keyId = defineSecret('RAZORPAY_KEY_ID');
+const keySecret = defineSecret('RAZORPAY_KEY_SECRET');
+const webhookSecret = defineSecret('RAZORPAY_WEBHOOK_SECRET');
+
+async function requireCustomer(request: any): Promise<string> {
+  const claims = request.auth?.token as Record<string, unknown> | undefined;
+  if (!request.auth?.uid || claims?.wellwithCustomer !== true || typeof claims.customerId !== 'string') {
+    throw new HttpsError('permission-denied', 'A customer store session is required.');
+  }
+  const credential = await getFirestore().collection('customerStoreCredentials').doc(claims.customerId).get();
+  if (!credential.exists || credential.data()?.enabled !== true || credential.data()?.mustChangePin === true) {
+    throw new HttpsError('permission-denied', 'Customer store access is not active.');
+  }
+  return claims.customerId;
+}
+
+function equalHex(a: string, b: string): boolean {
+  if (!/^[a-f0-9]{64}$/i.test(a) || !/^[a-f0-9]{64}$/i.test(b)) return false;
+  const left = Buffer.from(a, 'hex');
+  const right = Buffer.from(b, 'hex');
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+async function api(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>) {
+  const response = await fetch(`https://api.razorpay.com/v1/${path}`, {
+    method,
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${keyId.value()}:${keySecret.value()}`).toString('base64')}`,
+      ...(body ? { 'Content-Type': 'application/json' } : {})
+    },
+    ...(body ? { body: JSON.stringify(body) } : {})
+  });
+  const data = await response.json() as Record<string, any>;
+  if (!response.ok) throw new HttpsError('failed-precondition', String(data.error?.description ?? 'Razorpay request failed.'));
+  return data;
+}
+
+export const createCustomerCheckoutOrder = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [keyId, keySecret] },
+  async request => {
+    const customerId = await requireCustomer(request);
+    const input = request.data?.items;
+    const address = typeof request.data?.address === 'string' ? request.data.address.trim() : '';
+    if (!Array.isArray(input) || input.length < 1 || input.length > 30) throw new HttpsError('invalid-argument', 'Your cart must contain 1–30 products.');
+    if (address.length < 8 || address.length > 500) throw new HttpsError('invalid-argument', 'Enter a complete delivery address.');
+
+    const quantities = new Map<string, number>();
+    for (const item of input) {
+      if (!item || typeof item.productId !== 'string' || !item.productId || item.productId.includes('/') ||
+          !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 50) {
+        throw new HttpsError('invalid-argument', 'A cart item or quantity is invalid.');
+      }
+      quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.quantity);
+    }
+    if ([...quantities.values()].some(q => q > 50)) throw new HttpsError('invalid-argument', 'Maximum quantity per product is 50.');
+
+    const db = getFirestore();
+    const [customerSnap, ...productSnaps] = await Promise.all([
+      db.collection('customers').doc(customerId).get(),
+      ...[...quantities.keys()].map(id => db.collection('products').doc(id).get())
+    ]);
+    if (!customerSnap.exists || customerSnap.data()?.status === 'inactive') throw new HttpsError('permission-denied', 'Customer account is inactive.');
+    const items = productSnaps.map(snap => {
+      const p = snap.data();
+      const quantity = quantities.get(snap.id)!;
+      const unitPrice = Number(p?.onlinePrice ?? 0);
+      if (!snap.exists || p?.status !== 'active' || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+        throw new HttpsError('failed-precondition', 'A product is unavailable for online purchase.');
+      }
+      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100 };
+    });
+    const amount = items.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0);
+    if (!Number.isSafeInteger(amount) || amount < 100 || amount > 100000000) throw new HttpsError('failed-precondition', 'Order total is outside the supported payment range.');
+
+    const orderRef = db.collection('customerStoreOrders').doc();
+    const gatewayOrder = await api('orders', 'POST', {
+      amount, currency: 'INR', receipt: orderRef.id,
+      notes: { internalOrderId: orderRef.id, customerId }
+    });
+    const customer = customerSnap.data()!;
+    await orderRef.set({
+      customerId, customerName: String(customer.name ?? ''), customerMobile: String(customer.mobile ?? ''),
+      items, subtotal: amount / 100, deliveryCharge: 0, total: amount / 100,
+      currency: 'INR', deliveryAddress: address, status: 'payment_pending',
+      payment: { provider: 'razorpay', orderId: String(gatewayOrder.id), status: 'created' },
+      createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+    });
+    return {
+      internalOrderId: orderRef.id, razorpayOrderId: String(gatewayOrder.id),
+      amount, currency: 'INR', keyId: keyId.value(),
+      customerName: String(customer.name ?? ''), customerMobile: String(customer.mobile ?? '')
+    };
+  }
+);
+
+export const verifyCustomerCheckoutPayment = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [keyId, keySecret] },
+  async request => {
+    const customerId = await requireCustomer(request);
+    const internalId = String(request.data?.internalOrderId ?? '').trim();
+    const paymentId = String(request.data?.razorpayPaymentId ?? '').trim();
+    const signature = String(request.data?.razorpaySignature ?? '').trim();
+    if (!internalId || internalId.includes('/') || !paymentId || !signature) throw new HttpsError('invalid-argument', 'Payment verification details are incomplete.');
+    const db = getFirestore();
+    const ref = db.collection('customerStoreOrders').doc(internalId);
+    const snap = await ref.get();
+    if (!snap.exists || snap.data()?.customerId !== customerId) throw new HttpsError('not-found', 'Checkout order not found.');
+    const order = snap.data()!;
+    const gatewayOrderId = String(order.payment?.orderId ?? '');
+    const expected = createHmac('sha256', keySecret.value()).update(`${gatewayOrderId}|${paymentId}`).digest('hex');
+    if (!gatewayOrderId || !equalHex(signature, expected)) throw new HttpsError('permission-denied', 'Razorpay payment signature could not be verified.');
+
+    const payment = await api(`payments/${encodeURIComponent(paymentId)}`, 'GET');
+    if (String(payment.order_id) !== gatewayOrderId || Number(payment.amount) !== Math.round(Number(order.total) * 100) ||
+        String(payment.currency) !== 'INR' || String(payment.status) !== 'captured') {
+      throw new HttpsError('failed-precondition', 'Payment is not captured for the exact order amount. If money was debited, contact WELLWITH.');
+    }
+    await db.runTransaction(async tx => {
+      const latest = await tx.get(ref);
+      if (!latest.exists || latest.data()?.customerId !== customerId) throw new HttpsError('not-found', 'Checkout order not found.');
+      if (latest.data()?.status === 'paid_pending_stock_check') {
+        if (latest.data()?.payment?.paymentId !== paymentId) throw new HttpsError('already-exists', 'Order is already linked to another payment.');
+        return;
+      }
+      tx.update(ref, {
+        status: 'paid_pending_stock_check',
+        payment: { provider: 'razorpay', orderId: gatewayOrderId, paymentId, status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
+        paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+      });
+    });
+    return { verified: true, orderId: internalId, paymentId, total: Number(order.total), status: 'paid_pending_stock_check' };
+  }
+);
+
+export const razorpayCustomerWebhook = onRequest(
+  { region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [webhookSecret] },
+  async (req, res) => {
+    if (req.method !== 'POST') { res.status(405).send('Method not allowed'); return; }
+    const signature = String(req.get('x-razorpay-signature') ?? '');
+    const raw = req.rawBody;
+    const expected = createHmac('sha256', webhookSecret.value()).update(raw).digest('hex');
+    if (!equalHex(signature, expected)) { res.status(401).send('Invalid signature'); return; }
+
+    const eventId = String(req.get('x-razorpay-event-id') ?? '');
+    const event = JSON.parse(raw.toString('utf8')) as Record<string, any>;
+    const name = String(event.event ?? '');
+    const payment = event.payload?.payment?.entity;
+    if (!eventId || !payment?.order_id || !payment?.id) { res.status(200).send('Ignored'); return; }
+
+    const db = getFirestore();
+    const found = await db.collection('customerStoreOrders').where('payment.orderId', '==', String(payment.order_id)).limit(1).get();
+    if (found.empty) { res.status(200).send('Unknown order'); return; }
+    const orderRef = found.docs[0].ref;
+    const eventRef = db.collection('razorpayWebhookEvents').doc(eventId);
+    await db.runTransaction(async tx => {
+      const [seen, current] = await Promise.all([tx.get(eventRef), tx.get(orderRef)]);
+      if (seen.exists || !current.exists) return;
+      const order = current.data()!;
+      if (name === 'payment.captured' && Number(payment.amount) === Math.round(Number(order.total) * 100) &&
+          payment.currency === 'INR' && payment.status === 'captured') {
+        tx.update(orderRef, {
+          status: 'paid_pending_stock_check',
+          payment: { provider: 'razorpay', orderId: String(payment.order_id), paymentId: String(payment.id), status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
+          paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+        });
+      } else if (name === 'payment.failed' && order.status !== 'paid_pending_stock_check') {
+        tx.update(orderRef, { payment: { ...order.payment, status: 'failed', paymentId: String(payment.id) }, updatedAt: FieldValue.serverTimestamp() });
+      }
+      tx.create(eventRef, { event: name, receivedAt: FieldValue.serverTimestamp() });
+    });
+    res.status(200).send('OK');
+  }
+);
