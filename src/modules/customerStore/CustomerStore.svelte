@@ -37,6 +37,7 @@
   let query = $state('');
   const fmt = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
   const cartItems = $derived(products.filter(p => (cart[p.id] ?? 0) > 0));
+  const featuredProducts = $derived(products.filter(p => p.isFeatured).slice(0,4));
   const total = $derived(cartItems.reduce((sum,p)=>sum+p.price*(cart[p.id]??0),0));
   const filtered = $derived(products.filter(p => `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(query.trim().toLowerCase())));
 
@@ -169,12 +170,19 @@
     } catch(e) {error=e instanceof Error?e.message:'Unable to start checkout.';}
     finally {busy=false;}
   }
-  async function logout() { if(auth) await signOut(auth); products=[];history=[];onlineOrders=[];cart={};view='home';mustChangePin=false; }
+  async function logout() {
+    error=''; notice=''; busy=true;
+    try { if(auth) await signOut(auth); }
+    catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
+    finally { busy=false; }
+    products=[];history=[];onlineOrders=[];cart={};view='home';mustChangePin=false;
+    customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; pinLookupStatus=''; mobile=''; pin=''; step='mobile';
+  }
 </script>
 
 <svelte:head><title>WELLWITH · Online Store</title><meta name="description" content="Shop WELLWITH products online with secure checkout."/></svelte:head>
 <div class="store-shell">
- <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<button class="quiet" onclick={()=>view='account'}>{customerName} ▾</button>{/if}</header>
+ <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<div class="header-actions"><button class="quiet" onclick={()=>view='account'}>{customerName}</button><button class="header-signout" onclick={logout}>Sign out</button></div>{/if}</header>
  {#if error}<div class="alert error">{error}</div>{/if}{#if notice}<div class="alert success">{notice}</div>{/if}
  {#if !customerName && !mustChangePin}
   <section class="login-card"><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Shop WELLWITH.</h1><p>Enter your mobile number to access the online store.</p>
@@ -205,8 +213,8 @@
       <div><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Wellness, delivered to your door.</h1><p>Explore Himalayan superfruit products and everyday wellness essentials.</p><button class="primary shop-now" onclick={()=>view='shop'}>Shop now <span>→</span></button></div>
       <div class="hero-mark">W</div>
     </section>
-    <section class="home-section"><div class="section-title"><div><h2>Popular products</h2><p>Discover your WELLWITH favourites.</p></div><button class="text-link" onclick={()=>view='shop'}>View all →</button></div>
-      <div class="product-grid home-products">{#each products.slice(0,4) as p}<article class="product-card">
+    {#if featuredProducts.length>0}<section class="home-section"><div class="section-title"><div><h2>Popular products</h2><p>Discover our featured WELLWITH favourites.</p></div><button class="text-link" onclick={()=>view='shop'}>View all →</button></div>
+      <div class="product-grid home-products">{#each featuredProducts as p}<article class="product-card">
         {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
         <small>{p.category}</small><h3>{p.name}</h3><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
         <button class="add-button" onclick={()=>{changeQty(p.id,1);view='cart';}}>Add to cart +</button>
@@ -249,7 +257,7 @@
         <label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label>
         <label>PIN code<input value={pinCode} oninput={(event)=>void lookupPinCode(event.currentTarget.value)} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="6-digit PIN code"/></label>
         {#if pinLookupStatus}<small class="pin-status">{pinLookupStatus}</small>{/if}
-        <div class="location-fields"><label>City / District<input bind:value={city} autocomplete="address-level2" placeholder="Auto-filled from PIN"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div>
+        <div class="location-fields"><label>City / District<input bind:value={city} autocomplete="address-level2" placeholder="Enter city or district manually"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div>
       </div>
       <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay securely with Razorpay'}</button>
       <small>Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
@@ -269,7 +277,7 @@
  :global(button),:global(input),:global(textarea){font:inherit}
  .store-shell{max-width:1320px;margin:0 auto;padding:22px 32px 44px;min-height:100vh}
  header{display:flex;align-items:center;justify-content:space-between;padding:4px 0 20px;border-bottom:1px solid #e4e6dc}
- .brand{display:flex;align-items:center;gap:12px}.brand>span{display:grid;place-items:center;width:44px;height:44px;background:#344326;color:#fff;border-radius:14px;font-weight:850;font-size:17px;box-shadow:0 5px 14px #34432620}.brand strong,.brand small{display:block}.brand strong{font-size:15px;letter-spacing:1.3px}.brand small{font-size:11px;color:#858b7d;margin-top:3px}
+ .brand{display:flex;align-items:center;gap:12px}.header-actions{display:flex;align-items:center;gap:8px}.header-signout{background:#f7eeeb;color:#984a3d;border:1px solid #efd9d3;border-radius:9px;padding:10px 14px;font-size:12px;font-weight:800}.header-signout:hover{background:#f2e2dc}.brand>span{display:grid;place-items:center;width:44px;height:44px;background:#344326;color:#fff;border-radius:14px;font-weight:850;font-size:17px;box-shadow:0 5px 14px #34432620}.brand strong,.brand small{display:block}.brand strong{font-size:15px;letter-spacing:1.3px}.brand small{font-size:11px;color:#858b7d;margin-top:3px}
  h1,h2,h3,p{margin-top:0}h1{font-size:clamp(30px,4.5vw,48px);letter-spacing:-1.8px;line-height:1.04;margin-bottom:10px}h2{font-size:20px;letter-spacing:-.4px;margin-bottom:8px}p{color:#6e7768;line-height:1.55}
  .eyebrow{font-size:10px;letter-spacing:2px;color:#95834a;font-weight:850;margin-bottom:9px}
  button{cursor:pointer;border:0}.primary{background:#344326;color:#fff;border-radius:10px;padding:13px 18px;font-weight:750;width:100%;transition:background .15s,transform .15s}.primary:hover:not(:disabled){background:#26351c;transform:translateY(-1px)}.primary:disabled{opacity:.55;cursor:not-allowed}.quiet{background:transparent;color:#344326;font-weight:750;padding:10px 12px;border-radius:9px}.quiet:hover{background:#eef0e8}
