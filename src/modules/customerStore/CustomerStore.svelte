@@ -43,7 +43,7 @@
   async function loadStore(){
     if(!functions)return;const call=httpsCallable(functions,'getCustomerStoreData');const result=await call({});
     const data=result.data as {customer:{name:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[]};
-    customerName=data.customer.name;address=[data.customer.shippingAddress,data.customer.city,data.customer.customerState,data.customer.pincode].filter(Boolean).join(', ');products=data.products;history=data.history;
+    customerName=data.customer.name;address=[data.customer.shippingAddress,data.customer.city,data.customer.state,data.customer.pincode].filter(Boolean).join(', ');products=data.products;history=data.history;
   }
   async function updatePin(){
     error='';notice='';if(!functions||!auth)return;if(!/^\d{4}$/.test(newPin)||newPin===currentPin){error='Choose a different 4-digit PIN.';return;}busy=true;
