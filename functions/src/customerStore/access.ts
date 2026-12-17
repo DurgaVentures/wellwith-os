@@ -461,7 +461,7 @@ export const getCustomerStoreData = onCall(
     });
     return {
       customer: {
-        name: String(customer.name ?? ''), mobile: String(customer.mobile ?? ''),
+        name: String(customer.name ?? ''), mobile: normalizedMobile,
         shippingAddress: String(customer.shippingAddress ?? customer.billingAddress ?? ''),
         city: String(customer.city ?? ''), state: String(customer.state ?? ''),
         pincode: String(customer.pincode ?? ''),
