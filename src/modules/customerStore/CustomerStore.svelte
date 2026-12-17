@@ -36,6 +36,11 @@
   let error = $state('');
   let notice = $state('');
   let query = $state('');
+  let deferredInstallPrompt: (Event & {prompt:()=>Promise<void>;userChoice:Promise<{outcome:'accepted'|'dismissed'}>}) | null = null;
+  let canInstallApp = $state(false);
+  let showIosInstallHelp = $state(false);
+  let isIosDevice = $state(false);
+  let isAppInstalled = $state(false);
   const fmt = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
   const cartItems = $derived(products.filter(p => (cart[p.id] ?? 0) > 0));
   const featuredProducts = $derived(products.filter(p => p.isFeatured).slice(0,4));
@@ -61,6 +66,40 @@
     });
     return unsubscribe;
   });
+
+  onMount(() => {
+    const userAgent = navigator.userAgent;
+    isIosDevice = /iPad|iPhone|iPod/.test(userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    isAppInstalled = window.matchMedia('(display-mode: standalone)').matches || Boolean((navigator as Navigator & {standalone?:boolean}).standalone);
+    const onBeforeInstall = (event: Event) => {
+      event.preventDefault();
+      deferredInstallPrompt = event as typeof deferredInstallPrompt;
+      canInstallApp = true;
+    };
+    const onInstalled = () => {
+      canInstallApp = false;
+      isAppInstalled = true;
+      deferredInstallPrompt = null;
+      showIosInstallHelp = false;
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  });
+
+  async function installCustomerApp() {
+    if (deferredInstallPrompt) {
+      await deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice.outcome === 'accepted') canInstallApp = false;
+      deferredInstallPrompt = null;
+      return;
+    }
+    if (isIosDevice) showIosInstallHelp = !showIosInstallHelp;
+  }
 
   async function checkMobile() {
     error=''; notice=''; const normalized=mobile.replace(/\D/g,'');
@@ -220,6 +259,14 @@
     <p>You are not registered with WELLWITH. Please create a new customer account.</p><label>Mobile number<input value={mobile} disabled/></label><label>Your name<input bind:value={registrationName} autocomplete="name" maxlength="100" placeholder="Enter your name"/></label><label>Create 4-digit PIN<input bind:value={pin} inputmode="numeric" maxlength="4" type="password" placeholder="Choose your PIN"/></label>
     <button class="primary" onclick={registerCustomer} disabled={busy}>{busy?'Creating account…':'Create account & continue'}</button><button class="text-button" onclick={backToMobile}>Use a different mobile number</button>
    {/if}<small>Your PIN is securely stored. No SMS OTP is required.</small>
+   {#if !isAppInstalled && (canInstallApp || isIosDevice)}
+    <div class="install-panel">
+      <button class="install-app-button" onclick={installCustomerApp}>{canInstallApp?'＋ Install WELLWITH app':'＋ Install WELLWITH on iPhone'}</button>
+      {#if showIosInstallHelp}
+        <p class="install-help">1. Tap the <strong>Share</strong> button in Safari.<br/>2. Scroll down and choose <strong>Add to Home Screen</strong>.<br/>3. Tap <strong>Add</strong> to install WELLWITH.</p>
+      {/if}
+    </div>
+   {/if}
   </section>
  {:else}
   <nav class="main-nav" aria-label="Customer menu">
@@ -241,7 +288,6 @@
         <button class="add-button" onclick={()=>{changeQty(p.id,1);view='cart';}}>Add to cart +</button>
       </article>{/each}</div>
     </section>{/if}
-    <section class="home-shortcuts"><button onclick={()=>view='orders'}><span>▤</span><strong>Your orders</strong><small>Track purchases and status</small></button><button onclick={()=>view='account'}><span>⌂</span><strong>Account details</strong><small>Delivery address and profile</small></button></section>
   {:else if view==='shop'}
     <section class="page-heading"><div><h1>Shop products</h1><p>Choose your WELLWITH favourites.</p></div><button class="soft-button" onclick={()=>view='cart'}>View cart · {cartItems.length}</button></section>
     <section class="catalog"><div class="section-head"><input bind:value={query} placeholder="Search products…"/></div>
@@ -308,6 +354,7 @@
  input,textarea,select{display:block;width:100%;margin-top:7px;border:1px solid #dfe2d8;border-radius:10px;padding:13px 14px;font:inherit;background:#fff;color:#263426;transition:border-color .15s,box-shadow .15s}
  input:focus,textarea:focus,select:focus{outline:0;border-color:#879775;box-shadow:0 0 0 3px #87977520}
  .login-card small,.cart small{display:block;color:#858b7d;font-size:11px;line-height:1.55;margin-top:14px}
+ .install-panel{margin-top:18px;padding-top:16px;border-top:1px solid #edf0e8}.install-app-button{width:100%;border:1px solid #dce4d5;background:#f0f4eb;color:#344326;border-radius:10px;padding:13px 16px;font-size:13px;font-weight:800}.install-app-button:hover{background:#e6eddf}.install-help{margin:12px 0 0;padding:12px;background:#f7f8f3;border-radius:9px;font-size:12px;line-height:1.7;color:#596450}
  .alert{padding:13px 16px;border-radius:11px;margin:14px 0;font-size:13px}.error{background:#fff0ed;color:#9b302b;border:1px solid #f5d7d0}.success{background:#edf5e9;color:#385a32;border:1px solid #dce9d4}
  .main-nav{display:flex;align-items:center;gap:7px;padding:16px 0;border-bottom:1px solid #e7e8df}
  .main-nav button{background:transparent;color:#687263;padding:10px 15px;border-radius:9px;font-size:13px;font-weight:700}
