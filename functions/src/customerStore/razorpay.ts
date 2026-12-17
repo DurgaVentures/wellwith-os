@@ -126,17 +126,17 @@ export const verifyCustomerCheckoutPayment = onCall(
     await db.runTransaction(async tx => {
       const latest = await tx.get(ref);
       if (!latest.exists || latest.data()?.customerId !== customerId) throw new HttpsError('not-found', 'Checkout order not found.');
-      if (latest.data()?.status === 'paid') {
+      if (latest.data()?.status === 'paid_pending_stock_check') {
         if (latest.data()?.payment?.paymentId !== paymentId) throw new HttpsError('already-exists', 'Order is already linked to another payment.');
         return;
       }
       tx.update(ref, {
-        status: 'paid',
+        status: 'paid_pending_stock_check',
         payment: { provider: 'razorpay', orderId: gatewayOrderId, paymentId, status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
         paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
       });
     });
-    return { verified: true, orderId: internalId, paymentId, total: Number(order.total), status: 'paid' };
+    return { verified: true, orderId: internalId, paymentId, total: Number(order.total), status: 'paid_pending_stock_check' };
   }
 );
 
