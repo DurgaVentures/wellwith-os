@@ -342,6 +342,21 @@ export const getCustomerStoreData = onCall(
       db.collection('products').where('status', '==', 'active').get(),
       ...salesQueries
     ]);
+    const onlineOrdersSnap = await db.collection('customerStoreOrders')
+      .where('customerId', '==', customerId).limit(50).get();
+    const onlineOrders = onlineOrdersSnap.docs.map(doc => {
+      const order = doc.data();
+      return {
+        id: doc.id, total: Number(order.total ?? 0),
+        status: String(order.status ?? 'payment_pending'),
+        paymentStatus: String(order.payment?.status ?? 'created'),
+        createdAt: order.createdAt?.toDate?.()?.toISOString?.() ?? '',
+        items: Array.isArray(order.items) ? order.items.slice(0, 30).map((item: any) => ({
+          name: String(item.name ?? ''), quantity: Number(item.quantity ?? 0),
+          lineTotal: Number(item.lineTotal ?? 0)
+        })) : []
+      };
+    }).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     const salesById = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
     for (const snapshot of salesSnapshots) {
       for (const saleDoc of snapshot.docs) {
@@ -400,7 +415,7 @@ export const getCustomerStoreData = onCall(
           ? [customer.acquisitionEventName, customer.acquisitionEventCity].filter(Boolean).join(' · ')
           : ''
       },
-      products, history
+      products, history, orders: onlineOrders
     };
   }
 );
