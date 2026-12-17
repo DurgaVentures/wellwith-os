@@ -467,7 +467,7 @@ export const manageCustomerReorderQueue = onCall(
     if (action === 'list') {
       const [reorderSnap, paidStoreSnap] = await Promise.all([
         db.collection('customerReorderOrders').where('channel', '==', 'customer_reorder_store').limit(100).get(),
-        db.collection('customerStoreOrders').where('status', '==', 'paid_pending_stock_check').limit(100).get()
+        db.collection('customerStoreOrders').where('payment.status', '==', 'captured').limit(100).get()
       ]);
       const legacyOrders = reorderSnap.docs.map(doc => {
         const o = doc.data();
@@ -496,9 +496,9 @@ export const manageCustomerReorderQueue = onCall(
             unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0)
           })) : [],
           total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''),
-          status: 'pending_review', paymentStatus: 'paid',
+          status: String(o.status ?? 'paid_pending_stock_check'), paymentStatus: String(o.payment?.status ?? 'captured'),
           createdAt: o.createdAt?.toDate?.()?.toISOString?.() ?? '',
-          staffNote: '', orderType: 'paid_online_order'
+          staffNote: String(o.staffNote ?? ''), orderType: 'paid_online_order'
         };
       });
       const orders = [...legacyOrders, ...paidOrders].sort((a,b) => b.createdAt.localeCompare(a.createdAt));
@@ -516,7 +516,11 @@ export const manageCustomerReorderQueue = onCall(
       const storeOrderRef = db.collection('customerStoreOrders').doc(orderId);
       const [reorderSnap, storeOrderSnap] = await Promise.all([reorderRef.get(), storeOrderRef.get()]);
       const isReorder = reorderSnap.exists && reorderSnap.data()?.channel === 'customer_reorder_store';
-      const isPaidStoreOrder = storeOrderSnap.exists && storeOrderSnap.data()?.status === 'paid_pending_stock_check';
+      const paidStoreOrder = storeOrderSnap.data();
+      const isPaidStoreOrder = storeOrderSnap.exists &&
+        paidStoreOrder?.payment?.provider === 'razorpay' &&
+        paidStoreOrder?.payment?.status === 'captured' &&
+        ['paid_pending_stock_check','accepted','contact_customer','ready_for_fulfilment','rejected'].includes(String(paidStoreOrder?.status ?? ''));
       if (!isReorder && !isPaidStoreOrder) {
         throw new HttpsError('not-found', 'Customer reorder or paid online order not found.');
       }
