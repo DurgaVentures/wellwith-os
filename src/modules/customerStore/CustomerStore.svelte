@@ -4,7 +4,7 @@
   import { auth, functions } from '../../services/firebase/client';
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number };
-  type History = { id: string; invoiceNo: string; date: string; total: number; status: string; items: { name: string; quantity: number; unitPrice?: number; lineTotal?: number }[] };
+  type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice?: number; lineTotal?: number }[] };
   let mobile = $state('');
   let pin = $state('');
   let step = $state('mobile');
@@ -15,6 +15,8 @@
   let address = $state('');
   let products = $state<Product[]>([]);
   let history = $state<History[]>([]);
+  let acquisitionChannel = $state('');
+  let acquisitionLocation = $state('');
   let expandedInvoice = $state<string | null>(null);
   let cart = $state<Record<string, number>>({});
   let mustChangePin = $state(false);
@@ -56,8 +58,8 @@
     if (!functions) return;
     const call=httpsCallable(functions,'getCustomerStoreData');
     const result=await call({});
-    const data=result.data as {customer:{name:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[]};
-    customerName=data.customer.name; address=[data.customer.shippingAddress,data.customer.city,data.customer.state,data.customer.pincode].filter(Boolean).join(', ');
+    const data=result.data as {customer:{name:string;shippingAddress:string;city:string;state:string;pincode:string;acquisitionChannel?:string;acquisitionLocation?:string};products:Product[];history:History[]};
+    customerName=data.customer.name; acquisitionChannel=data.customer.acquisitionChannel??''; acquisitionLocation=data.customer.acquisitionLocation??''; address=[data.customer.shippingAddress,data.customer.city,data.customer.state,data.customer.pincode].filter(Boolean).join(', ');
     products=data.products; history=data.history;
   }
   async function updatePin() {
@@ -93,7 +95,7 @@
     } catch(e) {error=e instanceof Error?e.message:'Unable to submit reorder request.';}
     finally {busy=false;}
   }
-  async function logout() { if(auth) await signOut(auth); products=[];history=[];cart={};mustChangePin=false; }
+  async function logout() { if(auth) await signOut(auth); products=[];history=[];acquisitionChannel='';acquisitionLocation='';cart={};mustChangePin=false; }
 </script>
 
 <svelte:head><title>WELLWITH · Customer Reorder Store</title><meta name="description" content="Reorder your WELLWITH products online."/></svelte:head>
@@ -118,8 +120,9 @@
   </section>
  {:else}
   <section class="welcome"><div><p class="eyebrow">YOUR WELLWITH STORE</p><h1>Hello, {customerName}</h1><p>Browse products and send a reorder request directly to our team.</p></div></section>
+  {#if acquisitionChannel}<section class="origin-card"><div><p class="eyebrow">YOUR FIRST WELLWITH PURCHASE</p><strong>{acquisitionChannel.toLowerCase()==='exhibition'?'Exhibition':acquisitionChannel.toLowerCase()==='online'?'Online':acquisitionChannel.toLowerCase()==='b2b'?'B2B / Business':'WELLWITH Store'}</strong>{#if acquisitionLocation}<small>{acquisitionLocation}</small>{/if}</div><span>Original purchase source</span></section>{/if}
   <section class="history"><h2>Recent orders & invoices</h2>{#if history.length===0}<p class="muted">No previous orders found.</p>{:else}<div class="history-list">{#each history as h}<article class="history-order">
-    <div class="history-summary"><div><strong>{h.invoiceNo||'Previous order'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN'):'Date unavailable'} · {h.status||'Status unavailable'}</small></div><div class="history-actions"><b>{fmt(h.total)}</b><button class="view-invoice" onclick={()=>expandedInvoice=expandedInvoice===h.id?null:h.id}>{expandedInvoice===h.id?'Hide details':'View invoice'}</button></div></div>
+    <div class="history-summary"><div><strong>{h.invoiceNo||'Previous order'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN'):'Date unavailable'} · {h.status||'Status unavailable'} · Purchased via {h.channel==='exhibition'?'Exhibition':h.channel==='online'?'Online':h.channel==='b2b'?'B2B':'Store'}{h.purchaseLocation?' · '+h.purchaseLocation:''}</small></div><div class="history-actions"><b>{fmt(h.total)}</b><button class="view-invoice" onclick={()=>expandedInvoice=expandedInvoice===h.id?null:h.id}>{expandedInvoice===h.id?'Hide details':'View invoice'}</button></div></div>
     {#if expandedInvoice===h.id}<div class="invoice-details"><strong>Products purchased</strong>{#if h.items.length===0}<p class="muted">Product details are not available for this invoice.</p>{:else}{#each h.items as item}<div class="invoice-item"><span>{item.name||'Product'} × {item.quantity}</span>{#if item.lineTotal!==undefined && item.lineTotal>0}<b>{fmt(item.lineTotal)}</b>{:else if item.unitPrice!==undefined && item.unitPrice>0}<b>{fmt(item.unitPrice*item.quantity)}</b>{/if}</div>{/each}{/if}<div class="invoice-total"><span>Invoice total</span><b>{fmt(h.total)}</b></div></div>{/if}
    </article>{/each}</div>{/if}</section>
   <div class="catalog-layout"><section class="catalog"><div class="section-head"><div><h2>Shop products</h2><p>Online prices · Final confirmation by store team</p></div><input bind:value={query} placeholder="Search products…"/></div>
@@ -150,7 +153,7 @@
  .text-button{display:block;background:transparent;color:#526346;text-decoration:underline;margin:14px auto 0;font-size:12px}.login-card{max-width:420px;margin:8vh auto;background:#fff;border:1px solid #e8e5da;border-radius:16px;padding:30px;box-shadow:0 12px 35px #2634260b}
  label{display:block;font-size:12px;font-weight:700;color:#4a5546;margin:14px 0}input,textarea{display:block;width:100%;margin-top:7px;border:1px solid #dedfd5;border-radius:8px;padding:12px;font:inherit;background:#fff;color:#263426}input:focus,textarea:focus{outline:2px solid #b4bc9b;border-color:#78866b}.login-card small,.cart small{display:block;color:#858b7d;font-size:11px;line-height:1.5;margin-top:14px}
  .alert{padding:12px 14px;border-radius:8px;margin:14px 0;font-size:13px}.error{background:#fcebea;color:#9b302b}.success{background:#edf4e9;color:#385a32}
- .welcome{padding:34px 0 18px}.history{background:#fff;border:1px solid #e8e5da;border-radius:12px;padding:18px;margin-bottom:24px}.history-list article{padding:12px 0;border-top:1px solid #f0efe9}.history-summary{display:flex;justify-content:space-between;align-items:center;gap:12px}.history-list small{display:block;color:#858b7d;font-size:11px;margin-top:4px}.history-actions{display:flex;align-items:center;gap:14px}.view-invoice{background:#edf0e7;color:#344326;border-radius:7px;padding:8px 11px;font-size:12px;font-weight:700;white-space:nowrap}.invoice-details{margin-top:12px;padding:12px;background:#f8f7f1;border-radius:8px}.invoice-details>strong{display:block;font-size:12px;margin-bottom:8px}.invoice-item,.invoice-total{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid #e9e7dd;font-size:12px}.invoice-total{margin-top:5px;font-weight:800}
+ .welcome{padding:34px 0 18px}.history{background:#fff;border:1px solid #e8e5da;border-radius:12px;padding:18px;margin-bottom:24px}.origin-card{display:flex;justify-content:space-between;align-items:center;gap:14px;background:#eef1e8;border:1px solid #dce3d2;border-radius:12px;padding:16px 18px;margin:0 0 16px}.origin-card .eyebrow{margin:0 0 5px}.origin-card strong,.origin-card small{display:block}.origin-card strong{font-size:16px}.origin-card small{font-size:12px;color:#687263;margin-top:4px}.origin-card>span{font-size:11px;color:#687263;text-align:right}.history-list article{padding:12px 0;border-top:1px solid #f0efe9}.history-summary{display:flex;justify-content:space-between;align-items:center;gap:12px}.history-list small{display:block;color:#858b7d;font-size:11px;margin-top:4px}.history-actions{display:flex;align-items:center;gap:14px}.view-invoice{background:#edf0e7;color:#344326;border-radius:7px;padding:8px 11px;font-size:12px;font-weight:700;white-space:nowrap}.invoice-details{margin-top:12px;padding:12px;background:#f8f7f1;border-radius:8px}.invoice-details>strong{display:block;font-size:12px;margin-bottom:8px}.invoice-item,.invoice-total{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid #e9e7dd;font-size:12px}.invoice-total{margin-top:5px;font-weight:800}
  .catalog-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;align-items:start}.section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}.section-head p{font-size:12px;margin:0}.section-head input{max-width:240px;margin:0}
  .product-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.product-card{background:#fff;border:1px solid #e8e5da;border-radius:12px;padding:12px;min-width:0}.product-card img,.product-placeholder{width:100%;height:130px;object-fit:contain;background:#f8f7f1;border-radius:8px}.product-placeholder{display:grid;place-items:center;font-size:34px;color:#aab29c;font-weight:900}.product-card>small{display:block;color:#8b7b43;font-size:10px;margin-top:10px}.product-card h3{font-size:15px;margin:5px 0}.product-card p{font-size:11px;min-height:32px;margin:0 0 8px}.product-card>strong{font-size:14px}.product-card>strong small{font-size:10px;color:#7c8577}
  .quantity{display:flex;align-items:center;gap:12px;margin-top:12px}.quantity button{width:30px;height:30px;border-radius:7px;background:#edf0e7;color:#344326;font-size:19px}.cart{position:sticky;top:16px;background:#fff;border:1px solid #e8e5da;border-radius:12px;padding:18px}.cart-line{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:9px 0;border-bottom:1px solid #f0efe9}.cart-total{display:flex;justify-content:space-between;align-items:center;padding:16px 0;font-size:13px}.cart-total strong{font-size:19px}.cart textarea{resize:vertical}.cart label{margin:8px 0 14px}.cart small{margin-top:10px}
