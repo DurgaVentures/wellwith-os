@@ -3,7 +3,7 @@
   import { httpsCallable } from 'firebase/functions';
   import { auth, functions } from '../../services/firebase/client';
 
-  type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number };
+  type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; isFeatured?: boolean };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice?: number; lineTotal?: number }[] };
   type OnlineOrder = { id:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{name:string;quantity:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
@@ -219,7 +219,7 @@
         <small>{p.category}</small><h3>{p.name}</h3><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
         <button class="add-button" onclick={()=>{changeQty(p.id,1);view='cart';}}>Add to cart +</button>
       </article>{/each}</div>
-    </section>
+    </section>{/if}
     <section class="home-shortcuts"><button onclick={()=>view='orders'}><span>▤</span><strong>Your orders</strong><small>Track purchases and status</small></button><button onclick={()=>view='account'}><span>⌂</span><strong>Account details</strong><small>Delivery address and profile</small></button></section>
   {:else if view==='shop'}
     <section class="page-heading"><div><h1>Shop products</h1><p>Choose your WELLWITH favourites.</p></div><button class="soft-button" onclick={()=>view='cart'}>View cart · {cartItems.length}</button></section>
