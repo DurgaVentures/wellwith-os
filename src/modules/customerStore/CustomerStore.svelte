@@ -37,7 +37,7 @@
   async function login() {
     error=''; notice='';
     if (!functions || !auth) { error='Store login is not configured.'; return; }
-    if (!/^\\d{10}$/.test(mobile.replace(/\\D/g,'')) || !/^\\d{4}$/.test(pin)) { error='Enter a valid 10-digit mobile number and 4-digit PIN.'; return; }
+    if (!/^\d{10}$/.test(mobile.replace(/\D/g,'')) || !/^\d{4}$/.test(pin)) { error='Enter a valid 10-digit mobile number and 4-digit PIN.'; return; }
     busy=true;
     try {
       const call=httpsCallable(functions,'customerStoreLogin');
@@ -50,7 +50,7 @@
   async function activateExistingCustomer() {
     error='';notice='';
     if(!functions||!auth||!invitationToken){error='Open the invitation link sent by WELLWITH.';return;}
-    if(!/^\\d{10}$/.test(mobile.replace(/\\D/g,''))||!/^\\d{4}$/.test(newPin)||newPin!==confirmPin){error='Check your mobile number and make sure both PIN entries match.';return;}
+    if(!/^\d{10}$/.test(mobile.replace(/\D/g,''))||!/^\d{4}$/.test(newPin)||newPin!==confirmPin){error='Check your mobile number and make sure both PIN entries match.';return;}
     busy=true;
     try{
       const call=httpsCallable(functions,'activateCustomerStore');
@@ -65,7 +65,7 @@
   async function registerNewCustomer() {
     error='';notice='';
     if(!functions||!auth){error='Store registration is not configured.';return;}
-    if(newCustomerName.trim().length<2||!/^\\d{10}$/.test(mobile.replace(/\\D/g,''))||!/^\\d{4}$/.test(newPin)||newPin!==confirmPin){error='Enter your name, a valid 10-digit mobile number, and matching 4-digit PINs.';return;}
+    if(newCustomerName.trim().length<2||!/^\d{10}$/.test(mobile.replace(/\D/g,''))||!/^\d{4}$/.test(newPin)||newPin!==confirmPin){error='Enter your name, a valid 10-digit mobile number, and matching 4-digit PINs.';return;}
     busy=true;
     try{
       const call=httpsCallable(functions,'registerNewCustomerStore');
@@ -87,7 +87,7 @@
   async function updatePin() {
     error=''; notice='';
     if (!functions || !auth) return;
-    if (!/^\\d{4}$/.test(newPin) || newPin===currentPin) {error='Choose a different 4-digit PIN.';return;}
+    if (!/^\d{4}$/.test(newPin) || newPin===currentPin) {error='Choose a different 4-digit PIN.';return;}
     busy=true;
     try {
       const call=httpsCallable(functions,'changeCustomerStorePin');
