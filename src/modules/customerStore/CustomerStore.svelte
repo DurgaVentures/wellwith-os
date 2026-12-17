@@ -6,7 +6,7 @@
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; isFeatured?: boolean };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice?: number; lineTotal?: number }[] };
-  type OnlineOrder = { id:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{name:string;quantity:number;lineTotal:number}[] };
+  type OnlineOrder = { id:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{productId:string;name:string;quantity:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
   type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayCheckout;
   const getRazorpay = () => (window as Window & { Razorpay?: RazorpayConstructor }).Razorpay;
@@ -158,6 +158,39 @@
   function changeQty(id:string,delta:number) {
     const next=Math.max(0,Math.min(50,(cart[id]??0)+delta));
     cart={...cart,[id]:next};
+  }
+  function reorderFromOrder(order:OnlineOrder) {
+    const available=new Set(products.map(product=>product.id));
+    let added=0;
+    for (const item of order.items) {
+      if (item.productId && available.has(item.productId)) {
+        changeQty(item.productId,item.quantity);
+        added+=item.quantity;
+      }
+    }
+    if (added>0) {
+      notice=`${added} item(s) from your previous order added to your cart. Review current prices and availability before checkout.`;
+      error='';
+      view='cart';
+    } else {
+      notice='';
+      error='The products from this order are no longer available in the online store.';
+    }
+  }
+  const orderStages = [
+    {status:'paid_pending_stock_check',label:'Payment received'},
+    {status:'accepted',label:'Stock verified'},
+    {status:'ready_to_pack',label:'Preparing order'},
+    {status:'packed',label:'Packed'},
+    {status:'dispatched',label:'Dispatched'},
+    {status:'delivered',label:'Delivered'}
+  ];
+  function orderStageIndex(status:string) {
+    if (status==='rejected') return -1;
+    if (status==='payment_pending') return -2;
+    return orderStages.findIndex(stage=>stage.status===status) < 0
+      ? (['contact_customer'].includes(status)?0:0)
+      : orderStages.findIndex(stage=>stage.status===status);
   }
   async function loadRazorpay(): Promise<void> {
     if (getRazorpay()) return;
@@ -321,8 +354,18 @@
       <section class="orders-list">
         {#each onlineOrders as o}
           <article class="customer-order"><div class="order-top"><div><strong>Order #{o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleString('en-IN'):'Date unavailable'}</small></div><b>{fmt(o.total)}</b></div>
-            <span class="order-status">{o.status==='paid_pending_stock_check'?'Payment received · Awaiting stock check':o.status==='accepted'?'Accepted':o.status==='ready_to_pack'?'Ready to pack':o.status==='packed'?'Packed':o.status==='dispatched'?'Dispatched':o.status==='delivered'?'Delivered':o.status==='rejected'?'Rejected':'Payment pending'}</span>
+            <span class:order-status-rejected={o.status==='rejected'} class="order-status">{o.status==='paid_pending_stock_check'?'Payment received · Awaiting stock check':o.status==='accepted'?'Stock verified · Order accepted':o.status==='contact_customer'?'WELLWITH will contact you':o.status==='ready_to_pack'?'Preparing your order':o.status==='packed'?'Packed':o.status==='dispatched'?'Dispatched':o.status==='delivered'?'Delivered':o.status==='rejected'?'Order rejected':'Payment pending'}</span>
+            {#if o.status!=='rejected' && o.status!=='payment_pending'}
+              <div class="order-timeline" aria-label="Order progress">
+                {#each orderStages as stage,i}
+                  <div class:completed={i<=orderStageIndex(o.status)} class:current={i===orderStageIndex(o.status)} class="timeline-step"><span class="timeline-dot">{i<orderStageIndex(o.status)?'✓':i===orderStageIndex(o.status)?'•':''}</span><small>{stage.label}</small></div>
+                {/each}
+              </div>
+            {:else if o.status==='rejected'}
+              <p class="order-note">This order was not accepted. Please contact WELLWITH for assistance with your payment.</p>
+            {/if}
             <div class="order-items">{#each o.items as item}<div><span>{item.name} × {item.quantity}</span><b>{fmt(item.lineTotal)}</b></div>{/each}</div>
+            <button class="soft-button reorder-button" onclick={()=>reorderFromOrder(o)}>Buy again</button>
           </article>
         {/each}
         {#each history as h}<article class="customer-order"><div class="order-top"><div><strong>{h.invoiceNo||'Previous purchase'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN'):'Date unavailable'} · Invoice</small></div><b>{fmt(h.total)}</b></div><span class="order-status">{h.status||'Completed purchase'}</span></article>{/each}
@@ -381,6 +424,17 @@
  .add-button,.soft-button{background:#edf0e7;color:#344326;border-radius:9px;padding:10px 12px;font-size:12px;font-weight:750;margin-top:12px}.page-heading h1{font-size:30px;margin:0 0 5px;letter-spacing:-1px}
  .empty-state{background:#fff;border:1px solid #e7e8df;border-radius:16px;padding:42px 20px;text-align:center;margin:18px 0}.empty-state>div{font-size:34px}.empty-state h2{margin:10px 0 5px}.empty-state p{font-size:13px}.empty-state .primary{max-width:220px;margin-top:10px}
  .orders-list{display:grid;gap:12px}.customer-order{background:#fff;border:1px solid #e7e8df;border-radius:14px;padding:18px}.order-top{display:flex;justify-content:space-between;gap:12px;align-items:center}.order-top strong,.order-top small{display:block}.order-top small{font-size:11px;color:#858b7d;margin-top:5px}.order-status{display:inline-block;margin:12px 0 4px;padding:6px 10px;border-radius:20px;background:#edf4e9;color:#385a32;font-size:11px;font-weight:750}.order-items{border-top:1px solid #eef0e9;margin-top:10px;padding-top:7px}.order-items>div{display:flex;justify-content:space-between;gap:10px;padding:6px 0;font-size:12px}
+ .order-timeline{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;margin:15px 0 10px}
+ .timeline-step{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;color:#9aa191;min-width:0}
+ .timeline-dot{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;border:2px solid #dfe3d9;background:#fff;font-size:12px;font-weight:900;line-height:1}
+ .timeline-step.completed{color:#526346}.timeline-step.completed .timeline-dot{background:#344326;border-color:#344326;color:#fff}
+ .timeline-step.current .timeline-dot{box-shadow:0 0 0 4px #e8eee2}
+ .timeline-step small{font-size:9px;line-height:1.25;overflow-wrap:anywhere}
+ .order-status-rejected{background:#fff0ed;color:#9b302b}
+ .order-note{font-size:12px;margin:8px 0}
+ .reorder-button{margin-top:12px}
+ @media(max-width:480px){.order-timeline{gap:2px}.timeline-step small{font-size:8px}.timeline-dot{width:18px;height:18px}}
+
  .checkout-layout{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:18px;align-items:start}.cart-items{display:grid;gap:10px}.cart-product{display:flex;align-items:center;gap:14px;background:#fff;border:1px solid #e7e8df;border-radius:13px;padding:13px}.cart-product img,.cart-product .product-placeholder{width:88px;height:88px;object-fit:contain;border-radius:9px}.cart-product-info{flex:1;min-width:0}.cart-product-info strong,.cart-product-info small{display:block}.cart-product-info small{font-size:11px;color:#858b7d;margin-top:4px}.cart-product .shop-toolbar{position:sticky;top:0;z-index:8;background:#f6f5ef;padding:12px 0 10px;margin:8px 0 14px}
  .shop-toolbar-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
  .shop-toolbar-top h1{font-size:26px;margin:0 0 3px;letter-spacing:-.8px}.shop-toolbar-top p{font-size:12px;margin:0}
