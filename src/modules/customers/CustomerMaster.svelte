@@ -5,8 +5,7 @@
     collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc,
     where, limit, runTransaction
   } from 'firebase/firestore';
-  import { auth, db, functions } from '../../services/firebase/client';
-  import { httpsCallable } from 'firebase/functions';
+  import { auth, db } from '../../services/firebase/client';
   import { customerAcquisitionSegment, normalizeIndianMobile } from '../../services/customerIdentity';
 
   type CustomerType = 'retail' | 'b2b' | 'online';
@@ -42,10 +41,6 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let error = $state('');
   let notice = $state('');
   let authorized = $state(false);
-  let canManageStoreAccess = $state(false);
-  let storePinBusy = $state(false);
-  let storePinMessage = $state('');
-  let issuedInvitationUrl = $state('');
 
   const selected = $derived(customers.find(c => c.id === selectedId) ?? null);
   function segmentOf(c: Customer): CustomerSegment {
@@ -103,7 +98,6 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       const profile=await getDoc(doc(db,'users',auth.currentUser.uid));
       if(!profile.exists()||!canAccessModule(profile.data().role, 'customers')||profile.data().status!=='active') throw new Error('Your assigned role does not have access to this module.');
       authorized=true;
-      canManageStoreAccess=['super_admin','owner','manager','cashier'].includes(String(profile.data().role??'').toLowerCase());
       crmAccess=canAccessModule(profile.data().role, 'crm');
       canReconcileChannels=['super_admin','owner','manager'].includes(String(profile.data().role??'').toLowerCase());
       const snap=await getDocs(collection(db,'customers'));
@@ -298,24 +292,6 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     }catch(e){error=e instanceof Error?e.message:'Unable to save customer.';}finally{saving=false;}
   }
 
-  async function manageStoreInvite(action: 'createInvite' | 'resetInvite' | 'disable') {
-    if (!selected || !functions || !canManageStoreAccess || storePinBusy) return;
-    storePinBusy = true; storePinMessage = ''; issuedInvitationUrl = ''; error = '';
-    try {
-      const call = httpsCallable(functions, 'manageCustomerStoreAccess');
-      const result = await call({ action, customerId: selected.id });
-      const data = result.data as { action: string; invitationUrl?: string; expiresAt?: string };
-      if (data.invitationUrl) {
-        issuedInvitationUrl = data.invitationUrl;
-        storePinMessage = `Invitation link created. It expires in 7 days and can be used once. Share it privately with ${selected.name}.`;
-      } else {
-        storePinMessage = 'Customer store access disabled.';
-      }
-    } catch (e) {
-      storePinMessage = e instanceof Error ? e.message : 'Unable to update customer store access.';
-    } finally { storePinBusy = false; }
-  }
-
   async function selectCustomer(id:string){selectedId=id;const c=customers.find(x=>x.id===id);if(c)await loadPurchases(c);else{purchases=[];linkedLeads=[];}}
   async function selectSegment(segment: CustomerSegment) {
     activeSegment = segment; searchText = '';
@@ -350,20 +326,6 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
    <div class="profile-grid"><div><span>Email</span><b>{selected.email||'—'}</b></div><div><span>GSTIN</span><b>{selected.gstin||'—'}</b></div><div><span>Customer type</span><b>{selected.type.toUpperCase()}</b></div><div><span>Original acquisition channel</span><b>{originalAcquisitionOf(selected).toUpperCase()}</b></div><div><span>Latest transaction channel</span><b>{selected.lastPurchaseChannel ? selected.lastPurchaseChannel.toUpperCase() : 'NO PURCHASE YET'}</b></div><div><span>State</span><b>{selected.state||'—'} {selected.stateCode?`(${selected.stateCode})`:''}</b></div><div class="wide"><span>Billing address</span><b>{[selected.billingAddress,selected.city,selected.state,selected.pincode].filter(Boolean).join(', ')||'—'}</b></div><div class="wide"><span>Delivery address</span><b>{selected.shippingAddress||'Same as billing / not provided'}</b></div><div class="wide"><span>Notes</span><b>{selected.notes||'—'}</b></div></div>
    {#if crmAccess}<div class="history-head"><h3>CRM & Leads history</h3><span>{linkedLeads.length} linked lead{linkedLeads.length===1?'':'s'}</span></div>
    {#if linkedLeads.length===0}<div class="empty compact">No linked CRM leads. New enquiries matched by mobile or converted from CRM will appear here.</div>{:else}<div class="table-wrap"><table><thead><tr><th>Lead</th><th>Source</th><th>Stage</th><th>Assigned to</th><th>Follow-up</th></tr></thead><tbody>{#each linkedLeads as lead (lead.id)}<tr><td>{lead.leadNo}</td><td>{lead.source}</td><td>{lead.stage.replaceAll('_',' ')}</td><td>{lead.assignedTo||'—'}</td><td>{lead.followUpDate||'—'}</td></tr>{/each}</tbody></table></div>{/if}{/if}
-
-   {#if canManageStoreAccess}
-   <div class="history-head"><h3>Customer reorder store access</h3><span>Private invitation + customer-created PIN</span></div>
-   <div class="store-access">
-    <p class="muted">Create a one-time invitation link for this registered customer. They verify their mobile number against this customer record and create their own 4-digit PIN. Links expire after 7 days.</p>
-    <div class="store-access-actions">
-     <button class="secondary" onclick={()=>void manageStoreInvite('createInvite')} disabled={storePinBusy}>{storePinBusy?'Please wait…':'Issue PIN'}</button>
-     <button class="secondary" onclick={()=>void manageStoreInvite('resetInvite')} disabled={storePinBusy}>Reset invitation</button>
-     <button class="secondary" onclick={()=>void manageStoreInvite('disable')} disabled={storePinBusy}>Disable access</button>
-    </div>
-    {#if storePinMessage}<div class="message success">{storePinMessage}</div>{/if}
-    {#if issuedInvitationUrl}<div class="temporary-pin invite-link"><span>Private customer invitation link</span><input readonly value={issuedInvitationUrl}/><button class="secondary" onclick={()=>void navigator.clipboard.writeText(issuedInvitationUrl)}>Copy link</button></div>{/if}
-   </div>
-   {/if}
 
    <div class="history-head"><h3>Purchase history</h3><span>{purchases.length} records</span></div>
    {#if purchases.length===0}<div class="empty compact">No linked sales found. New POS sales selected against this customer will appear here.</div>{:else}<div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Channel</th><th>Payment</th><th>Status</th><th class="right">Total</th></tr></thead><tbody>{#each purchases as p (p.id)}<tr><td>{p.invoiceNo}</td><td>{p.saleDate||'—'}</td><td>{p.channel.toUpperCase()}</td><td>{p.paymentMode}</td><td>{p.status}</td><td class="right">{fmt(p.total)}</td></tr>{/each}</tbody></table></div>{/if}
