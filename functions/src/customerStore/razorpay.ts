@@ -167,11 +167,11 @@ export const razorpayCustomerWebhook = onRequest(
       if (name === 'payment.captured' && Number(payment.amount) === Math.round(Number(order.total) * 100) &&
           payment.currency === 'INR' && payment.status === 'captured') {
         tx.update(orderRef, {
-          status: 'paid',
+          status: 'paid_pending_stock_check',
           payment: { provider: 'razorpay', orderId: String(payment.order_id), paymentId: String(payment.id), status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
           paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
         });
-      } else if (name === 'payment.failed' && order.status !== 'paid') {
+      } else if (name === 'payment.failed' && order.status !== 'paid_pending_stock_check') {
         tx.update(orderRef, { payment: { ...order.payment, status: 'failed', paymentId: String(payment.id) }, updatedAt: FieldValue.serverTimestamp() });
       }
       tx.create(eventRef, { event: name, receivedAt: FieldValue.serverTimestamp() });
