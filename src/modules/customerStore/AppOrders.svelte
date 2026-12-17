@@ -1,0 +1,140 @@
+<script lang="ts">
+  import { httpsCallable } from 'firebase/functions';
+  import { functions } from '../../services/firebase/client';
+
+  type Item = { productId:string; sku:string; name:string; quantity:number; unitPrice:number; lineTotal:number };
+  type AppOrder = {
+    id:string; customerId:string; customerName:string; customerMobile:string; items:Item[];
+    total:number; deliveryAddress:string; status:string; paymentStatus:string;
+    createdAt:string; staffNote:string; orderType:string;
+  };
+  type Stage = 'all'|'new'|'accepted'|'ready_to_pack'|'packed'|'dispatched'|'delivered'|'rejected';
+  const stages: {key:Stage;label:string}[] = [
+    {key:'all',label:'All orders'},{key:'new',label:'New'},{key:'accepted',label:'Accepted'},
+    {key:'ready_to_pack',label:'Ready to pack'},{key:'packed',label:'Packed'},
+    {key:'dispatched',label:'Dispatched'},{key:'delivered',label:'Delivered'},{key:'rejected',label:'Rejected'}
+  ];
+  const labels: Record<string,string> = {
+    paid_pending_stock_check:'New · Awaiting stock check', contact_customer:'Customer contact needed',
+    accepted:'Accepted', ready_to_pack:'Ready to pack', packed:'Packed',
+    dispatched:'Dispatched', delivered:'Delivered', rejected:'Rejected'
+  };
+  let orders = $state<AppOrder[]>([]);
+  let activeStage = $state<Stage>('new');
+  let selectedId = $state('');
+  let search = $state('');
+  let loading = $state(true);
+  let saving = $state(false);
+  let error = $state('');
+  let notice = $state('');
+  let staffNote = $state('');
+  const selected = $derived(orders.find(o=>o.id===selectedId) ?? null);
+  const filtered = $derived(orders.filter(o => {
+    const stageMatch = activeStage==='all' || (activeStage==='new' ? ['paid_pending_stock_check','contact_customer'].includes(o.status) : o.status===activeStage);
+    const q=search.trim().toLowerCase();
+    const text=[o.id,o.customerName,o.customerMobile,o.deliveryAddress,...o.items.map(i=>i.name+' '+i.sku)].join(' ').toLowerCase();
+    return stageMatch && (!q || text.includes(q));
+  }));
+  const money=(v:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(v||0);
+  const date=(v:string)=>v?new Date(v).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'Time unavailable';
+  const count=(status:string)=>orders.filter(o=>o.status===status).length;
+  const nextAction=(status:string) => status==='paid_pending_stock_check'||status==='contact_customer'?'Accept order'
+    :status==='accepted'?'Move to Ready to Pack':status==='ready_to_pack'?'Mark Packed'
+    :status==='packed'?'Mark Dispatched':status==='dispatched'?'Mark Delivered':'';
+  const nextStatus=(status:string) => status==='paid_pending_stock_check'||status==='contact_customer'?'accepted'
+    :status==='accepted'?'ready_to_pack':status==='ready_to_pack'?'packed'
+    :status==='packed'?'dispatched':status==='dispatched'?'delivered':'';
+
+  async function load() {
+    loading=true; error='';
+    try {
+      if(!functions) throw new Error('Cloud Functions are not configured.');
+      const call=httpsCallable(functions,'manageCustomerReorderQueue');
+      const result=await call({action:'list'});
+      const data=result.data as {orders:AppOrder[]};
+      orders=(data.orders??[]).filter(o=>o.orderType==='paid_online_order' && o.paymentStatus==='captured');
+      if(!orders.some(o=>o.id===selectedId)) selectedId=filtered[0]?.id??orders[0]?.id??'';
+    } catch(e) { error=e instanceof Error?e.message:'Unable to load app orders.'; }
+    finally { loading=false; }
+  }
+  async function move(order:AppOrder,status:string) {
+    if(!functions||saving) return;
+    saving=true;error='';notice='';
+    try {
+      const call=httpsCallable(functions,'manageCustomerReorderQueue');
+      await call({action:'updateStatus',orderId:order.id,status,staffNote});
+      notice=`Order moved to ${labels[status]??status}.`;
+      await load();
+      selectedId=order.id;
+      staffNote='';
+    } catch(e) { error=e instanceof Error?e.message:'Unable to update app order.'; }
+    finally { saving=false; }
+  }
+  function choose(order:AppOrder) { selectedId=order.id; staffNote=order.staffNote??''; }
+  void load();
+</script>
+
+<svelte:head><title>App Orders · WELLWITH OS</title></svelte:head>
+<div class="heading">
+  <div><p class="eyebrow">ONLINE STORE OPERATIONS</p><h1>App Orders</h1><p class="muted">Manage paid customer-store orders from stock verification through delivery.</p></div>
+  <button class="refresh" onclick={()=>void load()} disabled={loading}>↻ Refresh</button>
+</div>
+{#if error}<div class="alert error">{error}</div>{/if}
+{#if notice}<div class="alert success">{notice}</div>{/if}
+<div class="summary">
+  <div><span>New</span><strong>{count('paid_pending_stock_check')+count('contact_customer')}</strong></div>
+  <div><span>Accepted</span><strong>{count('accepted')}</strong></div>
+  <div><span>Ready to pack</span><strong>{count('ready_to_pack')}</strong></div>
+  <div><span>Packed</span><strong>{count('packed')}</strong></div>
+  <div><span>Dispatched</span><strong>{count('dispatched')}</strong></div>
+  <div><span>Delivered</span><strong>{count('delivered')}</strong></div>
+</div>
+<div class="toolbar">
+  <div class="tabs">{#each stages as stage}<button class:active={activeStage===stage.key} onclick={()=>activeStage=stage.key}>{stage.label}{#if stage.key==='new'} <b>{count('paid_pending_stock_check')+count('contact_customer')}</b>{/if}</button>{/each}</div>
+  <input aria-label="Search app orders" placeholder="Search customer, mobile or order…" bind:value={search}/>
+</div>
+<div class="layout">
+  <section class="list">
+    <div class="list-head"><strong>{filtered.length} order(s)</strong><span>Captured payments only</span></div>
+    {#if loading}<p class="empty">Loading app orders…</p>
+    {:else if !filtered.length}<p class="empty">No orders in this stage.</p>
+    {:else}
+      {#each filtered as order}
+        <button class="order" class:selected={selectedId===order.id} onclick={()=>choose(order)}>
+          <span class="top"><strong>{order.customerName||'Customer'}</strong><small>{date(order.createdAt)}</small></span>
+          <span class="sub"><span>+91 {order.customerMobile}</span><b>{money(order.total)}</b></span>
+          <span class="chips"><i class="paid">PAID · RAZORPAY</i><i>{labels[order.status]??order.status}</i></span>
+        </button>
+      {/each}
+    {/if}
+  </section>
+  <section class="detail">
+    {#if !selected}<div class="empty">Select an app order to view details.</div>
+    {:else}
+      <div class="detail-head"><div><p class="eyebrow">ORDER DETAILS</p><h2>{selected.customerName||'Customer order'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><span class="status">{labels[selected.status]??selected.status}</span></div>
+      <div class="payment"><strong><span>Payment captured</span>{money(selected.total)}</strong><small>Razorpay · {selected.paymentStatus}</small></div>
+      <h3>Items</h3>
+      {#each selected.items as item}
+        <div class="item"><div><strong>{item.name}</strong><small>{item.sku} · {money(item.unitPrice)} × {item.quantity}</small></div><b>{money(item.lineTotal)}</b></div>
+      {/each}
+      <div class="address"><strong>Delivery address</strong><p>{selected.deliveryAddress}</p></div>
+      <label>Internal staff note<textarea rows="3" bind:value={staffNote} placeholder="Stock check, packing notes, courier details…"></textarea></label>
+      <div class="actions">
+        {#if ['paid_pending_stock_check','contact_customer'].includes(selected.status)}
+          <button class="secondary" onclick={()=>void move(selected,'rejected')} disabled={saving}>Reject order</button>
+          <button class="primary" onclick={()=>void move(selected,'accepted')} disabled={saving}>Accept after stock check</button>
+          {#if selected.status==='paid_pending_stock_check'}<button class="quiet" onclick={()=>void move(selected,'contact_customer')} disabled={saving}>Need customer contact</button>{/if}
+        {:else if nextStatus(selected.status)}
+          <button class="primary" onclick={()=>void move(selected,nextStatus(selected.status))} disabled={saving}>{saving?'Saving…':nextAction(selected.status)}</button>
+        {:else}
+          <p class="complete">This order has reached its final stage.</p>
+        {/if}
+      </div>
+      <p class="footnote">Status workflow only. Stock is not deducted and no invoice, refund, or courier booking is created automatically. Use the existing inventory, billing and dispatch processes after the relevant checks.</p>
+    {/if}
+  </section>
+</div>
+
+<style>
+  .heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}.eyebrow{font-size:10px;letter-spacing:2px;font-weight:800;color:#8a865e;margin:0 0 7px}.heading h1{font-size:28px;margin:0}.muted{color:#788071;font-size:13px;margin:6px 0}.refresh,.secondary,.quiet,.primary{border:0;border-radius:8px;padding:10px 14px;font-weight:700;font-size:12px;cursor:pointer}.refresh,.secondary,.quiet{background:#edf0e8;color:#344326}.primary{background:#344326;color:#fff}.summary{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:18px 0}.summary>div{background:#fff;border:1px solid #e7e9e0;border-radius:10px;padding:12px}.summary span,.summary strong{display:block}.summary span{font-size:11px;color:#788071}.summary strong{font-size:22px;color:#344326;margin-top:5px}.toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:12px 0;flex-wrap:wrap}.tabs{display:flex;gap:5px;flex-wrap:wrap}.tabs button{background:#f1f2ed;border:1px solid #e5e8df;color:#58614f;border-radius:20px;padding:8px 11px;font-size:11px;cursor:pointer}.tabs button.active{background:#344326;color:#fff;border-color:#344326}.tabs b{font-size:10px}.toolbar input{border:1px solid #dfe2d8;border-radius:8px;padding:10px;min-width:230px}.layout{display:grid;grid-template-columns:minmax(290px,.85fr) minmax(0,1.5fr);gap:14px;align-items:start}.list,.detail{background:#fff;border:1px solid #e7e9e0;border-radius:12px;padding:15px;min-width:0}.list-head{display:flex;justify-content:space-between;font-size:12px;color:#65705b;margin-bottom:8px}.list-head span{font-size:10px}.order{display:block;text-align:left;width:100%;background:#fff;border:1px solid #eceee8;border-radius:9px;padding:12px;margin-top:8px;color:#273426;cursor:pointer}.order.selected{border-color:#758765;background:#f7f8f2}.top,.sub{display:flex;justify-content:space-between;gap:8px;align-items:center}.top small,.sub span{font-size:10px;color:#788071}.sub{margin-top:7px;font-size:12px}.chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px}.chips i,.status{font-style:normal;display:inline-block;background:#f0f1eb;color:#536049;border-radius:20px;padding:4px 8px;font-size:10px;font-weight:700}.chips .paid{background:#e8f1df;color:#315b27}.detail-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border-bottom:1px solid #edf0e9;padding-bottom:12px}.detail-head h2{font-size:20px;margin:0}.payment{display:flex;justify-content:space-between;align-items:center;background:#edf4e9;border:1px solid #d9e7d2;border-radius:9px;padding:12px;margin:14px 0;color:#315b27}.payment strong span,.payment small{display:block;font-size:11px}.payment strong{font-size:18px}.payment small{color:#58734f}.detail h3{font-size:13px;margin:18px 0 8px}.item{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid #f0f1ed;padding:10px 0;font-size:12px}.item small{display:block;color:#7d8576;font-size:11px;margin-top:4px}.address{margin:15px 0;background:#f7f8f4;border-radius:8px;padding:12px;font-size:12px}.address p{margin:5px 0 0;white-space:pre-wrap}.detail label{display:block;font-size:12px;font-weight:700}.detail textarea{width:100%;margin-top:7px;padding:10px;border:1px solid #dfe2d8;border-radius:8px;font:inherit;resize:vertical}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.footnote{font-size:11px;color:#7d8576;line-height:1.5;margin-top:14px}.empty{padding:28px 10px;text-align:center;color:#818979;font-size:13px}.complete{font-size:12px;color:#55704d}.alert{padding:11px 14px;border-radius:8px;margin:12px 0;font-size:13px}.error{background:#fcebea;color:#9b302b}.success{background:#edf4e9;color:#385a32}@media(max-width:900px){.summary{grid-template-columns:repeat(3,1fr)}.layout{grid-template-columns:1fr}}@media(max-width:520px){.summary{grid-template-columns:repeat(2,1fr)}.heading{flex-direction:column}.toolbar input{width:100%}}
+</style>
