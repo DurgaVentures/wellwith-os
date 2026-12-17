@@ -49,6 +49,8 @@ export const createCustomerCheckoutOrder = onCall(
     const customerId = await requireCustomer(request);
     const input = request.data?.items;
     const address = typeof request.data?.address === 'string' ? request.data.address.trim() : '';
+    const deliveryName = typeof request.data?.deliveryName === 'string' ? request.data.deliveryName.trim() : '';
+    if (deliveryName.length < 2 || deliveryName.length > 100) throw new HttpsError('invalid-argument', 'Enter a valid delivery recipient name.');
     if (!Array.isArray(input) || input.length < 1 || input.length > 30) throw new HttpsError('invalid-argument', 'Your cart must contain 1–30 products.');
     if (address.length < 8 || address.length > 500) throw new HttpsError('invalid-argument', 'Enter a complete delivery address.');
 
@@ -87,7 +89,7 @@ export const createCustomerCheckoutOrder = onCall(
     });
     const customer = customerSnap.data()!;
     await orderRef.set({
-      customerId, customerName: String(customer.name ?? ''), customerMobile: String(customer.mobile ?? ''),
+      customerId, customerName: String(customer.name ?? ''), deliveryName, customerMobile: String(customer.mobile ?? ''),
       items, subtotal: amount / 100, deliveryCharge: 0, total: amount / 100,
       currency: 'INR', deliveryAddress: address, status: 'payment_pending',
       payment: { provider: 'razorpay', orderId: String(gatewayOrder.id), status: 'created' },
@@ -96,7 +98,7 @@ export const createCustomerCheckoutOrder = onCall(
     return {
       internalOrderId: orderRef.id, razorpayOrderId: String(gatewayOrder.id),
       amount, currency: 'INR', keyId: keyId.value(),
-      customerName: String(customer.name ?? ''), customerMobile: String(customer.mobile ?? '')
+      customerName: deliveryName, customerMobile: String(customer.mobile ?? '')
     };
   }
 );
