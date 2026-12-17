@@ -99,18 +99,19 @@ export const createCustomerCheckoutOrder = onCall(
       };
       return stamp(right) - stamp(left);
     });
-    const latestPurchasePriceByProduct = new Map<string, number>();
+    const lowestExhibitionPriceByProduct = new Map<string, number>();
     for (const saleDoc of orderedSales) {
       const sale = saleDoc.data();
-      const channel = String(sale.channel ?? sale.transactionChannel ?? 'store').toLowerCase();
+      const channel = String(sale.channel ?? sale.transactionChannel ?? '').toLowerCase();
       const fullyPaid = String(sale.paymentStatus ?? '').toLowerCase() === 'paid' || Number(sale.paidAmount ?? 0) >= Number(sale.total ?? sale.subtotal ?? 0);
-      if (sale.status !== 'completed' || !fullyPaid || channel === 'b2b' || !['store', 'exhibition', 'online'].includes(channel) || !Array.isArray(sale.items)) continue;
+      if (sale.status !== 'completed' || channel !== 'exhibition' || !fullyPaid || !Array.isArray(sale.items)) continue;
       for (const item of sale.items) {
         const productId = String(item.productId ?? '');
         const rawUnitPrice = Number(item.unitPrice ?? 0);
         const unitPrice = String(item.saleUnit ?? 'pack') === 'piece' ? rawUnitPrice * Math.max(1, Number(item.piecesPerPack ?? 1)) : rawUnitPrice;
-        if (!productId || latestPurchasePriceByProduct.has(productId) || item.isFree === true || !Number.isFinite(unitPrice) || unitPrice <= 0) continue;
-        latestPurchasePriceByProduct.set(productId, unitPrice);
+        if (!productId || item.isFree === true || !Number.isFinite(unitPrice) || unitPrice <= 0) continue;
+        const previousLowest = lowestExhibitionPriceByProduct.get(productId);
+        if (previousLowest === undefined || unitPrice < previousLowest) lowestExhibitionPriceByProduct.set(productId, unitPrice);
       }
     }
     const items = productSnaps.map(snap => {
@@ -118,13 +119,13 @@ export const createCustomerCheckoutOrder = onCall(
       const quantity = quantities.get(snap.id)!;
       const onlinePrice = Number(p?.onlinePrice ?? 0);
       const minimumOnlinePrice = Math.max(0, Number(p?.minimumOnlinePrice ?? 0) || 0);
-      const previousPurchasePrice = latestPurchasePriceByProduct.get(snap.id);
+      const previousPurchasePrice = lowestExhibitionPriceByProduct.get(snap.id);
       const hasPurchasePrice = Number.isFinite(previousPurchasePrice) && Number(previousPurchasePrice) > 0;
       const unitPrice = Math.max(hasPurchasePrice ? Number(previousPurchasePrice) : onlinePrice, minimumOnlinePrice);
       if (!snap.exists || p?.status !== 'active' || !Number.isFinite(unitPrice) || unitPrice <= 0) {
         throw new HttpsError('failed-precondition', 'A product is unavailable for online purchase.');
       }
-      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: hasPurchasePrice ? 'latest_completed_purchase' : 'product_master_online_price', minimumOnlinePrice };
+      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: hasPurchasePrice ? 'lowest_exhibition_purchase_price' : 'product_master_online_price', minimumOnlinePrice };
     });
     const amount = items.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0);
     if (!Number.isSafeInteger(amount) || amount < 100 || amount > 100000000) throw new HttpsError('failed-precondition', 'Order total is outside the supported payment range.');
