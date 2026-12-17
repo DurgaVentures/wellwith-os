@@ -368,6 +368,29 @@ export const getCustomerStoreData = onCall(
         }
       }
     }
+    const latestPurchasePriceByProduct = new Map<string, number>();
+    const orderedSales = [...salesById.values()].sort((left, right) => {
+      const stamp = (snapshot: FirebaseFirestore.QueryDocumentSnapshot) => {
+        const data = snapshot.data();
+        const created = data.createdAt?.toDate?.()?.getTime?.();
+        if (Number.isFinite(created)) return created;
+        const parsed = Date.parse(String(data.saleDate ?? ''));
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      return stamp(right) - stamp(left);
+    });
+    for (const saleDoc of orderedSales) {
+      const sale = saleDoc.data();
+      const channel = String(sale.channel ?? sale.transactionChannel ?? 'store').toLowerCase();
+      if (sale.status !== 'completed' || channel === 'b2b' || !['store', 'exhibition', 'online'].includes(channel)) continue;
+      if (!Array.isArray(sale.items)) continue;
+      for (const item of sale.items) {
+        const productId = String(item.productId ?? '');
+        const unitPrice = Number(item.unitPrice ?? 0);
+        if (!productId || latestPurchasePriceByProduct.has(productId) || item.isFree === true || !Number.isFinite(unitPrice) || unitPrice <= 0) continue;
+        latestPurchasePriceByProduct.set(productId, unitPrice);
+      }
+    }
     const recentSales = [...salesById.values()].sort((a, b) => {
       const dateValue = (sale: FirebaseFirestore.QueryDocumentSnapshot) => {
         const data = sale.data();
@@ -380,12 +403,20 @@ export const getCustomerStoreData = onCall(
     }).slice(0, 20);
     const products = productsSnap.docs.map(doc => {
       const p = doc.data();
-      const price = Number(p.onlinePrice ?? 0);
+      const onlinePrice = Number(p.onlinePrice ?? 0);
+      const minimumOnlinePrice = Math.max(0, Number(p.minimumOnlinePrice ?? 0) || 0);
+      const previousPurchasePrice = latestPurchasePriceByProduct.get(doc.id);
+      const hasPurchasePrice = Number.isFinite(previousPurchasePrice) && Number(previousPurchasePrice) > 0;
+      const price = Math.max(hasPurchasePrice ? Number(previousPurchasePrice) : onlinePrice, minimumOnlinePrice);
       return {
         id: doc.id, sku: String(p.sku ?? ''), name: String(p.name ?? ''),
         category: String(p.category ?? 'Other'), description: String(p.description ?? ''),
         imageUrl: String(p.imageUrl ?? ''), isFeatured: p.isFeatured === true, unit: String(p.unit ?? 'pcs'),
-        price: Number.isFinite(price) && price > 0 ? price : null
+        price: Number.isFinite(price) && price > 0 ? price : null,
+        regularPrice: Math.max(onlinePrice, minimumOnlinePrice),
+        previousPurchasePrice: hasPurchasePrice ? Number(previousPurchasePrice) : null,
+        minimumOnlinePrice, retailPrice: Number(p.retailPrice ?? 0),
+        isCustomerPrice: hasPurchasePrice
       };
     }).filter(p => p.price !== null).sort((a,b) => a.name.localeCompare(b.name));
     const history = recentSales.map(doc => {
