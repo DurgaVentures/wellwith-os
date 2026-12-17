@@ -36,6 +36,8 @@
   let error = $state('');
   let notice = $state('');
   let query = $state('');
+  let selectedCategory = $state('All');
+  let sortOrder = $state<'popular'|'price-low'|'price-high'>('popular');
   let deferredInstallPrompt: (Event & {prompt:()=>Promise<void>;userChoice:Promise<{outcome:'accepted'|'dismissed'}>}) | null = null;
   let canInstallApp = $state(false);
   let showIosInstallHelp = $state(false);
@@ -45,7 +47,12 @@
   const cartItems = $derived(products.filter(p => (cart[p.id] ?? 0) > 0));
   const featuredProducts = $derived(products.filter(p => p.isFeatured).slice(0,4));
   const total = $derived(cartItems.reduce((sum,p)=>sum+p.price*(cart[p.id]??0),0));
-  const filtered = $derived(products.filter(p => `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(query.trim().toLowerCase())));
+  const cartQuantity = $derived(cartItems.reduce((sum,p)=>sum+(cart[p.id]??0),0));
+  const categories = $derived(['All', ...Array.from(new Set(products.map(p=>p.category).filter(Boolean))).sort((a,b)=>a.localeCompare(b))]);
+  const filtered = $derived(products
+    .filter(p => (selectedCategory==='All' || p.category===selectedCategory) && `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(query.trim().toLowerCase()))
+    .slice()
+    .sort((a,b)=>sortOrder==='price-low'?a.price-b.price:sortOrder==='price-high'?b.price-a.price:0));
 
   // Restore the existing Firebase customer session after a browser refresh.
   // Firebase Auth's persisted session is the source of truth; do not send the
@@ -289,14 +296,23 @@
       </article>{/each}</div>
     </section>{/if}
   {:else if view==='shop'}
-    <section class="page-heading"><div><h1>Shop products</h1><p>Choose your WELLWITH favourites.</p></div><button class="soft-button" onclick={()=>view='cart'}>View cart · {cartItems.length}</button></section>
-    <section class="catalog"><div class="section-head"><input bind:value={query} placeholder="Search products…"/></div>
-      {#if filtered.length===0}<p class="muted">No products match your search.</p>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card">
-        {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
-        <small>{p.category}</small><h3>{p.name}</h3><p>{p.description}</p><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
-        <div class="quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]??0}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
+    <section class="shop-toolbar">
+      <div class="shop-toolbar-top"><div><h1>Shop</h1><p>{filtered.length} products to explore</p></div><select aria-label="Sort products" bind:value={sortOrder}><option value="popular">Recommended</option><option value="price-low">Price: Low to high</option><option value="price-high">Price: High to low</option></select></div>
+      <input class="shop-search" bind:value={query} placeholder="Search products by name…"/>
+      <div class="category-chips" aria-label="Filter by category">{#each categories as category}<button class:active={selectedCategory===category} onclick={()=>selectedCategory=category}>{category}</button>{/each}</div>
+    </section>
+    <section class="catalog">
+      {#if filtered.length===0}<div class="shop-empty"><strong>No products found</strong><span>Try another search or category.</span><button onclick={()=>{query='';selectedCategory='All';}}>Clear filters</button></div>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card compact-product">
+        {#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}
+        <small>{p.category}</small><h3>{p.name}</h3><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
+        {#if (cart[p.id]??0)>0}
+          <div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
+        {:else}
+          <button class="quick-add" onclick={()=>changeQty(p.id,1)}>＋ Add</button>
+        {/if}
       </article>{/each}</div>{/if}
     </section>
+    {#if cartQuantity>0}<button class="sticky-cart" onclick={()=>view='cart'}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View your cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
   {:else if view==='orders'}
     <section class="page-heading"><div><h1>My orders</h1><p>View your online purchases and delivery progress.</p></div><button class="soft-button" onclick={()=>void loadStore()}>Refresh</button></section>
     {#if onlineOrders.length===0 && history.length===0}
@@ -365,7 +381,23 @@
  .add-button,.soft-button{background:#edf0e7;color:#344326;border-radius:9px;padding:10px 12px;font-size:12px;font-weight:750;margin-top:12px}.page-heading h1{font-size:30px;margin:0 0 5px;letter-spacing:-1px}
  .empty-state{background:#fff;border:1px solid #e7e8df;border-radius:16px;padding:42px 20px;text-align:center;margin:18px 0}.empty-state>div{font-size:34px}.empty-state h2{margin:10px 0 5px}.empty-state p{font-size:13px}.empty-state .primary{max-width:220px;margin-top:10px}
  .orders-list{display:grid;gap:12px}.customer-order{background:#fff;border:1px solid #e7e8df;border-radius:14px;padding:18px}.order-top{display:flex;justify-content:space-between;gap:12px;align-items:center}.order-top strong,.order-top small{display:block}.order-top small{font-size:11px;color:#858b7d;margin-top:5px}.order-status{display:inline-block;margin:12px 0 4px;padding:6px 10px;border-radius:20px;background:#edf4e9;color:#385a32;font-size:11px;font-weight:750}.order-items{border-top:1px solid #eef0e9;margin-top:10px;padding-top:7px}.order-items>div{display:flex;justify-content:space-between;gap:10px;padding:6px 0;font-size:12px}
- .checkout-layout{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:18px;align-items:start}.cart-items{display:grid;gap:10px}.cart-product{display:flex;align-items:center;gap:14px;background:#fff;border:1px solid #e7e8df;border-radius:13px;padding:13px}.cart-product img,.cart-product .product-placeholder{width:88px;height:88px;object-fit:contain;border-radius:9px}.cart-product-info{flex:1;min-width:0}.cart-product-info strong,.cart-product-info small{display:block}.cart-product-info small{font-size:11px;color:#858b7d;margin-top:4px}.cart-product .quantity{border:0;padding:0;margin-top:8px}.checkout-card{position:static}.payable{border-top:1px solid #e9ebe3}.account-card{max-width:520px;background:#fff;border:1px solid #e7e8df;border-radius:16px;padding:24px}.account-avatar{width:52px;height:52px;border-radius:50%;background:#344326;color:#fff;display:grid;place-items:center;font-size:22px;font-weight:800}.account-card h2{margin:12px 0 4px}.account-card p{font-size:13px}.saved-address{margin-top:20px;padding:14px;border-radius:10px;background:#f7f8f4;font-size:12px}.saved-address p{margin:7px 0 0;white-space:pre-wrap}.signout-button{display:block;width:100%;margin-top:12px;padding:12px;border-radius:9px;background:#f7eeeb;color:#984a3d;font-weight:750}
+ .checkout-layout{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:18px;align-items:start}.cart-items{display:grid;gap:10px}.cart-product{display:flex;align-items:center;gap:14px;background:#fff;border:1px solid #e7e8df;border-radius:13px;padding:13px}.cart-product img,.cart-product .product-placeholder{width:88px;height:88px;object-fit:contain;border-radius:9px}.cart-product-info{flex:1;min-width:0}.cart-product-info strong,.cart-product-info small{display:block}.cart-product-info small{font-size:11px;color:#858b7d;margin-top:4px}.cart-product .shop-toolbar{position:sticky;top:0;z-index:8;background:#f6f5ef;padding:12px 0 10px;margin:8px 0 14px}
+ .shop-toolbar-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+ .shop-toolbar-top h1{font-size:26px;margin:0 0 3px;letter-spacing:-.8px}.shop-toolbar-top p{font-size:12px;margin:0}
+ .shop-toolbar-top select{width:auto;min-width:140px;margin:0;padding:9px 30px 9px 10px;font-size:12px}
+ .shop-search{margin:0 0 10px!important;background:#fff}
+ .category-chips{display:flex;gap:7px;overflow-x:auto;padding:2px 0 7px;scrollbar-width:none}
+ .category-chips::-webkit-scrollbar{display:none}.category-chips button{flex:0 0 auto;background:#fff;border:1px solid #e1e5da;color:#596450;border-radius:999px;padding:8px 13px;font-size:11px;font-weight:750;white-space:nowrap}
+ .category-chips button.active{background:#344326;color:#fff;border-color:#344326}
+ .compact-product{padding:10px;border-radius:13px}.compact-product img,.compact-product .product-placeholder{height:118px;border-radius:9px}
+ .compact-product>small{font-size:9px;margin-top:9px}.compact-product h3{font-size:13px;line-height:1.25;min-height:34px;margin:4px 0 7px}
+ .compact-product>strong{font-size:15px;margin-top:auto}.compact-product>strong small{font-size:9px}
+ .quick-add{width:100%;margin-top:10px;padding:9px 10px;border-radius:9px;background:#edf0e7;color:#344326;font-size:12px;font-weight:800}
+ .compact-quantity{justify-content:center;gap:16px;margin-top:9px;padding-top:8px}.compact-quantity button{width:31px;height:31px}
+ .sticky-cart{position:fixed;z-index:45;left:16px;right:16px;bottom:calc(78px + env(safe-area-inset-bottom));display:flex;align-items:center;justify-content:space-between;padding:13px 17px;background:#344326;color:#fff;border-radius:13px;box-shadow:0 8px 26px #26342630;text-align:left}
+ .sticky-cart span,.sticky-cart small{display:block}.sticky-cart small{font-size:10px;color:#e0e7d8;margin-top:2px}.sticky-cart strong{font-size:14px}
+ .shop-empty{padding:32px 18px;text-align:center;background:#fff;border:1px solid #e7e8df;border-radius:14px}.shop-empty strong,.shop-empty span{display:block}.shop-empty span{font-size:12px;color:#778071;margin:7px 0 12px}.shop-empty button{background:#edf0e7;color:#344326;padding:8px 12px;border-radius:8px;font-weight:700}
+ .quantity{border:0;padding:0;margin-top:8px}.checkout-card{position:static}.payable{border-top:1px solid #e9ebe3}.account-card{max-width:520px;background:#fff;border:1px solid #e7e8df;border-radius:16px;padding:24px}.account-avatar{width:52px;height:52px;border-radius:50%;background:#344326;color:#fff;display:grid;place-items:center;font-size:22px;font-weight:800}.account-card h2{margin:12px 0 4px}.account-card p{font-size:13px}.saved-address{margin-top:20px;padding:14px;border-radius:10px;background:#f7f8f4;font-size:12px}.saved-address p{margin:7px 0 0;white-space:pre-wrap}.signout-button{display:block;width:100%;margin-top:12px;padding:12px;border-radius:9px;background:#f7eeeb;color:#984a3d;font-weight:750}
  .mobile-nav{display:none}
  .shop-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:24px 0 22px}
  .shop-heading h1{font-size:clamp(26px,3vw,34px);margin:0 0 5px;letter-spacing:-1px}
@@ -382,6 +414,8 @@
  @media(max-width:1050px){.catalog-layout{grid-template-columns:minmax(0,1fr) 320px}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.checkout-layout{grid-template-columns:minmax(0,1fr) 340px}}
  @media(max-width:760px){.store-shell{padding:14px 16px 100px}.main-nav{display:none}.catalog-layout,.checkout-layout{grid-template-columns:1fr}.cart{position:static;order:initial}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.section-head{align-items:flex-start;flex-direction:column}.section-head input{max-width:none}.home-hero{padding:28px 22px}.hero-mark{font-size:100px}.mobile-nav{position:fixed;z-index:50;left:0;right:0;bottom:0;display:flex;justify-content:space-around;gap:3px;padding:9px 6px calc(9px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #e4e6dc;box-shadow:0 -8px 24px #26342612}.mobile-nav button{flex:1;background:transparent;color:#70796b;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:19px;padding:4px 2px}.mobile-nav button.active{color:#344326}.mobile-nav small{font-size:10px;font-weight:700}.page-heading{align-items:flex-start}.cart-product{gap:9px}.cart-product img,.cart-product .product-placeholder{width:68px;height:68px}}
  @media(max-width:480px){
+  .shop-toolbar{margin:0 0 10px;padding:8px 0 7px}.shop-toolbar-top h1{font-size:23px}.shop-toolbar-top select{min-width:126px;max-width:145px;font-size:11px}.shop-search{padding:11px 13px;font-size:14px}.category-chips button{padding:7px 11px;font-size:10px}.compact-product{padding:8px}.compact-product img,.compact-product .product-placeholder{height:100px}.compact-product h3{font-size:12px;min-height:32px}.compact-product>strong{font-size:14px}.quick-add{padding:8px}.sticky-cart{left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom))}
+
   :global(html),:global(body){width:100%;max-width:100%;overflow-x:hidden}
   .store-shell{width:100%;max-width:100%;min-width:0;overflow-x:clip;padding:12px 16px 96px}
   header{width:100%;min-width:0;flex-wrap:wrap;gap:12px;padding-bottom:16px}
