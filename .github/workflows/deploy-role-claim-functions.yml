@@ -69,6 +69,6 @@ jobs:
           workload_identity_provider: projects/368553456605/locations/global/workloadIdentityPools/github-actions/providers/github
           service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
 
-      - name: Deploy role-claim Functions
+      - name: Deploy role-claim, HR, and customer-store Functions
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim,functions:saveEmployeeSchedule,functions:recordStaffAttendance,functions:manageHrRecords,functions:managePayrollRecords --project wellwithosnew --non-interactive --force
+        run: firebase deploy --only functions:syncUserRoleClaims,functions:ensureMyRoleClaim,functions:saveEmployeeSchedule,functions:recordStaffAttendance,functions:manageHrRecords,functions:managePayrollRecords,functions:manageCustomerStoreAccess,functions:customerStoreLogin,functions:changeCustomerStorePin,functions:getCustomerStoreData,functions:submitCustomerReorder,functions:manageCustomerReorderQueue --project wellwithosnew --non-interactive --force
