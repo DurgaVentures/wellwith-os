@@ -6,5 +6,7 @@ export const callableCors = [
   'https://durgaventures.github.io',
   'https://wellwithkarnataka.in',
   'https://www.wellwithkarnataka.in',
+  'https://app.wellwithkarnataka.in',
+  'https://store.wellwithkarnataka.in',
   /^http:\/\/localhost(?::\d+)?$/
 ];
