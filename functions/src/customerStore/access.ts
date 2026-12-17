@@ -112,11 +112,12 @@ export const registerNewCustomerStore = onCall(
     const pin = pinValue(request.data?.pin);
     if (name.length < 2) throw new HttpsError('invalid-argument', 'Enter your full name.');
     const db = getFirestore();
-    const [normalizedMatches, mobileMatches] = await Promise.all([
+    const mobileVariants = [mobile, `+91${mobile}`, `91${mobile}`, `0${mobile}`];
+    const duplicateLookups = await Promise.all([
       db.collection('customers').where('mobileNormalized', '==', mobile).limit(2).get(),
-      db.collection('customers').where('mobile', '==', mobile).limit(2).get()
+      ...mobileVariants.map(value => db.collection('customers').where('mobile', '==', value).limit(2).get())
     ]);
-    if (!normalizedMatches.empty || !mobileMatches.empty) {
+    if (duplicateLookups.some(result => !result.empty)) {
       throw new HttpsError('already-exists', 'This mobile number is already registered. Enter it on the previous screen to access your existing customer account.');
     }
     const customerId = `mobile_${mobile}`;
