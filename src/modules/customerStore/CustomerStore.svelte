@@ -7,6 +7,10 @@
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; items: { name: string; quantity: number }[] };
   let mobile = $state('');
   let pin = $state('');
+  let newCustomerName = $state('');
+  let confirmPin = $state('');
+  let authMode = $state<'existing'|'new'>('existing');
+  let invitationToken = $state(typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('invite') ?? '' : '');
   let currentPin = $state('');
   let newPin = $state('');
   let customerName = $state('');
@@ -24,6 +28,12 @@
   const total = $derived(cartItems.reduce((sum,p)=>sum+p.price*(cart[p.id]??0),0));
   const filtered = $derived(products.filter(p => `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(query.trim().toLowerCase())));
 
+  async function finishCustomerLogin(customToken:string) {
+    await signInWithCustomToken(auth!,customToken);
+    mustChangePin=false;
+    pin='';
+    await loadStore();
+  }
   async function login() {
     error=''; notice='';
     if (!functions || !auth) { error='Store login is not configured.'; return; }
@@ -32,12 +42,39 @@
     try {
       const call=httpsCallable(functions,'customerStoreLogin');
       const result=await call({mobile,pin});
-      const data=result.data as {customToken:string;mustChangePin:boolean};
-      await signInWithCustomToken(auth,data.customToken);
-      mustChangePin=data.mustChangePin;
-      if (!mustChangePin) await loadStore();
+      const data=result.data as {customToken:string};
+      await finishCustomerLogin(data.customToken);
     } catch(e) { error=e instanceof Error?e.message:'Unable to sign in. Check your details.'; }
     finally {busy=false;}
+  }
+  async function activateExistingCustomer() {
+    error='';notice='';
+    if(!functions||!auth||!invitationToken){error='Open the invitation link sent by WELLWITH.';return;}
+    if(!/^\\d{10}$/.test(mobile.replace(/\\D/g,''))||!/^\\d{4}$/.test(newPin)||newPin!==confirmPin){error='Check your mobile number and make sure both PIN entries match.';return;}
+    busy=true;
+    try{
+      const call=httpsCallable(functions,'activateCustomerStore');
+      const result=await call({mobile,invitationToken,pin:newPin});
+      const data=result.data as {customToken:string};
+      await finishCustomerLogin(data.customToken);
+      notice='Your customer store PIN is set. Welcome to WELLWITH.';
+      invitationToken='';
+    }catch(e){error=e instanceof Error?e.message:'Unable to activate this invitation.';}
+    finally{busy=false;}
+  }
+  async function registerNewCustomer() {
+    error='';notice='';
+    if(!functions||!auth){error='Store registration is not configured.';return;}
+    if(newCustomerName.trim().length<2||!/^\\d{10}$/.test(mobile.replace(/\\D/g,''))||!/^\\d{4}$/.test(newPin)||newPin!==confirmPin){error='Enter your name, a valid 10-digit mobile number, and matching 4-digit PINs.';return;}
+    busy=true;
+    try{
+      const call=httpsCallable(functions,'registerNewCustomerStore');
+      const result=await call({name:newCustomerName.trim(),mobile,pin:newPin});
+      const data=result.data as {customToken:string};
+      await finishCustomerLogin(data.customToken);
+      notice='Your WELLWITH customer store account is ready.';
+    }catch(e){error=e instanceof Error?e.message:'Unable to create your customer account.';}
+    finally{busy=false;}
   }
   async function loadStore() {
     if (!functions) return;
@@ -88,13 +125,33 @@
  <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Customer Store</small></div></div>{#if customerName}<button class="quiet" onclick={logout}>Sign out</button>{/if}</header>
  {#if error}<div class="alert error">{error}</div>{/if}{#if notice}<div class="alert success">{notice}</div>{/if}
  {#if !customerName && !mustChangePin}
-  <section class="login-card"><p class="eyebrow">WELCOME BACK</p><h1>Reorder with ease.</h1><p>Sign in using the mobile number registered with WELLWITH and your store-issued PIN.</p>
-   <label>Mobile number<input bind:value={mobile} inputmode="numeric" autocomplete="tel" maxlength="10" placeholder="10-digit mobile number"/></label>
-   <label>4-digit PIN<input bind:value={pin} inputmode="numeric" autocomplete="current-password" maxlength="4" type="password" placeholder="••••"/></label>
-   <button class="primary" onclick={login} disabled={busy}>{busy?'Signing in…':'Sign in'}</button>
-   <small>Forgot your PIN? Contact the WELLWITH store to request a reset.</small>
-  </section>
- {:else if mustChangePin}
+  {#if invitationToken}
+   <section class="login-card"><p class="eyebrow">EXISTING CUSTOMER</p><h1>Activate your store access</h1><p>Enter the mobile number registered with WELLWITH and create your personal 4-digit PIN.</p>
+    <label>Registered mobile number<input bind:value={mobile} inputmode="numeric" autocomplete="tel" maxlength="10" placeholder="10-digit mobile number"/></label>
+    <label>Create 4-digit PIN<input bind:value={newPin} inputmode="numeric" autocomplete="new-password" maxlength="4" type="password" placeholder="••••"/></label>
+    <label>Confirm 4-digit PIN<input bind:value={confirmPin} inputmode="numeric" autocomplete="new-password" maxlength="4" type="password" placeholder="••••"/></label>
+    <button class="primary" onclick={activateExistingCustomer} disabled={busy}>{busy?'Activating…':'Create PIN & open store'}</button>
+   </section>
+  {:else}
+   <section class="login-card"><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Reorder with ease.</h1>
+    <div class="mode-tabs"><button class:active={authMode==='existing'} onclick={()=>authMode='existing'}>Existing customer</button><button class:active={authMode==='new'} onclick={()=>authMode='new'}>New customer</button></div>
+    {#if authMode==='existing'}
+     <p>Sign in with your registered mobile number and personal 4-digit PIN. First-time access? Ask the store for your private invitation link.</p>
+     <label>Mobile number<input bind:value={mobile} inputmode="numeric" autocomplete="tel" maxlength="10" placeholder="10-digit mobile number"/></label>
+     <label>4-digit PIN<input bind:value={pin} inputmode="numeric" autocomplete="current-password" maxlength="4" type="password" placeholder="••••"/></label>
+     <button class="primary" onclick={login} disabled={busy}>{busy?'Signing in…':'Sign in'}</button>
+     <small>First time here? Contact WELLWITH to receive your personal invitation link.</small>
+    {:else}
+     <p>Create a new WELLWITH customer account using your name, mobile number and a personal 4-digit PIN.</p>
+     <label>Full name<input bind:value={newCustomerName} autocomplete="name" maxlength="100" placeholder="Your full name"/></label>
+     <label>Mobile number<input bind:value={mobile} inputmode="numeric" autocomplete="tel" maxlength="10" placeholder="10-digit mobile number"/></label>
+     <label>Create 4-digit PIN<input bind:value={newPin} inputmode="numeric" autocomplete="new-password" maxlength="4" type="password" placeholder="••••"/></label>
+     <label>Confirm 4-digit PIN<input bind:value={confirmPin} inputmode="numeric" autocomplete="new-password" maxlength="4" type="password" placeholder="••••"/></label>
+     <button class="primary" onclick={registerNewCustomer} disabled={busy}>{busy?'Creating account…':'Create account & open store'}</button>
+     <small>Existing customers must use their invitation link so their previous purchase history stays linked to the correct account.</small>
+    {/if}
+   </section>
+  {/if} {:else if mustChangePin}
   <section class="login-card"><p class="eyebrow">FIRST-TIME SETUP</p><h1>Change your temporary PIN</h1><p>Choose a new 4-digit PIN before accessing your reorder store.</p>
    <label>Temporary PIN<input bind:value={currentPin} type="password" inputmode="numeric" maxlength="4"/></label>
    <label>New 4-digit PIN<input bind:value={newPin} type="password" inputmode="numeric" maxlength="4"/></label>
@@ -128,7 +185,7 @@
  h1,h2,h3,p{margin-top:0}h1{font-size:clamp(28px,5vw,44px);letter-spacing:-1.5px;margin-bottom:8px}h2{font-size:20px;margin-bottom:12px}p{color:#687263;line-height:1.5}
  .eyebrow{font-size:10px;letter-spacing:1.8px;color:#8b7b43;font-weight:800}
  button{font:inherit;cursor:pointer;border:0}.primary{background:#344326;color:white;border-radius:8px;padding:13px 18px;font-weight:700;width:100%}.primary:disabled{opacity:.55;cursor:not-allowed}.quiet{background:transparent;color:#344326;font-weight:700}
- .login-card{max-width:420px;margin:8vh auto;background:#fff;border:1px solid #e8e5da;border-radius:16px;padding:30px;box-shadow:0 12px 35px #2634260b}
+ .mode-tabs{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:18px 0}.mode-tabs button{padding:10px 8px;border:1px solid #e2e5da;border-radius:8px;background:#f8f8f3;color:#52604d;font-weight:700;font-size:12px}.mode-tabs button.active{background:#344326;color:#fff;border-color:#344326}.login-card{max-width:420px;margin:8vh auto;background:#fff;border:1px solid #e8e5da;border-radius:16px;padding:30px;box-shadow:0 12px 35px #2634260b}
  label{display:block;font-size:12px;font-weight:700;color:#4a5546;margin:14px 0}input,textarea{display:block;width:100%;margin-top:7px;border:1px solid #dedfd5;border-radius:8px;padding:12px;font:inherit;background:#fff;color:#263426}input:focus,textarea:focus{outline:2px solid #b4bc9b;border-color:#78866b}.login-card small,.cart small{display:block;color:#858b7d;font-size:11px;line-height:1.5;margin-top:14px}
  .alert{padding:12px 14px;border-radius:8px;margin:14px 0;font-size:13px}.error{background:#fcebea;color:#9b302b}.success{background:#edf4e9;color:#385a32}
  .welcome{padding:34px 0 18px}.history{background:#fff;border:1px solid #e8e5da;border-radius:12px;padding:18px;margin-bottom:24px}.history-list article{display:flex;justify-content:space-between;padding:10px 0;border-top:1px solid #f0efe9}.history-list small{display:block;color:#858b7d;font-size:11px;margin-top:4px}
