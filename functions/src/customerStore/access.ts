@@ -379,6 +379,10 @@ export const getCustomerStoreData = onCall(
         id: doc.id, invoiceNo: String(sale.invoiceNo ?? ''),
         date: sale.createdAt?.toDate?.()?.toISOString?.() ?? (typeof sale.saleDate === 'string' ? sale.saleDate : sale.saleDate?.toDate?.()?.toISOString?.() ?? ''),
         total: Number(sale.total ?? 0), status: String(sale.status ?? ''),
+        channel: String(sale.channel ?? sale.transactionChannel ?? 'store'),
+        purchaseLocation: String(sale.channel ?? sale.transactionChannel ?? 'store') === 'exhibition'
+          ? [sale.exhibitionName, sale.exhibitionVenue, sale.exhibitionCity].filter(Boolean).join(' · ')
+          : '',
         items: Array.isArray(sale.items) ? sale.items.slice(0, 30).map((item: any) => ({
           name: String(item.name ?? item.productName ?? ''),
           quantity: Number(item.quantity ?? item.qty ?? 0)
@@ -390,7 +394,11 @@ export const getCustomerStoreData = onCall(
         name: String(customer.name ?? ''), mobile: String(customer.mobile ?? ''),
         shippingAddress: String(customer.shippingAddress ?? customer.billingAddress ?? ''),
         city: String(customer.city ?? ''), state: String(customer.state ?? ''),
-        pincode: String(customer.pincode ?? '')
+        pincode: String(customer.pincode ?? ''),
+        acquisitionChannel: String(customer.acquisitionChannel ?? customer.acquisitionSource ?? ''),
+        acquisitionLocation: String(customer.acquisitionChannel ?? customer.acquisitionSource ?? '') === 'exhibition'
+          ? [customer.acquisitionEventName, customer.acquisitionEventCity].filter(Boolean).join(' · ')
+          : ''
       },
       products, history
     };
