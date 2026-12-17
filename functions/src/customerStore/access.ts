@@ -1,4 +1,4 @@
-import { randomInt, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, createHash, scryptSync, timingSafeEqual } from 'node:crypto';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
@@ -28,9 +28,7 @@ function matchesPin(pin: string, salt: string, expected: string): boolean {
   const stored = Buffer.from(expected, 'hex');
   return actual.length === stored.length && timingSafeEqual(actual, stored);
 }
-function temporaryPin(): string {
-  return String(randomInt(0, 10000)).padStart(4, '0');
-}
+function tokenHash(token: string): string { return createHash('sha256').update(token).digest('hex'); }
 
 export const manageCustomerStoreAccess = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
@@ -43,7 +41,7 @@ export const manageCustomerStoreAccess = onCall(
       throw new HttpsError('permission-denied', 'Your role cannot manage customer store access.');
     }
     const action = request.data?.action;
-    if (action !== 'issuePin' && action !== 'resetPin' && action !== 'disable') {
+    if (action !== 'createInvite' && action !== 'resetInvite' && action !== 'disable') {
       throw new HttpsError('invalid-argument', 'Choose a valid customer access action.');
     }
     const customerId = typeof request.data?.customerId === 'string' ? request.data.customerId.trim() : '';
@@ -56,22 +54,114 @@ export const manageCustomerStoreAccess = onCall(
     const mobile = normalizeMobile(String(customer.mobileNormalized ?? customer.mobile ?? ''));
     const now = FieldValue.serverTimestamp();
     if (action === 'disable') {
-      if (credentialSnap.exists) await credentialRef.set({ enabled: false, updatedAt: now, updatedBy: uid }, { merge: true });
+      if (credentialSnap.exists) await credentialRef.set({ enabled: false, invitationHash: null, invitationExpiresAt: null, updatedAt: now, updatedBy: uid }, { merge: true });
       return { action: 'disabled' };
     }
-    if (action === 'issuePin' && credentialSnap.exists && credentialSnap.data()?.enabled === true) {
-      throw new HttpsError('already-exists', 'Customer store access already exists. Use Reset PIN instead.');
+    if (credentialSnap.exists && credentialSnap.data()?.enabled === true && credentialSnap.data()?.pinHash) {
+      throw new HttpsError('already-exists', 'Customer store access is already active. Disable it before creating a new invitation.');
     }
-    const pin = temporaryPin();
-    const salt = randomBytes(16).toString('hex');
+    const invitationToken = randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     await credentialRef.set({
-      customerId, mobile, pinSalt: salt, pinHash: hashPin(pin, salt),
-      enabled: true, mustChangePin: true, failedAttempts: 0, lockedUntil: null,
+      customerId, mobile, enabled: false, pinSalt: null, pinHash: null, mustChangePin: false,
+      invitationHash: tokenHash(invitationToken), invitationExpiresAt: expiresAt, invitationUsedAt: null,
+      failedAttempts: 0, lockedUntil: null,
       createdAt: credentialSnap.exists ? credentialSnap.data()?.createdAt ?? now : now,
       createdBy: credentialSnap.exists ? credentialSnap.data()?.createdBy ?? uid : uid,
       updatedAt: now, updatedBy: uid
+    }, { merge: true });
+    const baseUrl = 'https://durgaventures.github.io/wellwith-os/?store=1';
+    return { action: action === 'createInvite' ? 'invited' : 'reset', invitationUrl: `${baseUrl}&invite=${invitationToken}`, expiresAt: expiresAt.toISOString() };
+  }
+);
+
+export const activateCustomerStore = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const mobile = normalizeMobile(request.data?.mobile);
+    const token = typeof request.data?.invitationToken === 'string' ? request.data.invitationToken : '';
+    const pin = pinValue(request.data?.pin);
+    if (!/^[a-f0-9]{64}$/.test(token)) throw new HttpsError('invalid-argument', 'Use the invitation link sent by WELLWITH.');
+    const db = getFirestore();
+    const matches = await db.collection('customerStoreCredentials').where('mobile', '==', mobile).limit(2).get();
+    if (matches.size !== 1) throw new HttpsError('permission-denied', 'This invitation does not match an active customer record.');
+    const credentialDoc = matches.docs[0];
+    const credentialRef = credentialDoc.ref;
+    const customerId = credentialDoc.id;
+    const customerRef = db.collection('customers').doc(customerId);
+    const salt = randomBytes(16).toString('hex');
+    await db.runTransaction(async tx => {
+      const [credentialSnap, customerSnap] = await Promise.all([tx.get(credentialRef), tx.get(customerRef)]);
+      const credential = credentialSnap.data();
+      if (!credentialSnap.exists || !customerSnap.exists || customerSnap.data()?.status === 'inactive' ||
+          credential?.enabled === true || typeof credential?.invitationHash !== 'string' ||
+          credential.invitationHash !== tokenHash(token) ||
+          !(credential.invitationExpiresAt?.toDate?.() instanceof Date) ||
+          credential.invitationExpiresAt.toDate().getTime() <= Date.now() ||
+          credential.invitationUsedAt) {
+        throw new HttpsError('permission-denied', 'This invitation is invalid, expired, or already used. Contact the WELLWITH store.');
+      }
+      tx.update(credentialRef, {
+        pinSalt: salt, pinHash: hashPin(pin, salt), enabled: true, mustChangePin: false,
+        invitationHash: null, invitationUsedAt: FieldValue.serverTimestamp(), invitationExpiresAt: null,
+        failedAttempts: 0, lockedUntil: null, updatedAt: FieldValue.serverTimestamp()
+      });
     });
-    return { action: action === 'issuePin' ? 'issued' : 'reset', temporaryPin: pin };
+    const customer = (await customerRef.get()).data()!;
+    const auth = getAuth();
+    const customerUid = `customer_${customerId}`;
+    try { await auth.getUser(customerUid); }
+    catch { await auth.createUser({ uid: customerUid, displayName: String(customer.name ?? 'WELLWITH Customer') }); }
+    await auth.setCustomUserClaims(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
+    const customToken = await auth.createCustomToken(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
+    return { customToken };
+  }
+);
+
+export const registerNewCustomerStore = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const name = typeof request.data?.name === 'string' ? request.data.name.trim().slice(0,100) : '';
+    const mobile = normalizeMobile(request.data?.mobile);
+    const pin = pinValue(request.data?.pin);
+    if (name.length < 2) throw new HttpsError('invalid-argument', 'Enter your full name.');
+    const db = getFirestore();
+    const [normalizedMatches, mobileMatches] = await Promise.all([
+      db.collection('customers').where('mobileNormalized', '==', mobile).limit(2).get(),
+      db.collection('customers').where('mobile', '==', mobile).limit(2).get()
+    ]);
+    if (!normalizedMatches.empty || !mobileMatches.empty) {
+      throw new HttpsError('already-exists', 'This mobile number is already registered. Choose Existing customer and ask the WELLWITH store for an invitation link.');
+    }
+    const customerId = `mobile_${mobile}`;
+    const customerRef = db.collection('customers').doc(customerId);
+    const credentialRef = db.collection('customerStoreCredentials').doc(customerId);
+    const salt = randomBytes(16).toString('hex');
+    await db.runTransaction(async tx => {
+      const [existingCustomer, existingCredential] = await Promise.all([tx.get(customerRef), tx.get(credentialRef)]);
+      if (existingCustomer.exists || existingCredential.exists) throw new HttpsError('already-exists', 'This mobile number already has a WELLWITH account. Contact the store.');
+      tx.create(customerRef, {
+        name, mobile, mobileNormalized: mobile, type: 'retail', email: '', gstin: '',
+        billingAddress: '', shippingAddress: '', city: '', state: '', stateCode: '', pincode: '',
+        notes: 'Customer self-registration through WELLWITH Customer Store.',
+        status: 'active', acquisitionChannel: 'online', acquisitionSource: 'customer_store_registration',
+        lastPurchaseChannel: '', totalOrders: 0, createdAt: FieldValue.serverTimestamp(),
+        createdBy: 'customer_store_registration', updatedAt: FieldValue.serverTimestamp(), updatedBy: 'customer_store_registration'
+      });
+      tx.create(credentialRef, {
+        customerId, mobile, pinSalt: salt, pinHash: hashPin(pin, salt), enabled: true,
+        mustChangePin: false, failedAttempts: 0, lockedUntil: null,
+        createdAt: FieldValue.serverTimestamp(), createdBy: 'customer_store_registration',
+        updatedAt: FieldValue.serverTimestamp(), updatedBy: 'customer_store_registration'
+      });
+    });
+    const auth = getAuth();
+    const customerUid = `customer_${customerId}`;
+    try { await auth.getUser(customerUid); }
+    catch { await auth.createUser({ uid: customerUid, displayName: name }); }
+    await auth.setCustomUserClaims(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
+    const customToken = await auth.createCustomToken(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
+    return { customToken };
   }
 );
 
