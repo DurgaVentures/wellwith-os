@@ -16,7 +16,13 @@
   let currentPin = $state('');
   let newPin = $state('');
   let customerName = $state('');
+  let deliveryName = $state('');
   let address = $state('');
+  let pinCode = $state('');
+  let city = $state('');
+  let stateName = $state('');
+  let pinLookupStatus = $state('');
+  let pinLookupRequest = 0;
   let products = $state<Product[]>([]);
   let history = $state<History[]>([]);
   let onlineOrders = $state<OnlineOrder[]>([]);
@@ -63,7 +69,7 @@
     const call=httpsCallable(functions,'getCustomerStoreData');
     const result=await call({});
     const data=result.data as {customer:{name:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[]};
-    customerName=data.customer.name; address=[data.customer.shippingAddress,data.customer.city,data.customer.state,data.customer.pincode].filter(Boolean).join(', ');
+    customerName=data.customer.name; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
     products=data.products; history=data.history; onlineOrders=data.orders??[];
   }
   async function updatePin() {
@@ -94,16 +100,39 @@
       document.head.appendChild(script);
     });
   }
+  async function lookupPinCode(value:string) {
+    pinCode=value.replace(/\D/g,'').slice(0,6);
+    city=''; stateName=''; pinLookupStatus='';
+    const request=++pinLookupRequest;
+    if(pinCode.length!==6) return;
+    pinLookupStatus='Looking up PIN code…';
+    try {
+      const response=await fetch(`https://api.postalpincode.in/pincode/${pinCode}`);
+      if(!response.ok) throw new Error('PIN lookup unavailable');
+      const result=await response.json();
+      const office=result?.[0]?.PostOffice?.[0];
+      if(request!==pinLookupRequest) return;
+      if(result?.[0]?.Status!=='Success'||!office) {pinLookupStatus='PIN code not found. Check the number.';return;}
+      city=String(office.District??office.Block??office.Division??'');
+      stateName=String(office.State??'');
+      pinLookupStatus=`Address area found: ${office.Name??city}`;
+    } catch {
+      if(request===pinLookupRequest) pinLookupStatus='Could not look up this PIN. Enter city and state manually.';
+    }
+  }
   async function placeOrder() {
     error='';notice='';
     if (!functions) return;
     if (cartItems.length===0) {error='Add at least one product to your cart.';return;}
+    if (deliveryName.trim().length<2) {error='Enter the recipient name.';return;}
     if (address.trim().length<8) {error='Enter a complete delivery address.';return;}
+    if (!/^\\d{6}$/.test(pinCode) || !city.trim() || !stateName.trim()) {error='Enter a valid 6-digit PIN code and confirm the city and state.';return;}
     busy=true;
     try {
       await loadRazorpay();
       const create=httpsCallable(functions,'createCustomerCheckoutOrder');
-      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),address:address.trim()});
+      const completeAddress=[deliveryName.trim(),address.trim(),city.trim(),stateName.trim(),pinCode].join(', ');
+      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),address:completeAddress,deliveryName:deliveryName.trim()});
       const order=result.data as {internalOrderId:string;razorpayOrderId:string;amount:number;currency:string;keyId:string;customerName:string;customerMobile:string};
       const Razorpay=getRazorpay();
       if (!Razorpay) throw new Error('Razorpay Checkout did not initialize. Please try again.');
@@ -214,7 +243,13 @@
       {:else}{#each cartItems as p}<article class="cart-product">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}<div class="cart-product-info"><strong>{p.name}</strong><small>{fmt(p.price)} / {p.unit}</small><div class="quantity"><button onclick={()=>changeQty(p.id,-1)}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)}>+</button></div></div><b>{fmt(p.price*cart[p.id])}</b></article>{/each}{/if}
     </section>
     <aside class="cart checkout-card"><h2>Order summary</h2><div class="cart-total"><span>Product total</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
-      <label>Delivery address<textarea bind:value={address} rows="4" placeholder="Enter complete delivery address"></textarea></label>
+      <div class="checkout-fields">
+        <label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label>
+        <label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label>
+        <label>PIN code<input value={pinCode} oninput={(event)=>void lookupPinCode(event.currentTarget.value)} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="6-digit PIN code"/></label>
+        {#if pinLookupStatus}<small class="pin-status">{pinLookupStatus}</small>{/if}
+        <div class="location-fields"><label>City / District<input bind:value={city} autocomplete="address-level2" placeholder="Auto-filled from PIN"/></label><label>State<input bind:value={stateName} autocomplete="address-level1" placeholder="Auto-filled from PIN"/></label></div>
+      </div>
       <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay securely with Razorpay'}</button>
       <small>Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
     </aside></div>
