@@ -520,7 +520,7 @@ export const manageCustomerReorderQueue = onCall(
       const isPaidStoreOrder = storeOrderSnap.exists &&
         paidStoreOrder?.payment?.provider === 'razorpay' &&
         paidStoreOrder?.payment?.status === 'captured' &&
-        ['paid_pending_stock_check','accepted','contact_customer','ready_for_fulfilment','rejected'].includes(String(paidStoreOrder?.status ?? ''));
+        ['payment_pending','paid_pending_stock_check','accepted','contact_customer','ready_to_pack','packed','dispatched','delivered','ready_for_fulfilment','rejected'].includes(String(paidStoreOrder?.status ?? ''));
       if (!isReorder && !isPaidStoreOrder) {
         throw new HttpsError('not-found', 'Customer reorder or paid online order not found.');
       }
