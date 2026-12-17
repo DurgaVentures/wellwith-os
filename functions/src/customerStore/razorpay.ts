@@ -76,8 +76,9 @@ export const createCustomerCheckoutOrder = onCall(
     const normalizedMobile = mobile.length === 12 && mobile.startsWith('91') ? mobile.slice(2) : mobile;
     const mobileCandidates = [...new Set([normalizedMobile, normalizedMobile ? `+91${normalizedMobile}` : '', normalizedMobile ? `91${normalizedMobile}` : '', normalizedMobile ? `0${normalizedMobile}` : ''].filter(Boolean))];
     const saleQueries = [
-      db.collection('sales').where('customerId', '==', customerId).limit(50).get(),
-      ...mobileCandidates.map(value => db.collection('sales').where('customerMobile', '==', value).limit(50).get())
+      db.collection('sales').where('customerId', '==', customerId).limit(100).get(),
+      ...mobileCandidates.map(value => db.collection('sales').where('customerMobile', '==', value).limit(100).get()),
+      db.collection('customerStoreOrders').where('customerId', '==', customerId).limit(100).get()
     ];
     const saleSnapshots = await Promise.all(saleQueries);
     const salesById = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
@@ -99,33 +100,51 @@ export const createCustomerCheckoutOrder = onCall(
       };
       return stamp(right) - stamp(left);
     });
-    const lowestExhibitionPriceByProduct = new Map<string, number>();
+    const latestPurchasePriceByProduct = new Map<string, { price: number; timestamp: number }>();
+    const recordLatestItems = (items: any[], timestamp: number) => {
+      for (const item of items) {
+        const productId = String(item.productId ?? item.id ?? '');
+        const rawUnitPrice = Number(item.unitPrice ?? 0);
+        const unitPrice = String(item.saleUnit ?? 'pack') === 'piece'
+          ? rawUnitPrice * Math.max(1, Number(item.piecesPerPack ?? 1)) : rawUnitPrice;
+        if (!productId || item.isFree === true || item.lineType === 'free_item' ||
+            !Number.isFinite(unitPrice) || unitPrice <= 0) continue;
+        const previous = latestPurchasePriceByProduct.get(productId);
+        if (!previous || timestamp > previous.timestamp) latestPurchasePriceByProduct.set(productId, { price: unitPrice, timestamp });
+      }
+    };
     for (const saleDoc of orderedSales) {
       const sale = saleDoc.data();
-      const channel = String(sale.channel ?? sale.transactionChannel ?? '').toLowerCase();
-      const fullyPaid = String(sale.paymentStatus ?? '').toLowerCase() === 'paid' || Number(sale.paidAmount ?? 0) >= Number(sale.total ?? sale.subtotal ?? 0);
-      if (sale.status !== 'completed' || channel !== 'exhibition' || !fullyPaid || !Array.isArray(sale.items)) continue;
-      for (const item of sale.items) {
-        const productId = String(item.productId ?? '');
-        const rawUnitPrice = Number(item.unitPrice ?? 0);
-        const unitPrice = String(item.saleUnit ?? 'pack') === 'piece' ? rawUnitPrice * Math.max(1, Number(item.piecesPerPack ?? 1)) : rawUnitPrice;
-        if (!productId || item.isFree === true || !Number.isFinite(unitPrice) || unitPrice <= 0) continue;
-        const previousLowest = lowestExhibitionPriceByProduct.get(productId);
-        if (previousLowest === undefined || unitPrice < previousLowest) lowestExhibitionPriceByProduct.set(productId, unitPrice);
-      }
+      const channel = String(sale.channel || sale.transactionChannel || '').toLowerCase();
+      const paymentStatus = String(sale.paymentStatus ?? '').toLowerCase();
+      const total = Number(sale.total ?? sale.subtotal ?? 0);
+      const paidAmount = Number(sale.paidAmount ?? 0);
+      const fullyPaid = paymentStatus === 'paid' || (total > 0 && paidAmount >= total);
+      if (sale.status !== 'completed' || channel === 'b2b' || !fullyPaid || !Array.isArray(sale.items)) continue;
+      const created = sale.createdAt?.toDate?.()?.getTime?.();
+      const parsed = Date.parse(String(sale.saleDate ?? ''));
+      recordLatestItems(sale.items, Number.isFinite(created) ? created : Number.isFinite(parsed) ? parsed : 0);
+    }
+    for (const orderDoc of saleSnapshots[saleSnapshots.length - 1]?.docs ?? []) {
+      const order = orderDoc.data();
+      if (!['paid_pending_stock_check', 'completed', 'delivered'].includes(String(order.status ?? '').toLowerCase()) ||
+          String(order.payment?.status ?? '').toLowerCase() !== 'captured' || !Array.isArray(order.items)) continue;
+      const created = order.createdAt?.toDate?.()?.getTime?.();
+      recordLatestItems(order.items, Number.isFinite(created) ? created : 0);
     }
     const items = productSnaps.map(snap => {
       const p = snap.data();
       const quantity = quantities.get(snap.id)!;
       const onlinePrice = Number(p?.onlinePrice ?? 0);
       const minimumOnlinePrice = Math.max(0, Number(p?.minimumOnlinePrice ?? 0) || 0);
-      const previousPurchasePrice = lowestExhibitionPriceByProduct.get(snap.id);
+      const previousPurchase = latestPurchasePriceByProduct.get(snap.id);
+      const previousPurchasePrice = previousPurchase?.price;
       const hasPurchasePrice = Number.isFinite(previousPurchasePrice) && Number(previousPurchasePrice) > 0;
       const unitPrice = Math.max(hasPurchasePrice ? Number(previousPurchasePrice) : onlinePrice, minimumOnlinePrice);
       if (!snap.exists || p?.status !== 'active' || !Number.isFinite(unitPrice) || unitPrice <= 0) {
         throw new HttpsError('failed-precondition', 'A product is unavailable for online purchase.');
       }
-      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: hasPurchasePrice ? 'lowest_exhibition_purchase_price' : 'product_master_online_price', minimumOnlinePrice };
+      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice };
     });
     const amount = items.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0);
     if (!Number.isSafeInteger(amount) || amount < 100 || amount > 100000000) throw new HttpsError('failed-precondition', 'Order total is outside the supported payment range.');
