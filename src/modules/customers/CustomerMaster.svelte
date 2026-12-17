@@ -45,7 +45,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let canManageStoreAccess = $state(false);
   let storePinBusy = $state(false);
   let storePinMessage = $state('');
-  let issuedTemporaryPin = $state('');
+  let issuedInvitationUrl = $state('');
 
   const selected = $derived(customers.find(c => c.id === selectedId) ?? null);
   function segmentOf(c: Customer): CustomerSegment {
@@ -298,16 +298,16 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     }catch(e){error=e instanceof Error?e.message:'Unable to save customer.';}finally{saving=false;}
   }
 
-  async function manageStorePin(action: 'issuePin' | 'resetPin' | 'disable') {
+  async function manageStoreInvite(action: 'createInvite' | 'resetInvite' | 'disable') {
     if (!selected || !functions || !canManageStoreAccess || storePinBusy) return;
-    storePinBusy = true; storePinMessage = ''; issuedTemporaryPin = ''; error = '';
+    storePinBusy = true; storePinMessage = ''; issuedInvitationUrl = ''; error = '';
     try {
       const call = httpsCallable(functions, 'manageCustomerStoreAccess');
       const result = await call({ action, customerId: selected.id });
-      const data = result.data as { action: string; temporaryPin?: string };
-      if (data.temporaryPin) {
-        issuedTemporaryPin = data.temporaryPin;
-        storePinMessage = action === 'issuePin' ? 'Customer store access created. Share this temporary PIN privately.' : 'PIN reset. Share the new temporary PIN privately.';
+      const data = result.data as { action: string; invitationUrl?: string; expiresAt?: string };
+      if (data.invitationUrl) {
+        issuedInvitationUrl = data.invitationUrl;
+        storePinMessage = `Invitation link created. It expires in 7 days and can be used once. Share it privately with ${selected.name}.`;
       } else {
         storePinMessage = 'Customer store access disabled.';
       }
@@ -352,16 +352,16 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
    {#if linkedLeads.length===0}<div class="empty compact">No linked CRM leads. New enquiries matched by mobile or converted from CRM will appear here.</div>{:else}<div class="table-wrap"><table><thead><tr><th>Lead</th><th>Source</th><th>Stage</th><th>Assigned to</th><th>Follow-up</th></tr></thead><tbody>{#each linkedLeads as lead (lead.id)}<tr><td>{lead.leadNo}</td><td>{lead.source}</td><td>{lead.stage.replaceAll('_',' ')}</td><td>{lead.assignedTo||'—'}</td><td>{lead.followUpDate||'—'}</td></tr>{/each}</tbody></table></div>{/if}{/if}
 
    {#if canManageStoreAccess}
-   <div class="history-head"><h3>Customer reorder store access</h3><span>Mobile number + 4-digit PIN</span></div>
+   <div class="history-head"><h3>Customer reorder store access</h3><span>Private invitation + customer-created PIN</span></div>
    <div class="store-access">
-    <p class="muted">Issue a temporary PIN for this customer, reset a forgotten PIN, or disable store access.</p>
+    <p class="muted">Create a one-time invitation link for this registered customer. They verify their mobile number against this customer record and create their own 4-digit PIN. Links expire after 7 days.</p>
     <div class="store-access-actions">
-     <button class="secondary" onclick={()=>void manageStorePin('issuePin')} disabled={storePinBusy}>{storePinBusy?'Please wait…':'Issue PIN'}</button>
-     <button class="secondary" onclick={()=>void manageStorePin('resetPin')} disabled={storePinBusy}>Reset PIN</button>
-     <button class="secondary" onclick={()=>void manageStorePin('disable')} disabled={storePinBusy}>Disable access</button>
+     <button class="secondary" onclick={()=>void manageStoreInvite('createInvite')} disabled={storePinBusy}>{storePinBusy?'Please wait…':'Issue PIN'}</button>
+     <button class="secondary" onclick={()=>void manageStoreInvite('resetInvite')} disabled={storePinBusy}>Reset invitation</button>
+     <button class="secondary" onclick={()=>void manageStoreInvite('disable')} disabled={storePinBusy}>Disable access</button>
     </div>
     {#if storePinMessage}<div class="message success">{storePinMessage}</div>{/if}
-    {#if issuedTemporaryPin}<div class="temporary-pin"><span>Temporary PIN — show only to the customer</span><strong>{issuedTemporaryPin}</strong></div>{/if}
+    {#if issuedInvitationUrl}<div class="temporary-pin invite-link"><span>Private customer invitation link</span><input readonly value={issuedInvitationUrl}/><button class="secondary" onclick={()=>void navigator.clipboard.writeText(issuedInvitationUrl)}>Copy link</button></div>{/if}
    </div>
    {/if}
 
