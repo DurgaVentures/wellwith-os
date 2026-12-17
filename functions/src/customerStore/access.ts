@@ -1,4 +1,4 @@
-import { randomBytes, createHash, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
@@ -6,7 +6,6 @@ import { callableCors } from '../config/cors.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
-const STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'cashier']);
 const CUSTOMER_CLAIM = 'wellwithCustomer';
 
 function normalizeMobile(value: unknown): string {
@@ -28,15 +27,15 @@ function matchesPin(pin: string, salt: string, expected: string): boolean {
   const stored = Buffer.from(expected, 'hex');
   return actual.length === stored.length && timingSafeEqual(actual, stored);
 }
-function tokenHash(token: string): string { return createHash('sha256').update(token).digest('hex'); }
 
 async function findCustomerByMobile(db: FirebaseFirestore.Firestore, mobile: string) {
-  const [normalized, exact] = await Promise.all([
+  const candidates = [mobile, `+91${mobile}`, `91${mobile}`, `0${mobile}`];
+  const lookups = await Promise.all([
     db.collection('customers').where('mobileNormalized', '==', mobile).limit(3).get(),
-    db.collection('customers').where('mobile', '==', mobile).limit(3).get()
+    ...candidates.map(value => db.collection('customers').where('mobile', '==', value).limit(3).get())
   ]);
   const docs = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
-  for (const doc of [...normalized.docs, ...exact.docs]) docs.set(doc.id, doc);
+  for (const result of lookups) for (const doc of result.docs) docs.set(doc.id, doc);
   if (docs.size > 1) throw new HttpsError('failed-precondition', 'More than one customer record uses this mobile number. Please contact the store.');
   const customer = [...docs.values()][0];
   if (!customer || customer.data()?.status === 'inactive') return null;
