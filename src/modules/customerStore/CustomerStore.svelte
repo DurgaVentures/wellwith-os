@@ -5,6 +5,7 @@
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice?: number; lineTotal?: number }[] };
+  type OnlineOrder = { id:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{name:string;quantity:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
   type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayCheckout;
   const getRazorpay = () => (window as Window & { Razorpay?: RazorpayConstructor }).Razorpay;
@@ -18,6 +19,8 @@
   let address = $state('');
   let products = $state<Product[]>([]);
   let history = $state<History[]>([]);
+  let onlineOrders = $state<OnlineOrder[]>([]);
+  let view = $state<'home'|'shop'|'orders'|'cart'|'account'>('home');
   let expandedInvoice = $state<string | null>(null);
   let cart = $state<Record<string, number>>({});
   let mustChangePin = $state(false);
@@ -59,9 +62,9 @@
     if (!functions) return;
     const call=httpsCallable(functions,'getCustomerStoreData');
     const result=await call({});
-    const data=result.data as {customer:{name:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[]};
+    const data=result.data as {customer:{name:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[]};
     customerName=data.customer.name; address=[data.customer.shippingAddress,data.customer.city,data.customer.state,data.customer.pincode].filter(Boolean).join(', ');
-    products=data.products; history=data.history;
+    products=data.products; history=data.history; onlineOrders=data.orders??[];
   }
   async function updatePin() {
     error=''; notice='';
@@ -121,9 +124,10 @@
             });
             const payment=verified.data as {verified:boolean;orderId:string;total:number};
             if (!payment.verified) throw new Error('Payment confirmation is pending. Please contact WELLWITH before trying again.');
-            notice=`Payment received — ${fmt(payment.total)}. Your order is awaiting WELLWITH staff stock verification and acceptance. Order reference: ${payment.orderId}.`;
+            notice=`Payment received — ${fmt(payment.total)}. Your order is awaiting WELLWITH staff stock verification.`;
             cart={};
             await loadStore();
+            view='orders';
           } catch(e) {
             error=e instanceof Error?e.message:'Payment was received but confirmation is pending. Please contact WELLWITH.';
           } finally {busy=false;}
@@ -135,12 +139,12 @@
     } catch(e) {error=e instanceof Error?e.message:'Unable to start checkout.';}
     finally {busy=false;}
   }
-  async function logout() { if(auth) await signOut(auth); products=[];history=[];cart={};mustChangePin=false; }
+  async function logout() { if(auth) await signOut(auth); products=[];history=[];onlineOrders=[];cart={};view='home';mustChangePin=false; }
 </script>
 
 <svelte:head><title>WELLWITH · Online Store</title><meta name="description" content="Shop WELLWITH products online with secure checkout."/></svelte:head>
 <div class="store-shell">
- <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Customer Store</small></div></div>{#if customerName}<button class="quiet" onclick={logout}>Sign out</button>{/if}</header>
+ <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<button class="quiet" onclick={()=>view='account'}>{customerName} ▾</button>{/if}</header>
  {#if error}<div class="alert error">{error}</div>{/if}{#if notice}<div class="alert success">{notice}</div>{/if}
  {#if !customerName && !mustChangePin}
   <section class="login-card"><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Shop WELLWITH.</h1><p>Enter your mobile number to access the online store.</p>
@@ -159,25 +163,67 @@
    {/if}<small>Your PIN is securely stored. No SMS OTP is required.</small>
   </section>
  {:else}
-  <section class="shop-heading"><div><h1>Shop WELLWITH</h1><p>Choose products and add them to your cart.</p></div><span>Hi, {customerName}</span></section>
-  {#if history.length>0}<section class="history"><h2>Recent orders</h2><div class="history-list">{#each history as h}<article class="history-order">
-    <div class="history-summary"><div><strong>{h.invoiceNo||'Previous order'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN'):'Date unavailable'} · {h.status||'Status unavailable'} · Purchased via {h.channel==='exhibition'?'Exhibition':h.channel==='online'?'Online':h.channel==='b2b'?'B2B':'Store'}{h.purchaseLocation?' · '+h.purchaseLocation:''}</small></div><div class="history-actions"><b>{fmt(h.total)}</b><button class="view-invoice" onclick={()=>expandedInvoice=expandedInvoice===h.id?null:h.id}>{expandedInvoice===h.id?'Hide details':'View invoice'}</button></div></div>
-    {#if expandedInvoice===h.id}<div class="invoice-details"><strong>Products purchased</strong>{#if h.items.length===0}<p class="muted">Product details are not available for this invoice.</p>{:else}{#each h.items as item}<div class="invoice-item"><span>{item.name||'Product'} × {item.quantity}</span>{#if item.lineTotal!==undefined && item.lineTotal>0}<b>{fmt(item.lineTotal)}</b>{:else if item.unitPrice!==undefined && item.unitPrice>0}<b>{fmt(item.unitPrice*item.quantity)}</b>{/if}</div>{/each}{/if}<div class="invoice-total"><span>Invoice total</span><b>{fmt(h.total)}</b></div></div>{/if}
-   </article>{/each}</div></section>{/if}
-  <div class="catalog-layout"><section class="catalog"><div class="section-head"><div><h2>Products</h2><p>Online prices · Secure checkout</p></div><input bind:value={query} placeholder="Search products…"/></div>
-   {#if filtered.length===0}<p class="muted">No products match your search.</p>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card">
-    {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
-    <small>{p.category}</small><h3>{p.name}</h3><p>{p.description}</p><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
-    <div class="quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]??0}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
-   </article>{/each}</div>{/if}
-  </section>
-  <aside class="cart"><h2>Your cart</h2>{#if cartItems.length===0}<p class="muted">Your cart is empty.</p>{:else}{#each cartItems as p}<div class="cart-line"><span>{p.name} × {cart[p.id]}</span><b>{fmt(p.price*(cart[p.id]??0))}</b></div>{/each}{/if}
-   <div class="cart-total"><span>Product total</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total"><span>Payable now</span><strong>{fmt(total)}</strong></div>
-   <label>Delivery address<textarea bind:value={address} rows="4" placeholder="Enter complete delivery address"></textarea></label>
-   <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Proceed to secure payment'}</button>
-   <small>Delivery charge is currently ₹0. Payment is collected at checkout. WELLWITH staff will verify stock and accept the order after payment. Payment does not mean the order is accepted. Tax invoice and delivery workflow will be handled separately.</small>
-  </aside></div>
+  <nav class="main-nav" aria-label="Customer menu">
+    <button class:active={view==='home'} onclick={()=>view='home'}>Home</button>
+    <button class:active={view==='shop'} onclick={()=>view='shop'}>Shop</button>
+    <button class:active={view==='orders'} onclick={()=>view='orders'}>Orders <span>{onlineOrders.length}</span></button>
+    <button class:active={view==='cart'} onclick={()=>view='cart'}>Cart <span>{cartItems.length}</span></button>
+    <button class:active={view==='account'} onclick={()=>view='account'}>Account</button>
+  </nav>
+  {#if view==='home'}
+    <section class="home-hero">
+      <div><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Wellness, delivered to your door.</h1><p>Explore Himalayan superfruit products and everyday wellness essentials.</p><button class="primary shop-now" onclick={()=>view='shop'}>Shop now <span>→</span></button></div>
+      <div class="hero-mark">W</div>
+    </section>
+    <section class="home-section"><div class="section-title"><div><h2>Popular products</h2><p>Discover your WELLWITH favourites.</p></div><button class="text-link" onclick={()=>view='shop'}>View all →</button></div>
+      <div class="product-grid home-products">{#each products.slice(0,4) as p}<article class="product-card">
+        {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
+        <small>{p.category}</small><h3>{p.name}</h3><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
+        <button class="add-button" onclick={()=>{changeQty(p.id,1);view='cart';}}>Add to cart +</button>
+      </article>{/each}</div>
+    </section>
+    <section class="home-shortcuts"><button onclick={()=>view='orders'}><span>▤</span><strong>Your orders</strong><small>Track purchases and status</small></button><button onclick={()=>view='account'}><span>⌂</span><strong>Account details</strong><small>Delivery address and profile</small></button></section>
+  {:else if view==='shop'}
+    <section class="page-heading"><div><h1>Shop products</h1><p>Choose your WELLWITH favourites.</p></div><button class="soft-button" onclick={()=>view='cart'}>View cart · {cartItems.length}</button></section>
+    <section class="catalog"><div class="section-head"><input bind:value={query} placeholder="Search products…"/></div>
+      {#if filtered.length===0}<p class="muted">No products match your search.</p>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card">
+        {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
+        <small>{p.category}</small><h3>{p.name}</h3><p>{p.description}</p><strong>{fmt(p.price)} <small>/ {p.unit}</small></strong>
+        <div class="quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]??0}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
+      </article>{/each}</div>{/if}
+    </section>
+  {:else if view==='orders'}
+    <section class="page-heading"><div><h1>My orders</h1><p>View your online purchases and delivery progress.</p></div><button class="soft-button" onclick={()=>void loadStore()}>Refresh</button></section>
+    {#if onlineOrders.length===0 && history.length===0}
+      <section class="empty-state"><div>▤</div><h2>No orders yet</h2><p>Your purchases will appear here after checkout.</p><button class="primary" onclick={()=>view='shop'}>Start shopping</button></section>
+    {:else}
+      <section class="orders-list">
+        {#each onlineOrders as o}
+          <article class="customer-order"><div class="order-top"><div><strong>Order #{o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleString('en-IN'):'Date unavailable'}</small></div><b>{fmt(o.total)}</b></div>
+            <span class="order-status">{o.status==='paid_pending_stock_check'?'Payment received · Awaiting stock check':o.status==='accepted'?'Accepted':o.status==='ready_to_pack'?'Ready to pack':o.status==='packed'?'Packed':o.status==='dispatched'?'Dispatched':o.status==='delivered'?'Delivered':o.status==='rejected'?'Rejected':'Payment pending'}</span>
+            <div class="order-items">{#each o.items as item}<div><span>{item.name} × {item.quantity}</span><b>{fmt(item.lineTotal)}</b></div>{/each}</div>
+          </article>
+        {/each}
+        {#each history as h}<article class="customer-order"><div class="order-top"><div><strong>{h.invoiceNo||'Previous purchase'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN'):'Date unavailable'} · Invoice</small></div><b>{fmt(h.total)}</b></div><span class="order-status">{h.status||'Completed purchase'}</span></article>{/each}
+      </section>
+    {/if}
+  {:else if view==='cart'}
+    <section class="page-heading"><div><h1>Your cart</h1><p>Review your items and complete secure payment.</p></div><button class="soft-button" onclick={()=>view='shop'}>Continue shopping</button></section>
+    <div class="checkout-layout"><section class="cart-items">
+      {#if cartItems.length===0}<div class="empty-state"><div>🛒</div><h2>Your cart is empty</h2><p>Add products to get started.</p><button class="primary" onclick={()=>view='shop'}>Browse products</button></div>
+      {:else}{#each cartItems as p}<article class="cart-product">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}<div class="cart-product-info"><strong>{p.name}</strong><small>{fmt(p.price)} / {p.unit}</small><div class="quantity"><button onclick={()=>changeQty(p.id,-1)}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)}>+</button></div></div><b>{fmt(p.price*cart[p.id])}</b></article>{/each}{/if}
+    </section>
+    <aside class="cart checkout-card"><h2>Order summary</h2><div class="cart-total"><span>Product total</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
+      <label>Delivery address<textarea bind:value={address} rows="4" placeholder="Enter complete delivery address"></textarea></label>
+      <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay securely with Razorpay'}</button>
+      <small>Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
+    </aside></div>
+  {:else}
+    <section class="page-heading"><div><h1>My account</h1><p>Manage your customer details.</p></div></section>
+    <section class="account-card"><div class="account-avatar">{customerName.slice(0,1).toUpperCase()}</div><h2>{customerName}</h2><p>+91 {mobile}</p><label>Delivery address<textarea bind:value={address} rows="4" placeholder="Enter your delivery address"/></label><button class="primary" onclick={()=>notice='Your address is used for checkout. Please contact WELLWITH to update your saved customer record.'}>Save address</button><button class="signout-button" onclick={logout}>Sign out</button></section>
+  {/if}
  {/if}
+ {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={view==='shop'} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart</small></button><button class:active={view==='account'} onclick={()=>view='account'}>○<small>Account</small></button></nav>{/if}
  <footer>WELLWITH · Mangaluru <span>Questions? Contact the store.</span></footer>
 </div>
 
@@ -198,6 +244,17 @@
  input:focus,textarea:focus{outline:0;border-color:#879775;box-shadow:0 0 0 3px #87977520}
  .login-card small,.cart small{display:block;color:#858b7d;font-size:11px;line-height:1.55;margin-top:14px}
  .alert{padding:13px 16px;border-radius:11px;margin:14px 0;font-size:13px}.error{background:#fff0ed;color:#9b302b;border:1px solid #f5d7d0}.success{background:#edf5e9;color:#385a32;border:1px solid #dce9d4}
+ .main-nav{display:flex;align-items:center;gap:7px;padding:16px 0;border-bottom:1px solid #e7e8df}
+ .main-nav button{background:transparent;color:#687263;padding:10px 15px;border-radius:9px;font-size:13px;font-weight:700}
+ .main-nav button.active{background:#344326;color:#fff}.main-nav button span{font-size:10px;margin-left:4px;opacity:.75}
+ .home-hero{display:flex;align-items:center;justify-content:space-between;gap:24px;overflow:hidden;margin:24px 0;padding:42px;border-radius:22px;background:linear-gradient(120deg,#e8eddf,#f3f0e4);border:1px solid #e0e4d7}
+ .home-hero>div:first-child{max-width:560px}.home-hero h1{font-size:clamp(32px,5vw,52px);max-width:520px;margin:0 0 12px}.home-hero p:not(.eyebrow){font-size:15px;max-width:440px}.hero-mark{font-size:190px;font-weight:900;color:#34432613;line-height:1}.shop-now{width:auto;min-width:170px;margin-top:12px}.shop-now span{margin-left:22px}
+ .home-section{margin:30px 0}.section-title,.page-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:24px 0 16px}.section-title h2{font-size:22px;margin:0 0 4px}.section-title p,.page-heading p{font-size:13px;margin:0}.text-link{background:transparent;color:#344326;font-weight:750}.home-products{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .add-button,.soft-button{background:#edf0e7;color:#344326;border-radius:9px;padding:10px 12px;font-size:12px;font-weight:750;margin-top:12px}.page-heading h1{font-size:30px;margin:0 0 5px;letter-spacing:-1px}
+ .empty-state{background:#fff;border:1px solid #e7e8df;border-radius:16px;padding:42px 20px;text-align:center;margin:18px 0}.empty-state>div{font-size:34px}.empty-state h2{margin:10px 0 5px}.empty-state p{font-size:13px}.empty-state .primary{max-width:220px;margin-top:10px}
+ .orders-list{display:grid;gap:12px}.customer-order{background:#fff;border:1px solid #e7e8df;border-radius:14px;padding:18px}.order-top{display:flex;justify-content:space-between;gap:12px;align-items:center}.order-top strong,.order-top small{display:block}.order-top small{font-size:11px;color:#858b7d;margin-top:5px}.order-status{display:inline-block;margin:12px 0 4px;padding:6px 10px;border-radius:20px;background:#edf4e9;color:#385a32;font-size:11px;font-weight:750}.order-items{border-top:1px solid #eef0e9;margin-top:10px;padding-top:7px}.order-items>div{display:flex;justify-content:space-between;gap:10px;padding:6px 0;font-size:12px}
+ .checkout-layout{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:18px;align-items:start}.cart-items{display:grid;gap:10px}.cart-product{display:flex;align-items:center;gap:14px;background:#fff;border:1px solid #e7e8df;border-radius:13px;padding:13px}.cart-product img,.cart-product .product-placeholder{width:88px;height:88px;object-fit:contain;border-radius:9px}.cart-product-info{flex:1;min-width:0}.cart-product-info strong,.cart-product-info small{display:block}.cart-product-info small{font-size:11px;color:#858b7d;margin-top:4px}.cart-product .quantity{border:0;padding:0;margin-top:8px}.checkout-card{position:static}.payable{border-top:1px solid #e9ebe3}.account-card{max-width:520px;background:#fff;border:1px solid #e7e8df;border-radius:16px;padding:24px}.account-avatar{width:52px;height:52px;border-radius:50%;background:#344326;color:#fff;display:grid;place-items:center;font-size:22px;font-weight:800}.account-card h2{margin:12px 0 4px}.account-card p{font-size:13px}.signout-button{display:block;width:100%;margin-top:12px;padding:12px;border-radius:9px;background:#f7eeeb;color:#984a3d;font-weight:750}
+ .mobile-nav{display:none}
  .shop-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:24px 0 22px}
  .shop-heading h1{font-size:clamp(26px,3vw,34px);margin:0 0 5px;letter-spacing:-1px}
  .shop-heading p{font-size:14px;margin:0}
@@ -210,7 +267,7 @@
  .quantity{display:flex;align-items:center;gap:11px;margin-top:12px;padding-top:11px;border-top:1px solid #f0f1eb}.quantity button{width:32px;height:32px;border-radius:9px;background:#edf0e7;color:#344326;font-size:20px;line-height:1}.quantity button:hover{background:#dfe6d6}.quantity b{min-width:16px;text-align:center;font-size:13px}
  .cart{position:sticky;top:16px;background:#fff;border:1px solid #dfe4d8;border-radius:16px;padding:20px;box-shadow:0 12px 30px #2634260a}.cart h2{font-size:19px;margin-bottom:4px}.cart-line{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:10px 0;border-bottom:1px solid #f0f1eb}.cart-total{display:flex;justify-content:space-between;align-items:center;padding:14px 0;font-size:13px}.cart-total strong{font-size:20px}.cart textarea{resize:vertical;min-height:96px}.cart label{margin:10px 0 14px}.cart small{margin-top:11px}.cart .primary{margin-top:2px}
  footer{display:flex;justify-content:space-between;border-top:1px solid #e4e6dc;margin-top:38px;padding-top:18px;color:#67715e;font-size:12px}footer span{color:#92988a}
- @media(max-width:1050px){.catalog-layout{grid-template-columns:minmax(0,1fr) 320px}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
- @media(max-width:760px){.store-shell{padding:16px 18px 32px}.catalog-layout{grid-template-columns:1fr}.cart{position:static;order:initial}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.shop-heading{margin:18px 0}.section-head{align-items:flex-start;flex-direction:column}.section-head input{max-width:none}.history{padding:16px}}
- @media(max-width:480px){.store-shell{padding:12px 13px 26px}.product-grid{gap:9px}.product-card{padding:9px;border-radius:12px}.product-card img,.product-placeholder{height:108px}.product-card h3{font-size:13px;min-height:34px}.product-card p{font-size:10px;min-height:42px}.shop-heading{align-items:flex-start}.shop-heading>span{font-size:11px;padding:7px 9px}.history-summary{align-items:flex-start}.history-actions{gap:8px;flex-direction:column;align-items:flex-end}.login-card{margin:6vh auto;padding:24px 20px}footer{display:block}footer span{display:block;margin-top:5px}}
+ @media(max-width:1050px){.catalog-layout{grid-template-columns:minmax(0,1fr) 320px}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.checkout-layout{grid-template-columns:minmax(0,1fr) 340px}}
+ @media(max-width:760px){.store-shell{padding:14px 16px 100px}.main-nav{display:none}.catalog-layout,.checkout-layout{grid-template-columns:1fr}.cart{position:static;order:initial}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.section-head{align-items:flex-start;flex-direction:column}.section-head input{max-width:none}.home-hero{padding:28px 22px}.hero-mark{font-size:100px}.mobile-nav{position:fixed;z-index:50;left:0;right:0;bottom:0;display:flex;justify-content:space-around;gap:3px;padding:9px 6px calc(9px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #e4e6dc;box-shadow:0 -8px 24px #26342612}.mobile-nav button{flex:1;background:transparent;color:#70796b;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:19px;padding:4px 2px}.mobile-nav button.active{color:#344326}.mobile-nav small{font-size:10px;font-weight:700}.page-heading{align-items:flex-start}.cart-product{gap:9px}.cart-product img,.cart-product .product-placeholder{width:68px;height:68px}}
+ @media(max-width:480px){.store-shell{padding:12px 12px 96px}.product-grid{gap:9px}.product-card{padding:9px;border-radius:12px}.product-card img,.product-placeholder{height:108px}.product-card h3{font-size:13px;min-height:34px}.product-card p{font-size:10px;min-height:42px}.home-hero{margin:16px 0;padding:24px 18px}.home-hero h1{font-size:32px}.hero-mark{display:none}.home-hero p:not(.eyebrow){font-size:13px}.section-title h2{font-size:19px}.page-heading h1{font-size:25px}.login-card{margin:6vh auto;padding:24px 20px}.customer-order{padding:14px}.order-top{align-items:flex-start}.account-card{padding:18px}footer{display:block}footer span{display:block;margin-top:5px}}
 </style>
