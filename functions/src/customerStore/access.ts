@@ -421,6 +421,9 @@ export const getCustomerStoreData = onCall(
       };
       return dateValue(b) - dateValue(a);
     }).slice(0, 20);
+    const recentlyPurchasedProductIds = [...latestPurchasePriceByProduct.entries()]
+      .sort((left, right) => right[1].timestamp - left[1].timestamp)
+      .map(([productId]) => productId);
     const products = productsSnap.docs.map(doc => {
       const p = doc.data();
       const onlinePrice = Number(p.onlinePrice ?? 0);
@@ -467,7 +470,7 @@ export const getCustomerStoreData = onCall(
           ? [customer.acquisitionEventName, customer.acquisitionEventCity].filter(Boolean).join(' · ')
           : ''
       },
-      products, history, orders: onlineOrders
+      products, history, orders: onlineOrders, recentlyPurchasedProductIds
     };
   }
 );
