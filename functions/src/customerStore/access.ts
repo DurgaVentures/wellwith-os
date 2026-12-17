@@ -46,7 +46,10 @@ async function issueCustomerSession(customerId: string, customerName: string) {
   const auth = getAuth();
   const customerUid = `customer_${customerId}`;
   try { await auth.getUser(customerUid); }
-  catch { await auth.createUser({ uid: customerUid, displayName: customerName || 'WELLWITH Customer' }); }
+  catch (error) {
+    if ((error as { code?: string }).code !== 'auth/user-not-found') throw error;
+    await auth.createUser({ uid: customerUid, displayName: customerName || 'WELLWITH Customer' });
+  }
   await auth.setCustomUserClaims(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
   return auth.createCustomToken(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
 }
@@ -93,6 +96,7 @@ export const setupExistingCustomerPin = onCall(
       tx.set(credentialRef, {
         customerId: customer.id, mobile,
         pinSalt: salt, pinHash: hashPin(pin, salt), enabled: true,
+        invitationHash: null, invitationExpiresAt: null, invitationUsedAt: null,
         mustChangePin: false, failedAttempts: 0, lockedUntil: null,
         createdAt: current?.createdAt ?? FieldValue.serverTimestamp(),
         createdBy: current?.createdBy ?? 'customer_store_self_setup',
