@@ -5,7 +5,9 @@
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice?: number; lineTotal?: number }[] };
-  declare global { interface Window { Razorpay?: new (options: Record<string, unknown>) => { open: () => void; on: (event: string, callback: (data: any) => void) => void }; } }
+  type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
+  type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayCheckout;
+  const getRazorpay = () => (window as Window & { Razorpay?: RazorpayConstructor }).Razorpay;
   let mobile = $state('');
   let pin = $state('');
   let step = $state('mobile');
@@ -82,7 +84,7 @@
     cart={...cart,[id]:next};
   }
   async function loadRazorpay(): Promise<void> {
-    if (window.Razorpay) return;
+    if (getRazorpay()) return;
     await new Promise<void>((resolve,reject) => {
       const script=document.createElement('script');
       script.src='https://checkout.razorpay.com/v1/checkout.js';
@@ -102,7 +104,9 @@
       const create=httpsCallable(functions,'createCustomerCheckoutOrder');
       const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),address:address.trim()});
       const order=result.data as {internalOrderId:string;razorpayOrderId:string;amount:number;currency:string;keyId:string;customerName:string;customerMobile:string};
-      const checkout=new window.Razorpay!({
+      const Razorpay=getRazorpay();
+      if (!Razorpay) throw new Error('Razorpay Checkout did not initialize. Please try again.');
+      const checkout=new Razorpay({
         key:order.keyId, order_id:order.razorpayOrderId, amount:order.amount, currency:order.currency,
         name:'WELLWITH', description:'WELLWITH online purchase', image:'',
         prefill:{name:order.customerName,contact:order.customerMobile},
