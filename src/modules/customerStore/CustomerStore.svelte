@@ -28,6 +28,7 @@
   let products = $state<Product[]>([]);
   let history = $state<History[]>([]);
   let onlineOrders = $state<OnlineOrder[]>([]);
+  let recentlyPurchasedProductIds = $state<string[]>([]);
   let view = $state<'home'|'shop'|'orders'|'cart'|'account'>('home');
   let expandedInvoice = $state<string | null>(null);
   let cart = $state<Record<string, number>>({});
@@ -45,7 +46,7 @@
   let isAppInstalled = $state(false);
   const fmt = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
   const cartItems = $derived(products.filter(p => (cart[p.id] ?? 0) > 0));
-  const featuredProducts = $derived(products.filter(p => p.isFeatured).slice(0,4));
+  const recentlyPurchasedProducts = $derived(recentlyPurchasedProductIds.map(id => products.find(p => p.id === id)).filter((p): p is Product => Boolean(p)).slice(0,4));
   const total = $derived(cartItems.reduce((sum,p)=>sum+p.price*(cart[p.id]??0),0));
   const cartQuantity = $derived(cartItems.reduce((sum,p)=>sum+(cart[p.id]??0),0));
   const categories = $derived(['All', ...Array.from(new Set(products.map(p=>p.category).filter(Boolean))).sort((a,b)=>a.localeCompare(b))]);
@@ -137,9 +138,9 @@
     if (!functions) return;
     const call=httpsCallable(functions,'getCustomerStoreData');
     const result=await call({});
-    const data=result.data as {customer:{name:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[]};
+    const data=result.data as {customer:{name:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[]};
     customerName=data.customer.name; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
-    products=data.products; history=data.history; onlineOrders=data.orders??[];
+    products=data.products; history=data.history; onlineOrders=data.orders??[]; recentlyPurchasedProductIds=data.recentlyPurchasedProductIds??[];
   }
   async function updatePin() {
     error=''; notice='';
@@ -321,13 +322,17 @@
       <div><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Wellness, delivered to your door.</h1><p>Explore Himalayan superfruit products and everyday wellness essentials.</p><button class="primary shop-now" onclick={()=>view='shop'}>Shop now <span>→</span></button></div>
       <div class="hero-mark">W</div>
     </section>
-    {#if featuredProducts.length>0}<section class="home-section"><div class="section-title"><div><h2>Popular products</h2><p>Discover our featured WELLWITH favourites.</p></div><button class="text-link" onclick={()=>view='shop'}>View all →</button></div>
-      <div class="product-grid home-products">{#each featuredProducts as p}<article class="product-card">
-        {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
-        <small>{p.category}</small><h3>{p.name}</h3><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
-        <button class="add-button" onclick={()=>{changeQty(p.id,1);view='cart';}}>Add to cart +</button>
-      </article>{/each}</div>
-    </section>{/if}
+    <section class="home-section"><div class="section-title"><div><h2>Your recent purchases</h2><p>Quickly add products you have purchased before.</p></div><button class="text-link" onclick={()=>view='shop'}>Shop all →</button></div>
+      {#if recentlyPurchasedProducts.length>0}
+        <div class="product-grid home-products">{#each recentlyPurchasedProducts as p}<article class="product-card">
+          {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
+          <small>{p.category}</small><h3>{p.name}</h3><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
+          <button class="add-button" onclick={()=>{changeQty(p.id,1);view='cart';}}>＋ Add to cart</button>
+        </article>{/each}</div>
+      {:else}
+        <div class="home-recent-empty"><p>Your purchased products will appear here after your first purchase.</p><button class="text-link" onclick={()=>view='shop'}>Explore the shop →</button></div>
+      {/if}
+    </section>
   {:else if view==='shop'}
     <section class="shop-toolbar">
       <div class="shop-toolbar-top"><div><h1>Shop</h1><p>{filtered.length} products to explore</p></div><select aria-label="Sort products" bind:value={sortOrder}><option value="popular">Recommended</option><option value="price-low">Price: Low to high</option><option value="price-high">Price: High to low</option></select></div>
