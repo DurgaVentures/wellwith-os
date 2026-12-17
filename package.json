@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "svelte-check && vite build",
+    "build:app": "npm run check && vite build --mode app --outDir dist-app",
+    "build:store": "npm run check && vite build --mode store --outDir dist-store",
     "test:inventory": "node --test tests/inventory-movement-validation.test.mjs",
     "test:purchases": "node --experimental-strip-types --test tests/purchase-goods-receipt-validation.test.mjs",
     "preview": "vite preview",
