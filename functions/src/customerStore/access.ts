@@ -75,6 +75,106 @@ export const manageCustomerStoreAccess = onCall(
   }
 );
 
+
+async function findCustomerByMobile(mobile: string) {
+  const db = getFirestore();
+  const [normalized, raw] = await Promise.all([
+    db.collection('customers').where('mobileNormalized', '==', mobile).limit(2).get(),
+    db.collection('customers').where('mobile', '==', mobile).limit(2).get()
+  ]);
+  const matches = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+  for (const doc of [...normalized.docs, ...raw.docs]) matches.set(doc.id, doc);
+  if (matches.size > 1) throw new HttpsError('failed-precondition', 'We found multiple customer records for this mobile number. Please contact WELLWITH to correct the duplicate records.');
+  return [...matches.values()][0] ?? null;
+}
+
+async function issueCustomerToken(customerId: string, customerName: string) {
+  const auth = getAuth();
+  const customerUid = `customer_${customerId}`;
+  try { await auth.getUser(customerUid); }
+  catch { await auth.createUser({ uid: customerUid, displayName: customerName || 'WELLWITH Customer' }); }
+  await auth.setCustomUserClaims(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
+  return auth.createCustomToken(customerUid, { [CUSTOMER_CLAIM]: true, customerId });
+}
+
+export const checkCustomerStoreMobile = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const mobile = normalizeMobile(request.data?.mobile);
+    const customer = await findCustomerByMobile(mobile);
+    if (!customer || customer.data()?.status === 'inactive') return { registered: false, pinConfigured: false };
+    const credential = await getFirestore().collection('customerStoreCredentials').doc(customer.id).get();
+    return { registered: true, pinConfigured: credential.exists && credential.data()?.enabled === true && typeof credential.data()?.pinHash === 'string' };
+  }
+);
+
+export const createCustomerStorePin = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const mobile = normalizeMobile(request.data?.mobile);
+    const pin = pinValue(request.data?.pin);
+    const customer = await findCustomerByMobile(mobile);
+    if (!customer || customer.data()?.status === 'inactive') {
+      throw new HttpsError('not-found', 'You are not registered with WELLWITH. Please register as a new customer.');
+    }
+    const db = getFirestore();
+    const ref = db.collection('customerStoreCredentials').doc(customer.id);
+    const salt = randomBytes(16).toString('hex');
+    await db.runTransaction(async tx => {
+      const current = await tx.get(ref);
+      if (current.exists && current.data()?.enabled === true && typeof current.data()?.pinHash === 'string') {
+        throw new HttpsError('already-exists', 'A PIN is already set. Please sign in with your PIN.');
+      }
+      tx.set(ref, {
+        customerId: customer.id, mobile, pinSalt: salt, pinHash: hashPin(pin, salt),
+        enabled: true, mustChangePin: false, failedAttempts: 0, lockedUntil: null,
+        createdAt: current.exists ? current.data()?.createdAt ?? FieldValue.serverTimestamp() : FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(), onboarding: 'customer_self_service'
+      });
+    });
+    const customToken = await issueCustomerToken(customer.id, String(customer.data()?.name ?? 'WELLWITH Customer'));
+    return { customToken };
+  }
+);
+
+export const registerCustomerStoreAccount = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const mobile = normalizeMobile(request.data?.mobile);
+    const pin = pinValue(request.data?.pin);
+    const name = typeof request.data?.name === 'string' ? request.data.name.trim().slice(0, 100) : '';
+    if (name.length < 2) throw new HttpsError('invalid-argument', 'Enter your name to create your customer account.');
+    const existing = await findCustomerByMobile(mobile);
+    if (existing && existing.data()?.status !== 'inactive') {
+      throw new HttpsError('already-exists', 'This mobile number is already registered. Please sign in or create your PIN.');
+    }
+    const db = getFirestore();
+    const customerId = `online_${mobile}`;
+    const customerRef = db.collection('customers').doc(customerId);
+    const credentialRef = db.collection('customerStoreCredentials').doc(customerId);
+    const salt = randomBytes(16).toString('hex');
+    await db.runTransaction(async tx => {
+      const [customerSnap, credentialSnap] = await Promise.all([tx.get(customerRef), tx.get(credentialRef)]);
+      if (customerSnap.exists || credentialSnap.exists) throw new HttpsError('already-exists', 'This mobile number already has a WELLWITH customer account. Please sign in.');
+      tx.set(customerRef, {
+        name, mobile, mobileNormalized: mobile, type: 'retail', email: '', gstin: '',
+        billingAddress: '', shippingAddress: '', city: '', state: 'Karnataka', stateCode: '29',
+        pincode: '', notes: 'Self-registered through WELLWITH Customer Store',
+        status: 'active', acquisitionChannel: 'online', crmSegmentChannel: 'online',
+        createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+      });
+      tx.set(credentialRef, {
+        customerId, mobile, pinSalt: salt, pinHash: hashPin(pin, salt),
+        enabled: true, mustChangePin: false, failedAttempts: 0, lockedUntil: null,
+        createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+        onboarding: 'customer_self_service'
+      });
+    });
+    const customToken = await issueCustomerToken(customerId, name);
+    return { customToken };
+  }
+);
+
 export const customerStoreLogin = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   async request => {
