@@ -465,10 +465,11 @@ export const manageCustomerReorderQueue = onCall(
     }
     const action = request.data?.action;
     if (action === 'list') {
-      const snap = await db.collection('customerReorderOrders')
-        .where('channel', '==', 'customer_reorder_store')
-        .limit(100).get();
-      const orders = snap.docs.map(doc => {
+      const [reorderSnap, paidStoreSnap] = await Promise.all([
+        db.collection('customerReorderOrders').where('channel', '==', 'customer_reorder_store').limit(100).get(),
+        db.collection('customerStoreOrders').where('status', '==', 'paid_pending_stock_check').limit(100).get()
+      ]);
+      const legacyOrders = reorderSnap.docs.map(doc => {
         const o = doc.data();
         return {
           id: doc.id, customerId: String(o.customerId ?? ''),
@@ -479,11 +480,28 @@ export const manageCustomerReorderQueue = onCall(
             unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0)
           })) : [],
           total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''),
-          status: String(o.status ?? 'pending_review'),
+          status: String(o.status ?? 'pending_review'), paymentStatus: 'not_applicable',
           createdAt: o.createdAt?.toDate?.()?.toISOString?.() ?? '',
-          staffNote: String(o.staffNote ?? '')
+          staffNote: String(o.staffNote ?? ''), orderType: 'reorder_request'
         };
-      }).sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+      });
+      const paidOrders = paidStoreSnap.docs.map(doc => {
+        const o = doc.data();
+        return {
+          id: doc.id, customerId: String(o.customerId ?? ''),
+          customerName: String(o.customerName ?? ''), customerMobile: String(o.customerMobile ?? ''),
+          items: Array.isArray(o.items) ? o.items.slice(0,30).map((item: any) => ({
+            productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
+            name: String(item.name ?? ''), quantity: Number(item.quantity ?? 0),
+            unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0)
+          })) : [],
+          total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''),
+          status: 'pending_review', paymentStatus: 'paid',
+          createdAt: o.createdAt?.toDate?.()?.toISOString?.() ?? '',
+          staffNote: '', orderType: 'paid_online_order'
+        };
+      });
+      const orders = [...legacyOrders, ...paidOrders].sort((a,b) => b.createdAt.localeCompare(a.createdAt));
       return { orders };
     }
     if (action === 'updateStatus') {
