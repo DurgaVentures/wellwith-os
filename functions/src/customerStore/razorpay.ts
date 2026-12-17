@@ -48,11 +48,15 @@ export const createCustomerCheckoutOrder = onCall(
   async request => {
     const customerId = await requireCustomer(request);
     const input = request.data?.items;
-    const address = typeof request.data?.address === 'string' ? request.data.address.trim() : '';
+    const addressLine = typeof request.data?.addressLine === 'string' ? request.data.addressLine.trim() : '';
+    const city = typeof request.data?.city === 'string' ? request.data.city.trim() : '';
+    const state = typeof request.data?.state === 'string' ? request.data.state.trim() : '';
+    const pincode = typeof request.data?.pincode === 'string' ? request.data.pincode.replace(/\\D/g, '').slice(0, 6) : '';
+    const address = [addressLine, city, state, pincode].filter(Boolean).join(', ');
     const deliveryName = typeof request.data?.deliveryName === 'string' ? request.data.deliveryName.trim() : '';
     if (deliveryName.length < 2 || deliveryName.length > 100) throw new HttpsError('invalid-argument', 'Enter a valid delivery recipient name.');
     if (!Array.isArray(input) || input.length < 1 || input.length > 30) throw new HttpsError('invalid-argument', 'Your cart must contain 1–30 products.');
-    if (address.length < 8 || address.length > 500) throw new HttpsError('invalid-argument', 'Enter a complete delivery address.');
+    if (addressLine.length < 8 || addressLine.length > 400 || !city || !state || !/^\\d{6}$/.test(pincode)) throw new HttpsError('invalid-argument', 'Enter a complete address with PIN code, city and state.');
 
     const quantities = new Map<string, number>();
     for (const item of input) {
@@ -157,7 +161,7 @@ export const createCustomerCheckoutOrder = onCall(
     await orderRef.set({
       customerId, customerName: String(customer.name ?? ''), deliveryName, customerMobile: String(customer.mobile ?? ''),
       items, subtotal: amount / 100, deliveryCharge: 0, total: amount / 100,
-      currency: 'INR', deliveryAddress: address, status: 'payment_pending',
+      currency: 'INR', deliveryAddress: address, deliveryAddressLine: addressLine, deliveryCity: city, deliveryState: state, deliveryPincode: pincode, status: 'payment_pending',
       payment: { provider: 'razorpay', orderId: String(gatewayOrder.id), status: 'created' },
       createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
     });
@@ -179,6 +183,7 @@ export const verifyCustomerCheckoutPayment = onCall(
     if (!internalId || internalId.includes('/') || !paymentId || !signature) throw new HttpsError('invalid-argument', 'Payment verification details are incomplete.');
     const db = getFirestore();
     const ref = db.collection('customerStoreOrders').doc(internalId);
+    const customerRef = db.collection('customers').doc(customerId);
     const snap = await ref.get();
     if (!snap.exists || snap.data()?.customerId !== customerId) throw new HttpsError('not-found', 'Checkout order not found.');
     const order = snap.data()!;
@@ -193,11 +198,19 @@ export const verifyCustomerCheckoutPayment = onCall(
     }
     await db.runTransaction(async tx => {
       const latest = await tx.get(ref);
+      const customerLatest = await tx.get(customerRef);
       if (!latest.exists || latest.data()?.customerId !== customerId) throw new HttpsError('not-found', 'Checkout order not found.');
       if (latest.data()?.status === 'paid_pending_stock_check') {
         if (latest.data()?.payment?.paymentId !== paymentId) throw new HttpsError('already-exists', 'Order is already linked to another payment.');
         return;
       }
+      tx.update(customerRef, {
+        shippingAddress: String(latest.data()?.deliveryAddressLine ?? ''),
+        city: String(latest.data()?.deliveryCity ?? ''),
+        state: String(latest.data()?.deliveryState ?? ''),
+        pincode: String(latest.data()?.deliveryPincode ?? ''),
+        updatedAt: FieldValue.serverTimestamp()
+      });
       tx.update(ref, {
         status: 'paid_pending_stock_check',
         payment: { provider: 'razorpay', orderId: gatewayOrderId, paymentId, status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
