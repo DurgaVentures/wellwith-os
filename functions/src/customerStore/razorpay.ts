@@ -103,7 +103,8 @@ export const createCustomerCheckoutOrder = onCall(
     for (const saleDoc of orderedSales) {
       const sale = saleDoc.data();
       const channel = String(sale.channel ?? sale.transactionChannel ?? 'store').toLowerCase();
-      if (sale.status !== 'completed' || channel === 'b2b' || !['store', 'exhibition', 'online'].includes(channel) || !Array.isArray(sale.items)) continue;
+      const fullyPaid = String(sale.paymentStatus ?? '').toLowerCase() === 'paid' || Number(sale.paidAmount ?? 0) >= Number(sale.total ?? sale.subtotal ?? 0);
+      if (sale.status !== 'completed' || !fullyPaid || channel === 'b2b' || !['store', 'exhibition', 'online'].includes(channel) || !Array.isArray(sale.items)) continue;
       for (const item of sale.items) {
         const productId = String(item.productId ?? '');
         const unitPrice = Number(item.unitPrice ?? 0);
