@@ -78,13 +78,36 @@ export const manageCustomerStoreAccess = onCall(
 
 async function findCustomerByMobile(mobile: string) {
   const db = getFirestore();
+
+  // Customer CRM stores all four segments (store, online, b2b, exhibition)
+  // in the same canonical customers collection. Search without a segment
+  // filter so a returning customer is recognized regardless of channel.
+  // Include legacy display formats because older records may not have
+  // mobileNormalized populated.
+  const mobileVariants = [...new Set([
+    mobile,
+    `91${mobile}`,
+    `+${'91'}${mobile}`,
+    `+91 ${mobile}`,
+    `0${mobile}`
+  ])];
   const [normalized, raw] = await Promise.all([
-    db.collection('customers').where('mobileNormalized', '==', mobile).limit(2).get(),
-    db.collection('customers').where('mobile', '==', mobile).limit(2).get()
+    db.collection('customers').where('mobileNormalized', '==', mobile).limit(3).get(),
+    db.collection('customers').where('mobile', 'in', mobileVariants).limit(3).get()
   ]);
+
   const matches = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
   for (const doc of [...normalized.docs, ...raw.docs]) matches.set(doc.id, doc);
-  if (matches.size > 1) throw new HttpsError('failed-precondition', 'We found multiple customer records for this mobile number. Please contact WELLWITH to correct the duplicate records.');
+
+  // A normalized match and a formatted legacy match to the same document
+  // are deduplicated by document ID. Distinct customer documents for one
+  // mobile number are deliberately rejected rather than choosing a segment.
+  if (matches.size > 1) {
+    throw new HttpsError(
+      'failed-precondition',
+      'We found multiple customer records for this mobile number across WELLWITH Customer CRM. Please contact the store to reconcile the duplicate records.'
+    );
+  }
   return [...matches.values()][0] ?? null;
 }
 
