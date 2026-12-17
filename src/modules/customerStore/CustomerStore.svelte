@@ -138,8 +138,8 @@
     if (!functions) return;
     const call=httpsCallable(functions,'getCustomerStoreData');
     const result=await call({});
-    const data=result.data as {customer:{name:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[]};
-    customerName=data.customer.name; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
+    const data=result.data as {customer:{name:string;mobile:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[]};
+    customerName=data.customer.name; mobile=data.customer.mobile??''; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
     products=data.products; history=data.history; onlineOrders=data.orders??[]; recentlyPurchasedProductIds=data.recentlyPurchasedProductIds??[];
   }
   async function updatePin() {
@@ -234,8 +234,7 @@
     try {
       await loadRazorpay();
       const create=httpsCallable(functions,'createCustomerCheckoutOrder');
-      const completeAddress=[deliveryName.trim(),address.trim(),city.trim(),stateName.trim(),pinCode].join(', ');
-      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),address:completeAddress,deliveryName:deliveryName.trim()});
+      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),addressLine:address.trim(),city:city.trim(),state:stateName.trim(),pincode:pinCode,deliveryName:deliveryName.trim()});
       const order=result.data as {internalOrderId:string;razorpayOrderId:string;amount:number;currency:string;keyId:string;customerName:string;customerMobile:string};
       const Razorpay=getRazorpay();
       if (!Razorpay) throw new Error('Razorpay Checkout did not initialize. Please try again.');
@@ -394,8 +393,24 @@
       <small>Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
     </aside></div>
   {:else}
-    <section class="page-heading"><div><h1>My account</h1><p>Manage your customer details.</p></div></section>
-    <section class="account-card"><div class="account-avatar">{customerName.slice(0,1).toUpperCase()}</div><h2>{customerName}</h2><p>+91 {mobile}</p><div class="saved-address"><strong>Saved delivery address</strong><p>{address||'No saved address yet. You can enter your delivery address at checkout.'}</p></div><button class="signout-button" onclick={logout}>Sign out</button></section>
+    <section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>
+    <section class="profile-layout">
+      <article class="profile-card">
+        <div class="profile-card-heading"><div class="account-avatar">{customerName.slice(0,1).toUpperCase()}</div><div><span class="profile-kicker">WELLWITH CUSTOMER</span><h2>{customerName}</h2></div></div>
+        <div class="profile-detail"><span>Full name</span><strong>{customerName}</strong></div>
+        <div class="profile-detail"><span>Registered mobile number</span><strong>+91 {mobile}</strong></div>
+      </article>
+      <article class="profile-card address-profile-card">
+        <div class="address-heading"><div><span class="profile-kicker">DELIVERY DETAILS</span><h2>Saved delivery address</h2></div><span class="address-icon">⌖</span></div>
+        {#if address && pinCode && city && stateName}
+          <div class="saved-address-content"><strong>{deliveryName || customerName}</strong><p>{address}</p><p>{city}, {stateName} – {pinCode}</p></div>
+          <p class="profile-note">This address is automatically filled in at your next checkout. A new successful checkout will update your saved address.</p>
+        {:else}
+          <div class="address-empty"><strong>No saved delivery address yet</strong><p>Complete your first online checkout and we'll save your delivery address here for your next purchase.</p><button class="primary" onclick={()=>view='shop'}>Start shopping</button></div>
+        {/if}
+      </article>
+      <button class="signout-button profile-signout" onclick={logout}>Sign out</button>
+    </section>
   {/if}
  {/if}
  {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={view==='shop'} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart</small></button><button class:active={view==='account'} onclick={()=>view='account'}>○<small>Account</small></button></nav>{/if}
