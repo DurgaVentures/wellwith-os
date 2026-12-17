@@ -286,3 +286,62 @@ export const submitCustomerReorder = onCall(
     return { requestId: ref.id, total, status: 'pending_review' };
   }
 );
+
+
+export const manageCustomerReorderQueue = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
+    const db = getFirestore();
+    const profile = (await db.collection('users').doc(uid).get()).data();
+    const role = String(profile?.role ?? '');
+    if (profile?.status !== 'active' || !new Set(['super_admin','owner','manager']).has(role)) {
+      throw new HttpsError('permission-denied', 'Only Super Admin, Owner or Manager can manage customer reorder requests.');
+    }
+    const action = request.data?.action;
+    if (action === 'list') {
+      const snap = await db.collection('customerReorderOrders')
+        .where('channel', '==', 'customer_reorder_store')
+        .limit(100).get();
+      const orders = snap.docs.map(doc => {
+        const o = doc.data();
+        return {
+          id: doc.id, customerId: String(o.customerId ?? ''),
+          customerName: String(o.customerName ?? ''), customerMobile: String(o.customerMobile ?? ''),
+          items: Array.isArray(o.items) ? o.items.slice(0,30).map((item: any) => ({
+            productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
+            name: String(item.name ?? ''), quantity: Number(item.quantity ?? 0),
+            unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0)
+          })) : [],
+          total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''),
+          status: String(o.status ?? 'pending_review'),
+          createdAt: o.createdAt?.toDate?.()?.toISOString?.() ?? '',
+          staffNote: String(o.staffNote ?? '')
+        };
+      }).sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+      return { orders };
+    }
+    if (action === 'updateStatus') {
+      const orderId = typeof request.data?.orderId === 'string' ? request.data.orderId.trim() : '';
+      const status = request.data?.status;
+      const note = typeof request.data?.staffNote === 'string' ? request.data.staffNote.trim().slice(0,500) : '';
+      const allowed = new Set(['pending_review','accepted','rejected','contact_customer','ready_for_fulfilment']);
+      if (!orderId || orderId.includes('/') || !allowed.has(status)) {
+        throw new HttpsError('invalid-argument', 'Choose a valid request and status.');
+      }
+      const ref = db.collection('customerReorderOrders').doc(orderId);
+      const snap = await ref.get();
+      if (!snap.exists || snap.data()?.channel !== 'customer_reorder_store') {
+        throw new HttpsError('not-found', 'Customer reorder request not found.');
+      }
+      await ref.update({
+        status, staffNote: note,
+        reviewedAt: FieldValue.serverTimestamp(), reviewedBy: uid,
+        updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
+      });
+      return { updated: true, orderId, status };
+    }
+    throw new HttpsError('invalid-argument', 'Choose a valid reorder queue action.');
+  }
+);
