@@ -23,7 +23,7 @@
       const call=httpsCallable(functions,'manageCustomerReorderQueue');
       const result=await call({action:'list'});
       const data=result.data as {orders:Order[]};
-      orders=data.orders;
+      orders=(data.orders??[]).filter(o=>o.orderType!=='paid_online_order');
       if(!orders.some(o=>o.id===selectedId)) selectedId=visible[0]?.id??orders[0]?.id??'';
     } catch(e) {error=e instanceof Error?e.message:'Unable to load customer reorder requests.';}
     finally {loading=false;}
@@ -78,8 +78,12 @@
    <div class="actions">
     <button class="secondary" onclick={()=>void updateStatus(selected,'contact_customer')} disabled={!!savingId}>Contact customer</button>
     <button class="secondary reject-action" onclick={()=>void updateStatus(selected,'rejected')} disabled={!!savingId}>Reject{selected.orderType==='paid_online_order'?' · refund separately':''}</button>
-    <button class="primary" onclick={()=>void updateStatus(selected,'accepted')} disabled={!!savingId}>{savingId===selected.id?'Saving…':'Accept request'}</button>
-    <button class="primary" onclick={()=>void updateStatus(selected,'ready_for_fulfilment')} disabled={!!savingId}>Mark ready for fulfilment</button>
+    {#if !['accepted','ready_for_fulfilment'].includes(selected.status)}
+     <button class="primary" onclick={()=>void updateStatus(selected,'accepted')} disabled={!!savingId}>{savingId===selected.id?'Saving…':'Accept request'}</button>
+    {/if}
+    {#if selected.status==='accepted'}
+     <button class="primary" onclick={()=>void updateStatus(selected,'ready_for_fulfilment')} disabled={!!savingId}>Mark ready for fulfilment</button>
+    {/if}
    </div>
    <p class="footnote">Status updates only. This queue does not create a sales invoice, reserve stock, deduct inventory, or automatically refund payments. Complete any approved Razorpay refund separately, then handle billing and fulfilment through the existing WELLWITH OS workflow.</p>
   {/if}
