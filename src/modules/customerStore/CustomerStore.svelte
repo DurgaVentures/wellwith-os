@@ -23,6 +23,7 @@
   let stateName = $state('');
   let pinLookupStatus = $state('');
   let pinLookupRequest = 0;
+  const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman and Nicobar Islands','Chandigarh','Dadra and Nagar Haveli and Daman and Diu','Delhi','Jammu and Kashmir','Ladakh','Lakshadweep','Puducherry'];
   let products = $state<Product[]>([]);
   let history = $state<History[]>([]);
   let onlineOrders = $state<OnlineOrder[]>([]);
@@ -248,7 +249,7 @@
         <label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label>
         <label>PIN code<input value={pinCode} oninput={(event)=>void lookupPinCode(event.currentTarget.value)} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="6-digit PIN code"/></label>
         {#if pinLookupStatus}<small class="pin-status">{pinLookupStatus}</small>{/if}
-        <div class="location-fields"><label>City / District<input bind:value={city} autocomplete="address-level2" placeholder="Auto-filled from PIN"/></label><label>State<input bind:value={stateName} autocomplete="address-level1" placeholder="Auto-filled from PIN"/></label></div>
+        <div class="location-fields"><label>City / District<input bind:value={city} autocomplete="address-level2" placeholder="Auto-filled from PIN"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div>
       </div>
       <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay securely with Razorpay'}</button>
       <small>Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
@@ -275,8 +276,8 @@
  .text-button{display:block;background:transparent;color:#526346;text-decoration:underline;margin:14px auto 0;font-size:12px}
  .login-card{max-width:440px;margin:8vh auto;background:#fff;border:1px solid #e7e8df;border-radius:20px;padding:34px;box-shadow:0 18px 50px #2634260d}
  label{display:block;font-size:12px;font-weight:750;color:#4a5546;margin:15px 0}
- input,textarea{display:block;width:100%;margin-top:7px;border:1px solid #dfe2d8;border-radius:10px;padding:13px 14px;font:inherit;background:#fff;color:#263426;transition:border-color .15s,box-shadow .15s}
- input:focus,textarea:focus{outline:0;border-color:#879775;box-shadow:0 0 0 3px #87977520}
+ input,textarea,select{display:block;width:100%;margin-top:7px;border:1px solid #dfe2d8;border-radius:10px;padding:13px 14px;font:inherit;background:#fff;color:#263426;transition:border-color .15s,box-shadow .15s}
+ input:focus,textarea:focus,select:focus{outline:0;border-color:#879775;box-shadow:0 0 0 3px #87977520}
  .login-card small,.cart small{display:block;color:#858b7d;font-size:11px;line-height:1.55;margin-top:14px}
  .alert{padding:13px 16px;border-radius:11px;margin:14px 0;font-size:13px}.error{background:#fff0ed;color:#9b302b;border:1px solid #f5d7d0}.success{background:#edf5e9;color:#385a32;border:1px solid #dce9d4}
  .main-nav{display:flex;align-items:center;gap:7px;padding:16px 0;border-bottom:1px solid #e7e8df}
