@@ -123,7 +123,7 @@
             });
             const payment=verified.data as {verified:boolean;orderId:string;total:number};
             if (!payment.verified) throw new Error('Payment confirmation is pending. Please contact WELLWITH before trying again.');
-            notice=`Payment successful. Order ${payment.orderId} confirmed — ${fmt(payment.total)}.`;
+            notice=`Payment received — ${fmt(payment.total)}. Your order is awaiting WELLWITH staff stock verification and acceptance. Order reference: ${payment.orderId}.`;
             cart={};
             await loadStore();
           } catch(e) {
@@ -178,7 +178,7 @@
    <div class="cart-total"><span>Product total</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total"><span>Payable now</span><strong>{fmt(total)}</strong></div>
    <label>Delivery address<textarea bind:value={address} rows="4" placeholder="Enter complete delivery address"></textarea></label>
    <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Proceed to secure payment'}</button>
-   <small>Delivery charge is currently ₹0. Your order is confirmed only after Razorpay payment verification. Tax invoice and delivery workflow will be handled separately.</small>
+   <small>Delivery charge is currently ₹0. Payment is collected at checkout. WELLWITH staff will verify stock and accept the order after payment. Payment does not mean the order is accepted. Tax invoice and delivery workflow will be handled separately.</small>
   </aside></div>
  {/if}
  <footer>WELLWITH · Mangaluru <span>Questions? Contact the store.</span></footer>
