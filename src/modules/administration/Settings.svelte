@@ -81,7 +81,7 @@
   let leadNumberMigrationStatus = $state('');
   let numericLeadCount = $state(0);
   type InvoiceSeries = 'store' | 'b2b' | 'online' | 'exhibition';
-  type InvoiceSequenceRow = { channel: InvoiceSeries; label: string; financialYear: string; sequenceId: string; prefix: string; initialized: boolean; currentNext: number; inputNext: string; loading: boolean; saving: boolean; error: string; notice: string };
+  type InvoiceSequenceRow = { channel: InvoiceSeries; label: string; financialYear: string; sequenceId: string; prefix: string; initialized: boolean; currentNext: number; highestRecorded: number; integrityNotice: string; integrityError: string; inputNext: string; loading: boolean; saving: boolean; error: string; notice: string };
   let invoiceSequenceRows = $state<InvoiceSequenceRow[]>([]);
 
   function toConfig(raw: Record<string, unknown>): Config {
@@ -164,11 +164,219 @@
     ];
     const rows = await Promise.all(series.map(async item => {
       const sequenceId = `${item.channel}_${financialYear.replace('-', '_')}`;
+      const [snap, salesSnap] = await Promise.all([
+        getDoc(doc(db!, 'invoiceSequences', sequenceId)),
+        getDocs(query(collection(db!, 'sales'), where('channel', '==', item.channel)))
+      ]);
+      const lastNumber = snap.exists() ? Number(snap.data().lastNumber ?? 0) : 0;
+      if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error(`The ${item.label} invoice sequence is invalid. Do not change it until reviewed.`);
+
+      // Reconcile the counter against actual sales before showing an editable next number.
+      // This protects invoices created before sequence metadata was consistently populated.
+      const escapedPrefix = item.prefix.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\  async function loadInvoiceSequences() {
+    if (!db || !isSuperAdmin) return;
+    const financialYear = currentInvoiceFinancialYear();
+    const series: Array<{channel: InvoiceSeries; label: string; prefix: string}> = [
+      { channel: 'store', label: 'Store', prefix: form.storeInvoicePrefix },
+      { channel: 'b2b', label: 'B2B', prefix: form.b2bInvoicePrefix },
+      { channel: 'online', label: 'Online / D2C', prefix: form.onlineInvoicePrefix },
+      { channel: 'exhibition', label: 'Exhibition', prefix: form.exhibitionInvoicePrefix }
+    ];
+    const rows = await Promise.all(series.map(async item => {
+      const sequenceId = `${item.channel}_${financialYear.replace('-', '_')}`;
       const snap = await getDoc(doc(db!, 'invoiceSequences', sequenceId));
       const lastNumber = snap.exists() ? Number(snap.data().lastNumber ?? 0) : 0;
       if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error(`The ${item.label} invoice sequence is invalid. Do not change it until reviewed.`);
       const currentNext = lastNumber + 1;
       return { ...item, financialYear, sequenceId, initialized: snap.exists(), currentNext, inputNext: String(currentNext), loading: false, saving: false, error: '', notice: '' } satisfies InvoiceSequenceRow;
+    }));
+    invoiceSequenceRows = rows;
+  }');
+      const invoicePattern = new RegExp(`^${escapedPrefix}${financialYear}/(\\\\d{6})<script lang="ts">
+  import { canAccessModule } from '../../permissions/rbac';
+  import { observeComponentAuth } from '../../services/firebase/componentAuth';
+  import { collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction, setDoc, updateDoc, where, writeBatch, serverTimestamp } from 'firebase/firestore';
+  import { auth, db } from '../../services/firebase/client';
+  import WarehouseMaster from './WarehouseMaster.svelte';
+
+  type Tab = 'company' | 'billing' | 'exhibition' | 'printer' | 'operations' | 'lead-numbering' | 'warehouses';
+  type Config = {
+    legalName: string;
+    gstin: string;
+    registrationType: 'regular' | 'composition' | 'unregistered';
+    address: string;
+    phone: string;
+    email: string;
+    stateCode: string;
+    stateName: string;
+    storeInvoicePrefix: string;
+    b2bInvoicePrefix: string;
+    onlineInvoicePrefix: string;
+    exhibitionInvoicePrefix: string;
+    activeExhibition: { enabled: boolean; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
+    invoiceFooter: string;
+    printerConnection: 'serial' | 'system';
+    printerPortLabel: string;
+    printerBaudRate: number;
+    printerPaperWidthMm: number;
+    defaultPaymentMode: string;
+    paymentMethods: string[];
+    currency: 'INR';
+    timeZone: string;
+    financialYearStart: string;
+  };
+
+  const defaults: Config = {
+    legalName: 'DURGA VENTURES',
+    gstin: '29ABAFD3264A1ZV',
+    registrationType: 'regular',
+    address: 'SHOP NO 6, KADRI MALLIKATTA MARKET COMPLEX, BESIDE LIONS CLUB, KADRI, MANGALURU 575002',
+    phone: '',
+    email: '',
+    stateCode: '29',
+    stateName: 'Karnataka',
+    storeInvoicePrefix: 'INV-',
+    b2bInvoicePrefix: 'B2B-',
+    onlineInvoicePrefix: 'ONL-',
+    exhibitionInvoicePrefix: 'EX-',
+    activeExhibition: { enabled: false, name: '', venue: '', city: '', state: 'Karnataka', pincode: '', startDate: '', endDate: '' },
+    invoiceFooter: 'Thank you for your business!',
+    printerConnection: 'serial',
+    printerPortLabel: 'COM4',
+    printerBaudRate: 9600,
+    printerPaperWidthMm: 58,
+    defaultPaymentMode: 'UPI',
+    paymentMethods: ['UPI', 'Cash', 'Card', 'Bank transfer', 'Credit'],
+    currency: 'INR',
+    timeZone: 'Asia/Kolkata',
+    financialYearStart: '04-01'
+  };
+
+  const paymentOptions = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Credit'];
+  let form = $state<Config>({ ...defaults });
+  let activeTab = $state<Tab>('company');
+  let loading = $state(true);
+  let saving = $state(false);
+  let authorized = $state(false);
+  let error = $state('');
+  let notice = $state('');
+  let loadedAt = $state('');
+  let dirty = $state(false);
+  let isSuperAdmin = $state(false);
+  let leadSequenceLoading = $state(false);
+  let leadSequenceSaving = $state(false);
+  let nextLeadNumber = $state('');
+  let currentNextLeadNumber = $state(1);
+  let highestExistingLeadNumber = $state(0);
+  let leadNumberError = $state('');
+  let leadNumberNotice = $state('');
+  let leadRenumbering = $state(false);
+  let leadNumberMigrationActive = $state(false);
+  let leadNumberMigrationStatus = $state('');
+  let numericLeadCount = $state(0);
+  type InvoiceSeries = 'store' | 'b2b' | 'online' | 'exhibition';
+  type InvoiceSequenceRow = { channel: InvoiceSeries; label: string; financialYear: string; sequenceId: string; prefix: string; initialized: boolean; currentNext: number; highestRecorded: number; integrityNotice: string; integrityError: string; inputNext: string; loading: boolean; saving: boolean; error: string; notice: string };
+  let invoiceSequenceRows = $state<InvoiceSequenceRow[]>([]);
+
+  function toConfig(raw: Record<string, unknown>): Config {
+    return {
+      ...defaults,
+      ...raw,
+      legalName: String(raw.legalName ?? defaults.legalName),
+      gstin: String(raw.gstin ?? defaults.gstin),
+      registrationType: (raw.registrationType ?? defaults.registrationType) as Config['registrationType'],
+      address: String(raw.address ?? defaults.address),
+      phone: String(raw.phone ?? ''),
+      email: String(raw.email ?? ''),
+      stateCode: String(raw.stateCode ?? defaults.stateCode),
+      stateName: String(raw.stateName ?? defaults.stateName),
+      storeInvoicePrefix: String(raw.storeInvoicePrefix ?? defaults.storeInvoicePrefix),
+      b2bInvoicePrefix: String(raw.b2bInvoicePrefix ?? defaults.b2bInvoicePrefix).toLowerCase() === 'b2b-' ? 'B2B-' : String(raw.b2bInvoicePrefix ?? defaults.b2bInvoicePrefix),
+      onlineInvoicePrefix: String(raw.onlineInvoicePrefix ?? defaults.onlineInvoicePrefix),
+      exhibitionInvoicePrefix: String(raw.exhibitionInvoicePrefix ?? defaults.exhibitionInvoicePrefix),
+      activeExhibition: { ...defaults.activeExhibition, ...(raw.activeExhibition && typeof raw.activeExhibition === 'object' ? raw.activeExhibition as Config['activeExhibition'] : {}) },
+      invoiceFooter: String(raw.invoiceFooter ?? defaults.invoiceFooter),
+      printerConnection: (raw.printerConnection ?? defaults.printerConnection) as Config['printerConnection'],
+      printerPortLabel: String(raw.printerPortLabel ?? defaults.printerPortLabel),
+      printerBaudRate: Number(raw.printerBaudRate ?? defaults.printerBaudRate),
+      printerPaperWidthMm: Number(raw.printerPaperWidthMm ?? defaults.printerPaperWidthMm),
+      defaultPaymentMode: String(raw.defaultPaymentMode ?? defaults.defaultPaymentMode),
+      paymentMethods: Array.isArray(raw.paymentMethods) ? raw.paymentMethods.map(String) : [...defaults.paymentMethods],
+      currency: 'INR',
+      timeZone: String(raw.timeZone ?? defaults.timeZone),
+      financialYearStart: String(raw.financialYearStart ?? defaults.financialYearStart)
+    };
+  }
+
+  async function load() {
+    loading = true;
+    error = '';
+    notice = '';
+    if (!db || !auth?.currentUser) {
+      authorized = false;
+      loading = false;
+      error = 'Sign in with an active WELLWITH OS account assigned to this module.';
+      return;
+    }
+    try {
+      const profile = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      if (!profile.exists() || !canAccessModule(profile.data().role, 'settings') || profile.data().status !== 'active') {
+        throw new Error('Settings require an active Owner or Super Admin profile.');
+      }
+      isSuperAdmin = profile.data().role === 'super_admin';
+      const snapshot = await getDoc(doc(db, 'businessSettings', 'invoice'));
+      const existing = snapshot.exists() ? snapshot.data() : {};
+      form = snapshot.exists() ? toConfig(existing) : { ...defaults };
+      authorized = true;
+      if (isSuperAdmin) { await Promise.all([loadLeadSequence(), loadInvoiceSequences()]); }
+      loadedAt = new Date().toLocaleString('en-IN');
+      const configKeys = ['registrationType', 'storeInvoicePrefix', 'b2bInvoicePrefix', 'onlineInvoicePrefix', 'exhibitionInvoicePrefix', 'activeExhibition', 'invoiceFooter', 'printerBaudRate', 'printerPaperWidthMm', 'printerPortLabel', 'paymentMethods', 'defaultPaymentMode', 'timeZone', 'financialYearStart'];
+      dirty = !snapshot.exists() || configKeys.some(key => existing[key] === undefined);
+    } catch (e) {
+      authorized = false;
+      error = e instanceof Error ? e.message : 'Unable to load business settings.';
+    } finally {
+      loading = false;
+    }
+  }
+
+  function currentInvoiceFinancialYear(): string {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    const year = Number(values.year), month = Number(values.month);
+    return month >= 4 ? `${year}-${String(year + 1).slice(-2)}` : `${year - 1}-${String(year).slice(-2)}`;
+  }
+
+);
+      const seenInvoiceNumbers = new Set<string>();
+      const seenSequenceNumbers = new Set<number>();
+      let highestRecorded = 0;
+      let integrityError = '';
+      for (const saleDoc of salesSnap.docs) {
+        const sale = saleDoc.data();
+        const invoiceNo = String(sale.invoiceNo ?? '').trim();
+        if (invoiceNo) {
+          if (seenInvoiceNumbers.has(invoiceNo)) integrityError = `Duplicate invoice number found in Sales Register: ${invoiceNo}. Resolve this before changing the sequence.`;
+          seenInvoiceNumbers.add(invoiceNo);
+        }
+        if (sale.invoiceSequenceId === sequenceId) {
+          const recordedNumber = Number(sale.invoiceSequenceNumber);
+          if (!Number.isSafeInteger(recordedNumber) || recordedNumber < 1) {
+            integrityError = `A sale linked to ${sequenceId} has an invalid sequence number. Resolve the record before changing the sequence.`;
+          } else {
+            if (seenSequenceNumbers.has(recordedNumber)) integrityError = `Sequence number ${recordedNumber} is assigned to more than one sale in ${item.label}. Resolve this before changing the sequence.`;
+            seenSequenceNumbers.add(recordedNumber);
+            highestRecorded = Math.max(highestRecorded, recordedNumber);
+          }
+        }
+        const match = invoiceNo.match(invoicePattern);
+        if (match) highestRecorded = Math.max(highestRecorded, Number(match[1]));
+      }
+      const currentNext = Math.max(lastNumber, highestRecorded) + 1;
+      const integrityNotice = highestRecorded > lastNumber
+        ? `Counter was behind recorded invoices. Next number is protected at ${currentNext}; saving it will advance the counter without renumbering existing bills.`
+        : `Checked ${salesSnap.size} ${item.label.toLowerCase()} sales for duplicate invoice numbers and recorded sequence values.`;
+      return { ...item, financialYear, sequenceId, initialized: snap.exists(), currentNext, highestRecorded, integrityNotice, integrityError, inputNext: String(currentNext), loading: false, saving: false, error: '', notice: '' } satisfies InvoiceSequenceRow;
     }));
     invoiceSequenceRows = rows;
   }
@@ -184,6 +392,10 @@
     const requested = Number(row.inputNext);
     if (!Number.isSafeInteger(requested) || requested < 1 || requested > 999999) {
       invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: 'Enter a whole number between 1 and 999999.' } : item);
+      return;
+    }
+    if (row.integrityError) {
+      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: row.integrityError } : item);
       return;
     }
     if (requested < row.currentNext) {
@@ -611,9 +823,11 @@
                     <div><strong>{row.label}</strong><small>{row.financialYear} · {row.initialized ? 'Sequence initialized' : 'Not initialized yet'}</small></div>
                     <label>Current next bill number<input value={`${row.prefix}${row.financialYear}/${String(row.currentNext).padStart(6, '0')}`} disabled/></label>
                     <label>Set next sequence number<input type="number" min={row.currentNext} max="999999" step="1" value={row.inputNext} oninput={(event)=>updateInvoiceSequenceInput(row.channel, (event.currentTarget as HTMLInputElement).value)} /></label>
+                    <p class="muted">{row.integrityNotice}</p>
+                    {#if row.integrityError}<p class="message error">{row.integrityError}</p>{/if}
                     {#if row.error}<p class="message error">{row.error}</p>{/if}
                     {#if row.notice}<p class="message success">{row.notice}</p>{/if}
-                    <button class="primary" onclick={()=>saveNextInvoiceNumber(row.channel)} disabled={row.saving || Number(row.inputNext) < row.currentNext}>{row.saving ? 'Saving…' : 'Save next number'}</button>
+                    <button class="primary" onclick={()=>saveNextInvoiceNumber(row.channel)} disabled={row.saving || !!row.integrityError || Number(row.inputNext) < row.currentNext}>{row.saving ? 'Saving…' : 'Save next number'}</button>
                   </article>
                 {/each}
               </div>
