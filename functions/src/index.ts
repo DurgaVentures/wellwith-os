@@ -7,7 +7,8 @@ import { manageHrRecords } from './hr/manageHrRecords.js';
 import { managePayrollRecords } from './hr/managePayrollRecords.js';
 import { manageCustomerStoreAccess, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue } from './customerStore/access.js';
 import { createCustomerCheckoutOrder, verifyCustomerCheckoutPayment, razorpayCustomerWebhook } from './customerStore/razorpay.js';
+import { createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSupportTicket, manageCustomerSupportTickets } from './customerStore/supportTickets.js';
 
 initializeApp();
 
-export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords, managePayrollRecords, manageCustomerStoreAccess, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue, createCustomerCheckoutOrder, verifyCustomerCheckoutPayment, razorpayCustomerWebhook };
+export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords, managePayrollRecords, manageCustomerStoreAccess, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue, createCustomerCheckoutOrder, verifyCustomerCheckoutPayment, razorpayCustomerWebhook, createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSupportTicket, manageCustomerSupportTickets };
