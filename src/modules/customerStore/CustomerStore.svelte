@@ -30,7 +30,11 @@
   let history = $state<History[]>([]);
   let onlineOrders = $state<OnlineOrder[]>([]);
   let recentlyPurchasedProductIds = $state<string[]>([]);
-  let view = $state<'home'|'shop'|'orders'|'cart'|'account'|'tickets'>('home');
+  let view = $state<'home'|'shop'|'product'|'orders'|'cart'|'account'|'tickets'>('home');
+  let selectedProductId = $state<string | null>(null);
+  const selectedProduct = $derived(products.find(p => p.id === selectedProductId) ?? null);
+  function openProduct(product: Product) { selectedProductId = product.id; view = 'product'; window.scrollTo({ top: 0, behavior: 'instant' }); }
+  function backToProducts() { view = 'shop'; selectedProductId = null; }
   let expandedInvoice = $state<string | null>(null);
   let cart = $state<Record<string, number>>({});
   let mustChangePin = $state(false);
@@ -330,8 +334,8 @@
     <section class="home-section"><div class="section-title"><div><h2>Your recent purchases</h2><p>Quickly add products you have purchased before.</p></div><button class="text-link" onclick={()=>view='shop'}>Shop all →</button></div>
       {#if recentlyPurchasedProducts.length>0}
         <div class="product-grid home-products">{#each recentlyPurchasedProducts as p}<article class="product-card">
-          {#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}
-          <small>{p.category}</small><h3>{p.name}</h3><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
+          <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}</button>
+          <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
           <button class="add-button" onclick={()=>{changeQty(p.id,1);view='cart';}}>＋ Add to cart</button>
         </article>{/each}</div>
       {:else}
@@ -346,8 +350,8 @@
     </section>
     <section class="catalog">
       {#if filtered.length===0}<div class="shop-empty"><strong>No products found</strong><span>Try another search or category.</span><button onclick={()=>{query='';selectedCategory='All';}}>Clear filters</button></div>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card compact-product">
-        {#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}
-        <small>{p.category}</small><h3>{p.name}</h3><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
+        <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}</button>
+        <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
         {#if (cart[p.id]??0)>0}
           <div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
         {:else}
@@ -356,6 +360,20 @@
       </article>{/each}</div>{/if}
     </section>
     {#if cartQuantity>0}<button class="sticky-cart" onclick={()=>view='cart'}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View your cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
+  {:else if view==='product'}
+    {#if selectedProduct}
+      <section class="product-detail-page">
+        <button class="product-back" onclick={backToProducts}>← Back to shop</button>
+        <div class="product-detail-image">{#if selectedProduct.imageUrl}<img src={selectedProduct.imageUrl} alt={selectedProduct.name}/>{:else}<div class="product-placeholder">W</div>{/if}</div>
+        <div class="product-detail-copy">
+          <small class="product-detail-category">{selectedProduct.category}</small>
+          <h1>{selectedProduct.name}</h1>
+          <p class="product-detail-description">{selectedProduct.description || 'Discover this WELLWITH product.'}</p>
+          <div class="product-detail-price">{#if selectedProduct.retailPrice && selectedProduct.retailPrice > selectedProduct.price}<del>MRP {fmt(selectedProduct.retailPrice)}</del>{/if}<strong>{fmt(selectedProduct.price)} <small>/ {selectedProduct.unit}</small></strong><span>{selectedProduct.isCustomerPrice ? 'Your price' : 'Selling price'}</span></div>
+          <div class="product-detail-actions"><button class="primary" onclick={()=>{changeQty(selectedProduct.id,1);view='cart';}}>＋ Add to cart</button>{#if (cart[selectedProduct.id]??0)>0}<div class="quantity"><button onclick={()=>changeQty(selectedProduct.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[selectedProduct.id]}</b><button onclick={()=>changeQty(selectedProduct.id,1)} aria-label="Increase quantity">+</button></div>{/if}</div>
+        </div>
+      </section>
+    {:else}<section class="empty-state"><h2>Product not found</h2><button class="primary" onclick={backToProducts}>Back to shop</button></section>{/if}
   {:else if view==='orders'}
     <section class="page-heading"><div><h1>My orders</h1><p>View your online purchases and delivery progress.</p></div><button class="soft-button" onclick={()=>void loadStore()}>Refresh</button></section>
     {#if onlineOrders.length===0 && history.length===0}
@@ -546,6 +564,21 @@
  .shop-heading>span{font-size:13px;color:#687263;font-weight:650;background:#fff;border:1px solid #e7e8df;padding:9px 12px;border-radius:999px;white-space:nowrap}
  .history{background:#fff;border:1px solid #e7e8df;border-radius:15px;padding:20px;margin-bottom:28px}.history-list article{padding:13px 0;border-top:1px solid #f0f1eb}.history-summary{display:flex;justify-content:space-between;align-items:center;gap:12px}.history-list small{display:block;color:#858b7d;font-size:11px;margin-top:5px}.history-actions{display:flex;align-items:center;gap:14px}.view-invoice{background:#eef1e8;color:#344326;border-radius:8px;padding:9px 12px;font-size:12px;font-weight:750;white-space:nowrap}.history-meta{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:9px 0}.history-meta small{color:#788071;font-size:11px}.channel-badge{display:inline-flex;border-radius:999px;background:#edf2e8;color:#344326;padding:5px 10px;font-size:11px;font-weight:800}.invoice-toggle{margin-top:12px}.invoice-details{margin-top:12px;padding:13px;background:#f8f8f3;border-radius:9px}.invoice-details>strong{display:block;font-size:12px;margin-bottom:8px}.invoice-item,.invoice-total{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #e9eae2;font-size:12px}.invoice-item small{display:block;color:#788071;font-size:11px;margin-top:4px}.invoice-total{margin-top:5px;font-weight:850}
  .catalog-layout{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:22px;align-items:start}.catalog{min-width:0}.section-head{display:flex;justify-content:space-between;align-items:end;gap:16px;margin-bottom:16px}.section-head h2{font-size:22px;margin:0 0 4px}.section-head p{font-size:12px;margin:0}.section-head input{max-width:270px;margin:0;background:#fff}
+ .product-visual-link{display:block;width:100%;padding:0;border:0;background:transparent;text-align:inherit;cursor:pointer}
+ .product-visual-link img{display:block;width:100%;height:155px;object-fit:contain;background:#f7f7f1;border-radius:10px}
+ .product-title-link{display:block;padding:0;margin:5px 0 6px;border:0;background:transparent;color:#263426;text-align:left;font:inherit;font-size:15px;font-weight:800;line-height:1.3;cursor:pointer}
+ .product-detail-page{max-width:760px;margin:18px auto 36px}
+ .product-back{border:0;background:transparent;color:#526346;font-weight:800;padding:10px 0 16px;font-size:14px}
+ .product-detail-image{width:100%;aspect-ratio:1/1;max-height:520px;display:grid;place-items:center;overflow:hidden;background:#f7f7f1;border:1px solid #e7e8df;border-radius:20px}
+ .product-detail-image img{width:100%;height:100%;object-fit:contain}
+ .product-detail-image .product-placeholder{height:100%;background:transparent}
+ .product-detail-copy{padding:22px 4px}
+ .product-detail-category{color:#8b7b43;font-size:11px;font-weight:850;letter-spacing:1.5px;text-transform:uppercase}
+ .product-detail-copy h1{font-size:clamp(25px,5vw,34px);line-height:1.18;letter-spacing:-.8px;margin:9px 0 12px;color:#263426}
+ .product-detail-description{font-size:15px;line-height:1.75;color:#687263;white-space:pre-line;margin:0 0 22px}
+ .product-detail-price{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 14px;padding:16px 0;border-top:1px solid #e7e8df;border-bottom:1px solid #e7e8df}
+ .product-detail-price del{color:#8a8f83;font-size:13px}.product-detail-price strong{font-size:25px;color:#263d2b}.product-detail-price strong small{font-size:12px;color:#7c8577}.product-detail-price span{font-size:12px;color:#788071}
+ .product-detail-actions{display:flex;align-items:center;gap:16px;margin-top:18px}.product-detail-actions>.primary{flex:1;min-height:52px}
  .product-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.product-card{background:#fff;border:1px solid #e7e8df;border-radius:15px;padding:13px;min-width:0;display:flex;flex-direction:column;transition:box-shadow .18s,border-color .18s,transform .18s}.product-card:hover{border-color:#cbd3c1;box-shadow:0 10px 28px #2634260c;transform:translateY(-2px)}
  .product-card img,.product-placeholder{width:100%;height:155px;object-fit:contain;background:#f7f7f1;border-radius:10px}.product-placeholder{display:grid;place-items:center;font-size:38px;color:#aab29c;font-weight:900}
  .product-card>small{display:block;color:#8b7b43;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin-top:12px}.product-card h3{font-size:15px;line-height:1.3;margin:5px 0 6px;min-height:38px}.product-card p{font-size:11px;line-height:1.45;min-height:34px;margin:0 0 12px}.product-card>strong{font-size:16px;margin-top:auto}.product-card>strong small{font-size:10px;color:#7c8577}
@@ -580,6 +613,7 @@
   .home-hero p:not(.eyebrow){width:100%;max-width:100%;font-size:14px;overflow-wrap:anywhere}
   .shop-now{width:100%;max-width:100%;min-height:54px}
   .hero-mark{display:none}
+  .product-detail-page{margin:8px 0 28px}.product-detail-image{border-radius:15px;max-height:420px}.product-detail-copy{padding:18px 2px}.product-detail-description{font-size:14px}.product-detail-actions{align-items:stretch;flex-direction:column}.product-detail-actions .quantity{justify-content:center}
   .product-grid{gap:9px}.product-card{padding:9px;border-radius:12px}.product-card img,.product-placeholder{height:108px}.product-card h3{font-size:13px;min-height:34px}.product-card p{font-size:10px;min-height:42px}
   .home-hero .eyebrow{font-size:9px;letter-spacing:1.7px}
   .section-title h2{font-size:19px}.page-heading h1{font-size:25px}.login-card{margin:6vh auto;padding:24px 20px}.customer-order{padding:14px}.order-top{align-items:flex-start}.account-card{padding:18px}footer{display:block}footer span{display:block;margin-top:5px}
