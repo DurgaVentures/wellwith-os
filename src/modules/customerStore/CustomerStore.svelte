@@ -5,8 +5,8 @@
   import { auth, functions } from '../../services/firebase/client';
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
-  type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice?: number; lineTotal?: number }[] };
-  type OnlineOrder = { id:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{productId:string;name:string;quantity:number;lineTotal:number}[] };
+  type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
+  type OnlineOrder = { id:string; invoiceNo?:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{productId:string;name:string;quantity:number;unitPrice?:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
   type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayCheckout;
   const getRazorpay = () => (window as Window & { Razorpay?: RazorpayConstructor }).Razorpay;
@@ -45,6 +45,7 @@
   let isIosDevice = $state(false);
   let isAppInstalled = $state(false);
   const fmt = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
+  const channelLabel = (channel:string) => { const value=String(channel||'store').toLowerCase(); return value.includes('exhib')?'Exhibition':value.includes('online')||value.includes('customer_store')?'Online':'Store'; };
   const cartItems = $derived(products.filter(p => (cart[p.id] ?? 0) > 0));
   const recentlyPurchasedProducts = $derived(recentlyPurchasedProductIds.map(id => products.find(p => p.id === id)).filter((p): p is Product => Boolean(p)).slice(0,4));
   const total = $derived(cartItems.reduce((sum,p)=>sum+p.price*(cart[p.id]??0),0));
@@ -357,7 +358,8 @@
     {:else}
       <section class="orders-list">
         {#each onlineOrders as o}
-          <article class="customer-order"><div class="order-top"><div><strong>Order #{o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleString('en-IN'):'Date unavailable'}</small></div><b>{fmt(o.total)}</b></div>
+          <article class="customer-order"><div class="order-top"><div><strong>{o.invoiceNo||'Order #'+o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleString('en-IN'):'Date unavailable'} · Invoice</small></div><b>{fmt(o.total)}</b></div>
+            <div class="history-meta"><span class="channel-badge">Online</span></div>
             <span class:order-status-rejected={o.status==='rejected'} class="order-status">{o.status==='paid_pending_stock_check'?'Payment received · Awaiting stock check':o.status==='accepted'?'Stock verified · Order accepted':o.status==='contact_customer'?'WELLWITH will contact you':o.status==='ready_to_pack'?'Preparing your order':o.status==='packed'?'Packed':o.status==='dispatched'?'Dispatched':o.status==='delivered'?'Delivered':o.status==='rejected'?'Order rejected':'Payment pending'}</span>
             {#if o.status!=='rejected' && o.status!=='payment_pending'}
               <div class="order-timeline" aria-label="Order progress">
@@ -368,11 +370,43 @@
             {:else if o.status==='rejected'}
               <p class="order-note">This order was not accepted. Please contact WELLWITH for assistance with your payment.</p>
             {/if}
-            <div class="order-items">{#each o.items as item}<div><span>{item.name} × {item.quantity}</span><b>{fmt(item.lineTotal)}</b></div>{/each}</div>
+            <button class="soft-button invoice-toggle" aria-expanded={expandedInvoice===o.id} onclick={()=>expandedInvoice=expandedInvoice===o.id?null:o.id}>{expandedInvoice===o.id?'Hide invoice details':'View invoice · '+o.items.length+' items'}</button>
+            {#if expandedInvoice===o.id}
+              <div class="invoice-details"><strong>Purchased products</strong>
+                {#each o.items as item}
+                  <div class="invoice-item"><div><b>{item.name}</b><small>{fmt(item.unitPrice??(item.quantity?item.lineTotal/item.quantity:0))} × {item.quantity}</small></div><b>{fmt(item.lineTotal)}</b></div>
+                {/each}
+                <div class="invoice-total"><span>Invoice total</span><b>{fmt(o.total)}</b></div>
+              </div>
+            {/if}
             <button class="soft-button reorder-button" onclick={()=>reorderFromOrder(o)}>Buy again</button>
           </article>
         {/each}
-        {#each history as h}<article class="customer-order"><div class="order-top"><div><strong>{h.invoiceNo||'Previous purchase'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN'):'Date unavailable'} · Invoice</small></div><b>{fmt(h.total)}</b></div><span class="order-status">{h.status||'Completed purchase'}</span></article>{/each}
+        {#each history as h}
+          <article class="customer-order history-order">
+            <div class="order-top">
+              <div><strong>{h.invoiceNo||'Previous purchase'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN'):'Date unavailable'} · Invoice</small></div>
+              <b>{fmt(h.total)}</b>
+            </div>
+            <div class="history-meta"><span class="channel-badge">{channelLabel(h.channel)}</span>{#if h.purchaseLocation}<small>{h.purchaseLocation}</small>{/if}</div>
+            <span class="order-status">{h.status||'Completed purchase'}</span>
+            <button class="soft-button invoice-toggle" aria-expanded={expandedInvoice===h.id} onclick={()=>expandedInvoice=expandedInvoice===h.id?null:h.id}>{expandedInvoice===h.id?'Hide invoice details':'View invoice · '+h.items.length+' items'}</button>
+            {#if expandedInvoice===h.id}
+              <div class="invoice-details">
+                <strong>Purchased products</strong>
+                {#if h.items.length}
+                  {#each h.items as item}
+                    <div class="invoice-item">
+                      <div><b>{item.name}</b><small>{fmt(item.unitPrice)} × {item.quantity}</small></div>
+                      <b>{fmt(item.lineTotal)}</b>
+                    </div>
+                  {/each}
+                {:else}<p class="muted">Product details are not available for this historical invoice.</p>{/if}
+                <div class="invoice-total"><span>Invoice total</span><b>{fmt(h.total)}</b></div>
+              </div>
+            {/if}
+          </article>
+        {/each}
       </section>
     {/if}
   {:else if view==='cart'}
@@ -497,7 +531,7 @@
  .shop-heading h1{font-size:clamp(26px,3vw,34px);margin:0 0 5px;letter-spacing:-1px}
  .shop-heading p{font-size:14px;margin:0}
  .shop-heading>span{font-size:13px;color:#687263;font-weight:650;background:#fff;border:1px solid #e7e8df;padding:9px 12px;border-radius:999px;white-space:nowrap}
- .history{background:#fff;border:1px solid #e7e8df;border-radius:15px;padding:20px;margin-bottom:28px}.history-list article{padding:13px 0;border-top:1px solid #f0f1eb}.history-summary{display:flex;justify-content:space-between;align-items:center;gap:12px}.history-list small{display:block;color:#858b7d;font-size:11px;margin-top:5px}.history-actions{display:flex;align-items:center;gap:14px}.view-invoice{background:#eef1e8;color:#344326;border-radius:8px;padding:9px 12px;font-size:12px;font-weight:750;white-space:nowrap}.invoice-details{margin-top:12px;padding:13px;background:#f8f8f3;border-radius:9px}.invoice-details>strong{display:block;font-size:12px;margin-bottom:8px}.invoice-item,.invoice-total{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #e9eae2;font-size:12px}.invoice-total{margin-top:5px;font-weight:850}
+ .history{background:#fff;border:1px solid #e7e8df;border-radius:15px;padding:20px;margin-bottom:28px}.history-list article{padding:13px 0;border-top:1px solid #f0f1eb}.history-summary{display:flex;justify-content:space-between;align-items:center;gap:12px}.history-list small{display:block;color:#858b7d;font-size:11px;margin-top:5px}.history-actions{display:flex;align-items:center;gap:14px}.view-invoice{background:#eef1e8;color:#344326;border-radius:8px;padding:9px 12px;font-size:12px;font-weight:750;white-space:nowrap}.history-meta{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:9px 0}.history-meta small{color:#788071;font-size:11px}.channel-badge{display:inline-flex;border-radius:999px;background:#edf2e8;color:#344326;padding:5px 10px;font-size:11px;font-weight:800}.invoice-toggle{margin-top:12px}.invoice-details{margin-top:12px;padding:13px;background:#f8f8f3;border-radius:9px}.invoice-details>strong{display:block;font-size:12px;margin-bottom:8px}.invoice-item,.invoice-total{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #e9eae2;font-size:12px}.invoice-item small{display:block;color:#788071;font-size:11px;margin-top:4px}.invoice-total{margin-top:5px;font-weight:850}
  .catalog-layout{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:22px;align-items:start}.catalog{min-width:0}.section-head{display:flex;justify-content:space-between;align-items:end;gap:16px;margin-bottom:16px}.section-head h2{font-size:22px;margin:0 0 4px}.section-head p{font-size:12px;margin:0}.section-head input{max-width:270px;margin:0;background:#fff}
  .product-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.product-card{background:#fff;border:1px solid #e7e8df;border-radius:15px;padding:13px;min-width:0;display:flex;flex-direction:column;transition:box-shadow .18s,border-color .18s,transform .18s}.product-card:hover{border-color:#cbd3c1;box-shadow:0 10px 28px #2634260c;transform:translateY(-2px)}
  .product-card img,.product-placeholder{width:100%;height:155px;object-fit:contain;background:#f7f7f1;border-radius:10px}.product-placeholder{display:grid;place-items:center;font-size:38px;color:#aab29c;font-weight:900}
