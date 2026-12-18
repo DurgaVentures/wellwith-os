@@ -163,46 +163,41 @@
       { channel: 'exhibition', label: 'Exhibition', prefix: form.exhibitionInvoicePrefix }
     ];
     const rows = await Promise.all(series.map(async item => {
-      const sequenceId = `${item.channel}_${financialYear.replace('-', '_')}`;
-      const [snap, salesSnap] = await Promise.all([
+      const sequenceId = item.channel + '_' + financialYear.replace('-', '_');
+      const expectedPrefix = item.prefix + financialYear + '/';
+      const [snap, invoiceSalesSnap, sequenceSalesSnap] = await Promise.all([
         getDoc(doc(db!, 'invoiceSequences', sequenceId)),
-        getDocs(query(collection(db!, 'sales'), where('channel', '==', item.channel)))
+        getDocs(query(collection(db!, 'sales'), where('channel', '==', item.channel), where('invoiceNo', '>=', expectedPrefix), where('invoiceNo', '<=', expectedPrefix + '\uf8ff'))),
+        getDocs(query(collection(db!, 'sales'), where('invoiceSequenceId', '==', sequenceId)))
       ]);
       const lastNumber = snap.exists() ? Number(snap.data().lastNumber ?? 0) : 0;
-      if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error(`The ${item.label} invoice sequence is invalid. Do not change it until reviewed.`);
-
-      // Reconcile the counter against the Sales Register before allowing a manual adjustment.
-      const expectedPrefix = `${item.prefix}${financialYear}/`;
+      if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error('The ' + item.label + ' invoice sequence is invalid. Do not change it until reviewed.');
       const seenInvoiceNumbers = new Set<string>();
       const seenSequenceNumbers = new Set<number>();
       let highestRecorded = 0;
       let integrityError = '';
-      for (const saleDoc of salesSnap.docs) {
-        const sale = saleDoc.data();
-        const invoiceNo = String(sale.invoiceNo ?? '').trim();
-        if (invoiceNo) {
-          if (seenInvoiceNumbers.has(invoiceNo)) integrityError = `Duplicate invoice number found in Sales Register: ${invoiceNo}. Resolve this before changing the sequence.`;
-          seenInvoiceNumbers.add(invoiceNo);
-        }
-        if (sale.invoiceSequenceId === sequenceId) {
-          const recordedNumber = Number(sale.invoiceSequenceNumber);
-          if (!Number.isSafeInteger(recordedNumber) || recordedNumber < 1) {
-            integrityError = `A sale linked to ${sequenceId} has an invalid sequence number. Resolve the record before changing the sequence.`;
-          } else {
-            if (seenSequenceNumbers.has(recordedNumber)) integrityError = `Sequence number ${recordedNumber} is assigned to more than one sale in ${item.label}. Resolve this before changing the sequence.`;
-            seenSequenceNumbers.add(recordedNumber);
-            highestRecorded = Math.max(highestRecorded, recordedNumber);
-          }
-        }
-        if (invoiceNo.startsWith(expectedPrefix)) {
-          const suffix = invoiceNo.slice(expectedPrefix.length);
-          if (/^\d{6}$/.test(suffix)) highestRecorded = Math.max(highestRecorded, Number(suffix));
+      for (const saleDoc of invoiceSalesSnap.docs) {
+        const invoiceNo = String(saleDoc.data().invoiceNo ?? '').trim();
+        if (!invoiceNo.startsWith(expectedPrefix)) continue;
+        if (seenInvoiceNumbers.has(invoiceNo)) integrityError = 'Duplicate invoice number found in Sales Register: ' + invoiceNo + '. Resolve this before changing the sequence.';
+        seenInvoiceNumbers.add(invoiceNo);
+        const suffix = invoiceNo.slice(expectedPrefix.length);
+        if (/^\d{6}$/.test(suffix)) highestRecorded = Math.max(highestRecorded, Number(suffix));
+      }
+      for (const saleDoc of sequenceSalesSnap.docs) {
+        const recordedNumber = Number(saleDoc.data().invoiceSequenceNumber);
+        if (!Number.isSafeInteger(recordedNumber) || recordedNumber < 1) {
+          integrityError = 'A sale linked to ' + sequenceId + ' has an invalid sequence number. Resolve the record before changing the sequence.';
+        } else {
+          if (seenSequenceNumbers.has(recordedNumber)) integrityError = 'Sequence number ' + recordedNumber + ' is assigned to more than one sale in ' + item.label + '. Resolve this before changing the sequence.';
+          seenSequenceNumbers.add(recordedNumber);
+          highestRecorded = Math.max(highestRecorded, recordedNumber);
         }
       }
       const currentNext = Math.max(lastNumber, highestRecorded) + 1;
       const integrityNotice = highestRecorded > lastNumber
-        ? `Counter was behind recorded invoices. Next number is protected at ${currentNext}; saving it advances the counter without renumbering existing bills.`
-        : `Checked ${salesSnap.size} ${item.label.toLowerCase()} sales for duplicate invoice numbers and sequence values.`;
+        ? 'Counter was behind recorded invoices. Next number is protected at ' + currentNext + '; saving it advances the counter without renumbering existing bills.'
+        : 'Checked ' + invoiceSalesSnap.size + ' current-year ' + item.label.toLowerCase() + ' invoices and ' + sequenceSalesSnap.size + ' sequence-linked sales.';
       return { ...item, financialYear, sequenceId, initialized: snap.exists(), currentNext, highestRecorded, integrityNotice, integrityError, inputNext: String(currentNext), loading: false, saving: false, error: '', notice: '' } satisfies InvoiceSequenceRow;
     }));
     invoiceSequenceRows = rows;
