@@ -2,11 +2,11 @@
   import { httpsCallable } from 'firebase/functions';
   import { functions } from '../../services/firebase/client';
 
-  type Item = { productId:string; sku:string; name:string; quantity:number; unitPrice:number; lineTotal:number };
+  type Item = { productId:string; sku:string; name:string; hsn?:string; gstRate?:number; quantity:number; unitPrice:number; lineTotal:number };
   type AppOrder = {
     id:string; customerId:string; customerName:string; customerMobile:string; items:Item[];
-    total:number; deliveryAddress:string; status:string; paymentStatus:string;
-    createdAt:string; staffNote:string; orderType:string;
+    total:number; deliveryAddress:string; deliveryName?:string; status:string; paymentStatus:string; paymentMethod?:string;
+    invoiceNo?:string; saleId?:string; createdAt:string; staffNote:string; orderType:string;
   };
   type Stage = 'all'|'new'|'accepted'|'ready_to_pack'|'packed'|'dispatched'|'delivered'|'rejected';
   const stages: {key:Stage;label:string}[] = [
@@ -57,6 +57,18 @@
     } catch(e) { error=e instanceof Error?e.message:'Unable to load app orders.'; }
     finally { loading=false; }
   }
+  async function accept(order:AppOrder) {
+    if(!functions||saving) return;
+    saving=true;error='';notice='';
+    try {
+      const call=httpsCallable(functions,'acceptPaidOnlineOrder');
+      const result=await call({orderId:order.id,staffNote});
+      const data=result.data as {invoiceNo?:string;alreadyAccepted?:boolean};
+      notice=data.alreadyAccepted ? 'This order was already accepted. Invoice '+String(data.invoiceNo??order.invoiceNo??'')+' is unchanged.' : 'Order accepted. ONL invoice '+String(data.invoiceNo??'')+' generated and stock deducted.';
+      await load(); selectedId=order.id; staffNote='';
+    } catch(e) { error=e instanceof Error?e.message:'Unable to accept and invoice this online order.'; }
+    finally { saving=false; }
+  }
   async function move(order:AppOrder,status:string) {
     if(!functions||saving) return;
     saving=true;error='';notice='';
@@ -76,7 +88,7 @@
 
 <svelte:head><title>App Orders · WELLWITH OS</title></svelte:head>
 <div class="heading">
-  <div><p class="eyebrow">ONLINE STORE OPERATIONS</p><h1>App Orders</h1><p class="muted">Manage paid customer-store orders from stock verification through delivery.</p></div>
+  <div><p class="eyebrow">ONLINE STORE OPERATIONS</p><h1>App Orders</h1><p class="muted">Prepaid online orders only. Accept creates the ONL invoice after payment and stock verification.</p></div>
   <button class="refresh" onclick={()=>void load()} disabled={loading}>↻ Refresh</button>
 </div>
 {#if error}<div class="alert error">{error}</div>{/if}
@@ -95,7 +107,7 @@
 </div>
 <div class="layout">
   <section class="list">
-    <div class="list-head"><strong>{filtered.length} order(s)</strong><span>Captured payments only</span></div>
+    <div class="list-head"><strong>{filtered.length} order(s)</strong><span>Prepaid orders · Razorpay captured</span></div>
     {#if loading}<p class="empty">Loading app orders…</p>
     {:else if !filtered.length}<p class="empty">No orders in this stage.</p>
     {:else}
@@ -112,17 +124,19 @@
     {#if !selected}<div class="empty">Select an app order to view details.</div>
     {:else}
       <div class="detail-head"><div><p class="eyebrow">ORDER DETAILS</p><h2>{selected.customerName||'Customer order'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><span class="status">{labels[selected.status]??selected.status}</span></div>
-      <div class="payment"><strong><span>Payment captured</span>{money(selected.total)}</strong><small>Razorpay · {selected.paymentStatus}</small></div>
+      <div class="payment"><strong><span>Payment captured</span>{money(selected.total)}</strong><small>Razorpay · {selected.paymentStatus}{selected.paymentMethod?' · '+selected.paymentMethod:''}</small></div>
       <h3>Items</h3>
       {#each selected.items as item}
-        <div class="item"><div><strong>{item.name}</strong><small>{item.sku} · {money(item.unitPrice)} × {item.quantity}</small></div><b>{money(item.lineTotal)}</b></div>
+        <div class="item"><div><strong>{item.name}</strong><small>{item.sku} · {money(item.unitPrice)} × {item.quantity} · GST {Number(item.gstRate??0)}%</small></div><b>{money(item.lineTotal)}</b></div>
       {/each}
+      <div class="item"><div><strong>GST included in total</strong><small>Based on the saved product GST rates</small></div><b>{money(selected.items.reduce((sum,item)=>sum+(Number(item.gstRate??0)>0?Number(item.lineTotal??0)-Number(item.lineTotal??0)/(1+Number(item.gstRate??0)/100):0),0))}</b></div>
+      {#if selected.invoiceNo}<div class="payment"><strong><span>Invoice generated</span>{selected.invoiceNo}</strong><small>Online sales register</small></div>{/if}
       <div class="address"><strong>Delivery address</strong><p>{selected.deliveryAddress}</p></div>
       <label>Internal staff note<textarea rows="3" bind:value={staffNote} placeholder="Stock check, packing notes, courier details…"></textarea></label>
       <div class="actions">
         {#if ['paid_pending_stock_check','contact_customer'].includes(selected.status)}
           <button class="secondary" onclick={()=>void move(selected,'rejected')} disabled={saving}>Reject order</button>
-          <button class="primary" onclick={()=>void move(selected,'accepted')} disabled={saving}>Accept after stock check</button>
+          <button class="primary" onclick={()=>void accept(selected)} disabled={saving}>{saving?'Accepting…':'Accept & Generate ONL Invoice'}</button>
           {#if selected.status==='paid_pending_stock_check'}<button class="quiet" onclick={()=>void move(selected,'contact_customer')} disabled={saving}>Need customer contact</button>{/if}
         {:else if nextStatus(selected.status)}
           <button class="primary" onclick={()=>void move(selected,nextStatus(selected.status))} disabled={saving}>{saving?'Saving…':nextAction(selected.status)}</button>
@@ -130,7 +144,7 @@
           <p class="complete">This order has reached its final stage.</p>
         {/if}
       </div>
-      <p class="footnote">Status workflow only. Stock is not deducted and no invoice, refund, or courier booking is created automatically. Use the existing inventory, billing and dispatch processes after the relevant checks.</p>
+      <p class="footnote">Accept verifies captured payment and FEFO stock, then creates the ONL GST invoice, deducts stock from both inventory ledgers, and records acceptance atomically. Packing and dispatch remain separate steps.</p>
     {/if}
   </section>
 </div>
