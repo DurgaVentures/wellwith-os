@@ -6,18 +6,18 @@
   type AppOrder = {
     id:string; customerId:string; customerName:string; customerMobile:string; items:Item[];
     total:number; deliveryAddress:string; deliveryName?:string; status:string; paymentStatus:string; paymentMethod?:string;
-    invoiceNo?:string; saleId?:string; createdAt:string; staffNote:string; orderType:string;
+    invoiceNo?:string; saleId?:string; courier?:string; trackingNumber?:string; createdAt:string; staffNote:string; orderType:string;
   };
-  type Stage = 'all'|'new'|'accepted'|'ready_to_pack'|'packed'|'dispatched'|'delivered'|'rejected';
+  type Stage = 'all'|'new'|'accepted'|'ready_to_pack'|'packed'|'dispatched'|'in_transit'|'delivered'|'returned'|'cancelled'|'rejected';
   const stages: {key:Stage;label:string}[] = [
     {key:'all',label:'All orders'},{key:'new',label:'New'},{key:'accepted',label:'Accepted'},
     {key:'ready_to_pack',label:'Ready to pack'},{key:'packed',label:'Packed'},
-    {key:'dispatched',label:'Dispatched'},{key:'delivered',label:'Delivered'},{key:'rejected',label:'Rejected'}
+    {key:'dispatched',label:'Dispatched'},{key:'in_transit',label:'In transit'},{key:'delivered',label:'Delivered'},{key:'returned',label:'Returned'},{key:'cancelled',label:'Cancelled'},{key:'rejected',label:'Rejected'}
   ];
   const labels: Record<string,string> = {
     paid_pending_stock_check:'New · Awaiting stock check', contact_customer:'Customer contact needed',
     accepted:'Accepted', ready_to_pack:'Ready to pack', packed:'Packed',
-    dispatched:'Dispatched', delivered:'Delivered', rejected:'Rejected'
+    dispatched:'Dispatched', in_transit:'In transit', delivered:'Delivered', returned:'Returned', cancelled:'Cancelled', rejected:'Rejected'
   };
   let orders = $state<AppOrder[]>([]);
   let activeStage = $state<Stage>('new');
@@ -131,6 +131,9 @@
       {/each}
       <div class="item"><div><strong>GST included in total</strong><small>Based on the saved product GST rates</small></div><b>{money(selected.items.reduce((sum,item)=>sum+(Number(item.gstRate??0)>0?Number(item.lineTotal??0)-Number(item.lineTotal??0)/(1+Number(item.gstRate??0)/100):0),0))}</b></div>
       {#if selected.invoiceNo}<div class="payment"><strong><span>Invoice generated</span>{selected.invoiceNo}</strong><small>Online sales register</small></div>{/if}
+      {#if selected.trackingNumber || selected.courier}
+        <div class="payment"><strong><span>Courier tracking</span>{selected.trackingNumber || 'Tracking number pending'}</strong><small>{selected.courier || 'Courier not assigned'} · {labels[selected.status]??selected.status}</small></div>
+      {/if}
       <div class="address"><strong>Delivery address</strong><p>{selected.deliveryAddress}</p></div>
       <label>Internal staff note<textarea rows="3" bind:value={staffNote} placeholder="Stock check, packing notes, courier details…"></textarea></label>
       <div class="actions">

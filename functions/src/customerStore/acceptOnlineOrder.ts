@@ -65,6 +65,7 @@ export const acceptPaidOnlineOrder = onCall(
     const settingsRef = db.collection('businessSettings').doc('invoice');
     const customerRef = db.collection('customers').doc(String(order.customerId ?? ''));
     const saleRef = db.collection('sales').doc('online_' + orderId);
+    const dispatchRef = db.collection('dispatchOrders').doc(saleRef.id);
     const productIds = [...new Set(order.items.map((item: any) => String(item.productId ?? '')).filter(Boolean))];
     if (productIds.length !== order.items.length) throw new HttpsError('failed-precondition', 'The order contains duplicate or invalid product lines. Contact support.');
     const productRefs = productIds.map(id => db.collection('products').doc(id));
@@ -96,8 +97,8 @@ export const acceptPaidOnlineOrder = onCall(
     });
 
     await db.runTransaction(async tx => {
-      const [freshOrder, sequenceSnap, customerSnap, ...stockSnaps] = await Promise.all([
-        tx.get(orderRef), tx.get(sequenceRef), tx.get(customerRef),
+      const [freshOrder, sequenceSnap, customerSnap, dispatchSnap, ...stockSnaps] = await Promise.all([
+        tx.get(orderRef), tx.get(sequenceRef), tx.get(customerRef), tx.get(dispatchRef),
         ...posRefs.map(ref => tx.get(ref)), ...inventoryRefs.map(ref => tx.get(ref))
       ]);
       if (!freshOrder.exists) throw new HttpsError('not-found', 'Online order no longer exists.');
@@ -107,6 +108,9 @@ export const acceptPaidOnlineOrder = onCall(
         throw new HttpsError('failed-precondition', 'This order has changed. Refresh the queue before accepting.');
       }
       if (!customerSnap.exists) throw new HttpsError('failed-precondition', 'The customer profile linked to this order no longer exists.');
+      if (dispatchSnap.exists && String(dispatchSnap.data()?.saleId ?? '') !== saleRef.id) {
+        throw new HttpsError('already-exists', 'A dispatch record already exists for a different sale. Resolve the duplicate before accepting this order.');
+      }
       if (!sequenceSnap.exists) throw new HttpsError('failed-precondition', 'The online invoice sequence is not initialized. Contact the administrator.');
       const seq = sequenceSnap.data()!;
       if (seq.series !== 'online' || seq.financialYear !== fy) throw new HttpsError('failed-precondition', 'The online invoice sequence metadata is inconsistent.');
@@ -215,6 +219,30 @@ export const acceptPaidOnlineOrder = onCall(
         tx.create(movementRef, {type:'sales_out',channel:'online',batchId:allocation.batchId,productId:allocation.productId,productName:allocation.productName,sku:allocation.sku,batchNo:allocation.batchNo,quantity:allocation.quantity,movementDate:date,referenceNo:invoiceNo,sourceType:'pos_sale',sourceId:saleRef.id,sourceDocumentNo:invoiceNo,note:'Online customer order accepted',createdAt:FieldValue.serverTimestamp(),createdBy:uid});
       });
       tx.update(customerRef, {lastPurchaseAt:FieldValue.serverTimestamp(),lastPurchaseChannel:'online',lastInvoiceNo:invoiceNo,totalOrders:Number(customer.totalOrders ?? 0)+1,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      if (!dispatchSnap.exists) {
+        tx.create(dispatchRef, {
+          saleId: saleRef.id, invoiceNo,
+          recipientName: String(current.deliveryName ?? current.customerName ?? customer.name ?? ''),
+          recipientMobile: String(current.customerMobile ?? customer.mobile ?? ''),
+          addressLine: shippingAddress,
+          city: String(current.deliveryCity ?? ''), state: customerState,
+          pincode: String(current.deliveryPincode ?? ''),
+          postOffice: String(current.deliveryPostOffice ?? customer.postOffice ?? ''),
+          postOfficeType: String(current.deliveryPostOfficeType ?? ''),
+          postOfficeDeliveryStatus: String(current.deliveryPostOfficeDeliveryStatus ?? ''),
+          postOfficeCircle: String(current.deliveryPostOfficeCircle ?? ''),
+          postOfficeRegion: String(current.deliveryPostOfficeRegion ?? ''),
+          postOfficeDivision: String(current.deliveryPostOfficeDivision ?? ''),
+          courier: '', trackingNumber: '', status: 'pending',
+          codAmount: 0, shippingCharge: 0,
+          notes: 'Created automatically from accepted prepaid customer-store order.',
+          rtoReason: '', rtoStatus: 'not_started', rtoTrackingNumber: '',
+          rtoReceivedCondition: '', rtoStockDisposition: '', rtoRemarks: '',
+          sourceType: 'customer_store_order', sourceOrderId: orderId,
+          createdAt: FieldValue.serverTimestamp(), createdBy: uid,
+          updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
+        });
+      }
       tx.update(orderRef, {status:'accepted',invoiceNo,saleId:saleRef.id,acceptedAt:FieldValue.serverTimestamp(),acceptedBy:uid,staffNote:typeof request.data?.staffNote==='string'?request.data.staffNote.trim().slice(0,500):String(current.staffNote ?? ''),updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
       const historyRef = orderRef.collection('statusHistory').doc();
       tx.create(historyRef,{orderId,orderType:'paid_online_order',previousStatus:'paid_pending_stock_check',status:'accepted',invoiceNo,actorUid:uid,actorRole:role,createdAt:FieldValue.serverTimestamp()});
