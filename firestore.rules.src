@@ -756,6 +756,28 @@ service cloud.firestore {
 
     }
 
+    match /customerProfileEditHistory/{historyId} {
+      allow get, list: if isManagementTeam();
+      allow create: if isManagementTeam()
+        && request.resource.data.customerId is string
+        && request.resource.data.saleId is string
+        && request.resource.data.invoiceNo is string
+        && request.resource.data.before is map
+        && request.resource.data.after is map
+        && request.resource.data.before.name is string
+        && request.resource.data.before.mobile is string
+        && request.resource.data.before.mobileNormalized is string
+        && request.resource.data.before.mobileNormalized.matches('^[0-9]{10}$')
+        && request.resource.data.after.name is string
+        && request.resource.data.after.name.size() > 0
+        && request.resource.data.after.mobile is string
+        && request.resource.data.after.mobileNormalized.matches('^[0-9]{10}$')
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.keys().hasOnly(['customerId', 'saleId', 'invoiceNo', 'before', 'after', 'createdAt', 'createdBy']);
+      allow update, delete: if false;
+    }
+
     // Exhibition events are configured before the event by management. Staff can only read active/history records.
     match /exhibitionEvents/{eventId} {
       allow read: if isAllActiveStaff();
