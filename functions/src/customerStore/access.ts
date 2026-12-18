@@ -76,6 +76,81 @@ export const manageCustomerStoreAccess = onCall(
 );
 
 
+export const updateCustomerStoreMobile = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
+    const db = getFirestore();
+    const profile = (await db.collection('users').doc(uid).get()).data();
+    if (profile?.status !== 'active' || !STAFF_ROLES.has(String(profile.role ?? ''))) {
+      throw new HttpsError('permission-denied', 'Your role cannot update customer store mobile numbers.');
+    }
+    const customerId = typeof request.data?.customerId === 'string' ? request.data.customerId.trim() : '';
+    const mobile = normalizeMobile(request.data?.mobile);
+    const updateInvoices = request.data?.updateInvoices === true;
+    if (!customerId || customerId.includes('/')) throw new HttpsError('invalid-argument', 'Select a valid customer.');
+    const customerRef = db.collection('customers').doc(customerId);
+    const credentialRef = db.collection('customerStoreCredentials').doc(customerId);
+    const [customerSnap, credentialSnap] = await Promise.all([customerRef.get(), credentialRef.get()]);
+    if (!customerSnap.exists || customerSnap.data()?.status === 'inactive') throw new HttpsError('not-found', 'An active customer record is required.');
+    if (!credentialSnap.exists || credentialSnap.data()?.enabled !== true || typeof credentialSnap.data()?.pinHash !== 'string') {
+      throw new HttpsError('failed-precondition', 'Set up customer store access and a PIN before changing its login mobile.');
+    }
+    const matches = await db.collection('customerStoreCredentials').where('mobile', '==', mobile).limit(2).get();
+    if (matches.docs.some(d => d.id !== customerId)) throw new HttpsError('already-exists', 'This mobile number is already assigned to another customer store account.');
+    const oldMobile = normalizeMobile(String(credentialSnap.data()?.mobile ?? ''));
+    if (oldMobile === mobile && !updateInvoices) return { updated: false, updatedInvoices: 0, mobile };
+    await db.runTransaction(async tx => {
+      const latest = await tx.get(credentialRef);
+      if (!latest.exists || latest.data()?.enabled !== true) throw new HttpsError('failed-precondition', 'Customer store access changed. Refresh and retry.');
+      tx.update(credentialRef, { mobile, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid, mobileUpdatedAt: FieldValue.serverTimestamp(), mobileUpdatedBy: uid });
+    });
+    let updatedInvoices = 0;
+    if (updateInvoices) {
+      const sales = await db.collection('sales').where('customerId', '==', customerId).get();
+      const eligible = sales.docs.filter(d => String(d.data().customerMobile ?? '').replace(/\D/g, '').slice(-10) !== mobile);
+      for (let offset = 0; offset < eligible.length; offset += 400) {
+        const batch = db.batch();
+        for (const saleDoc of eligible.slice(offset, offset + 400)) {
+          const sale = saleDoc.data();
+          const auditRef = db.collection('salesEditHistory').doc();
+          const beforeUpdatedAt = sale.updatedAt ?? sale.createdAt ?? null;
+          const after = {
+            invoiceNo: String(sale.invoiceNo ?? saleDoc.id),
+            customerId,
+            channel: String(sale.channel ?? 'store'),
+            total: sale.total ?? sale.subtotal ?? 0,
+            items: Array.isArray(sale.items) ? sale.items : [],
+            customerMobile: mobile,
+            lastEditHistoryId: auditRef.id
+          };
+          batch.create(auditRef, {
+            saleId: saleDoc.id, invoiceNo: after.invoiceNo,
+            reason: 'Corrected customer mobile after staff billing entry error.',
+            before: {
+              invoiceNo: after.invoiceNo, customerId: sale.customerId ?? null,
+              customerMobile: sale.customerMobile ?? '',
+              lastEditHistoryId: sale.lastEditHistoryId ?? '',
+              updatedAt: beforeUpdatedAt
+            },
+            after,
+            stockMovementIds: [], createdAt: FieldValue.serverTimestamp(), createdBy: uid
+          });
+          batch.update(saleDoc.ref, {
+            customerMobile: mobile, lastEditHistoryId: auditRef.id,
+            updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
+          });
+        }
+        await batch.commit();
+        updatedInvoices += eligible.slice(offset, offset + 400).length;
+      }
+    }
+    return { updated: true, oldMobile, mobile, updatedInvoices };
+  }
+);
+
+
 async function findCustomerByMobile(mobile: string) {
   const db = getFirestore();
 
@@ -124,10 +199,21 @@ export const checkCustomerStoreMobile = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   async request => {
     const mobile = normalizeMobile(request.data?.mobile);
+    const db = getFirestore();
+    const credentialMatches = await db.collection('customerStoreCredentials').where('mobile', '==', mobile).limit(2).get();
+    if (credentialMatches.size === 1) {
+      const credential = credentialMatches.docs[0];
+      const customer = await db.collection('customers').doc(credential.id).get();
+      return { registered: customer.exists && customer.data()?.status !== 'inactive', pinConfigured: credential.data()?.enabled === true && typeof credential.data()?.pinHash === 'string' };
+    }
+    if (credentialMatches.size > 1) throw new HttpsError('failed-precondition', 'This mobile number is linked to duplicate store accounts. Contact the store.');
     const customer = await findCustomerByMobile(mobile);
     if (!customer || customer.data()?.status === 'inactive') return { registered: false, pinConfigured: false };
-    const credential = await getFirestore().collection('customerStoreCredentials').doc(customer.id).get();
-    return { registered: true, pinConfigured: credential.exists && credential.data()?.enabled === true && typeof credential.data()?.pinHash === 'string' };
+    const existingCredential = await db.collection('customerStoreCredentials').doc(customer.id).get();
+    if (existingCredential.exists && String(existingCredential.data()?.mobile ?? '') !== mobile) {
+      return { registered: false, pinConfigured: false };
+    }
+    return { registered: true, pinConfigured: existingCredential.exists && existingCredential.data()?.enabled === true && typeof existingCredential.data()?.pinHash === 'string' };
   }
 );
 
