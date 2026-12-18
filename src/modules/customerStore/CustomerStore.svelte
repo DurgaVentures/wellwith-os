@@ -426,6 +426,7 @@
         {#if pinLookupStatus}<small class="pin-status">{pinLookupStatus}</small>{/if}
         <div class="location-fields"><label>City / District<input bind:value={city} autocomplete="address-level2" placeholder="Enter city or district manually"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div>
       </div>
+      <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
       <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay securely with Razorpay'}</button>
       <small>Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
     </aside></div>
@@ -552,6 +553,8 @@
  .store-policy-links a,.login-policy-links a{color:#526346;font-size:11px;font-weight:700;text-decoration:underline;text-underline-offset:3px}
  .login-policy-links{justify-content:center;margin-top:18px;padding-top:15px;border-top:1px solid #edf0e8}
  .login-policy-links a{font-size:10px}
+ .checkout-legal-note{font-size:11px;line-height:1.6;margin:14px 0;color:#788071}
+ .checkout-legal-note a{color:#344326;font-weight:750;text-decoration:underline;text-underline-offset:2px}
  @media(max-width:480px){.store-footer>div{display:block}.store-footer>div span{display:block;margin-top:5px}.store-policy-links{gap:8px 12px}}
  @media(max-width:1050px){.catalog-layout{grid-template-columns:minmax(0,1fr) 320px}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.checkout-layout{grid-template-columns:minmax(0,1fr) 340px}}
  @media(max-width:760px){.store-shell{padding:14px 16px 100px}.main-nav{display:none}.catalog-layout,.checkout-layout{grid-template-columns:1fr}.cart{position:static;order:initial}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.section-head{align-items:flex-start;flex-direction:column}.section-head input{max-width:none}.home-hero{padding:28px 22px}.hero-mark{font-size:100px}.mobile-nav{position:fixed;z-index:50;left:0;right:0;bottom:0;display:flex;justify-content:space-around;gap:3px;padding:9px 6px calc(9px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #e4e6dc;box-shadow:0 -8px 24px #26342612}.mobile-nav button{flex:1;background:transparent;color:#70796b;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:19px;padding:4px 2px}.mobile-nav button.active{color:#344326}.mobile-nav small{font-size:10px;font-weight:700}.page-heading{align-items:flex-start}.cart-product{gap:9px}.cart-product img,.cart-product .product-placeholder{width:68px;height:68px}}
