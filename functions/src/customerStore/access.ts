@@ -420,7 +420,7 @@ export const getCustomerStoreData = onCall(
         return Number.isFinite(parsed) ? parsed : 0;
       };
       return dateValue(b) - dateValue(a);
-    }).slice(0, 20);
+    }).slice(0, 100);
     const recentlyPurchasedProductIds = [...latestPurchasePriceByProduct.entries()]
       .sort((left, right) => right[1].timestamp - left[1].timestamp)
       .map(([productId]) => productId);
@@ -453,10 +453,21 @@ export const getCustomerStoreData = onCall(
         purchaseLocation: String(sale.channel ?? sale.transactionChannel ?? 'store') === 'exhibition'
           ? [sale.exhibitionName, sale.exhibitionVenue, sale.exhibitionCity].filter(Boolean).join(' · ')
           : '',
-        items: Array.isArray(sale.items) ? sale.items.slice(0, 30).map((item: any) => ({
-          name: String(item.name ?? item.productName ?? ''),
-          quantity: Number(item.quantity ?? item.qty ?? 0)
-        })) : []
+        items: Array.isArray(sale.items) ? sale.items.slice(0, 50).map((item: any) => {
+          const quantity = Math.max(0, Number(item.quantity ?? item.qty ?? 0));
+          const explicitLineTotal = Number(item.lineTotal ?? item.total ?? item.amount ?? 0);
+          const rawUnitPrice = Number(item.unitPrice ?? item.price ?? 0);
+          const unitPrice = Number.isFinite(rawUnitPrice) && rawUnitPrice > 0
+            ? rawUnitPrice
+            : quantity > 0 && explicitLineTotal > 0 ? explicitLineTotal / quantity : 0;
+          const lineTotal = Number.isFinite(explicitLineTotal) && explicitLineTotal > 0
+            ? explicitLineTotal
+            : unitPrice * quantity;
+          return {
+            name: String(item.name ?? item.productName ?? 'Product'),
+            quantity, unitPrice, lineTotal
+          };
+        }) : []
       };
     });
     return {
