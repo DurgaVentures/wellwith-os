@@ -169,30 +169,34 @@ export const listCustomerStoreMembers = onCall(
       .limit(pageSize);
     if (cursor) query = query.startAfter(cursor) as typeof query;
     const credentials = await query.get();
-    const completed = credentials.docs.filter(doc =>
-      typeof doc.data().pinHash === 'string' && doc.data().pinHash.length > 0 &&
-      doc.data().mustChangePin !== true
+    // The credential is the source of truth for an Online Store account.
+    // Do not require a matching CRM record: include every enabled account
+    // with a PIN hash, including direct online registrations and temporary
+    // staff-issued PINs that still require the customer to change the PIN.
+    const configured = credentials.docs.filter(doc =>
+      typeof doc.data().pinHash === 'string' && doc.data().pinHash.length > 0
     );
-    const customers = await Promise.all(completed.map(doc => db.collection('customers').doc(doc.id).get()));
-    const members = completed.flatMap((credential, index) => {
+    const customers = await Promise.all(configured.map(doc => db.collection('customers').doc(doc.id).get()));
+    const members = configured.flatMap((credential, index) => {
       const customer = customers[index];
-      if (!customer.exists || customer.data()?.status === 'inactive') return [];
-      const data = customer.data()!;
+      if (customer.exists && customer.data()?.status === 'inactive') return [];
+      const data = customer.data() ?? {};
       const credentialData = credential.data();
       const stamp = credentialData.createdAt?.toDate?.() ?? null;
       return [{
-        customerId: customer.id,
-        name: String(data.name ?? ''),
+        customerId: String(credentialData.customerId ?? credential.id),
+        name: String(data.name ?? credentialData.name ?? 'Online Store customer'),
         mobile: String(credentialData.mobile ?? ''),
         crmMobile: String(data.mobileNormalized ?? data.mobile ?? ''),
-        email: String(data.email ?? ''),
-        city: String(data.city ?? ''),
-        state: String(data.state ?? ''),
+        email: String(data.email ?? credentialData.email ?? ''),
+        city: String(data.city ?? credentialData.city ?? ''),
+        state: String(data.state ?? credentialData.state ?? ''),
         customerType: String(data.type ?? 'retail'),
-        channel: String(data.crmSegmentChannel ?? data.acquisitionChannel ?? ''),
+        channel: String(data.crmSegmentChannel ?? data.acquisitionChannel ?? credentialData.onboarding ?? 'online'),
         signedUpAt: stamp instanceof Date ? stamp.toISOString() : '',
         onboarding: String(credentialData.onboarding ?? ''),
-        lastUpdatedAt: credentialData.updatedAt?.toDate?.()?.toISOString?.() ?? ''
+        lastUpdatedAt: credentialData.updatedAt?.toDate?.()?.toISOString?.() ?? '',
+        mustChangePin: credentialData.mustChangePin === true
       }];
     });
     return {
