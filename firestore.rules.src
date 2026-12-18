@@ -766,6 +766,7 @@ service cloud.firestore {
         && request.resource.data.after is map
         && request.resource.data.before.name is string
         && request.resource.data.before.mobile is string
+        && request.resource.data.before.mobileNormalized is string
         && request.resource.data.before.mobileNormalized.matches('^[0-9]{10}    match /exhibitionEvents/{eventId} {
       allow read: if isAllActiveStaff();
       allow create: if isManagementTeam()
