@@ -565,7 +565,7 @@
         tx.update(customerRef, { name, mobile: customerProfileMobile.trim(), mobileNormalized: mobile, updatedAt: serverTimestamp(), updatedBy: uid });
         tx.set(auditRef, {
           customerId: customerRef.id, invoiceNo: sale.invoiceNo, saleId: sale.id,
-          before: { name: String(current.name ?? ''), mobile: String(current.mobile ?? ''), mobileNormalized: currentMobile },
+          before: { name: String(current.name ?? ''), mobile: String(current.mobile ?? ''), mobileNormalized: currentMobile || oldMobile },
           after: { name, mobile: customerProfileMobile.trim(), mobileNormalized: mobile },
           createdAt: serverTimestamp(), createdBy: uid
         });
