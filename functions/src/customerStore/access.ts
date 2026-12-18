@@ -412,7 +412,8 @@ export const getCustomerStoreData = onCall(
       throw new HttpsError('permission-denied', 'Customer account is inactive.');
     }
     const customer = customerSnap.data()!;
-    const mobile = String(customer.mobileNormalized ?? customer.mobile ?? '').replace(/\D/g, '');
+    const credentialSnap = await db.collection('customerStoreCredentials').doc(customerId).get();
+    const mobile = String(credentialSnap.data()?.mobile ?? customer.mobileNormalized ?? customer.mobile ?? '').replace(/\D/g, '');
     const normalizedMobile = mobile.length === 12 && mobile.startsWith('91') ? mobile.slice(2) : mobile;
     const mobileCandidates = [...new Set([
       normalizedMobile,
