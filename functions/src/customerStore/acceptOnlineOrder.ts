@@ -90,6 +90,12 @@ export const acceptPaidOnlineOrder = onCall(
     for (const id of batchIds) movementRefs.set(id, db.collection('inventoryMovements').doc());
 
     await db.runTransaction(async tx => {
+      const existing = await tx.get(sequenceRef);
+      if (!existing.exists) tx.create(sequenceRef, { series: 'online', financialYear: fy, lastNumber: 0, lastInvoiceNo: '', lastSaleId: '', createdAt: FieldValue.serverTimestamp(), createdBy: uid, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
+      else if (existing.data()?.series !== 'online' || existing.data()?.financialYear !== fy) throw new HttpsError('failed-precondition', 'The online invoice sequence metadata is inconsistent.');
+    });
+
+    await db.runTransaction(async tx => {
       const [freshOrder, sequenceSnap, customerSnap, ...stockSnaps] = await Promise.all([
         tx.get(orderRef), tx.get(sequenceRef), tx.get(customerRef),
         ...posRefs.map(ref => tx.get(ref)), ...inventoryRefs.map(ref => tx.get(ref))
