@@ -18,7 +18,8 @@
   let notice = $state('');
   const selected = $derived(tickets.find(ticket=>ticket.id===selectedId) ?? null);
   const closed = (status:string) => ['resolved','closed'].includes(status);
-  const statusLabel = (status:string) => ({open:'Open',in_progress:'In progress',waiting_customer:'Waiting for you',resolved:'Resolved',closed:'Closed'}[status] ?? status);
+  const statusLabels:Record<string,string> = {open:'Open',in_progress:'In progress',waiting_customer:'Waiting for you',resolved:'Resolved',closed:'Closed'};
+  const statusLabel = (status:string) => statusLabels[status] ?? status;
 
   onMount(()=>{ void loadTickets(); });
   async function loadTickets() {
