@@ -549,118 +549,44 @@ export const manageCustomerReorderQueue = onCall(
     }
     const action = request.data?.action;
     if (action === 'list') {
-      const [reorderSnap, paidStoreSnap] = await Promise.all([
-        db.collection('customerReorderOrders').where('channel', '==', 'customer_reorder_store').limit(100).get(),
-        db.collection('customerStoreOrders').where('payment.status', '==', 'captured').limit(100).get()
-      ]);
-      const legacyOrders = reorderSnap.docs.map(doc => {
+      const reorderSnap = await db.collection('customerReorderOrders').where('channel', '==', 'customer_reorder_store').limit(100).get();
+      const orders = reorderSnap.docs.map(doc => {
         const o = doc.data();
         return {
-          id: doc.id, customerId: String(o.customerId ?? ''),
-          customerName: String(o.customerName ?? ''), customerMobile: String(o.customerMobile ?? ''),
+          id: doc.id, customerId: String(o.customerId ?? ''), customerName: String(o.customerName ?? ''),
+          customerMobile: String(o.customerMobile ?? ''),
           items: Array.isArray(o.items) ? o.items.slice(0,30).map((item: any) => ({
-            productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
-            name: String(item.name ?? ''), quantity: Number(item.quantity ?? 0),
-            unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0), hsn: String(item.hsn ?? ''), gstRate: Number(item.gstRate ?? 0)
+            productId: String(item.productId ?? ''), sku: String(item.sku ?? ''), name: String(item.name ?? ''),
+            quantity: Number(item.quantity ?? 0), unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0),
+            hsn: String(item.hsn ?? ''), gstRate: Number(item.gstRate ?? 0)
           })) : [],
           total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''),
           status: String(o.status ?? 'pending_review'), paymentStatus: 'not_applicable',
-          createdAt: o.createdAt?.toDate?.()?.toISOString?.() ?? '',
-          staffNote: String(o.staffNote ?? ''), orderType: 'reorder_request'
+          createdAt: o.createdAt?.toDate?.()?.toISOString?.() ?? '', staffNote: String(o.staffNote ?? ''),
+          orderType: 'reorder_request'
         };
-      });
-      const paidOrders = paidStoreSnap.docs.map(doc => {
-        const o = doc.data();
-        return {
-          id: doc.id, customerId: String(o.customerId ?? ''),
-          customerName: String(o.customerName ?? ''), customerMobile: String(o.customerMobile ?? ''),
-          items: Array.isArray(o.items) ? o.items.slice(0,30).map((item: any) => ({
-            productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
-            name: String(item.name ?? ''), quantity: Number(item.quantity ?? 0),
-            unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0), hsn: String(item.hsn ?? ''), gstRate: Number(item.gstRate ?? 0)
-          })) : [],
-          total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''), deliveryName: String(o.deliveryName ?? o.customerName ?? ''),
-          invoiceNo: String(o.invoiceNo ?? ''), saleId: String(o.saleId ?? ''), paymentMethod: String(o.payment?.method ?? ''),
-          status: String(o.status ?? 'paid_pending_stock_check'), paymentStatus: String(o.payment?.status ?? 'captured'),
-          createdAt: o.createdAt?.toDate?.()?.toISOString?.() ?? '',
-          staffNote: String(o.staffNote ?? ''), orderType: 'paid_online_order'
-        };
-      });
-      const orders = [...legacyOrders, ...paidOrders].sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+      }).sort((x,y) => y.createdAt.localeCompare(x.createdAt));
       return { orders };
     }
     if (action === 'updateStatus') {
       const orderId = typeof request.data?.orderId === 'string' ? request.data.orderId.trim() : '';
-      const status = request.data?.status;
+      const status = String(request.data?.status ?? '');
       const note = typeof request.data?.staffNote === 'string' ? request.data.staffNote.trim().slice(0,500) : '';
-      const allowed = new Set(['pending_review','accepted','rejected','contact_customer','ready_for_fulfilment','ready_to_pack','packed','dispatched','delivered']);
-      if (!orderId || orderId.includes('/') || !allowed.has(status)) {
-        throw new HttpsError('invalid-argument', 'Choose a valid request and status.');
-      }
-      const reorderRef = db.collection('customerReorderOrders').doc(orderId);
-      const storeOrderRef = db.collection('customerStoreOrders').doc(orderId);
+      const allowed = new Set(['pending_review','accepted','rejected','contact_customer','ready_for_fulfilment']);
+      if (!orderId || orderId.includes('/') || !allowed.has(status)) throw new HttpsError('invalid-argument', 'Choose a valid customer reorder request and status.');
+      const ref = db.collection('customerReorderOrders').doc(orderId);
       const updated = await db.runTransaction(async tx => {
-        const [reorderSnap, storeOrderSnap, dispatchSnap] = await Promise.all([
-          tx.get(reorderRef),
-          tx.get(storeOrderRef),
-          tx.get(db.collection('dispatchOrders').doc('online_' + orderId))
-        ]);
-        const isReorder = reorderSnap.exists && reorderSnap.data()?.channel === 'customer_reorder_store';
-        const paidStoreOrder = storeOrderSnap.data();
-        const isPaidStoreOrder = storeOrderSnap.exists &&
-          paidStoreOrder?.payment?.provider === 'razorpay' &&
-          paidStoreOrder?.payment?.status === 'captured' &&
-          ['payment_pending','paid_pending_stock_check','accepted','contact_customer','ready_to_pack','packed','dispatched','delivered','ready_for_fulfilment','rejected'].includes(String(paidStoreOrder?.status ?? ''));
-        if (!isReorder && !isPaidStoreOrder) {
-          throw new HttpsError('not-found', 'Customer reorder or paid online order not found.');
-        }
-        const ref = isPaidStoreOrder ? storeOrderRef : reorderRef;
-        const currentData = isPaidStoreOrder ? paidStoreOrder! : reorderSnap.data()!;
-        const current = String(currentData.status ?? (isPaidStoreOrder ? 'paid_pending_stock_check' : 'pending_review'));
-        if (isPaidStoreOrder) {
-          const transitions: Record<string, string[]> = {
-            paid_pending_stock_check: ['accepted','rejected','contact_customer'],
-            contact_customer: ['accepted','rejected'],
-            accepted: ['ready_to_pack'],
-            ready_to_pack: ['packed'],
-            packed: ['dispatched'],
-            dispatched: ['delivered']
-          };
-          if (!(transitions[current] ?? []).includes(status)) {
-            throw new HttpsError('failed-precondition', 'Cannot move an app order from ' + current.replaceAll('_',' ') + ' to ' + String(status).replaceAll('_',' ') + '.');
-          }
-        }
-        const historyRef = ref.collection('statusHistory').doc();
-        tx.update(ref, {
-          status, staffNote: note,
-          reviewedAt: FieldValue.serverTimestamp(), reviewedBy: uid,
-          updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
-        });
-        if (isPaidStoreOrder && ['packed','dispatched','delivered'].includes(String(status))) {
-          if (!dispatchSnap.exists) {
-            throw new HttpsError('failed-precondition', 'The accepted order has no Fulfilment record. Refresh the order and resolve dispatch setup before advancing it.');
-          }
-          const dispatchStatus = String(status);
-          tx.update(dispatchSnap.ref, {
-            status: dispatchStatus,
-            ...(dispatchStatus === 'dispatched' ? { dispatchedFromAppOrders: true } : {}),
-            updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
-          });
-        }
-        tx.create(historyRef, {
-          orderId,
-          orderType: isPaidStoreOrder ? 'paid_online_order' : 'reorder_request',
-          previousStatus: current,
-          status,
-          staffNote: note,
-          actorUid: uid,
-          actorRole: role,
-          createdAt: FieldValue.serverTimestamp()
-        });
-        return { orderId, status, previousStatus: current, orderType: isPaidStoreOrder ? 'paid_online_order' : 'reorder_request' };
+        const snap = await tx.get(ref);
+        if (!snap.exists || snap.data()?.channel !== 'customer_reorder_store') throw new HttpsError('not-found', 'Customer reorder request not found.');
+        const current = String(snap.data()?.status ?? 'pending_review');
+        const transitions: Record<string,string[]> = { pending_review:['accepted','rejected','contact_customer'], contact_customer:['accepted','rejected'], accepted:['ready_for_fulfilment'] };
+        if (!(transitions[current] ?? []).includes(status)) throw new HttpsError('failed-precondition', 'Cannot move a customer reorder request from ' + current.replaceAll('_',' ') + ' to ' + status.replaceAll('_',' ') + '.');
+        tx.update(ref, { status, staffNote:note, reviewedAt:FieldValue.serverTimestamp(), reviewedBy:uid, updatedAt:FieldValue.serverTimestamp(), updatedBy:uid });
+        tx.create(ref.collection('statusHistory').doc(), { orderId, orderType:'reorder_request', previousStatus:current, status, staffNote:note, actorUid:uid, actorRole:role, createdAt:FieldValue.serverTimestamp() });
+        return { orderId, status, previousStatus:current, orderType:'reorder_request' };
       });
-      return { updated: true, ...updated };
+      return { updated:true, ...updated };
     }
-    throw new HttpsError('invalid-argument', 'Choose a valid reorder queue action.');
+    throw new HttpsError('invalid-argument', 'Choose a valid customer reorder queue action.');
   }
 );
