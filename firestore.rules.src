@@ -766,7 +766,6 @@ service cloud.firestore {
         && request.resource.data.after is map
         && request.resource.data.before.name is string
         && request.resource.data.before.mobile is string
-        && request.resource.data.before.mobileNormalized is string
         && request.resource.data.before.mobileNormalized.matches('^[0-9]{10}$')
         && request.resource.data.after.name is string
         && request.resource.data.after.name.size() > 0
@@ -821,7 +820,6 @@ service cloud.firestore {
         && request.resource.data.customerName is string
         && request.resource.data.customerName.size() > 0
         && request.resource.data.mobile is string
-        && request.resource.data.mobileNormalized is string
         && request.resource.data.mobileNormalized.matches('^[0-9]{10}$')
         && request.resource.data.exhibitionName is string
         && request.resource.data.exhibitionName.size() > 0
@@ -869,7 +867,6 @@ service cloud.firestore {
       // counter and creates its paired sale.
       allow create: if (isAllActiveStaff()
         && request.resource.data.series in ['store', 'b2b', 'online', 'exhibition']
-        && request.resource.data.financialYear is string
         && request.resource.data.financialYear.matches('^[0-9]{4}-[0-9]{2}$')
         && sequenceId == request.resource.data.series + '_' + request.resource.data.financialYear.replace('-', '_')
         && request.resource.data.lastNumber is int
@@ -934,7 +931,6 @@ service cloud.firestore {
         || (isSuperAdmin()
           && sequenceId == resource.data.series + '_' + resource.data.financialYear.replace('-', '_')
           && resource.data.series in ['store', 'b2b', 'online', 'exhibition']
-          && resource.data.financialYear is string
           && resource.data.financialYear.matches('^[0-9]{4}-[0-9]{2}$')
           && request.resource.data.series == resource.data.series
           && request.resource.data.financialYear == resource.data.financialYear
@@ -2322,7 +2318,6 @@ service cloud.firestore {
         return data.title is string
           && data.title.size() > 0
           && data.title.size() <= 100
-          && data.date is string
           && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
           && data.category in ['National', 'State', 'Company']
           && data.description is string
@@ -2381,9 +2376,7 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid
         && validEmployeeIdentity()
         && request.resource.data.leaveType in ['Casual leave', 'Sick leave', 'Paid leave', 'Unpaid leave', 'Week-off swap']
-        && request.resource.data.startDate is string
         && request.resource.data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && request.resource.data.endDate is string
         && request.resource.data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && request.resource.data.startDate <= request.resource.data.endDate
         && request.resource.data.days is number
@@ -2426,7 +2419,6 @@ service cloud.firestore {
             ]
             && request.resource.data.reference is string
             && (request.resource.data.paymentMode == 'Cash' || (request.resource.data.reference.size() > 0 && request.resource.data.reference.size() <= 120))
-            && request.resource.data.referenceNormalized is string
             && request.resource.data.referenceNormalized.matches('^[A-Z0-9]*$')
             && request.resource.data.referenceIndexId is string
             && request.resource.data.notes is string
@@ -2516,7 +2508,6 @@ service cloud.firestore {
         && recordId == 'attendanceCorrectionRequest_' + request.auth.uid + '_' + request.resource.data.date.replace('-', '').replace('-', '')
         && validEmployeeIdentity()
         && request.resource.data.employeeCode is string
-        && request.resource.data.date is string
         && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && validAttendanceStatus(request.resource.data.requestedStatus)
         && request.resource.data.requestedCheckIn is string
@@ -2592,7 +2583,6 @@ service cloud.firestore {
           (
             request.resource.data.recordType == 'payrollMonthLock'
             && recordId == 'payrollMonthLock_' + request.resource.data.month
-            && request.resource.data.month is string
             && request.resource.data.month.matches('^[0-9]{4}-[0-9]{2}$')
             && request.resource.data.runId is string
             && request.resource.data.runNo is string
@@ -3022,7 +3012,6 @@ service cloud.firestore {
       allow read: if isOwnerOrHr();
       allow create: if isOwnerOrHr()
         && request.resource.data.recordType == 'salaryPaymentReference'
-        && request.resource.data.referenceNormalized is string
         && request.resource.data.referenceNormalized.matches('^[A-Z0-9]+$')
         && referenceId == request.resource.data.referenceNormalized
         && request.resource.data.paymentId is string
@@ -3066,7 +3055,6 @@ service cloud.firestore {
           && request.resource.data.reference is string
           && request.resource.data.reference.size() > 0
           && request.resource.data.reference.size() <= 120
-          && request.resource.data.referenceNormalized is string
           && request.resource.data.referenceNormalized.matches('^[A-Z0-9]+$')
           && request.resource.data.amount is number
           && request.resource.data.amount > 0
@@ -3311,7 +3299,6 @@ service cloud.firestore {
           || leadNumberSequenceUnlocked())
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
-        && request.resource.data.mobile is string
         && request.resource.data.mobile.matches('^[0-9]{10}$')
         && validLeadStage(request.resource.data.stage)
         && (request.resource.data.stage != 'converted' || validPosExhibitionLeadCreate())
@@ -3360,9 +3347,7 @@ service cloud.firestore {
           && changed.hasOnly([
             'leadNo', 'leadNoBeforeRenumbering', 'leadNoRenumberedAt', 'leadNoRenumberedBy', 'leadNoMigrationId'
           ])
-          && resource.data.leadNo is string
           && resource.data.leadNo.matches('^LD-[0-9]+$')
-          && request.resource.data.leadNo is string
           && request.resource.data.leadNo.matches('^LD-[0-9]{6,}$')
           && request.resource.data.leadNoBeforeRenumbering is string
           && request.resource.data.leadNoRenumberedAt is timestamp
@@ -3391,7 +3376,6 @@ service cloud.firestore {
             && matchingAssignmentHistory()))
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
-        && request.resource.data.mobile is string
         && request.resource.data.mobile.matches('^[0-9]{10}$')
         && validLeadStage(request.resource.data.stage)
         && validLeadCampaign()
@@ -3547,7 +3531,6 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['employeeId','staffUid','employeeName','date','status','checkInAt','checkOutAt','checkInLocation','checkOutLocation','createdAt'])
         && request.resource.data.staffUid == request.auth.uid
         && validEmployeeIdentity()
-        && request.resource.data.date is string
         && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && request.resource.data.status == 'checked_in'
         && request.resource.data.checkInAt == request.time
