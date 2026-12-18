@@ -44,6 +44,10 @@ for await (const user of allAuthUsers()) {
   if (!snapshot.exists) {
     counts.missingProfiles += 1;
     findingsByType.missing_profile = (findingsByType.missing_profile || 0) + 1;
+    if (Object.prototype.hasOwnProperty.call(user.customClaims || {}, 'role')) {
+      counts.extraClaimsWithoutActiveProfile += 1;
+      findingsByType.claim_present_without_profile = (findingsByType.claim_present_without_profile || 0) + 1;
+    }
     continue;
   }
 
