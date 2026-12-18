@@ -558,7 +558,7 @@ export const manageCustomerReorderQueue = onCall(
           items: Array.isArray(o.items) ? o.items.slice(0,30).map((item: any) => ({
             productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
             name: String(item.name ?? ''), quantity: Number(item.quantity ?? 0),
-            unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0)
+            unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0), hsn: String(item.hsn ?? ''), gstRate: Number(item.gstRate ?? 0)
           })) : [],
           total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''),
           status: String(o.status ?? 'pending_review'), paymentStatus: 'not_applicable',
@@ -574,7 +574,7 @@ export const manageCustomerReorderQueue = onCall(
           items: Array.isArray(o.items) ? o.items.slice(0,30).map((item: any) => ({
             productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
             name: String(item.name ?? ''), quantity: Number(item.quantity ?? 0),
-            unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0)
+            unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0), hsn: String(item.hsn ?? ''), gstRate: Number(item.gstRate ?? 0)
           })) : [],
           total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''),
           status: String(o.status ?? 'paid_pending_stock_check'), paymentStatus: String(o.payment?.status ?? 'captured'),
