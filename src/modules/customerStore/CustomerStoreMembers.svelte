@@ -5,7 +5,7 @@
   type Member = {
     customerId: string; name: string; mobile: string; crmMobile: string; email: string;
     city: string; state: string; customerType: string; channel: string;
-    signedUpAt: string; onboarding: string; lastUpdatedAt: string;
+    signedUpAt: string; onboarding: string; lastUpdatedAt: string; mustChangePin: boolean;
   };
   let members = $state<Member[]>([]);
   let search = $state('');
@@ -44,27 +44,27 @@
 <svelte:head><title>Online Store Members · WELLWITH OS</title></svelte:head>
 <div class="heading">
   <div>
-    <p class="eyebrow">CUSTOMER STORE · VERIFIED SIGN-UPS</p>
+    <p class="eyebrow">CUSTOMER STORE · PIN-REGISTERED ACCOUNTS</p>
     <h1>Online Store Members</h1>
-    <p class="muted">Customers who have an active store account and have completed PIN setup. Temporary staff-issued PINs that still require a customer change are excluded.</p>
+    <p class="muted">Everyone with an active Online Store account and a configured PIN, including new online registrations and temporary PIN accounts awaiting a customer PIN change.</p>
   </div>
   <button class="refresh" onclick={() => void load()} disabled={loading || loadingMore}>↻ Refresh</button>
 </div>
 
 {#if error}<div class="alert error">{error}</div>{/if}
 <div class="summary">
-  <div><span>Completed sign-ups loaded</span><strong>{members.length}</strong></div>
-  <div><span>Matching customers</span><strong>{filtered.length}</strong></div>
+  <div><span>PIN accounts loaded</span><strong>{members.length}</strong></div>
+  <div><span>Matching registrations</span><strong>{filtered.length}</strong></div>
 </div>
 <div class="toolbar">
   <input aria-label="Search Online Store members" placeholder="Search name, login mobile, email or city…" bind:value={search}/>
-  <span>Only completed PIN accounts</span>
+  <span>All active accounts with a PIN</span>
 </div>
 <section class="panel">
   {#if loading}
     <div class="empty">Loading registered Online Store members…</div>
   {:else if !filtered.length}
-    <div class="empty">{members.length ? 'No members match your search.' : 'No customers have completed Online Store sign-up yet.'}</div>
+    <div class="empty">{members.length ? 'No members match your search.' : 'No PIN-configured Online Store accounts found.'}</div>
   {:else}
     <div class="table-wrap">
       <table>
@@ -78,7 +78,7 @@
               <td>{[member.city, member.state].filter(Boolean).join(', ') || '—'}</td>
               <td><span class="type">{member.customerType.toUpperCase()}</span><small>{member.channel || '—'}</small></td>
               <td>{date(member.signedUpAt)}</td>
-              <td><span class="status">PIN ACTIVE</span></td>
+              <td><span class="status">{member.mustChangePin ? 'PIN CHANGE REQUIRED' : 'PIN ACTIVE'}</span></td>
             </tr>
           {/each}
         </tbody>
