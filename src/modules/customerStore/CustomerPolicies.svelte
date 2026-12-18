@@ -2,8 +2,8 @@
   type PolicyKey = 'privacy' | 'shipping' | 'returns' | 'terms';
   type PolicySection = { heading: string; paragraphs?: string[]; bullets?: string[]; numbered?: string[] };
   type Policy = { title: string; intro: string; sections: PolicySection[] };
-  let { initialPolicy = 'privacy' } = $props<{ initialPolicy?: PolicyKey }>();
-  let activePolicy = $state<PolicyKey>(initialPolicy);
+  let props: { initialPolicy?: PolicyKey } = $props();
+  let activePolicy = $state<PolicyKey>(props.initialPolicy ?? 'privacy');
   const policyLinks: { key: PolicyKey; label: string }[] = [
     { key: 'privacy', label: 'Privacy Policy' },
     { key: 'shipping', label: 'Shipping & Delivery' },
