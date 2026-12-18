@@ -5,7 +5,7 @@ import { saveEmployeeSchedule } from './hr/saveEmployeeSchedule.js';
 import { recordStaffAttendance } from './hr/recordStaffAttendance.js';
 import { manageHrRecords } from './hr/manageHrRecords.js';
 import { managePayrollRecords } from './hr/managePayrollRecords.js';
-import { manageCustomerStoreAccess, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue } from './customerStore/access.js';
+import { manageCustomerStoreAccess, updateCustomerStoreMobile, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue } from './customerStore/access.js';
 import { createCustomerCheckoutOrder, verifyCustomerCheckoutPayment, razorpayCustomerWebhook } from './customerStore/razorpay.js';
 import { acceptPaidOnlineOrder } from './customerStore/acceptOnlineOrder.js';
 import { manageOnlineOrders } from './customerStore/onlineOrders.js';
@@ -14,4 +14,4 @@ import { createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSu
 
 initializeApp();
 
-export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords, managePayrollRecords, manageCustomerStoreAccess, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue, createCustomerCheckoutOrder, verifyCustomerCheckoutPayment, razorpayCustomerWebhook, acceptPaidOnlineOrder, manageOnlineOrders, syncCustomerOrderDispatchStatus, createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSupportTicket, manageCustomerSupportTickets };
+export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords, managePayrollRecords, manageCustomerStoreAccess, updateCustomerStoreMobile, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue, createCustomerCheckoutOrder, verifyCustomerCheckoutPayment, razorpayCustomerWebhook, acceptPaidOnlineOrder, manageOnlineOrders, syncCustomerOrderDispatchStatus, createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSupportTicket, manageCustomerSupportTickets };
