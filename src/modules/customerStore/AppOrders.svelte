@@ -49,7 +49,7 @@
     loading=true; error='';
     try {
       if(!functions) throw new Error('Cloud Functions are not configured.');
-      const call=httpsCallable(functions,'manageCustomerReorderQueue');
+      const call=httpsCallable(functions,'manageOnlineOrders');
       const result=await call({action:'list'});
       const data=result.data as {orders:AppOrder[]};
       orders=(data.orders??[]).filter(o=>o.orderType==='paid_online_order' && o.paymentStatus==='captured');
@@ -73,7 +73,7 @@
     if(!functions||saving) return;
     saving=true;error='';notice='';
     try {
-      const call=httpsCallable(functions,'manageCustomerReorderQueue');
+      const call=httpsCallable(functions,'manageOnlineOrders');
       await call({action:'updateStatus',orderId:order.id,status,staffNote});
       notice=`Order moved to ${labels[status]??status}.`;
       await load();
