@@ -8,9 +8,10 @@ import { managePayrollRecords } from './hr/managePayrollRecords.js';
 import { manageCustomerStoreAccess, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue } from './customerStore/access.js';
 import { createCustomerCheckoutOrder, verifyCustomerCheckoutPayment, razorpayCustomerWebhook } from './customerStore/razorpay.js';
 import { acceptPaidOnlineOrder } from './customerStore/acceptOnlineOrder.js';
+import { manageOnlineOrders } from './customerStore/onlineOrders.js';
 import { syncCustomerOrderDispatchStatus } from './customerStore/syncDispatchStatus.js';
 import { createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSupportTicket, manageCustomerSupportTickets } from './customerStore/supportTickets.js';
 
 initializeApp();
 
-export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords, managePayrollRecords, manageCustomerStoreAccess, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue, createCustomerCheckoutOrder, verifyCustomerCheckoutPayment, razorpayCustomerWebhook, acceptPaidOnlineOrder, syncCustomerOrderDispatchStatus, createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSupportTicket, manageCustomerSupportTickets };
+export { syncUserRoleClaims, ensureMyRoleClaim, saveEmployeeSchedule, recordStaffAttendance, manageHrRecords, managePayrollRecords, manageCustomerStoreAccess, checkCustomerStoreMobile, createCustomerStorePin, registerCustomerStoreAccount, customerStoreLogin, changeCustomerStorePin, getCustomerStoreData, submitCustomerReorder, manageCustomerReorderQueue, createCustomerCheckoutOrder, verifyCustomerCheckoutPayment, razorpayCustomerWebhook, acceptPaidOnlineOrder, manageOnlineOrders, syncCustomerOrderDispatchStatus, createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSupportTicket, manageCustomerSupportTickets };
