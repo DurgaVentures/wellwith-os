@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
   import { auth, functions } from '../../services/firebase/client';
+  import CustomerSupport from './CustomerSupport.svelte';
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
@@ -29,7 +30,7 @@
   let history = $state<History[]>([]);
   let onlineOrders = $state<OnlineOrder[]>([]);
   let recentlyPurchasedProductIds = $state<string[]>([]);
-  let view = $state<'home'|'shop'|'orders'|'cart'|'account'>('home');
+  let view = $state<'home'|'shop'|'orders'|'cart'|'account'|'tickets'>('home');
   let expandedInvoice = $state<string | null>(null);
   let cart = $state<Record<string, number>>({});
   let mustChangePin = $state(false);
@@ -317,6 +318,7 @@
     <button class:active={view==='home'} onclick={()=>view='home'}>Home</button>
     <button class:active={view==='shop'} onclick={()=>view='shop'}>Shop</button>
     <button class:active={view==='orders'} onclick={()=>view='orders'}>Orders <span>{onlineOrders.length}</span></button>
+    <button class:active={view==='tickets'} onclick={()=>view='tickets'}>Support</button>
     <button class:active={view==='cart'} onclick={()=>view='cart'}>Cart <span>{cartItems.length}</span></button>
     <button class:active={view==='account'} onclick={()=>view='account'}>Account</button>
   </nav>
@@ -430,6 +432,8 @@
       <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay securely with Razorpay'}</button>
       <small>Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
     </aside></div>
+  {:else if view==='tickets'}
+    <CustomerSupport />
   {:else}
     <section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>
     <section class="profile-layout">
@@ -451,7 +455,7 @@
     </section>
   {/if}
  {/if}
- {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={view==='shop'} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart</small></button><button class:active={view==='account'} onclick={()=>view='account'}>○<small>Account</small></button></nav>{/if}
+ {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={view==='shop'} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button><button class:active={view==='tickets'} onclick={()=>view='tickets'}>✉<small>Support</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart</small></button><button class:active={view==='account'} onclick={()=>view='account'}>○<small>Account</small></button></nav>{/if}
  <footer class="store-footer">
   <div>WELLWITH · Mangaluru <span>Questions? Contact the store.</span></div>
   <nav class="store-policy-links" aria-label="Customer policies">
