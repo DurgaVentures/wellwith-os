@@ -1,4 +1,4 @@
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 
@@ -74,7 +74,7 @@ export const acceptPaidOnlineOrder = onCall(
     ]);
     const settings = settingsSnap.exists ? settingsSnap.data()! : {};
     const prefix = String(settings.onlineInvoicePrefix ?? 'ONL-');
-    const sellerStateCode = String(settings.stateCode ?? '29');
+    const sellerStateCode = '29';
     const productData = new Map(productSnaps.map((snap, index) => [productIds[index], snap.data() ?? {}]));
     for (let i = 0; i < productSnaps.length; i++) {
       if (!productSnaps[i].exists || productData.get(productIds[i])?.status !== 'active') {
@@ -86,7 +86,7 @@ export const acceptPaidOnlineOrder = onCall(
     const batchIds = [...new Set(batchSnapshots.flatMap(snap => snap.docs.map(doc => doc.id)))];
     const posRefs = batchIds.map(id => db.collection('posStockBatches').doc(id));
     const inventoryRefs = batchIds.map(id => db.collection('inventoryBatches').doc(id));
-    const movementRefs = new Map<string, FirebaseFirestore.DocumentReference>();
+    const movementRefs = new Map<string, DocumentReference>();
     for (const id of batchIds) movementRefs.set(id, db.collection('inventoryMovements').doc());
 
     await db.runTransaction(async tx => {
@@ -115,7 +115,7 @@ export const acceptPaidOnlineOrder = onCall(
       const nextNumber = lastNumber + 1;
       const invoiceNo = prefix + fy + '/' + String(nextNumber).padStart(6, '0');
 
-      const posData = new Map<string, FirebaseFirestore.DocumentData>();
+      const posData = new Map<string, DocumentData>();
       const invData = new Map<string, FirebaseFirestore.DocumentData>();
       for (let i = 0; i < batchIds.length; i++) {
         const posSnap = stockSnaps[i];
