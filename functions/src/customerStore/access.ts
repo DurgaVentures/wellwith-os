@@ -576,7 +576,8 @@ export const manageCustomerReorderQueue = onCall(
             name: String(item.name ?? ''), quantity: Number(item.quantity ?? 0),
             unitPrice: Number(item.unitPrice ?? 0), lineTotal: Number(item.lineTotal ?? 0), hsn: String(item.hsn ?? ''), gstRate: Number(item.gstRate ?? 0)
           })) : [],
-          total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''),
+          total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''), deliveryName: String(o.deliveryName ?? o.customerName ?? ''),
+          invoiceNo: String(o.invoiceNo ?? ''), saleId: String(o.saleId ?? ''), paymentMethod: String(o.payment?.method ?? ''),
           status: String(o.status ?? 'paid_pending_stock_check'), paymentStatus: String(o.payment?.status ?? 'captured'),
           createdAt: o.createdAt?.toDate?.()?.toISOString?.() ?? '',
           staffNote: String(o.staffNote ?? ''), orderType: 'paid_online_order'
