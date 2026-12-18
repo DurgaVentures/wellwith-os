@@ -542,7 +542,7 @@ export const manageCustomerReorderQueue = onCall(
     const profile = (await db.collection('users').doc(uid).get()).data();
     const role = String(profile?.role ?? '');
     if (profile?.status !== 'active' || !new Set(['super_admin','owner','manager','dispatch']).has(role)) {
-      throw new HttpsError('permission-denied', 'Only Super Admin, Owner or Manager can manage customer reorder requests.');
+      throw new HttpsError('permission-denied', 'Only Super Admin, Owner, Manager or Dispatch can manage customer reorder requests.');
     }
     const action = request.data?.action;
     if (action === 'list') {
@@ -595,37 +595,55 @@ export const manageCustomerReorderQueue = onCall(
       }
       const reorderRef = db.collection('customerReorderOrders').doc(orderId);
       const storeOrderRef = db.collection('customerStoreOrders').doc(orderId);
-      const [reorderSnap, storeOrderSnap] = await Promise.all([reorderRef.get(), storeOrderRef.get()]);
-      const isReorder = reorderSnap.exists && reorderSnap.data()?.channel === 'customer_reorder_store';
-      const paidStoreOrder = storeOrderSnap.data();
-      const isPaidStoreOrder = storeOrderSnap.exists &&
-        paidStoreOrder?.payment?.provider === 'razorpay' &&
-        paidStoreOrder?.payment?.status === 'captured' &&
-        ['payment_pending','paid_pending_stock_check','accepted','contact_customer','ready_to_pack','packed','dispatched','delivered','ready_for_fulfilment','rejected'].includes(String(paidStoreOrder?.status ?? ''));
-      if (!isReorder && !isPaidStoreOrder) {
-        throw new HttpsError('not-found', 'Customer reorder or paid online order not found.');
-      }
-      const ref = isPaidStoreOrder ? storeOrderRef : reorderRef;
-      if (isPaidStoreOrder) {
-        const current = String(paidStoreOrder?.status ?? 'paid_pending_stock_check');
-        const transitions: Record<string, string[]> = {
-          paid_pending_stock_check: ['accepted','rejected','contact_customer'],
-          contact_customer: ['accepted','rejected'],
-          accepted: ['ready_to_pack'],
-          ready_to_pack: ['packed'],
-          packed: ['dispatched'],
-          dispatched: ['delivered']
-        };
-        if (!(transitions[current] ?? []).includes(status)) {
-          throw new HttpsError('failed-precondition', `Cannot move an app order from ${current.replaceAll('_',' ')} to ${String(status).replaceAll('_',' ')}.`);
+      const updated = await db.runTransaction(async tx => {
+        const [reorderSnap, storeOrderSnap] = await Promise.all([
+          tx.get(reorderRef),
+          tx.get(storeOrderRef)
+        ]);
+        const isReorder = reorderSnap.exists && reorderSnap.data()?.channel === 'customer_reorder_store';
+        const paidStoreOrder = storeOrderSnap.data();
+        const isPaidStoreOrder = storeOrderSnap.exists &&
+          paidStoreOrder?.payment?.provider === 'razorpay' &&
+          paidStoreOrder?.payment?.status === 'captured' &&
+          ['payment_pending','paid_pending_stock_check','accepted','contact_customer','ready_to_pack','packed','dispatched','delivered','ready_for_fulfilment','rejected'].includes(String(paidStoreOrder?.status ?? ''));
+        if (!isReorder && !isPaidStoreOrder) {
+          throw new HttpsError('not-found', 'Customer reorder or paid online order not found.');
         }
-      }
-      await ref.update({
-        status, staffNote: note,
-        reviewedAt: FieldValue.serverTimestamp(), reviewedBy: uid,
-        updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
+        const ref = isPaidStoreOrder ? storeOrderRef : reorderRef;
+        const currentData = isPaidStoreOrder ? paidStoreOrder! : reorderSnap.data()!;
+        const current = String(currentData.status ?? (isPaidStoreOrder ? 'paid_pending_stock_check' : 'pending_review'));
+        if (isPaidStoreOrder) {
+          const transitions: Record<string, string[]> = {
+            paid_pending_stock_check: ['accepted','rejected','contact_customer'],
+            contact_customer: ['accepted','rejected'],
+            accepted: ['ready_to_pack'],
+            ready_to_pack: ['packed'],
+            packed: ['dispatched'],
+            dispatched: ['delivered']
+          };
+          if (!(transitions[current] ?? []).includes(status)) {
+            throw new HttpsError('failed-precondition', 'Cannot move an app order from ' + current.replaceAll('_',' ') + ' to ' + String(status).replaceAll('_',' ') + '.');
+          }
+        }
+        const historyRef = ref.collection('statusHistory').doc();
+        tx.update(ref, {
+          status, staffNote: note,
+          reviewedAt: FieldValue.serverTimestamp(), reviewedBy: uid,
+          updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
+        });
+        tx.create(historyRef, {
+          orderId,
+          orderType: isPaidStoreOrder ? 'paid_online_order' : 'reorder_request',
+          previousStatus: current,
+          status,
+          staffNote: note,
+          actorUid: uid,
+          actorRole: role,
+          createdAt: FieldValue.serverTimestamp()
+        });
+        return { orderId, status, previousStatus: current, orderType: isPaidStoreOrder ? 'paid_online_order' : 'reorder_request' };
       });
-      return { updated: true, orderId, status };
+      return { updated: true, ...updated };
     }
     throw new HttpsError('invalid-argument', 'Choose a valid reorder queue action.');
   }
