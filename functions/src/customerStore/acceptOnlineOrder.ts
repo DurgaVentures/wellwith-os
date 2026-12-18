@@ -1,0 +1,226 @@
+import { FieldValue, getFirestore, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
+import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { callableCors } from '../config/cors.js';
+
+const REGION = 'asia-south1';
+const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
+const STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'dispatch', 'inventory_manager']);
+
+function indiaDate(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+function financialYear(date: string): string {
+  const [year, month] = date.split('-').map(Number);
+  return month >= 4 ? year + '-' + String(year + 1).slice(-2) : (year - 1) + '-' + String(year).slice(-2);
+}
+function stateCode(value: string): string {
+  const key = value.trim().toLowerCase().replace(/\s+/g, ' ');
+  const codes: Record<string, string> = {
+    'jammu and kashmir':'01','himachal pradesh':'02','punjab':'03','chandigarh':'04','uttarakhand':'05',
+    'haryana':'06','delhi':'07','rajasthan':'08','uttar pradesh':'09','bihar':'10','sikkim':'11',
+    'arunachal pradesh':'12','nagaland':'13','manipur':'14','mizoram':'15','tripura':'16','meghalaya':'17',
+    'assam':'18','west bengal':'19','jharkhand':'20','odisha':'21','chhattisgarh':'22','madhya pradesh':'23',
+    'gujarat':'24','dadra and nagar haveli and daman and diu':'26','maharashtra':'27','andhra pradesh':'37',
+    'karnataka':'29','goa':'30','lakshadweep':'31','kerala':'32','tamil nadu':'33','puducherry':'34',
+    'andaman and nicobar islands':'35','telangana':'36','ladakh':'38'
+  };
+  const code = codes[key];
+  if (!code) throw new HttpsError('failed-precondition', 'The delivery state is not recognised for GST. Correct the customer address before accepting this order.');
+  return code;
+}
+
+export const acceptPaidOnlineOrder = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
+    const db = getFirestore();
+    const profile = (await db.collection('users').doc(uid).get()).data();
+    const role = String(profile?.role ?? '');
+    if (profile?.status !== 'active' || !STAFF_ROLES.has(role)) {
+      throw new HttpsError('permission-denied', 'Your staff role cannot accept online orders.');
+    }
+    const orderId = typeof request.data?.orderId === 'string' ? request.data.orderId.trim() : '';
+    if (!orderId || orderId.includes('/')) throw new HttpsError('invalid-argument', 'Select a valid online order.');
+
+    const orderRef = db.collection('customerStoreOrders').doc(orderId);
+    const orderSnap = await orderRef.get();
+    if (!orderSnap.exists) throw new HttpsError('not-found', 'Online order not found.');
+    const order = orderSnap.data()!;
+    if (order.payment?.provider !== 'razorpay' || order.payment?.status !== 'captured' ||
+        order.status !== 'paid_pending_stock_check') {
+      if (order.invoiceNo && order.saleId && order.status === 'accepted') {
+        return { accepted: true, orderId, saleId: String(order.saleId), invoiceNo: String(order.invoiceNo), alreadyAccepted: true };
+      }
+      throw new HttpsError('failed-precondition', 'Only a newly received, fully paid online order can be accepted.');
+    }
+    if (!Array.isArray(order.items) || order.items.length < 1 || order.items.length > 30) {
+      throw new HttpsError('failed-precondition', 'The order has no valid items. Contact support before accepting.');
+    }
+
+    const date = indiaDate();
+    const fy = financialYear(date);
+    const sequenceId = 'online_' + fy.replace('-', '_');
+    const sequenceRef = db.collection('invoiceSequences').doc(sequenceId);
+    const settingsRef = db.collection('businessSettings').doc('invoice');
+    const customerRef = db.collection('customers').doc(String(order.customerId ?? ''));
+    const saleRef = db.collection('sales').doc('online_' + orderId);
+    const productIds = [...new Set(order.items.map((item: any) => String(item.productId ?? '')).filter(Boolean))];
+    if (productIds.length !== order.items.length) throw new HttpsError('failed-precondition', 'The order contains duplicate or invalid product lines. Contact support.');
+    const productRefs = productIds.map(id => db.collection('products').doc(id));
+    const [settingsSnap, ...productSnaps] = await Promise.all([
+      settingsRef.get(),
+      ...productRefs.map(ref => ref.get())
+    ]);
+    const settings = settingsSnap.exists ? settingsSnap.data()! : {};
+    const prefix = String(settings.onlineInvoicePrefix ?? 'ONL-');
+    const sellerStateCode = '29';
+    const productData = new Map(productSnaps.map((snap, index) => [productIds[index], snap.data() ?? {}]));
+    for (let i = 0; i < productSnaps.length; i++) {
+      if (!productSnaps[i].exists || productData.get(productIds[i])?.status !== 'active') {
+        throw new HttpsError('failed-precondition', 'A product in this order is no longer active. Resolve the product before accepting.');
+      }
+    }
+
+    const batchSnapshots = await Promise.all(productIds.map(id => db.collection('posStockBatches').where('productId', '==', id).get()));
+    const batchIds = [...new Set(batchSnapshots.flatMap(snap => snap.docs.map(doc => doc.id)))];
+    const posRefs = batchIds.map(id => db.collection('posStockBatches').doc(id));
+    const inventoryRefs = batchIds.map(id => db.collection('inventoryBatches').doc(id));
+    const movementRefs = new Map<string, DocumentReference>();
+    for (const id of batchIds) movementRefs.set(id, db.collection('inventoryMovements').doc());
+
+    await db.runTransaction(async tx => {
+      const existing = await tx.get(sequenceRef);
+      if (!existing.exists) tx.create(sequenceRef, { series: 'online', financialYear: fy, lastNumber: 0, lastInvoiceNo: '', lastSaleId: '', createdAt: FieldValue.serverTimestamp(), createdBy: uid, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
+      else if (existing.data()?.series !== 'online' || existing.data()?.financialYear !== fy) throw new HttpsError('failed-precondition', 'The online invoice sequence metadata is inconsistent.');
+    });
+
+    await db.runTransaction(async tx => {
+      const [freshOrder, sequenceSnap, customerSnap, ...stockSnaps] = await Promise.all([
+        tx.get(orderRef), tx.get(sequenceRef), tx.get(customerRef),
+        ...posRefs.map(ref => tx.get(ref)), ...inventoryRefs.map(ref => tx.get(ref))
+      ]);
+      if (!freshOrder.exists) throw new HttpsError('not-found', 'Online order no longer exists.');
+      const current = freshOrder.data()!;
+      if (current.status === 'accepted' && current.invoiceNo && current.saleId) return;
+      if (current.status !== 'paid_pending_stock_check' || current.payment?.status !== 'captured') {
+        throw new HttpsError('failed-precondition', 'This order has changed. Refresh the queue before accepting.');
+      }
+      if (!customerSnap.exists) throw new HttpsError('failed-precondition', 'The customer profile linked to this order no longer exists.');
+      if (!sequenceSnap.exists) throw new HttpsError('failed-precondition', 'The online invoice sequence is not initialized. Contact the administrator.');
+      const seq = sequenceSnap.data()!;
+      if (seq.series !== 'online' || seq.financialYear !== fy) throw new HttpsError('failed-precondition', 'The online invoice sequence metadata is inconsistent.');
+      const lastNumber = Number(seq.lastNumber ?? 0);
+      if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new HttpsError('failed-precondition', 'The online invoice sequence is invalid.');
+      const nextNumber = lastNumber + 1;
+      const invoiceNo = prefix + fy + '/' + String(nextNumber).padStart(6, '0');
+
+      const posData = new Map<string, DocumentData>();
+      const invData = new Map<string, DocumentData>();
+      for (let i = 0; i < batchIds.length; i++) {
+        const posSnap = stockSnaps[i];
+        const invSnap = stockSnaps[batchIds.length + i];
+        if (posSnap.exists && invSnap.exists) {
+          posData.set(batchIds[i], posSnap.data()!);
+          invData.set(batchIds[i], invSnap.data()!);
+        }
+      }
+      const allocations: Array<{batchId:string; productId:string; productName:string; sku:string; batchNo:string; quantity:number; current:number}> = [];
+      const saleItems: any[] = [];
+      let subtotal = 0;
+      let taxableValue = 0, cgst = 0, sgst = 0, igst = 0, totalTax = 0;
+      const placeCode = stateCode(String(current.deliveryState ?? ''));
+      const intraState = placeCode === sellerStateCode;
+      for (const item of current.items as any[]) {
+        const productId = String(item.productId);
+        const product = productData.get(productId)!;
+        const quantity = Number(item.quantity);
+        const unitPrice = Number(item.unitPrice);
+        if (!Number.isInteger(quantity) || quantity < 1 || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+          throw new HttpsError('failed-precondition', 'An order line has invalid quantity or price.');
+        }
+        const gross = Math.round(quantity * unitPrice * 100) / 100;
+        if (Math.abs(gross - Number(item.lineTotal ?? gross)) > 0.02) throw new HttpsError('failed-precondition', 'Order line totals do not match. Contact support.');
+        subtotal += gross;
+        const rate = Math.max(0, Number(product.gstRate ?? 0));
+        const taxable = Math.round((rate > 0 ? gross / (1 + rate / 100) : gross) * 100) / 100;
+        const tax = Math.round((gross - taxable) * 100) / 100;
+        const lineCgst = rate > 0 && intraState ? Math.round(tax / 2 * 100) / 100 : 0;
+        const lineSgst = rate > 0 && intraState ? Math.round((tax - lineCgst) * 100) / 100 : 0;
+        const lineIgst = rate > 0 && !intraState ? tax : 0;
+        taxableValue += taxable; cgst += lineCgst; sgst += lineSgst; igst += lineIgst; totalTax += tax;
+        saleItems.push({
+          productId, sku: String(product.sku ?? item.sku ?? ''), productName: String(product.name ?? item.name ?? ''),
+          category: String(product.category ?? ''), subcategory: String(product.subcategory ?? ''),
+          hsn: String(product.hsn ?? ''), unit: String(product.unit ?? 'pcs'), quantity,
+          stockQuantity: quantity, saleUnit: 'pack', piecesPerPack: null,
+          masterUnitPrice: unitPrice, unitPrice, isFree: false, lineType: 'sale',
+          lineTotal: gross, gstRate: rate,
+          costSnapshot: { unitCost: Number(product.purchaseCost ?? 0), lineCost: Math.round(quantity * Number(product.purchaseCost ?? 0) * 100) / 100, source: 'product_master_at_sale' },
+          gstSnapshot: { calculation: 'inclusive', placeOfSupplyStateCode: placeCode, taxType: rate <= 0 ? 'none' : intraState ? 'cgst_sgst' : 'igst', taxableValue: taxable, cgst: lineCgst, sgst: lineSgst, igst: lineIgst, totalTax: tax, grossValue: gross }
+        });
+        let needed = quantity;
+        const candidates = batchIds.map(id => ({id, pos:posData.get(id), inv:invData.get(id)}))
+          .filter(b => b.pos && b.inv && String(b.pos.productId ?? '') === productId &&
+            Number(b.pos.remainingQty ?? 0) > 0 && String(b.pos.status ?? 'active') !== 'expired' &&
+            (!String(b.pos.expiryDate ?? '') || String(b.pos.expiryDate) >= date))
+          .sort((a,b) => String(a.pos!.expiryDate || '9999-12-31').localeCompare(String(b.pos!.expiryDate || '9999-12-31')) ||
+            String(a.pos!.receivedDate || '').localeCompare(String(b.pos!.receivedDate || '')));
+        const available = candidates.reduce((sum,b) => sum + Math.min(Number(b.pos!.remainingQty ?? 0), Number(b.inv!.remainingQty ?? 0)), 0);
+        if (available < needed) throw new HttpsError('failed-precondition', String(product.name ?? item.name) + ': insufficient available stock. Available ' + available + ', required ' + needed + '.');
+        for (const batch of candidates) {
+          if (needed <= 0) break;
+          const currentQty = Number(batch.pos!.remainingQty ?? 0);
+          if (Math.abs(currentQty - Number(batch.inv!.remainingQty ?? 0)) > 0.0000001) throw new HttpsError('failed-precondition', 'POS and inventory balances disagree for batch ' + batch.id + '. Reconcile stock before accepting.');
+          const take = Math.min(currentQty, needed);
+          if (take > 0) {
+            allocations.push({batchId:batch.id, productId, productName:String(product.name ?? item.name), sku:String(product.sku ?? item.sku ?? ''), batchNo:String(batch.pos!.batchNo ?? ''), quantity:take, current:currentQty});
+            needed -= take;
+          }
+        }
+      }
+      const verifiedTotal = Math.round(subtotal * 100) / 100;
+      if (Math.abs(verifiedTotal - Number(current.total ?? 0)) > 0.02 ||
+          current.payment?.status !== 'captured' || !current.payment?.paymentId) {
+        throw new HttpsError('failed-precondition', 'The captured payment and order total do not reconcile.');
+      }
+      const customer = customerSnap.data()!;
+      const customerState = String(current.deliveryState ?? '');
+      const shippingAddress = String(current.deliveryAddressLine ?? current.deliveryAddress ?? '');
+      tx.update(sequenceRef, {lastNumber:nextNumber,lastInvoiceNo:invoiceNo,lastSaleId:saleRef.id,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      tx.create(saleRef, {
+        invoiceNo, invoiceSequenceId:sequenceId, invoiceSequenceNumber:nextNumber,
+        channel:'online', transactionChannel:'online', status:'completed', paymentMode:String(current.payment?.method ?? 'UPI').toUpperCase(),
+        paymentStatus:'paid', paidAmount:verifiedTotal, balanceDue:0, dueDate:'',
+        customerId:String(current.customerId), customerType:'online',
+        customerName:String(current.deliveryName ?? current.customerName ?? customer.name ?? ''),
+        customerMobile:String(current.customerMobile ?? customer.mobile ?? ''),
+        customerAlternateMobile:String(customer.alternateMobile ?? ''),
+        customerGstin:String(customer.gstin ?? ''),
+        customerAddress:[shippingAddress,current.deliveryCity,customerState,current.deliveryPincode].filter(Boolean).join(', '),
+        customerState, customerStateCode:placeCode,
+        shippingAddress, shippingCity:String(current.deliveryCity ?? ''), shippingState:customerState,
+        shippingPincode:String(current.deliveryPincode ?? ''), shippingPostOffice:String(customer.postOffice ?? ''),
+        items:saleItems, subtotal:verifiedTotal, total:verifiedTotal, currency:'INR',
+        gstSnapshot:{version:1,calculation:'inclusive',sellerStateCode,placeOfSupplyStateCode:placeCode,taxType:igst>0?'igst':cgst>0||sgst>0?'cgst_sgst':'none',taxableValue,cgst,sgst,igst,totalTax,grossValue:verifiedTotal,capturedAt:FieldValue.serverTimestamp()},
+        saleDate:date, invoiceIssueDate:date, invoiceIssuedAt:FieldValue.serverTimestamp(),
+        createdAt:FieldValue.serverTimestamp(),createdBy:uid,source:'customer_store_order',
+        sourceOrderId:orderId,sourcePaymentId:String(current.payment.paymentId)
+      });
+      allocations.forEach((allocation,index) => {
+        const next = Math.max(0,Math.round((allocation.current-allocation.quantity)*100000000)/100000000);
+        const movementRef = movementRefs.get(allocation.batchId)!;
+        tx.update(db.collection('inventoryBatches').doc(allocation.batchId), {remainingQty:next,status:next<=0?'depleted':'active',lastMovementId:movementRef.id,lastSaleId:saleRef.id,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+        tx.update(db.collection('posStockBatches').doc(allocation.batchId), {remainingQty:next,status:next<=0?'depleted':'active',lastMovementId:movementRef.id,lastSaleId:saleRef.id,updatedAt:FieldValue.serverTimestamp()});
+        tx.create(movementRef, {type:'sales_out',channel:'online',batchId:allocation.batchId,productId:allocation.productId,productName:allocation.productName,sku:allocation.sku,batchNo:allocation.batchNo,quantity:allocation.quantity,movementDate:date,referenceNo:invoiceNo,sourceType:'pos_sale',sourceId:saleRef.id,sourceDocumentNo:invoiceNo,note:'Online customer order accepted',createdAt:FieldValue.serverTimestamp(),createdBy:uid});
+      });
+      tx.update(customerRef, {lastPurchaseAt:FieldValue.serverTimestamp(),lastPurchaseChannel:'online',lastInvoiceNo:invoiceNo,totalOrders:Number(customer.totalOrders ?? 0)+1,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      tx.update(orderRef, {status:'accepted',invoiceNo,saleId:saleRef.id,acceptedAt:FieldValue.serverTimestamp(),acceptedBy:uid,staffNote:typeof request.data?.staffNote==='string'?request.data.staffNote.trim().slice(0,500):String(current.staffNote ?? ''),updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      const historyRef = orderRef.collection('statusHistory').doc();
+      tx.create(historyRef,{orderId,orderType:'paid_online_order',previousStatus:'paid_pending_stock_check',status:'accepted',invoiceNo,actorUid:uid,actorRole:role,createdAt:FieldValue.serverTimestamp()});
+    });
+    const finalSnap = await orderRef.get();
+    const finalData = finalSnap.data()!;
+    return {accepted:true,orderId,saleId:String(finalData.saleId ?? saleRef.id),invoiceNo:String(finalData.invoiceNo ?? ''),alreadyAccepted:finalData.status==='accepted' && finalData.acceptedBy!==uid};
+  }
+);

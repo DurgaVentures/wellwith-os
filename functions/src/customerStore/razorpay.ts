@@ -148,7 +148,7 @@ export const createCustomerCheckoutOrder = onCall(
       if (!snap.exists || p?.status !== 'active' || !Number.isFinite(unitPrice) || unitPrice <= 0) {
         throw new HttpsError('failed-precondition', 'A product is unavailable for online purchase.');
       }
-      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice };
+      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), hsn: String(p?.hsn ?? ''), gstRate: Math.max(0, Number(p?.gstRate ?? 0)), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice };
     });
     const amount = items.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0);
     if (!Number.isSafeInteger(amount) || amount < 100 || amount > 100000000) throw new HttpsError('failed-precondition', 'Order total is outside the supported payment range.');
