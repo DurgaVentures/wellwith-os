@@ -348,7 +348,7 @@ export const getCustomerStoreData = onCall(
     const onlineOrders = onlineOrdersSnap.docs.map(doc => {
       const order = doc.data();
       return {
-        id: doc.id, total: Number(order.total ?? 0),
+        id: doc.id, invoiceNo: String(order.invoiceNo ?? ''), total: Number(order.total ?? 0),
         status: String(order.status ?? 'payment_pending'),
         paymentStatus: String(order.payment?.status ?? 'created'),
         createdAt: order.createdAt?.toDate?.()?.toISOString?.() ?? '',
