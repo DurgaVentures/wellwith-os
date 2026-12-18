@@ -23,28 +23,35 @@ export const syncCustomerOrderDispatchStatus = onDocumentWritten(
   async event => {
     const after = event.data?.after;
     if (!after?.exists) return;
-    const dispatch = after.data();
-    const saleId = String(dispatch.saleId ?? event.params.saleId ?? '');
+    const eventDispatch = after.data();
+    const saleId = String(eventDispatch.saleId ?? event.params.saleId ?? '');
     if (!saleId) return;
 
     const db = getFirestore();
     const saleSnap = await db.collection('sales').doc(saleId).get();
     if (!saleSnap.exists || saleSnap.data()?.source !== 'customer_store_order') return;
-    const orderId = String(saleSnap.data()?.sourceOrderId ?? dispatch.sourceOrderId ?? '');
+    const orderId = String(saleSnap.data()?.sourceOrderId ?? eventDispatch.sourceOrderId ?? '');
     if (!orderId) return;
 
-    const status = CUSTOMER_STATUS[String(dispatch.status ?? '')];
-    if (!status) return;
     const orderRef = db.collection('customerStoreOrders').doc(orderId);
+    const dispatchRef = db.collection('dispatchOrders').doc(saleId);
     await db.runTransaction(async tx => {
-      const orderSnap = await tx.get(orderRef);
-      if (!orderSnap.exists) return;
+      // Re-read the latest dispatch document so delayed/retried trigger events
+      // cannot roll the customer-facing status back to an older state.
+      const [latestDispatchSnap, orderSnap] = await Promise.all([
+        tx.get(dispatchRef),
+        tx.get(orderRef)
+      ]);
+      if (!latestDispatchSnap.exists || !orderSnap.exists) return;
+      const latestDispatch = latestDispatchSnap.data()!;
+      const status = CUSTOMER_STATUS[String(latestDispatch.status ?? '')];
+      if (!status) return;
       const current = orderSnap.data()!;
       const patch: Record<string, unknown> = {
-        dispatchStatus: String(dispatch.status),
+        dispatchStatus: String(latestDispatch.status),
         fulfilmentStatus: status,
-        courier: String(dispatch.courier ?? ''),
-        trackingNumber: String(dispatch.trackingNumber ?? ''),
+        courier: String(latestDispatch.courier ?? ''),
+        trackingNumber: String(latestDispatch.trackingNumber ?? ''),
         dispatchUpdatedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
       };
