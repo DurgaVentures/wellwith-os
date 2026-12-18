@@ -46,6 +46,13 @@
   let toDate = $state('');
   let selectedSale = $state<Sale | null>(null);
   let showDetails = $state(false);
+  let canManageCustomerProfiles = $state(false);
+  let showCustomerProfileEditor = $state(false);
+  let customerProfileName = $state('');
+  let customerProfileMobile = $state('');
+  let savingCustomerProfile = $state(false);
+  let customerProfileError = $state('');
+  let customerProfileNotice = $state('');
   let showMobileFilters = $state(false);
   let canEditInvoices = $state(false);
   let canDeleteInvoices = $state(false);
@@ -309,6 +316,7 @@
       authorized = true;
       const role = String(profile.data().role ?? '').trim().toLowerCase();
       canEditInvoices = ['super_admin', 'owner', 'manager', 'cashier'].includes(role);
+      canManageCustomerProfiles = ['super_admin', 'owner', 'manager'].includes(role);
       canDeleteInvoices = role === 'super_admin';
       const [snapshot, invoiceConfig] = await Promise.all([
         Promise.race([
@@ -334,7 +342,7 @@
         return {
           id: d.id, invoiceNo: String(v.invoiceNo ?? d.id), channel: String(v.channel ?? 'store'),
           status: String(v.status ?? 'unknown'), paymentMode: String(v.paymentMode ?? '—'),
-          customerName: String(v.customerName ?? ''), customerMobile: String(v.customerMobile ?? ''), customerAddress: String(v.customerAddress ?? ''), customerState: String(v.customerState ?? ''), customerStateCode: String(v.customerStateCode ?? ''), customerGstin: String(v.customerGstin ?? ''),
+          customerName: String(v.customerName ?? ''), customerMobile: String(v.customerMobile ?? ''), customerId: String(v.customerId ?? ''), customerAddress: String(v.customerAddress ?? ''), customerState: String(v.customerState ?? ''), customerStateCode: String(v.customerStateCode ?? ''), customerGstin: String(v.customerGstin ?? ''),
           items, subtotal: Number(v.subtotal ?? 0), total: Number(v.total ?? v.subtotal ?? 0),
           currency: String(v.currency ?? 'INR'), saleDate: String(v.saleDate ?? ''),
           createdAt: v.createdAt, createdBy: String(v.createdBy ?? ''),
@@ -521,7 +529,53 @@
     error = '';
   }
 
-  function openDetails(sale: Sale) { selectedSale = sale; billWhatsappMobile = normalizeIndianMobile(sale.customerMobile || ''); showDetails = true; }
+  function openDetails(sale: Sale) { selectedSale = sale; billWhatsappMobile = normalizeIndianMobile(sale.customerMobile || ''); customerProfileNotice = ''; customerProfileError = ''; showDetails = true; }
+  function openCustomerProfileEditor() {
+    if (!selectedSale || !canManageCustomerProfiles) return;
+    customerProfileName = selectedSale.customerName || '';
+    customerProfileMobile = selectedSale.customerMobile || '';
+    customerProfileError = ''; customerProfileNotice = '';
+    showCustomerProfileEditor = true;
+  }
+  function closeCustomerProfileEditor() { if (!savingCustomerProfile) { showCustomerProfileEditor = false; customerProfileError = ''; } }
+  async function saveCustomerProfile() {
+    const sale = selectedSale;
+    if (!sale || !db || !auth?.currentUser || !canManageCustomerProfiles || savingCustomerProfile) return;
+    const name = customerProfileName.trim();
+    const mobile = normalizeIndianMobile(customerProfileMobile);
+    customerProfileError = ''; customerProfileNotice = '';
+    if (!name) { customerProfileError = 'Enter the customer name.'; return; }
+    if (mobile.length !== 10) { customerProfileError = 'Enter a valid 10-digit Indian mobile number.'; return; }
+    savingCustomerProfile = true;
+    try {
+      const firestore = db, uid = auth.currentUser.uid;
+      const oldMobile = normalizeIndianMobile(sale.customerMobile);
+      const customerId = String(sale.customerId ?? '').trim();
+      const customerRef = doc(firestore, 'customers', customerId || ('mobile_' + oldMobile));
+      const duplicateSnap = await getDocs(query(collection(firestore, 'customers'), where('mobileNormalized', '==', mobile), limit(5)));
+      if (duplicateSnap.docs.some(d => d.id !== customerRef.id)) throw new Error('This mobile number already belongs to another customer. Open that customer record instead.');
+      const auditRef = doc(collection(firestore, 'customerProfileEditHistory'));
+      await runTransaction(firestore, async tx => {
+        const [customerSnap, auditSnap] = await Promise.all([tx.get(customerRef), tx.get(auditRef)]);
+        if (!customerSnap.exists()) throw new Error('Customer Master record not found. Sync or create the customer record before editing this profile.');
+        if (auditSnap.exists()) throw new Error('Unable to create a unique customer profile audit. Retry.');
+        const current = customerSnap.data();
+        const currentMobile = normalizeIndianMobile(String(current.mobileNormalized ?? current.mobile ?? ''));
+        if (oldMobile && currentMobile && currentMobile !== oldMobile) throw new Error('The customer mobile number changed in another session. Refresh the Sales Register and retry.');
+        tx.update(customerRef, { name, mobile: customerProfileMobile.trim(), mobileNormalized: mobile, updatedAt: serverTimestamp(), updatedBy: uid });
+        tx.set(auditRef, {
+          customerId: customerRef.id, invoiceNo: sale.invoiceNo, saleId: sale.id,
+          before: { name: String(current.name ?? ''), mobile: String(current.mobile ?? ''), mobileNormalized: currentMobile || oldMobile },
+          after: { name, mobile: customerProfileMobile.trim(), mobileNormalized: mobile },
+          createdAt: serverTimestamp(), createdBy: uid
+        });
+      });
+      customerProfileNotice = 'Customer Master updated. This invoice remains unchanged as an historical invoice snapshot.';
+      showCustomerProfileEditor = false;
+    } catch (e) {
+      customerProfileError = e instanceof Error ? e.message : 'Unable to update the customer profile.';
+    } finally { savingCustomerProfile = false; }
+  }
   function closeDetails() { showDetails = false; selectedSale = null; }
   function beginEditInvoice() { if (!selectedSale || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
   function openPermanentDelete() { if (!selectedSale || !canDeleteInvoices) return; deleteReason = ''; deleteError = ''; showDeleteConfirm = true; }
@@ -763,8 +817,9 @@
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
     <dialog class="sr-drawer" open aria-label="Sale details">
       <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button" onclick={closeDetails}>Close</button></div>
-      <div class="sale-detail-summary"><div><span>Customer</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Invoice status</span><strong class="sale-status">{selectedSale.status}</strong></div><div><span>Mobile</span><strong>{selectedSale.customerMobile || 'Not provided'}</strong></div><div><span>Sales channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Payment mode</span><strong>{selectedSale.paymentMode}</strong></div></div>
-      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>View Bill ↗</button>{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>
+      <div class="sale-detail-summary"><div><span>Customer (invoice snapshot)</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Invoice status</span><strong class="sale-status">{selectedSale.status}</strong></div><div><span>Mobile</span><strong>{selectedSale.customerMobile || 'Not provided'}</strong></div><div><span>Sales channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Payment mode</span><strong>{selectedSale.paymentMode}</strong></div></div>
+      {#if customerProfileNotice}<div class="sr-message success">{customerProfileNotice}</div>{/if}
+      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>View Bill ↗</button>{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor}>✎ Edit Customer Details</button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
         <section class="terminal-detail" aria-label="Card terminal payment details">
           <div class="terminal-detail-head"><div><p class="eyebrow">CARD PAYMENT TRACE</p><h3>Terminal details</h3></div><span class="terminal-status">{selectedSale.paymentTerminal?.integrationStatus === 'manual_terminal_confirmation' ? 'Manual terminal confirmation' : selectedSale.paymentTerminal ? 'Recorded' : 'No terminal details'}</span></div>
@@ -789,6 +844,19 @@
       </tbody></table></div>
       <div class="drawer-total"><span>Total</span><strong>{money(selectedSale.total)}</strong></div>
       <p class="drawer-note">Permanent deletion is restricted to unpaid Credit/COD invoices with fully traceable stock movements and no linked payment, return, credit-note, CRM or dispatch records. The invoice number is never reused.</p>
+    </dialog>
+  </div>
+{/if}
+
+{#if showCustomerProfileEditor && selectedSale}
+  <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeCustomerProfileEditor(); }}>
+    <dialog class="sr-drawer sr-delete-dialog" open aria-label="Edit customer master profile">
+      <div class="drawer-head"><div><p class="eyebrow">CUSTOMER MASTER</p><h2>Edit Customer Details</h2></div><button class="close-button" onclick={closeCustomerProfileEditor} disabled={savingCustomerProfile}>Close</button></div>
+      <p class="muted">Changes update the central customer profile used by CRM and future transactions. The existing invoice and its issued bill details will not be rewritten.</p>
+      <label class="delete-reason-label">Customer name<input bind:value={customerProfileName} maxlength="120" autocomplete="name" /></label>
+      <label class="delete-reason-label">Mobile number<input bind:value={customerProfileMobile} inputmode="numeric" maxlength="10" autocomplete="tel" /></label>
+      {#if customerProfileError}<div class="sr-message error">{customerProfileError}</div>{/if}
+      <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeCustomerProfileEditor} disabled={savingCustomerProfile}>Cancel</button><button class="invoice-edit-button" onclick={saveCustomerProfile} disabled={savingCustomerProfile}>{savingCustomerProfile ? 'Saving…' : 'Save Customer Profile'}</button></div>
     </dialog>
   </div>
 {/if}
