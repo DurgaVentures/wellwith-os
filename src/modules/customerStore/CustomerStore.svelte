@@ -7,7 +7,7 @@
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
-  type OnlineOrder = { id:string; invoiceNo?:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{productId:string;name:string;quantity:number;unitPrice?:number;lineTotal:number}[] };
+  type OnlineOrder = { id:string; invoiceNo?:string; total:number; status:string; paymentStatus:string; courier?:string; trackingNumber?:string; dispatchStatus?:string; createdAt:string; items:{productId:string;name:string;quantity:number;unitPrice?:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
   type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayCheckout;
   const getRazorpay = () => (window as Window & { Razorpay?: RazorpayConstructor }).Razorpay;
@@ -190,6 +190,7 @@
     {status:'ready_to_pack',label:'Preparing order'},
     {status:'packed',label:'Packed'},
     {status:'dispatched',label:'Dispatched'},
+    {status:'in_transit',label:'In transit'},
     {status:'delivered',label:'Delivered'}
   ];
   function orderStageIndex(status:string) {
@@ -383,8 +384,11 @@
         {#each onlineOrders as o}
           <article class="customer-order"><div class="order-top"><div><strong>{o.invoiceNo||'Order #'+o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleString('en-IN'):'Date unavailable'} · Invoice</small></div><b>{fmt(o.total)}</b></div>
             <div class="history-meta"><span class="channel-badge">Online</span></div>
-            <span class:order-status-rejected={o.status==='rejected'} class="order-status">{o.status==='paid_pending_stock_check'?'Payment received · Awaiting stock check':o.status==='accepted'?'Stock verified · Order accepted':o.status==='contact_customer'?'WELLWITH will contact you':o.status==='ready_to_pack'?'Preparing your order':o.status==='packed'?'Packed':o.status==='dispatched'?'Dispatched':o.status==='delivered'?'Delivered':o.status==='rejected'?'Order rejected':'Payment pending'}</span>
-            {#if o.status!=='rejected' && o.status!=='payment_pending'}
+            <span class:order-status-rejected={['rejected','returned','cancelled'].includes(o.status)} class="order-status">{o.status==='paid_pending_stock_check'?'Payment received · Awaiting stock check':o.status==='accepted'?'Stock verified · Order accepted':o.status==='contact_customer'?'WELLWITH will contact you':o.status==='ready_to_pack'?'Preparing your order':o.status==='packed'?'Packed':o.status==='dispatched'?'Dispatched':o.status==='in_transit'?'In transit':o.status==='delivered'?'Delivered':o.status==='returned'?'Returned to sender':o.status==='cancelled'?'Order cancelled':o.status==='rejected'?'Order rejected':'Payment pending'}</span>
+            {#if o.courier || o.trackingNumber}
+              <div class="history-meta"><span>{o.courier||'Courier pending'}</span>{#if o.trackingNumber}<strong>Tracking: {o.trackingNumber}</strong>{/if}</div>
+            {/if}
+            {#if !['rejected','returned','cancelled'].includes(o.status) && o.status!=='payment_pending'}
               <div class="order-timeline" aria-label="Order progress">
                 {#each orderStages as stage,i}
                   <div class:completed={i<=orderStageIndex(o.status)} class:current={i===orderStageIndex(o.status)} class="timeline-step"><span class="timeline-dot">{i<orderStageIndex(o.status)?'✓':i===orderStageIndex(o.status)?'•':''}</span><small>{stage.label}</small></div>
