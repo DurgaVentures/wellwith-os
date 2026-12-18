@@ -652,6 +652,10 @@ service cloud.firestore {
         let posSourceAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.sourceBatchId)).data;
         let posDestinationAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.destinationBatchId)).data;
         return destinationAfter.sourceTransferId == transferId
+          && sourceBefore.get('exhibitionId', '') == request.resource.data.get('fromExhibitionId', '')
+          && sourceAfter.get('exhibitionId', '') == sourceBefore.get('exhibitionId', '')
+          && destinationAfter.get('exhibitionId', '') == request.resource.data.get('toExhibitionId', '')
+          && destinationAfter.get('exhibitionName', '') == request.resource.data.get('toExhibitionName', '')
           && destinationAfter.remainingQty == request.resource.data.quantity
           && sourceMovement.type == 'warehouse_transfer_out'
           && sourceMovement.batchId == request.resource.data.sourceBatchId
@@ -662,7 +666,9 @@ service cloud.firestore {
           && sourceAfter.remainingQty == sourceBefore.remainingQty - request.resource.data.quantity
           && posSourceAfter.remainingQty == sourceAfter.remainingQty
           && posDestinationAfter.remainingQty == request.resource.data.quantity
-          && posDestinationAfter.warehouseType == request.resource.data.toWarehouse;
+          && posDestinationAfter.warehouseType == request.resource.data.toWarehouse
+          && posDestinationAfter.get('exhibitionId', '') == request.resource.data.toExhibitionId
+          && posDestinationAfter.get('exhibitionName', '') == request.resource.data.toExhibitionName;
       }
       allow read: if isInventoryLeadership();
       allow create: if isInventoryLeadership()
@@ -674,7 +680,13 @@ service cloud.firestore {
         && request.resource.data.destinationBatchId is string
         && request.resource.data.fromWarehouse in ['store','exhibition','online']
         && request.resource.data.toWarehouse in ['store','exhibition','online']
-        && request.resource.data.fromWarehouse != request.resource.data.toWarehouse
+        && (request.resource.data.fromWarehouse != request.resource.data.toWarehouse
+          || (request.resource.data.fromWarehouse == 'exhibition'
+            && request.resource.data.toWarehouse == 'exhibition'
+            && request.resource.data.fromExhibitionId is string
+            && request.resource.data.fromExhibitionId != request.resource.data.toExhibitionId
+            && request.resource.data.toExhibitionId is string
+            && request.resource.data.toExhibitionId.size() > 0))
         && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId))
         && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId))
         && validWarehouseTransferProjection();

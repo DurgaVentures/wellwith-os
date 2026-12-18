@@ -1859,6 +1859,7 @@ authorized = true;
     if (channel === 'exhibition') {
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
+      if (!activeExhibition.id) { error = 'This exhibition must be created in Exhibition Desk before billing. Allocate stock to that event in Inventory first.'; return; }
       // Anonymous walk-in exhibition sales are valid; CRM follow-up is only for identified customers.
       if (!resolveStateCode(activeExhibition.state)) { error = 'The configured exhibition state is not recognised for GST place-of-supply. Correct it in Settings before billing.'; return; }
     }
@@ -2004,7 +2005,7 @@ authorized = true;
               ref: snapshot.ref,
               data: snapshot.data() as Record<string, unknown>
             }))
-            .filter(b => Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today))
+            .filter(b => Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today) && (channel !== 'exhibition' || (String(b.data.warehouseType ?? b.data.warehouseId ?? '') === 'exhibition' && String(b.data.exhibitionId ?? '') === String(activeExhibition?.id ?? ''))))
             .sort((a,b) => String(a.data.expiryDate || '9999-12-31').localeCompare(String(b.data.expiryDate || '9999-12-31')) || String(a.data.receivedDate || '').localeCompare(String(b.data.receivedDate || '')));
           candidatesByProduct.set(row.product.id, eligible);
         }
