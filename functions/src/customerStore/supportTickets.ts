@@ -46,7 +46,7 @@ function cleanText(value: unknown, label: string, min: number, max: number): str
 function ticketView(id: string, data: FirebaseFirestore.DocumentData) {
   return {
     id, ticketNumber: String(data.ticketNumber ?? id), customerId: String(data.customerId ?? ''),
-    customerName: String(data.customerName ?? ''), customerMobile: String(data.customerMobile ?? ''),
+    customerName: String(data.customerName ?? ''), customerMobile: (() => { const digits = String(data.customerMobile ?? '').replace(/\\D/g, ''); return digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits; })(),
     category: String(data.category ?? 'Other'), subject: String(data.subject ?? ''),
     status: String(data.status ?? 'open'), createdAt: data.createdAt?.toDate?.()?.toISOString?.() ?? '',
     updatedAt: data.updatedAt?.toDate?.()?.toISOString?.() ?? ''
