@@ -1,5 +1,6 @@
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import * as logger from 'firebase-functions/logger';
 import { callableCors } from '../config/cors.js';
 
 const REGION = 'asia-south1';
@@ -12,16 +13,17 @@ const CATEGORIES = new Set(['Order & delivery', 'Payment & refund', 'Product enq
 async function requireCustomer(request: any): Promise<string> {
   const claims = request.auth?.token as Record<string, unknown> | undefined;
   if (!request.auth?.uid || claims?.[CUSTOMER_CLAIM] !== true || typeof claims.customerId !== 'string') {
-    throw new HttpsError('permission-denied', 'Sign in to your WELLWITH customer account to continue.');
+    throw new HttpsError('permission-denied', 'A customer store session is required.');
   }
-  const db = getFirestore();
-  const [credential, customer] = await Promise.all([
-    db.collection('customerStoreCredentials').doc(claims.customerId).get(),
-    db.collection('customers').doc(claims.customerId).get()
-  ]);
-  if (!credential.exists || credential.data()?.enabled !== true || credential.data()?.mustChangePin === true ||
-      !customer.exists || customer.data()?.status === 'inactive') {
-    throw new HttpsError('permission-denied', 'Your customer account is not active. Contact WELLWITH support.');
+  // Match the established customer-store authorization path exactly. The login
+  // flow already validates the customer record; ticket access is gated by the
+  // enabled credential and completed PIN setup.
+  const credential = await getFirestore().collection('customerStoreCredentials').doc(claims.customerId).get();
+  if (!credential.exists || credential.data()?.enabled !== true) {
+    throw new HttpsError('permission-denied', 'Customer store access is disabled.');
+  }
+  if (credential.data()?.mustChangePin === true) {
+    throw new HttpsError('failed-precondition', 'Change your temporary PIN before continuing.');
   }
   return claims.customerId;
 }
@@ -101,15 +103,30 @@ export const createCustomerSupportTicket = onCall(
 export const getCustomerSupportTickets = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   async request => {
-    const customerId = await requireCustomer(request);
-    const snap = await getFirestore().collection('customerSupportTickets')
-      .where('customerId', '==', customerId).limit(100).get();
-    const tickets = snap.docs.map(doc => ticketView(doc.id, doc.data()))
-      .sort((a,b) => b.updatedAt.localeCompare(a.updatedAt));
-    const withMessages = await Promise.all(tickets.map(async ticket => ({
-      ...ticket, messages: await ticketMessages(ticket.id)
-    })));
-    return { tickets: withMessages };
+    let stage = 'customer-auth';
+    let customerId = '';
+    try {
+      customerId = await requireCustomer(request);
+      stage = 'ticket-query';
+      const snap = await getFirestore().collection('customerSupportTickets')
+        .where('customerId', '==', customerId).limit(100).get();
+      const tickets = snap.docs.map(doc => ticketView(doc.id, doc.data()))
+        .sort((a,b) => b.updatedAt.localeCompare(a.updatedAt));
+      stage = 'ticket-messages';
+      const withMessages = await Promise.all(tickets.map(async ticket => ({
+        ...ticket, messages: await ticketMessages(ticket.id)
+      })));
+      return { tickets: withMessages };
+    } catch (error) {
+      logger.error('Customer support ticket list failed', {
+        stage, uid: request.auth?.uid ?? null,
+        customerId: customerId || null,
+        error: error instanceof Error ? error.message : String(error),
+        code: (error as {code?: string})?.code ?? null
+      });
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('internal', 'Unable to load support tickets. Please refresh and try again.');
+    }
   }
 );
 
