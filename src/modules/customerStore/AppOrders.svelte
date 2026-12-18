@@ -8,7 +8,7 @@
     total:number; deliveryAddress:string; deliveryName?:string; status:string; paymentStatus:string; paymentMethod?:string;
     invoiceNo?:string; saleId?:string; courier?:string; trackingNumber?:string; createdAt:string; staffNote:string; orderType:string;
   };
-  type Stage = 'all'|'new'|'accepted'|'ready_to_pack'|'packed'|'dispatched'|'delivered'|'rejected';
+  type Stage = 'all'|'new'|'accepted'|'ready_to_pack'|'packed'|'dispatched'|'in_transit'|'delivered'|'returned'|'cancelled'|'rejected';
   const stages: {key:Stage;label:string}[] = [
     {key:'all',label:'All orders'},{key:'new',label:'New'},{key:'accepted',label:'Accepted'},
     {key:'ready_to_pack',label:'Ready to pack'},{key:'packed',label:'Packed'},
