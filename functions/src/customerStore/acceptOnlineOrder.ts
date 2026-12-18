@@ -116,7 +116,7 @@ export const acceptPaidOnlineOrder = onCall(
       const invoiceNo = prefix + fy + '/' + String(nextNumber).padStart(6, '0');
 
       const posData = new Map<string, DocumentData>();
-      const invData = new Map<string, FirebaseFirestore.DocumentData>();
+      const invData = new Map<string, DocumentData>();
       for (let i = 0; i < batchIds.length; i++) {
         const posSnap = stockSnaps[i];
         const invSnap = stockSnaps[batchIds.length + i];
