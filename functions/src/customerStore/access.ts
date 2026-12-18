@@ -351,6 +351,9 @@ export const getCustomerStoreData = onCall(
         id: doc.id, invoiceNo: String(order.invoiceNo ?? ''), total: Number(order.total ?? 0),
         status: String(order.status ?? 'payment_pending'),
         paymentStatus: String(order.payment?.status ?? 'created'),
+        courier: String(order.courier ?? ''),
+        trackingNumber: String(order.trackingNumber ?? ''),
+        dispatchStatus: String(order.dispatchStatus ?? ''),
         createdAt: order.createdAt?.toDate?.()?.toISOString?.() ?? '',
         items: Array.isArray(order.items) ? order.items.slice(0, 30).map((item: any) => ({
           productId: String(item.productId ?? ''), name: String(item.name ?? ''),
@@ -597,9 +600,10 @@ export const manageCustomerReorderQueue = onCall(
       const reorderRef = db.collection('customerReorderOrders').doc(orderId);
       const storeOrderRef = db.collection('customerStoreOrders').doc(orderId);
       const updated = await db.runTransaction(async tx => {
-        const [reorderSnap, storeOrderSnap] = await Promise.all([
+        const [reorderSnap, storeOrderSnap, dispatchSnap] = await Promise.all([
           tx.get(reorderRef),
-          tx.get(storeOrderRef)
+          tx.get(storeOrderRef),
+          tx.get(db.collection('dispatchOrders').doc('online_' + orderId))
         ]);
         const isReorder = reorderSnap.exists && reorderSnap.data()?.channel === 'customer_reorder_store';
         const paidStoreOrder = storeOrderSnap.data();
@@ -632,6 +636,17 @@ export const manageCustomerReorderQueue = onCall(
           reviewedAt: FieldValue.serverTimestamp(), reviewedBy: uid,
           updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
         });
+        if (isPaidStoreOrder && ['packed','dispatched','delivered'].includes(String(status))) {
+          if (!dispatchSnap.exists) {
+            throw new HttpsError('failed-precondition', 'The accepted order has no Fulfilment record. Refresh the order and resolve dispatch setup before advancing it.');
+          }
+          const dispatchStatus = String(status);
+          tx.update(dispatchSnap.ref, {
+            status: dispatchStatus,
+            ...(dispatchStatus === 'dispatched' ? { dispatchedFromAppOrders: true } : {}),
+            updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
+          });
+        }
         tx.create(historyRef, {
           orderId,
           orderType: isPaidStoreOrder ? 'paid_online_order' : 'reorder_request',
