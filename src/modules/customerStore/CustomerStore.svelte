@@ -6,7 +6,7 @@
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
-  type OnlineOrder = { id:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{productId:string;name:string;quantity:number;lineTotal:number}[] };
+  type OnlineOrder = { id:string; invoiceNo?:string; total:number; status:string; paymentStatus:string; createdAt:string; items:{productId:string;name:string;quantity:number;unitPrice?:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
   type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayCheckout;
   const getRazorpay = () => (window as Window & { Razorpay?: RazorpayConstructor }).Razorpay;
@@ -358,7 +358,8 @@
     {:else}
       <section class="orders-list">
         {#each onlineOrders as o}
-          <article class="customer-order"><div class="order-top"><div><strong>Order #{o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleString('en-IN'):'Date unavailable'}</small></div><b>{fmt(o.total)}</b></div>
+          <article class="customer-order"><div class="order-top"><div><strong>{o.invoiceNo||'Order #'+o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleString('en-IN'):'Date unavailable'} · Invoice</small></div><b>{fmt(o.total)}</b></div>
+            <div class="history-meta"><span class="channel-badge">Online</span></div>
             <span class:order-status-rejected={o.status==='rejected'} class="order-status">{o.status==='paid_pending_stock_check'?'Payment received · Awaiting stock check':o.status==='accepted'?'Stock verified · Order accepted':o.status==='contact_customer'?'WELLWITH will contact you':o.status==='ready_to_pack'?'Preparing your order':o.status==='packed'?'Packed':o.status==='dispatched'?'Dispatched':o.status==='delivered'?'Delivered':o.status==='rejected'?'Order rejected':'Payment pending'}</span>
             {#if o.status!=='rejected' && o.status!=='payment_pending'}
               <div class="order-timeline" aria-label="Order progress">
@@ -369,7 +370,15 @@
             {:else if o.status==='rejected'}
               <p class="order-note">This order was not accepted. Please contact WELLWITH for assistance with your payment.</p>
             {/if}
-            <div class="order-items">{#each o.items as item}<div><span>{item.name} × {item.quantity}</span><b>{fmt(item.lineTotal)}</b></div>{/each}</div>
+            <button class="soft-button invoice-toggle" aria-expanded={expandedInvoice===o.id} onclick={()=>expandedInvoice=expandedInvoice===o.id?null:o.id}>{expandedInvoice===o.id?'Hide invoice details':'View invoice · '+o.items.length+' items'}</button>
+            {#if expandedInvoice===o.id}
+              <div class="invoice-details"><strong>Purchased products</strong>
+                {#each o.items as item}
+                  <div class="invoice-item"><div><b>{item.name}</b><small>{fmt(item.unitPrice??(item.quantity?item.lineTotal/item.quantity:0))} × {item.quantity}</small></div><b>{fmt(item.lineTotal)}</b></div>
+                {/each}
+                <div class="invoice-total"><span>Invoice total</span><b>{fmt(o.total)}</b></div>
+              </div>
+            {/if}
             <button class="soft-button reorder-button" onclick={()=>reorderFromOrder(o)}>Buy again</button>
           </article>
         {/each}
