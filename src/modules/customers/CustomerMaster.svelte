@@ -46,6 +46,11 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let storePinBusy = $state(false);
   let storePinMessage = $state('');
   let issuedTemporaryPin = $state('');
+  let showOnlineMobileEditor = $state(false);
+  let onlineStoreMobile = $state('');
+  let updateHistoricalInvoices = $state(false);
+  let updatingOnlineMobile = $state(false);
+  let onlineMobileMessage = $state('');
 
   const selected = $derived(customers.find(c => c.id === selectedId) ?? null);
   function segmentOf(c: Customer): CustomerSegment {
@@ -316,6 +321,28 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     } finally { storePinBusy = false; }
   }
 
+
+  async function updateOnlineStoreMobile() {
+    if (!selected || !functions || !canManageStoreAccess || updatingOnlineMobile) return;
+    const mobile = normalizedMobile(onlineStoreMobile);
+    if (mobile.length !== 10) { onlineMobileMessage = 'Enter a valid 10-digit Indian mobile number.'; return; }
+    if (mobile === normalizedMobile(selected.mobile) && !updateHistoricalInvoices) {
+      onlineMobileMessage = 'This matches the CRM number. No change was made.';
+      return;
+    }
+    updatingOnlineMobile = true; onlineMobileMessage = ''; storePinMessage = ''; error = '';
+    try {
+      const call = httpsCallable(functions, 'updateCustomerStoreMobile');
+      const result = await call({ customerId: selected.id, mobile, updateInvoices: updateHistoricalInvoices });
+      const data = result.data as { updated?: boolean; updatedInvoices?: number; mobile?: string };
+      onlineMobileMessage = 'Online Store login mobile updated to ' + (data.mobile ?? mobile) + '. ' +
+        (updateHistoricalInvoices ? (data.updatedInvoices ?? 0) + ' linked invoice(s) corrected.' : 'Existing invoices were left unchanged.');
+      showOnlineMobileEditor = false;
+    } catch (e) {
+      onlineMobileMessage = e instanceof Error ? e.message : 'Unable to update the Online Store mobile number.';
+    } finally { updatingOnlineMobile = false; }
+  }
+
   async function selectCustomer(id:string){selectedId=id;const c=customers.find(x=>x.id===id);if(c)await loadPurchases(c);else{purchases=[];linkedLeads=[];}}
   async function selectSegment(segment: CustomerSegment) {
     activeSegment = segment; searchText = '';
@@ -362,6 +389,18 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     </div>
     {#if storePinMessage}<div class="message success">{storePinMessage}</div>{/if}
     {#if issuedTemporaryPin}<div class="temporary-pin"><span>Temporary PIN — show only to the customer</span><strong>{issuedTemporaryPin}</strong></div>{/if}
+    <div class="online-mobile-tools">
+     <button class="secondary" onclick={()=>{onlineStoreMobile=selected.mobile;updateHistoricalInvoices=false;showOnlineMobileEditor=!showOnlineMobileEditor;onlineMobileMessage='';}} disabled={updatingOnlineMobile}>Change Online Store mobile</button>
+     {#if showOnlineMobileEditor}
+      <div class="online-mobile-editor">
+       <label>New Online Store login mobile<input bind:value={onlineStoreMobile} inputmode="tel" maxlength="14" placeholder="10-digit mobile number"/></label>
+       <label class="invoice-correction"><input type="checkbox" bind:checked={updateHistoricalInvoices}/> Also correct the mobile number on all existing invoices linked to this customer</label>
+       <p class="muted">The CRM mobile number stays unchanged. Invoice correction changes only the customer mobile field and writes an audit entry; invoice totals, GST, payments and stock are not changed.</p>
+       <div class="store-access-actions"><button class="secondary" onclick={()=>showOnlineMobileEditor=false}>Cancel</button><button class="primary" onclick={()=>void updateOnlineStoreMobile()} disabled={updatingOnlineMobile}>{updatingOnlineMobile?'Updating…':'Save mobile correction'}</button></div>
+      </div>
+     {/if}
+     {#if onlineMobileMessage}<div class="message success">{onlineMobileMessage}</div>{/if}
+    </div>
    </div>
    {/if}
 
@@ -554,5 +593,5 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   .detail-panel.empty-profile{display:none}
 }
 
-  .store-access{padding:12px 0 16px;border-bottom:1px solid #edf0ec}.store-access-actions{display:flex;gap:8px;flex-wrap:wrap;margin:9px 0}.temporary-pin{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;background:#f4f0df;border:1px solid #e5d9a8;border-radius:8px}.temporary-pin span{font-size:11px;color:#64572d}.temporary-pin strong{font-size:24px;letter-spacing:5px;color:#26382d}.store-access .message{margin-top:8px}
+  .online-mobile-tools{padding-top:10px}.online-mobile-editor{display:grid;gap:9px;margin-top:10px;padding:12px;border:1px solid #e3eae3;border-radius:9px;background:#fbfcfa}.online-mobile-editor label{display:grid;gap:6px;font-size:11px;color:#526056}.online-mobile-editor input:not([type=checkbox]){width:100%;box-sizing:border-box;border:1px solid #dfe6df;border-radius:7px;padding:10px;font:inherit;font-size:12px}.online-mobile-editor .invoice-correction{display:flex;align-items:flex-start;gap:8px;line-height:1.4}.online-mobile-editor .invoice-correction input{margin-top:2px}.store-access{padding:12px 0 16px;border-bottom:1px solid #edf0ec}.store-access-actions{display:flex;gap:8px;flex-wrap:wrap;margin:9px 0}.temporary-pin{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;background:#f4f0df;border:1px solid #e5d9a8;border-radius:8px}.temporary-pin span{font-size:11px;color:#64572d}.temporary-pin strong{font-size:24px;letter-spacing:5px;color:#26382d}.store-access .message{margin-top:8px}
 </style>
