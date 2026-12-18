@@ -24,6 +24,7 @@ export const syncCustomerOrderDispatchStatus = onDocumentWritten(
     const after = event.data?.after;
     if (!after?.exists) return;
     const eventDispatch = after.data();
+    if (!eventDispatch) return;
     const saleId = String(eventDispatch.saleId ?? event.params.saleId ?? '');
     if (!saleId) return;
 
