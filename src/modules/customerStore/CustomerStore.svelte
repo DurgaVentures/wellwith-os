@@ -300,6 +300,9 @@
     <p>You are not registered with WELLWITH. Please create a new customer account.</p><label>Mobile number<input value={mobile} disabled/></label><label>Your name<input bind:value={registrationName} autocomplete="name" maxlength="100" placeholder="Enter your name"/></label><label>Create 4-digit PIN<input bind:value={pin} inputmode="numeric" maxlength="4" type="password" placeholder="Choose your PIN"/></label>
     <button class="primary" onclick={registerCustomer} disabled={busy}>{busy?'Creating account…':'Create account & continue'}</button><button class="text-button" onclick={backToMobile}>Use a different mobile number</button>
    {/if}<small>Your PIN is securely stored. No SMS OTP is required.</small>
+   <nav class="login-policy-links" aria-label="Customer policies">
+    <a href="?store=1&amp;policy=privacy">Privacy</a><a href="?store=1&amp;policy=shipping">Shipping</a><a href="?store=1&amp;policy=returns">Returns &amp; Refunds</a><a href="?store=1&amp;policy=terms">Terms</a>
+   </nav>
    {#if !isAppInstalled && (canInstallApp || isIosDevice)}
     <div class="install-panel">
       <button class="install-app-button" onclick={installCustomerApp}>{canInstallApp?'＋ Install WELLWITH app':'＋ Install WELLWITH on iPhone'}</button>
@@ -423,6 +426,7 @@
         {#if pinLookupStatus}<small class="pin-status">{pinLookupStatus}</small>{/if}
         <div class="location-fields"><label>City / District<input bind:value={city} autocomplete="address-level2" placeholder="Enter city or district manually"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div>
       </div>
+      <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
       <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay securely with Razorpay'}</button>
       <small>Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
     </aside></div>
@@ -448,7 +452,12 @@
   {/if}
  {/if}
  {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={view==='shop'} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart</small></button><button class:active={view==='account'} onclick={()=>view='account'}>○<small>Account</small></button></nav>{/if}
- <footer>WELLWITH · Mangaluru <span>Questions? Contact the store.</span></footer>
+ <footer class="store-footer">
+  <div>WELLWITH · Mangaluru <span>Questions? Contact the store.</span></div>
+  <nav class="store-policy-links" aria-label="Customer policies">
+   <a href="?store=1&amp;policy=privacy">Privacy Policy</a><a href="?store=1&amp;policy=shipping">Shipping &amp; Delivery</a><a href="?store=1&amp;policy=returns">Returns, Exchange &amp; Refund</a><a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>
+  </nav>
+ </footer>
 </div>
 
 <style>
@@ -539,7 +548,14 @@
  .product-price-row{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin-top:auto}.product-price-row del{color:#8a8f83;font-size:11px}.product-price-row>strong{font-size:15px;color:#263d2b}.product-price-row>strong span{display:block;font-size:10px;color:#6d7868;font-weight:650}.product-price-row>strong small{font-size:10px;color:#7c8577}
  .quantity{display:flex;align-items:center;gap:11px;margin-top:12px;padding-top:11px;border-top:1px solid #f0f1eb}.quantity button{width:32px;height:32px;border-radius:9px;background:#edf0e7;color:#344326;font-size:20px;line-height:1}.quantity button:hover{background:#dfe6d6}.quantity b{min-width:16px;text-align:center;font-size:13px}
  .cart{position:sticky;top:16px;background:#fff;border:1px solid #dfe4d8;border-radius:16px;padding:20px;box-shadow:0 12px 30px #2634260a}.cart h2{font-size:19px;margin-bottom:4px}.cart-line{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:10px 0;border-bottom:1px solid #f0f1eb}.cart-total{display:flex;justify-content:space-between;align-items:center;padding:14px 0;font-size:13px}.cart-total strong{font-size:20px}.cart textarea{resize:vertical;min-height:96px}.cart label{margin:10px 0 14px}.cart small{margin-top:11px}.cart .primary{margin-top:2px}
- footer{display:flex;justify-content:space-between;border-top:1px solid #e4e6dc;margin-top:38px;padding-top:18px;color:#67715e;font-size:12px}footer span{color:#92988a}
+ footer{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;border-top:1px solid #e4e6dc;margin-top:38px;padding-top:18px;color:#67715e;font-size:12px}footer span{color:#92988a}
+ .store-footer>div{display:flex;gap:8px;flex-wrap:wrap}.store-policy-links,.login-policy-links{display:flex;gap:9px 16px;flex-wrap:wrap}
+ .store-policy-links a,.login-policy-links a{color:#526346;font-size:11px;font-weight:700;text-decoration:underline;text-underline-offset:3px}
+ .login-policy-links{justify-content:center;margin-top:18px;padding-top:15px;border-top:1px solid #edf0e8}
+ .login-policy-links a{font-size:10px}
+ .checkout-legal-note{font-size:11px;line-height:1.6;margin:14px 0;color:#788071}
+ .checkout-legal-note a{color:#344326;font-weight:750;text-decoration:underline;text-underline-offset:2px}
+ @media(max-width:480px){.store-footer>div{display:block}.store-footer>div span{display:block;margin-top:5px}.store-policy-links{gap:8px 12px}}
  @media(max-width:1050px){.catalog-layout{grid-template-columns:minmax(0,1fr) 320px}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.checkout-layout{grid-template-columns:minmax(0,1fr) 340px}}
  @media(max-width:760px){.store-shell{padding:14px 16px 100px}.main-nav{display:none}.catalog-layout,.checkout-layout{grid-template-columns:1fr}.cart{position:static;order:initial}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.section-head{align-items:flex-start;flex-direction:column}.section-head input{max-width:none}.home-hero{padding:28px 22px}.hero-mark{font-size:100px}.mobile-nav{position:fixed;z-index:50;left:0;right:0;bottom:0;display:flex;justify-content:space-around;gap:3px;padding:9px 6px calc(9px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #e4e6dc;box-shadow:0 -8px 24px #26342612}.mobile-nav button{flex:1;background:transparent;color:#70796b;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:19px;padding:4px 2px}.mobile-nav button.active{color:#344326}.mobile-nav small{font-size:10px;font-weight:700}.page-heading{align-items:flex-start}.cart-product{gap:9px}.cart-product img,.cart-product .product-placeholder{width:68px;height:68px}}
  @media(max-width:480px){
