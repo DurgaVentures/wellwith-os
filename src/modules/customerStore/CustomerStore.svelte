@@ -472,6 +472,26 @@
  .sticky-cart span,.sticky-cart small{display:block}.sticky-cart small{font-size:10px;color:#e0e7d8;margin-top:2px}.sticky-cart strong{font-size:14px}
  .shop-empty{padding:32px 18px;text-align:center;background:#fff;border:1px solid #e7e8df;border-radius:14px}.shop-empty strong,.shop-empty span{display:block}.shop-empty span{font-size:12px;color:#778071;margin:7px 0 12px}.shop-empty button{background:#edf0e7;color:#344326;padding:8px 12px;border-radius:8px;font-weight:700}
  .quantity{border:0;padding:0;margin-top:8px}.checkout-card{position:static}.payable{border-top:1px solid #e9ebe3}.account-card{max-width:520px;background:#fff;border:1px solid #e7e8df;border-radius:16px;padding:24px}.account-avatar{width:52px;height:52px;border-radius:50%;background:#344326;color:#fff;display:grid;place-items:center;font-size:22px;font-weight:800}.account-card h2{margin:12px 0 4px}.account-card p{font-size:13px}.saved-address{margin-top:20px;padding:14px;border-radius:10px;background:#f7f8f4;font-size:12px}.saved-address p{margin:7px 0 0;white-space:pre-wrap}.signout-button{display:block;width:100%;margin-top:12px;padding:12px;border-radius:9px;background:#f7eeeb;color:#984a3d;font-weight:750}
+ .profile-layout{display:grid;grid-template-columns:1fr;gap:16px;max-width:860px;margin:22px 0 36px}
+ .profile-card{background:#fff;border:1px solid #e4e8de;border-radius:18px;padding:24px;min-width:0;box-shadow:0 5px 18px rgba(38,52,38,.035)}
+ .profile-card-heading,.address-heading{display:flex;align-items:center;gap:14px;margin-bottom:22px}
+ .profile-card-heading h2,.address-heading h2{font-size:21px;line-height:1.25;margin:5px 0 0;color:#263426}
+ .profile-kicker{display:block;font-size:10px;letter-spacing:1.5px;color:#92824e;font-weight:850}
+ .profile-detail{display:flex;flex-direction:column;gap:6px;padding:15px 0;border-top:1px solid #eef0e9}
+ .profile-detail span{display:block;font-size:12px;color:#7c8575;font-weight:600}
+ .profile-detail strong{display:block;font-size:16px;line-height:1.4;color:#263426;overflow-wrap:anywhere}
+ .address-heading{justify-content:space-between}
+ .address-icon{width:42px;height:42px;flex:0 0 42px;display:grid;place-items:center;border-radius:12px;background:#eef1e8;color:#344326;font-size:25px}
+ .saved-address-content{padding:17px;background:#f7f8f4;border:1px solid #edf0e8;border-radius:12px}
+ .saved-address-content strong{display:block;font-size:15px;color:#263426;margin-bottom:8px}
+ .saved-address-content p{margin:4px 0;font-size:14px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+ .profile-note{font-size:12px;line-height:1.55;margin:14px 0 0}
+ .address-empty{padding:20px;background:#f7f8f4;border:1px dashed #dfe5d8;border-radius:12px}
+ .address-empty>strong{display:block;font-size:15px;color:#263426;line-height:1.4}
+ .address-empty p{font-size:13px;line-height:1.6;margin:8px 0 16px}
+ .address-empty .primary{max-width:220px}
+ .profile-signout{display:block;width:100%;max-width:280px;margin:0;padding:14px;border-radius:11px;background:#f7eeeb;color:#984a3d;font-weight:750}
+ @media(max-width:600px){.profile-layout{gap:13px;margin:18px 0 30px}.profile-card{padding:19px;border-radius:15px}.profile-card-heading h2,.address-heading h2{font-size:19px}.profile-detail strong{font-size:15px}.profile-signout{max-width:none}}
  .mobile-nav{display:none}
  .shop-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:24px 0 22px}
  .shop-heading h1{font-size:clamp(26px,3vw,34px);margin:0 0 5px;letter-spacing:-1px}
