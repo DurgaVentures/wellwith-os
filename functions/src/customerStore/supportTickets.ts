@@ -89,7 +89,7 @@ export const createCustomerSupportTicket = onCall(
         lastMessageBy: 'customer', messageCount: 1
       });
       tx.create(ticketRef.collection('messages').doc(), {
-        authorType: 'customer', authorId: request.auth.uid,
+        authorType: 'customer', authorId: String(request.auth?.uid ?? ''),
         authorName: String(customer.name ?? 'Customer'), message,
         createdAt: FieldValue.serverTimestamp()
       });
@@ -128,7 +128,7 @@ export const replyCustomerSupportTicket = onCall(
     const customer = (await db.collection('customers').doc(customerId).get()).data();
     const batch = db.batch();
     batch.create(ref.collection('messages').doc(), {
-      authorType: 'customer', authorId: request.auth.uid,
+      authorType: 'customer', authorId: String(request.auth?.uid ?? ''),
       authorName: String(customer?.name ?? 'Customer'), message, createdAt: FieldValue.serverTimestamp()
     });
     batch.update(ref, { status: 'open', updatedAt: FieldValue.serverTimestamp(),
