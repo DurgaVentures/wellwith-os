@@ -132,5 +132,112 @@ export const managePayrollRecords = onCall({ cors: callableCors, region: REGION,
     });
     return {id:runId,action:'approved'};
   }
+
+  if(data.action==='voidPayrollRun'){
+    const runId=typeof data.runId==='string'?data.runId.trim():'';
+    const reason=typeof data.reason==='string'?data.reason.trim():'';
+    if(!runId||runId.includes('/')||runId.length>160)throw new HttpsError('invalid-argument','Invalid payroll run identifier.');
+    if(reason.length<8||reason.length>500)throw new HttpsError('invalid-argument','Enter a void reason of 8-500 characters.');
+    const runRef=db.collection('hrRecords').doc(runId);
+    const voidRef=db.collection('hrRecords').doc(`payrollVoid_${runId}`);
+    const runSnapshot=await runRef.get();
+    if(!runSnapshot.exists||runSnapshot.data()?.recordType!=='payrollRun')throw new HttpsError('not-found','Payroll run was not found.');
+    const run=runSnapshot.data()!;
+    const entriesQuery=await db.collection('hrRecords').where('recordType','==','payrollEntry').where('runId','==',runId).get();
+    if(!entriesQuery.size||entriesQuery.size>450||entriesQuery.size!==Number(run.employeeCount))throw new HttpsError('failed-precondition','Payroll entry snapshots are incomplete or exceed the safe voiding limit. No changes were made.');
+    const entryRefs=entriesQuery.docs.map(d=>d.ref);
+    const lockRef=db.collection('hrRecords').doc(`payrollMonthLock_${String(run.month??'')}`);
+    await db.runTransaction(async tx=>{
+      const [currentRun,existingVoid,lock,...entries]=await Promise.all([tx.get(runRef),tx.get(voidRef),tx.get(lockRef),...entryRefs.map(ref=>tx.get(ref))]);
+      if(!currentRun.exists||currentRun.data()?.recordType!=='payrollRun'||!['pending_review','processed_unpaid'].includes(String(currentRun.data()?.status??'')))throw new HttpsError('failed-precondition','Only an unpaid pending-review or approved payroll run can be voided.');
+      if(existingVoid.exists)throw new HttpsError('already-exists','A void audit record already exists for this payroll run.');
+      if(Number(currentRun.data()?.paidAmount??0)>0.009)throw new HttpsError('failed-precondition','This payroll run has recorded salary payments. Reverse or reconcile them before voiding.');
+      if(entries.some(s=>!s.exists||s.data()?.recordType!=='payrollEntry'||s.data()?.runId!==runId||Number(s.data()?.paidAmount??0)>0.009))throw new HttpsError('failed-precondition','One or more payroll entries are missing or have salary payments. No changes were made.');
+      if(lock.exists&&lock.data()?.runId!==runId)throw new HttpsError('failed-precondition','The payroll month lock points to a different run. Contact Super Admin before voiding.');
+      tx.create(voidRef,{recordType:'payrollVoid',status:'voided',runId,runNo:String(run.runNo??''),month:String(run.month??''),reason,entryCount:entries.length,employeeIds:entries.map(s=>String(s.data()?.employeeId??'')),totalGross:Number(currentRun.data()?.totalGross??0),totalDeductions:Number(currentRun.data()?.totalDeductions??0),totalNet:Number(currentRun.data()?.totalNet??0),createdAt:FieldValue.serverTimestamp(),createdBy:uid});
+      if(lock.exists)tx.update(lockRef,{lastVoidRecordId:voidRef.id,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+    });
+    return {id:voidRef.id,runId,action:'voided'};
+  }
+
+  if(data.action==='recordSalaryPayment'){
+    const entryId=typeof data.payrollEntryId==='string'?data.payrollEntryId.trim():'';
+    const rawAmount=Number(data.amount);
+    const amount=round(rawAmount);
+    const paymentDate=typeof data.paymentDate==='string'?data.paymentDate:'';
+    const paymentMode=String(data.paymentMode??'');
+    const reference=typeof data.reference==='string'?data.reference.trim():'';
+    const notes=typeof data.notes==='string'?data.notes.trim():'';
+    const referenceNormalized=reference.toUpperCase().replace(/[^A-Z0-9]/g,'');
+    if(!entryId||entryId.includes('/')||entryId.length>160)throw new HttpsError('invalid-argument','Select a valid payroll entry.');
+    if(!Number.isFinite(rawAmount)||amount<=0)throw new HttpsError('invalid-argument','Enter a salary payment amount greater than zero.');
+    const parsedPaymentDate=new Date(paymentDate+'T00:00:00.000Z');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)||Number.isNaN(parsedPaymentDate.getTime())||parsedPaymentDate.toISOString().slice(0,10)!==paymentDate||paymentDate>indiaToday())throw new HttpsError('invalid-argument','Enter a valid payment date that is not in the future.');
+    if(!['Bank transfer','UPI','Cash','Cheque'].includes(paymentMode))throw new HttpsError('invalid-argument','Choose a supported salary payment mode.');
+    if(reference.length>120||notes.length>500)throw new HttpsError('invalid-argument','Payment reference or notes exceed the allowed length.');
+    if(paymentMode!=='Cash'&&(!reference||!referenceNormalized))throw new HttpsError('invalid-argument','Enter a valid UTR, bank reference, UPI transaction ID or cheque number.');
+    const entryRef=db.collection('hrRecords').doc(entryId);
+    const paymentRef=db.collection('hrRecords').doc();
+    const entrySnapshot=await entryRef.get();
+    if(!entrySnapshot.exists||entrySnapshot.data()?.recordType!=='payrollEntry')throw new HttpsError('not-found','Payroll entry was not found.');
+    const runId=String(entrySnapshot.data()?.runId??'');
+    if(!runId||runId.includes('/'))throw new HttpsError('failed-precondition','Payroll entry has an invalid run link.');
+    const runRef=db.collection('hrRecords').doc(runId);
+    const voidRef=db.collection('hrRecords').doc(`payrollVoid_${runId}`);
+    const referenceIndexId=paymentMode==='Cash'?'':referenceNormalized;
+    const referenceRef=referenceIndexId?db.collection('salaryPaymentReferences').doc(referenceIndexId):null;
+    await db.runTransaction(async tx=>{
+      const [entry,run,voided,referenceIndex]=await Promise.all([tx.get(entryRef),tx.get(runRef),tx.get(voidRef),referenceRef?tx.get(referenceRef):Promise.resolve(null)]);
+      if(!entry.exists||entry.data()?.recordType!=='payrollEntry'||entry.data()?.runId!==runId)throw new HttpsError('not-found','Payroll entry was not found or has changed.');
+      if(!run.exists||run.data()?.recordType!=='payrollRun'||run.data()?.status!=='processed_unpaid'||run.data()?.approvalStatus!=='approved')throw new HttpsError('failed-precondition','Only an independently approved payroll run can receive salary payments.');
+      if(run.data()?.testMode===true||entry.data()?.testMode===true)throw new HttpsError('failed-precondition','Test payroll runs cannot receive real salary payments.');
+      if(voided.exists)throw new HttpsError('failed-precondition','This payroll run has been voided.');
+      if(referenceIndex?.exists)throw new HttpsError('already-exists','This UTR or transaction reference is already used by another salary payment.');
+      const current=entry.data()!,runData=run.data()!;
+      const netPayable=round(Number(current.netPayable??0)),oldPaid=round(Number(current.paidAmount??0));
+      const oldDue=round(current.balanceDue===undefined?netPayable-oldPaid:Number(current.balanceDue));
+      const oldRunPaid=round(Number(runData.paidAmount??0)),runNet=round(Number(runData.totalNet??0));
+      if(amount>oldDue+0.01)throw new HttpsError('failed-precondition',`The remaining employee balance is ${oldDue.toFixed(2)}. The requested payment is higher.`);
+      if(oldRunPaid+amount>runNet+0.01)throw new HttpsError('failed-precondition','This payment would exceed the payroll run net payable.');
+      const nextPaid=round(oldPaid+amount),nextDue=round(Math.max(0,netPayable-nextPaid));
+      const nextRunPaid=round(oldRunPaid+amount),nextRunDue=round(Math.max(0,runNet-nextRunPaid));
+      tx.update(entryRef,{paidAmount:nextPaid,balanceDue:nextDue,paymentStatus:nextDue<=0.009?'paid':'partial',lastPaymentId:paymentRef.id,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      tx.update(runRef,{paidAmount:nextRunPaid,balanceDue:nextRunDue,paymentStatus:nextRunDue<=0.009?'paid':'partial',lastSalaryPaymentId:paymentRef.id,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      tx.create(paymentRef,{recordType:'salaryPayment',payrollEntryId:entryId,runId,runNo:String(current.runNo??runData.runNo??''),month:String(current.month??runData.month??''),employeeId:String(current.employeeId??''),employeeCode:String(current.employeeCode??''),employeeName:String(current.employeeName??''),amount,paymentDate,paymentMode,testMode:false,reference,referenceNormalized,referenceIndexId,notes,createdAt:FieldValue.serverTimestamp(),createdBy:uid});
+      if(referenceRef)tx.create(referenceRef,{recordType:'salaryPaymentReference',referenceIndexId,referenceNormalized,paymentId:paymentRef.id,createdAt:FieldValue.serverTimestamp(),createdBy:uid});
+    });
+    return {id:paymentRef.id,entryId,runId,amount,action:'paymentRecorded'};
+  }
+
+  if(data.action==='reverseSalaryPayment'){
+    const paymentId=typeof data.paymentId==='string'?data.paymentId.trim():'';
+    const reason=typeof data.reason==='string'?data.reason.trim():'';
+    if(!paymentId||paymentId.includes('/')||paymentId.length>160)throw new HttpsError('invalid-argument','Invalid salary payment identifier.');
+    if(reason.length<8||reason.length>500)throw new HttpsError('invalid-argument','Enter a reversal reason of 8-500 characters.');
+    const paymentRef=db.collection('hrRecords').doc(paymentId);
+    const reversalRef=db.collection('hrRecords').doc(`salaryPaymentReversal_${paymentId}`);
+    await db.runTransaction(async tx=>{
+      const payment=await tx.get(paymentRef);
+      if(!payment.exists||payment.data()?.recordType!=='salaryPayment')throw new HttpsError('not-found','Original salary payment was not found.');
+      const original=payment.data()!;
+      const entryId=String(original.payrollEntryId??''),runId=String(original.runId??'');
+      if(!entryId||entryId.includes('/')||!runId||runId.includes('/'))throw new HttpsError('failed-precondition','Salary payment has invalid payroll links.');
+      const entryRef=db.collection('hrRecords').doc(entryId),runRef=db.collection('hrRecords').doc(runId);
+      const voidRef=db.collection('hrRecords').doc(`payrollVoid_${runId}`);
+      const [existing,entry,run,voided]=await Promise.all([tx.get(reversalRef),tx.get(entryRef),tx.get(runRef),tx.get(voidRef)]);
+      if(existing.exists)throw new HttpsError('already-exists','This salary payment has already been reversed.');
+      if(!entry.exists||!run.exists||entry.data()?.recordType!=='payrollEntry'||run.data()?.recordType!=='payrollRun'||entry.data()?.runId!==runId)throw new HttpsError('failed-precondition','Linked payroll records are missing or inconsistent.');
+      if(voided.exists)throw new HttpsError('failed-precondition','This payroll run is already voided.');
+      const amount=round(Number(original.amount??0)),entryPaid=round(Number(entry.data()?.paidAmount??0)),runPaid=round(Number(run.data()?.paidAmount??0));
+      if(!Number.isFinite(amount)||amount<=0||entryPaid+0.01<amount||runPaid+0.01<amount)throw new HttpsError('failed-precondition','Payment totals no longer match payroll balances. Refresh and reconcile before reversing.');
+      const nextEntryPaid=round(Math.max(0,entryPaid-amount)),nextRunPaid=round(Math.max(0,runPaid-amount));
+      const entryDue=round(Math.max(0,Number(entry.data()?.netPayable??0)-nextEntryPaid)),runDue=round(Math.max(0,Number(run.data()?.totalNet??0)-nextRunPaid));
+      tx.update(entryRef,{paidAmount:nextEntryPaid,balanceDue:entryDue,paymentStatus:nextEntryPaid<=0.009?'unpaid':entryDue<=0.009?'paid':'partial',lastPaymentReversalId:reversalRef.id,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      tx.update(runRef,{paidAmount:nextRunPaid,balanceDue:runDue,paymentStatus:nextRunPaid<=0.009?'unpaid':runDue<=0.009?'paid':'partial',lastPaymentReversalId:reversalRef.id,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      tx.create(reversalRef,{recordType:'salaryPaymentReversal',paymentId,payrollEntryId:entryId,runId,runNo:String(original.runNo??''),month:String(original.month??''),employeeId:String(original.employeeId??''),employeeCode:String(original.employeeCode??''),employeeName:String(original.employeeName??''),amount,reason,reversedAt:FieldValue.serverTimestamp(),reversedBy:uid,createdAt:FieldValue.serverTimestamp(),createdBy:uid});
+    });
+    return {id:reversalRef.id,paymentId,action:'paymentReversed',note:'Verify the actual bank, UPI or cash refund separately.'};
+  }
+
   throw new HttpsError('invalid-argument','Unsupported payroll operation.');
 });

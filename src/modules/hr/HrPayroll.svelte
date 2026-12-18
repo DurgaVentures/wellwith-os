@@ -431,55 +431,25 @@ Enter the reason for this correction (minimum 8 characters):`,'Verified attendan
 
   async function voidPayrollRun(run:PayrollRun) {
     clearMessages();
-    if(!db||!auth?.currentUser||!authorized) { error='An active WELLWITH OS profile with access to this module is required.';return; }
+    if(!functions||!auth?.currentUser||!authorized) { error='An active WELLWITH OS profile with access to this module is required.';return; }
     if(voidedRunIds.has(run.id)) { error='This payroll run is already voided.';return; }
-    const reason=window.prompt(`Void payroll ${run.runNo} for ${run.month}. Original entries will remain in the audit history.
-
-Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
-    if(reason===null) return;
+    const reason=window.prompt(`Void payroll ${run.runNo} for ${run.month}. Original entries will remain in the audit history.\\n\\nEnter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
+    if(reason===null)return;
     if(reason.trim().length<8) { error='Enter a void reason of at least 8 characters.';return; }
-    const firestore=db;
-    const voidId=`payrollVoid_${run.id}`;
-    const actorUid=auth.currentUser.uid;
     saving=true;
     try {
-      const runRef=doc(firestore,'hrRecords',run.id);
-      const voidRef=doc(firestore,'hrRecords',voidId);
-      const runEntries=payrollEntries.filter(entry=>entry.runId===run.id);
-      if(!runEntries.length) throw new Error('No payroll entry snapshots were found for this run. It cannot be safely voided.');
-      if(runEntries.some(entry=>num(entry.paidAmount)>0.009)) throw new Error('This payroll run has salary payments recorded. Reverse or reconcile those payments before voiding the run.');
-      await runTransaction(db,async transaction=>{
-        const entryRefs=runEntries.map(entry=>doc(firestore,'hrRecords',entry.id));
-        const monthLockRef=doc(firestore,'hrRecords',`payrollMonthLock_${run.month}`);
-        const [runSnap,voidSnap,lockSnap,...entrySnaps]=await Promise.all([transaction.get(runRef),transaction.get(voidRef),transaction.get(monthLockRef),...entryRefs.map(ref=>transaction.get(ref))]);
-        if(!runSnap.exists()||runSnap.data().recordType!=='payrollRun'||!['pending_review','processed_unpaid'].includes(String(runSnap.data().status??''))) {
-          throw new Error('Only an existing unpaid payroll run can be voided.');
-        }
-        if(voidSnap.exists()) throw new Error('A void audit record already exists for this payroll run.');
-        if(entrySnaps.some(snap=>!snap.exists()||num(snap.data().paidAmount)>0.009)) throw new Error('This payroll run has a recorded salary payment and cannot be voided.');
-        const storedRun=runSnap.data();
-        if(num(storedRun.paidAmount)>0.009) throw new Error('This payroll run has recorded salary disbursements and cannot be voided.');
-        transaction.set(voidRef,{
-          recordType:'payrollVoid',status:'voided',runId:run.id,runNo:run.runNo,month:run.month,reason:reason.trim(),
-          entryCount:runEntries.length,employeeIds:runEntries.map(entry=>entry.employeeId),totalGross:num(storedRun.totalGross),totalDeductions:num(storedRun.totalDeductions),totalNet:num(storedRun.totalNet),
-          createdAt:serverTimestamp(),createdBy:actorUid
-        });
-        if(lockSnap.exists()&&lockSnap.data().runId===run.id) {
-          transaction.update(monthLockRef,{lastVoidRecordId:voidId,updatedAt:serverTimestamp(),updatedBy:actorUid});
-        }
-      });
-      selectedRunId=selectedRunId===run.id?'':selectedRunId;
-      payrollPreview=[];
+      const operation=httpsCallable(functions,'managePayrollRecords');
+      await operation({action:'voidPayrollRun',runId:run.id,reason:reason.trim()});
+      selectedRunId=selectedRunId===run.id?'':selectedRunId;payrollPreview=[];
       notice=`Payroll ${run.runNo} has been voided. Original payroll and payslip records remain preserved; unpaid payroll balance excludes this run.`;
-      await load();
-      activeTab='payroll';
+      await load();activeTab='payroll';
     } catch(e) { error=e instanceof Error?e.message:'Unable to void payroll run.'; }
     finally { saving=false; }
   }
 
   async function recordSalaryPayment() {
     clearMessages();
-    if(!db||!auth?.currentUser||!authorized) { error='An active WELLWITH OS profile with access to this module is required.';return; }
+    if(!functions||!auth?.currentUser||!authorized) { error='An active WELLWITH OS profile with access to this module is required.';return; }
     const entry=payrollEntries.find(p=>p.id===salaryPaymentForm.payrollEntryId);
     if(!entry) { error='Select an unpaid payroll entry.';return; }
     if(voidedRunIds.has(entry.runId)) { error='Salary cannot be paid against a voided payroll run.';return; }
@@ -491,82 +461,14 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
     if(salaryPaymentForm.paymentMode!=='Cash'&&!salaryPaymentForm.reference.trim()) { error='Enter the UTR, bank reference, UPI transaction ID or cheque number.';return; }
     if(salaryPaymentForm.paymentMode!=='Cash'&&!normalizeReference(salaryPaymentForm.reference)) { error='The payment reference must contain at least one letter or number.';return; }
     if(salaryPaymentForm.reference.trim().length>120) { error='Payment reference cannot exceed 120 characters.';return; }
+    if(salaryPaymentForm.notes.trim().length>500) { error='Payment notes cannot exceed 500 characters.';return; }
     if(amount>selectedPaymentDue+0.01) { error=`Payment exceeds the remaining salary balance of ${money(selectedPaymentDue)}.`;return; }
-    const firestore=db;
-    const paymentRef=doc(collection(firestore,'hrRecords'));
-    const referenceNormalized=normalizeReference(salaryPaymentForm.reference);
-    const referenceIndexId=salaryPaymentForm.paymentMode==='Cash'?'':referenceNormalized;
-    const referenceIndexRef=referenceIndexId?doc(firestore,'salaryPaymentReferences',referenceIndexId):null;
-    if(referenceIndexId&&salaryPayments.some(p=>!p.testMode&&normalizeReference(p.reference)===referenceNormalized)){error='This UTR / transaction reference is already recorded. Verify the statement and use the original transaction record instead of duplicating it.';return;}
-    const entryRef=doc(firestore,'hrRecords',entry.id);
-    const runRef=doc(firestore,'hrRecords',entry.runId);
-    const voidRef=doc(firestore,'hrRecords',`payrollVoid_${entry.runId}`);
-    const actorUid=auth.currentUser.uid;
     saving=true;
     try {
-      await runTransaction(db,async transaction=>{
-        const [entrySnap,runSnap,voidSnap]=await Promise.all([transaction.get(entryRef),transaction.get(runRef),transaction.get(voidRef)]);
-        const referenceIndexSnap=referenceIndexRef?await transaction.get(referenceIndexRef):null;
-        if(!entrySnap.exists()||entrySnap.data().recordType!=='payrollEntry') throw new Error('Payroll entry was not found. Refresh and try again.');
-        if(!runSnap.exists()||runSnap.data().recordType!=='payrollRun'||runSnap.data().status!=='processed_unpaid') throw new Error('Only an approved payroll run can receive salary payments.');
-        if(voidSnap.exists()) throw new Error('This payroll run has been voided. No payment can be recorded against it.');
-        if(referenceIndexRef&&referenceIndexSnap?.exists()) throw new Error('This UTR / transaction reference is already used by another salary payment.');
-        const current=entrySnap.data();
-        const netPayable=round(num(current.netPayable));
-        const oldPaid=round(num(current.paidAmount));
-        const oldDue=round(current.balanceDue===undefined?netPayable-oldPaid:num(current.balanceDue));
-        const runData=runSnap.data();
-        const oldRunPaid=round(num(runData.paidAmount));
-        const runNet=round(num(runData.totalNet));
-        if(amount>oldDue+0.01) throw new Error(`The remaining employee balance is ${money(oldDue)}. The requested payment is higher.`);
-        if(oldRunPaid+amount>runNet+0.01) throw new Error('This payment would exceed the payroll run net payable. Refresh and reconcile the run first.');
-        const nextPaid=round(oldPaid+amount);
-        const nextDue=round(Math.max(0,netPayable-nextPaid));
-        const nextStatus=nextDue<=0.009?'paid':'partial';
-        const nextRunPaid=round(oldRunPaid+amount);
-        const nextRunDue=round(Math.max(0,runNet-nextRunPaid));
-        transaction.update(entryRef,{
-          paidAmount:nextPaid,
-          balanceDue:nextDue,
-          paymentStatus:nextStatus,
-          lastPaymentId:paymentRef.id,
-          updatedAt:serverTimestamp(),
-          updatedBy:actorUid
-        });
-        transaction.update(runRef,{
-          paidAmount:nextRunPaid,
-          balanceDue:nextRunDue,
-          paymentStatus:nextRunDue<=0.009?'paid':'partial',
-          lastSalaryPaymentId:paymentRef.id,
-          updatedAt:serverTimestamp(),
-          updatedBy:actorUid
-        });
-        transaction.set(paymentRef,{
-          recordType:'salaryPayment',
-          payrollEntryId:entry.id,
-          runId:entry.runId,
-          runNo:entry.runNo,
-          month:entry.month,
-          employeeId:entry.employeeId,
-          employeeCode:entry.employeeCode,
-          employeeName:entry.employeeName,
-          amount,
-          paymentDate:salaryPaymentForm.paymentDate,
-          paymentMode:salaryPaymentForm.paymentMode,
-          testMode:Boolean(entry.testMode),
-          reference:salaryPaymentForm.reference.trim(),
-          referenceNormalized,
-          referenceIndexId,
-          notes:salaryPaymentForm.notes.trim(),
-          createdAt:serverTimestamp(),
-          createdBy:actorUid
-        });
-        if(referenceIndexRef) transaction.set(referenceIndexRef,{recordType:'salaryPaymentReference',referenceIndexId,referenceNormalized,paymentId:paymentRef.id,createdAt:serverTimestamp(),createdBy:actorUid});
-      });
+      const operation=httpsCallable(functions,'managePayrollRecords');
+      await operation({action:'recordSalaryPayment',payrollEntryId:entry.id,amount,paymentDate:salaryPaymentForm.paymentDate,paymentMode:salaryPaymentForm.paymentMode,reference:salaryPaymentForm.reference.trim(),notes:salaryPaymentForm.notes.trim()});
       notice=`Salary payment of ${money(amount)} recorded for ${entry.employeeName}.`;
-      salaryPaymentForm=emptySalaryPayment();
-      await load();
-      activeTab='salaryPayments';
+      salaryPaymentForm=emptySalaryPayment();await load();activeTab='salaryPayments';
     } catch(e) { error=e instanceof Error?e.message:'Unable to record salary payment.'; }
     finally { saving=false; }
   }
@@ -577,39 +479,15 @@ Enter the reason (minimum 8 characters):`,'Incorrect test payroll calculation');
 
   async function reverseSalaryPayment(payment:SalaryPayment) {
     clearMessages();
-    if(!db||!auth?.currentUser||!['super_admin','owner','hr'].includes(currentRole)) { error='Only Super Admin, Owner or HR can reverse a salary payment.';return; }
+    if(!functions||!auth?.currentUser||!['super_admin','owner','hr'].includes(currentRole)) { error='Only Super Admin, Owner or HR can reverse a salary payment.';return; }
     const reason=reversalReason.trim();
     if(reason.length<8) { error='Enter a clear reversal reason of at least 8 characters.';return; }
-    const firestore=db;
-    const reversalRef=doc(firestore,'hrRecords',`salaryPaymentReversal_${payment.id}`);
-    const paymentRef=doc(firestore,'hrRecords',payment.id);
-    const entryRef=doc(firestore,'hrRecords',payment.payrollEntryId);
-    const runRef=doc(firestore,'hrRecords',payment.runId);
-    const actorUid=auth.currentUser.uid;
     saving=true;
     try {
-      await runTransaction(firestore,async transaction=>{
-        const [paymentSnap,reversalSnap,entrySnap,runSnap,voidSnap]=await Promise.all([transaction.get(paymentRef),transaction.get(reversalRef),transaction.get(entryRef),transaction.get(runRef),transaction.get(doc(firestore,'hrRecords',`payrollVoid_${payment.runId}`))]);
-        if(!paymentSnap.exists()||paymentSnap.data().recordType!=='salaryPayment') throw new Error('Original salary payment was not found.');
-        if(reversalSnap.exists()) throw new Error('This salary payment has already been reversed.');
-        if(!entrySnap.exists()||!runSnap.exists()||entrySnap.data().recordType!=='payrollEntry'||runSnap.data().recordType!=='payrollRun') throw new Error('Linked payroll records are missing.');
-        if(voidSnap.exists()) throw new Error('This payroll run is already voided.');
-        const original=paymentSnap.data();
-        const entry=entrySnap.data();
-        const run=runSnap.data();
-        const amount=round(num(original.amount));
-        const entryPaid=round(num(entry.paidAmount));
-        const runPaid=round(num(run.paidAmount));
-        if(amount<=0||entryPaid+0.01<amount||runPaid+0.01<amount) throw new Error('The payment totals no longer match the payroll balances. Refresh and reconcile before reversing.');
-        const nextEntryPaid=round(Math.max(0,entryPaid-amount));
-        const nextRunPaid=round(Math.max(0,runPaid-amount));
-        const entryDue=round(Math.max(0,num(entry.netPayable)-nextEntryPaid));
-        const runDue=round(Math.max(0,num(run.totalNet)-nextRunPaid));
-        transaction.update(entryRef,{paidAmount:nextEntryPaid,balanceDue:entryDue,paymentStatus:nextEntryPaid<=0.009?'unpaid':entryDue<=0.009?'paid':'partial',lastPaymentReversalId:reversalRef.id,updatedAt:serverTimestamp(),updatedBy:actorUid});
-        transaction.update(runRef,{paidAmount:nextRunPaid,balanceDue:runDue,paymentStatus:nextRunPaid<=0.009?'unpaid':runDue<=0.009?'paid':'partial',lastPaymentReversalId:reversalRef.id,updatedAt:serverTimestamp(),updatedBy:actorUid});
-        transaction.set(reversalRef,{recordType:'salaryPaymentReversal',paymentId:payment.id,payrollEntryId:payment.payrollEntryId,runId:payment.runId,runNo:payment.runNo,month:payment.month,employeeId:payment.employeeId,employeeCode:payment.employeeCode,employeeName:payment.employeeName,amount,reason,reversedAt:serverTimestamp(),reversedBy:actorUid,createdAt:serverTimestamp(),createdBy:actorUid});
-      });
-      reversalTarget=null;reversalReason='';notice=`Salary payment ${payment.id} reversed in WELLWITH OS. Original payment remains preserved. Verify the actual bank/UPI/cash refund separately.`;
+      const operation=httpsCallable(functions,'managePayrollRecords');
+      await operation({action:'reverseSalaryPayment',paymentId:payment.id,reason});
+      reversalTarget=null;reversalReason='';
+      notice=`Salary payment ${payment.id} reversed in WELLWITH OS. Original payment remains preserved. Verify the actual bank/UPI/cash refund separately.`;
       await load();activeTab='salaryPayments';
     } catch(e) { error=e instanceof Error?e.message:'Unable to reverse salary payment.'; }
     finally { saving=false; }
