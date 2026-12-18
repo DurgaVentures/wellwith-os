@@ -1,6 +1,6 @@
 import { randomInt, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 
@@ -147,6 +147,59 @@ export const updateCustomerStoreMobile = onCall(
       }
     }
     return { updated: true, oldMobile, mobile, updatedInvoices };
+  }
+);
+
+
+export const listCustomerStoreMembers = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
+    const db = getFirestore();
+    const profile = (await db.collection('users').doc(uid).get()).data();
+    if (profile?.status !== 'active' || !STAFF_ROLES.has(String(profile.role ?? ''))) {
+      throw new HttpsError('permission-denied', 'Your role cannot view customer store members.');
+    }
+    const pageSize = Math.min(200, Math.max(1, Number(request.data?.pageSize) || 100));
+    const cursor = typeof request.data?.cursor === 'string' ? request.data.cursor.trim() : '';
+    let query = db.collection('customerStoreCredentials')
+      .where('enabled', '==', true)
+      .orderBy(FieldPath.documentId())
+      .limit(pageSize);
+    if (cursor) query = query.startAfter(cursor) as typeof query;
+    const credentials = await query.get();
+    const completed = credentials.docs.filter(doc =>
+      typeof doc.data().pinHash === 'string' && doc.data().pinHash.length > 0 &&
+      doc.data().mustChangePin !== true
+    );
+    const customers = await Promise.all(completed.map(doc => db.collection('customers').doc(doc.id).get()));
+    const members = completed.flatMap((credential, index) => {
+      const customer = customers[index];
+      if (!customer.exists || customer.data()?.status === 'inactive') return [];
+      const data = customer.data()!;
+      const credentialData = credential.data();
+      const stamp = credentialData.createdAt?.toDate?.() ?? null;
+      return [{
+        customerId: customer.id,
+        name: String(data.name ?? ''),
+        mobile: String(credentialData.mobile ?? ''),
+        crmMobile: String(data.mobileNormalized ?? data.mobile ?? ''),
+        email: String(data.email ?? ''),
+        city: String(data.city ?? ''),
+        state: String(data.state ?? ''),
+        customerType: String(data.type ?? 'retail'),
+        channel: String(data.crmSegmentChannel ?? data.acquisitionChannel ?? ''),
+        signedUpAt: stamp instanceof Date ? stamp.toISOString() : '',
+        onboarding: String(credentialData.onboarding ?? ''),
+        lastUpdatedAt: credentialData.updatedAt?.toDate?.()?.toISOString?.() ?? ''
+      }];
+    });
+    return {
+      members,
+      nextCursor: credentials.docs.length === pageSize ? credentials.docs[credentials.docs.length - 1].id : null,
+      pageSize
+    };
   }
 );
 
