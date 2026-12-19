@@ -1319,6 +1319,8 @@
     }
   }
 
+  function isExhibitionOverstockBilling() { return channel === 'exhibition' && selectedSaleDate === today && !editingExistingInvoice; }
+
   function availableFor(productId: string) {
     const onHand = batches.filter(b => b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
       .reduce((sum, b) => sum + b.remainingQty, 0);
@@ -1767,7 +1769,7 @@ authorized = true;
     if (existing && existing.saleUnit !== saleUnit) { error = `Remove the existing ${existing.saleUnit} line for ${product.name} before adding it in ${saleUnit} units.`; return; }
     const currentStock = existing ? existing.qty * stockFactor(existing) : 0;
     const requestedStock = saleUnit === 'piece' ? 1 / piecesPerPack : 1;
-    if (currentStock + requestedStock > available + 0.0000001) { error = `Insufficient stock for ${product.name}. Available: ${saleUnit === 'piece' ? Math.floor(available * piecesPerPack) + ' pieces' : available + ' ' + product.unit}.`; return; }
+    if (!isExhibitionOverstockBilling() && currentStock + requestedStock > available + 0.0000001) { error = `Insufficient stock for ${product.name}. Available: ${saleUnit === 'piece' ? Math.floor(available * piecesPerPack) + ' pieces' : available + ' ' + product.unit}.`; return; }
     if (existing) cart = cart.map(row => row.product.id === product.id ? { ...row, qty: row.qty + 1 } : row);
     else cart = [...cart, { product, qty: 1, masterPrice: price, unitPrice: price, saleUnit }];
   }
@@ -1793,7 +1795,7 @@ authorized = true;
     const row = cart.find(item => item.product.id === productId);
     if (!row) return;
     if (next <= 0) { cart = cart.filter(item => item.product.id !== productId); return; }
-    if (next * stockFactor(row) > availableFor(productId) + 0.0000001) { const available = row.saleUnit === 'piece' ? Math.floor(availableFor(productId) * row.product.piecesPerPack) + ' pieces' : availableFor(productId) + ' ' + row.product.unit; error = `Only ${available} available.`; return; }
+    if (!isExhibitionOverstockBilling() && next * stockFactor(row) > availableFor(productId) + 0.0000001) { const available = row.saleUnit === 'piece' ? Math.floor(availableFor(productId) * row.product.piecesPerPack) + ' pieces' : availableFor(productId) + ' ' + row.product.unit; error = `Only ${available} available.`; return; }
     cart = cart.map(item => item.product.id === productId ? { ...item, qty: next } : item);
     error = '';
   }
@@ -2010,11 +2012,12 @@ authorized = true;
         }
 
         const allocations: Array<{ row: CartLine; batch: { id: string; ref: DocumentReference; data: Record<string, unknown> }; take: number; movementRef: DocumentReference }> = [];
+        const exhibitionStockShortages = new Map<string, number>();
         for (const row of cart) {
           let needed = row.qty * stockFactor(row);
           const candidates = candidatesByProduct.get(row.product.id) ?? [];
           const available = candidates.reduce((sum,b) => sum + Number(b.data.remainingQty ?? 0), 0);
-          if (available < needed) throw new Error(`${row.product.name}: only ${available} saleable units remain. Refresh POS and retry.`);
+          if (available < needed && !isExhibitionOverstockBilling()) throw new Error(`${row.product.name}: only ${available} saleable units remain. Refresh POS and retry.`);
           for (const batch of candidates) {
             if (needed <= 0) break;
             const take = Math.min(Number(batch.data.remainingQty ?? 0), needed);
@@ -2023,6 +2026,7 @@ authorized = true;
               needed -= take;
             }
           }
+          if (needed > 0.0000001) exhibitionStockShortages.set(row.product.id, Math.round(needed * 100000000) / 100000000);
         }
 
         // All transaction reads are complete; writes begin here.
@@ -2146,6 +2150,7 @@ authorized = true;
           saleLines.push({
             productId: row.product.id, sku: row.product.sku, productName: row.product.name, category: row.product.category, subcategory: row.product.subcategory, hsn: row.product.hsn,
             unit: row.saleUnit === 'piece' ? 'piece' : row.product.unit, quantity: row.qty, stockQuantity: row.qty * stockFactor(row), saleUnit: row.saleUnit, piecesPerPack: row.saleUnit === 'piece' ? row.product.piecesPerPack : null, masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
+            ...(isExhibitionOverstockBilling() ? { stockFulfilment: { status: (exhibitionStockShortages.get(row.product.id) ?? 0) > 0 ? 'shortage_pending' : 'stock_fulfilled', allocatedFromStock: Math.round((row.qty * stockFactor(row) - (exhibitionStockShortages.get(row.product.id) ?? 0)) * 100000000) / 100000000, pendingQuantity: exhibitionStockShortages.get(row.product.id) ?? 0 } } : {}),
             isFree: row.isFree === true, lineType: row.isFree === true ? 'free_item' : 'sale',
             lineTotal: lineGross, gstRate,
             // Immutable bill-time product-cost snapshot for historical profit reporting.
@@ -2192,6 +2197,7 @@ authorized = true;
         tx.set(saleRef, {
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
+          ...(isExhibitionOverstockBilling() ? { stockOverride: { type: 'exhibition_overstock', date: today, enabled: true, note: 'Temporary exhibition billing override; unallocated quantity requires fulfilment.' }, stockFulfilmentStatus: exhibitionStockShortages.size > 0 ? 'shortage_pending' : 'stock_fulfilled', stockShortageLines: [...exhibitionStockShortages.entries()].map(([productId, quantity]) => ({ productId, quantity })) } : {}),
           ...(offlineSyncQueueId ? { offlineQueueId: offlineSyncQueueId, offlineQueuedByUid, offlineQueuedByName } : {}),
           ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
           ...(channel === 'exhibition' && activeExhibition ? { acquisitionSource: 'exhibition', exhibitionId: activeExhibition.id ?? '', exhibitionName: activeExhibition.name, exhibitionVenue: activeExhibition.venue, exhibitionCity: activeExhibition.city, exhibitionState: activeExhibition.state, exhibitionPincode: activeExhibition.pincode, exhibitionStartDate: activeExhibition.startDate, exhibitionEndDate: activeExhibition.endDate } : {}),
@@ -2367,6 +2373,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 {#if offlineQueueError}<div class="pos-message error">{offlineQueueError}</div>{/if}
 {#if pendingOfflineOrders.length > 0}<div class="pos-message offline-prepared-note"><strong>Offline order queue · {pendingOfflineOrders.length} waiting</strong>{#each pendingOfflineOrders as order (order.id)}<div>{order.channel.toUpperCase()} · {new Date(order.createdAt).toLocaleString('en-IN')} · {order.status === 'blocked' ? 'Needs review: ' + order.lastError : order.status === 'syncing' ? 'Syncing…' : 'Waiting to sync'}</div>{/each}</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
+{#if isExhibitionOverstockBilling()}<div class="pos-message warning"><strong>Exhibition temporary stock override active for today.</strong> All products can be billed beyond available stock. Only available physical stock will be deducted; any balance is recorded as pending fulfilment on the invoice.</div>{/if}
 
 {#if editingExistingInvoice && invoiceEditSale}
 <div class="pos-message success invoice-edit-mode-banner"><strong>Editing {invoiceEditSale.invoiceNo}</strong> · This is the original POS bill. Product, quantity and price changes will reconcile stock against the original FEFO batches. Invoice number and payment evidence are never replaced.</div>
