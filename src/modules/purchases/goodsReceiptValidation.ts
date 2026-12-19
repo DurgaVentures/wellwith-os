@@ -1,7 +1,9 @@
 /**
- * A goods receipt must never replace an existing POS batch document.
- * A pre-existing POS batch without its inventory counterpart indicates inconsistent stock data.
+ * Classify the paired stock-ledger state for a product/manufacturer batch.
+ * Both ledgers must exist together before an existing batch can be incremented.
  */
-export function hasExistingBatchRecord(inventoryBatchExists: boolean, posStockBatchExists: boolean): boolean {
-  return inventoryBatchExists || posStockBatchExists;
+export function classifyExistingBatchPair(inventoryBatchExists: boolean, posStockBatchExists: boolean): 'new' | 'existing' | 'inconsistent' {
+  if (inventoryBatchExists && posStockBatchExists) return 'existing';
+  if (inventoryBatchExists || posStockBatchExists) return 'inconsistent';
+  return 'new';
 }
