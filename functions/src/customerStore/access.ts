@@ -872,10 +872,6 @@ export const getCustomerStoreRecommendation = onCall(
       ? request.data.cartProductIds.filter((id: unknown) => typeof id === 'string' && id.length > 0 && !id.includes('/')).slice(0, 30) as string[]
       : [];
     const db = getFirestore();
-    const dismissalRef = db.collection('customerStoreRecommendationDismissals').doc(`${customerId}_${triggerProductId}`);
-    const dismissal = await dismissalRef.get();
-    const dismissedAt = dismissal.data()?.dismissedAt?.toMillis?.() ?? 0;
-    if (dismissedAt && Date.now() - dismissedAt < 12 * 60 * 60 * 1000) return { recommendation: null };
     const snapshot = await db.collection('salesRecommendations').where('active', '==', true).limit(100).get();
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
     const campaigns = snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() }))
@@ -886,9 +882,14 @@ export const getCustomerStoreRecommendation = onCall(
     for (const campaign of campaigns) {
       const rules = Array.isArray(campaign.data.rules) ? campaign.data.rules : [];
       for (const rule of rules) {
-        const triggerId = String(rule.triggerProductId ?? '');
-        const recommendedId = String(rule.recommendedProductId ?? '');
-        if (triggerId !== triggerProductId || !recommendedId || cartIds.includes(recommendedId)) continue;
+        const ruleTriggerId = String(rule.triggerProductId ?? '');
+        const ruleRecommendedId = String(rule.recommendedProductId ?? '');
+        const isForwardMatch = ruleTriggerId === triggerProductId;
+        const isReverseCrossSellMatch = campaign.data.type === 'cross_sell' && ruleRecommendedId === triggerProductId;
+        if ((!isForwardMatch && !isReverseCrossSellMatch) || !ruleTriggerId || !ruleRecommendedId) continue;
+        const triggerId = triggerProductId;
+        const recommendedId = isForwardMatch ? ruleRecommendedId : ruleTriggerId;
+        if (cartIds.includes(recommendedId)) continue;
         const [triggerProductSnap, productSnap] = await Promise.all([
           db.collection('products').doc(triggerId).get(),
           db.collection('products').doc(recommendedId).get()
@@ -952,9 +953,12 @@ export const recordCustomerStoreRecommendationEvent = onCall(
     const campaignRef = db.collection('salesRecommendations').doc(campaignId);
     const campaign = await campaignRef.get();
     if (!campaign.exists) throw new HttpsError('not-found', 'Recommendation campaign no longer exists.');
-    const validRule = (Array.isArray(campaign.data()?.rules) ? campaign.data()!.rules : []).some((rule: any) =>
-      String(rule.triggerProductId ?? '') === triggerProductId &&
-      String(rule.recommendedProductId ?? '') === recommendedProductId);
+    const validRule = (Array.isArray(campaign.data()?.rules) ? campaign.data()!.rules : []).some((rule: any) => {
+      const ruleTriggerId = String(rule.triggerProductId ?? '');
+      const ruleRecommendedId = String(rule.recommendedProductId ?? '');
+      return (ruleTriggerId === triggerProductId && ruleRecommendedId === recommendedProductId) ||
+        (campaign.data()?.type === 'cross_sell' && ruleRecommendedId === triggerProductId && ruleTriggerId === recommendedProductId);
+    });
     if (!validRule) throw new HttpsError('permission-denied', 'This recommendation is no longer active.');
     const counter = eventType === 'impression' ? 'impressions' : eventType === 'accepted' ? 'accepted' : 'dismissed';
     const eventRef = db.collection('salesRecommendationEvents').doc();
@@ -964,17 +968,6 @@ export const recordCustomerStoreRecommendationEvent = onCall(
       campaignId, customerId, triggerProductId, recommendedProductId, eventType,
       createdAt: FieldValue.serverTimestamp()
     });
-    const dismissalRef = db.collection('customerStoreRecommendationDismissals').doc(`${customerId}_${triggerProductId}`);
-    if (eventType === 'dismissed') {
-      batch.set(dismissalRef, {
-        customerId, triggerProductId, campaignId, recommendedProductId,
-        dismissedAt: FieldValue.serverTimestamp(),
-        cooldownMs: 12 * 60 * 60 * 1000
-      }, { merge: true });
-    } else if (eventType === 'accepted') {
-      // An accepted offer is not a dismissal; clear any earlier cooldown.
-      batch.delete(dismissalRef);
-    }
     await batch.commit();
     return { recorded: true };
   }
