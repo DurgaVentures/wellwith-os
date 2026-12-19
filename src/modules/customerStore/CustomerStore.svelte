@@ -214,7 +214,7 @@
     if (cartItems.length===0) {error='Add at least one product to your cart.';return;}
     if (deliveryName.trim().length<2) {error='Enter the recipient name.';return;}
     if (address.trim().length<8) {error='Enter a complete delivery address.';return;}
-    if (!/^\\d{6}$/.test(pinCode) || !city.trim() || !stateName.trim()) {error='Enter a valid 6-digit PIN code and confirm the city and state.';return;}
+    if (!/^\d{6}$/.test(pinCode) || !city.trim() || !stateName.trim()) {error='Enter a valid 6-digit PIN code and confirm the city and state.';return;}
     busy=true;
     try {
       await loadRazorpay();
