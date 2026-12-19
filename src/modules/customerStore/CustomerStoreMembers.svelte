@@ -13,11 +13,25 @@
   let loadingMore = $state(false);
   let error = $state('');
   let cursor = $state<string | null>(null);
-  const filtered = $derived(members.filter(member =>
-    [member.name, member.mobile, member.crmMobile, member.email, member.city, member.customerType]
-      .join(' ').toLowerCase().includes(search.trim().toLowerCase())
-  ));
-  const date = (value: string) => value ? new Date(value).toLocaleDateString('en-IN', { day:'2-digit', month:'short', year:'numeric' }) : '—';
+  let fromDate = $state('');
+  let toDate = $state('');
+  const filtered = $derived([...members]
+    .filter(member => {
+      const textMatch = [member.name, member.mobile, member.crmMobile, member.email, member.city, member.customerType]
+        .join(' ').toLowerCase().includes(search.trim().toLowerCase());
+      const timestamp = member.signedUpAt ? new Date(member.signedUpAt).getTime() : 0;
+      const from = fromDate ? new Date(`${fromDate}T00:00:00`).getTime() : Number.NEGATIVE_INFINITY;
+      const to = toDate ? new Date(`${toDate}T23:59:59.999`).getTime() : Number.POSITIVE_INFINITY;
+      return textMatch && timestamp > 0 && timestamp >= from && timestamp <= to;
+    })
+    .sort((a, b) => {
+      const aTime = a.signedUpAt ? Date.parse(a.signedUpAt) : 0;
+      const bTime = b.signedUpAt ? Date.parse(b.signedUpAt) : 0;
+      return bTime - aTime || a.customerId.localeCompare(b.customerId);
+    }));
+  const dateTime = (value: string) => value ? new Date(value).toLocaleString('en-IN', {
+    day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:true
+  }) : 'Date unavailable';
 
   async function load(reset = true) {
     if (!functions || loadingMore) return;
@@ -58,7 +72,12 @@
 </div>
 <div class="toolbar">
   <input aria-label="Search Online Store members" placeholder="Search name, login mobile, email or city…" bind:value={search}/>
-  <span>All active accounts with a PIN</span>
+  <div class="date-filters">
+    <label>From <input aria-label="Signup date from" type="date" bind:value={fromDate}/></label>
+    <label>To <input aria-label="Signup date to" type="date" bind:value={toDate}/></label>
+    <button class="clear-filter" onclick={() => { fromDate = ''; toDate = ''; }}>Clear dates</button>
+  </div>
+  <span>Newest signups first · Date and time (IST)</span>
 </div>
 <section class="panel">
   {#if loading}
@@ -68,7 +87,7 @@
   {:else}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Customer</th><th>Login mobile</th><th>CRM mobile</th><th>Location</th><th>Type / Channel</th><th>Signed up</th><th>Account</th></tr></thead>
+        <thead><tr><th>Customer</th><th>Login mobile</th><th>CRM mobile</th><th>Location</th><th>Type / Channel</th><th>Signed up (date &amp; time)</th><th>Account</th></tr></thead>
         <tbody>
           {#each filtered as member (member.customerId)}
             <tr>
@@ -77,7 +96,7 @@
               <td>{member.crmMobile || '—'}</td>
               <td>{[member.city, member.state].filter(Boolean).join(', ') || '—'}</td>
               <td><span class="type">{member.customerType.toUpperCase()}</span><small>{member.channel || '—'}</small></td>
-              <td>{date(member.signedUpAt)}</td>
+              <td class="signup-time">{dateTime(member.signedUpAt)}</td>
               <td><span class="status">{member.mustChangePin ? 'PIN CHANGE REQUIRED' : 'PIN ACTIVE'}</span></td>
             </tr>
           {/each}
@@ -101,8 +120,14 @@
   .summary>div{background:#fff;border:1px solid #e6ebe6;border-radius:9px;padding:13px 15px}
   .summary span{display:block;font-size:10px;color:#7d897f}.summary strong{display:block;font-size:21px;color:#26382d;margin-top:4px}
   .toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
-  .toolbar input{width:min(460px,100%);border:1px solid #dfe6df;border-radius:8px;padding:11px 12px;font:inherit;font-size:12px;background:#fff}
+  .toolbar{flex-wrap:wrap}
+  .toolbar>input{width:min(360px,100%);border:1px solid #dfe6df;border-radius:8px;padding:11px 12px;font:inherit;font-size:12px;background:#fff}
   .toolbar span{font-size:10px;color:#7d897f}
+  .date-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .date-filters label{display:flex;align-items:center;gap:5px;color:#68756b;font-size:10px}
+  .date-filters input{border:1px solid #dfe6df;border-radius:7px;padding:8px;font:inherit;font-size:11px;background:#fff}
+  .clear-filter{border:0;background:transparent;color:#315d45;font-size:10px;font-weight:700;cursor:pointer}
+  .signup-time{white-space:nowrap;font-variant-numeric:tabular-nums}
   .panel{background:#fff;border:1px solid #e6ebe6;border-radius:11px;overflow:hidden}
   .table-wrap{overflow:auto}
   table{width:100%;border-collapse:collapse;min-width:850px;font-size:11px}
@@ -115,5 +140,5 @@
   .empty{padding:42px 15px;text-align:center;color:#879289;font-size:11px}
   .more{display:flex;justify-content:center;padding:14px;border-top:1px solid #edf0ec}
   .alert{padding:11px 13px;border-radius:8px;font-size:12px;margin-bottom:12px}.alert.error{background:#fff0ed;color:#a43e2e}
-  @media(max-width:650px){.heading{display:block}.heading .refresh{margin-top:12px}.summary{gap:7px}.summary>div{padding:10px}.summary strong{font-size:18px}.toolbar{display:block}.toolbar input{box-sizing:border-box}.toolbar span{display:block;margin-top:7px}.panel{border-radius:8px}}
+  @media(max-width:650px){.heading{display:block}.heading .refresh{margin-top:12px}.summary{gap:7px}.summary>div{padding:10px}.summary strong{font-size:18px}.toolbar{display:block}.toolbar>input{box-sizing:border-box}.date-filters{margin-top:9px}.toolbar span{display:block;margin-top:7px}.panel{border-radius:8px}}
 </style>
