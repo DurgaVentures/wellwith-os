@@ -874,10 +874,13 @@ export const getCustomerStoreRecommendation = onCall(
     const db = getFirestore();
     const snapshot = await db.collection('salesRecommendations').where('active', '==', true).limit(100).get();
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-    const campaigns = snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() }))
+    const allActiveCampaigns = snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() }));
+    const campaigns = allActiveCampaigns
       .filter(item => (!item.data.startsAt || String(item.data.startsAt) <= today) &&
         (!item.data.endsAt || String(item.data.endsAt) >= today))
       .sort((a, b) => Number(b.data.priority ?? 0) - Number(a.data.priority ?? 0));
+    let matchedRuleCount = 0;
+    let lastRejection = 'no_matching_campaign_rule';
 
     for (const campaign of campaigns) {
       const rules = Array.isArray(campaign.data.rules) ? campaign.data.rules : [];
@@ -889,34 +892,69 @@ export const getCustomerStoreRecommendation = onCall(
         if ((!isForwardMatch && !isReverseCrossSellMatch) || !ruleTriggerId || !ruleRecommendedId) continue;
         const triggerId = triggerProductId;
         const recommendedId = isForwardMatch ? ruleRecommendedId : ruleTriggerId;
-        if (cartIds.includes(recommendedId)) continue;
+        matchedRuleCount += 1;
+        if (cartIds.includes(recommendedId)) {
+          lastRejection = 'recommended_product_already_in_cart';
+          console.info('[customer-store-recommendation] skipped', {
+            reason: lastRejection, campaignId: campaign.id, triggerProductId,
+            recommendedProductId: recommendedId
+          });
+          continue;
+        }
         const [triggerProductSnap, productSnap] = await Promise.all([
           db.collection('products').doc(triggerId).get(),
           db.collection('products').doc(recommendedId).get()
         ]);
         const triggerMinimum = Number(triggerProductSnap.data()?.minimumOnlinePrice ?? 0);
         const recommendedMinimum = Number(productSnap.data()?.minimumOnlinePrice ?? 0);
-        if (!triggerProductSnap.exists || triggerProductSnap.data()?.status !== 'active' ||
-            !productSnap.exists || productSnap.data()?.status !== 'active' ||
-            !Number.isFinite(triggerMinimum) || triggerMinimum <= 0 ||
-            !Number.isFinite(recommendedMinimum) || recommendedMinimum <= 0) continue;
+        if (!triggerProductSnap.exists || triggerProductSnap.data()?.status !== 'active') {
+          lastRejection = 'trigger_product_missing_or_inactive';
+          console.info('[customer-store-recommendation] skipped', { reason: lastRejection, campaignId: campaign.id, triggerProductId, recommendedProductId: recommendedId });
+          continue;
+        }
+        if (!productSnap.exists || productSnap.data()?.status !== 'active') {
+          lastRejection = 'recommended_product_missing_or_inactive';
+          console.info('[customer-store-recommendation] skipped', { reason: lastRejection, campaignId: campaign.id, triggerProductId, recommendedProductId: recommendedId });
+          continue;
+        }
+        if (!Number.isFinite(triggerMinimum) || triggerMinimum <= 0 || !Number.isFinite(recommendedMinimum) || recommendedMinimum <= 0) {
+          lastRejection = 'missing_positive_minimum_online_price';
+          console.info('[customer-store-recommendation] skipped', { reason: lastRejection, campaignId: campaign.id, triggerProductId, recommendedProductId: recommendedId, triggerMinimum, recommendedMinimum });
+          continue;
+        }
 
         const batches = await db.collection('posStockBatches').where('productId', '==', recommendedId).get();
-        if (batches.empty) continue;
+        if (batches.empty) {
+          lastRejection = 'no_pos_stock_batches';
+          console.info('[customer-store-recommendation] skipped', { reason: lastRejection, campaignId: campaign.id, triggerProductId, recommendedProductId: recommendedId });
+          continue;
+        }
         const inventorySnapshots = await db.getAll(...batches.docs.map(batch => db.collection('inventoryBatches').doc(batch.id)));
         const inventoryById = new Map(inventorySnapshots.map(item => [item.id, item.data() ?? {}]));
+        const stockRejections = new Set<string>();
         const validStock = batches.docs.some(batch => {
           const pos = batch.data();
           const inventory = inventoryById.get(batch.id);
           const expiryDate = String(pos.expiryDate ?? '');
-          return Boolean(inventory) &&
-            Number(pos.remainingQty ?? 0) > 0 &&
-            Number(inventory?.remainingQty ?? 0) > 0 &&
-            Math.abs(Number(pos.remainingQty ?? 0) - Number(inventory?.remainingQty ?? 0)) < 0.0000001 &&
+          const posQty = Number(pos.remainingQty ?? 0);
+          const inventoryQty = Number(inventory?.remainingQty ?? 0);
+          if (!inventory) stockRejections.add('inventory_batch_missing');
+          else if (!(posQty > 0) || !(inventoryQty > 0)) stockRejections.add('non_positive_remaining_quantity');
+          else if (Math.abs(posQty - inventoryQty) >= 0.0000001) stockRejections.add('pos_inventory_quantity_mismatch');
+          else if (String(pos.status ?? 'active') === 'expired' || (expiryDate && expiryDate < today)) stockRejections.add('expired_or_inactive_batch');
+          return Boolean(inventory) && posQty > 0 && inventoryQty > 0 &&
+            Math.abs(posQty - inventoryQty) < 0.0000001 &&
             String(pos.status ?? 'active') !== 'expired' &&
             (!expiryDate || expiryDate >= today);
         });
-        if (!validStock) continue;
+        if (!validStock) {
+          lastRejection = [...stockRejections].join(',') || 'no_valid_stock_batch';
+          console.info('[customer-store-recommendation] skipped', {
+            reason: lastRejection, campaignId: campaign.id, triggerProductId,
+            recommendedProductId: recommendedId, posBatchCount: batches.size
+          });
+          continue;
+        }
 
         return {
           recommendation: {
@@ -932,6 +970,10 @@ export const getCustomerStoreRecommendation = onCall(
         };
       }
     }
+    console.info('[customer-store-recommendation] no recommendation', {
+      triggerProductId, activeCampaignCount: allActiveCampaigns.length,
+      eligibleCampaignCount: campaigns.length, matchedRuleCount, lastRejection
+    });
     return { recommendation: null };
   }
 );
