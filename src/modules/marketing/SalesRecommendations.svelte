@@ -243,7 +243,7 @@
   </section>
 
   <section class="campaign-list">
-    <div class="section-heading"><div><h2>Recommendation campaigns</h2><p>Performance is counted when the popup is shown and when customers accept or decline.</p></div><span>{campaigns.length} campaigns</span></div>
+    <div class="section-heading"><div><h2>Recommendation campaigns</h2><p>Performance is counted when the popup is shown, the suggested product is added to cart, or the popup is dismissed.</p></div><span>{campaigns.length} campaigns</span></div>
     {#if loading}
       <div class="panel empty-state">Loading campaigns…</div>
     {:else if campaigns.length === 0}
@@ -262,9 +262,9 @@
           </div>
           <div class="metrics">
             <div><span>Shown</span><strong>{campaign.impressions}</strong></div>
-            <div><span>Accepted</span><strong>{campaign.accepted}</strong></div>
-            <div><span>Declined</span><strong>{campaign.dismissed}</strong></div>
-            <div><span>Acceptance rate</span><strong>{campaign.impressions ? Math.round(campaign.accepted / campaign.impressions * 100) + '%' : '—'}</strong></div>
+            <div><span>Added to cart</span><strong>{campaign.accepted}</strong></div>
+            <div><span>Dismissed</span><strong>{campaign.dismissed}</strong></div>
+            <div><span>Add-to-cart rate</span><strong>{campaign.impressions ? Math.round(campaign.accepted / campaign.impressions * 100) + '%' : '—'}</strong></div>
           </div>
           <div class="campaign-actions">
             <button class="secondary-action" onclick={() => editCampaign(campaign)}>Edit</button>
