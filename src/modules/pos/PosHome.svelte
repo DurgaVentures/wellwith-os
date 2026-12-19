@@ -1322,6 +1322,16 @@
 
   function isExhibitionOverstockBilling() { return channel === 'exhibition' && selectedSaleDate >= today && selectedSaleDate <= exhibitionOverstockEndDate && !editingExistingInvoice; }
 
+  function canAddProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
+    if ((editingExistingInvoice && invoiceEditPaid) || (saleUnit === 'piece' ? Number(product.piecePrice) <= 0 : priceFor(product) <= 0)) return false;
+    const existing = cart.find(row => row.product.id === product.id);
+    if (existing && existing.saleUnit !== saleUnit) return false;
+    if (isExhibitionOverstockBilling()) return true;
+    const currentStock = existing ? existing.qty * stockFactor(existing) : 0;
+    const requestedStock = saleUnit === 'piece' ? 1 / Math.max(1, Number(product.piecesPerPack) || 1) : 1;
+    return currentStock + requestedStock <= availableFor(product.id) + 0.0000001;
+  }
+
   function availableFor(productId: string) {
     const onHand = batches.filter(b => b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
       .reduce((sum, b) => sum + b.remainingQty, 0);
@@ -2561,14 +2571,14 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             {/if}
             <div class="product-info product-info-add" role="button" tabindex="0"
               aria-label={'Add ' + product.name + ' to current bill'}
-              aria-disabled={(editingExistingInvoice && invoiceEditPaid) || availableFor(product.id) <= lineQty(product.id) || priceFor(product) <= 0}
-              onclick={() => { if (!(editingExistingInvoice && invoiceEditPaid) && availableFor(product.id) > lineQty(product.id) && priceFor(product) > 0) addProduct(product); }}
-              onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!(editingExistingInvoice && invoiceEditPaid) && availableFor(product.id) > lineQty(product.id) && priceFor(product) > 0) addProduct(product); } }}>
+              aria-disabled={!canAddProduct(product)}
+              onclick={() => { if (canAddProduct(product)) addProduct(product); }}
+              onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (canAddProduct(product)) addProduct(product); } }}>
               <strong>{product.name}</strong><small>{product.sku} · {product.piecesPerPack > 1 ? Math.floor(availableFor(product.id) * product.piecesPerPack) + ' pieces / ' + availableFor(product.id) + ' packs' : availableFor(product.id) + ' ' + product.unit} available</small>
             </div>
             <div class="product-price">{money(priceFor(product))}</div>
-            <button class="add-symbol" onclick={() => addProduct(product)} disabled={(editingExistingInvoice && invoiceEditPaid) || availableFor(product.id) <= lineQty(product.id) || priceFor(product) <= 0}>+</button>
-            {#if product.piecesPerPack > 1 && product.piecePrice > 0}<button class="piece-add-button" onclick={() => addProduct(product, 'piece')} disabled={(editingExistingInvoice && invoiceEditPaid) || availableFor(product.id) <= 0}>+ 1 pc · {money(product.piecePrice)}</button>{/if}
+            <button class="add-symbol" onclick={() => addProduct(product)} disabled={!canAddProduct(product)}>+</button>
+            {#if product.piecesPerPack > 1 && product.piecePrice > 0}<button class="piece-add-button" onclick={() => addProduct(product, 'piece')} disabled={!canAddProduct(product, 'piece')}>+ 1 pc · {money(product.piecePrice)}</button>{/if}
           </div>
         {/each}
       </div>
