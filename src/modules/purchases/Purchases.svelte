@@ -3,7 +3,7 @@
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
-  import { hasExistingBatchRecord } from './goodsReceiptValidation';
+  import { classifyExistingBatchPair } from './goodsReceiptValidation';
 
   type ExhibitionOption = { id:string; eventName:string; city:string; status:string };
   type PurchaseLine = { productId?: string; productName?: string; sku?: string; hsn?: string; unit?: string; quantity?: number; unitCost?: number; gstRate?: number; taxableValue?: number; lineTotal?: number; purchaseOrderId?: string; purchaseOrderLineIndex?: number };
@@ -270,7 +270,6 @@
     if(row.product?.expiryTracking&&!draft.expiryDate)throw new Error(`${row.item.productName}: expiry date is required.`);
     if(draft.mfgDate&&draft.expiryDate&&draft.expiryDate<draft.mfgDate)throw new Error(`${row.item.productName}: expiry date cannot be earlier than manufacturing date.`);
     if(draft.expiryDate&&draft.expiryDate<today)throw new Error(`${row.item.productName}: expired batches cannot be received into saleable stock.`);
-    if(batches.some(b=>b.productId===row.item.productId&&b.batchNo.toLowerCase()===batchNo.toLowerCase()))throw new Error(`${row.item.productName}: this batch number already exists.`);
     const invoiceRef=doc(db!,'purchaseInvoices',row.invoice.id),productRef=doc(db!,'products',String(row.item.productId));
     const progressRef=doc(db!,'purchaseReceiptProgress',progressId(row.invoice.id,row.lineIndex));
     const poProgressRef=row.poId?doc(db!,'purchaseOrderLineProgress',`${row.poId}_${row.poLineIndex}`):null;
@@ -284,7 +283,10 @@
       const existingBatchSnap=await tx.get(batchRef),existingPosBatchSnap=await tx.get(posBatchRef);
       if(!invoiceSnap.exists())throw new Error('Purchase invoice no longer exists. Refresh and retry.');
       if(!productSnap.exists())throw new Error('The selected product no longer exists in Product Master.');
-      if(hasExistingBatchRecord(existingBatchSnap.exists(),existingPosBatchSnap.exists()))throw new Error(`${row.item.productName}: batch already exists in Inventory or POS stock records. No stock was changed for this line.`);
+      const batchPairState=classifyExistingBatchPair(existingBatchSnap.exists(),existingPosBatchSnap.exists());
+      if(batchPairState==='inconsistent')throw new Error(`${row.item.productName}: this batch exists in only one stock ledger (Inventory or POS). Reconcile the batch records before receiving more stock; no stock was changed.`);
+      const existingBatch=existingBatchSnap.exists()?existingBatchSnap.data():null;
+      const existingPosBatch=existingPosBatchSnap.exists()?existingPosBatchSnap.data():null;
       const invoice=invoiceSnap.data(),product=productSnap.data();
       if(String(invoice.status??'active')!=='active')throw new Error('Only active purchase invoices can receive goods.');
       const items=Array.isArray(invoice.items)?invoice.items as PurchaseLine[]:[];
@@ -309,8 +311,20 @@
       warehouseName=warehouseType==='store'?'Store Warehouse':warehouseType==='online'?'Online Warehouse':'Exhibition Warehouse';
       const exhibitionFields=warehouseType==='exhibition'?{exhibitionId:'',exhibitionName:'Shared Exhibition Warehouse'}:{};
       const receiptPayload={receiptNo,purchaseOrderId:row.poId||'',purchaseOrderLineIndex:row.poLineIndex,purchaseInvoiceId:row.invoice.id,purchaseNo,supplierInvoiceNo,supplierId,supplierName,progressId:progressRef.id,lineIndex:row.lineIndex,productId:row.item.productId,productName,sku,batchId:batchRef.id,batchNo,mfgDate:draft.mfgDate,expiryDate:draft.expiryDate,receivedDate,quantity:qty,unit,unitCost,note:draft.note.trim(),warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,createdAt:serverTimestamp(),createdBy:uid};
-      tx.set(batchRef,{productId:row.item.productId,productName,sku,initialMovementId:movementRef.id,batchNo,normalizedBatchNo,mfgDate:draft.mfgDate,expiryDate:draft.expiryDate,receivedDate,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,quantityReceived:qty,remainingQty:qty,unitCost,status:'active',purchaseInvoiceId:row.invoice.id,purchaseNo,supplierInvoiceNo,goodsReceiptId:receiptRef.id,receiptNo,warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
-      tx.set(posBatchRef,{productId:row.item.productId,productName,sku,batchNo,normalizedBatchNo,expiryDate:draft.expiryDate,receivedDate,remainingQty:qty,status:'active',warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,lastMovementId:movementRef.id,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+      if(batchPairState==='existing'){
+        const existingWarehouseId=String(existingBatch?.warehouseId??existingPosBatch?.warehouseId??'');
+        const existingExpiryDate=String(existingBatch?.expiryDate??existingPosBatch?.expiryDate??'');
+        const existingMfgDate=String(existingBatch?.mfgDate??'');
+        if(String(existingBatch?.productId??existingPosBatch?.productId??'')!==String(row.item.productId)||String(existingBatch?.normalizedBatchNo??existingPosBatch?.normalizedBatchNo??String(existingBatch?.batchNo??existingPosBatch?.batchNo??'').toLowerCase())!==normalizedBatchNo)throw new Error(`${row.item.productName}: existing batch identity does not match the selected product and manufacturer batch number.`);
+        if(existingWarehouseId!==warehouseIdValue)throw new Error(`${row.item.productName}: this batch is already assigned to ${existingWarehouseId||'an unspecified warehouse'}. Receive it into the same warehouse or transfer stock separately.`);
+        if(existingExpiryDate&&draft.expiryDate&&existingExpiryDate!==draft.expiryDate)throw new Error(`${row.item.productName}: expiry date does not match the existing batch. The existing batch expiry has been preserved.`);
+        if(existingMfgDate&&draft.mfgDate&&existingMfgDate!==draft.mfgDate)throw new Error(`${row.item.productName}: manufacturing date does not match the existing batch. The existing batch details have been preserved.`);
+        tx.update(batchRef,{quantityReceived:Number(existingBatch?.quantityReceived??existingBatch?.remainingQty??0)+qty,remainingQty:Number(existingBatch?.remainingQty??0)+qty,updatedAt:serverTimestamp(),updatedBy:uid});
+        tx.update(posBatchRef,{remainingQty:Number(existingPosBatch?.remainingQty??0)+qty,status:'active',lastMovementId:movementRef.id,updatedAt:serverTimestamp()});
+      }else{
+        tx.set(batchRef,{productId:row.item.productId,productName,sku,initialMovementId:movementRef.id,batchNo,normalizedBatchNo,mfgDate:draft.mfgDate,expiryDate:draft.expiryDate,receivedDate,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,quantityReceived:qty,remainingQty:qty,unitCost,status:'active',purchaseInvoiceId:row.invoice.id,purchaseNo,supplierInvoiceNo,goodsReceiptId:receiptRef.id,receiptNo,warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
+        tx.set(posBatchRef,{productId:row.item.productId,productName,sku,batchNo,normalizedBatchNo,expiryDate:draft.expiryDate,receivedDate,remainingQty:qty,status:'active',warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,lastMovementId:movementRef.id,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+      }
       tx.set(movementRef,{type:'purchase_inward',batchId:batchRef.id,productId:row.item.productId,productName,sku,batchNo,quantity:qty,unitCost,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,purchaseInvoiceId:row.invoice.id,purchaseNo,goodsReceiptId:receiptRef.id,receiptNo,sourceType:'goods_receipt',sourceId:receiptRef.id,sourceDocumentNo:receiptNo,movementDate:receivedDate,note:`Goods received against ${supplierInvoiceNo||purchaseNo}`,warehouseId:warehouseIdValue,warehouseType,warehouseName,...exhibitionFields,createdAt:serverTimestamp(),createdBy:uid});
       tx.set(receiptRef,receiptPayload);
       tx.set(progressRef,{purchaseInvoiceId:row.invoice.id,purchaseNo,supplierId,supplierName,lineIndex:row.lineIndex,productId:row.item.productId,orderedQty:ordered,receivedQty:totalReceived,lastReceiptId:receiptRef.id,lastReceiptQty:qty,lastReceiptDate:receivedDate,updatedAt:serverTimestamp(),updatedBy:uid,...(!progressSnap.exists()?{createdAt:serverTimestamp(),createdBy:uid}:{})},{merge:true});
