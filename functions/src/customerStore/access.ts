@@ -865,13 +865,17 @@ export const manageSalesRecommendations = onCall(
 export const getCustomerStoreRecommendation = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   async request => {
-    await requireCustomer(request);
+    const customerId = await requireCustomer(request);
     const triggerProductId = typeof request.data?.triggerProductId === 'string' ? request.data.triggerProductId.trim() : '';
     if (!triggerProductId || triggerProductId.includes('/')) throw new HttpsError('invalid-argument', 'Select a valid trigger product.');
     const cartIds = Array.isArray(request.data?.cartProductIds)
       ? request.data.cartProductIds.filter((id: unknown) => typeof id === 'string' && id.length > 0 && !id.includes('/')).slice(0, 30) as string[]
       : [];
     const db = getFirestore();
+    const dismissalRef = db.collection('customerStoreRecommendationDismissals').doc(`${customerId}_${triggerProductId}`);
+    const dismissal = await dismissalRef.get();
+    const dismissedAt = dismissal.data()?.dismissedAt?.toMillis?.() ?? 0;
+    if (dismissedAt && Date.now() - dismissedAt < 12 * 60 * 60 * 1000) return { recommendation: null };
     const snapshot = await db.collection('salesRecommendations').where('active', '==', true).limit(100).get();
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
     const campaigns = snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() }))
@@ -960,6 +964,17 @@ export const recordCustomerStoreRecommendationEvent = onCall(
       campaignId, customerId, triggerProductId, recommendedProductId, eventType,
       createdAt: FieldValue.serverTimestamp()
     });
+    const dismissalRef = db.collection('customerStoreRecommendationDismissals').doc(`${customerId}_${triggerProductId}`);
+    if (eventType === 'dismissed') {
+      batch.set(dismissalRef, {
+        customerId, triggerProductId, campaignId, recommendedProductId,
+        dismissedAt: FieldValue.serverTimestamp(),
+        cooldownMs: 12 * 60 * 60 * 1000
+      }, { merge: true });
+    } else if (eventType === 'accepted') {
+      // An accepted offer is not a dismissal; clear any earlier cooldown.
+      batch.delete(dismissalRef);
+    }
     await batch.commit();
     return { recorded: true };
   }
