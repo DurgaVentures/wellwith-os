@@ -111,6 +111,55 @@ describe('Invoice sequence Firestore integrity', () => {
     }));
   });
 
+  it('allows Super Admin to move each invoice channel sequence forward with an adjustment trace', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      for (const series of ['b2b', 'online', 'exhibition']) {
+        await setDoc(doc(ctx.firestore(), 'invoiceSequences', `${series}_2026_27`), {
+          series, financialYear: '2026-27', lastNumber: 4,
+          lastInvoiceNo: '', lastSaleId: '', createdBy: 'owner_test', updatedBy: 'owner_test'
+        });
+      }
+    });
+    const db = testEnv.authenticatedContext('super_test').firestore();
+    for (const series of ['store', 'b2b', 'online', 'exhibition']) {
+      await updateDoc(doc(db, 'invoiceSequences', `${series}_2026_27`), {
+        lastNumber: 19,
+        updatedAt: serverTimestamp(),
+        updatedBy: 'super_test',
+        lastManualAdjustmentAt: serverTimestamp(),
+        lastManualAdjustmentBy: 'super_test',
+        lastManualAdjustmentFrom: 5,
+        lastManualAdjustmentTo: 20
+      });
+    }
+  });
+
+  it('rejects Owner from manually changing a retail invoice sequence', async () => {
+    const db = testEnv.authenticatedContext('owner_test').firestore();
+    await assertFails(updateDoc(doc(db, 'invoiceSequences', 'store_2026_27'), {
+      lastNumber: 19,
+      updatedAt: serverTimestamp(),
+      updatedBy: 'owner_test',
+      lastManualAdjustmentAt: serverTimestamp(),
+      lastManualAdjustmentBy: 'owner_test',
+      lastManualAdjustmentFrom: 5,
+      lastManualAdjustmentTo: 20
+    }));
+  });
+
+  it('rejects moving a retail invoice sequence backwards', async () => {
+    const db = testEnv.authenticatedContext('super_test').firestore();
+    await assertFails(updateDoc(doc(db, 'invoiceSequences', 'store_2026_27'), {
+      lastNumber: 0,
+      updatedAt: serverTimestamp(),
+      updatedBy: 'super_test',
+      lastManualAdjustmentAt: serverTimestamp(),
+      lastManualAdjustmentBy: 'super_test',
+      lastManualAdjustmentFrom: 5,
+      lastManualAdjustmentTo: 1
+    }));
+  });
+
   it('rejects deleting an invoice sequence', async () => {
     const db = testEnv.authenticatedContext('owner_test').firestore();
     await assertFails(deleteDoc(doc(db, 'invoiceSequences', 'store_2026_27')));

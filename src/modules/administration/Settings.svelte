@@ -81,7 +81,7 @@
   let leadNumberMigrationStatus = $state('');
   let numericLeadCount = $state(0);
   type InvoiceSeries = 'store' | 'b2b' | 'online' | 'exhibition';
-  type InvoiceSequenceRow = { channel: InvoiceSeries; label: string; financialYear: string; sequenceId: string; prefix: string; initialized: boolean; currentNext: number; inputNext: string; loading: boolean; saving: boolean; error: string; notice: string };
+  type InvoiceSequenceRow = { channel: InvoiceSeries; label: string; financialYear: string; sequenceId: string; prefix: string; initialized: boolean; currentNext: number; highestRecorded: number; integrityNotice: string; integrityError: string; inputNext: string; loading: boolean; saving: boolean; error: string; notice: string };
   let invoiceSequenceRows = $state<InvoiceSequenceRow[]>([]);
 
   function toConfig(raw: Record<string, unknown>): Config {
@@ -163,12 +163,42 @@
       { channel: 'exhibition', label: 'Exhibition', prefix: form.exhibitionInvoicePrefix }
     ];
     const rows = await Promise.all(series.map(async item => {
-      const sequenceId = `${item.channel}_${financialYear.replace('-', '_')}`;
-      const snap = await getDoc(doc(db!, 'invoiceSequences', sequenceId));
+      const sequenceId = item.channel + '_' + financialYear.replace('-', '_');
+      const expectedPrefix = item.prefix + financialYear + '/';
+      const [snap, invoiceSalesSnap, sequenceSalesSnap] = await Promise.all([
+        getDoc(doc(db!, 'invoiceSequences', sequenceId)),
+        getDocs(query(collection(db!, 'sales'), where('channel', '==', item.channel), where('invoiceNo', '>=', expectedPrefix), where('invoiceNo', '<=', expectedPrefix + '\uf8ff'))),
+        getDocs(query(collection(db!, 'sales'), where('invoiceSequenceId', '==', sequenceId)))
+      ]);
       const lastNumber = snap.exists() ? Number(snap.data().lastNumber ?? 0) : 0;
-      if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error(`The ${item.label} invoice sequence is invalid. Do not change it until reviewed.`);
-      const currentNext = lastNumber + 1;
-      return { ...item, financialYear, sequenceId, initialized: snap.exists(), currentNext, inputNext: String(currentNext), loading: false, saving: false, error: '', notice: '' } satisfies InvoiceSequenceRow;
+      if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error('The ' + item.label + ' invoice sequence is invalid. Do not change it until reviewed.');
+      const seenInvoiceNumbers = new Set<string>();
+      const seenSequenceNumbers = new Set<number>();
+      let highestRecorded = 0;
+      let integrityError = '';
+      for (const saleDoc of invoiceSalesSnap.docs) {
+        const invoiceNo = String(saleDoc.data().invoiceNo ?? '').trim();
+        if (!invoiceNo.startsWith(expectedPrefix)) continue;
+        if (seenInvoiceNumbers.has(invoiceNo)) integrityError = 'Duplicate invoice number found in Sales Register: ' + invoiceNo + '. Resolve this before changing the sequence.';
+        seenInvoiceNumbers.add(invoiceNo);
+        const suffix = invoiceNo.slice(expectedPrefix.length);
+        if (/^\d{6}$/.test(suffix)) highestRecorded = Math.max(highestRecorded, Number(suffix));
+      }
+      for (const saleDoc of sequenceSalesSnap.docs) {
+        const recordedNumber = Number(saleDoc.data().invoiceSequenceNumber);
+        if (!Number.isSafeInteger(recordedNumber) || recordedNumber < 1) {
+          integrityError = 'A sale linked to ' + sequenceId + ' has an invalid sequence number. Resolve the record before changing the sequence.';
+        } else {
+          if (seenSequenceNumbers.has(recordedNumber)) integrityError = 'Sequence number ' + recordedNumber + ' is assigned to more than one sale in ' + item.label + '. Resolve this before changing the sequence.';
+          seenSequenceNumbers.add(recordedNumber);
+          highestRecorded = Math.max(highestRecorded, recordedNumber);
+        }
+      }
+      const currentNext = Math.max(lastNumber, highestRecorded) + 1;
+      const integrityNotice = highestRecorded > lastNumber
+        ? 'Counter was behind recorded invoices. Next number is protected at ' + currentNext + '; saving it advances the counter without renumbering existing bills.'
+        : 'Checked ' + invoiceSalesSnap.size + ' current-year ' + item.label.toLowerCase() + ' invoices and ' + sequenceSalesSnap.size + ' sequence-linked sales.';
+      return { ...item, financialYear, sequenceId, initialized: snap.exists(), currentNext, highestRecorded, integrityNotice, integrityError, inputNext: String(currentNext), loading: false, saving: false, error: '', notice: '' } satisfies InvoiceSequenceRow;
     }));
     invoiceSequenceRows = rows;
   }
@@ -184,6 +214,10 @@
     const requested = Number(row.inputNext);
     if (!Number.isSafeInteger(requested) || requested < 1 || requested > 999999) {
       invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: 'Enter a whole number between 1 and 999999.' } : item);
+      return;
+    }
+    if (row.integrityError) {
+      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: row.integrityError } : item);
       return;
     }
     if (requested < row.currentNext) {
@@ -611,9 +645,11 @@
                     <div><strong>{row.label}</strong><small>{row.financialYear} · {row.initialized ? 'Sequence initialized' : 'Not initialized yet'}</small></div>
                     <label>Current next bill number<input value={`${row.prefix}${row.financialYear}/${String(row.currentNext).padStart(6, '0')}`} disabled/></label>
                     <label>Set next sequence number<input type="number" min={row.currentNext} max="999999" step="1" value={row.inputNext} oninput={(event)=>updateInvoiceSequenceInput(row.channel, (event.currentTarget as HTMLInputElement).value)} /></label>
+                    <p class="muted">{row.integrityNotice}</p>
+                    {#if row.integrityError}<p class="message error">{row.integrityError}</p>{/if}
                     {#if row.error}<p class="message error">{row.error}</p>{/if}
                     {#if row.notice}<p class="message success">{row.notice}</p>{/if}
-                    <button class="primary" onclick={()=>saveNextInvoiceNumber(row.channel)} disabled={row.saving || Number(row.inputNext) < row.currentNext}>{row.saving ? 'Saving…' : 'Save next number'}</button>
+                    <button class="primary" onclick={()=>saveNextInvoiceNumber(row.channel)} disabled={row.saving || !!row.integrityError || Number(row.inputNext) < row.currentNext}>{row.saving ? 'Saving…' : 'Save next number'}</button>
                   </article>
                 {/each}
               </div>
