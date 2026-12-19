@@ -26,7 +26,6 @@
   let type = $state<'cross_sell' | 'up_sell'>('cross_sell');
   let triggerProductId = $state('');
   let recommendedProductId = $state('');
-  let twoWay = $state(true);
   let headline = $state('Complete your routine');
   let message = $state('Add this complementary WELLWITH product to your order.');
   let ctaLabel = $state('Add to cart');
@@ -46,7 +45,6 @@
     type = 'cross_sell';
     triggerProductId = '';
     recommendedProductId = '';
-    twoWay = true;
     headline = 'Complete your routine';
     message = 'Add this complementary WELLWITH product to your order.';
     ctaLabel = 'Add to cart';
@@ -93,9 +91,6 @@
     type = campaign.type;
     triggerProductId = campaign.rules[0]?.triggerProductId ?? '';
     recommendedProductId = campaign.rules[0]?.recommendedProductId ?? '';
-    twoWay = campaign.rules.length > 1 && campaign.rules.some(rule =>
-      rule.triggerProductId === recommendedProductId && rule.recommendedProductId === triggerProductId
-    );
     headline = campaign.headline;
     message = campaign.message;
     ctaLabel = campaign.ctaLabel;
@@ -116,9 +111,7 @@
       error = 'Enter a campaign name and select two different Product Master products.';
       return;
     }
-    if (type === 'up_sell' && twoWay) twoWay = false;
     const rules: Rule[] = [{ triggerProductId, recommendedProductId }];
-    if (type === 'cross_sell' && twoWay) rules.push({ triggerProductId: recommendedProductId, recommendedProductId: triggerProductId });
     saving = true;
     try {
       await httpsCallable(functions, 'manageSalesRecommendations')({
@@ -202,7 +195,7 @@
     <div class="form-grid">
       <label>Campaign name<input bind:value={name} maxlength="80" placeholder="e.g. Hair-care routine" /></label>
       <label>Recommendation type
-        <select bind:value={type} onchange={() => { if (type === 'up_sell') twoWay = false; }}>
+        <select bind:value={type}>
           <option value="cross_sell">Cross-sell · Complementary product</option>
           <option value="up_sell">Up-sell · Higher-value alternative</option>
         </select>
@@ -211,11 +204,7 @@
       <label>Recommend this product<select bind:value={recommendedProductId}><option value="">Select recommended product</option>{#each productOptions as product (product.id)}<option value={product.id} disabled={product.id === triggerProductId}>{product.name} · {product.sku}</option>{/each}</select></label>
     </div>
 
-    {#if type === 'cross_sell'}
-      <label class="checkbox-line"><input type="checkbox" bind:checked={twoWay} /> Enable reverse recommendation too (A recommends B and B recommends A)</label>
-    {:else}
-      <p class="form-hint">Up-sell recommendations are directional: the selected trigger product recommends the higher-value alternative.</p>
-    {/if}
+    <p class="form-hint">Each campaign works in one direction. Create a separate campaign to recommend the reverse product.</p>
 
     <div class="form-grid">
       <label>Popup headline<input bind:value={headline} maxlength="90" /></label>
