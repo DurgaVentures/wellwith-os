@@ -162,12 +162,24 @@ export const listCustomerStoreMembers = onCall(
       throw new HttpsError('permission-denied', 'Your role cannot view customer store members.');
     }
     const pageSize = Math.min(200, Math.max(1, Number(request.data?.pageSize) || 100));
-    const cursor = typeof request.data?.cursor === 'string' ? request.data.cursor.trim() : '';
+    const cursorToken = typeof request.data?.cursor === 'string' ? request.data.cursor.trim() : '';
     let query = db.collection('customerStoreCredentials')
       .where('enabled', '==', true)
-      .orderBy(FieldPath.documentId())
+      .orderBy('createdAt', 'desc')
+      .orderBy(FieldPath.documentId(), 'desc')
       .limit(pageSize);
-    if (cursor) query = query.startAfter(cursor) as typeof query;
+    if (cursorToken) {
+      let cursor: { createdAt?: number; id?: string };
+      try {
+        cursor = JSON.parse(Buffer.from(cursorToken, 'base64url').toString('utf8'));
+      } catch {
+        throw new HttpsError('invalid-argument', 'The member-list cursor is invalid. Refresh the list and try again.');
+      }
+      if (!Number.isFinite(cursor.createdAt) || typeof cursor.id !== 'string' || !cursor.id) {
+        throw new HttpsError('invalid-argument', 'The member-list cursor is invalid. Refresh the list and try again.');
+      }
+      query = query.startAfter(new Date(cursor.createdAt!), cursor.id) as typeof query;
+    }
     const credentials = await query.get();
     // The credential is the source of truth for an Online Store account.
     // Do not require a matching CRM record: include every enabled account
@@ -199,11 +211,12 @@ export const listCustomerStoreMembers = onCall(
         mustChangePin: credentialData.mustChangePin === true
       }];
     });
-    return {
-      members,
-      nextCursor: credentials.docs.length === pageSize ? credentials.docs[credentials.docs.length - 1].id : null,
-      pageSize
-    };
+    const lastCredential = credentials.docs[credentials.docs.length - 1];
+    const lastCreatedAt = lastCredential?.data().createdAt?.toDate?.()?.getTime?.();
+    const nextCursor = credentials.docs.length === pageSize && Number.isFinite(lastCreatedAt)
+      ? Buffer.from(JSON.stringify({ createdAt: lastCreatedAt, id: lastCredential.id })).toString('base64url')
+      : null;
+    return { members, nextCursor, pageSize };
   }
 );
 
