@@ -150,6 +150,15 @@ export const createCustomerCheckoutOrder = onCall(
       }
       return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), hsn: String(p?.hsn ?? ''), gstRate: Math.max(0, Number(p?.gstRate ?? 0)), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice };
     });
+    const normalizeOfferName = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const shampoo = items.find(item => normalizeOfferName(item.name).includes('amlabhringrajshampoo'));
+    const hairOil = items.find(item => normalizeOfferName(item.name).includes('seabuckthornhairoil'));
+    if (shampoo && hairOil && shampoo.quantity === 1 && hairOil.quantity === 1) {
+      if (shampoo.unitPrice >= 652) throw new HttpsError('failed-precondition', 'The shampoo price is not eligible for the ₹652 online bundle. Please contact WELLWITH.');
+      hairOil.unitPrice = Math.round((652 - shampoo.unitPrice) * 100) / 100;
+      hairOil.lineTotal = hairOil.unitPrice;
+      hairOil.pricingBasis = 'amla_bhringraj_shampoo_seabuckthorn_hair_oil_offer';
+    }
     const amount = items.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0);
     if (!Number.isSafeInteger(amount) || amount < 100 || amount > 100000000) throw new HttpsError('failed-precondition', 'Order total is outside the supported payment range.');
 
