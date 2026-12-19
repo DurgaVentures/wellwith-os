@@ -207,8 +207,8 @@
           <option value="up_sell">Up-sell · Higher-value alternative</option>
         </select>
       </label>
-      <label>When customer adds<input value={triggerProduct?.name ?? ''} disabled placeholder="Select a trigger product below" /><select bind:value={triggerProductId}><option value="">Select trigger product</option>{#each productOptions as product (product.id)}<option value={product.id}>{product.name} · {product.sku}</option>{/each}</select></label>
-      <label>Recommend this product<input value={recommendedProduct?.name ?? ''} disabled placeholder="Select recommended product below" /><select bind:value={recommendedProductId}><option value="">Select recommended product</option>{#each productOptions as product (product.id)}<option value={product.id} disabled={product.id === triggerProductId}>{product.name} · {product.sku}</option>{/each}</select></label>
+      <label>When customer adds<select bind:value={triggerProductId}><option value="">Select trigger product</option>{#each productOptions as product (product.id)}<option value={product.id}>{product.name} · {product.sku}</option>{/each}</select></label>
+      <label>Recommend this product<select bind:value={recommendedProductId}><option value="">Select recommended product</option>{#each productOptions as product (product.id)}<option value={product.id} disabled={product.id === triggerProductId}>{product.name} · {product.sku}</option>{/each}</select></label>
     </div>
 
     {#if type === 'cross_sell'}
