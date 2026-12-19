@@ -5,6 +5,7 @@
     addDoc, collection, getDoc, getDocs, serverTimestamp, updateDoc, doc, setDoc
   } from 'firebase/firestore';
   import { auth, db, hasConfig } from '../../services/firebase/client';
+  import ComboBuilder from './ComboBuilder.svelte';
 
   type Product = {
     id: string;
@@ -41,6 +42,7 @@
   let search = $state('');
   let categoryFilter = $state('all');
   let showForm = $state(false);
+  let activeView = $state<'products'|'combos'>('products');
   let editingId = $state<string | null>(null);
   let authorized = $state(false);
   let customCategory = $state('');
@@ -247,6 +249,11 @@
   <button class="primary-action" onclick={openCreate} disabled={!authorized && !loading}>＋ Add product</button>
 </div>
 
+<div class="catalogue-tabs" role="tablist" aria-label="Product catalogue sections">
+  <button class:active={activeView === 'products'} role="tab" aria-selected={activeView === 'products'} onclick={() => activeView = 'products'}>Products</button>
+  <button class:active={activeView === 'combos'} role="tab" aria-selected={activeView === 'combos'} onclick={() => activeView = 'combos'}>Combo Builder</button>
+</div>
+{#if activeView === 'products'}
 <div class="product-summary">
   <div><span>Total products</span><strong>{products.length}</strong></div>
   <div><span>Active</span><strong>{products.filter(p => p.status === 'active').length}</strong></div>
@@ -355,7 +362,14 @@
   <div class="table-footer">Showing {filtered.length} of {products.length} products · Firestore-backed</div>
 </section>
 
+{:else}
+  <ComboBuilder {products} {authorized} />
+{/if}
 <style>
+  .catalogue-tabs{display:flex;gap:8px;margin:0 0 16px;border-bottom:1px solid var(--line)}
+  .catalogue-tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);padding:11px 15px;font-size:12px;font-weight:700;cursor:pointer}
+  .catalogue-tabs button.active{border-bottom-color:#315d45;color:#315d45}
+
   .product-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:18px; }
   .primary-action,.secondary-action { border:0; border-radius:8px; padding:11px 15px; font-size:12px; font-weight:700; cursor:pointer; }
   .primary-action { background:#315d45; color:#fff; }
