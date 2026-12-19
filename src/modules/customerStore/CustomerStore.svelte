@@ -418,7 +418,7 @@
     <section class="catalog">
       {#if filtered.length===0}<div class="shop-empty"><strong>No products found</strong><span>Try another search or category.</span><button onclick={()=>{query='';selectedCategory='All';}}>Clear filters</button></div>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card compact-product">
         <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}</button>
-        <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
+        <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{isComboProduct(p.id) ? 'Combo price' : p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>
         {#if (cart[p.id]??0)>0}
           <div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
         {:else}
