@@ -155,6 +155,8 @@ export const createCustomerCheckoutOrder = onCall(
     const hairOil = items.find(item => normalizeOfferName(item.name).includes('seabuckthornhairoil'));
     if (shampoo && hairOil && shampoo.quantity === 1 && hairOil.quantity === 1) {
       if (shampoo.unitPrice >= 652) throw new HttpsError('failed-precondition', 'The shampoo price is not eligible for the ₹652 online bundle. Please contact WELLWITH.');
+      shampoo.offerCode = 'amla_bhringraj_seabuckthorn_hair_oil_652';
+      hairOil.offerCode = 'amla_bhringraj_seabuckthorn_hair_oil_652';
       hairOil.unitPrice = Math.round((652 - shampoo.unitPrice) * 100) / 100;
       hairOil.lineTotal = hairOil.unitPrice;
       hairOil.pricingBasis = 'amla_bhringraj_shampoo_seabuckthorn_hair_oil_offer';
