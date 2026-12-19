@@ -360,6 +360,35 @@ service cloud.firestore {
     }
 
     // ==========================================
+    match /productCombos/{comboId} {
+      // Combo definitions are visible to active staff; only inventory leadership
+      // may create or change the definitions and prices.
+      allow read: if isAllActiveStaff();
+      allow create: if isInventoryLeadership()
+        && request.resource.data.sku is string
+        && request.resource.data.name is string
+        && request.resource.data.components is list
+        && request.resource.data.components.size() >= 2
+        && request.resource.data.components.size() <= 30
+        && request.resource.data.retailPrice is number
+        && request.resource.data.retailPrice > 0
+        && request.resource.data.status in ['active', 'inactive']
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow update: if isInventoryLeadership()
+        && request.resource.data.sku is string
+        && request.resource.data.name is string
+        && request.resource.data.components is list
+        && request.resource.data.components.size() >= 2
+        && request.resource.data.components.size() <= 30
+        && request.resource.data.retailPrice is number
+        && request.resource.data.retailPrice > 0
+        && request.resource.data.status in ['active', 'inactive']
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow delete: if false;
+    }
+
     // POS-SAFE STOCK PROJECTION
     // Contains only saleable quantity and FEFO fields. POS staff do not read
     // the underlying inventory batch or movement history collections.
