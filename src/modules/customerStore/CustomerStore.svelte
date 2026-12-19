@@ -6,6 +6,7 @@
   import CustomerSupport from './CustomerSupport.svelte';
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
+  type Recommendation = { campaignId: string; type: 'cross_sell' | 'up_sell'; headline: string; message: string; ctaLabel: string; triggerProductId: string; recommendedProductId: string; product: Product };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
   type OnlineOrder = { id:string; invoiceNo?:string; total:number; status:string; paymentStatus:string; courier?:string; trackingNumber?:string; dispatchStatus?:string; createdAt:string; items:{productId:string;name:string;quantity:number;unitPrice?:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
@@ -35,6 +36,9 @@
   function backToProducts() { view = 'shop'; selectedProductId = null; }
   let expandedInvoice = $state<string | null>(null);
   let cart = $state<Record<string, number>>({});
+  let recommendation = $state<Recommendation | null>(null);
+  let recommendationLoading = $state(false);
+  let shownRecommendationTriggers = $state<string[]>([]);
   let mustChangePin = $state(false);
   let busy = $state(false);
   let error = $state('');
@@ -164,6 +168,63 @@
     const next=Math.max(0,Math.min(50,(cart[id]??0)+delta));
     cart={...cart,[id]:next};
   }
+
+  async function recordRecommendationEvent(item: Recommendation, eventType: 'impression' | 'accepted' | 'dismissed') {
+    if (!functions) return;
+    try {
+      await httpsCallable(functions, 'recordCustomerStoreRecommendationEvent')({
+        campaignId: item.campaignId,
+        triggerProductId: item.triggerProductId,
+        recommendedProductId: item.recommendedProductId,
+        eventType
+      });
+    } catch {
+      // Recommendation analytics must never interrupt shopping or checkout.
+    }
+  }
+
+  async function addProductToCart(id: string) {
+    const wasAlreadyInCart = (cart[id] ?? 0) > 0;
+    changeQty(id, 1);
+    if (wasAlreadyInCart || recommendation || recommendationLoading ||
+      shownRecommendationTriggers.includes(id) || !functions) return;
+    recommendationLoading = true;
+    try {
+      const result = await httpsCallable(functions, 'getCustomerStoreRecommendation')({
+        triggerProductId: id,
+        cartProductIds: Object.keys(cart).filter(productId => (cart[productId] ?? 0) > 0)
+      });
+      const data = result.data as Omit<Recommendation, 'product'> & { recommendation?: null };
+      if (!data.campaignId) return;
+      const product = products.find(item => item.id === data.recommendedProductId);
+      if (!product || product.price <= 0 || (cart[product.id] ?? 0) > 0) return;
+      const item: Recommendation = { ...data, product };
+      shownRecommendationTriggers = [...shownRecommendationTriggers, id];
+      recommendation = item;
+      void recordRecommendationEvent(item, 'impression');
+    } catch {
+      // A recommendation lookup failure must not block adding the selected product.
+    } finally {
+      recommendationLoading = false;
+    }
+  }
+
+  function dismissRecommendation() {
+    const item = recommendation;
+    recommendation = null;
+    if (item) void recordRecommendationEvent(item, 'dismissed');
+  }
+
+  function acceptRecommendation() {
+    const item = recommendation;
+    if (!item || (cart[item.product.id] ?? 0) > 0) {
+      recommendation = null;
+      return;
+    }
+    changeQty(item.product.id, 1);
+    recommendation = null;
+    void recordRecommendationEvent(item, 'accepted');
+  }
   function reorderFromOrder(order:OnlineOrder) {
     const available=new Set(products.map(product=>product.id));
     let added=0;
@@ -269,6 +330,22 @@
 <div class="store-shell">
  <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<div class="header-actions"><button class="quiet" onclick={()=>view='account'}>{customerName}</button><button class="header-signout" onclick={logout}>Sign out</button></div>{/if}</header>
  {#if error}<div class="alert error">{error}</div>{/if}{#if notice}<div class="alert success">{notice}</div>{/if}
+ {#if recommendation}
+  <div class="recommendation-overlay" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)dismissRecommendation();}}>
+   <section class="recommendation-modal" role="dialog" aria-modal="true" aria-labelledby="recommendation-title">
+    <button class="recommendation-close" aria-label="Close recommendation" onclick={dismissRecommendation}>×</button>
+    <span class="recommendation-kicker">{recommendation.type==='cross_sell'?'COMPLETE YOUR ROUTINE':'A BETTER OPTION'}</span>
+    <h2 id="recommendation-title">{recommendation.headline}</h2>
+    {#if recommendation.message}<p>{recommendation.message}</p>{/if}
+    <div class="recommendation-product">
+     {#if recommendation.product.imageUrl}<img src={recommendation.product.imageUrl} alt={recommendation.product.name}/>{:else}<div class="recommendation-placeholder">W</div>{/if}
+     <div><strong>{recommendation.product.name}</strong><span>{fmt(recommendation.product.price)} / {recommendation.product.unit}</span></div>
+    </div>
+    <button class="recommendation-add" onclick={acceptRecommendation}>{recommendation.ctaLabel}</button>
+    <button class="recommendation-decline" onclick={dismissRecommendation}>No thanks, continue shopping</button>
+   </section>
+  </div>
+ {/if}
  {#if !customerName && !mustChangePin}
   <section class="login-card"><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Shop WELLWITH.</h1><p>Enter your mobile number to access the online store.</p>
    {#if step==='mobile'}
@@ -315,7 +392,7 @@
         <div class="product-grid home-products">{#each recentlyPurchasedProducts as p}<article class="product-card">
           <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}</button>
           <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
-          <button class="add-button" onclick={()=>{changeQty(p.id,1);view='cart';}}>＋ Add to cart</button>
+          <button class="add-button" onclick={()=>{addProductToCart(p.id);view='cart';}}>＋ Add to cart</button>
         </article>{/each}</div>
       {:else}
         <div class="home-recent-empty"><p>Your purchased products will appear here after your first purchase.</p><button class="text-link" onclick={()=>view='shop'}>Explore the shop →</button></div>
@@ -334,7 +411,7 @@
         {#if (cart[p.id]??0)>0}
           <div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
         {:else}
-          <button class="quick-add" onclick={()=>changeQty(p.id,1)}>＋ Add</button>
+          <button class="quick-add" onclick={()=>addProductToCart(p.id)}>＋ Add</button>
         {/if}
       </article>{/each}</div>{/if}
     </section>
@@ -349,7 +426,7 @@
           <h1>{selectedProduct.name}</h1>
           <p class="product-detail-description">{selectedProduct.description || 'Discover this WELLWITH product.'}</p>
           <div class="product-detail-price">{#if selectedProduct.retailPrice && selectedProduct.retailPrice > selectedProduct.price}<del>MRP {fmt(selectedProduct.retailPrice)}</del>{/if}<strong>{fmt(selectedProduct.price)} <small>/ {selectedProduct.unit}</small></strong><span>{selectedProduct.isCustomerPrice ? 'Your price' : 'Selling price'}</span></div>
-          <div class="product-detail-actions"><button class="primary" onclick={()=>{changeQty(selectedProduct.id,1);view='cart';}}>＋ Add to cart</button>{#if (cart[selectedProduct.id]??0)>0}<div class="quantity"><button onclick={()=>changeQty(selectedProduct.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[selectedProduct.id]}</b><button onclick={()=>changeQty(selectedProduct.id,1)} aria-label="Increase quantity">+</button></div>{/if}</div>
+          <div class="product-detail-actions"><button class="primary" onclick={()=>{addProductToCart(selectedProduct.id);view='cart';}}>＋ Add to cart</button>{#if (cart[selectedProduct.id]??0)>0}<div class="quantity"><button onclick={()=>changeQty(selectedProduct.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[selectedProduct.id]}</b><button onclick={()=>changeQty(selectedProduct.id,1)} aria-label="Increase quantity">+</button></div>{/if}</div>
         </div>
       </section>
     {:else}<section class="empty-state"><h2>Product not found</h2><button class="primary" onclick={backToProducts}>Back to shop</button></section>{/if}
@@ -599,4 +676,21 @@
   .home-hero .eyebrow{font-size:9px;letter-spacing:1.7px}
   .section-title h2{font-size:19px}.page-heading h1{font-size:25px}.login-card{margin:6vh auto;padding:24px 20px}.customer-order{padding:14px}.order-top{align-items:flex-start}.account-card{padding:18px}footer{display:block}footer span{display:block;margin-top:5px}
  }
+
+ .recommendation-overlay{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:18px;background:rgba(24,34,23,.58);backdrop-filter:blur(4px)}
+ .recommendation-modal{position:relative;width:min(100%,430px);max-height:min(90vh,680px);overflow:auto;background:#fff;border:1px solid #e4e8dc;border-radius:20px;padding:28px;box-shadow:0 24px 80px rgba(0,0,0,.24);animation:recommendation-enter .18s ease-out}
+ .recommendation-close{position:absolute;right:13px;top:12px;width:34px;height:34px;border-radius:50%;background:#f1f3ed;color:#4a5744;font-size:23px;line-height:1}
+ .recommendation-kicker{display:block;margin:2px 38px 9px 0;color:#9a8548;font-size:10px;font-weight:900;letter-spacing:1.7px}
+ .recommendation-modal h2{font-size:25px;line-height:1.15;letter-spacing:-.7px;margin:0 32px 8px 0;color:#263426}
+ .recommendation-modal>p{font-size:13px;margin:0 0 17px;color:#6e7768}
+ .recommendation-product{display:flex;align-items:center;gap:15px;padding:13px;background:#f7f8f3;border:1px solid #e9ecdf;border-radius:13px;margin:15px 0 17px}
+ .recommendation-product img,.recommendation-placeholder{width:92px;height:104px;object-fit:contain;border-radius:9px;background:#fff;flex:0 0 auto}
+ .recommendation-placeholder{display:grid;place-items:center;color:#344326;font-size:27px;font-weight:900}
+ .recommendation-product strong,.recommendation-product span{display:block}
+ .recommendation-product strong{font-size:15px;line-height:1.35;color:#263426}
+ .recommendation-product span{font-size:13px;font-weight:800;color:#344326;margin-top:8px}
+ .recommendation-add{width:100%;padding:14px 16px;border-radius:10px;background:#344326;color:#fff;font-weight:850;font-size:14px}
+ .recommendation-decline{display:block;width:100%;padding:12px 10px;margin-top:5px;background:transparent;color:#687263;font-size:12px;font-weight:700}
+ @keyframes recommendation-enter{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+ @media(max-width:480px){.recommendation-modal{padding:23px 19px;border-radius:17px}.recommendation-modal h2{font-size:23px}.recommendation-product img,.recommendation-placeholder{width:82px;height:94px}}
 </style>
