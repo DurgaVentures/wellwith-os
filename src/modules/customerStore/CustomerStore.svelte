@@ -23,8 +23,6 @@
   let pinCode = $state('');
   let city = $state('');
   let stateName = $state('');
-  let pinLookupStatus = $state('');
-  let pinLookupRequest = 0;
   const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman and Nicobar Islands','Chandigarh','Dadra and Nagar Haveli and Daman and Diu','Delhi','Jammu and Kashmir','Ladakh','Lakshadweep','Puducherry'];
   let products = $state<Product[]>([]);
   let history = $state<History[]>([]);
@@ -210,26 +208,6 @@
       document.head.appendChild(script);
     });
   }
-  async function lookupPinCode(value:string) {
-    pinCode=value.replace(/\D/g,'').slice(0,6);
-    city=''; stateName=''; pinLookupStatus='';
-    const request=++pinLookupRequest;
-    if(pinCode.length!==6) return;
-    pinLookupStatus='Looking up PIN code…';
-    try {
-      const response=await fetch(`https://api.postalpincode.in/pincode/${pinCode}`);
-      if(!response.ok) throw new Error('PIN lookup unavailable');
-      const result=await response.json();
-      const office=result?.[0]?.PostOffice?.[0];
-      if(request!==pinLookupRequest) return;
-      if(result?.[0]?.Status!=='Success'||!office) {pinLookupStatus='PIN code not found. Check the number.';return;}
-      city=String(office.District??office.Block??office.Division??'');
-      stateName=String(office.State??'');
-      pinLookupStatus=`Address area found: ${office.Name??city}`;
-    } catch {
-      if(request===pinLookupRequest) pinLookupStatus='Could not look up this PIN. Enter city and state manually.';
-    }
-  }
   async function placeOrder() {
     error='';notice='';
     if (!functions) return;
@@ -283,7 +261,7 @@
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
     products=[];history=[];onlineOrders=[];cart={};view='home';mustChangePin=false;
-    customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; pinLookupStatus=''; mobile=''; pin=''; step='mobile';
+    customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; mobile=''; pin=''; step='mobile';
   }
 </script>
 
@@ -446,9 +424,8 @@
       <div class="checkout-fields">
         <label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label>
         <label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label>
-        <label>PIN code<input value={pinCode} oninput={(event)=>void lookupPinCode(event.currentTarget.value)} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="6-digit PIN code"/></label>
-        {#if pinLookupStatus}<small class="pin-status">{pinLookupStatus}</small>{/if}
-        <div class="location-fields"><label>City / District<input bind:value={city} autocomplete="address-level2" placeholder="Enter city or district manually"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div>
+        <label>PIN code<input bind:value={pinCode} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="Enter 6-digit PIN code"/></label>
+        <div class="location-fields"><label>City<input bind:value={city} autocomplete="address-level2" maxlength="100" placeholder="Type your city"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div>
       </div>
       <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
       <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay securely with Razorpay'}</button>
