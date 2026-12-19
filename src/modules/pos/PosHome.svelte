@@ -145,6 +145,7 @@
 
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const earliestBackdate = (() => { const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate() - 30); return date.toISOString().slice(0, 10); })();
+  const exhibitionOverstockEndDate = (() => { const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate() + 1); return date.toISOString().slice(0, 10); })();
   let selectedSaleDate = $state(today);
   let saleDateReason = $state('');
   function selectSaleDateOffset(daysAgo: number) {
@@ -235,7 +236,7 @@
       offlineQueueError = 'Check product quantities and prices before queueing.';
       return;
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > (channel === 'exhibition' ? exhibitionOverstockEndDate : today)) {
       offlineQueueError = 'Select a valid sale date before queueing.';
       return;
     }
@@ -1319,7 +1320,7 @@
     }
   }
 
-  function isExhibitionOverstockBilling() { return channel === 'exhibition' && selectedSaleDate === today && !editingExistingInvoice; }
+  function isExhibitionOverstockBilling() { return channel === 'exhibition' && selectedSaleDate >= today && selectedSaleDate <= exhibitionOverstockEndDate && !editingExistingInvoice; }
 
   function availableFor(productId: string) {
     const onHand = batches.filter(b => b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
@@ -1857,7 +1858,7 @@ authorized = true;
     if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) { error = 'Enter a valid customer mobile number or leave it blank.'; return; }
     if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales must be linked to a saved customer in Customer Master.'; return; }
     if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) { error = 'Select a valid credit due date.'; return; }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) { error = `Sale date must be between ${earliestBackdate} and ${today}.`; return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > (channel === 'exhibition' ? exhibitionOverstockEndDate : today)) { error = `Sale date must be between ${earliestBackdate} and ${today}.`; return; }
     if (channel === 'exhibition') {
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
@@ -2197,7 +2198,7 @@ authorized = true;
         tx.set(saleRef, {
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
-          ...(isExhibitionOverstockBilling() ? { stockOverride: { type: 'exhibition_overstock', date: today, enabled: true, note: 'Temporary exhibition billing override; unallocated quantity requires fulfilment.' }, stockFulfilmentStatus: exhibitionStockShortages.size > 0 ? 'shortage_pending' : 'stock_fulfilled', stockShortageLines: [...exhibitionStockShortages.entries()].map(([productId, quantity]) => ({ productId, quantity })) } : {}),
+          ...(isExhibitionOverstockBilling() ? { stockOverride: { type: 'exhibition_overstock', date: selectedSaleDate, expiresOn: exhibitionOverstockEndDate, enabled: true, note: 'Temporary exhibition billing override through the end of the next business date; unallocated quantity requires fulfilment.' }, stockFulfilmentStatus: exhibitionStockShortages.size > 0 ? 'shortage_pending' : 'stock_fulfilled', stockShortageLines: [...exhibitionStockShortages.entries()].map(([productId, quantity]) => ({ productId, quantity })) } : {}),
           ...(offlineSyncQueueId ? { offlineQueueId: offlineSyncQueueId, offlineQueuedByUid, offlineQueuedByName } : {}),
           ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
           ...(channel === 'exhibition' && activeExhibition ? { acquisitionSource: 'exhibition', exhibitionId: activeExhibition.id ?? '', exhibitionName: activeExhibition.name, exhibitionVenue: activeExhibition.venue, exhibitionCity: activeExhibition.city, exhibitionState: activeExhibition.state, exhibitionPincode: activeExhibition.pincode, exhibitionStartDate: activeExhibition.startDate, exhibitionEndDate: activeExhibition.endDate } : {}),
@@ -2373,7 +2374,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 {#if offlineQueueError}<div class="pos-message error">{offlineQueueError}</div>{/if}
 {#if pendingOfflineOrders.length > 0}<div class="pos-message offline-prepared-note"><strong>Offline order queue · {pendingOfflineOrders.length} waiting</strong>{#each pendingOfflineOrders as order (order.id)}<div>{order.channel.toUpperCase()} · {new Date(order.createdAt).toLocaleString('en-IN')} · {order.status === 'blocked' ? 'Needs review: ' + order.lastError : order.status === 'syncing' ? 'Syncing…' : 'Waiting to sync'}</div>{/each}</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
-{#if isExhibitionOverstockBilling()}<div class="pos-message warning"><strong>Exhibition temporary stock override active for today.</strong> All products can be billed beyond available stock. Only available physical stock will be deducted; any balance is recorded as pending fulfilment on the invoice.</div>{/if}
+{#if isExhibitionOverstockBilling()}<div class="pos-message warning"><strong>Exhibition temporary stock override active through {exhibitionOverstockEndDate}.</strong> All products can be billed beyond available stock. Only available physical stock will be deducted; any balance is recorded as pending fulfilment on the invoice.</div>{/if}
 
 {#if editingExistingInvoice && invoiceEditSale}
 <div class="pos-message success invoice-edit-mode-banner"><strong>Editing {invoiceEditSale.invoiceNo}</strong> · This is the original POS bill. Product, quantity and price changes will reconcile stock against the original FEFO batches. Invoice number and payment evidence are never replaced.</div>
@@ -2390,7 +2391,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div class="next-invoice-preview pos-invoice-meta" aria-live="polite">
         <label class="pos-sale-date-compact">
           <span class="pos-meta-label">SALE DATE</span>
-          <input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={today} />
+          <input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={channel === 'exhibition' ? exhibitionOverstockEndDate : today} />
         </label>
         <div class="pos-next-bill">
           <span class="pos-meta-label">NEXT BILL NUMBER</span>
