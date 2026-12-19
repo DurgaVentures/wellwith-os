@@ -40,7 +40,7 @@
   let recommendation = $state<Recommendation | null>(null);
   let selectedCombo = $state<SelectedCombo | null>(null);
   let recommendationLoading = $state(false);
-  let shownRecommendationTriggers = $state<string[]>([]);
+  let dismissedRecommendationTriggers = $state<string[]>([]);
   let mustChangePin = $state(false);
   let busy = $state(false);
   let error = $state('');
@@ -193,7 +193,7 @@
     const wasAlreadyInCart = (cart[id] ?? 0) > 0;
     changeQty(id, 1);
     if (wasAlreadyInCart || recommendation || recommendationLoading ||
-      shownRecommendationTriggers.includes(id) || !functions) return;
+      dismissedRecommendationTriggers.includes(id) || !functions) return;
     recommendationLoading = true;
     try {
       const result = await httpsCallable(functions, 'getCustomerStoreRecommendation')({
@@ -206,7 +206,6 @@
       const product = products.find(item => item.id === data.recommendedProductId);
       if (!product || product.price <= 0 || (cart[product.id] ?? 0) > 0) return;
       const item: Recommendation = { ...data, product };
-      shownRecommendationTriggers = [...shownRecommendationTriggers, id];
       recommendation = item;
       void recordRecommendationEvent(item, 'impression');
     } catch {
@@ -219,7 +218,10 @@
   function dismissRecommendation() {
     const item = recommendation;
     recommendation = null;
-    if (item) void recordRecommendationEvent(item, 'dismissed');
+    if (item) {
+      dismissedRecommendationTriggers = [...new Set([...dismissedRecommendationTriggers, item.triggerProductId])];
+      void recordRecommendationEvent(item, 'dismissed');
+    }
   }
 
   function acceptRecommendation() {
@@ -332,7 +334,7 @@
     try { if(auth) await signOut(auth); }
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
-    products=[];history=[];onlineOrders=[];cart={};selectedCombo=null;recommendation=null;recommendationLoading=false;shownRecommendationTriggers=[];view='home';mustChangePin=false;
+    products=[];history=[];onlineOrders=[];cart={};selectedCombo=null;recommendation=null;recommendationLoading=false;dismissedRecommendationTriggers=[];view='home';mustChangePin=false;
     customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; mobile=''; pin=''; step='mobile';
   }
 </script>
