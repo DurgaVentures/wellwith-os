@@ -103,8 +103,8 @@ describe('Universal staff POS access', () => {
         retailPrice: 500, b2bPrice: 0, onlinePrice: 450, status: 'active',
         createdBy: uid, updatedBy: uid
       };
-      const managementRole = ['super_admin', 'owner', 'manager'].includes(role);
-      if (managementRole) {
+      const comboManagementRole = ['super_admin', 'owner', 'manager'].includes(role);
+      if (comboManagementRole) {
         await assertSucceeds(setDoc(comboRef, comboPayload));
         await assertSucceeds(updateDoc(comboRef, { retailPrice: 475, updatedBy: uid }));
       } else {
