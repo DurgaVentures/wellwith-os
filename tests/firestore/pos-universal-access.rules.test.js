@@ -92,6 +92,25 @@ describe('Universal staff POS access', () => {
         assert.equal(snap.exists(), true, `${role} cannot read ${pathName[0]}`);
       }
 
+      // Combo definitions are readable to active staff, but only inventory
+      // leadership may create or update them.
+      const { assertFails, assertSucceeds } = await import('@firebase/rules-unit-testing');
+      const comboRef = doc(db, 'productCombos', 'combo_test');
+      await assertSucceeds(getDoc(comboRef));
+      const comboPayload = {
+        sku: 'COMBO-TEST', name: 'Test Combo',
+        components: [{ productId: 'product_1', quantity: 1 }, { productId: 'product_2', quantity: 2 }],
+        retailPrice: 500, b2bPrice: 0, onlinePrice: 450, status: 'active',
+        createdBy: uid, updatedBy: uid
+      };
+      const managementRole = ['super_admin', 'owner', 'manager'].includes(role);
+      if (managementRole) {
+        await assertSucceeds(setDoc(comboRef, comboPayload));
+        await assertSucceeds(updateDoc(comboRef, { retailPrice: 475, updatedBy: uid }));
+      } else {
+        await assertFails(setDoc(comboRef, comboPayload));
+      }
+
       // POS may append purchase history but cannot mutate protected customer identity.
       const now = Timestamp.now();
       await updateDoc(doc(db, 'customers', 'customer_1'), {
@@ -99,7 +118,6 @@ describe('Universal staff POS access', () => {
         lastInvoiceNo: `INV-${role}`, totalOrders: 1,
         updatedAt: now, updatedBy: uid
       });
-      const { assertFails, assertSucceeds } = await import('@firebase/rules-unit-testing');
       const afterPurchase = await getDoc(doc(db, 'customers', 'customer_1'));
       assert.equal(afterPurchase.data().alternateMobile, '9888888888');
       assert.equal(afterPurchase.data().shippingAddress, 'Existing delivery address');
