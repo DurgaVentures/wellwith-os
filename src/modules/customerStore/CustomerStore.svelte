@@ -322,7 +322,7 @@
     try { if(auth) await signOut(auth); }
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
-    products=[];history=[];onlineOrders=[];cart={};view='home';mustChangePin=false;
+    products=[];history=[];onlineOrders=[];cart={};recommendation=null;recommendationLoading=false;shownRecommendationTriggers=[];view='home';mustChangePin=false;
     customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; mobile=''; pin=''; step='mobile';
   }
 </script>
