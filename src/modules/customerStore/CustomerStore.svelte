@@ -7,6 +7,7 @@
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
   type Recommendation = { campaignId: string; type: 'cross_sell' | 'up_sell'; headline: string; message: string; ctaLabel: string; triggerProductId: string; recommendedProductId: string; product: Product };
+  type SelectedCombo = { campaignId: string; triggerProductId: string; recommendedProductId: string };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
   type OnlineOrder = { id:string; invoiceNo?:string; total:number; status:string; paymentStatus:string; courier?:string; trackingNumber?:string; dispatchStatus?:string; createdAt:string; items:{productId:string;name:string;quantity:number;unitPrice?:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
@@ -37,6 +38,7 @@
   let expandedInvoice = $state<string | null>(null);
   let cart = $state<Record<string, number>>({});
   let recommendation = $state<Recommendation | null>(null);
+  let selectedCombo = $state<SelectedCombo | null>(null);
   let recommendationLoading = $state(false);
   let shownRecommendationTriggers = $state<string[]>([]);
   let mustChangePin = $state(false);
@@ -55,7 +57,10 @@
   const channelLabel = (channel:string) => { const value=String(channel||'store').toLowerCase(); return value.includes('exhib')?'Exhibition':value.includes('online')||value.includes('customer_store')?'Online':'Store'; };
   const cartItems = $derived(products.filter(p => (cart[p.id] ?? 0) > 0));
   const recentlyPurchasedProducts = $derived(recentlyPurchasedProductIds.map(id => products.find(p => p.id === id)).filter((p): p is Product => Boolean(p)).slice(0,4));
-  const total = $derived(cartItems.reduce((sum,p)=>sum+p.price*(cart[p.id]??0),0));
+  const isComboProduct = (productId: string) => Boolean(selectedCombo && [selectedCombo.triggerProductId, selectedCombo.recommendedProductId].includes(productId) && (cart[productId] ?? 0) > 0);
+  const cartUnitPrice = (product: Product) => isComboProduct(product.id) ? Number(product.minimumOnlinePrice ?? 0) : product.price;
+  const displayUnitPrice = (product: Product) => isComboProduct(product.id) ? Number(product.minimumOnlinePrice ?? 0) : product.price;
+  const total = $derived(cartItems.reduce((sum,p)=>sum+cartUnitPrice(p)*(cart[p.id]??0),0));
   const cartQuantity = $derived(cartItems.reduce((sum,p)=>sum+(cart[p.id]??0),0));
   const categories = $derived(['All', ...Array.from(new Set(products.map(p=>p.category).filter(Boolean))).sort((a,b)=>a.localeCompare(b))]);
   const filtered = $derived(products
@@ -167,6 +172,7 @@
   function changeQty(id:string,delta:number) {
     const next=Math.max(0,Math.min(50,(cart[id]??0)+delta));
     cart={...cart,[id]:next};
+    if (next === 0 && selectedCombo && [selectedCombo.triggerProductId, selectedCombo.recommendedProductId].includes(id)) selectedCombo = null;
   }
 
   async function recordRecommendationEvent(item: Recommendation, eventType: 'impression' | 'accepted' | 'dismissed') {
@@ -223,6 +229,9 @@
       return;
     }
     changeQty(item.product.id, 1);
+    if (item.type === 'cross_sell') {
+      selectedCombo = { campaignId: item.campaignId, triggerProductId: item.triggerProductId, recommendedProductId: item.recommendedProductId };
+    }
     recommendation = null;
     void recordRecommendationEvent(item, 'accepted');
   }
@@ -281,7 +290,7 @@
     try {
       await loadRazorpay();
       const create=httpsCallable(functions,'createCustomerCheckoutOrder');
-      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),addressLine:address.trim(),city:city.trim(),state:stateName.trim(),pincode:pinCode,deliveryName:deliveryName.trim()});
+      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),comboSelection:selectedCombo,addressLine:address.trim(),city:city.trim(),state:stateName.trim(),pincode:pinCode,deliveryName:deliveryName.trim()});
       const order=result.data as {internalOrderId:string;razorpayOrderId:string;amount:number;currency:string;keyId:string;customerName:string;customerMobile:string};
       const Razorpay=getRazorpay();
       if (!Razorpay) throw new Error('Razorpay Checkout did not initialize. Please try again.');
@@ -304,6 +313,7 @@
             if (!payment.verified) throw new Error('Payment confirmation is pending. Please contact WELLWITH before trying again.');
             notice=`Payment received — ${fmt(payment.total)}. Your order is awaiting WELLWITH staff stock verification.`;
             cart={};
+            selectedCombo=null;
             await loadStore();
             view='orders';
           } catch(e) {
@@ -322,7 +332,7 @@
     try { if(auth) await signOut(auth); }
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
-    products=[];history=[];onlineOrders=[];cart={};recommendation=null;recommendationLoading=false;shownRecommendationTriggers=[];view='home';mustChangePin=false;
+    products=[];history=[];onlineOrders=[];cart={};selectedCombo=null;recommendation=null;recommendationLoading=false;shownRecommendationTriggers=[];view='home';mustChangePin=false;
     customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; mobile=''; pin=''; step='mobile';
   }
 </script>
@@ -392,7 +402,7 @@
       {#if recentlyPurchasedProducts.length>0}
         <div class="product-grid home-products">{#each recentlyPurchasedProducts as p}<article class="product-card">
           <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}</button>
-          <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(p.price)} <small>/ {p.unit}</small></strong></div>
+          <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{isComboProduct(p.id) ? 'Combo price' : p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>
           <button class="add-button" onclick={()=>{addProductToCart(p.id);view='cart';}}>＋ Add to cart</button>
         </article>{/each}</div>
       {:else}
@@ -426,7 +436,7 @@
           <small class="product-detail-category">{selectedProduct.category}</small>
           <h1>{selectedProduct.name}</h1>
           <p class="product-detail-description">{selectedProduct.description || 'Discover this WELLWITH product.'}</p>
-          <div class="product-detail-price">{#if selectedProduct.retailPrice && selectedProduct.retailPrice > selectedProduct.price}<del>MRP {fmt(selectedProduct.retailPrice)}</del>{/if}<strong>{fmt(selectedProduct.price)} <small>/ {selectedProduct.unit}</small></strong><span>{selectedProduct.isCustomerPrice ? 'Your price' : 'Selling price'}</span></div>
+          <div class="product-detail-price">{#if selectedProduct.retailPrice && selectedProduct.retailPrice > selectedProduct.price}<del>MRP {fmt(selectedProduct.retailPrice)}</del>{/if}<strong>{fmt(displayUnitPrice(selectedProduct))} <small>/ {selectedProduct.unit}</small></strong><span>{isComboProduct(selectedProduct.id) ? 'Combo price' : selectedProduct.isCustomerPrice ? 'Your price' : 'Selling price'}</span></div>
           <div class="product-detail-actions"><button class="primary" onclick={()=>{addProductToCart(selectedProduct.id);view='cart';}}>＋ Add to cart</button>{#if (cart[selectedProduct.id]??0)>0}<div class="quantity"><button onclick={()=>changeQty(selectedProduct.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[selectedProduct.id]}</b><button onclick={()=>changeQty(selectedProduct.id,1)} aria-label="Increase quantity">+</button></div>{/if}</div>
         </div>
       </section>
@@ -496,9 +506,9 @@
     <section class="page-heading"><div><h1>Your cart</h1><p>Review your items and complete secure payment.</p></div><button class="soft-button" onclick={()=>view='shop'}>Continue shopping</button></section>
     <div class="checkout-layout"><section class="cart-items">
       {#if cartItems.length===0}<div class="empty-state"><div>🛒</div><h2>Your cart is empty</h2><p>Add products to get started.</p><button class="primary" onclick={()=>view='shop'}>Browse products</button></div>
-      {:else}{#each cartItems as p}<article class="cart-product">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}<div class="cart-product-info"><strong>{p.name}</strong><small>{fmt(p.price)} / {p.unit}</small><div class="quantity"><button onclick={()=>changeQty(p.id,-1)}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)}>+</button></div></div><b>{fmt(p.price*cart[p.id])}</b></article>{/each}{/if}
+      {:else}{#each cartItems as p}<article class="cart-product">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}<div class="cart-product-info"><strong>{p.name}</strong><small>{isComboProduct(p.id) ? 'Combo price · ' : ''}{fmt(cartUnitPrice(p))} / {p.unit}</small><div class="quantity"><button onclick={()=>changeQty(p.id,-1)}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)}>+</button></div></div><b>{fmt(cartUnitPrice(p)*cart[p.id])}</b></article>{/each}{/if}
     </section>
-    <aside class="cart checkout-card"><h2>Order summary</h2><div class="cart-total"><span>Product total</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
+    <aside class="cart checkout-card"><h2>Order summary</h2>{#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}<div class="cart-total"><span>Product total</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
       <div class="checkout-fields">
         <label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label>
         <label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label>
