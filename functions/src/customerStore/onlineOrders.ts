@@ -36,10 +36,55 @@ export const manageOnlineOrders = onCall(
           paymentStatus:String(o.payment?.status ?? ''), paymentMethod:String(o.payment?.method ?? ''),
           invoiceNo:String(o.invoiceNo ?? ''), saleId:String(o.saleId ?? ''), courier:String(o.courier ?? ''),
           trackingNumber:String(o.trackingNumber ?? ''), createdAt:iso(o.createdAt), staffNote:String(o.staffNote ?? ''),
+          procurementStatus:String(o.procurementStatus ?? 'not_required'), procurementShortfalls:Array.isArray(o.procurementShortfalls)?o.procurementShortfalls.map((line:any)=>({productId:String(line.productId??''),productName:String(line.productName??''),sku:String(line.sku??''),orderedQuantity:Number(line.orderedQuantity??0),allocatedQuantity:Number(line.allocatedQuantity??0),pendingQuantity:Number(line.pendingQuantity??0)})):[],
           orderType:'paid_online_order'
         };
       }).sort((x,y) => y.createdAt.localeCompare(x.createdAt));
       return { orders };
+    }
+    if (action === 'allocateProcurementStock') {
+      const orderId = typeof request.data?.orderId === 'string' ? request.data.orderId.trim() : '';
+      if (!orderId || orderId.includes('/')) throw new HttpsError('invalid-argument', 'Select a valid pre-booking order.');
+      const orderRef = db.collection('customerStoreOrders').doc(orderId);
+      const initialSnap = await orderRef.get();
+      if (!initialSnap.exists) throw new HttpsError('not-found', 'Online order not found.');
+      const initial = initialSnap.data()!;
+      if (initial.payment?.provider !== 'razorpay' || initial.payment?.status !== 'captured' || initial.status !== 'accepted') throw new HttpsError('failed-precondition', 'Only accepted, paid online orders can be fulfilled from procurement.');
+      const saleId = String(initial.saleId ?? '');
+      if (!saleId) throw new HttpsError('failed-precondition', 'The accepted order has no linked sales record.');
+      const saleRef = db.collection('sales').doc(saleId);
+      const initialLines = Array.isArray(initial.procurementShortfalls) ? initial.procurementShortfalls : [];
+      if (!initialLines.some((line:any) => Number(line.pendingQuantity ?? 0) > 0)) return { allocated:true, orderId, procurementStatus:'fulfilled', allocatedQuantity:0, alreadyFulfilled:true };
+      const productIds = [...new Set(initialLines.filter((line:any)=>Number(line.pendingQuantity??0)>0).map((line:any)=>String(line.productId??'')).filter(Boolean))];
+      const batchQueries = await Promise.all(productIds.map(productId => db.collection('posStockBatches').where('productId','==',productId).get()));
+      const batchIds = [...new Set(batchQueries.flatMap(s=>s.docs.map(d=>d.id)))];
+      const posRefs = batchIds.map(id=>db.collection('posStockBatches').doc(id));
+      const invRefs = batchIds.map(id=>db.collection('inventoryBatches').doc(id));
+      const movementRefs = new Map(batchIds.map(id=>[id,db.collection('inventoryMovements').doc()]));
+      const date = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+      return await db.runTransaction(async tx => {
+        const [orderSnap,saleSnap,...stockSnaps] = await Promise.all([tx.get(orderRef),tx.get(saleRef),...posRefs.map(ref=>tx.get(ref)),...invRefs.map(ref=>tx.get(ref))]);
+        if (!orderSnap.exists || !saleSnap.exists) throw new HttpsError('not-found','The order or linked sales record no longer exists.');
+        const order = orderSnap.data()!;
+        if (order.status !== 'accepted') throw new HttpsError('failed-precondition','Only accepted orders can receive procured stock.');
+        const lines = (Array.isArray(order.procurementShortfalls) ? order.procurementShortfalls : []).map((line:any)=>({...line}));
+        const posById = new Map<string,DocumentData>(), invById = new Map<string,DocumentData>();
+        batchIds.forEach((id,index)=>{ if(stockSnaps[index]?.exists) posById.set(id,stockSnaps[index].data()!); if(stockSnaps[batchIds.length+index]?.exists) invById.set(id,stockSnaps[batchIds.length+index].data()!); });
+        const allocations:Array<{id:string;productId:string;productName:string;sku:string;batchNo:string;quantity:number;current:number}> = [];
+        for (const line of lines) {
+          let needed = Math.max(0,Number(line.pendingQuantity??0)); if (!needed) continue;
+          const candidates = batchIds.map(id=>({id,pos:posById.get(id),inv:invById.get(id)})).filter(b=>b.pos&&b.inv&&String(b.pos.productId??'')===String(line.productId)&&Number(b.pos.remainingQty??0)>0&&Number(b.inv.remainingQty??0)>0&&Math.abs(Number(b.pos.remainingQty??0)-Number(b.inv.remainingQty??0))<0.0000001&&String(b.pos.status??'active')!=='expired'&&(!String(b.pos.expiryDate??'')||String(b.pos.expiryDate)>=date)).sort((a,b)=>String(a.pos!.expiryDate||'9999-12-31').localeCompare(String(b.pos!.expiryDate||'9999-12-31'))||String(a.pos!.receivedDate||'').localeCompare(String(b.pos!.receivedDate||'')));
+          let newlyAllocated=0;
+          for (const batch of candidates) { if(needed<=0) break; const current=Math.min(Number(batch.pos!.remainingQty??0),Number(batch.inv!.remainingQty??0)); const take=Math.min(current,needed); if(take>0){allocations.push({id:batch.id,productId:String(line.productId),productName:String(line.productName??''),sku:String(line.sku??''),batchNo:String(batch.pos!.batchNo??''),quantity:take,current:Number(batch.pos!.remainingQty??0)});newlyAllocated+=take;needed-=take;} }
+          line.allocatedQuantity=Number(line.allocatedQuantity??0)+newlyAllocated; line.pendingQuantity=needed;
+        }
+        const remaining=lines.filter((line:any)=>Number(line.pendingQuantity??0)>0); const procurementStatus=remaining.length?'pending':'fulfilled';
+        allocations.forEach(a=>{const next=Math.max(0,Math.round((a.current-a.quantity)*100000000)/100000000);const movementRef=movementRefs.get(a.id)!;tx.update(db.collection('posStockBatches').doc(a.id),{remainingQty:next,status:next<=0?'depleted':'active',lastMovementId:movementRef.id,lastSaleId:saleId,updatedAt:FieldValue.serverTimestamp()});tx.update(db.collection('inventoryBatches').doc(a.id),{remainingQty:next,status:next<=0?'depleted':'active',lastMovementId:movementRef.id,lastSaleId:saleId,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});tx.create(movementRef,{type:'sales_out',channel:'online',batchId:a.id,productId:a.productId,productName:a.productName,sku:a.sku,batchNo:a.batchNo,quantity:a.quantity,movementDate:date,referenceNo:String(order.invoiceNo??''),sourceType:'online_procurement_fulfilment',sourceId:saleId,sourceDocumentNo:String(order.invoiceNo??''),note:'Procured stock allocated to prepaid customer pre-booking',createdAt:FieldValue.serverTimestamp(),createdBy:uid});});
+        tx.update(orderRef,{procurementStatus,procurementShortfalls:lines,procurementUpdatedAt:FieldValue.serverTimestamp(),procurementUpdatedBy:uid,...(!remaining.length?{procurementFulfilledAt:FieldValue.serverTimestamp()}:{}),updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+        tx.update(saleRef,{procurementStatus,procurementShortfalls:lines,procurementUpdatedAt:FieldValue.serverTimestamp(),...(!remaining.length?{procurementFulfilledAt:FieldValue.serverTimestamp()}:{}),updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+        tx.create(orderRef.collection('procurementHistory').doc(),{orderId,saleId,action:'allocate_received_stock',allocated:allocations.map(({id,...item})=>({...item,batchId:id})),remainingShortfalls:remaining,procurementStatus,actorUid:uid,actorRole:role,createdAt:FieldValue.serverTimestamp()});
+        return {allocated:true,orderId,procurementStatus,allocatedQuantity:allocations.reduce((sum,item)=>sum+item.quantity,0),remainingShortfalls:remaining};
+      });
     }
     if (action === 'updateStatus') {
       const orderId = typeof request.data?.orderId === 'string' ? request.data.orderId.trim() : '';
@@ -59,6 +104,7 @@ export const manageOnlineOrders = onCall(
         if (order.payment?.provider !== 'razorpay' || order.payment?.status !== 'captured') throw new HttpsError('failed-precondition', 'Only Razorpay-captured online orders can be updated.');
         const current = String(order.status ?? 'paid_pending_stock_check');
         if (!(transitions[current] ?? []).includes(status)) throw new HttpsError('failed-precondition', 'Cannot move an online order from ' + current.replaceAll('_',' ') + ' to ' + status.replaceAll('_',' ') + '.');
+        if (status === 'ready_to_pack' && (String(order.procurementStatus ?? 'not_required') === 'pending' || (Array.isArray(order.procurementShortfalls) && order.procurementShortfalls.some((line:any)=>Number(line.pendingQuantity??0)>0)))) throw new HttpsError('failed-precondition', 'This order is a pre-booking. The warehouse must receive and allocate all pending stock before it can move to packing.');
         if (['packed','dispatched','delivered'].includes(status)) {
           if (!dispatchSnap.exists || String(dispatchSnap.data()?.saleId ?? '') !== 'online_' + orderId) throw new HttpsError('failed-precondition', 'The accepted order has no matching fulfilment record. Resolve dispatch setup before advancing it.');
           tx.update(dispatchRef, { status, ...(status === 'dispatched' ? { dispatchedFromAppOrders:true } : {}), updatedAt:FieldValue.serverTimestamp(), updatedBy:uid });
