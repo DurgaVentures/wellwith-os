@@ -158,16 +158,23 @@ export const acceptPaidOnlineOrder = onCall(
           category: String(product.category ?? ''), subcategory: String(product.subcategory ?? ''),
           hsn: String(product.hsn ?? ''), unit: String(product.unit ?? 'pcs'), quantity,
           stockQuantity: quantity, saleUnit: 'pack', piecesPerPack: null,
-          masterUnitPrice: unitPrice, unitPrice, isFree: false, lineType: 'sale',
+          masterUnitPrice: unitPrice, unitPrice, isFree: false, lineType: 'sale', offerCode: String(item.offerCode ?? ''),
           lineTotal: gross, gstRate: rate,
           costSnapshot: { unitCost: Number(product.purchaseCost ?? 0), lineCost: Math.round(quantity * Number(product.purchaseCost ?? 0) * 100) / 100, source: 'product_master_at_sale' },
           gstSnapshot: { calculation: 'inclusive', placeOfSupplyStateCode: placeCode, taxType: rate <= 0 ? 'none' : intraState ? 'cgst_sgst' : 'igst', taxableValue: taxable, cgst: lineCgst, sgst: lineSgst, igst: lineIgst, totalTax: tax, grossValue: gross }
         });
         let needed = quantity;
         const candidates = batchIds.map(id => ({id, pos:posData.get(id), inv:invData.get(id)}))
-          .filter(b => b.pos && b.inv && String(b.pos.productId ?? '') === productId &&
-            Number(b.pos.remainingQty ?? 0) > 0 && String(b.pos.status ?? 'active') !== 'expired' &&
-            (!String(b.pos.expiryDate ?? '') || String(b.pos.expiryDate) >= date))
+          .filter(b => {
+            if (!b.pos || !b.inv || String(b.pos.productId ?? '') !== productId ||
+                Number(b.pos.remainingQty ?? 0) <= 0 || String(b.pos.status ?? 'active') === 'expired' ||
+                (String(b.pos.expiryDate ?? '') && String(b.pos.expiryDate) < date)) return false;
+            if (item.offerCode === 'amla_bhringraj_seabuckthorn_hair_oil_652') {
+              const rawWarehouse = String(b.pos.warehouseType ?? b.pos.warehouseId ?? b.inv.warehouseType ?? b.inv.warehouseId ?? '').toLowerCase().replace(/[^a-z]/g, '');
+              return rawWarehouse === 'store' || rawWarehouse.includes('storewarehouse') || rawWarehouse === 'physicalstore';
+            }
+            return true;
+          })
           .sort((a,b) => String(a.pos!.expiryDate || '9999-12-31').localeCompare(String(b.pos!.expiryDate || '9999-12-31')) ||
             String(a.pos!.receivedDate || '').localeCompare(String(b.pos!.receivedDate || '')));
         const available = candidates.reduce((sum,b) => sum + Math.min(Number(b.pos!.remainingQty ?? 0), Number(b.inv!.remainingQty ?? 0)), 0);
