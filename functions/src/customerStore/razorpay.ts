@@ -90,7 +90,7 @@ export const createCustomerCheckoutOrder = onCall(
       const campaignSnap = await db.collection('salesRecommendations').doc(campaignId).get();
       if (!campaignSnap.exists) throw new HttpsError('failed-precondition', 'This combo is no longer available. Refresh your cart.');
       const campaign = campaignSnap.data()!;
-      const today = new Date().toISOString().slice(0, 10);
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
       const startsAt = String(campaign.startsAt ?? '');
       const endsAt = String(campaign.endsAt ?? '');
       const validRule = Array.isArray(campaign.rules) && campaign.rules.some((rule: any) =>
