@@ -964,13 +964,16 @@ export const recordCustomerStoreRecommendationEvent = onCall(
       campaignId, customerId, triggerProductId, recommendedProductId, eventType,
       createdAt: FieldValue.serverTimestamp()
     });
+    const dismissalRef = db.collection('customerStoreRecommendationDismissals').doc(`${customerId}_${triggerProductId}`);
     if (eventType === 'dismissed') {
-      const dismissalRef = db.collection('customerStoreRecommendationDismissals').doc(`${customerId}_${triggerProductId}`);
       batch.set(dismissalRef, {
         customerId, triggerProductId, campaignId, recommendedProductId,
         dismissedAt: FieldValue.serverTimestamp(),
         cooldownMs: 12 * 60 * 60 * 1000
       }, { merge: true });
+    } else if (eventType === 'accepted') {
+      // An accepted offer is not a dismissal; clear any earlier cooldown.
+      batch.delete(dismissalRef);
     }
     await batch.commit();
     return { recorded: true };
