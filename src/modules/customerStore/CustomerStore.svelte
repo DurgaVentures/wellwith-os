@@ -57,6 +57,7 @@
   const regularCartTotal = $derived(cartItems.reduce((sum,p)=>sum+p.price*(cart[p.id]??0),0));
   const bundleOfferActive = $derived(Boolean(offerShampoo && offerHairOil && offerShampoo.price < 652 && cart[offerShampoo.id] === 1 && cart[offerHairOil.id] === 1));
   const total = $derived(bundleOfferActive && offerShampoo && offerHairOil ? Math.round((regularCartTotal - offerShampoo.price - offerHairOil.price + 652) * 100) / 100 : regularCartTotal);
+  const cartUnitPrice = (p:Product) => bundleOfferActive && offerHairOil?.id === p.id && offerShampoo ? Math.round((652 - offerShampoo.price) * 100) / 100 : p.price;
   const cartQuantity = $derived(cartItems.reduce((sum,p)=>sum+(cart[p.id]??0),0));
   const categories = $derived(['All', ...Array.from(new Set(products.map(p=>p.category).filter(Boolean))).sort((a,b)=>a.localeCompare(b))]);
   const filtered = $derived(products
@@ -423,7 +424,7 @@
     <section class="page-heading"><div><h1>Your cart</h1><p>Review your items and complete secure payment.</p></div><button class="soft-button" onclick={()=>view='shop'}>Continue shopping</button></section>
     <div class="checkout-layout"><section class="cart-items">
       {#if cartItems.length===0}<div class="empty-state"><div>🛒</div><h2>Your cart is empty</h2><p>Add products to get started.</p><button class="primary" onclick={()=>view='shop'}>Browse products</button></div>
-      {:else}{#each cartItems as p}<article class="cart-product">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}<div class="cart-product-info"><strong>{p.name}</strong><small>{fmt(p.price)} / {p.unit}</small><div class="quantity"><button onclick={()=>changeQty(p.id,-1)}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)}>+</button></div></div><b>{fmt(p.price*cart[p.id])}</b></article>{/each}{/if}
+      {:else}{#each cartItems as p}<article class="cart-product">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}<div class="cart-product-info"><strong>{p.name}</strong><small>{fmt(cartUnitPrice(p))} / {p.unit}{#if bundleOfferActive && offerHairOil?.id === p.id}<span class="bundle-price-note"> · offer price</span>{/if}</small><div class="quantity"><button onclick={()=>changeQty(p.id,-1)}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)}>+</button></div></div><b>{fmt(cartUnitPrice(p)*cart[p.id])}</b></article>{/each}{/if}
       {#if offerShampoo && offerHairOil && cart[offerShampoo.id] === 1 && offerShampoo.price < 652 && (cart[offerHairOil.id] ?? 0) === 0}
         <article class="bundle-offer"><div><span class="bundle-kicker">SPECIAL ONLINE OFFER</span><strong>Add {offerHairOil.name}</strong><p>Buy Amla Bhringraj Shampoo with Sea Buckthorn Hair Oil for just ₹652 total.</p></div><button class="bundle-add-button" onclick={()=>changeQty(offerHairOil!.id,1)}>＋ Add for {fmt(652-offerShampoo!.price)}</button></article>
       {:else if bundleOfferActive}
