@@ -923,38 +923,11 @@ export const getCustomerStoreRecommendation = onCall(
           continue;
         }
 
-        const batches = await db.collection('posStockBatches').where('productId', '==', recommendedId).get();
-        if (batches.empty) {
-          lastRejection = 'no_pos_stock_batches';
-          console.info('[customer-store-recommendation] skipped', { reason: lastRejection, campaignId: campaign.id, triggerProductId, recommendedProductId: recommendedId });
-          continue;
-        }
-        const inventorySnapshots = await db.getAll(...batches.docs.map(batch => db.collection('inventoryBatches').doc(batch.id)));
-        const inventoryById = new Map(inventorySnapshots.map(item => [item.id, item.data() ?? {}]));
-        const stockRejections = new Set<string>();
-        const validStock = batches.docs.some(batch => {
-          const pos = batch.data();
-          const inventory = inventoryById.get(batch.id);
-          const expiryDate = String(pos.expiryDate ?? '');
-          const posQty = Number(pos.remainingQty ?? 0);
-          const inventoryQty = Number(inventory?.remainingQty ?? 0);
-          if (!inventory) stockRejections.add('inventory_batch_missing');
-          else if (!(posQty > 0) || !(inventoryQty > 0)) stockRejections.add('non_positive_remaining_quantity');
-          else if (Math.abs(posQty - inventoryQty) >= 0.0000001) stockRejections.add('pos_inventory_quantity_mismatch');
-          else if (String(pos.status ?? 'active') === 'expired' || (expiryDate && expiryDate < today)) stockRejections.add('expired_or_inactive_batch');
-          return Boolean(inventory) && posQty > 0 && inventoryQty > 0 &&
-            Math.abs(posQty - inventoryQty) < 0.0000001 &&
-            String(pos.status ?? 'active') !== 'expired' &&
-            (!expiryDate || expiryDate >= today);
+        // Recommendations are merchandising prompts, not stock reservations.
+        // Allow customers to add active products even when stock is zero or awaiting replenishment.
+        console.info('[customer-store-recommendation] stock-independent eligibility', {
+          campaignId: campaign.id, triggerProductId, recommendedProductId: recommendedId
         });
-        if (!validStock) {
-          lastRejection = [...stockRejections].join(',') || 'no_valid_stock_batch';
-          console.info('[customer-store-recommendation] skipped', {
-            reason: lastRejection, campaignId: campaign.id, triggerProductId,
-            recommendedProductId: recommendedId, posBatchCount: batches.size
-          });
-          continue;
-        }
 
         return {
           recommendation: {
