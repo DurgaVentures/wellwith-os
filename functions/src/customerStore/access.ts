@@ -826,6 +826,16 @@ export const manageSalesRecommendations = onCall(
     if (productSnapshots.some(snapshot => !snapshot.exists || snapshot.data()?.status !== 'active')) {
       throw new HttpsError('failed-precondition', 'Every trigger and recommended product must be an active Product Master record.');
     }
+    if (type === 'up_sell') {
+      const productData = new Map(productSnapshots.map(snapshot => [snapshot.id, snapshot.data() ?? {}]));
+      for (const rule of rules) {
+        const triggerPrice = Number(productData.get(rule.triggerProductId)?.onlinePrice ?? 0);
+        const recommendedPrice = Number(productData.get(rule.recommendedProductId)?.onlinePrice ?? 0);
+        if (!Number.isFinite(triggerPrice) || !Number.isFinite(recommendedPrice) || recommendedPrice <= triggerPrice) {
+          throw new HttpsError('failed-precondition', 'An up-sell recommendation must point to a product with a higher Product Master online price.');
+        }
+      }
+    }
 
     const ref = campaignId
       ? db.collection('salesRecommendations').doc(campaignId)
@@ -869,8 +879,7 @@ export const getCustomerStoreRecommendation = onCall(
         if (triggerId !== triggerProductId || !recommendedId || cartIds.includes(recommendedId)) continue;
         const productRef = db.collection('products').doc(recommendedId);
         const productSnap = await productRef.get();
-        if (!productSnap.exists || productSnap.data()?.status !== 'active' ||
-          !Number.isFinite(Number(productSnap.data()?.onlinePrice)) || Number(productSnap.data()?.onlinePrice) <= 0) continue;
+        if (!productSnap.exists || productSnap.data()?.status !== 'active') continue;
 
         const batches = await db.collection('posStockBatches').where('productId', '==', recommendedId).get();
         if (batches.empty) continue;
