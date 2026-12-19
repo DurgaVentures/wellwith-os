@@ -734,3 +734,218 @@ export const manageCustomerReorderQueue = onCall(
     throw new HttpsError('invalid-argument', 'Choose a valid customer reorder queue action.');
   }
 );
+
+
+export const manageSalesRecommendations = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
+    const db = getFirestore();
+    const profile = (await db.collection('users').doc(uid).get()).data();
+    const role = String(profile?.role ?? '');
+    if (profile?.status !== 'active' || !new Set(['super_admin', 'owner']).has(role)) {
+      throw new HttpsError('permission-denied', 'Only Super Admin and Owner can manage sales recommendations.');
+    }
+
+    const action = String(request.data?.action ?? '');
+    if (action === 'list') {
+      const snapshot = await db.collection('salesRecommendations').limit(100).get();
+      const campaigns = snapshot.docs.map(doc => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          name: String(data.name ?? ''),
+          type: String(data.type ?? 'cross_sell'),
+          rules: Array.isArray(data.rules) ? data.rules.map((rule: any) => ({
+            triggerProductId: String(rule.triggerProductId ?? ''),
+            recommendedProductId: String(rule.recommendedProductId ?? '')
+          })) : [],
+          headline: String(data.headline ?? ''),
+          message: String(data.message ?? ''),
+          ctaLabel: String(data.ctaLabel ?? 'Add to cart'),
+          active: data.active === true,
+          startsAt: String(data.startsAt ?? ''),
+          endsAt: String(data.endsAt ?? ''),
+          priority: Number(data.priority ?? 0),
+          impressions: Number(data.impressions ?? 0),
+          accepted: Number(data.accepted ?? 0),
+          dismissed: Number(data.dismissed ?? 0),
+          updatedAt: data.updatedAt?.toDate?.()?.toISOString?.() ?? ''
+        };
+      }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return { campaigns };
+    }
+
+    const campaignId = typeof request.data?.campaignId === 'string' ? request.data.campaignId.trim() : '';
+    if (action === 'delete') {
+      if (!campaignId || campaignId.includes('/')) throw new HttpsError('invalid-argument', 'Select a valid recommendation campaign.');
+      await db.collection('salesRecommendations').doc(campaignId).delete();
+      return { deleted: true, campaignId };
+    }
+    if (action !== 'save') throw new HttpsError('invalid-argument', 'Choose a valid recommendation action.');
+
+    const name = typeof request.data?.name === 'string' ? request.data.name.trim() : '';
+    const type = String(request.data?.type ?? '');
+    const headline = typeof request.data?.headline === 'string' ? request.data.headline.trim() : '';
+    const message = typeof request.data?.message === 'string' ? request.data.message.trim() : '';
+    const ctaLabel = typeof request.data?.ctaLabel === 'string' ? request.data.ctaLabel.trim() : 'Add to cart';
+    const startsAt = typeof request.data?.startsAt === 'string' ? request.data.startsAt.trim() : '';
+    const endsAt = typeof request.data?.endsAt === 'string' ? request.data.endsAt.trim() : '';
+    const active = request.data?.active === true;
+    const priority = Number(request.data?.priority ?? 0);
+    const rawRules = request.data?.rules;
+    if (name.length < 3 || name.length > 80) throw new HttpsError('invalid-argument', 'Campaign name must contain 3–80 characters.');
+    if (!['cross_sell', 'up_sell'].includes(type)) throw new HttpsError('invalid-argument', 'Choose Cross-sell or Up-sell.');
+    if (headline.length < 3 || headline.length > 90 || message.length > 180 || ctaLabel.length < 2 || ctaLabel.length > 28) {
+      throw new HttpsError('invalid-argument', 'Check the recommendation headline, message and button label lengths.');
+    }
+    if (!Array.isArray(rawRules) || rawRules.length < 1 || rawRules.length > 20) {
+      throw new HttpsError('invalid-argument', 'Add between 1 and 20 product recommendation rules.');
+    }
+    if (!Number.isInteger(priority) || priority < 0 || priority > 1000) {
+      throw new HttpsError('invalid-argument', 'Priority must be a whole number from 0 to 1000.');
+    }
+    const rules = rawRules.map((rule: any) => ({
+      triggerProductId: typeof rule?.triggerProductId === 'string' ? rule.triggerProductId.trim() : '',
+      recommendedProductId: typeof rule?.recommendedProductId === 'string' ? rule.recommendedProductId.trim() : ''
+    }));
+    if (rules.some((rule: any) => !rule.triggerProductId || !rule.recommendedProductId ||
+      rule.triggerProductId.includes('/') || rule.recommendedProductId.includes('/') ||
+      rule.triggerProductId === rule.recommendedProductId)) {
+      throw new HttpsError('invalid-argument', 'Each rule must use two different valid Product Master records.');
+    }
+    const uniqueRules = new Set(rules.map((rule: any) => rule.triggerProductId + '|' + rule.recommendedProductId));
+    if (uniqueRules.size !== rules.length) throw new HttpsError('invalid-argument', 'Duplicate recommendation rules are not allowed.');
+    if (startsAt && !/^\d{4}-\d{2}-\d{2}$/.test(startsAt)) throw new HttpsError('invalid-argument', 'Start date is invalid.');
+    if (endsAt && !/^\d{4}-\d{2}-\d{2}$/.test(endsAt)) throw new HttpsError('invalid-argument', 'End date is invalid.');
+    if (startsAt && endsAt && startsAt > endsAt) throw new HttpsError('invalid-argument', 'End date cannot be before the start date.');
+
+    const productIds = [...new Set(rules.flatMap((rule: any) => [rule.triggerProductId, rule.recommendedProductId]))];
+    const productSnapshots = await db.getAll(...productIds.map(id => db.collection('products').doc(id)));
+    if (productSnapshots.some(snapshot => !snapshot.exists || snapshot.data()?.status !== 'active')) {
+      throw new HttpsError('failed-precondition', 'Every trigger and recommended product must be an active Product Master record.');
+    }
+    if (type === 'up_sell') {
+      const productData = new Map(productSnapshots.map(snapshot => [snapshot.id, snapshot.data() ?? {}]));
+      for (const rule of rules) {
+        const triggerPrice = Number(productData.get(rule.triggerProductId)?.onlinePrice ?? 0);
+        const recommendedPrice = Number(productData.get(rule.recommendedProductId)?.onlinePrice ?? 0);
+        if (!Number.isFinite(triggerPrice) || !Number.isFinite(recommendedPrice) || recommendedPrice <= triggerPrice) {
+          throw new HttpsError('failed-precondition', 'An up-sell recommendation must point to a product with a higher Product Master online price.');
+        }
+      }
+    }
+
+    const ref = campaignId
+      ? db.collection('salesRecommendations').doc(campaignId)
+      : db.collection('salesRecommendations').doc();
+    const existing = campaignId ? await ref.get() : null;
+    if (campaignId && !existing?.exists) throw new HttpsError('not-found', 'Recommendation campaign not found.');
+    const payload = {
+      name, type, rules, headline, message, ctaLabel, active, startsAt, endsAt, priority,
+      createdAt: existing?.data()?.createdAt ?? FieldValue.serverTimestamp(),
+      createdBy: existing?.data()?.createdBy ?? uid,
+      updatedAt: FieldValue.serverTimestamp(),
+      updatedBy: uid
+    };
+    await ref.set(payload, { merge: true });
+    return { saved: true, campaignId: ref.id };
+  }
+);
+
+export const getCustomerStoreRecommendation = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    await requireCustomer(request);
+    const triggerProductId = typeof request.data?.triggerProductId === 'string' ? request.data.triggerProductId.trim() : '';
+    if (!triggerProductId || triggerProductId.includes('/')) throw new HttpsError('invalid-argument', 'Select a valid trigger product.');
+    const cartIds = Array.isArray(request.data?.cartProductIds)
+      ? request.data.cartProductIds.filter((id: unknown) => typeof id === 'string' && id.length > 0 && !id.includes('/')).slice(0, 30) as string[]
+      : [];
+    const db = getFirestore();
+    const snapshot = await db.collection('salesRecommendations').where('active', '==', true).limit(100).get();
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    const campaigns = snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() }))
+      .filter(item => (!item.data.startsAt || String(item.data.startsAt) <= today) &&
+        (!item.data.endsAt || String(item.data.endsAt) >= today))
+      .sort((a, b) => Number(b.data.priority ?? 0) - Number(a.data.priority ?? 0));
+
+    for (const campaign of campaigns) {
+      const rules = Array.isArray(campaign.data.rules) ? campaign.data.rules : [];
+      for (const rule of rules) {
+        const triggerId = String(rule.triggerProductId ?? '');
+        const recommendedId = String(rule.recommendedProductId ?? '');
+        if (triggerId !== triggerProductId || !recommendedId || cartIds.includes(recommendedId)) continue;
+        const productRef = db.collection('products').doc(recommendedId);
+        const productSnap = await productRef.get();
+        if (!productSnap.exists || productSnap.data()?.status !== 'active') continue;
+
+        const batches = await db.collection('posStockBatches').where('productId', '==', recommendedId).get();
+        if (batches.empty) continue;
+        const inventorySnapshots = await db.getAll(...batches.docs.map(batch => db.collection('inventoryBatches').doc(batch.id)));
+        const inventoryById = new Map(inventorySnapshots.map(item => [item.id, item.data() ?? {}]));
+        const validStock = batches.docs.some(batch => {
+          const pos = batch.data();
+          const inventory = inventoryById.get(batch.id);
+          const expiryDate = String(pos.expiryDate ?? '');
+          return Boolean(inventory) &&
+            Number(pos.remainingQty ?? 0) > 0 &&
+            Number(inventory?.remainingQty ?? 0) > 0 &&
+            Math.abs(Number(pos.remainingQty ?? 0) - Number(inventory?.remainingQty ?? 0)) < 0.0000001 &&
+            String(pos.status ?? 'active') !== 'expired' &&
+            (!expiryDate || expiryDate >= today);
+        });
+        if (!validStock) continue;
+
+        return {
+          recommendation: {
+            campaignId: campaign.id,
+            campaignName: String(campaign.data.name ?? ''),
+            type: String(campaign.data.type ?? 'cross_sell'),
+            headline: String(campaign.data.headline ?? 'Recommended for you'),
+            message: String(campaign.data.message ?? ''),
+            ctaLabel: String(campaign.data.ctaLabel ?? 'Add to cart'),
+            triggerProductId: triggerId,
+            recommendedProductId: recommendedId
+          }
+        };
+      }
+    }
+    return { recommendation: null };
+  }
+);
+
+export const recordCustomerStoreRecommendationEvent = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    const customerId = await requireCustomer(request);
+    const campaignId = typeof request.data?.campaignId === 'string' ? request.data.campaignId.trim() : '';
+    const triggerProductId = typeof request.data?.triggerProductId === 'string' ? request.data.triggerProductId.trim() : '';
+    const recommendedProductId = typeof request.data?.recommendedProductId === 'string' ? request.data.recommendedProductId.trim() : '';
+    const eventType = String(request.data?.eventType ?? '');
+    if (!campaignId || campaignId.includes('/') || !triggerProductId || triggerProductId.includes('/') ||
+      !recommendedProductId || recommendedProductId.includes('/') ||
+      !['impression', 'accepted', 'dismissed'].includes(eventType)) {
+      throw new HttpsError('invalid-argument', 'Recommendation event details are invalid.');
+    }
+    const db = getFirestore();
+    const campaignRef = db.collection('salesRecommendations').doc(campaignId);
+    const campaign = await campaignRef.get();
+    if (!campaign.exists) throw new HttpsError('not-found', 'Recommendation campaign no longer exists.');
+    const validRule = (Array.isArray(campaign.data()?.rules) ? campaign.data()!.rules : []).some((rule: any) =>
+      String(rule.triggerProductId ?? '') === triggerProductId &&
+      String(rule.recommendedProductId ?? '') === recommendedProductId);
+    if (!validRule) throw new HttpsError('permission-denied', 'This recommendation is no longer active.');
+    const counter = eventType === 'impression' ? 'impressions' : eventType === 'accepted' ? 'accepted' : 'dismissed';
+    const eventRef = db.collection('salesRecommendationEvents').doc();
+    const batch = db.batch();
+    batch.update(campaignRef, { [counter]: FieldValue.increment(1), metricsUpdatedAt: FieldValue.serverTimestamp() });
+    batch.create(eventRef, {
+      campaignId, customerId, triggerProductId, recommendedProductId, eventType,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    await batch.commit();
+    return { recorded: true };
+  }
+);
