@@ -890,14 +890,16 @@ export const getCustomerStoreRecommendation = onCall(
         if (!validStock) continue;
 
         return {
-          campaignId: campaign.id,
-          campaignName: String(campaign.data.name ?? ''),
-          type: String(campaign.data.type ?? 'cross_sell'),
-          headline: String(campaign.data.headline ?? 'Recommended for you'),
-          message: String(campaign.data.message ?? ''),
-          ctaLabel: String(campaign.data.ctaLabel ?? 'Add to cart'),
-          triggerProductId: triggerId,
-          recommendedProductId: recommendedId
+          recommendation: {
+            campaignId: campaign.id,
+            campaignName: String(campaign.data.name ?? ''),
+            type: String(campaign.data.type ?? 'cross_sell'),
+            headline: String(campaign.data.headline ?? 'Recommended for you'),
+            message: String(campaign.data.message ?? ''),
+            ctaLabel: String(campaign.data.ctaLabel ?? 'Add to cart'),
+            triggerProductId: triggerId,
+            recommendedProductId: recommendedId
+          }
         };
       }
     }
