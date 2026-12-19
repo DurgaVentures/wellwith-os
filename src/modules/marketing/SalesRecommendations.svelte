@@ -204,7 +204,7 @@
       <label>Recommend this product<select bind:value={recommendedProductId}><option value="">Select recommended product</option>{#each productOptions as product (product.id)}<option value={product.id} disabled={product.id === triggerProductId}>{product.name} · {product.sku}</option>{/each}</select></label>
     </div>
 
-    <p class="form-hint">Each campaign works in one direction. Create a separate campaign to recommend the reverse product.</p>
+    <p class="form-hint">{type === 'cross_sell' ? 'Cross-sell campaigns automatically recommend both ways: trigger → recommended product and recommended product → trigger.' : 'Up-sell campaigns recommend the selected higher-value product when the trigger product is added.'}</p>
 
     <div class="form-grid">
       <label>Popup headline<input bind:value={headline} maxlength="90" /></label>
