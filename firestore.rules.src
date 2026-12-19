@@ -387,6 +387,23 @@ service cloud.firestore {
         return afterDocSales(request.resource.data.lastSaleId);
       }
 
+      function validGoodsReceiptPosIncrement(batchId) {
+        let movement = stockMovementAfter();
+        let receipt = getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(movement.goodsReceiptId)).data;
+        return isInventoryLeadership()
+          && movement.type == 'purchase_inward'
+          && movement.sourceType == 'goods_receipt'
+          && movement.batchId == batchId
+          && movement.quantity is number
+          && movement.quantity > 0
+          && movement.createdBy == request.auth.uid
+          && receipt.batchId == batchId
+          && receipt.productId == resource.data.productId
+          && receipt.quantity == movement.quantity
+          && receipt.createdBy == request.auth.uid
+          && receipt.warehouseId == resource.data.warehouseId;
+      }
+
       allow read: if isAllActiveStaff();
       allow create: if isInventoryLeadership()
         && request.resource.data.productId is string
@@ -404,6 +421,9 @@ service cloud.firestore {
         && (
           (isInventoryLeadership()
             && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment','warehouse_assignment','warehouse_transfer_out'])
+          || (request.resource.data.remainingQty > resource.data.remainingQty
+            && request.resource.data.status == 'active'
+            && validGoodsReceiptPosIncrement(batchId))
           || (stockMovementAfter().type == 'sales_out'
             && request.resource.data.lastSaleId is string
                         && stockSaleAfter().invoiceNo == stockMovementAfter().referenceNo
@@ -440,6 +460,28 @@ service cloud.firestore {
       }
       function movementAfter() {
         return afterDocInventoryMovements(request.resource.data.lastMovementId);
+      }
+
+      function validGoodsReceiptBatchIncrement(batchId) {
+        let movement = movementAfter();
+        let receipt = getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(movement.goodsReceiptId)).data;
+        let progress = getAfter(/databases/$(database)/documents/purchaseReceiptProgress/$(receipt.progressId)).data;
+        return isInventoryLeadership()
+          && movement.type == 'purchase_inward'
+          && movement.sourceType == 'goods_receipt'
+          && movement.batchId == batchId
+          && movement.quantity is number
+          && movement.quantity > 0
+          && movement.createdBy == request.auth.uid
+          && receipt.batchId == batchId
+          && receipt.productId == resource.data.productId
+          && receipt.purchaseInvoiceId == movement.purchaseInvoiceId
+          && receipt.quantity == movement.quantity
+          && receipt.createdBy == request.auth.uid
+          && receipt.warehouseId == resource.data.warehouseId
+          && progress.lastReceiptId == movement.goodsReceiptId
+          && progress.lastReceiptQty == movement.quantity
+          && progress.productId == resource.data.productId;
       }
       function posStockAfter() {
         return getAfter(/databases/$(database)/documents/posStockBatches/$(batchId)).data;
@@ -485,8 +527,10 @@ service cloud.firestore {
           && request.resource.data.warehouseType == request.resource.data.warehouseId));
 
       allow update: if isAllActiveStaff()
+        && (!getChangedKeys().hasAny(['quantityReceived']) || validGoodsReceiptBatchIncrement(batchId))
         && getChangedKeys().hasOnly([
           'remainingQty',
+          'quantityReceived',
           'status',
           'lastSalesReturnId',
           'lastMovementId',
@@ -557,6 +601,17 @@ service cloud.firestore {
                 && purchaseReturnAfter().batchId == batchId
               )
             )
+          )
+          ||
+          // GOODS RECEIPT: an existing manufacturer batch can only be incremented
+          // when the same atomic transaction creates its receipt and progress records.
+          (
+            request.resource.data.remainingQty > resource.data.remainingQty
+            && request.resource.data.quantityReceived is number
+            && request.resource.data.quantityReceived == resource.data.get('quantityReceived', resource.data.remainingQty) + movementAfter().quantity
+            && request.resource.data.status == 'active'
+            && validGoodsReceiptBatchIncrement(batchId)
+            && posStockAfter().remainingQty == request.resource.data.remainingQty
           )
           ||
           // RESALABLE CUSTOMER RETURN: linked sales return and matching inward movement.
