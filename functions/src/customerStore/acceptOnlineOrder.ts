@@ -130,6 +130,7 @@ export const acceptPaidOnlineOrder = onCall(
         }
       }
       const allocations: Array<{batchId:string; productId:string; productName:string; sku:string; batchNo:string; quantity:number; current:number}> = [];
+      const procurementShortfalls: Array<{productId:string; productName:string; sku:string; orderedQuantity:number; allocatedQuantity:number; pendingQuantity:number}> = [];
       const saleItems: any[] = [];
       let subtotal = 0;
       let taxableValue = 0, cgst = 0, sgst = 0, igst = 0, totalTax = 0;
@@ -167,7 +168,9 @@ export const acceptPaidOnlineOrder = onCall(
         const candidates = batchIds.map(id => ({id, pos:posData.get(id), inv:invData.get(id)}))
           .filter(b => {
             if (!b.pos || !b.inv || String(b.pos.productId ?? '') !== productId ||
-                Number(b.pos.remainingQty ?? 0) <= 0 || String(b.pos.status ?? 'active') === 'expired' ||
+                Number(b.pos.remainingQty ?? 0) <= 0 || Number(b.inv.remainingQty ?? 0) <= 0 ||
+                Math.abs(Number(b.pos.remainingQty ?? 0) - Number(b.inv.remainingQty ?? 0)) > 0.0000001 ||
+                String(b.pos.status ?? 'active') === 'expired' ||
                 (String(b.pos.expiryDate ?? '') && String(b.pos.expiryDate) < date)) return false;
             if (item.offerCode === 'amla_bhringraj_seabuckthorn_hair_oil_652') {
               const rawWarehouse = String(b.pos.warehouseType ?? b.pos.warehouseId ?? b.inv.warehouseType ?? b.inv.warehouseId ?? '').toLowerCase().replace(/[^a-z]/g, '');
@@ -177,18 +180,22 @@ export const acceptPaidOnlineOrder = onCall(
           })
           .sort((a,b) => String(a.pos!.expiryDate || '9999-12-31').localeCompare(String(b.pos!.expiryDate || '9999-12-31')) ||
             String(a.pos!.receivedDate || '').localeCompare(String(b.pos!.receivedDate || '')));
-        const available = candidates.reduce((sum,b) => sum + Math.min(Number(b.pos!.remainingQty ?? 0), Number(b.inv!.remainingQty ?? 0)), 0);
-        if (available < needed) throw new HttpsError('failed-precondition', String(product.name ?? item.name) + ': insufficient available stock. Available ' + available + ', required ' + needed + '.');
+        const orderedQuantity = needed;
+        let allocatedQuantity = 0;
         for (const batch of candidates) {
           if (needed <= 0) break;
-          const currentQty = Number(batch.pos!.remainingQty ?? 0);
-          if (Math.abs(currentQty - Number(batch.inv!.remainingQty ?? 0)) > 0.0000001) throw new HttpsError('failed-precondition', 'POS and inventory balances disagree for batch ' + batch.id + '. Reconcile stock before accepting.');
+          const currentQty = Math.min(Number(batch.pos!.remainingQty ?? 0), Number(batch.inv!.remainingQty ?? 0));
           const take = Math.min(currentQty, needed);
           if (take > 0) {
-            allocations.push({batchId:batch.id, productId, productName:String(product.name ?? item.name), sku:String(product.sku ?? item.sku ?? ''), batchNo:String(batch.pos!.batchNo ?? ''), quantity:take, current:currentQty});
+            allocations.push({batchId:batch.id, productId, productName:String(product.name ?? item.name), sku:String(product.sku ?? item.sku ?? ''), batchNo:String(batch.pos!.batchNo ?? ''), quantity:take, current:Number(batch.pos!.remainingQty ?? 0)});
+            allocatedQuantity += take;
             needed -= take;
           }
         }
+        if (needed > 0) procurementShortfalls.push({
+          productId, productName:String(product.name ?? item.name), sku:String(product.sku ?? item.sku ?? ''),
+          orderedQuantity, allocatedQuantity, pendingQuantity:needed
+        });
       }
       const verifiedTotal = Math.round(subtotal * 100) / 100;
       if (Math.abs(verifiedTotal - Number(current.total ?? 0)) > 0.02 ||
@@ -213,6 +220,7 @@ export const acceptPaidOnlineOrder = onCall(
         shippingAddress, shippingCity:String(current.deliveryCity ?? ''), shippingState:customerState,
         shippingPincode:String(current.deliveryPincode ?? ''), shippingPostOffice:String(customer.postOffice ?? ''),
         items:saleItems, subtotal:verifiedTotal, total:verifiedTotal, currency:'INR',
+        procurementStatus:procurementShortfalls.length ? 'pending' : 'not_required', procurementShortfalls,
         gstSnapshot:{version:1,calculation:'inclusive',sellerStateCode,placeOfSupplyStateCode:placeCode,taxType:igst>0?'igst':cgst>0||sgst>0?'cgst_sgst':'none',taxableValue,cgst,sgst,igst,totalTax,grossValue:verifiedTotal,capturedAt:FieldValue.serverTimestamp()},
         saleDate:date, invoiceIssueDate:date, invoiceIssuedAt:FieldValue.serverTimestamp(),
         createdAt:FieldValue.serverTimestamp(),createdBy:uid,source:'customer_store_order',
@@ -250,7 +258,7 @@ export const acceptPaidOnlineOrder = onCall(
           updatedAt: FieldValue.serverTimestamp(), updatedBy: uid
         });
       }
-      tx.update(orderRef, {status:'accepted',invoiceNo,saleId:saleRef.id,acceptedAt:FieldValue.serverTimestamp(),acceptedBy:uid,staffNote:typeof request.data?.staffNote==='string'?request.data.staffNote.trim().slice(0,500):String(current.staffNote ?? ''),updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      tx.update(orderRef, {status:'accepted',invoiceNo,saleId:saleRef.id,procurementStatus:procurementShortfalls.length ? 'pending' : 'not_required',procurementShortfalls,acceptedAt:FieldValue.serverTimestamp(),acceptedBy:uid,staffNote:typeof request.data?.staffNote==='string'?request.data.staffNote.trim().slice(0,500):String(current.staffNote ?? ''),updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
       const historyRef = orderRef.collection('statusHistory').doc();
       tx.create(historyRef,{orderId,orderType:'paid_online_order',previousStatus:'paid_pending_stock_check',status:'accepted',invoiceNo,actorUid:uid,actorRole:role,createdAt:FieldValue.serverTimestamp()});
     });
