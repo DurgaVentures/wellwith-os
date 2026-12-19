@@ -231,6 +231,9 @@
       recommendation = null;
       return;
     }
+    // Accepting an offer must never leave a dismissal cooldown behind.
+    const { [item.triggerProductId]: _clearedCooldown, ...remainingDismissals } = dismissedRecommendationUntil;
+    dismissedRecommendationUntil = remainingDismissals;
     changeQty(item.product.id, 1);
     if (item.type === 'cross_sell') {
       selectedCombo = { campaignId: item.campaignId, triggerProductId: item.triggerProductId, recommendedProductId: item.recommendedProductId };
