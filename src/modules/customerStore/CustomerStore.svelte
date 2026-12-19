@@ -194,8 +194,9 @@
         triggerProductId: id,
         cartProductIds: Object.keys(cart).filter(productId => (cart[productId] ?? 0) > 0)
       });
-      const data = result.data as Omit<Recommendation, 'product'> & { recommendation?: null };
-      if (!data.campaignId) return;
+      const response = result.data as { recommendation: Omit<Recommendation, 'product'> | null };
+      const data = response.recommendation;
+      if (!data) return;
       const product = products.find(item => item.id === data.recommendedProductId);
       if (!product || product.price <= 0 || (cart[product.id] ?? 0) > 0) return;
       const item: Recommendation = { ...data, product };
