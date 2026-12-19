@@ -76,6 +76,32 @@ export const createCustomerCheckoutOrder = onCall(
     ]);
     if (!customerSnap.exists || customerSnap.data()?.status === 'inactive') throw new HttpsError('permission-denied', 'Customer account is inactive.');
     const customer = customerSnap.data()!;
+    const comboInput = request.data?.comboSelection;
+    let comboRule: { campaignId: string; triggerProductId: string; recommendedProductId: string } | null = null;
+    if (comboInput !== undefined && comboInput !== null) {
+      const campaignId = typeof comboInput.campaignId === 'string' ? comboInput.campaignId.trim() : '';
+      const triggerProductId = typeof comboInput.triggerProductId === 'string' ? comboInput.triggerProductId.trim() : '';
+      const recommendedProductId = typeof comboInput.recommendedProductId === 'string' ? comboInput.recommendedProductId.trim() : '';
+      if (!campaignId || campaignId.includes('/') || !triggerProductId || triggerProductId.includes('/') ||
+          !recommendedProductId || recommendedProductId.includes('/') || triggerProductId === recommendedProductId ||
+          !quantities.has(triggerProductId) || !quantities.has(recommendedProductId)) {
+        throw new HttpsError('invalid-argument', 'The selected combo does not match the products in your cart.');
+      }
+      const campaignSnap = await db.collection('salesRecommendations').doc(campaignId).get();
+      if (!campaignSnap.exists) throw new HttpsError('failed-precondition', 'This combo is no longer available. Refresh your cart.');
+      const campaign = campaignSnap.data()!;
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+      const startsAt = String(campaign.startsAt ?? '');
+      const endsAt = String(campaign.endsAt ?? '');
+      const validRule = Array.isArray(campaign.rules) && campaign.rules.some((rule: any) =>
+        String(rule.triggerProductId ?? '') === triggerProductId && String(rule.recommendedProductId ?? '') === recommendedProductId
+      );
+      if (campaign.active !== true || campaign.type !== 'cross_sell' || !validRule ||
+          (startsAt && startsAt > today) || (endsAt && endsAt < today)) {
+        throw new HttpsError('failed-precondition', 'This combo is no longer active. Refresh your cart and select an available combo.');
+      }
+      comboRule = { campaignId, triggerProductId, recommendedProductId };
+    }
     const mobile = String(customer.mobileNormalized ?? customer.mobile ?? '').replace(/\D/g, '');
     const normalizedMobile = mobile.length === 12 && mobile.startsWith('91') ? mobile.slice(2) : mobile;
     const mobileCandidates = [...new Set([normalizedMobile, normalizedMobile ? `+91${normalizedMobile}` : '', normalizedMobile ? `91${normalizedMobile}` : '', normalizedMobile ? `0${normalizedMobile}` : ''].filter(Boolean))];
@@ -144,11 +170,15 @@ export const createCustomerCheckoutOrder = onCall(
       const previousPurchase = latestPurchasePriceByProduct.get(snap.id);
       const previousPurchasePrice = previousPurchase?.price;
       const hasPurchasePrice = Number.isFinite(previousPurchasePrice) && Number(previousPurchasePrice) > 0;
-      const unitPrice = Math.max(hasPurchasePrice ? Number(previousPurchasePrice) : onlinePrice, minimumOnlinePrice);
+      const isComboProduct = Boolean(comboRule && [comboRule.triggerProductId, comboRule.recommendedProductId].includes(snap.id));
+      if (isComboProduct && (!Number.isFinite(minimumOnlinePrice) || minimumOnlinePrice <= 0)) {
+        throw new HttpsError('failed-precondition', String(p?.name ?? 'A combo product') + ' does not have a valid minimum selling price configured in Product Master.');
+      }
+      const unitPrice = isComboProduct ? minimumOnlinePrice : Math.max(hasPurchasePrice ? Number(previousPurchasePrice) : onlinePrice, minimumOnlinePrice);
       if (!snap.exists || p?.status !== 'active' || !Number.isFinite(unitPrice) || unitPrice <= 0) {
         throw new HttpsError('failed-precondition', 'A product is unavailable for online purchase.');
       }
-      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), hsn: String(p?.hsn ?? ''), gstRate: Math.max(0, Number(p?.gstRate ?? 0)), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice };
+      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), hsn: String(p?.hsn ?? ''), gstRate: Math.max(0, Number(p?.gstRate ?? 0)), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: isComboProduct ? 'combo_minimum_selling_price' : hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice, ...(isComboProduct && comboRule ? { comboCampaignId: comboRule.campaignId } : {}) };
     });
     const amount = items.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0);
     if (!Number.isSafeInteger(amount) || amount < 100 || amount > 100000000) throw new HttpsError('failed-precondition', 'Order total is outside the supported payment range.');
@@ -160,7 +190,8 @@ export const createCustomerCheckoutOrder = onCall(
     });
     await orderRef.set({
       customerId, customerName: String(customer.name ?? ''), deliveryName, customerMobile: String(customer.mobile ?? ''),
-      items, subtotal: amount / 100, deliveryCharge: 0, total: amount / 100,
+      items, combo: comboRule ? { ...comboRule, pricingBasis: 'minimum_selling_price' } : null,
+      subtotal: amount / 100, deliveryCharge: 0, total: amount / 100,
       currency: 'INR', deliveryAddress: address, deliveryAddressLine: addressLine, deliveryCity: city, deliveryState: state, deliveryPincode: pincode, status: 'payment_pending',
       payment: { provider: 'razorpay', orderId: String(gatewayOrder.id), status: 'created' },
       createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()

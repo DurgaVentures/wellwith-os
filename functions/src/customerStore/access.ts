@@ -826,6 +826,14 @@ export const manageSalesRecommendations = onCall(
     if (productSnapshots.some(snapshot => !snapshot.exists || snapshot.data()?.status !== 'active')) {
       throw new HttpsError('failed-precondition', 'Every trigger and recommended product must be an active Product Master record.');
     }
+    if (type === 'cross_sell') {
+      for (const product of productSnapshots) {
+        const minimumPrice = Number(product.data()?.minimumOnlinePrice ?? 0);
+        if (!Number.isFinite(minimumPrice) || minimumPrice <= 0) {
+          throw new HttpsError('failed-precondition', String(product.data()?.name ?? 'A combo product') + ' must have a positive minimum selling price in Product Master before it can be used in a combo.');
+        }
+      }
+    }
     if (type === 'up_sell') {
       const productData = new Map(productSnapshots.map(snapshot => [snapshot.id, snapshot.data() ?? {}]));
       for (const rule of rules) {
@@ -877,9 +885,16 @@ export const getCustomerStoreRecommendation = onCall(
         const triggerId = String(rule.triggerProductId ?? '');
         const recommendedId = String(rule.recommendedProductId ?? '');
         if (triggerId !== triggerProductId || !recommendedId || cartIds.includes(recommendedId)) continue;
-        const productRef = db.collection('products').doc(recommendedId);
-        const productSnap = await productRef.get();
-        if (!productSnap.exists || productSnap.data()?.status !== 'active') continue;
+        const [triggerProductSnap, productSnap] = await Promise.all([
+          db.collection('products').doc(triggerId).get(),
+          db.collection('products').doc(recommendedId).get()
+        ]);
+        const triggerMinimum = Number(triggerProductSnap.data()?.minimumOnlinePrice ?? 0);
+        const recommendedMinimum = Number(productSnap.data()?.minimumOnlinePrice ?? 0);
+        if (!triggerProductSnap.exists || triggerProductSnap.data()?.status !== 'active' ||
+            !productSnap.exists || productSnap.data()?.status !== 'active' ||
+            !Number.isFinite(triggerMinimum) || triggerMinimum <= 0 ||
+            !Number.isFinite(recommendedMinimum) || recommendedMinimum <= 0) continue;
 
         const batches = await db.collection('posStockBatches').where('productId', '==', recommendedId).get();
         if (batches.empty) continue;
