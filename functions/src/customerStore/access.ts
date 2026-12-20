@@ -495,14 +495,17 @@ export const getCustomerStoreData = onCall(
       db.collection('sales').where('customerId', '==', customerId).limit(100).get(),
       ...mobileCandidates.map(value => db.collection('sales').where('customerMobile', '==', value).limit(100).get())
     ];
-    const [productsSnap, ...salesSnapshots] = await Promise.all([
+    const [productsSnap, ...salesAndOrderSnapshots] = await Promise.all([
       db.collection('products').where('status', '==', 'active').get(),
       ...salesQueries,
       db.collection('customerStoreOrders').where('customerId', '==', customerId).limit(100).get()
     ]);
-    const onlineOrdersSnap = await db.collection('customerStoreOrders')
-      .where('customerId', '==', customerId).limit(50).get();
-    const onlineOrders = onlineOrdersSnap.docs.map(doc => {
+    // Keep POS invoices and online checkout orders as separate sources. Mixing the
+    // order snapshot into salesSnapshots causes online orders to be rendered twice
+    // (once as an online order and again as a historical sales invoice).
+    const salesSnapshots = salesAndOrderSnapshots.slice(0, salesQueries.length);
+    const customerStoreOrdersSnap = salesAndOrderSnapshots[salesQueries.length];
+    const onlineOrders = customerStoreOrdersSnap.docs.slice(0, 50).map(doc => {
       const order = doc.data();
       return {
         id: doc.id, invoiceNo: String(order.invoiceNo ?? ''), total: Number(order.total ?? 0),
@@ -564,7 +567,7 @@ export const getCustomerStoreData = onCall(
       const parsed = Date.parse(String(sale.saleDate ?? ''));
       recordLatestItems(sale.items, Number.isFinite(created) ? created : Number.isFinite(parsed) ? parsed : 0);
     }
-    for (const orderDoc of salesSnapshots[salesSnapshots.length - 1]?.docs ?? []) {
+    for (const orderDoc of customerStoreOrdersSnap.docs) {
       const order = orderDoc.data();
       if (!['paid_pending_stock_check', 'completed', 'delivered'].includes(String(order.status ?? '').toLowerCase()) ||
           String(order.payment?.status ?? '').toLowerCase() !== 'captured' || !Array.isArray(order.items)) continue;
