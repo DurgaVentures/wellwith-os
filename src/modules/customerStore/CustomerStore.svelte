@@ -393,20 +393,40 @@
     <button class:active={view==='account'} onclick={()=>view='account'}>Account</button>
   </nav>
   {#if view==='home'}
-    <section class="home-hero">
-      <div><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Wellness, delivered to your door.</h1><p>Explore Himalayan superfruit products and everyday wellness essentials.</p><button class="primary shop-now" onclick={()=>view='shop'}>Shop now <span>→</span></button></div>
-      <div class="hero-mark">W</div>
+    <section class="home-welcome">
+      <div class="home-welcome-copy">
+        <span class="home-kicker">YOUR WELLNESS STORE</span>
+        <p class="home-greeting">Welcome back, {customerName.split(' ')[0]}.</p>
+        <h1>Feel good.<br/><em>Live well.</em></h1>
+        <p class="home-description">Explore Himalayan superfruit goodness and everyday wellness essentials, thoughtfully brought to your doorstep.</p>
+        <button class="home-shop-cta" onclick={()=>view='shop'}>Explore the collection <span>↗</span></button>
+      </div>
+      <div class="home-welcome-seal" aria-hidden="true"><span>W</span><small>WELLNESS<br/>FROM NATURE</small></div>
+      <div class="home-welcome-foot"><span>HIMALAYAN SUPERFRUIT</span><span>WELLWITH · MANGALURU</span></div>
     </section>
-    <section class="home-section"><div class="section-title"><div><h2>Your recent purchases</h2><p>Quickly add products you have purchased before.</p></div><button class="text-link" onclick={()=>view='shop'}>Shop all →</button></div>
+    <section class="home-trust-row" aria-label="Store benefits">
+      <div><span>✳</span><p><strong>Thoughtfully selected</strong><small>Everyday wellness essentials</small></p></div>
+      <div><span>⌂</span><p><strong>Delivered to you</strong><small>Convenient online ordering</small></p></div>
+      <div><span>♡</span><p><strong>Made for your routine</strong><small>Reorder your favourites easily</small></p></div>
+    </section>
+    <section class="home-section home-recent-section">
+      <div class="home-section-heading"><div><span class="home-kicker">PICK UP WHERE YOU LEFT OFF</span><h2>Your recent purchases</h2><p>Your familiar favourites, ready to reorder.</p></div><button class="home-text-link" onclick={()=>view='shop'}>Shop all <span>→</span></button></div>
       {#if recentlyPurchasedProducts.length>0}
-        <div class="product-grid home-products">{#each recentlyPurchasedProducts as p}<article class="product-card">
-          <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}</button>
-          <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{isComboProduct(p.id) ? 'Combo price' : p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>
-          <button class="add-button" onclick={()=>{addProductToCart(p.id);view='cart';}}>＋ Add to cart</button>
+        <div class="home-product-rail">{#each recentlyPurchasedProducts as p}<article class="home-product-card">
+          <button class="home-product-image" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<span class="home-product-placeholder">W</span>{/if}</button>
+          <div class="home-product-details"><small>{p.category}</small><button class="home-product-name" onclick={()=>openProduct(p)}>{p.name}</button>
+            <div class="home-product-price">{#if p.retailPrice && p.retailPrice > p.price}<del>{fmt(p.retailPrice)}</del>{/if}<strong>{fmt(displayUnitPrice(p))}</strong><span>/ {p.unit}</span></div>
+            <button class="home-add-button" onclick={()=>{addProductToCart(p.id);view='cart';}}>＋ Add to cart</button>
+          </div>
         </article>{/each}</div>
       {:else}
-        <div class="home-recent-empty"><p>Your purchased products will appear here after your first purchase.</p><button class="text-link" onclick={()=>view='shop'}>Explore the shop →</button></div>
+        <div class="home-recent-empty"><div class="home-empty-mark">W</div><div><strong>Your favourites will appear here</strong><p>Once you make your first purchase, you can quickly find and reorder it from this section.</p></div><button class="home-text-link" onclick={()=>view='shop'}>Explore the shop →</button></div>
       {/if}
+    </section>
+    <section class="home-category-section">
+      <div class="home-section-heading"><div><span class="home-kicker">FIND YOUR FAVOURITES</span><h2>Explore by category</h2><p>Discover the range at WELLWITH.</p></div></div>
+      <div class="home-category-list">{#each categories.filter(category=>category!=='All') as category}<button onclick={()=>{selectedCategory=category;query='';view='shop';}}>{category}<span>↗</span></button>{/each}</div>
+      <button class="home-all-products" onclick={()=>{selectedCategory='All';query='';view='shop';}}>View all products <span>→</span></button>
     </section>
   {:else if view==='shop'}
     <section class="shop-toolbar">
@@ -752,5 +772,79 @@
  .cart-summary-editorial .cart-fulfilment-note{display:block;margin-top:12px;color:#7b8477;font-size:10px;line-height:1.55}
  @media(max-width:760px){.cart-intro{align-items:flex-start;flex-direction:column;margin:22px 0 20px;padding-bottom:19px;gap:13px}.cart-intro h1{font-size:43px}.cart-intro p{font-size:12px}.cart-empty-editorial{min-height:390px;padding:36px 22px;border-radius:16px}.cart-editorial-layout{grid-template-columns:minmax(0,1fr);gap:24px}.cart-summary-editorial{position:static;order:initial;padding:19px;border-radius:8px}.cart-product-editorial{gap:11px;padding:14px 0}.cart-product-art{width:92px;height:108px;flex-basis:92px}.cart-product-editorial .cart-product-info strong{font-size:15px}.cart-product-subtotal{font-size:12px}.cart-section-heading h2{font-size:22px}.cart-summary-editorial .cart-pay-button{min-height:56px}}
  @media(max-width:390px){.cart-product-art{width:78px;height:96px;flex-basis:78px}.cart-product-editorial{gap:9px}.cart-product-editorial .cart-product-info strong{font-size:14px}.cart-product-subtotal{font-size:11px}.cart-product-controls{gap:9px}}
+
+
+ /* Premium customer home */
+ .home-welcome{position:relative;display:flex;align-items:center;justify-content:space-between;gap:30px;min-height:390px;margin:34px 0 22px;padding:48px 54px 58px;overflow:hidden;border-radius:24px;background:radial-gradient(ellipse at 82% 32%,#65754d 0%,#3b4c30 34%,#263a29 75%);color:#fff}
+ .home-welcome:after{content:"";position:absolute;width:330px;height:330px;right:9%;top:12%;border:1px solid #ffffff24;border-radius:50%;box-shadow:0 0 0 24px #ffffff08,0 0 0 48px #ffffff06}
+ .home-welcome-copy{position:relative;z-index:1;max-width:600px}
+ .home-kicker{display:block;color:#a9985e;font-size:10px;font-weight:900;letter-spacing:2.3px}
+ .home-greeting{margin:20px 0 12px;color:#e0e6d8;font-size:14px}
+ .home-welcome h1{margin:0;color:#fff;font-family:Georgia,serif;font-size:clamp(48px,7vw,76px);font-weight:500;line-height:.98;letter-spacing:-2.8px}
+ .home-welcome h1 em{color:#d5c58b;font-weight:400}
+ .home-description{max-width:440px;margin:18px 0 24px;color:#e0e5d9;font-size:14px;line-height:1.75}
+ .home-shop-cta{display:inline-flex;align-items:center;gap:28px;min-height:49px;padding:0 20px;border-radius:5px;background:#f3f0e4;color:#2d3d2b;font-size:12px;font-weight:850}
+ .home-shop-cta span{font-size:18px}
+ .home-welcome-seal{position:relative;z-index:1;width:190px;height:190px;flex:0 0 190px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;border:1px solid #d5c58b70;border-radius:50%;background:#ffffff08}
+ .home-welcome-seal:before,.home-welcome-seal:after{content:"";position:absolute;inset:12px;border:1px solid #d5c58b35;border-radius:50%}
+ .home-welcome-seal:after{inset:24px}
+ .home-welcome-seal>span{color:#e3d7aa;font-family:Georgia,serif;font-size:76px;line-height:1}
+ .home-welcome-seal small{color:#e2ddc8;font-size:8px;font-weight:800;letter-spacing:2px;text-align:center;line-height:1.6}
+ .home-welcome-foot{position:absolute;left:54px;right:54px;bottom:22px;display:flex;justify-content:space-between;color:#d4d9ca9c;font-size:8px;font-weight:800;letter-spacing:1.6px}
+ .home-trust-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 52px;padding:18px 0;border-bottom:1px solid #e3e6dc}
+ .home-trust-row>div{display:flex;align-items:center;gap:12px;padding:0 14px;border-right:1px solid #e3e6dc}
+ .home-trust-row>div:first-child{padding-left:0}.home-trust-row>div:last-child{border:0}
+ .home-trust-row>div>span{width:34px;height:34px;display:grid;place-items:center;border-radius:50%;background:#e9ede2;color:#586a48;font-size:18px}
+ .home-trust-row p{margin:0}.home-trust-row strong,.home-trust-row small{display:block}.home-trust-row strong{color:#344326;font-size:11px}.home-trust-row small{margin-top:4px;color:#818879;font-size:10px}
+ .home-section{margin:0 0 48px}.home-section-heading{display:flex;align-items:end;justify-content:space-between;gap:18px;margin-bottom:18px}
+ .home-section-heading h2{margin:8px 0 5px;color:#253528;font-family:Georgia,serif;font-size:30px;font-weight:500;letter-spacing:-.7px}
+ .home-section-heading p{margin:0;color:#7b8375;font-size:12px}
+ .home-text-link{display:inline-flex;align-items:center;gap:12px;padding:10px 0;background:transparent;color:#344326;font-size:12px;font-weight:850;white-space:nowrap}
+ .home-text-link span{font-size:17px}
+ .home-product-rail{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(240px,1fr);grid-template-rows:1fr;gap:14px;overflow-x:auto;padding:2px 2px 12px;scroll-snap-type:x mandatory}
+ .home-product-card{display:grid;grid-template-columns:116px minmax(0,1fr);gap:15px;min-width:0;padding:12px;background:#fff;border:1px solid #e5e8df;border-radius:12px;scroll-snap-align:start}
+ .home-product-image{width:116px;height:144px;display:grid;place-items:center;overflow:hidden;padding:0;border-radius:7px;background:#f5f6f0}
+ .home-product-image img{width:100%;height:100%;object-fit:contain}
+ .home-product-placeholder{color:#aab29c;font-family:Georgia,serif;font-size:46px}
+ .home-product-details{display:flex;min-width:0;flex-direction:column;align-items:flex-start;padding:4px 0}
+ .home-product-details>small{color:#95834a;font-size:9px;font-weight:850;letter-spacing:1px;text-transform:uppercase}
+ .home-product-name{margin:7px 0 9px;padding:0;background:transparent;color:#28382a;text-align:left;font-family:Georgia,serif;font-size:16px;font-weight:600;line-height:1.25}
+ .home-product-price{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px;margin-top:auto;color:#344326}
+ .home-product-price del{color:#92998b;font-size:10px}.home-product-price strong{font-size:15px}.home-product-price>span{color:#838a7e;font-size:10px}
+ .home-add-button{width:100%;margin-top:12px;padding:10px 8px;border-radius:5px;background:#344326;color:#fff;font-size:10px;font-weight:850}
+ .home-recent-empty{display:flex;align-items:center;gap:18px;padding:24px;background:#f0f2e9;border:1px solid #e1e6da;border-radius:12px}
+ .home-empty-mark{width:54px;height:54px;flex:0 0 54px;display:grid;place-items:center;border-radius:50%;background:#344326;color:#fff;font-family:Georgia,serif;font-size:26px}
+ .home-recent-empty strong{color:#344326;font-size:13px}.home-recent-empty p{margin:5px 0 0;font-size:11px}
+ .home-category-section{margin:0 0 36px;padding:30px;background:#eeefe5;border:1px solid #e1e5d9;border-radius:14px}
+ .home-category-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:20px}
+ .home-category-list button{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;padding:15px;background:#fafaf6;border:1px solid #e2e6dc;border-radius:6px;color:#344326;text-align:left;font-size:11px;font-weight:800}
+ .home-category-list button span{color:#9a8548;font-size:15px}
+ .home-all-products{display:flex;align-items:center;gap:12px;margin:18px 0 0;padding:0;background:transparent;color:#344326;font-size:11px;font-weight:900}
+ @media(max-width:760px){
+  .home-welcome{min-height:0;margin:20px 0 16px;padding:30px 24px 55px;border-radius:18px}
+  .home-welcome:after{width:210px;height:210px;right:-45px;top:20px}
+  .home-welcome-copy{max-width:100%}.home-greeting{margin:16px 0 10px;font-size:12px}
+  .home-welcome h1{font-size:clamp(48px,13vw,66px);letter-spacing:-2px}
+  .home-description{max-width:300px;font-size:12px;line-height:1.65}
+  .home-shop-cta{min-height:48px;font-size:11px}
+  .home-welcome-seal{position:absolute;right:18px;top:24px;width:86px;height:86px;opacity:.75}
+  .home-welcome-seal:before{inset:6px}.home-welcome-seal:after{inset:12px}
+  .home-welcome-seal>span{font-size:36px}.home-welcome-seal small{display:none}
+  .home-welcome-foot{left:24px;right:24px;bottom:18px;font-size:7px}
+  .home-trust-row{gap:4px;margin-bottom:34px;padding:13px 0}
+  .home-trust-row>div{gap:7px;padding:0 5px}.home-trust-row>div>span{width:27px;height:27px;flex:0 0 27px;font-size:14px}
+  .home-trust-row strong{font-size:9px}.home-trust-row small{font-size:8px;line-height:1.3}
+  .home-section{margin-bottom:34px}.home-section-heading{align-items:flex-start;gap:8px}
+  .home-section-heading h2{font-size:25px}.home-section-heading p{font-size:11px}
+  .home-product-rail{grid-auto-columns:minmax(275px,84%);gap:10px;margin-right:-16px;padding-right:16px}
+  .home-product-card{grid-template-columns:104px minmax(0,1fr);gap:12px;padding:10px}
+  .home-product-image{width:104px;height:132px}
+  .home-product-name{font-size:15px}
+  .home-category-section{padding:22px 17px;margin-bottom:24px}
+  .home-category-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+  .home-category-list button{padding:13px 10px;font-size:10px}
+  .home-recent-empty{align-items:flex-start;flex-wrap:wrap;padding:18px}
+ }
+ @media(max-width:380px){.home-trust-row>div>span{display:none}.home-product-rail{grid-auto-columns:92%}.home-welcome-seal{right:12px;top:20px;width:72px;height:72px}}
 
 </style>
