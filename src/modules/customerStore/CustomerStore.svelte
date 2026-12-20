@@ -36,6 +36,7 @@
   function openProduct(product: Product) { selectedProductId = product.id; view = 'product'; window.scrollTo({ top: 0, behavior: 'instant' }); }
   function backToProducts() { view = 'shop'; selectedProductId = null; }
   let expandedInvoice = $state<string | null>(null);
+  let orderFilter = $state<'all'|'processing'|'dispatched'|'delivered'|'history'>('all');
   let cart = $state<Record<string, number>>({});
   let recommendation = $state<Recommendation | null>(null);
   let selectedCombo = $state<SelectedCombo | null>(null);
@@ -261,6 +262,14 @@
     {status:'in_transit',label:'In transit'},
     {status:'delivered',label:'Delivered'}
   ];
+  function matchesOnlineOrderFilter(order: OnlineOrder) {
+    if (orderFilter === 'history') return false;
+    if (orderFilter === 'all') return true;
+    if (orderFilter === 'delivered') return order.status === 'delivered';
+    if (orderFilter === 'dispatched') return ['dispatched','in_transit'].includes(order.status);
+    return !['delivered','dispatched','in_transit','rejected','returned','cancelled'].includes(order.status);
+  }
+  function matchesHistoryFilter() { return orderFilter === 'all' || orderFilter === 'history'; }
   function orderStageIndex(status:string) {
     if (status==='rejected') return -1;
     if (status==='payment_pending') return -2;
@@ -461,64 +470,90 @@
       </section>
     {:else}<section class="empty-state"><h2>Product not found</h2><button class="primary" onclick={backToProducts}>Back to shop</button></section>{/if}
   {:else if view==='orders'}
-    <section class="page-heading"><div><h1>My orders</h1><p>View your online purchases and delivery progress.</p></div><button class="soft-button" onclick={()=>void loadStore()}>Refresh</button></section>
-    {#if onlineOrders.length===0 && history.length===0}
-      <section class="empty-state"><div>▤</div><h2>No orders yet</h2><p>Your purchases will appear here after checkout.</p><button class="primary" onclick={()=>view='shop'}>Start shopping</button></section>
+    <section class="orders-hero">
+      <div><span class="orders-eyebrow">YOUR WELLWITH JOURNEY</span><h1>My orders<span>.</span></h1><p>Every purchase, thoughtfully tracked in one place.</p></div>
+      <button class="orders-refresh" onclick={()=>void loadStore()} disabled={busy}>{busy?'Refreshing…':'↻ Refresh'}</button>
+    </section>
+    <section class="orders-overview" aria-label="Order summary">
+      <div><small>Total purchases</small><strong>{onlineOrders.length+history.length}</strong><span>All channels</span></div>
+      <div><small>In progress</small><strong>{onlineOrders.filter(o=>!['delivered','rejected','returned','cancelled'].includes(o.status)).length}</strong><span>Online orders</span></div>
+      <div><small>Completed</small><strong>{onlineOrders.filter(o=>o.status==='delivered').length+history.length}</strong><span>Delivered & past purchases</span></div>
+    </section>
+    <section class="orders-filter-section">
+      <div class="orders-filter-heading"><div><span class="orders-eyebrow">PURCHASE HISTORY</span><h2>Your purchases</h2></div><small>{onlineOrders.length+history.length} records</small></div>
+      <div class="orders-filter-tabs" aria-label="Filter purchases">
+        <button class:active={orderFilter==='all'} onclick={()=>orderFilter='all'}>All <span>{onlineOrders.length+history.length}</span></button>
+        <button class:active={orderFilter==='processing'} onclick={()=>orderFilter='processing'}>Processing</button>
+        <button class:active={orderFilter==='dispatched'} onclick={()=>orderFilter='dispatched'}>On the way</button>
+        <button class:active={orderFilter==='delivered'} onclick={()=>orderFilter='delivered'}>Delivered</button>
+        <button class:active={orderFilter==='history'} onclick={()=>orderFilter='history'}>Past purchases</button>
+      </div>
+    </section>
+    {#if onlineOrders.filter(matchesOnlineOrderFilter).length===0 && (orderFilter==='history' ? history.length===0 : matchesHistoryFilter() ? history.length===0 : true)}
+      <section class="orders-empty"><div class="orders-empty-mark">W</div><span class="orders-eyebrow">NOTHING TO SHOW YET</span><h2>{orderFilter==='all'?'Your story starts here.':'No matching orders.'}</h2><p>{orderFilter==='all'?'Your WELLWITH purchases will appear here as soon as you place an online order.':'Try another filter to see your purchases and order updates.'}</p><button class="orders-shop-button" onclick={()=>view='shop'}>Explore the collection <span>→</span></button></section>
     {:else}
-      <section class="orders-list">
-        {#each onlineOrders as o}
-          <article class="customer-order"><div class="order-top"><div><strong>{o.invoiceNo||'Order #'+o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleString('en-IN'):'Date unavailable'} · Invoice</small></div><b>{fmt(o.total)}</b></div>
-            <div class="history-meta"><span class="channel-badge">Online</span></div>
-            <span class:order-status-rejected={['rejected','returned','cancelled'].includes(o.status)} class="order-status">{o.status==='paid_pending_stock_check'?'Payment received · Awaiting stock check':o.status==='accepted'?'Stock verified · Order accepted':o.status==='contact_customer'?'WELLWITH will contact you':o.status==='ready_to_pack'?'Preparing your order':o.status==='packed'?'Packed':o.status==='dispatched'?'Dispatched':o.status==='in_transit'?'In transit':o.status==='delivered'?'Delivered':o.status==='returned'?'Returned to sender':o.status==='cancelled'?'Order cancelled':o.status==='rejected'?'Order rejected':'Payment pending'}</span>
-            {#if o.courier || o.trackingNumber}
-              <div class="history-meta"><span>{o.courier||'Courier pending'}</span>{#if o.trackingNumber}<strong>Tracking: {o.trackingNumber}</strong>{/if}</div>
-            {/if}
+      <section class="orders-list orders-list-premium">
+        {#each onlineOrders.filter(matchesOnlineOrderFilter) as o}
+          <article class="customer-order customer-order-premium">
+            <div class="premium-order-top">
+              <div class="premium-order-reference"><span class="orders-eyebrow">ONLINE ORDER</span><strong>{o.invoiceNo||'Order #'+o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleDateString('en-IN',{day:'2-digit',month:'long',year:'numeric'}):'Date unavailable'}</small></div>
+              <div class="premium-order-amount"><strong>{fmt(o.total)}</strong><small>{o.items.length} {o.items.length===1?'item':'items'}</small></div>
+            </div>
+            <div class="premium-order-status-row">
+              <span class:status-complete={o.status==='delivered'} class:status-alert={['rejected','returned','cancelled'].includes(o.status)} class="premium-order-status"><i></i>{o.status==='paid_pending_stock_check'?'Payment received · Stock check pending':o.status==='accepted'?'Stock verified':o.status==='contact_customer'?'WELLWITH will contact you':o.status==='ready_to_pack'?'Preparing your order':o.status==='packed'?'Packed and ready':o.status==='dispatched'?'Dispatched':o.status==='in_transit'?'In transit':o.status==='delivered'?'Delivered':o.status==='returned'?'Returned to sender':o.status==='cancelled'?'Cancelled':o.status==='rejected'?'Not accepted':'Payment pending'}</span>
+              {#if o.paymentStatus}<small class="premium-payment-state">Payment: {o.paymentStatus.replaceAll('_',' ')}</small>{/if}
+            </div>
             {#if !['rejected','returned','cancelled'].includes(o.status) && o.status!=='payment_pending'}
-              <div class="order-timeline" aria-label="Order progress">
+              <div class="premium-progress" aria-label="Order progress">
                 {#each orderStages as stage,i}
-                  <div class:completed={i<=orderStageIndex(o.status)} class:current={i===orderStageIndex(o.status)} class="timeline-step"><span class="timeline-dot">{i<orderStageIndex(o.status)?'✓':i===orderStageIndex(o.status)?'•':''}</span><small>{stage.label}</small></div>
+                  <div class:completed={i<=orderStageIndex(o.status)} class:current={i===orderStageIndex(o.status)} class="premium-progress-step"><span>{i<orderStageIndex(o.status)?'✓':i+1}</span><small>{stage.label}</small></div>
                 {/each}
               </div>
-            {:else if o.status==='rejected'}
-              <p class="order-note">This order was not accepted. Please contact WELLWITH for assistance with your payment.</p>
+            {:else if ['rejected','returned','cancelled'].includes(o.status)}
+              <p class="premium-order-note">Please contact WELLWITH if you need assistance with this order.</p>
             {/if}
-            <button class="soft-button invoice-toggle" aria-expanded={expandedInvoice===o.id} onclick={()=>expandedInvoice=expandedInvoice===o.id?null:o.id}>{expandedInvoice===o.id?'Hide invoice details':'View invoice · '+o.items.length+' items'}</button>
+            {#if o.courier || o.trackingNumber}
+              <div class="premium-tracking"><div><small>DELIVERY PARTNER</small><strong>{o.courier||'Courier details pending'}</strong></div>{#if o.trackingNumber}<div><small>TRACKING NUMBER</small><strong>{o.trackingNumber}</strong></div>{/if}</div>
+            {/if}
+            <div class="premium-order-actions">
+              <button class="premium-invoice-button" aria-expanded={expandedInvoice===o.id} onclick={()=>expandedInvoice=expandedInvoice===o.id?null:o.id}>{expandedInvoice===o.id?'− Hide invoice':'＋ View invoice'}</button>
+              <button class="premium-reorder-button" onclick={()=>reorderFromOrder(o)}>Buy again <span>↗</span></button>
+            </div>
             {#if expandedInvoice===o.id}
-              <div class="invoice-details"><strong>Purchased products</strong>
+              <div class="invoice-details premium-invoice-details"><strong>Order items</strong>
                 {#each o.items as item}
                   <div class="invoice-item"><div><b>{item.name}</b><small>{fmt(item.unitPrice??(item.quantity?item.lineTotal/item.quantity:0))} × {item.quantity}</small></div><b>{fmt(item.lineTotal)}</b></div>
                 {/each}
                 <div class="invoice-total"><span>Invoice total</span><b>{fmt(o.total)}</b></div>
               </div>
             {/if}
-            <button class="soft-button reorder-button" onclick={()=>reorderFromOrder(o)}>Buy again</button>
           </article>
         {/each}
-        {#each history as h}
-          <article class="customer-order history-order">
-            <div class="order-top">
-              <div><strong>{h.invoiceNo||'Previous purchase'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN'):'Date unavailable'} · Invoice</small></div>
-              <b>{fmt(h.total)}</b>
-            </div>
-            <div class="history-meta"><span class="channel-badge">{channelLabel(h.channel)}</span>{#if h.purchaseLocation}<small>{h.purchaseLocation}</small>{/if}</div>
-            <span class="order-status">{h.status||'Completed purchase'}</span>
-            <button class="soft-button invoice-toggle" aria-expanded={expandedInvoice===h.id} onclick={()=>expandedInvoice=expandedInvoice===h.id?null:h.id}>{expandedInvoice===h.id?'Hide invoice details':'View invoice · '+h.items.length+' items'}</button>
-            {#if expandedInvoice===h.id}
-              <div class="invoice-details">
-                <strong>Purchased products</strong>
-                {#if h.items.length}
-                  {#each h.items as item}
-                    <div class="invoice-item">
-                      <div><b>{item.name}</b><small>{fmt(item.unitPrice)} × {item.quantity}</small></div>
-                      <b>{fmt(item.lineTotal)}</b>
-                    </div>
-                  {/each}
-                {:else}<p class="muted">Product details are not available for this historical invoice.</p>{/if}
-                <div class="invoice-total"><span>Invoice total</span><b>{fmt(h.total)}</b></div>
+        {#if matchesHistoryFilter()}
+          {#each history as h}
+            <article class="customer-order customer-order-premium history-order-premium">
+              <div class="premium-order-top">
+                <div class="premium-order-reference"><span class="orders-eyebrow">PAST PURCHASE · {channelLabel(h.channel).toUpperCase()}</span><strong>{h.invoiceNo||'Previous purchase'}</strong><small>{h.date?new Date(h.date).toLocaleDateString('en-IN',{day:'2-digit',month:'long',year:'numeric'}):'Date unavailable'}</small></div>
+                <div class="premium-order-amount"><strong>{fmt(h.total)}</strong><small>{h.items.length} {h.items.length===1?'item':'items'}</small></div>
               </div>
-            {/if}
-          </article>
-        {/each}
+              {#if h.purchaseLocation}<p class="premium-purchase-location">⌖ {h.purchaseLocation}</p>{/if}
+              <div class="premium-order-status-row"><span class="premium-order-status status-complete"><i></i>{h.status||'Completed purchase'}</span><small class="premium-history-note">Historical invoice · No delivery tracking</small></div>
+              <div class="premium-order-actions">
+                <button class="premium-invoice-button" aria-expanded={expandedInvoice===h.id} onclick={()=>expandedInvoice=expandedInvoice===h.id?null:h.id}>{expandedInvoice===h.id?'− Hide invoice':'＋ View invoice'}</button>
+              </div>
+              {#if expandedInvoice===h.id}
+                <div class="invoice-details premium-invoice-details"><strong>Purchased items</strong>
+                  {#if h.items.length}
+                    {#each h.items as item}
+                      <div class="invoice-item"><div><b>{item.name}</b><small>{fmt(item.unitPrice)} × {item.quantity}</small></div><b>{fmt(item.lineTotal)}</b></div>
+                    {/each}
+                  {:else}<p class="muted">Product details are not available for this historical invoice.</p>{/if}
+                  <div class="invoice-total"><span>Invoice total</span><b>{fmt(h.total)}</b></div>
+                </div>
+              {/if}
+            </article>
+          {/each}
+        {/if}
       </section>
     {/if}
 {:else if view==='cart'}
@@ -846,5 +881,67 @@
   .home-recent-empty{align-items:flex-start;flex-wrap:wrap;padding:18px}
  }
  @media(max-width:380px){.home-trust-row>div>span{display:none}.home-product-rail{grid-auto-columns:92%}.home-welcome-seal{right:12px;top:20px;width:72px;height:72px}}
+
+
+ /* Premium customer orders */
+ .orders-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin:34px 0 24px;padding:0 0 25px;border-bottom:1px solid #dfe4d8}
+ .orders-eyebrow{display:block;color:#a08a50;font-size:9px;font-weight:900;letter-spacing:1.9px}
+ .orders-hero h1{margin:9px 0 8px;color:#203126;font-family:Georgia,serif;font-size:clamp(39px,6vw,54px);font-weight:500;letter-spacing:-1.8px;line-height:1}
+ .orders-hero h1 span{color:#b69b59}.orders-hero p{margin:0;color:#737d70;font-size:13px}
+ .orders-refresh{min-height:42px;padding:0 15px;border:1px solid #dce3d5;border-radius:5px;background:#eef1e8;color:#344326;font-size:11px;font-weight:850;white-space:nowrap}
+ .orders-refresh:disabled{opacity:.6}
+ .orders-overview{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:0 0 35px}
+ .orders-overview>div{display:flex;flex-direction:column;gap:5px;padding:17px 18px;background:#f0f2e9;border:1px solid #e4e8dc;border-radius:8px}
+ .orders-overview small{color:#788271;font-size:10px}.orders-overview strong{color:#2d3d2d;font-family:Georgia,serif;font-size:27px;font-weight:500}.orders-overview span{color:#92998b;font-size:9px}
+ .orders-filter-section{margin-bottom:16px}.orders-filter-heading{display:flex;align-items:end;justify-content:space-between;gap:12px;margin-bottom:15px}
+ .orders-filter-heading h2{margin:6px 0 0;color:#29382b;font-family:Georgia,serif;font-size:27px;font-weight:500}
+ .orders-filter-heading>small{color:#8a9283;font-size:10px}
+ .orders-filter-tabs{display:flex;gap:7px;overflow-x:auto;padding:0 0 10px;scrollbar-width:none}.orders-filter-tabs::-webkit-scrollbar{display:none}
+ .orders-filter-tabs button{flex:0 0 auto;padding:10px 13px;border:1px solid #e0e5da;border-radius:30px;background:#fff;color:#697464;font-size:10px;font-weight:750;white-space:nowrap}
+ .orders-filter-tabs button.active{border-color:#344326;background:#344326;color:#fff}
+ .orders-filter-tabs button span{margin-left:4px;opacity:.75}
+ .orders-list-premium{display:grid;gap:13px;margin-bottom:38px}
+ .customer-order-premium{padding:20px 21px;border:1px solid #e1e6dc;border-radius:11px;background:#fff;box-shadow:0 5px 20px #26342608}
+ .premium-order-top{display:flex;justify-content:space-between;align-items:flex-start;gap:15px;padding-bottom:15px;border-bottom:1px solid #edf0e9}
+ .premium-order-reference{min-width:0}.premium-order-reference>strong{display:block;margin:6px 0 4px;color:#243428;font-size:19px;font-weight:850;letter-spacing:-.4px;overflow-wrap:anywhere}
+ .premium-order-reference>small{color:#92998c;font-size:11px}
+ .premium-order-amount{text-align:right;white-space:nowrap}.premium-order-amount>strong{display:block;color:#243428;font-size:19px;font-weight:850}.premium-order-amount>small{display:block;margin-top:4px;color:#92998c;font-size:10px}
+ .premium-order-status-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 0 12px}
+ .premium-order-status{display:inline-flex;align-items:center;gap:7px;padding:8px 11px;border-radius:30px;background:#f0f2e9;color:#45583c;font-size:10px;font-weight:850}
+ .premium-order-status i{width:7px;height:7px;border-radius:50%;background:#a28e53}
+ .premium-order-status.status-complete{background:#edf4e9;color:#42653d}.premium-order-status.status-complete i{background:#5d8a53}
+ .premium-order-status.status-alert{background:#f8eeeb;color:#9b5143}.premium-order-status.status-alert i{background:#b85c4d}
+ .premium-payment-state,.premium-history-note{color:#969d91;font-size:9px;text-transform:capitalize}
+ .premium-progress{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;margin:7px 0 17px;padding:12px 8px;background:#f8f9f5;border-radius:7px}
+ .premium-progress-step{position:relative;display:flex;flex-direction:column;align-items:center;gap:7px;min-width:0;text-align:center;color:#a0a698}
+ .premium-progress-step>span{width:21px;height:21px;display:grid;place-items:center;border:1px solid #dce2d6;border-radius:50%;background:#fff;font-size:9px;font-weight:800}
+ .premium-progress-step>small{font-size:8px;line-height:1.25}
+ .premium-progress-step.completed{color:#526b45}.premium-progress-step.completed>span{border-color:#718b62;background:#e8efe3;color:#405a36}
+ .premium-progress-step.current>span{border:2px solid #344326;background:#344326;color:#fff}
+ .premium-tracking{display:flex;gap:24px;flex-wrap:wrap;margin:0 0 14px;padding:12px 14px;background:#f7f8f3;border-radius:6px}
+ .premium-tracking>div{display:flex;flex-direction:column;gap:4px}.premium-tracking small{color:#9a8548;font-size:8px;font-weight:900;letter-spacing:1px}.premium-tracking strong{color:#465440;font-size:11px}
+ .premium-purchase-location{margin:0 0 12px;color:#7d8678;font-size:11px}
+ .premium-order-note{margin:0 0 12px;color:#8d746c;font-size:11px}
+ .premium-order-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:3px}
+ .premium-invoice-button,.premium-reorder-button{min-height:39px;padding:0 13px;border-radius:5px;font-size:10px;font-weight:850}
+ .premium-invoice-button{border:1px solid #dfe5d8;background:#f4f5ef;color:#43553d}
+ .premium-reorder-button{background:#344326;color:#fff}.premium-reorder-button span{margin-left:13px;font-size:14px}
+ .premium-invoice-details{margin-top:15px;padding:14px;background:#fafbf8;border:1px solid #e9ede5;border-radius:7px}
+ .orders-empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:52px 24px;margin:12px 0 35px;background:linear-gradient(145deg,#f0f2e9,#faf9f4);border:1px solid #e1e5d9;border-radius:14px}
+ .orders-empty-mark{width:66px;height:66px;display:grid;place-items:center;margin-bottom:22px;border-radius:20px;background:#344326;color:#fff;font-family:Georgia,serif;font-size:34px;box-shadow:0 8px 20px #26342620}
+ .orders-empty h2{margin:9px 0;color:#29382b;font-family:Georgia,serif;font-size:27px;font-weight:500}
+ .orders-empty p{max-width:340px;margin:0 0 19px;color:#788271;font-size:12px;line-height:1.7}
+ .orders-shop-button{padding:13px 18px;border-radius:5px;background:#344326;color:#fff;font-size:11px;font-weight:850}.orders-shop-button span{margin-left:14px}
+ @media(max-width:760px){
+  .orders-hero{align-items:flex-start;margin:22px 0 18px;padding-bottom:18px}.orders-hero h1{font-size:43px}.orders-hero p{max-width:260px;font-size:11px;line-height:1.5}
+  .orders-refresh{min-height:38px;padding:0 10px;font-size:10px}
+  .orders-overview{gap:6px;margin-bottom:28px}.orders-overview>div{padding:12px 10px;gap:4px}.orders-overview small{font-size:9px}.orders-overview strong{font-size:23px}.orders-overview span{font-size:8px;line-height:1.3}
+  .orders-filter-heading h2{font-size:24px}.orders-filter-tabs button{padding:9px 11px}
+  .customer-order-premium{padding:15px 14px;border-radius:9px}
+  .premium-order-reference>strong,.premium-order-amount>strong{font-size:16px}.premium-order-reference>small{font-size:10px}
+  .premium-progress{gap:1px;padding:10px 4px}.premium-progress-step>span{width:18px;height:18px;font-size:8px}.premium-progress-step>small{font-size:7px;overflow-wrap:anywhere}
+  .premium-tracking{gap:14px;padding:11px}
+ }
+ @media(max-width:390px){.orders-overview>div{padding:10px 7px}.orders-overview small{font-size:8px}.premium-progress-step>small{font-size:6px}.premium-order-status{font-size:9px}}
 
 </style>
