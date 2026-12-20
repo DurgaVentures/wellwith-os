@@ -501,24 +501,29 @@
         {/each}
       </section>
     {/if}
-  {:else if view==='cart'}
-    <section class="page-heading"><div><h1>Your cart</h1><p>Review your items and complete secure payment.</p></div><button class="soft-button" onclick={()=>view='shop'}>Continue shopping</button></section>
-    <div class="checkout-layout"><section class="cart-items">
-      {#if cartItems.length===0}<div class="empty-state"><div>🛒</div><h2>Your cart is empty</h2><p>Add products to get started.</p><button class="primary" onclick={()=>view='shop'}>Browse products</button></div>
-      {:else}{#each cartItems as p}<article class="cart-product">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}<div class="cart-product-info"><strong>{p.name}</strong><small>{isComboProduct(p.id) ? 'Combo price · ' : ''}{fmt(cartUnitPrice(p))} / {p.unit}</small><div class="quantity"><button onclick={()=>changeQty(p.id,-1)}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)}>+</button></div></div><b>{fmt(cartUnitPrice(p)*cart[p.id])}</b></article>{/each}{/if}
-    </section>
-    <aside class="cart checkout-card"><h2>Order summary</h2>{#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}<div class="cart-total"><span>Product total</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
-      <div class="checkout-fields">
-        <label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label>
-        <label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label>
-        <label>PIN code<input bind:value={pinCode} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="Enter 6-digit PIN code"/></label>
-        <div class="location-fields"><label>City<input bind:value={city} autocomplete="address-level2" maxlength="100" placeholder="Type your city"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div>
-      </div>
-      <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
-      <button class="primary" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay securely with Razorpay'}</button>
-      <small>Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
-    </aside></div>
-  {:else if view==='tickets'}
+{:else if view==='cart'}
+    <section class="cart-intro"><div><span class="cart-eyebrow">YOUR WELLNESS EDIT</span><h1>Your bag<span>.</span></h1><p>A few good choices, one step closer to feeling well.</p></div><button class="cart-continue" onclick={()=>view='shop'}>← Continue shopping</button></section>
+    {#if cartItems.length===0}
+      <section class="cart-empty-editorial"><div class="empty-orbit"><span>W</span><i>✳</i></div><span class="cart-eyebrow">A FRESH START</span><h2>Your bag is taking a breather.</h2><p>Explore the WELLWITH collection and find your everyday wellness essentials.</p><button class="cart-primary" onclick={()=>view='shop'}>Discover the collection <span>→</span></button><small>Thoughtfully selected. Delivered to your door.</small></section>
+    {:else}
+      <div class="cart-count-line"><span><b>{cartQuantity}</b> {cartQuantity===1?'item':'items'} in your bag</span><span>Prices shown in INR</span></div>
+      <div class="checkout-layout cart-editorial-layout"><section class="cart-items cart-editorial-items">
+        <div class="cart-section-heading"><div><span class="cart-eyebrow">THE GOOD STUFF</span><h2>Selected for you</h2></div><span>{cartItems.length} {cartItems.length===1?'product':'products'}</span></div>
+        {#each cartItems as p}
+          <article class="cart-product cart-product-editorial"><div class="cart-product-art">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}</div><div class="cart-product-info"><span class="cart-product-category">{p.category || 'WELLWITH COLLECTION'}</span><strong>{p.name}</strong><small>{isComboProduct(p.id) ? 'Special combo price · ' : ''}{fmt(cartUnitPrice(p))} / {p.unit}</small><div class="cart-product-controls"><div class="quantity cart-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div><button class="cart-remove" onclick={()=>changeQty(p.id,-(cart[p.id]??0))}>Remove</button></div></div><b class="cart-product-subtotal">{fmt(cartUnitPrice(p)*cart[p.id])}</b></article>
+        {/each}
+        <button class="cart-back-shop" onclick={()=>view='shop'}>＋ Add more products</button>
+      </section>
+      <aside class="cart checkout-card cart-summary-editorial"><span class="cart-eyebrow">ALMOST YOURS</span><h2>Order summary</h2>
+        {#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}
+        <div class="cart-total"><span>Subtotal · {cartQuantity} items</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
+        <div class="cart-secure-note"><span>✓</span><div><b>Secure checkout</b><small>Payments protected by Razorpay</small></div></div>
+        <div class="checkout-fields"><label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label><label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label><label>PIN code<input bind:value={pinCode} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="Enter 6-digit PIN code"/></label><div class="location-fields"><label>City<input bind:value={city} autocomplete="address-level2" maxlength="100" placeholder="Type your city"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div></div>
+        <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
+        <button class="cart-primary cart-pay-button" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Proceed to secure checkout'} <span>→</span></button><small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
+      </aside></div>
+    {/if}
+    {:else if view==='tickets'}
     <CustomerSupport />
   {:else}
     <section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>
@@ -703,4 +708,49 @@
  .recommendation-decline{display:block;width:100%;padding:12px 10px;margin-top:5px;background:transparent;color:#687263;font-size:12px;font-weight:700}
  @keyframes recommendation-enter{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
  @media(max-width:480px){.recommendation-modal{padding:23px 19px;border-radius:17px}.recommendation-modal h2{font-size:23px}.recommendation-product img,.recommendation-placeholder{width:82px;height:94px}}
+
+ /* Premium WELLWITH cart */
+ .cart-intro{display:flex;align-items:end;justify-content:space-between;gap:18px;margin:30px 0 28px;padding:0 0 24px;border-bottom:1px solid #dfe4d8}
+ .cart-eyebrow{display:block;color:#9a8548;font-size:10px;font-weight:900;letter-spacing:2px}
+ .cart-intro h1{margin:8px 0 7px;color:#1f3024;font-family:Georgia,serif;font-size:clamp(38px,6vw,54px);font-weight:500;letter-spacing:-1.8px;line-height:1}
+ .cart-intro h1 span{color:#b69b59}.cart-intro p{margin:0;color:#737d70;font-size:14px}
+ .cart-continue,.cart-back-shop{background:transparent;color:#43553d;font-size:12px;font-weight:800;padding:10px 0}
+ .cart-empty-editorial{min-height:420px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:42px 24px;margin:10px 0 34px;background:linear-gradient(145deg,#f0f2e9 0%,#faf9f4 58%,#ecefe5 100%);border:1px solid #e1e5d9;border-radius:22px;overflow:hidden}
+ .empty-orbit{position:relative;width:116px;height:116px;display:grid;place-items:center;margin-bottom:24px;border:1px solid #cbd4c2;border-radius:50%;background:#f8f8f1;box-shadow:0 0 0 12px #ffffff55,0 0 0 24px #ffffff30}
+ .empty-orbit span{width:62px;height:62px;display:grid;place-items:center;border-radius:20px;background:#344326;color:#fff;font-family:Georgia,serif;font-size:34px;box-shadow:0 9px 20px #26342630}
+ .empty-orbit i{position:absolute;right:1px;top:7px;color:#b59a59;font-size:25px;font-style:normal}
+ .cart-empty-editorial h2{max-width:460px;margin:12px 0 8px;color:#263426;font-family:Georgia,serif;font-size:clamp(25px,4vw,34px);font-weight:500;letter-spacing:-.7px}
+ .cart-empty-editorial>p{max-width:390px;margin:0 0 23px;color:#737d70;font-size:14px;line-height:1.65}
+ .cart-primary{display:flex;align-items:center;justify-content:center;gap:20px;min-height:54px;padding:0 24px;border-radius:7px;background:#344326;color:#fff;font-size:13px;font-weight:850;box-shadow:0 8px 18px #2634261c}
+ .cart-primary span{font-size:18px;font-weight:500}.cart-empty-editorial>small{margin-top:17px;color:#8b9384;font-size:10px;letter-spacing:.4px}
+ .cart-count-line{display:flex;justify-content:space-between;gap:12px;margin:0 0 13px;color:#798273;font-size:11px}.cart-count-line b{color:#344326}
+ .cart-editorial-layout{grid-template-columns:minmax(0,1fr) 370px;gap:26px}
+ .cart-editorial-items{gap:0;min-width:0}.cart-section-heading{display:flex;justify-content:space-between;align-items:end;gap:12px;padding:4px 0 13px;border-bottom:1px solid #dfe4d8}
+ .cart-section-heading h2{margin:5px 0 0;color:#263426;font-family:Georgia,serif;font-size:25px;font-weight:500}.cart-section-heading>span{color:#899183;font-size:11px}
+ .cart-product-editorial{align-items:stretch;gap:15px;padding:18px 0;background:transparent;border:0;border-bottom:1px solid #e6e9e0;border-radius:0}
+ .cart-product-art{width:112px;height:124px;flex:0 0 112px;display:grid;place-items:center;overflow:hidden;background:#f1f2eb;border-radius:5px}
+ .cart-product-art img{width:100%;height:100%;object-fit:contain;border-radius:0;background:transparent}
+ .cart-product-art .product-placeholder{width:100%;height:100%;display:grid;place-items:center;background:transparent}
+ .cart-product-editorial .cart-product-info{display:flex;flex-direction:column;align-items:flex-start;padding:3px 0;min-width:0}
+ .cart-product-category{color:#9a8548;font-size:9px;font-weight:850;letter-spacing:1.2px;text-transform:uppercase}
+ .cart-product-editorial .cart-product-info strong{margin-top:6px;color:#29382b;font-family:Georgia,serif;font-size:17px;font-weight:500;line-height:1.25}
+ .cart-product-editorial .cart-product-info>small{margin-top:6px;color:#737d70;font-size:11px}
+ .cart-product-controls{display:flex;align-items:center;gap:14px;margin-top:auto;padding-top:12px}
+ .cart-quantity{gap:0!important;margin:0!important;padding:0!important;border:1px solid #dce2d6!important;border-radius:4px;overflow:hidden}
+ .cart-quantity button{width:30px;height:29px;border-radius:0;background:#f2f4ed;font-size:16px}.cart-quantity b{min-width:28px;font-size:11px}
+ .cart-remove{padding:6px 0;background:transparent;color:#8a8f83;font-size:10px;text-decoration:underline;text-underline-offset:3px}
+ .cart-product-subtotal{align-self:flex-start;margin-left:auto;padding-top:4px;color:#263426;font-size:13px;white-space:nowrap}
+ .cart-back-shop{align-self:flex-start;margin-top:10px}
+ .cart-summary-editorial{position:sticky;top:16px;padding:22px;border:1px solid #dfe4d8;border-radius:9px;background:#fbfbf7;box-shadow:none}
+ .cart-summary-editorial>h2{margin:7px 0 14px;color:#263426;font-family:Georgia,serif;font-size:25px;font-weight:500}
+ .cart-summary-editorial .cart-total{padding:12px 0;font-size:12px}.cart-summary-editorial .cart-total strong{font-size:17px}
+ .cart-summary-editorial .payable{margin-top:3px;padding:17px 0;border-top:1px solid #dfe4d8}.cart-summary-editorial .payable strong{font-size:23px;color:#344326}
+ .cart-secure-note{display:flex;align-items:center;gap:10px;margin:8px 0 18px;padding:12px;background:#eef2e9;border-radius:5px;color:#344326}
+ .cart-secure-note>span{width:25px;height:25px;display:grid;place-items:center;border-radius:50%;background:#dce7d6;font-size:13px;font-weight:900}
+ .cart-secure-note b,.cart-secure-note small{display:block}.cart-secure-note b{font-size:11px}.cart-secure-note small{margin-top:2px;color:#788372;font-size:9px}
+ .cart-summary-editorial .checkout-fields{padding-top:4px}.cart-summary-editorial .cart-pay-button{width:100%;margin-top:12px}
+ .cart-summary-editorial .cart-fulfilment-note{display:block;margin-top:12px;color:#7b8477;font-size:10px;line-height:1.55}
+ @media(max-width:760px){.cart-intro{align-items:flex-start;flex-direction:column;margin:22px 0 20px;padding-bottom:19px;gap:13px}.cart-intro h1{font-size:43px}.cart-intro p{font-size:12px}.cart-empty-editorial{min-height:390px;padding:36px 22px;border-radius:16px}.cart-editorial-layout{grid-template-columns:minmax(0,1fr);gap:24px}.cart-summary-editorial{position:static;order:initial;padding:19px;border-radius:8px}.cart-product-editorial{gap:11px;padding:14px 0}.cart-product-art{width:92px;height:108px;flex-basis:92px}.cart-product-editorial .cart-product-info strong{font-size:15px}.cart-product-subtotal{font-size:12px}.cart-section-heading h2{font-size:22px}.cart-summary-editorial .cart-pay-button{min-height:56px}}
+ @media(max-width:390px){.cart-product-art{width:78px;height:96px;flex-basis:78px}.cart-product-editorial{gap:9px}.cart-product-editorial .cart-product-info strong{font-size:14px}.cart-product-subtotal{font-size:11px}.cart-product-controls{gap:9px}}
+
 </style>
