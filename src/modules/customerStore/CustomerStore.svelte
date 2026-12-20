@@ -380,9 +380,6 @@
     <p>You are not registered with WELLWITH. Please create a new customer account.</p><label>Mobile number<input value={mobile} disabled/></label><label>Your name<input bind:value={registrationName} autocomplete="name" maxlength="100" placeholder="Enter your name"/></label><label>Create 4-digit PIN<input bind:value={pin} inputmode="numeric" maxlength="4" type="password" placeholder="Choose your PIN"/></label>
     <button class="primary" onclick={registerCustomer} disabled={busy}>{busy?'Creating account…':'Create account & continue'}</button><button class="text-button" onclick={backToMobile}>Use a different mobile number</button>
    {/if}<small>Your PIN is securely stored. No SMS OTP is required.</small>
-   <nav class="login-policy-links" aria-label="Customer policies">
-    <a href="?store=1&amp;policy=privacy">Privacy</a><a href="?store=1&amp;policy=shipping">Shipping</a><a href="?store=1&amp;policy=returns">Returns &amp; Refunds</a><a href="?store=1&amp;policy=terms">Terms</a>
-   </nav>
    {#if !isAppInstalled && (canInstallApp || isIosDevice)}
     <div class="install-panel">
       <button class="install-app-button" onclick={installCustomerApp}>{canInstallApp?'＋ Install WELLWITH app':'＋ Install WELLWITH on iPhone'}</button>
@@ -943,5 +940,53 @@
   .premium-tracking{gap:14px;padding:11px}
  }
  @media(max-width:390px){.orders-overview>div{padding:10px 7px}.orders-overview small{font-size:8px}.premium-progress-step>small{font-size:6px}.premium-order-status{font-size:9px}}
+
+
+/* Premium, compact customer sign-in experience */
+.login-card{
+  width:min(100%,520px);
+  max-width:520px;
+  margin:clamp(28px,5vh,58px) auto 0;
+  padding:clamp(24px,5vw,38px);
+  border:1px solid #e2e7dc;
+  border-radius:24px;
+  box-shadow:0 16px 44px rgba(38,52,38,.055);
+}
+.login-card .eyebrow{font-size:10px;letter-spacing:2.4px;margin-bottom:12px}
+.login-card h1{font-size:clamp(32px,7vw,42px);line-height:1.08;letter-spacing:-1.5px;margin-bottom:10px;color:#1f2d23}
+.login-card>p:not(.eyebrow){font-size:15px;line-height:1.55;margin-bottom:22px;color:#737d6e}
+.login-card label{font-size:12px;margin:14px 0 16px}
+.login-card input{min-height:52px;margin-top:8px;padding:14px 15px;border-radius:12px;font-size:15px}
+.login-card .primary{min-height:52px;border-radius:12px;font-size:14px;letter-spacing:.1px}
+.login-card>small{margin-top:15px;font-size:11px;line-height:1.55;color:#858d80}
+.login-card .login-policy-links{display:none}
+.login-card .text-button{margin-top:13px;font-size:12px}
+.login-card .install-panel{margin-top:18px}
+.store-shell:has(.login-card){padding-top:max(18px,env(safe-area-inset-top));}
+.store-shell:has(.login-card)>header{padding:4px 0 18px}
+.store-shell:has(.login-card)>.store-footer{margin-top:clamp(38px,7vh,76px);padding-top:20px}
+.store-footer{border-top:1px solid #e2e6dc;padding-top:20px;color:#747d6d;font-size:13px;line-height:1.6}
+.store-footer>div span{display:block;margin-top:3px;color:#929a8b}
+.store-policy-links{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:8px}
+.store-policy-links a{color:#526346;font-size:12px;font-weight:750;text-underline-offset:3px}
+@media(max-width:600px){
+ .store-shell{padding:16px 18px 30px}
+ .store-shell:has(.login-card){padding-top:max(16px,env(safe-area-inset-top));}
+ .store-shell:has(.login-card)>header{padding-bottom:16px}
+ .brand>span{width:42px;height:42px;border-radius:13px}
+ .brand strong{font-size:14px}
+ .brand small{font-size:11px}
+ .login-card{margin-top:clamp(26px,4vh,42px);padding:25px 22px 24px;border-radius:21px}
+ .login-card h1{font-size:34px}
+ .login-card>p:not(.eyebrow){font-size:14px;margin-bottom:18px}
+ .store-shell:has(.login-card)>.store-footer{margin-top:42px;padding-top:17px}
+ .store-policy-links{gap:7px 14px}
+ .store-policy-links a{font-size:11px}
+}
+@media(max-width:380px){
+ .login-card{padding:22px 18px}
+ .login-card h1{font-size:31px}
+ .store-policy-links{gap:7px 11px}
+}
 
 </style>
