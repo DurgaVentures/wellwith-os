@@ -178,6 +178,13 @@
   }, 0));
   const cartUnits = $derived(cart.reduce((sum, row) => sum + row.qty, 0));
   const selectedCustomer = $derived(customers.find(c => c.id === selectedCustomerId) ?? null);
+  // Resolve a typed mobile number directly against active Customer Master records,
+  // even when the cashier does not use the separate customer search field.
+  const matchingMobileCustomer = $derived.by(() => {
+    const normalized = normalizeIndianMobile(customerMobile);
+    if (selectedCustomerId || selectedCrmLeadId || normalized.length !== 10) return null;
+    return customers.find(c => c.status === 'active' && normalizeIndianMobile(c.mobile) === normalized) ?? null;
+  });
   // Customer Master is the canonical identity for repeat purchases. Never hide an
   // existing customer merely because an open CRM lead is linked to that customer.
   const matchingCustomers = $derived(customers.filter(c => c.status === 'active' && customerSearch.trim() && `${c.name} ${c.mobile} ${c.gstin}`.toLowerCase().includes(customerSearch.trim().toLowerCase())).slice(0, 7));
@@ -2474,7 +2481,25 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   {:else if selectedCustomer}
     <div class="selected-customer"><div><strong>{selectedCustomer.name}</strong><small>{selectedCustomer.mobile} · {selectedCustomer.type.toUpperCase()}{selectedCustomer.gstin ? ` · GSTIN ${selectedCustomer.gstin}` : ''}</small></div><button type="button" onclick={clearCustomer}>Change</button></div>
   {:else if channel === 'b2b' || channel === 'online' || showCustomerDetails}
-    <div class="manual-customer"><label>Customer name <input bind:value={customerName} placeholder="Walk-in / one-time customer" /></label><label>Customer mobile <input bind:value={customerMobile} placeholder="Optional" inputmode="tel" /></label><label>Alternate mobile <input bind:value={customerAlternateMobile} placeholder="Optional" inputmode="tel" /></label></div>
+    <div class="manual-customer">
+      <label>Customer name <input bind:value={customerName} placeholder="Walk-in / one-time customer" /></label>
+      <label>Customer mobile
+        <input bind:value={customerMobile} placeholder="Optional" inputmode="tel" autocomplete="tel" />
+      </label>
+      {#if matchingMobileCustomer}
+        <div class="customer-search-results" role="status">
+          <p>Existing customer found for this mobile number:</p>
+          <button type="button" class="customer-result" onclick={() => chooseCustomer(matchingMobileCustomer!)}>
+            <strong>{matchingMobileCustomer.name}</strong>
+            <span>{matchingMobileCustomer.mobile} · {matchingMobileCustomer.type.toUpperCase()}</span>
+            <small>Select existing customer</small>
+          </button>
+        </div>
+      {:else if normalizeIndianMobile(customerMobile).length === 10 && !selectedCustomerId}
+        <p class="muted" role="status">No registered customer found with this mobile number. You can continue with the entered details.</p>
+      {/if}
+      <label>Alternate mobile <input bind:value={customerAlternateMobile} placeholder="Optional" inputmode="tel" /></label>
+    </div>
     {#if channel === 'store' || channel === 'exhibition'}<button type="button" class="customer-details-toggle" onclick={() => showCustomerDetails = false}>Hide optional customer details</button>{/if}
   {:else}
     <div class="customer-quick-actions">
