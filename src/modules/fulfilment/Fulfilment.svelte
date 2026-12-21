@@ -271,6 +271,12 @@
   html, body { width: 148mm; height: 210mm; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
   body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .print-label { width: 148mm; height: 210mm; margin: 0; padding: 8mm; border: 0.35mm solid #111; background: #fff; color: #000; display: flex; flex-direction: column; overflow: hidden; }
+  .label-booking-instructions { display:grid; grid-template-columns:1fr 1.35fr; gap:4mm; padding:4mm; margin-bottom:5mm; border:0.7mm solid #000; background:#fff; }
+  .label-booking-instructions > div { display:flex; flex-direction:column; gap:2mm; min-width:0; }
+  .label-booking-instructions span { font-size:8pt; font-weight:800; letter-spacing:.2mm; }
+  .label-booking-instructions strong { font-size:19pt; line-height:1.15; overflow-wrap:anywhere; }
+  .label-booking-instructions .label-payment { border-left:0.4mm solid #000; padding-left:4mm; }
+  .label-booking-instructions .label-payment strong { font-size:17pt; }
   .label-brand { display:flex; justify-content:space-between; align-items:flex-start; gap:5mm; border-bottom:0.5mm solid #000; padding-bottom:5mm; font-size:12pt; line-height:1.25; }
   .label-brand strong { font-size:15pt; font-weight:800; }
   .label-brand span { font-size:9pt; font-weight:700; text-align:right; }
@@ -459,7 +465,7 @@
         <label>Dispatch status<select bind:value={draft.status}>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></label>
         <label>Courier / service<input bind:value={draft.courier} placeholder="Enter courier / service name"/></label>
         <label class="wide">Tracking / Consignment number<input bind:value={draft.trackingNumber} placeholder="Scan or enter courier tracking number"/><span class="field-help">A USB/Bluetooth 2D scanner works here like a keyboard. Click the camera option to scan with a supported mobile browser.</span></label>
-        <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan}>▣ Scan with camera</button><button type="button" class="secondary" onclick={printParcelLabel}>Print parcel label</button></div>
+        <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan}>▣ Scan with camera</button><button type="button" class="secondary" onclick={printParcelLabel}>Download / Print A5 India Post label</button></div>
         {#if cameraError}<p class="camera-error wide">{cameraError}</p>{/if}
         {#if cameraOpen}<div class="camera-panel wide"><video bind:this={videoElement} playsinline muted></video><div><span>Align the consignment barcode or QR code inside the camera view.</span><button type="button" class="close" onclick={stopCameraScan}>Stop camera</button></div></div>{/if}
         <label>COD amount (₹)<input type="number" min="0" step="0.01" bind:value={draft.codAmount}/></label>
@@ -480,11 +486,17 @@
           </div>
         {/if}
       </div>
-      <section class="print-label" aria-label="Parcel sender and recipient label">
-        <div class="label-brand"><strong>WELLWITH STORE MANGALURU</strong><span>COURIER DISPATCH LABEL</span></div>
-        <div class="label-grid"><div><b>FROM / SENDER</b><strong>Wellwith Store Mangaluru</strong><span>Shop No 6, Kadri Market Complex</span><span>Mangaluru 575002, Karnataka</span><span>Phone: 8618486377</span><span>GSTIN: 29ABAFD3264A1ZV</span></div>
-        <div><b>TO / RECIPIENT</b><strong>{draft.recipientName}</strong><span>{draft.recipientMobile}</span><span>{draft.addressLine}</span><span>{draft.city}, {draft.state}</span><span>PIN: <b>{draft.pincode}</b></span><span>Area / locality: {draft.postOffice}</span></div></div>
-        <div class="label-bottom"><span>Invoice: {draft.invoiceNo}</span><strong>CONSIGNMENT: {draft.trackingNumber || 'PENDING – ENTER AFTER BOOKING'}</strong><span>{draft.codAmount > 0 ? `COD – ${money(draft.codAmount)}` : 'PREPAID'}</span></div>
+      <section class="print-label" aria-label="A5 India Post Speed Post label">
+        <div class="label-booking-instructions">
+          <div><span>INDIA POST CUSTOMER ID</span><strong>1309075351</strong></div>
+          <div class="label-payment"><span>BOOKING PAYMENT METHOD</span><strong>{selected.paymentMode.toLowerCase().includes('cod') ? `COD – ${money(draft.codAmount || selected.total)}` : 'PREPAID'}</strong></div>
+        </div>
+        <div class="label-brand"><strong>INDIA POST · SPEED POST</strong><span>DOMESTIC CONSIGNMENT</span></div>
+        <div class="label-grid">
+          <div><b>FROM / SENDER</b><strong>DURGA VENTURES</strong><span>Shop No. 6, Upper Ground Floor</span><span>Kadri Mallikatte Market Complex</span><span>Mangaluru, Karnataka – 575002</span><span>Mobile: 8618486377</span></div>
+          <div><b>TO / RECIPIENT</b><strong>{selected.customerName}</strong><span>Mobile: {selected.customerMobile}</span><span>{selected.shippingAddress || selected.customerAddress}</span><span>{selected.shippingCity}, {selected.shippingState}</span><strong>PIN: {selected.shippingPincode}</strong><span>{selected.shippingPostOffice}</span></div>
+        </div>
+        <div class="label-bottom"><span>Order / Invoice: {selected.invoiceNo}</span><strong>CONSIGNMENT NO.: {draft.trackingNumber || 'TO BE ENTERED AFTER BOOKING'}</strong></div>
       </section>
       <div class="drawer-foot"><span class="hint">This updates the separate dispatch record; the original sales invoice and stock movements remain unchanged.</span><button class="primary" onclick={saveDispatch} disabled={saving}>{saving?'Saving…':'Save dispatch details'}</button></div>
     </dialog>
