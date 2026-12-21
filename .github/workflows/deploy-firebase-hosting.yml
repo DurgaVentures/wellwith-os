@@ -103,12 +103,10 @@ jobs:
           STORE_SITE_ID: wellwithosnew-store
         run: |
           set -euo pipefail
-          if ! firebase hosting:sites:get "$APP_SITE_ID" --project "$PROJECT_ID" >/dev/null 2>&1; then
-            firebase hosting:sites:create "$APP_SITE_ID" --project "$PROJECT_ID" --non-interactive
-          fi
-          if ! firebase hosting:sites:get "$STORE_SITE_ID" --project "$PROJECT_ID" >/dev/null 2>&1; then
-            firebase hosting:sites:create "$STORE_SITE_ID" --project "$PROJECT_ID" --non-interactive
-          fi
+          # Both Hosting sites already exist. The Firebase CLI does not provide
+          # a reliable hosting:sites:get command; attempting create on an
+          # existing site returns HTTP 409. Apply the deploy target aliases
+          # directly to the existing site IDs.
           firebase target:apply hosting app "$APP_SITE_ID" --project "$PROJECT_ID"
           firebase target:apply hosting store "$STORE_SITE_ID" --project "$PROJECT_ID"
       - name: Deploy both Hosting targets
