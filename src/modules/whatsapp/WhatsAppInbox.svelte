@@ -1,0 +1,104 @@
+<script lang="ts">
+  import { httpsCallable } from 'firebase/functions';
+  import { functions } from '../../services/firebase/client';
+
+  type Conversation = { id: string; waId: string; customerName: string; lastMessagePreview: string; lastMessageAt: string; unreadCount: number; assignedToName: string };
+  type Message = { id: string; direction: string; type: string; content: Record<string, unknown>; status: string; messageAt: string; senderName: string };
+  let conversations: Conversation[] = $state([]);
+  let messages: Message[] = $state([]);
+  let selected: Conversation | null = $state(null);
+  let draft = $state('');
+  let loading = $state(false);
+  let sending = $state(false);
+  let error = $state('');
+  let notice = $state('');
+
+  async function loadInbox() {
+    if (!functions) { error = 'Firebase Functions is not configured.'; return; }
+    loading = true; error = '';
+    try {
+      const call = httpsCallable(functions, 'manageWhatsAppInbox');
+      const result = await call({ action: 'list', limit: 75 });
+      conversations = ((result.data as any).conversations ?? []) as Conversation[];
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to load WhatsApp inbox.'; }
+    finally { loading = false; }
+  }
+  async function openConversation(item: Conversation) {
+    if (!functions) return;
+    selected = item; notice = ''; error = '';
+    try {
+      const call = httpsCallable(functions, 'manageWhatsAppInbox');
+      const result = await call({ action: 'messages', conversationId: item.id, limit: 100 });
+      messages = ((result.data as any).messages ?? []) as Message[];
+      await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'markRead', conversationId: item.id });
+      conversations = conversations.map(c => c.id === item.id ? { ...c, unreadCount: 0 } : c);
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to load conversation.'; }
+  }
+  async function sendMessage() {
+    if (!selected || !draft.trim() || !functions) return;
+    sending = true; error = ''; notice = '';
+    try {
+      await httpsCallable(functions, 'sendWhatsAppMessage')({ to: selected.waId, text: draft.trim() });
+      draft = ''; notice = 'Message submitted to WhatsApp.';
+      await openConversation(selected);
+      await loadInbox();
+    } catch (e) { error = e instanceof Error ? e.message : 'Message could not be sent.'; }
+    finally { sending = false; }
+  }
+  function time(value: string) {
+    if (!value) return '';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+  }
+  loadInbox();
+</script>
+
+<svelte:head><title>WELLWITH OS · WhatsApp Inbox</title></svelte:head>
+<section class="wa-page">
+  <header class="wa-header">
+    <div><p class="eyebrow">CUSTOMER COMMUNICATION</p><h1>WhatsApp Inbox</h1><p class="sub">Shared Cloud API conversations for authorised WELLWITH staff.</p></div>
+    <button class="refresh" onclick={loadInbox} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+  </header>
+  {#if error}<div class="alert error">{error}</div>{/if}
+  {#if notice}<div class="alert success">{notice}</div>{/if}
+  <div class="workspace">
+    <aside class="conversation-list">
+      <div class="list-title"><strong>Conversations</strong><span>{conversations.length}</span></div>
+      {#if loading && !conversations.length}<p class="empty">Loading conversations…</p>
+      {:else if !conversations.length}<p class="empty">No WhatsApp conversations yet. Incoming messages will appear here.</p>
+      {:else}
+        {#each conversations as item (item.id)}
+          <button class:chosen={selected?.id === item.id} class="conversation" onclick={() => openConversation(item)}>
+            <span class="avatar">{(item.customerName || item.waId || '?').slice(0,1).toUpperCase()}</span>
+            <span class="conversation-copy"><strong>{item.customerName || item.waId}</strong><small>{item.lastMessagePreview || 'No messages'}</small><small>{time(item.lastMessageAt)}</small></span>
+            {#if item.unreadCount}<span class="unread">{item.unreadCount}</span>{/if}
+          </button>
+        {/each}
+      {/if}
+    </aside>
+    <main class="thread">
+      {#if !selected}
+        <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
+      {:else}
+        <div class="thread-head"><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><span>{selected.assignedToName ? 'Assigned: '+selected.assignedToName : 'Unassigned'}</span></div>
+        <div class="messages">
+          {#each messages as message (message.id)}
+            <div class="bubble-row" class:outbound={message.direction === 'outbound'}>
+              <article class="bubble"><p>{String(message.content.text ?? message.content.caption ?? (message.type + ' message'))}</p><small>{time(message.messageAt)} · {message.status}</small></article>
+            </div>
+          {/each}
+          {#if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
+        </div>
+        <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
+          <input bind:value={draft} maxlength="4096" placeholder="Write a WhatsApp message…" />
+          <button type="submit" disabled={sending || !draft.trim()}>{sending ? 'Sending…' : 'Send'}</button>
+        </form>
+      {/if}
+    </main>
+  </div>
+  <p class="footnote">Free-form replies are subject to WhatsApp's customer-service window. Outside that window, use an approved message template. Media and template sending are not included in this first release.</p>
+</section>
+
+<style>
+  .wa-page{padding:clamp(16px,3vw,30px);color:var(--text,#17211b);min-height:100%;}.wa-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.eyebrow{font-size:11px;letter-spacing:.12em;color:#687b65;font-weight:700;margin:0 0 6px}.wa-header h1{font-size:26px;margin:0}.sub{color:#718071;margin:6px 0 0;font-size:13px}.refresh,.composer button{border:0;border-radius:9px;background:#344b35;color:white;padding:10px 16px;font-weight:650;cursor:pointer}.workspace{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);height:min(68vh,720px);min-height:460px;border:1px solid #dfe6dd;border-radius:14px;overflow:hidden;background:#fff}.conversation-list{border-right:1px solid #e3e9e1;overflow:auto}.list-title,.thread-head{padding:15px 17px;border-bottom:1px solid #e8ede7;display:flex;justify-content:space-between;align-items:center}.list-title span{color:#728071;font-size:12px}.conversation{width:100%;display:flex;align-items:center;gap:11px;text-align:left;padding:13px;border:0;border-bottom:1px solid #f0f2ef;background:white;cursor:pointer;color:inherit}.conversation.chosen{background:#f0f5ed}.avatar{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:#e6eddf;color:#344b35;font-weight:700;flex:none}.conversation-copy{display:grid;gap:4px;min-width:0;flex:1}.conversation-copy strong,.thread-head strong{font-size:13px}.conversation-copy small,.thread-head small{font-size:11px;color:#778276;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.unread{background:#3e6844;color:white;border-radius:20px;padding:2px 7px;font-size:11px}.thread{display:flex;flex-direction:column;min-width:0}.thread-head{align-items:center}.thread-head div{display:grid;gap:4px}.thread-head>span{font-size:11px;color:#758171}.messages{flex:1;overflow:auto;padding:18px;background:#f6f8f4}.bubble-row{display:flex;margin:8px 0}.bubble-row.outbound{justify-content:flex-end}.bubble{max-width:min(78%,520px);background:white;border:1px solid #e3e9e1;border-radius:12px 12px 12px 3px;padding:10px 12px;box-shadow:0 1px 2px #1a2a1a0a}.outbound .bubble{background:#e8f3e5;border-color:#d9e9d5;border-radius:12px 12px 3px 12px}.bubble p{margin:0 0 7px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble small{font-size:10px;color:#758171}.composer{display:flex;gap:9px;padding:13px;border-top:1px solid #e5eae3}.composer input{min-width:0;flex:1;border:1px solid #d9e1d6;border-radius:9px;padding:11px 12px;font:inherit}.composer button:disabled,.refresh:disabled{opacity:.55;cursor:default}.empty{padding:18px;color:#788477;font-size:13px}.empty-thread{margin:auto;text-align:center;color:#718071}.empty-thread span{font-size:30px}.empty-thread strong{display:block;color:#26382a;margin-top:10px}.empty-thread p{font-size:13px}.alert{padding:10px 13px;border-radius:9px;margin:10px 0;font-size:13px}.error{background:#fff0ed;color:#9b3024}.success{background:#edf7eb;color:#315f35}.footnote{font-size:11px;color:#7b8678;margin-top:12px}@media(max-width:760px){.workspace{grid-template-columns:1fr;height:auto;min-height:65vh}.conversation-list{max-height:250px;border-right:0;border-bottom:1px solid #e3e9e1}.thread{min-height:420px}.wa-header h1{font-size:22px}}
+</style>
