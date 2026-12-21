@@ -603,7 +603,8 @@ export const getCustomerStoreData = onCall(
         regularPrice: Math.max(onlinePrice, minimumOnlinePrice),
         previousPurchasePrice: hasPurchasePrice ? Number(previousPurchasePrice) : null,
         minimumOnlinePrice, retailPrice: Number(p.retailPrice ?? 0),
-        isCustomerPrice: hasPurchasePrice
+        isCustomerPrice: hasPurchasePrice,
+        healthConcernTags: Array.isArray(p.healthConcernTags) ? p.healthConcernTags.map((tag: unknown) => String(tag)).filter(Boolean) : []
       };
     }).filter(p => p.price !== null).sort((a,b) => a.name.localeCompare(b.name));
     const history = recentSales.map(doc => {

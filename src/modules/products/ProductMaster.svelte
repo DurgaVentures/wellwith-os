@@ -30,6 +30,7 @@
     piecesPerPack: number;
     piecePrice: number;
     status: 'active' | 'inactive';
+    healthConcernTags: string[];
   };
 
   let products = $state<Product[]>([]);
@@ -48,7 +49,7 @@
   const standardCategories = ['Juice & Pulp', 'Oils', 'Capsules', 'Gummies', 'Tea & Infusions', 'Foods & Spreads', 'Dried Fruits & Berries', 'Powders', 'Grains & Rice', 'Other'];
 
   const blank = () => ({
-    sku: '', name: '', category: 'Juice & Pulp', subcategory: '', hsnCode: '', barcode: '', description: '', imageUrl: '',
+    sku: '', name: '', category: 'Juice & Pulp', subcategory: '', hsnCode: '', barcode: '', description: '', imageUrl: '', healthConcernTags: [] as string[],
     gstRate: 5, unit: 'pcs', purchaseCost: 0, retailPrice: 0, b2bPrice: 0, onlinePrice: 0, minimumOnlinePrice: 0, isFeatured: false,
     batchTracking: true, expiryTracking: false, reorderLevel: 0, piecesPerPack: 0, piecePrice: 0
   });
@@ -103,7 +104,8 @@
           batchTracking: v.batchTracking !== false,
           expiryTracking: v.expiryTracking === true,
           reorderLevel: Number(v.reorderLevel ?? 0),
-          status: v.status === 'inactive' ? 'inactive' : 'active'
+          status: v.status === 'inactive' ? 'inactive' : 'active',
+          healthConcernTags: Array.isArray(v.healthConcernTags) ? v.healthConcernTags.map(String) : []
         } satisfies Product;
       }).sort((a, b) => a.name.localeCompare(b.name));
     } catch (e) {
@@ -132,7 +134,7 @@
       retailPrice: product.retailPrice, b2bPrice: product.b2bPrice,
       onlinePrice: product.onlinePrice, minimumOnlinePrice: product.minimumOnlinePrice ?? 0, isFeatured: product.isFeatured, batchTracking: product.batchTracking,
       expiryTracking: product.expiryTracking, reorderLevel: product.reorderLevel,
-      piecesPerPack: product.piecesPerPack ?? 0, piecePrice: product.piecePrice ?? 0
+      piecesPerPack: product.piecesPerPack ?? 0, piecePrice: product.piecePrice ?? 0, healthConcernTags: product.healthConcernTags ?? []
     };
     customCategory = '';
     useCustomCategory = false;
@@ -186,6 +188,7 @@
         batchTracking: Boolean(form.batchTracking),
         expiryTracking: Boolean(form.expiryTracking),
         reorderLevel: Number(form.reorderLevel),
+        healthConcernTags: Array.isArray(form.healthConcernTags) ? form.healthConcernTags : [],
         status: 'active',
         updatedAt: serverTimestamp(),
         updatedBy: auth.currentUser.uid
@@ -288,7 +291,10 @@
       <label><span>Selling price per piece (₹)</span><input type="number" min="0" step="0.01" bind:value={form.piecePrice} /></label>
     </div>
     <p class="form-hint">Use this only when a pack can also be sold as individual pieces.</p></div>
-    <div class="form-section"><div class="form-section-heading"><span class="section-number">03</span><div><h3>Inventory controls</h3><p>Set stock alerts and tracking preferences</p></div></div>
+    <div class="form-section"><div class="form-section-heading"><span class="section-number">03</span><div><h3>Health concern discovery</h3><p>Optional customer-store filters. Tag only where product-specific evidence and approved wording support relevance.</p></div></div>
+    <div class="health-tag-grid">{#each [{id:'blood-sugar',label:'Diabetes / blood sugar'},{id:'heart-health',label:'Cholesterol / heart health'},{id:'digestion',label:'Digestive concerns'},{id:'joint-comfort',label:'Joint discomfort'},{id:'skin-hair',label:'Skin & hair'},{id:'general-nutrition',label:'General nutrition'}] as tag}<label class="health-tag-option"><input type="checkbox" checked={form.healthConcernTags.includes(tag.id)} onchange={(event)=>{form.healthConcernTags=event.currentTarget.checked?[...form.healthConcernTags,tag.id]:form.healthConcernTags.filter(id=>id!==tag.id);}}/><span>{tag.label}</span></label>{/each}</div>
+    <p class="form-hint">These tags only help customers discover products. They do not mean the product treats, cures or prevents a condition. Leave unverified tags unchecked.</p></div>
+    <div class="form-section"><div class="form-section-heading"><span class="section-number">04</span><div><h3>Inventory controls</h3><p>Set stock alerts and tracking preferences</p></div></div>
     <div class="product-form-grid price-grid">
       <label><span>Reorder level (units)</span><input type="number" min="0" step="1" bind:value={form.reorderLevel} /></label>
       <label class="toggle-field"><span><input type="checkbox" bind:checked={form.batchTracking} /> Track batches</span></label>
@@ -378,6 +384,7 @@
   .product-form-panel > .panel-title p { margin:0; color:var(--muted); font-size:12px; }
   .product-form-panel .form-kicker { color:#47745a!important; font-size:9px!important; font-weight:800; letter-spacing:1.3px; }
   .product-form-panel > .panel-title .text-button { min-width:68px; min-height:40px; border:1px solid var(--line); border-radius:9px; background:#fff; font-weight:700; }
+  .health-tag-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.health-tag-option{display:flex!important;align-items:center;gap:9px;padding:11px;border:1px solid #e6ebe4;border-radius:9px;background:#fafcf9;color:#26372d!important}.health-tag-option input{width:16px!important;min-height:16px;padding:0!important;accent-color:#315d45}.health-tag-option span{font-size:11px;font-weight:650}
   .form-section { margin:18px 22px; padding:18px; border:1px solid #e8ede8; border-radius:14px; background:#fff; }
   .form-section-heading { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
   .section-number { display:grid; place-items:center; width:34px; height:34px; flex:0 0 34px; border-radius:10px; background:#edf4ef; color:#315d45; font-size:12px; font-weight:800; }
