@@ -92,8 +92,8 @@
     finally { saving=false; }
   }
   function labelEscape(value:string) { return String(value??'').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]??char)); }
-  function pdfText(value:string) { return String(value??'').normalize('NFKD').replace(/[^\\x20-\\x7E]/g,' ').replace(/\\s+/g,' ').trim(); }
-  function pdfEscape(value:string) { return pdfText(value).replace(/\\\\/g,'\\\\\\\\').replace(/\\(/g,'\\\\(').replace(/\\)/g,'\\\\)'); }
+  function pdfText(value:string) { return String(value??'').normalize('NFKD').replace(/[^\x20-\x7E]/g,' ').replace(/\s+/g,' ').trim(); }
+  function pdfEscape(value:string) { return pdfText(value).split('').map(char => char==='\\' ? '\\\\' : char==='(' || char===')' ? '\\'+char : char).join(''); }
   function downloadIndiaPostPdf(order:AppOrder) {
     const W=419.53,H=595.28; const ops:string[]=[];
     const rect=(x:number,y:number,w:number,h:number)=>ops.push(`${x} ${H-y-h} ${w} ${h} re S`);
