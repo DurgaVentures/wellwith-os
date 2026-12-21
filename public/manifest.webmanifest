@@ -1,15 +1,15 @@
 {
   "id": "./",
-  "name": "WELLWITH OS",
-  "short_name": "WELLWITH",
-  "description": "WELLWITH Store and Operations",
+  "name": "Wellwith Store",
+  "short_name": "Wellwith",
+  "description": "The Original Sea Buckthorn Co. — Wellwith customer store.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#f7f8f6",
-  "theme_color": "#f7f8f6",
-  "categories": ["business", "productivity"],
+  "background_color": "#fff8ef",
+  "theme_color": "#fff8ef",
+  "categories": ["shopping", "health"],
   "icons": [
     { "src": "./icons/wellwith-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "./icons/wellwith-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
