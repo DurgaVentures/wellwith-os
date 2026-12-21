@@ -207,7 +207,7 @@ export const whatsappWebhook = onRequest(
             (Array.isArray(value.contacts) ? value.contacts : []).map((contact: Record<string, any>) => [
               String(contact.wa_id ?? ''),
               String(contact.profile?.name ?? '')
-            ])
+            ] as [string, string])
           );
           if (Array.isArray(value.messages)) {
             for (const message of value.messages) {
