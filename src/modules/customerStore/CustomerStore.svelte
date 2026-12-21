@@ -4,6 +4,7 @@
   import { httpsCallable } from 'firebase/functions';
   import { auth, functions } from '../../services/firebase/client';
   import CustomerSupport from './CustomerSupport.svelte';
+  import KnowledgeCentre from './KnowledgeCentre.svelte';
 
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
   type Recommendation = { campaignId: string; type: 'cross_sell' | 'up_sell'; headline: string; message: string; ctaLabel: string; triggerProductId: string; recommendedProductId: string; product: Product };
@@ -30,7 +31,7 @@
   let history = $state<History[]>([]);
   let onlineOrders = $state<OnlineOrder[]>([]);
   let recentlyPurchasedProductIds = $state<string[]>([]);
-  let view = $state<'home'|'shop'|'product'|'orders'|'cart'|'account'|'tickets'>('home');
+  let view = $state<'home'|'shop'|'product'|'orders'|'cart'|'account'|'tickets'|'learn'>('home');
   let selectedProductId = $state<string | null>(null);
   const selectedProduct = $derived(products.find(p => p.id === selectedProductId) ?? null);
   function openProduct(product: Product) { selectedProductId = product.id; view = 'product'; window.scrollTo({ top: 0, behavior: 'instant' }); }
@@ -392,7 +393,7 @@
  {:else}
   <nav class="main-nav" aria-label="Customer menu">
     <button class:active={view==='home'} onclick={()=>view='home'}>Home</button>
-    <button class:active={view==='shop'} onclick={()=>view='shop'}>Shop</button>
+    <button class:active={view==='shop'} onclick={()=>view='shop'}>Shop</button>\n    <button class:active={view==='learn'} onclick={()=>view='learn'}>Learn</button>
     <button class:active={view==='orders'} onclick={()=>view='orders'}>Orders <span>{onlineOrders.length}</span></button>
     <button class:active={view==='tickets'} onclick={()=>view='tickets'}>Support</button>
     <button class:active={view==='cart'} onclick={()=>view='cart'}>Cart <span>{cartItems.length}</span></button>
@@ -598,7 +599,7 @@
     </section>
   {/if}
  {/if}
- {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={view==='shop'} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button><button class:active={view==='tickets'} onclick={()=>view='tickets'}>✉<small>Support</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart</small></button><button class:active={view==='account'} onclick={()=>view='account'}>○<small>Account</small></button></nav>{/if}
+ {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={view==='shop'} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='learn'} onclick={()=>view='learn'}>✧<small>Learn</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button><button class:active={view==='tickets'} onclick={()=>view='tickets'}>✉<small>Support</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart</small></button><button class:active={view==='account'} onclick={()=>view='account'}>○<small>Account</small></button></nav>{/if}
  <footer class="store-footer">
   <div>WELLWITH · Mangaluru <span>Questions? Contact the store.</span></div>
   <nav class="store-policy-links" aria-label="Customer policies">
