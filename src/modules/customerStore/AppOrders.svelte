@@ -76,13 +76,15 @@
       await load();selectedId=order.id;
     } catch(e) { error=e instanceof Error?e.message:'Unable to allocate received procurement stock.'; } finally { saving=false; }
   }
-  async function move(order:AppOrder,status:string) {
+  async function move(order:AppOrder,status:string,manualStockOverride=false) {
     if(!functions||saving) return;
+    if(manualStockOverride && !staffNote.trim()) { error='Enter an internal note explaining where the stock was sourced before proceeding.'; return; }
+    if(manualStockOverride && !window.confirm('Proceed without allocating the pending warehouse stock? Confirm that the full order quantity is physically available from another source. The stock shortfall will remain flagged for reconciliation.')) return;
     saving=true;error='';notice='';
     try {
       const call=httpsCallable(functions,'manageOnlineOrders');
-      await call({action:'updateStatus',orderId:order.id,status,staffNote});
-      notice=`Order moved to ${labels[status]??status}.`;
+      await call({action:'updateStatus',orderId:order.id,status,staffNote,manualStockOverride});
+      notice=manualStockOverride ? `Order moved to ${labels[status]??status} using manually sourced stock. Inventory reconciliation remains pending.` : `Order moved to ${labels[status]??status}.`;
       await load();
       selectedId=order.id;
       staffNote='';
@@ -142,7 +144,7 @@
         <section class="procurement"><div class="proc-head"><div><strong>Warehouse pre-booking</strong><small>Procure through Purchase Orders and receive using GRN.</small></div><span>{selected.procurementShortfalls.reduce((n,line)=>n+Number(line.pendingQuantity||0),0)} units pending</span></div>
           {#each selected.procurementShortfalls.filter(line=>Number(line.pendingQuantity)>0) as line}<div class="proc-line"><div><strong>{line.productName}</strong><small>{line.sku||line.productId} · Ordered {line.orderedQuantity} · Allocated {line.allocatedQuantity}</small></div><b>{line.pendingQuantity} pending</b></div>{/each}
           <button class="primary" onclick={()=>void allocateProcurement(selected)} disabled={saving}>{saving?'Checking stock…':'Allocate received stock'}</button>
-          <p>After the GRN is posted, use this action to reserve received stock for this customer order. Both stock ledgers are checked and updated atomically.</p></section>
+          <p>After GRN, use this action to allocate received stock. If the goods were sourced outside this purchase flow, enter the source in the internal staff note and use the manual-stock option below. The outstanding shortfall remains flagged for reconciliation; no stock is added or deducted by the override.</p></section>
       {:else if selected.procurementStatus==='fulfilled'}<div class="procurement-done">All pre-booked quantities have been allocated from received stock. Ready for packing.</div>{/if}
       {#if selected.invoiceNo}<div class="payment"><strong><span>Invoice generated</span>{selected.invoiceNo}</strong><small>Online sales register</small></div>{/if}
       {#if selected.trackingNumber || selected.courier}
@@ -156,12 +158,17 @@
           <button class="primary" onclick={()=>void accept(selected)} disabled={saving}>{saving?'Accepting…':'Accept & Generate ONL Invoice'}</button>
           {#if selected.status==='paid_pending_stock_check'}<button class="quiet" onclick={()=>void move(selected,'contact_customer')} disabled={saving}>Need customer contact</button>{/if}
         {:else if nextStatus(selected.status)}
-          <button class="primary" onclick={()=>void move(selected,nextStatus(selected.status))} disabled={saving}>{saving?'Saving…':nextAction(selected.status)}</button>
+          {#if selected.status==='accepted' && selected.procurementStatus==='pending'}
+            <button class="secondary" onclick={()=>void allocateProcurement(selected)} disabled={saving}>{saving?'Checking stock…':'Allocate received stock'}</button>
+            <button class="primary" onclick={()=>void move(selected,'ready_to_pack',true)} disabled={saving || !staffNote.trim()}>{saving?'Saving…':'Use other stock & move to Ready to Pack'}</button>
+          {:else}
+            <button class="primary" onclick={()=>void move(selected,nextStatus(selected.status))} disabled={saving}>{saving?'Saving…':nextAction(selected.status)}</button>
+          {/if}
         {:else}
           <p class="complete">This order has reached its final stage.</p>
         {/if}
       </div>
-      <p class="footnote">Accept verifies captured payment and FEFO stock, then creates the ONL GST invoice, deducts stock from both inventory ledgers, and records acceptance atomically. Packing and dispatch remain separate steps.</p>
+      <p class="footnote">Accept verifies captured payment and deducts only available FEFO stock, then creates the ONL GST invoice. If remaining units are sourced outside the warehouse flow, staff can proceed with an audited manual-stock override; outstanding inventory reconciliation remains flagged. Packing and dispatch remain separate steps.</p>
     {/if}
   </section>
 </div>
