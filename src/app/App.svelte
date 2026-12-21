@@ -2,11 +2,13 @@
   import AppShell from './AppShell.svelte';
   import CustomerStore from '../modules/customerStore/CustomerStore.svelte';
   import CustomerPolicies from '../modules/customerStore/CustomerPolicies.svelte';
+  import CustomerInstall from '../modules/customerStore/CustomerInstall.svelte';
 
-  // Legal pages are public and must be reachable before customer authentication.
+  // Legal pages and the PWA installation guide are public before authentication.
   const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const requestedPolicy = params?.get('policy') ?? '';
   const isCustomerPolicy = ['privacy', 'shipping', 'returns', 'terms'].includes(requestedPolicy);
+  const isInstallPage = typeof window !== 'undefined' && window.location.pathname.replace(/\/$/, '') === '/install';
   // Dedicated Firebase Hosting builds select their portal at build time.
   // Keep the legacy query-string switch for the existing GitHub Pages URL.
   const isCustomerStore = import.meta.env.MODE === 'store'
@@ -14,12 +16,14 @@
 </script>
 
 <svelte:head>
-  <title>{isCustomerPolicy ? 'WELLWITH · Policies' : isCustomerStore ? 'WELLWITH · Customer Store' : 'WELLWITH OS · New Build'}</title>
-  <meta name="description" content={isCustomerPolicy ? 'WELLWITH customer policies and terms' : isCustomerStore ? 'WELLWITH customer reorder store' : 'WELLWITH OS business workspace'} />
+  <title>{isCustomerPolicy ? 'WELLWITH · Policies' : isInstallPage ? 'WELLWITH · Install' : isCustomerStore ? 'WELLWITH · Customer Store' : 'WELLWITH OS · New Build'}</title>
+  <meta name="description" content={isCustomerPolicy ? 'WELLWITH customer policies and terms' : isInstallPage ? 'Install the WELLWITH customer app' : isCustomerStore ? 'WELLWITH customer reorder store' : 'WELLWITH OS business workspace'} />
 </svelte:head>
 
 {#if isCustomerPolicy}
   <CustomerPolicies initialPolicy={requestedPolicy as 'privacy' | 'shipping' | 'returns' | 'terms'} />
+{:else if isInstallPage && isCustomerStore}
+  <CustomerInstall />
 {:else if isCustomerStore}
   <CustomerStore />
 {:else}
