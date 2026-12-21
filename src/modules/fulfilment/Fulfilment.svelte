@@ -489,7 +489,7 @@
       <section class="print-label" aria-label="A5 India Post Speed Post label">
         <div class="label-booking-instructions">
           <div><span>INDIA POST CUSTOMER ID</span><strong>1309075351</strong></div>
-          <div class="label-payment"><span>BOOKING PAYMENT METHOD</span><strong>{selected.paymentMode.toLowerCase().includes('cod') ? `COD – ${money(draft.codAmount || selected.total)}` : 'PREPAID'}</strong></div>
+          <div class="label-payment"><span>BOOKING PAYMENT METHOD</span><strong>{(selected.paymentMode.toLowerCase().includes('cod') || selected.paymentMode.toLowerCase().includes('cash on delivery')) ? `COD – ${money(draft.codAmount || selected.total)}` : 'PREPAID'}</strong></div>
         </div>
         <div class="label-brand"><strong>INDIA POST · SPEED POST</strong><span>DOMESTIC CONSIGNMENT</span></div>
         <div class="label-grid">
