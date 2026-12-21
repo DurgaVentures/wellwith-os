@@ -93,3 +93,13 @@
   .fulfilment-module .rto-grid{gap:8px}
 }
 @media(max-width:380px){.fulfilment-module .toolbar{grid-template-columns:minmax(0,1fr) 104px}.fulfilment-module .dispatch-card-top>div{gap:4px}.fulfilment-module .dispatch-card-meta{font-size:9px}}
+
+
+/* A5 India Post booking instruction block */
+.fulfilment-module .label-booking-instructions{display:grid;grid-template-columns:1fr 1.35fr;gap:12px;padding:12px;margin-bottom:14px;border:2px solid #111;background:#fff;color:#000}
+.fulfilment-module .label-booking-instructions>div{display:flex;flex-direction:column;gap:6px;min-width:0}
+.fulfilment-module .label-booking-instructions span{font-size:10px;font-weight:800;letter-spacing:.3px}
+.fulfilment-module .label-booking-instructions strong{font-size:23px;line-height:1.15;overflow-wrap:anywhere}
+.fulfilment-module .label-booking-instructions .label-payment{border-left:1px solid #111;padding-left:12px}
+.fulfilment-module .label-booking-instructions .label-payment strong{font-size:20px}
+.fulfilment-module .print-label .label-brand strong{font-size:16px}
