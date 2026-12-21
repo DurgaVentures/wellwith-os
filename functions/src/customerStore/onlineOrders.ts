@@ -104,13 +104,16 @@ export const manageOnlineOrders = onCall(
         if (order.payment?.provider !== 'razorpay' || order.payment?.status !== 'captured') throw new HttpsError('failed-precondition', 'Only Razorpay-captured online orders can be updated.');
         const current = String(order.status ?? 'paid_pending_stock_check');
         if (!(transitions[current] ?? []).includes(status)) throw new HttpsError('failed-precondition', 'Cannot move an online order from ' + current.replaceAll('_',' ') + ' to ' + status.replaceAll('_',' ') + '.');
-        if (status === 'ready_to_pack' && (String(order.procurementStatus ?? 'not_required') === 'pending' || (Array.isArray(order.procurementShortfalls) && order.procurementShortfalls.some((line:any)=>Number(line.pendingQuantity??0)>0)))) throw new HttpsError('failed-precondition', 'This order is a pre-booking. The warehouse must receive and allocate all pending stock before it can move to packing.');
+        const hasPendingProcurement = String(order.procurementStatus ?? 'not_required') === 'pending' || (Array.isArray(order.procurementShortfalls) && order.procurementShortfalls.some((line:any)=>Number(line.pendingQuantity??0)>0));
+        const manualStockOverride = request.data?.manualStockOverride === true;
+        if (status === 'ready_to_pack' && hasPendingProcurement && !manualStockOverride) throw new HttpsError('failed-precondition', 'This order has pending procurement. Allocate received stock or use the audited manual-stock override.');
+        if (manualStockOverride && (status !== 'ready_to_pack' || !hasPendingProcurement)) throw new HttpsError('failed-precondition', 'Manual-stock override is only available when moving a pre-booking to Ready to Pack.');
         if (['packed','dispatched','delivered'].includes(status)) {
           if (!dispatchSnap.exists || String(dispatchSnap.data()?.saleId ?? '') !== 'online_' + orderId) throw new HttpsError('failed-precondition', 'The accepted order has no matching fulfilment record. Resolve dispatch setup before advancing it.');
           tx.update(dispatchRef, { status, ...(status === 'dispatched' ? { dispatchedFromAppOrders:true } : {}), updatedAt:FieldValue.serverTimestamp(), updatedBy:uid });
         }
-        tx.update(orderRef, { status, staffNote:note, reviewedAt:FieldValue.serverTimestamp(), reviewedBy:uid, updatedAt:FieldValue.serverTimestamp(), updatedBy:uid });
-        tx.create(orderRef.collection('statusHistory').doc(), { orderId, orderType:'paid_online_order', previousStatus:current, status, staffNote:note, actorUid:uid, actorRole:role, createdAt:FieldValue.serverTimestamp() });
+        tx.update(orderRef, { status, staffNote:note, ...(manualStockOverride ? { manualStockOverride:true, manualStockOverrideNote:note, manualStockOverrideAt:FieldValue.serverTimestamp(), manualStockOverrideBy:uid, procurementReconciliationRequired:true } : {}), reviewedAt:FieldValue.serverTimestamp(), reviewedBy:uid, updatedAt:FieldValue.serverTimestamp(), updatedBy:uid });
+        tx.create(orderRef.collection('statusHistory').doc(), { orderId, orderType:'paid_online_order', previousStatus:current, status, staffNote:note, ...(manualStockOverride ? { manualStockOverride:true, procurementReconciliationRequired:true } : {}), actorUid:uid, actorRole:role, createdAt:FieldValue.serverTimestamp() });
         return { orderId, status, previousStatus:current, orderType:'paid_online_order' };
       });
       return { updated:true, ...result };
