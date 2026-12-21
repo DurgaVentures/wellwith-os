@@ -465,7 +465,7 @@
         <label>Dispatch status<select bind:value={draft.status}>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></label>
         <label>Courier / service<input bind:value={draft.courier} placeholder="Enter courier / service name"/></label>
         <label class="wide">Tracking / Consignment number<input bind:value={draft.trackingNumber} placeholder="Scan or enter courier tracking number"/><span class="field-help">A USB/Bluetooth 2D scanner works here like a keyboard. Click the camera option to scan with a supported mobile browser.</span></label>
-        <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan}>▣ Scan with camera</button><button type="button" class="secondary" onclick={printParcelLabel}>Download / Print A5 India Post label</button></div>
+        <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan}>▣ Scan with camera</button><button type="button" class="secondary" onclick={printParcelLabel} disabled={draft.status === 'pending' || draft.status === 'cancelled' || draft.status === 'returned'}>Download / Print A5 India Post label</button></div>
         {#if cameraError}<p class="camera-error wide">{cameraError}</p>{/if}
         {#if cameraOpen}<div class="camera-panel wide"><video bind:this={videoElement} playsinline muted></video><div><span>Align the consignment barcode or QR code inside the camera view.</span><button type="button" class="close" onclick={stopCameraScan}>Stop camera</button></div></div>{/if}
         <label>COD amount (₹)<input type="number" min="0" step="0.01" bind:value={draft.codAmount}/></label>
@@ -488,7 +488,7 @@
       </div>
       <section class="print-label" aria-label="A5 India Post Speed Post label">
         <div class="label-booking-instructions">
-          <div><span>INDIA POST CUSTOMER ID</span><strong>1309075351</strong></div>
+          <div><span>INDIA POST CUSTOMER ID</span><strong>13090751</strong></div>
           <div class="label-payment"><span>BOOKING PAYMENT METHOD</span><strong>{(selected.paymentMode.toLowerCase().includes('cod') || selected.paymentMode.toLowerCase().includes('cash on delivery')) ? `COD – ${money(draft.codAmount || selected.total)}` : 'PREPAID'}</strong></div>
         </div>
         <div class="label-brand"><strong>INDIA POST · SPEED POST</strong><span>DOMESTIC CONSIGNMENT</span></div>
