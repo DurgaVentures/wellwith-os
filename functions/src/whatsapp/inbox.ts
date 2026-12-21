@@ -1,0 +1,150 @@
+import { createHash } from 'node:crypto';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
+import { defineSecret } from 'firebase-functions/params';
+import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { callableCors } from '../config/cors.js';
+
+const REGION = 'asia-south1';
+const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
+const ACCESS_TOKEN = defineSecret('WHATSAPP_ACCESS_TOKEN');
+const PHONE_NUMBER_ID = defineSecret('WHATSAPP_PHONE_NUMBER_ID');
+const STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']);
+
+function digest(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+async function requireWhatsAppStaff(request: any): Promise<{ uid: string; name: string; role: string }> {
+  const uid = request.auth?.uid;
+  if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
+  const profile = (await getFirestore().collection('users').doc(uid).get()).data();
+  const role = String(profile?.role ?? '');
+  if (profile?.status !== 'active' || !STAFF_ROLES.has(role)) {
+    throw new HttpsError('permission-denied', 'Your role cannot access the WhatsApp inbox.');
+  }
+  return { uid, name: String(profile.displayName ?? profile.name ?? 'WELLWITH Staff'), role };
+}
+
+function clean(value: unknown, label: string, max: number): string {
+  if (typeof value !== 'string') throw new HttpsError('invalid-argument', `Enter ${label}.`);
+  const result = value.trim();
+  if (!result || result.length > max) throw new HttpsError('invalid-argument', `Invalid ${label}.`);
+  return result;
+}
+
+function iso(value: any): string {
+  return value?.toDate?.()?.toISOString?.() ?? '';
+}
+
+export const manageWhatsAppInbox = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
+  async request => {
+    await requireWhatsAppStaff(request);
+    const db = getFirestore();
+    const action = request.data?.action;
+    if (action === 'list') {
+      const limit = Math.min(100, Math.max(1, Number(request.data?.limit) || 50));
+      const snapshot = await db.collection('whatsappConversations').orderBy('updatedAt', 'desc').limit(limit).get();
+      return {
+        conversations: snapshot.docs.map(doc => {
+          const data = doc.data();
+          return {
+            id: doc.id, waId: String(data.waId ?? ''), phoneNumberId: String(data.phoneNumberId ?? ''),
+            displayPhoneNumber: String(data.displayPhoneNumber ?? ''), customerName: String(data.customerName ?? ''),
+            lastMessagePreview: String(data.lastMessagePreview ?? ''), lastMessageDirection: String(data.lastMessageDirection ?? ''),
+            lastMessageAt: iso(data.lastMessageAt), unreadCount: Number(data.unreadCount ?? 0),
+            assignedToUid: String(data.assignedToUid ?? ''), assignedToName: String(data.assignedToName ?? '')
+          };
+        })
+      };
+    }
+    if (action === 'messages') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const limit = Math.min(100, Math.max(1, Number(request.data?.limit) || 50));
+      const ref = db.collection('whatsappConversations').doc(conversationId);
+      const conversation = await ref.get();
+      if (!conversation.exists) throw new HttpsError('not-found', 'Conversation not found.');
+      const snapshot = await ref.collection('messages').orderBy('messageAt', 'desc').limit(limit).get();
+      return {
+        messages: snapshot.docs.map(doc => {
+          const data = doc.data();
+          return {
+            id: doc.id, wamid: String(data.wamid ?? ''), direction: String(data.direction ?? ''),
+            type: String(data.type ?? ''), content: data.content ?? {}, status: String(data.status ?? ''),
+            messageAt: iso(data.messageAt), statusAt: iso(data.statusAt), senderName: String(data.senderName ?? '')
+          };
+        }).reverse()
+      };
+    }
+    if (action === 'assign') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const assigneeUid = clean(request.data?.assigneeUid, 'a staff member', 128);
+      const assignee = (await db.collection('users').doc(assigneeUid).get()).data();
+      if (assignee?.status !== 'active' || !STAFF_ROLES.has(String(assignee.role ?? ''))) {
+        throw new HttpsError('invalid-argument', 'Choose an active WhatsApp staff member.');
+      }
+      await db.collection('whatsappConversations').doc(conversationId).set({
+        assignedToUid: assigneeUid,
+        assignedToName: String(assignee.displayName ?? assignee.name ?? 'WELLWITH Staff'),
+        assignedAt: FieldValue.serverTimestamp()
+      }, { merge: true });
+      return { assigned: true };
+    }
+    if (action === 'markRead') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      await db.collection('whatsappConversations').doc(conversationId).set({
+        unreadCount: 0, lastReadAt: FieldValue.serverTimestamp()
+      }, { merge: true });
+      return { markedRead: true };
+    }
+    throw new HttpsError('invalid-argument', 'Choose a valid WhatsApp inbox action.');
+  }
+);
+
+export const sendWhatsAppMessage = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
+  async request => {
+    const staff = await requireWhatsAppStaff(request);
+    const to = clean(request.data?.to, 'a recipient mobile number', 20).replace(/\\D/g, '');
+    const text = clean(request.data?.text, 'a message', 4096);
+    if (!/^\\d{10,15}$/.test(to)) throw new HttpsError('invalid-argument', 'Enter the recipient number with country code, digits only.');
+    const phoneNumberId = PHONE_NUMBER_ID.value();
+    const token = ACCESS_TOKEN.value();
+    if (!phoneNumberId || !token) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
+    const response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp', recipient_type: 'individual', to,
+        type: 'text', text: { preview_url: false, body: text }
+      })
+    });
+    const result = await response.json().catch(() => ({})) as any;
+    if (!response.ok) {
+      console.error('WhatsApp Cloud API send failed', { status: response.status, error: result?.error?.code ?? 'unknown' });
+      throw new HttpsError('failed-precondition', String(result?.error?.message ?? 'WhatsApp message could not be sent.'));
+    }
+    const wamid = String(result?.messages?.[0]?.id ?? '');
+    if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
+    const db = getFirestore();
+    const conversationId = digest(`${phoneNumberId}:${to}`);
+    const messageId = digest(`${phoneNumberId}:${wamid}`);
+    const conversationRef = db.collection('whatsappConversations').doc(conversationId);
+    const messageRef = conversationRef.collection('messages').doc(messageId);
+    const now = Timestamp.now();
+    await db.runTransaction(async tx => {
+      const conversation = await tx.get(conversationRef);
+      tx.create(messageRef, {
+        wamid, direction: 'outbound', type: 'text', content: { type: 'text', text },
+        status: 'sent', phoneNumberId, waId: to, senderUid: staff.uid, senderName: staff.name,
+        messageAt: now, createdAt: FieldValue.serverTimestamp()
+      });
+      tx.set(conversationRef, {
+        phoneNumberId, waId: to, unreadCount: conversation.data()?.unreadCount ?? 0,
+        updatedAt: FieldValue.serverTimestamp(), lastMessageAt: now,
+        lastMessagePreview: text.slice(0, 180), lastMessageDirection: 'outbound'
+      }, { merge: true });
+    });
+    return { sent: true, wamid };
+  }
+);
