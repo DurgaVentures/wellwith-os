@@ -5,10 +5,13 @@
   import CustomerInstall from '../modules/customerStore/CustomerInstall.svelte';
 
   // Legal pages and the PWA installation guide are public before authentication.
+  const pathname = typeof window !== 'undefined' ? window.location.pathname.replace(/\/$/, '') : '';
   const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const requestedPolicy = params?.get('policy') ?? '';
-  const isCustomerPolicy = ['privacy', 'shipping', 'returns', 'terms'].includes(requestedPolicy);
-  const isInstallPage = typeof window !== 'undefined' && window.location.pathname.replace(/\/$/, '') === '/install';
+  // Expose the existing privacy policy at a stable public URL for Meta app review.
+  const isDirectPrivacyPolicy = pathname === '/privacy-policy' || pathname === '/privacy-policy.html';
+  const isCustomerPolicy = isDirectPrivacyPolicy || ['privacy', 'shipping', 'returns', 'terms'].includes(requestedPolicy);
+  const isInstallPage = pathname === '/install';
   // Dedicated Firebase Hosting builds select their portal at build time.
   // Keep the legacy query-string switch for the existing GitHub Pages URL.
   const isCustomerStore = import.meta.env.MODE === 'store'
@@ -21,7 +24,7 @@
 </svelte:head>
 
 {#if isCustomerPolicy}
-  <CustomerPolicies initialPolicy={requestedPolicy as 'privacy' | 'shipping' | 'returns' | 'terms'} />
+  <CustomerPolicies initialPolicy={(isDirectPrivacyPolicy ? 'privacy' : requestedPolicy || 'privacy') as 'privacy' | 'shipping' | 'returns' | 'terms'} />
 {:else if isInstallPage && isCustomerStore}
   <CustomerInstall />
 {:else if isCustomerStore}
