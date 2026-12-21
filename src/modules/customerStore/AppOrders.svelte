@@ -92,17 +92,24 @@
     finally { saving=false; }
   }
   function labelEscape(value:string) { return String(value??'').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]??char)); }
-  function printIndiaPostLabel(order:AppOrder) {
-    const popup=window.open('','_blank','width=900,height=700');
-    if(!popup) { error='Print window was blocked. Allow pop-ups for the staff portal and try again.'; return; }
-    const name=labelEscape(order.deliveryName||order.customerName||'Customer');
-    const mobile=labelEscape(order.customerMobile||'');
-    const address=labelEscape(order.deliveryAddress||'');
-    const invoice=labelEscape(order.invoiceNo||order.id);
-    const tracking=labelEscape(order.trackingNumber||'TO BE ENTERED AFTER BOOKING');
-    const html='<!doctype html><html><head><meta charset="utf-8"><title>India Post A5 label</title><style>@page{size:A5 portrait;margin:0}*{box-sizing:border-box}html,body{width:148mm;height:210mm;margin:0;font-family:Arial,sans-serif;color:#000}.label{width:148mm;height:210mm;padding:8mm;border:1px solid #000;display:flex;flex-direction:column}.booking{display:grid;grid-template-columns:1fr 1fr;border:2px solid;padding:4mm}.booking span,.grid b{font-size:9pt;font-weight:bold}.booking strong{display:block;font-size:18pt}.brand{display:flex;justify-content:space-between;border-bottom:1px solid;padding:5mm 0;font-weight:bold}.grid{display:grid;grid-template-columns:1fr 1fr;gap:7mm;padding:7mm 0}.grid>div{display:flex;flex-direction:column;gap:2mm;font-size:10pt;line-height:1.4;overflow-wrap:anywhere}.grid strong{font-size:12pt}.bottom{margin-top:auto;border-top:1px solid;padding-top:5mm;font-size:10pt}.bottom strong{display:block;font-size:14pt;margin-top:3mm}@media screen{body{margin:16px auto;box-shadow:0 2px 18px #0002}}</style></head><body><main class="label"><section class="booking"><div><span>INDIA POST CUSTOMER ID</span><strong>13090751</strong></div><div><span>BOOKING PAYMENT METHOD</span><strong>PREPAID</strong></div></section><header class="brand"><span>INDIA POST · SPEED POST</span><span>DOMESTIC CONSIGNMENT</span></header><section class="grid"><div><b>FROM / SENDER</b><strong>DURGA VENTURES</strong><span>Shop No. 6, Upper Ground Floor</span><span>Kadri Mallikatte Market Complex</span><span>Mangaluru, Karnataka – 575002</span><span>Mobile: 8618486377</span></div><div><b>TO / RECIPIENT</b><strong>'+name+'</strong><span>Mobile: '+mobile+'</span><span>'+address+'</span></div></section><footer class="bottom">Order / Invoice: '+invoice+'<strong>CONSIGNMENT NO.: '+tracking+'</strong></footer></main></body></html>';
-    popup.document.open(); popup.document.write(html); popup.document.close();
-    popup.addEventListener('load',()=>{popup.focus();popup.print();},{once:true});
+  function pdfText(value:string) { return String(value??'').normalize('NFKD').replace(/[^\x20-\x7E]/g,' ').replace(/\s+/g,' ').trim(); }
+  function pdfEscape(value:string) { return pdfText(value).split('').map(char => char==='\\' ? '\\\\' : char==='(' || char===')' ? '\\'+char : char).join(''); }
+  function downloadIndiaPostPdf(order:AppOrder) {
+    const W=419.53,H=595.28; const ops:string[]=[];
+    const rect=(x:number,y:number,w:number,h:number)=>ops.push(`${x} ${H-y-h} ${w} ${h} re S`);
+    const txt=(value:string,x:number,y:number,size=10,bold=false)=>ops.push(`BT /${bold?'F2':'F1'} ${size} Tf 1 0 0 1 ${x} ${H-y-size} Tm (${pdfEscape(value)}) Tj ET`);
+    const wrap=(value:string,max=43)=>{const words=pdfText(value).split(' ');const lines:string[]=[];let line='';for(const word of words){if((line+' '+word).trim().length>max&&line){lines.push(line);line=word;}else line=(line+' '+word).trim();}if(line)lines.push(line);return lines;};
+    ops.push('0 G 0.8 w'); rect(18,18,W-36,H-36);
+    rect(28,28,W-56,78); txt('INDIA POST CUSTOMER ID',40,38,9,true); txt('13090751',40,56,20,true);
+    ops.push(`220 ${H-106} m 220 ${H-28} l S`); txt('BOOKING PAYMENT METHOD',232,38,9,true); txt('PREPAID',232,60,18,true);
+    txt('INDIA POST - SPEED POST',30,124,15,true); txt('DOMESTIC CONSIGNMENT',260,128,8,true); ops.push(`28 ${H-151} m ${W-28} ${H-151} l S`);
+    txt('FROM / SENDER',30,168,9,true); txt('DURGA VENTURES',30,188,13,true); ['Shop No. 6, Upper Ground Floor','Kadri Mallikatte Market Complex','Mangaluru, Karnataka - 575002','Mobile: 8618486377'].forEach((v,i)=>txt(v,30,211+i*17,9));
+    txt('TO / RECIPIENT',220,168,9,true); txt(pdfText(order.deliveryName||order.customerName||'Customer'),220,188,12,true); txt('Mobile: '+pdfText(order.customerMobile||''),220,211,9); wrap(order.deliveryAddress||'',27).slice(0,8).forEach((v,i)=>txt(v,220,230+i*15,9));
+    ops.push(`28 ${H-405} m ${W-28} ${H-405} l S`); txt('ORDER / INVOICE',30,425,9,true); txt(order.invoiceNo||order.id,30,443,11,true); txt('CONSIGNMENT NUMBER',30,480,9,true); txt(order.trackingNumber||'TO BE ENTERED AFTER BOOKING',30,500,12,true); txt('Durga Ventures | Mangaluru 575002',30,548,8);
+    const stream=ops.join('\\n'); const objects=[ '<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>', `<< /Length ${stream.length} >>\\nstream\\n${stream}\\nendstream` ];
+    let pdf='%PDF-1.4\\n'; const offsets=[0]; objects.forEach((obj,index)=>{offsets.push(pdf.length);pdf+=`${index+1} 0 obj\\n${obj}\\nendobj\\n`;}); const xref=pdf.length;
+    pdf+=`xref\\n0 ${objects.length+1}\\n0000000000 65535 f \\n`+offsets.slice(1).map(offset=>String(offset).padStart(10,'0')+' 00000 n \\n').join(''); pdf+=`trailer\\n<< /Size ${objects.length+1} /Root 1 0 R >>\\nstartxref\\n${xref}\\n%%EOF`;
+    const blob=new Blob([pdf],{type:'application/pdf'}); const url=URL.createObjectURL(blob); const link=document.createElement('a'); link.href=url; link.download=`India-Post-${pdfText(order.invoiceNo||order.id).replace(/\\s+/g,'-')}.pdf`; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(()=>URL.revokeObjectURL(url),1500); notice='A5 India Post PDF downloaded.';
   }
   function choose(order:AppOrder) { selectedId=order.id; staffNote=order.staffNote??''; }
   void load();
@@ -166,7 +173,7 @@
       <div class="address"><strong>Delivery address</strong><p>{selected.deliveryAddress}</p></div>
       <label>Internal staff note<textarea rows="3" bind:value={staffNote} placeholder="Stock check, packing notes, courier details…"></textarea></label>
       {#if ['ready_to_pack','packed','dispatched','in_transit','delivered'].includes(selected.status)}
-        <button class="secondary" onclick={()=>printIndiaPostLabel(selected)}>Download / Print A5 India Post label</button>
+        <button class="secondary" onclick={()=>downloadIndiaPostPdf(selected)}>Download A5 India Post PDF</button>
       {/if}
       <div class="actions">
         {#if ['paid_pending_stock_check','contact_customer'].includes(selected.status)}
