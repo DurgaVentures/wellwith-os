@@ -109,11 +109,11 @@
     { key: 'sales', label: 'Sales Register', group: 'Sales & Customers' },
     { key: 'salesReturns', label: 'Sales Returns & Credit Notes', group: 'Sales & Customers' },
     { key: 'customers', label: 'Customer CRM', group: 'Sales & Customers' },
-    { key: 'customerReorders', label: 'Customer Reorder Queue', group: 'Sales & Customers' },
-    { key: 'customerSupport', label: 'Customer Support Tickets', group: 'Sales & Customers' },
-    { key: 'appOrders', label: 'App Orders', group: 'Sales & Customers' },
-    { key: 'customerStoreMembers', label: 'Online Store Members', group: 'Sales & Customers' },
-    { key: 'salesRecommendations', label: 'Cross-sell & Up-sell', group: 'Sales & Customers' },
+    { key: 'customerReorders', label: 'Customer Reorder Queue', group: 'Online Store' },
+    { key: 'customerSupport', label: 'Customer Support Tickets', group: 'Online Store' },
+    { key: 'appOrders', label: 'App Orders', group: 'Online Store' },
+    { key: 'customerStoreMembers', label: 'Online Store Members', group: 'Online Store' },
+    { key: 'salesRecommendations', label: 'Cross-sell & Up-sell', group: 'Online Store' },
     { key: 'gstInvoice', label: 'GST Invoice & Printer', group: 'Sales & Customers' },
     { key: 'posAnalytics', label: 'Sales Analytics', group: 'Sales & Customers' },
     { key: 'exhibitionAnalytics', label: 'Exhibition Performance', group: 'Sales & Customers' },
@@ -151,7 +151,7 @@
     { key: 'settings', label: 'Settings', group: 'Administration' },
     { key: 'admin', label: 'Super Admin', group: 'Administration' }
   ];
-  const groups = ['Workspace', 'Sales & Customers', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
+  const groups = ['Workspace', 'Sales & Customers', 'Online Store', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
   const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.filter(item => canAccessModule(currentRole, item.key)) : []);
 
   function selectModule(key: ModuleKey) {
@@ -352,7 +352,7 @@
             <section class="mobile-nav-group">
               {#if !mobileMenuSearch.trim()}
                 <button class:expanded={expandedMobileGroup === group} class="mobile-group-toggle" aria-expanded={expandedMobileGroup === group} onclick={() => expandedMobileGroup = expandedMobileGroup === group ? '' : group}>
-                  <span class="mobile-nav-icon">{group === 'Sales & Customers' ? '♙' : group === 'Inventory & Supply' ? '◇' : group === 'Finance & People' ? '▣' : group === 'Management' ? '▥' : '⚙'}</span>
+                  <span class="mobile-nav-icon">{group === 'Sales & Customers' ? '♙' : group === 'Online Store' ? '🛍' : group === 'Inventory & Supply' ? '◇' : group === 'Finance & People' ? '▣' : group === 'Management' ? '▥' : '⚙'}</span>
                   <span>{group}</span><span class="mobile-group-count">{groupItems.length}</span><span class="mobile-chevron">{expandedMobileGroup === group ? '⌃' : '⌄'}</span>
                 </button>
               {/if}
