@@ -106,20 +106,20 @@
     txt('FROM / SENDER',30,168,9,true); txt('DURGA VENTURES',30,188,13,true); ['Shop No. 6, Upper Ground Floor','Kadri Mallikatte Market Complex','Mangaluru, Karnataka - 575002','Mobile: 8618486377'].forEach((v,i)=>txt(v,30,211+i*17,9));
     txt('TO / RECIPIENT',220,168,9,true); txt(pdfText(order.deliveryName||order.customerName||'Customer'),220,188,12,true); txt('Mobile: '+pdfText(order.customerMobile||''),220,211,9); wrap(order.deliveryAddress||'',27).slice(0,8).forEach((v,i)=>txt(v,220,230+i*15,9));
     ops.push(`28 ${H-405} m ${W-28} ${H-405} l S`); txt('ORDER / INVOICE',30,425,9,true); txt(order.invoiceNo||order.id,30,443,11,true); txt('CONSIGNMENT NUMBER',30,480,9,true); txt(order.trackingNumber||'TO BE ENTERED AFTER BOOKING',30,500,12,true); txt('Durga Ventures | Mangaluru 575002',30,548,8);
-    const stream=ops.join('\\n');
+    const stream=ops.join('\n');
     const objects=[
       '<< /Type /Catalog /Pages 2 0 R >>',
       '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>`,
       '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
       '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
-      `<< /Length ${stream.length} >>\\nstream\\n${stream}\\nendstream`
+      `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`
     ];
-    let pdf='%PDF-1.4\\n'; const offsets=[0];
-    objects.forEach((obj,index)=>{offsets.push(pdf.length);pdf+=`${index+1} 0 obj\\n${obj}\\nendobj\\n`;});
+    let pdf='%PDF-1.4\n'; const offsets=[0];
+    objects.forEach((obj,index)=>{offsets.push(pdf.length);pdf+=`${index+1} 0 obj\n${obj}\nendobj\n`;});
     const xref=pdf.length;
-    pdf+=`xref\\n0 ${objects.length+1}\\n0000000000 65535 f \\n`+offsets.slice(1).map(offset=>String(offset).padStart(10,'0')+' 00000 n \\n').join('');
-    pdf+=`trailer\\n<< /Size ${objects.length+1} /Root 1 0 R >>\\nstartxref\\n${xref}\\n%%EOF`;
+    pdf+=`xref\n0 ${objects.length+1}\n0000000000 65535 f \n`+offsets.slice(1).map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('');
+    pdf+=`trailer\n<< /Size ${objects.length+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
     const blob=new Blob([pdf],{type:'application/pdf'});
     const filename=`India-Post-${pdfText(order.invoiceNo||order.id).replace(/\\s+/g,'-')}.pdf`;
     try {
