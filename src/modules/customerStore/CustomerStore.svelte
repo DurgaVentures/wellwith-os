@@ -6,7 +6,7 @@
   import CustomerSupport from './CustomerSupport.svelte';
   import KnowledgeCentre from './KnowledgeCentre.svelte';
 
-  type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
+  type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; healthConcernTags?: string[]; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
   type Recommendation = { campaignId: string; type: 'cross_sell' | 'up_sell'; headline: string; message: string; ctaLabel: string; triggerProductId: string; recommendedProductId: string; product: Product };
   type SelectedCombo = { campaignId: string; triggerProductId: string; recommendedProductId: string };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
@@ -31,7 +31,10 @@
   let history = $state<History[]>([]);
   let onlineOrders = $state<OnlineOrder[]>([]);
   let recentlyPurchasedProductIds = $state<string[]>([]);
-  let view = $state<'home'|'shop'|'product'|'orders'|'cart'|'account'|'tickets'|'learn'>('home');
+  let view = $state<'home'|'shop'|'health'|'product'|'orders'|'cart'|'account'|'tickets'|'learn'>('home');
+  let selectedHealthConcern = $state('');
+  const healthConcerns = [{id:'blood-sugar',label:'Diabetes / blood sugar',description:'Browse products tagged for discovery. Check ingredients and ask your clinician before use.'},{id:'heart-health',label:'Cholesterol / heart health',description:'Review product labels and discuss supplements or dietary changes with your healthcare professional.'},{id:'digestion',label:'Digestive concerns',description:'Explore relevant product information and check ingredients, serving directions and cautions.'},{id:'joint-comfort',label:'Joint discomfort',description:'Product browsing is not a treatment recommendation. Seek medical advice for persistent pain.'},{id:'skin-hair',label:'Skin & hair',description:'Review the exact product format, ingredients and directions before purchase.'},{id:'general-nutrition',label:'General nutrition',description:'Explore products for general food and nutrition information.'}];
+  const healthFilteredProducts = $derived(products.filter(p => selectedHealthConcern && (p.healthConcernTags ?? []).includes(selectedHealthConcern)));
   let selectedProductId = $state<string | null>(null);
   const selectedProduct = $derived(products.find(p => p.id === selectedProductId) ?? null);
   function openProduct(product: Product) { selectedProductId = product.id; view = 'product'; window.scrollTo({ top: 0, behavior: 'instant' }); }
@@ -400,6 +403,7 @@
   <nav class="main-nav" aria-label="Customer menu">
     <button class:active={view==='home'} onclick={()=>view='home'}>Home</button>
     <button class:active={view==='shop'} onclick={()=>view='shop'}>Shop</button>
+    <button class:active={view==='health'} onclick={()=>view='health'}>Shop by health concern</button>
     <button class:active={view==='learn'} onclick={()=>view='learn'}>Learn</button>
     <button class:active={view==='orders'} onclick={()=>view='orders'}>Orders <span>{onlineOrders.length}</span></button>
     <button class:active={view==='tickets'} onclick={()=>view='tickets'}>Support</button>
@@ -437,10 +441,30 @@
         <div class="home-recent-empty"><div class="home-empty-mark">W</div><div><strong>Your favourites will appear here</strong><p>Once you make your first purchase, you can quickly find and reorder it from this section.</p></div><button class="home-text-link" onclick={()=>view='shop'}>Explore the shop →</button></div>
       {/if}
     </section>
+    <section class="health-discovery-home"><div><span class="home-kicker">A MORE INFORMED WAY TO EXPLORE</span><h2>Shop by health concern</h2><p>Select a topic to browse products that have been specifically tagged in our catalogue. This is product discovery only, not medical advice.</p></div><button onclick={()=>view='health'}>Explore topics <span>→</span></button></section>
     <section class="home-category-section">
       <div class="home-section-heading"><div><span class="home-kicker">FIND YOUR FAVOURITES</span><h2>Explore by category</h2><p>Discover the range at WELLWITH.</p></div></div>
       <div class="home-category-list">{#each categories.filter(category=>category!=='All') as category}<button onclick={()=>{selectedCategory=category;query='';view='shop';}}>{category}<span>↗</span></button>{/each}</div>
       <button class="home-all-products" onclick={()=>{selectedCategory='All';query='';view='shop';}}>View all products <span>→</span></button>
+    </section>
+  {:else if view==='health'}
+    <section class="health-discovery-page">
+      <button class="product-back" onclick={()=>view='home'}>← Back to home</button>
+      <header class="health-discovery-heading"><span class="home-kicker">WELLWITH PRODUCT DISCOVERY</span><h1>Shop by health concern</h1><p>Choose a topic to see products that our catalogue team has tagged for further reading. A tag is not evidence that a product treats or prevents a medical condition.</p></header>
+      <div class="health-concern-grid">{#each healthConcerns as concern}<button class:active={selectedHealthConcern===concern.id} onclick={()=>selectedHealthConcern=selectedHealthConcern===concern.id?'':concern.id}><strong>{concern.label}</strong><span>{selectedHealthConcern===concern.id?'Selected':'Explore products →'}</span></button>{/each}</div>
+      {#if selectedHealthConcern}
+        {@const activeConcern = healthConcerns.find(item=>item.id===selectedHealthConcern)}
+        <div class="health-results-heading"><div><span class="home-kicker">CATALOGUE MATCHES</span><h2>{activeConcern?.label}</h2><p>{activeConcern?.description}</p></div><button onclick={()=>selectedHealthConcern=''}>Clear selection</button></div>
+        {#if healthFilteredProducts.length}
+          <div class="product-grid">{#each healthFilteredProducts as p}<article class="product-card compact-product">
+            <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}</button>
+            <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row"><strong>{fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div><button class="quick-add" onclick={()=>{addProductToCart(p.id);view='cart';}}>＋ Add</button>
+          </article>{/each}</div>
+        {:else}
+          <div class="health-no-results"><strong>No products have been approved and tagged for this topic yet.</strong><p>Please browse the full catalogue or contact WELLWITH support. We will not show an unverified product match.</p><button onclick={()=>view='shop'}>Browse all products</button></div>
+        {/if}
+      {/if}
+      <aside class="health-safety-note"><strong>Important health information</strong><p>WELLWITH products are not substitutes for prescribed treatment. If you have a diagnosed condition, take medicines, are pregnant or breastfeeding, or have allergies, consult your doctor or pharmacist before starting a supplement or concentrated product. Read the complete label and follow the pack directions.</p></aside>
     </section>
   {:else if view==='shop'}
     <section class="shop-toolbar">
@@ -882,7 +906,7 @@
   .home-product-card{grid-template-columns:104px minmax(0,1fr);gap:12px;padding:10px}
   .home-product-image{width:104px;height:132px}
   .home-product-name{font-size:15px}
-  .home-category-section{padding:22px 17px;margin-bottom:24px}
+  .home-category-section{padding:22px 17px;margin-bottom:24px}.health-discovery-home{align-items:flex-start;flex-direction:column;padding:21px 18px}.health-discovery-home h2{font-size:25px}.health-discovery-home>button{width:100%}.health-concern-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.health-concern-grid button{min-height:98px;padding:13px}.health-concern-grid strong{font-size:16px}.health-results-heading{align-items:flex-start;flex-direction:column}
   .home-category-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
   .home-category-list button{padding:13px 10px;font-size:10px}
   .home-recent-empty{align-items:flex-start;flex-wrap:wrap;padding:18px}
