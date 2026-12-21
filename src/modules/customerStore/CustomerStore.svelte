@@ -91,6 +91,12 @@
   });
 
   onMount(() => {
+    const openSupport = () => { view = 'tickets'; window.scrollTo({ top: 0, behavior: 'instant' }); };
+    window.addEventListener('wellwith-open-support', openSupport);
+    return () => window.removeEventListener('wellwith-open-support', openSupport);
+  });
+
+  onMount(() => {
     const userAgent = navigator.userAgent;
     isIosDevice = /iPad|iPhone|iPod/.test(userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     isAppInstalled = window.matchMedia('(display-mode: standalone)').matches || Boolean((navigator as Navigator & {standalone?:boolean}).standalone);
@@ -393,7 +399,8 @@
  {:else}
   <nav class="main-nav" aria-label="Customer menu">
     <button class:active={view==='home'} onclick={()=>view='home'}>Home</button>
-    <button class:active={view==='shop'} onclick={()=>view='shop'}>Shop</button>\n    <button class:active={view==='learn'} onclick={()=>view='learn'}>Learn</button>
+    <button class:active={view==='shop'} onclick={()=>view='shop'}>Shop</button>
+    <button class:active={view==='learn'} onclick={()=>view='learn'}>Learn</button>
     <button class:active={view==='orders'} onclick={()=>view='orders'}>Orders <span>{onlineOrders.length}</span></button>
     <button class:active={view==='tickets'} onclick={()=>view='tickets'}>Support</button>
     <button class:active={view==='cart'} onclick={()=>view='cart'}>Cart <span>{cartItems.length}</span></button>
@@ -578,6 +585,8 @@
     {/if}
     {:else if view==='tickets'}
     <CustomerSupport />
+   {:else if view==='learn'}
+    <KnowledgeCentre />
   {:else}
     <section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>
     <section class="profile-layout">
