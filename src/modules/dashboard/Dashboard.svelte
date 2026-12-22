@@ -16,9 +16,9 @@
     createdAt?: unknown;
   };
 
-  type HomeAction = 'menu' | 'dashboard' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
+  type HomeAction = 'menu' | 'dashboard' | 'whatsappInbox' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
 
-  let { canViewSales = false, canViewCrm = false, canViewInventory = false, canViewCustomerLedger = false, canViewReports = false, canViewDispatch = false, canViewPurchases = false, canViewHr = false, canViewInventoryAudit = false, canViewBooks = false, onNavigate, showLegacyDashboard = true }: {
+  let { canViewSales = false, canViewCrm = false, canViewInventory = false, canViewCustomerLedger = false, canViewReports = false, canViewDispatch = false, canViewPurchases = false, canViewHr = false, canViewInventoryAudit = false, canViewBooks = false, canViewWhatsApp = false, onNavigate, showLegacyDashboard = true }: {
     canViewSales?: boolean;
     canViewCrm?: boolean;
     canViewInventory?: boolean;
@@ -29,6 +29,7 @@
     canViewHr?: boolean;
     canViewInventoryAudit?: boolean;
     canViewBooks?: boolean;
+    canViewWhatsApp?: boolean;
     onNavigate?: (key: HomeAction) => void;
     showLegacyDashboard?: boolean;
   } = $props();
@@ -317,6 +318,11 @@
       <button class="module-card module-card-primary" onclick={() => go('pos')}>
         <span class="module-icon">＋</span><span class="module-copy"><b>New sale</b><small>Open point of sale</small></span><span class="module-arrow">↗</span>
       </button>
+      {#if canViewWhatsApp}
+        <button class="module-card module-card-whatsapp" onclick={() => go('whatsappInbox')}>
+          <span class="module-icon">◉</span><span class="module-copy"><b>WhatsApp Inbox</b><small>Open customer messages</small></span><span class="module-arrow">↗</span>
+        </button>
+      {/if}
       {#if canViewSales}
         <button class="module-card" onclick={() => go('sales')}><span class="module-icon">▤</span><span class="module-copy"><b>Sales register</b><small>Invoices and transactions</small></span><span class="module-arrow">↗</span></button>
       {/if}
@@ -374,7 +380,7 @@
   .module-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
   .quick-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
   .module-card{display:flex;align-items:center;gap:12px;min-width:0;min-height:76px;padding:14px;border:1px solid var(--line,#e2e9e1);border-radius:13px;background:var(--surface,#fff);color:var(--text,#314438);text-align:left;cursor:pointer;transition:background .16s ease,border-color .16s ease,box-shadow .16s ease,transform .16s ease}
-  .module-card-primary{border-color:#c8d9cb;background:#f3f8f3}
+  .module-card-primary{border-color:#c8d9cb;background:#f3f8f3}.module-card-whatsapp{border-color:#cfe2d2;background:#f1f8f1}.module-card-whatsapp .module-icon{background:#dff0e1;color:#246b3c}
   .module-icon{display:grid;place-items:center;flex:0 0 38px;width:38px;height:38px;border-radius:11px;background:#eaf2ea;color:#315d45;font-size:21px;font-weight:800}
   .module-card-primary .module-icon{background:#315d45;color:white}
   .module-copy{display:grid;gap:4px;min-width:0}
