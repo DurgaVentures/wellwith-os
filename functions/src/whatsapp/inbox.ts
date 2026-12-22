@@ -39,7 +39,7 @@ function iso(value: any): string {
 export const manageWhatsAppInbox = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   async request => {
-    await requireWhatsAppStaff(request);
+    const staff = await requireWhatsAppStaff(request);
     const db = getFirestore();
     const action = request.data?.action;
     if (action === 'list') {
