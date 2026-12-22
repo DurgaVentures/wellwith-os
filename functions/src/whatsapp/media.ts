@@ -119,6 +119,12 @@ export const manageWhatsAppMedia = onCall(
       const phoneNumberId = PHONE_NUMBER_ID.value();
       const token = ACCESS_TOKEN.value();
       if (!phoneNumberId || !token) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
+      const conversationId = (await import('node:crypto')).createHash('sha256').update(`${phoneNumberId}:${to}`).digest('hex');
+      const conversation = await db.collection('whatsappConversations').doc(conversationId).get();
+      const lastInboundAt = conversation.data()?.lastInboundAt?.toMillis?.() ?? 0;
+      if (!lastInboundAt || Date.now() - lastInboundAt >= 24 * 60 * 60 * 1000) {
+        throw new HttpsError('failed-precondition', 'The 24-hour customer-service window has expired. Send an approved WhatsApp template instead.');
+      }
 
       const [bytes] = await getStorage().bucket().file(String(media.storagePath)).download();
       const form = new FormData();
@@ -148,7 +154,6 @@ export const manageWhatsAppMedia = onCall(
       }
       const wamid = String(result?.messages?.[0]?.id ?? '');
       if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
-      const conversationId = (await import('node:crypto')).createHash('sha256').update(`${phoneNumberId}:${to}`).digest('hex');
       const messageId = (await import('node:crypto')).createHash('sha256').update(`${phoneNumberId}:${wamid}`).digest('hex');
       const conversationRef = db.collection('whatsappConversations').doc(conversationId);
       const now = Timestamp.now();
