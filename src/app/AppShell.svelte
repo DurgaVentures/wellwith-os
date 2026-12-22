@@ -515,10 +515,12 @@
           canViewPurchases={canAccessModule(currentRole, 'purchases') || canAccessModule(currentRole, 'supplierLedger')}
           canViewHr={canAccessModule(currentRole, 'hr')}
           canViewBooks={canAccessModule(currentRole, 'books')}
+          canViewWhatsApp={canAccessModule(currentRole, 'whatsappInbox')}
           showLegacyDashboard={showLegacyDashboard}
           onNavigate={(key: HomeAction) => {
             if (key === 'menu') openMobileMenu();
             else if (key === 'dashboard') { showLegacyDashboard = true; active = 'dashboard'; }
+            else if (key === 'whatsappInbox') selectModule('whatsappInbox');
             else if (key === 'pos' || key === 'sales' || key === 'customers' || key === 'crm' || key === 'inventory' || key === 'products' || key === 'customerLedger' || key === 'reports' || key === 'fulfilment' || key === 'purchases' || key === 'supplierLedger' || key === 'hr' || key === 'books' || key === 'expenses') { selectModule(key); dashboardReturn = true; }
           }}
         />
