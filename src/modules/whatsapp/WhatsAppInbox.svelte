@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
-  import { functions } from '../../services/firebase/client';
+  import { app, functions } from '../../services/firebase/client';
+  import { getMessaging, getToken, deleteToken, isSupported } from 'firebase/messaging';
 
   type Conversation = { id: string; waId: string; customerName: string; lastMessagePreview: string; lastMessageAt: string; unreadCount: number; assignedToName: string };
   type Message = { id: string; direction: string; type: string; content: Record<string, unknown>; status: string; messageAt: string; senderName: string };
@@ -14,6 +15,10 @@
   let sending = $state(false);
   let error = $state('');
   let notice = $state('');
+  let pushEnabled = $state(false);
+  let pushBusy = $state(false);
+  let pushMessage = $state('');
+  const VAPID_PUBLIC_KEY = 'BIAfFO_B8vRSqN310rzMW9Kmle5QU_PkiCINY_obfmNrqb0MWQBdKYHOvaqhK7SabpvGf6xVFmHGeXRpSlsswHU';
   let searchTerm = $state('');
   let conversationFilter = $state('all');
   const filteredConversations = $derived(conversations.filter(item => {
@@ -26,6 +31,49 @@
     return /viewer cannot access the provided paid message account/i.test(message)
       ? 'Meta is denying this app access to the Paid Message Account. This is a Meta business/payment permission issue, separate from the recipient number. Check the business portfolio and payment-account permissions when billing is linked.'
       : message;
+  }
+
+  async function loadPushStatus() {
+    if (!functions) return;
+    try {
+      const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'pushStatus' });
+      pushEnabled = Boolean((result.data as any).enabled);
+    } catch (e) {
+      console.warn('WhatsApp notification status unavailable:', e);
+    }
+  }
+
+  async function togglePushNotifications() {
+    if (!functions || !app || pushBusy) return;
+    pushBusy = true; pushMessage = ''; error = '';
+    try {
+      if (pushEnabled) {
+        await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'unregisterPushToken' });
+        if ('Notification' in window && Notification.permission === 'granted' && await isSupported()) {
+          try { await deleteToken(getMessaging(app!)); } catch { /* Server-side token removal already disables delivery. */ }
+        }
+        pushEnabled = false;
+        pushMessage = 'WhatsApp notifications disabled on all your registered devices.';
+        return;
+      }
+      if (!('Notification' in window)) throw new Error('This browser does not support push notifications.');
+      if (!window.isSecureContext) throw new Error('Notifications require a secure HTTPS connection.');
+      if (!(await isSupported())) throw new Error('Push notifications are not supported by this browser. On iPhone, install WELLWITH OS to the Home Screen and open the installed app.');
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') throw new Error('Notification permission was not granted. Enable notifications in your browser or device settings.');
+      const registration = await navigator.serviceWorker.ready;
+      const token = await getToken(getMessaging(app!), { vapidKey: VAPID_PUBLIC_KEY, serviceWorkerRegistration: registration });
+      if (!token) throw new Error('The browser did not provide a push token. Please try again.');
+      await httpsCallable(functions, 'manageWhatsAppInbox')({
+        action: 'registerPushToken', token, userAgent: navigator.userAgent
+      });
+      pushEnabled = true;
+      pushMessage = 'WhatsApp notifications enabled on this device.';
+    } catch (e) {
+      pushMessage = readableError(e, 'Unable to enable notifications.');
+    } finally {
+      pushBusy = false;
+    }
   }
 
   async function loadInbox() {
@@ -87,26 +135,38 @@
     return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
   }
   onMount(() => {
-    // The inbox uses the existing authenticated callable API, so live updates
-    // do not require broader Firestore client permissions or rule changes.
+    // The inbox uses authenticated callables; push registration is opt-in per staff device.
     const timer = window.setInterval(() => {
       if (!loading) void loadInbox();
       if (selected) void refreshSelectedMessages();
     }, 5000);
+    void loadPushStatus();
+    const targetConversation = new URL(window.location.href).searchParams.get('whatsappConversation');
+    void loadInbox().then(() => {
+      if (targetConversation) {
+        const target = conversations.find(item => item.id === targetConversation);
+        if (target) void openConversation(target);
+        const url = new URL(window.location.href);
+        url.searchParams.delete('whatsappConversation');
+        window.history.replaceState({}, '', url.toString());
+      }
+    });
     return () => window.clearInterval(timer);
   });
-
-  loadInbox();
 </script>
 
 <svelte:head><title>WELLWITH OS · WhatsApp Inbox</title></svelte:head>
 <section class="wa-page">
   <header class="wa-header">
     <div><p class="eyebrow">CUSTOMER COMMUNICATION</p><h1>WhatsApp Inbox</h1><p class="sub">Shared Cloud API conversations for authorised WELLWITH staff.</p></div>
-    <button class="refresh" onclick={loadInbox} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+    <div class="header-actions">
+      <button class="notification-toggle" onclick={togglePushNotifications} disabled={pushBusy}>{pushBusy ? 'Please wait…' : pushEnabled ? '🔔 Notifications on' : '🔕 Enable alerts'}</button>
+      <button class="refresh" onclick={loadInbox} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+    </div>
   </header>
   {#if error}<div class="alert error">{error}</div>{/if}
   {#if notice}<div class="alert success">{notice}</div>{/if}
+  {#if pushMessage}<div class="alert success">{pushMessage}</div>{/if}
   <div class="workspace" class:mobile-thread-open={!!selected}>
     <aside class="conversation-list">
       <div class="list-title"><strong>Conversations</strong><span>{filteredConversations.length} / {conversations.length}</span></div>
@@ -152,5 +212,5 @@
 </section>
 
 <style>
-  .wa-page{padding:clamp(16px,3vw,30px);color:var(--text,#17211b);min-height:100%;}.wa-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.eyebrow{font-size:11px;letter-spacing:.12em;color:#687b65;font-weight:700;margin:0 0 6px}.wa-header h1{font-size:26px;margin:0}.sub{color:#718071;margin:6px 0 0;font-size:13px}.refresh,.composer button{border:0;border-radius:9px;background:#344b35;color:white;padding:10px 16px;font-weight:650;cursor:pointer}.workspace{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);height:calc(100dvh - 220px);min-height:500px;max-height:900px;border:1px solid #dfe6dd;border-radius:14px;overflow:hidden;background:#fff}.conversation-list{border-right:1px solid #e3e9e1;overflow:auto}.list-title,.thread-head{padding:15px 17px;border-bottom:1px solid #e8ede7;display:flex;justify-content:space-between;align-items:center}.list-title span{color:#728071;font-size:12px}.list-tools{padding:11px 12px;border-bottom:1px solid #edf0eb;display:grid;gap:9px}.conversation-search{width:100%;box-sizing:border-box;border:1px solid #dfe6dd;border-radius:9px;padding:10px 11px;font:inherit;font-size:12px}.filter-tabs{display:flex;gap:6px}.filter-tabs button{border:1px solid #e2e8df;background:#fff;color:#687667;border-radius:20px;padding:5px 11px;font-size:11px;cursor:pointer}.filter-tabs button.active{background:#eaf2e7;border-color:#d3e2cf;color:#315238;font-weight:700}.conversation{width:100%;display:flex;align-items:center;gap:11px;text-align:left;padding:13px;border:0;border-bottom:1px solid #f0f2ef;background:white;cursor:pointer;color:inherit}.conversation.chosen{background:#f0f5ed}.avatar{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:#e6eddf;color:#344b35;font-weight:700;flex:none}.conversation-copy{display:grid;gap:4px;min-width:0;flex:1}.conversation-copy strong,.thread-head strong{font-size:13px}.conversation-copy small,.thread-head small{font-size:11px;color:#778276;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.unread{background:#3e6844;color:white;border-radius:20px;padding:2px 7px;font-size:11px}.thread{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}.thread-head{align-items:center}.thread-head div{display:grid;gap:4px}.thread-head>span{font-size:11px;color:#758171}.messages{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:22px;background:#f6f8f4}.bubble-row{display:flex;margin:8px 0}.bubble-row.outbound{justify-content:flex-end}.bubble{max-width:min(78%,520px);background:white;border:1px solid #e3e9e1;border-radius:12px 12px 12px 3px;padding:10px 12px;box-shadow:0 1px 2px #1a2a1a0a}.outbound .bubble{background:#e8f3e5;border-color:#d9e9d5;border-radius:12px 12px 3px 12px}.bubble p{margin:0 0 7px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble small{font-size:10px;color:#758171}.composer{display:flex;flex:0 0 auto;gap:9px;padding:14px;border-top:1px solid #e5eae3;background:#fff;position:sticky;bottom:0;z-index:2}.composer input{min-width:0;flex:1;border:1px solid #d9e1d6;border-radius:9px;padding:11px 12px;font:inherit}.composer button:disabled,.refresh:disabled{opacity:.55;cursor:default}.empty{padding:18px;color:#788477;font-size:13px}.empty-thread{margin:auto;text-align:center;color:#718071}.empty-thread span{font-size:30px}.empty-thread strong{display:block;color:#26382a;margin-top:10px}.empty-thread p{font-size:13px}.alert{padding:10px 13px;border-radius:9px;margin:10px 0;font-size:13px}.error{background:#fff0ed;color:#9b3024}.success{background:#edf7eb;color:#315f35}.footnote{font-size:11px;color:#7b8678;margin-top:12px}@media(max-width:760px){.wa-page{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:12px}.wa-header{flex:0 0 auto;margin-bottom:10px;gap:8px}.wa-header h1{font-size:21px}.sub{font-size:11px}.workspace{flex:1 1 auto;min-height:0;height:auto;max-height:none;grid-template-columns:minmax(0,1fr)}.conversation-list{max-height:none;min-height:0;border-right:0;border-bottom:0}.workspace.mobile-thread-open .conversation-list{display:none}.thread{display:none;min-height:0;height:100%}.workspace.mobile-thread-open .thread{display:flex}.thread-head{gap:8px;padding:10px 12px}.mobile-back{display:inline-flex;align-items:center;gap:4px;flex:none;border:0;background:#edf3e9;color:#344b35;border-radius:8px;padding:8px 10px;font:inherit;font-size:12px;font-weight:700}.thread-head>span{font-size:10px}.messages{min-height:0;padding:14px}.composer{position:sticky;bottom:0;flex:0 0 auto;padding:10px;background:#fff;z-index:5}.composer input{font-size:16px;padding:12px}.composer button{padding:11px 15px}.footnote{display:none}}@media(min-width:761px){.mobile-back{display:none}}
+  .wa-page{padding:clamp(16px,3vw,30px);color:var(--text,#17211b);min-height:100%;box-sizing:border-box;}.wa-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.header-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}.notification-toggle{border:1px solid #d9e5d8;border-radius:9px;background:#f4f8f2;color:#315238;padding:10px 12px;font-weight:650;font-size:12px;cursor:pointer}.notification-toggle:disabled{opacity:.6;cursor:wait}.eyebrow{font-size:11px;letter-spacing:.12em;color:#687b65;font-weight:700;margin:0 0 6px}.wa-header h1{font-size:26px;margin:0}.sub{color:#718071;margin:6px 0 0;font-size:13px}.refresh,.composer button{border:0;border-radius:9px;background:#344b35;color:white;padding:10px 16px;font-weight:650;cursor:pointer}.workspace{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);height:calc(100dvh - 220px);min-height:500px;max-height:900px;border:1px solid #dfe6dd;border-radius:14px;overflow:hidden;background:#fff}.conversation-list{border-right:1px solid #e3e9e1;overflow:auto}.list-title,.thread-head{padding:15px 17px;border-bottom:1px solid #e8ede7;display:flex;justify-content:space-between;align-items:center}.list-title span{color:#728071;font-size:12px}.list-tools{padding:11px 12px;border-bottom:1px solid #edf0eb;display:grid;gap:9px}.conversation-search{width:100%;box-sizing:border-box;border:1px solid #dfe6dd;border-radius:9px;padding:10px 11px;font:inherit;font-size:12px}.filter-tabs{display:flex;gap:6px}.filter-tabs button{border:1px solid #e2e8df;background:#fff;color:#687667;border-radius:20px;padding:5px 11px;font-size:11px;cursor:pointer}.filter-tabs button.active{background:#eaf2e7;border-color:#d3e2cf;color:#315238;font-weight:700}.conversation{width:100%;display:flex;align-items:center;gap:11px;text-align:left;padding:13px;border:0;border-bottom:1px solid #f0f2ef;background:white;cursor:pointer;color:inherit}.conversation.chosen{background:#f0f5ed}.avatar{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:#e6eddf;color:#344b35;font-weight:700;flex:none}.conversation-copy{display:grid;gap:4px;min-width:0;flex:1}.conversation-copy strong,.thread-head strong{font-size:13px}.conversation-copy small,.thread-head small{font-size:11px;color:#778276;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.unread{background:#3e6844;color:white;border-radius:20px;padding:2px 7px;font-size:11px}.thread{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}.thread-head{align-items:center}.thread-head div{display:grid;gap:4px}.thread-head>span{font-size:11px;color:#758171}.messages{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:22px;background:#f6f8f4}.bubble-row{display:flex;margin:8px 0}.bubble-row.outbound{justify-content:flex-end}.bubble{max-width:min(78%,520px);background:white;border:1px solid #e3e9e1;border-radius:12px 12px 12px 3px;padding:10px 12px;box-shadow:0 1px 2px #1a2a1a0a}.outbound .bubble{background:#e8f3e5;border-color:#d9e9d5;border-radius:12px 12px 3px 12px}.bubble p{margin:0 0 7px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble small{font-size:10px;color:#758171}.composer{display:flex;flex:0 0 auto;gap:9px;padding:14px;border-top:1px solid #e5eae3;background:#fff;position:sticky;bottom:0;z-index:2}.composer input{min-width:0;flex:1;border:1px solid #d9e1d6;border-radius:9px;padding:11px 12px;font:inherit}.composer button:disabled,.refresh:disabled{opacity:.55;cursor:default}.empty{padding:18px;color:#788477;font-size:13px}.empty-thread{margin:auto;text-align:center;color:#718071}.empty-thread span{font-size:30px}.empty-thread strong{display:block;color:#26382a;margin-top:10px}.empty-thread p{font-size:13px}.alert{padding:10px 13px;border-radius:9px;margin:10px 0;font-size:13px}.error{background:#fff0ed;color:#9b3024}.success{background:#edf7eb;color:#315f35}.footnote{font-size:11px;color:#7b8678;margin-top:12px}@media(max-width:760px){:global(.page-content:has(.wa-page)){min-height:0!important;height:0!important;flex:1 1 0!important;overflow:hidden!important;overscroll-behavior:none!important;padding:10px 10px 0!important}.wa-page{height:100%;min-height:0;max-height:100%;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none;padding:0}.wa-header{margin-top:0}.alert{flex:0 0 auto;max-height:72px;overflow:auto}.workspace{width:100%;box-sizing:border-box;overflow:hidden}.conversation-list{height:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}.thread{height:100%;overflow:hidden}.messages{overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}.wa-header{flex:0 0 auto;margin-bottom:10px;gap:8px;align-items:flex-start}.header-actions{flex-direction:column;align-items:stretch;gap:6px}.header-actions button{font-size:10px;padding:8px 9px;white-space:nowrap}.wa-header h1{font-size:21px}.sub{font-size:11px}.workspace{flex:1 1 auto;min-height:0;height:auto;max-height:none;grid-template-columns:minmax(0,1fr)}.conversation-list{max-height:none;min-height:0;border-right:0;border-bottom:0}.workspace.mobile-thread-open .conversation-list{display:none}.thread{display:none;min-height:0;height:100%}.workspace.mobile-thread-open .thread{display:flex}.thread-head{gap:8px;padding:10px 12px}.mobile-back{display:inline-flex;align-items:center;gap:4px;flex:none;border:0;background:#edf3e9;color:#344b35;border-radius:8px;padding:8px 10px;font:inherit;font-size:12px;font-weight:700}.thread-head>span{font-size:10px}.messages{min-height:0;padding:14px}.composer{position:sticky;bottom:0;flex:0 0 auto;padding:10px;background:#fff;z-index:5}.composer input{font-size:16px;padding:12px}.composer button{padding:11px 15px}.footnote{display:none}}@media(min-width:761px){.mobile-back{display:none}}
 </style>

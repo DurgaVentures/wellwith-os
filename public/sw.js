@@ -69,6 +69,42 @@ self.addEventListener('activate', event => {
   })());
 });
 
+self.addEventListener('push', event => {
+  event.waitUntil((async () => {
+    let payload = {};
+    try { payload = event.data ? event.data.json() : {}; } catch { payload = { notification: { body: event.data?.text?.() ?? 'New WhatsApp message' } }; }
+    const data = payload.data || {};
+    const notification = payload.notification || {};
+    if (data.type && data.type !== 'whatsapp_message') return;
+    const title = notification.title || data.title || 'New WhatsApp message';
+    const options = {
+      body: notification.body || data.body || 'You received a new WhatsApp message.',
+      icon: notification.icon || '/icons/wellwith-icon.svg',
+      badge: notification.badge || '/icons/wellwith-icon.svg',
+      tag: notification.tag || (data.conversationId ? 'whatsapp-' + data.conversationId : 'whatsapp-message'),
+      renotify: Boolean(notification.renotify),
+      data: { url: data.url || (data.conversationId ? APP_SHELL + '?whatsappConversation=' + encodeURIComponent(data.conversationId) : APP_SHELL) }
+    };
+    await self.registration.showNotification(title, options);
+  })());
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url || APP_SHELL, self.location.origin).toString();
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      if ('navigate' in client) {
+        await client.navigate(target);
+        await client.focus();
+        return;
+      }
+    }
+    await self.clients.openWindow(target);
+  })());
+});
+
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;

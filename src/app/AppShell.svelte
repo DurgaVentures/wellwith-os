@@ -53,10 +53,11 @@
     settings: () => import('../modules/administration/Settings.svelte'),
     admin: () => import('../modules/administration/SuperAdmin.svelte')
   };
-  import { auth, db, hasConfig } from '../services/firebase/client';
+  import { app, auth, db, hasConfig } from '../services/firebase/client';
+  import { getMessaging, isSupported, onMessage } from 'firebase/messaging';
   import { canAccessModule, getRoleLabel, type AppRole, type ModuleKey } from '../permissions/rbac';
 
-  type HomeAction = 'menu' | 'dashboard' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
+  type HomeAction = 'menu' | 'dashboard' | 'whatsappInbox' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
   type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string; exhibitionId?:string; exhibitionName?:string };
   let active: ModuleKey = $state('dashboard');
   let posPrefill: CrmBillPrefill | null = $state(null);
@@ -243,6 +244,20 @@
   }
 
   onMount(() => {
+    let stopForegroundPush: (() => void) | null = null;
+    if (app) {
+      void isSupported().then(supported => {
+        if (!supported) return;
+        stopForegroundPush = onMessage(getMessaging(app!), payload => {
+          if (payload.data?.type !== 'whatsapp_message' || !('Notification' in window) || Notification.permission !== 'granted') return;
+          const url = payload.data.url || (payload.data.conversationId ? `https://app.wellwithkarnataka.in/?whatsappConversation=${encodeURIComponent(payload.data.conversationId)}` : 'https://app.wellwithkarnataka.in/');
+          void navigator.serviceWorker.ready.then(registration => registration.showNotification(
+            payload.notification?.title || 'New WhatsApp message',
+            { body: payload.notification?.body || 'You received a new WhatsApp message.', icon: '/icons/wellwith-icon.svg', badge: '/icons/wellwith-icon.svg', data: { url } }
+          ));
+        });
+      }).catch(() => {});
+    }
     const handleCrmImmediateBill = (event: Event) => {
       const detail = (event as CustomEvent<CrmBillPrefill>).detail;
       if (!detail) return;
@@ -295,6 +310,8 @@
         currentRole = role as AppRole;
         currentName = String(snapshot.data().displayName ?? snapshot.data().name ?? user.email ?? 'Team member');
         sessionState = 'ready';
+        const pushConversation = new URL(window.location.href).searchParams.get('whatsappConversation');
+        if (pushConversation && canAccessModule(currentRole, 'whatsappInbox')) active = 'whatsappInbox';
         if (!canAccessModule(currentRole, active)) active = 'dashboard';
       }, error => {
         if (!alive) return;
@@ -312,7 +329,7 @@
       stopProfile?.();
       stopAuth();
       window.removeEventListener('wellwith:crm-immediate-bill', handleCrmImmediateBill);
-      
+      stopForegroundPush?.();
     };
   });
 </script>
@@ -341,6 +358,11 @@
         {/if}
       </div>
       <div class="mobile-drawer-scroll">
+        {#if allowedNav.some(item => item.key === 'whatsappInbox') && (!mobileMenuSearch.trim() || 'whatsapp inbox online store'.includes(mobileMenuSearch.trim().toLowerCase()))}
+          <button class:active={active === 'whatsappInbox'} class="mobile-direct-link mobile-whatsapp-link" onclick={() => selectModule('whatsappInbox')}>
+            <span class="mobile-nav-icon" aria-hidden="true">◉</span><span>WhatsApp Inbox</span><span class="mobile-quick-tag">Messages</span>
+          </button>
+        {/if}
         {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'pos') && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase()))) as item}
           <button class:active={active === item.key} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
             <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : '🛒'}</span>
@@ -385,6 +407,14 @@
     </div>
 
     {#if sessionState === 'ready'}
+      {#if allowedNav.some(item => item.key === 'whatsappInbox')}
+        <div class="nav-group nav-standalone-group">
+          <div class="nav-heading">COMMUNICATION</div>
+          <button class:active={active === 'whatsappInbox'} class="nav-item" title="WhatsApp Inbox" data-short="W" onclick={() => selectModule('whatsappInbox')}>
+            <span class="nav-dot"></span><span class="nav-label">WhatsApp Inbox</span>
+          </button>
+        </div>
+      {/if}
       <div class="nav-scroll">
         {#each groups as group}
           {@const groupItems = allowedNav.filter(item => item.group === group)}
@@ -485,10 +515,12 @@
           canViewPurchases={canAccessModule(currentRole, 'purchases') || canAccessModule(currentRole, 'supplierLedger')}
           canViewHr={canAccessModule(currentRole, 'hr')}
           canViewBooks={canAccessModule(currentRole, 'books')}
+          canViewWhatsApp={canAccessModule(currentRole, 'whatsappInbox')}
           showLegacyDashboard={showLegacyDashboard}
           onNavigate={(key: HomeAction) => {
             if (key === 'menu') openMobileMenu();
             else if (key === 'dashboard') { showLegacyDashboard = true; active = 'dashboard'; }
+            else if (key === 'whatsappInbox') selectModule('whatsappInbox');
             else if (key === 'pos' || key === 'sales' || key === 'customers' || key === 'crm' || key === 'inventory' || key === 'products' || key === 'customerLedger' || key === 'reports' || key === 'fulfilment' || key === 'purchases' || key === 'supplierLedger' || key === 'hr' || key === 'books' || key === 'expenses') { selectModule(key); dashboardReturn = true; }
           }}
         />

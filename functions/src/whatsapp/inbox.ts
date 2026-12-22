@@ -39,7 +39,7 @@ function iso(value: any): string {
 export const manageWhatsAppInbox = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   async request => {
-    await requireWhatsAppStaff(request);
+    const staff = await requireWhatsAppStaff(request);
     const db = getFirestore();
     const action = request.data?.action;
     if (action === 'list') {
@@ -96,6 +96,33 @@ export const manageWhatsAppInbox = onCall(
         unreadCount: 0, lastReadAt: FieldValue.serverTimestamp()
       }, { merge: true });
       return { markedRead: true };
+    }
+    if (action === 'pushStatus') {
+      const snapshot = await db.collection('whatsappPushTokens').where('uid', '==', staff.uid).limit(20).get();
+      const enabledCount = snapshot.docs.filter(doc => doc.data().enabled === true).length;
+      return { enabled: enabledCount > 0, deviceCount: enabledCount };
+    }
+    if (action === 'registerPushToken') {
+      const token = clean(request.data?.token, 'a browser push token', 8192);
+      if (token.length < 40) throw new HttpsError('invalid-argument', 'The browser push token is invalid.');
+      const tokenId = digest(token);
+      await db.collection('whatsappPushTokens').doc(tokenId).set({
+        uid: staff.uid, token, enabled: true, updatedAt: FieldValue.serverTimestamp(),
+        createdAt: FieldValue.serverTimestamp(), userAgent: String(request.data?.userAgent ?? '').slice(0, 300)
+      }, { merge: true });
+      return { enabled: true };
+    }
+    if (action === 'unregisterPushToken') {
+      const token = typeof request.data?.token === 'string' ? request.data.token.trim() : '';
+      if (token) {
+        await db.collection('whatsappPushTokens').doc(digest(clean(token, 'a browser push token', 8192))).delete();
+      } else {
+        const snapshot = await db.collection('whatsappPushTokens').where('uid', '==', staff.uid).limit(20).get();
+        const batch = db.batch();
+        snapshot.docs.forEach(doc => batch.delete(doc.ref));
+        await batch.commit();
+      }
+      return { enabled: false };
     }
     throw new HttpsError('invalid-argument', 'Choose a valid WhatsApp inbox action.');
   }
