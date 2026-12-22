@@ -105,6 +105,7 @@ async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: s
       unreadCount: FieldValue.increment(1),
       updatedAt: FieldValue.serverTimestamp(),
       ...(isLatest ? {
+        lastInboundAt: messageAt,
         lastMessageAt: messageAt,
         lastMessagePreview: messagePreview(content),
         lastMessageDirection: 'inbound'
