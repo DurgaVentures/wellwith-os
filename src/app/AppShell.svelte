@@ -358,6 +358,11 @@
         {/if}
       </div>
       <div class="mobile-drawer-scroll">
+        {#if allowedNav.some(item => item.key === 'whatsappInbox') && (!mobileMenuSearch.trim() || 'whatsapp inbox online store'.includes(mobileMenuSearch.trim().toLowerCase()))}
+          <button class:active={active === 'whatsappInbox'} class="mobile-direct-link mobile-whatsapp-link" onclick={() => selectModule('whatsappInbox')}>
+            <span class="mobile-nav-icon" aria-hidden="true">◉</span><span>WhatsApp Inbox</span><span class="mobile-quick-tag">Messages</span>
+          </button>
+        {/if}
         {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'pos') && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase()))) as item}
           <button class:active={active === item.key} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
             <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : '🛒'}</span>
@@ -402,6 +407,14 @@
     </div>
 
     {#if sessionState === 'ready'}
+      {#if allowedNav.some(item => item.key === 'whatsappInbox')}
+        <div class="nav-group nav-standalone-group">
+          <div class="nav-heading">COMMUNICATION</div>
+          <button class:active={active === 'whatsappInbox'} class="nav-item" title="WhatsApp Inbox" data-short="W" onclick={() => selectModule('whatsappInbox')}>
+            <span class="nav-dot"></span><span class="nav-label">WhatsApp Inbox</span>
+          </button>
+        </div>
+      {/if}
       <div class="nav-scroll">
         {#each groups as group}
           {@const groupItems = allowedNav.filter(item => item.group === group)}
