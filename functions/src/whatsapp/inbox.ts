@@ -105,9 +105,9 @@ export const sendWhatsAppMessage = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
   async request => {
     const staff = await requireWhatsAppStaff(request);
-    const to = clean(request.data?.to, 'a recipient mobile number', 20).replace(/\\D/g, '');
+    const to = clean(request.data?.to, 'a recipient mobile number', 20).replace(/\D/g, '');
     const text = clean(request.data?.text, 'a message', 4096);
-    if (!/^\\d{10,15}$/.test(to)) throw new HttpsError('invalid-argument', 'Enter the recipient number with country code, digits only.');
+    if (!/^[0-9]{10,15}$/.test(to)) throw new HttpsError('invalid-argument', 'Enter the recipient number with country code, digits only.');
     const phoneNumberId = PHONE_NUMBER_ID.value();
     const token = ACCESS_TOKEN.value();
     if (!phoneNumberId || !token) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
