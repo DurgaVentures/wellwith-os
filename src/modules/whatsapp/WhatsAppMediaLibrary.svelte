@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { app, functions } from '../../services/firebase/client';
+  import { app, auth, functions } from '../../services/firebase/client';
+  import { getAuth } from 'firebase/auth';
   import { getStorage, ref, uploadBytesResumable } from 'firebase/storage';
   import { httpsCallable } from 'firebase/functions';
 
@@ -39,7 +40,7 @@
     const file = input.files?.[0];
     if (!file || !app || !functions) return;
     const allowed: Record<string, number> = {
-      'image/jpeg': 5 * 1024 * 1024, 'image/png': 5 * 1024 * 1024, 'image/webp': 5 * 1024 * 1024,
+      'image/jpeg': 5 * 1024 * 1024, 'image/png': 5 * 1024 * 1024, 
       'video/mp4': 16 * 1024 * 1024, 'video/3gpp': 16 * 1024 * 1024,
       'application/pdf': 100 * 1024 * 1024, 'application/msword': 100 * 1024 * 1024,
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 100 * 1024 * 1024,
@@ -52,7 +53,9 @@
     if (file.size <= 0 || file.size > max) { error = `File is too large. Maximum for this type is ${formatSize(max)}.`; input.value = ''; return; }
     uploading = true; progress = 0; error = ''; notice = '';
     const safeName = file.name.replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 180);
-    const path = `whatsappMedia/${(await import('firebase/auth')).getAuth(app).currentUser?.uid}/${crypto.randomUUID()}-${safeName}`;
+    const uid = auth?.currentUser?.uid ?? getAuth(app).currentUser?.uid;
+    if (!uid) { error = 'Sign in again before uploading media.'; uploading = false; input.value = ''; return; }
+    const path = `whatsappMedia/${uid}/${crypto.randomUUID()}-${safeName}`;
     try {
       const task = uploadBytesResumable(ref(getStorage(app), path), file, { contentType: file.type, customMetadata: { originalName: safeName } });
       await new Promise<void>((resolve, reject) => {
@@ -92,7 +95,7 @@
       <header><strong>Saved media library</strong><button type="button" class="close" onclick={() => open = false}>Close</button></header>
       <div class="upload-row">
         <select bind:value={category} aria-label="Media category">{#each categories as value}<option value={value}>{value}</option>{/each}</select>
-        <label class="upload-button">＋ Upload & save<input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/3gpp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/plain" onchange={uploadFile} disabled={uploading}/></label>
+        <label class="upload-button">＋ Upload & save<input type="file" accept="image/jpeg,image/png,video/mp4,video/3gpp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/plain" onchange={uploadFile} disabled={uploading}/></label>
       </div>
       {#if uploading}<div class="progress"><span style="width:{progress}%"></span></div><small>Uploading… {progress}%</small>{/if}
       <input class="search" bind:value={search} placeholder="Search saved videos, photos and documents…" />
