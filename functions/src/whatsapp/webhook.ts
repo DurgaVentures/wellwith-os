@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, getFirestore, type DocumentReference } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { defineSecret } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
@@ -119,7 +119,7 @@ async function sendWhatsAppPushNotifications(conversationId: string, sender: str
   const db = getFirestore();
   const snapshot = await db.collection('whatsappPushTokens').where('enabled', '==', true).limit(500).get();
   if (snapshot.empty) return;
-  const eligible: Array<{ ref: FirebaseFirestore.DocumentReference; token: string }> = [];
+  const eligible: Array<{ ref: DocumentReference; token: string }> = [];
   const profiles = await Promise.all(snapshot.docs.map(doc => db.collection('users').doc(String(doc.data().uid ?? '')).get()));
   snapshot.docs.forEach((doc, index) => {
     const profile = profiles[index].data();
