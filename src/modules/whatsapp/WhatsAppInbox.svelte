@@ -48,18 +48,12 @@
     pushBusy = true; pushMessage = ''; error = '';
     try {
       if (pushEnabled) {
-        if (!('Notification' in window) || Notification.permission !== 'granted' || !(await isSupported())) {
-          pushMessage = 'Notifications are enabled on this account. To disable this device, use your browser notification settings.';
-          return;
-        }
-        const registration = await navigator.serviceWorker.ready;
-        const token = await getToken(getMessaging(app), { vapidKey: VAPID_PUBLIC_KEY, serviceWorkerRegistration: registration });
-        if (token) {
-          await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'unregisterPushToken', token });
-          await deleteToken(getMessaging(app));
+        await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'unregisterPushToken' });
+        if ('Notification' in window && Notification.permission === 'granted' && await isSupported()) {
+          try { await deleteToken(getMessaging(app)); } catch { /* Server-side token removal already disables delivery. */ }
         }
         pushEnabled = false;
-        pushMessage = 'WhatsApp notifications disabled for this device.';
+        pushMessage = 'WhatsApp notifications disabled on all your registered devices.';
         return;
       }
       if (!('Notification' in window)) throw new Error('This browser does not support push notifications.');
@@ -141,6 +135,7 @@
     return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
   }
   onMount(() => {
+    let stopForegroundMessages: (() => void) | null = null;
     // The inbox uses authenticated callables; push registration is opt-in per staff device.
     const timer = window.setInterval(() => {
       if (!loading) void loadInbox();
@@ -149,7 +144,7 @@
     void loadPushStatus();
     if (app) {
       void isSupported().then(supported => {
-        if (supported) onMessage(getMessaging(app), payload => {
+        if (supported) stopForegroundMessages = onMessage(getMessaging(app), payload => {
           const sender = payload.notification?.title || 'WhatsApp';
           const preview = payload.notification?.body || 'New customer message received.';
           notice = `${sender}: ${preview}`;
@@ -166,7 +161,7 @@
         window.history.replaceState({}, '', url.toString());
       }
     });
-    return () => window.clearInterval(timer);
+    return () => { window.clearInterval(timer); stopForegroundMessages?.(); };
   });
 </script>
 
