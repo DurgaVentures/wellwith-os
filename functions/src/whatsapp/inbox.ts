@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
 import { defineSecret } from 'firebase-functions/params';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
@@ -101,6 +102,31 @@ export const manageWhatsAppInbox = onCall(
       const snapshot = await db.collection('whatsappPushTokens').where('uid', '==', staff.uid).limit(20).get();
       const enabledCount = snapshot.docs.filter(doc => doc.data().enabled === true).length;
       return { enabled: enabledCount > 0, deviceCount: enabledCount };
+    }
+    if (action === 'testPush') {
+      const snapshot = await db.collection('whatsappPushTokens')
+        .where('uid', '==', staff.uid).where('enabled', '==', true).limit(20).get();
+      const tokens = snapshot.docs.map(doc => ({ ref: doc.ref, token: String(doc.data().token ?? '') }))
+        .filter(item => item.token.length > 40);
+      if (!tokens.length) throw new HttpsError('failed-precondition', 'No enabled push token is registered for this account. Turn alerts off and on again on this device.');
+      const response = await getMessaging().sendEachForMulticast({
+        tokens: tokens.map(item => item.token),
+        notification: { title: 'WELLWITH OS test', body: 'Push notifications are reaching this device.' },
+        data: { type: 'whatsapp_push_test', title: 'WELLWITH OS test', body: 'Push notifications are reaching this device.' },
+        webpush: { notification: { title: 'WELLWITH OS test', body: 'Push notifications are reaching this device.', icon: '/icons/wellwith-icon.svg', badge: '/icons/wellwith-icon.svg', tag: 'wellwith-push-test', renotify: true } }
+      });
+      const errors: string[] = [];
+      const cleanup: Promise<unknown>[] = [];
+      response.responses.forEach((result, index) => {
+        if (!result.success) {
+          errors.push(String(result.error?.code ?? 'messaging/unknown-error'));
+          if (['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(String(result.error?.code ?? ''))) {
+            cleanup.push(tokens[index].ref.delete());
+          }
+        }
+      });
+      await Promise.all(cleanup);
+      return { attempted: tokens.length, successCount: response.successCount, failureCount: response.failureCount, errors: errors.slice(0, 5) };
     }
     if (action === 'registerPushToken') {
       const token = clean(request.data?.token, 'a browser push token', 8192);
