@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
   import { app, functions } from '../../services/firebase/client';
-  import { getMessaging, getToken, deleteToken, isSupported, onMessage } from 'firebase/messaging';
+  import { getMessaging, getToken, deleteToken, isSupported } from 'firebase/messaging';
 
   type Conversation = { id: string; waId: string; customerName: string; lastMessagePreview: string; lastMessageAt: string; unreadCount: number; assignedToName: string };
   type Message = { id: string; direction: string; type: string; content: Record<string, unknown>; status: string; messageAt: string; senderName: string };
@@ -135,22 +135,12 @@
     return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
   }
   onMount(() => {
-    let stopForegroundMessages: (() => void) | null = null;
     // The inbox uses authenticated callables; push registration is opt-in per staff device.
     const timer = window.setInterval(() => {
       if (!loading) void loadInbox();
       if (selected) void refreshSelectedMessages();
     }, 5000);
     void loadPushStatus();
-    if (app) {
-      void isSupported().then(supported => {
-        if (supported) stopForegroundMessages = onMessage(getMessaging(app!), payload => {
-          const sender = payload.notification?.title || 'WhatsApp';
-          const preview = payload.notification?.body || 'New customer message received.';
-          notice = `${sender}: ${preview}`;
-        });
-      }).catch(() => {});
-    }
     const targetConversation = new URL(window.location.href).searchParams.get('whatsappConversation');
     void loadInbox().then(() => {
       if (targetConversation) {
@@ -161,7 +151,7 @@
         window.history.replaceState({}, '', url.toString());
       }
     });
-    return () => { window.clearInterval(timer); stopForegroundMessages?.(); };
+    return () => window.clearInterval(timer);
   });
 </script>
 
