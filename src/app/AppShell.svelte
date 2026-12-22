@@ -295,6 +295,8 @@
         currentRole = role as AppRole;
         currentName = String(snapshot.data().displayName ?? snapshot.data().name ?? user.email ?? 'Team member');
         sessionState = 'ready';
+        const pushConversation = new URL(window.location.href).searchParams.get('whatsappConversation');
+        if (pushConversation && canAccessModule(currentRole, 'whatsappInbox')) active = 'whatsappInbox';
         if (!canAccessModule(currentRole, active)) active = 'dashboard';
       }, error => {
         if (!alive) return;
