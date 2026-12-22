@@ -269,6 +269,11 @@
       posPrefill = detail;
       active = 'pos';
     };
+    const handleModuleNavigation = (event: Event) => {
+      const key = (event as CustomEvent<{key?: ModuleKey}>).detail?.key;
+      if (key && currentRole && canAccessModule(currentRole, key)) selectModule(key);
+    };
+    window.addEventListener('wellwith:navigate-module', handleModuleNavigation);
     window.addEventListener('wellwith:crm-immediate-bill', handleCrmImmediateBill);
     if (!hasConfig || !auth || !db) {
       sessionState = 'unconfigured';
@@ -329,6 +334,7 @@
       alive = false;
       stopProfile?.();
       stopAuth();
+      window.removeEventListener('wellwith:navigate-module', handleModuleNavigation);
       window.removeEventListener('wellwith:crm-immediate-bill', handleCrmImmediateBill);
       stopForegroundPush?.();
     };
