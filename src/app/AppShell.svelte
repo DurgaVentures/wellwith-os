@@ -53,7 +53,8 @@
     settings: () => import('../modules/administration/Settings.svelte'),
     admin: () => import('../modules/administration/SuperAdmin.svelte')
   };
-  import { auth, db, hasConfig } from '../services/firebase/client';
+  import { app, auth, db, hasConfig } from '../services/firebase/client';
+  import { getMessaging, isSupported, onMessage } from 'firebase/messaging';
   import { canAccessModule, getRoleLabel, type AppRole, type ModuleKey } from '../permissions/rbac';
 
   type HomeAction = 'menu' | 'dashboard' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
@@ -243,6 +244,20 @@
   }
 
   onMount(() => {
+    let stopForegroundPush: (() => void) | null = null;
+    if (app) {
+      void isSupported().then(supported => {
+        if (!supported) return;
+        stopForegroundPush = onMessage(getMessaging(app!), payload => {
+          if (payload.data?.type !== 'whatsapp_message' || !('Notification' in window) || Notification.permission !== 'granted') return;
+          const url = payload.data.url || (payload.data.conversationId ? `https://app.wellwithkarnataka.in/?whatsappConversation=${encodeURIComponent(payload.data.conversationId)}` : 'https://app.wellwithkarnataka.in/');
+          void navigator.serviceWorker.ready.then(registration => registration.showNotification(
+            payload.notification?.title || 'New WhatsApp message',
+            { body: payload.notification?.body || 'You received a new WhatsApp message.', icon: '/icons/wellwith-icon.svg', badge: '/icons/wellwith-icon.svg', data: { url } }
+          ));
+        });
+      }).catch(() => {});
+    }
     const handleCrmImmediateBill = (event: Event) => {
       const detail = (event as CustomEvent<CrmBillPrefill>).detail;
       if (!detail) return;
@@ -314,7 +329,7 @@
       stopProfile?.();
       stopAuth();
       window.removeEventListener('wellwith:crm-immediate-bill', handleCrmImmediateBill);
-      
+      stopForegroundPush?.();
     };
   });
 </script>
