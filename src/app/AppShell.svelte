@@ -113,7 +113,7 @@
     { key: 'customers', label: 'Customer CRM', group: 'Sales & Customers' },
     { key: 'customerReorders', label: 'Customer Reorder Queue', group: 'Online Store' },
     { key: 'customerSupport', label: 'Customer Support Tickets', group: 'Online Store' },
-    { key: 'whatsappInbox', label: 'WhatsApp Inbox', group: 'Online Store' },
+    // WhatsApp Inbox is exposed separately under COMMUNICATION.
     { key: 'appOrders', label: 'App Orders', group: 'Online Store' },
     { key: 'customerStoreMembers', label: 'Online Store Members', group: 'Online Store' },
     { key: 'salesRecommendations', label: 'Cross-sell & Up-sell', group: 'Online Store' },
