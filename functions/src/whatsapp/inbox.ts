@@ -97,6 +97,25 @@ export const manageWhatsAppInbox = onCall(
       }, { merge: true });
       return { markedRead: true };
     }
+    if (action === 'pushStatus') {
+      const snapshot = await db.collection('whatsappPushTokens').where('uid', '==', staff.uid).where('enabled', '==', true).limit(20).get();
+      return { enabled: !snapshot.empty, deviceCount: snapshot.size };
+    }
+    if (action === 'registerPushToken') {
+      const token = clean(request.data?.token, 'a browser push token', 8192);
+      if (token.length < 40) throw new HttpsError('invalid-argument', 'The browser push token is invalid.');
+      const tokenId = digest(token);
+      await db.collection('whatsappPushTokens').doc(tokenId).set({
+        uid: staff.uid, token, enabled: true, updatedAt: FieldValue.serverTimestamp(),
+        createdAt: FieldValue.serverTimestamp(), userAgent: String(request.data?.userAgent ?? '').slice(0, 300)
+      }, { merge: true });
+      return { enabled: true };
+    }
+    if (action === 'unregisterPushToken') {
+      const token = clean(request.data?.token, 'a browser push token', 8192);
+      await db.collection('whatsappPushTokens').doc(digest(token)).delete();
+      return { enabled: false };
+    }
     throw new HttpsError('invalid-argument', 'Choose a valid WhatsApp inbox action.');
   }
 );
