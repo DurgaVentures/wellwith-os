@@ -98,8 +98,9 @@ export const manageWhatsAppInbox = onCall(
       return { markedRead: true };
     }
     if (action === 'pushStatus') {
-      const snapshot = await db.collection('whatsappPushTokens').where('uid', '==', staff.uid).where('enabled', '==', true).limit(20).get();
-      return { enabled: !snapshot.empty, deviceCount: snapshot.size };
+      const snapshot = await db.collection('whatsappPushTokens').where('uid', '==', staff.uid).limit(20).get();
+      const enabledCount = snapshot.docs.filter(doc => doc.data().enabled === true).length;
+      return { enabled: enabledCount > 0, deviceCount: enabledCount };
     }
     if (action === 'registerPushToken') {
       const token = clean(request.data?.token, 'a browser push token', 8192);
@@ -112,8 +113,15 @@ export const manageWhatsAppInbox = onCall(
       return { enabled: true };
     }
     if (action === 'unregisterPushToken') {
-      const token = clean(request.data?.token, 'a browser push token', 8192);
-      await db.collection('whatsappPushTokens').doc(digest(token)).delete();
+      const token = typeof request.data?.token === 'string' ? request.data.token.trim() : '';
+      if (token) {
+        await db.collection('whatsappPushTokens').doc(digest(clean(token, 'a browser push token', 8192))).delete();
+      } else {
+        const snapshot = await db.collection('whatsappPushTokens').where('uid', '==', staff.uid).limit(20).get();
+        const batch = db.batch();
+        snapshot.docs.forEach(doc => batch.delete(doc.ref));
+        await batch.commit();
+      }
       return { enabled: false };
     }
     throw new HttpsError('invalid-argument', 'Choose a valid WhatsApp inbox action.');
