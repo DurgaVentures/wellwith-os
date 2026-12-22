@@ -1,6 +1,7 @@
 import { mount } from 'svelte';
 import App from './app/App.svelte';
 import './styles/global.css';
+import './styles/mobile-foundation.css';
 import './styles/crm-design-system.css';
 
 // Register a same-origin service worker using the current GitHub Pages path.
