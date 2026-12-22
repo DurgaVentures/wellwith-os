@@ -230,6 +230,47 @@ export const manageWhatsAppInbox = onCall(
   }
 );
 
+export const sendApprovedWhatsAppTemplate = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
+  async request => {
+    await requireWhatsAppStaff(request);
+    const rawTo = clean(request.data?.to, 'a recipient mobile number', 40);
+    const to = rawTo.replace(/[^0-9]/g, '');
+    const name = clean(request.data?.name, 'an approved template name', 128);
+    const language = clean(request.data?.language ?? 'en', 'a template language', 20);
+    if (!/^[0-9]{10,15}$/.test(to) || !/^[a-z0-9_]+$/.test(name) || !/^[a-zA-Z0-9_-]+$/.test(language)) {
+      throw new HttpsError('invalid-argument', 'Check the recipient, template name and language.');
+    }
+    const token = ACCESS_TOKEN.value();
+    const phoneNumberId = PHONE_NUMBER_ID.value();
+    if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
+    const response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: language } } })
+    });
+    const result = await response.json().catch(() => ({})) as any;
+    if (!response.ok) throw new HttpsError('failed-precondition', String(result?.error?.message ?? 'Approved template could not be sent.'));
+    const wamid = String(result?.messages?.[0]?.id ?? '');
+    if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
+    const db = getFirestore();
+    const conversationId = digest(`${phoneNumberId}:${to}`);
+    const messageId = digest(`${phoneNumberId}:${wamid}`);
+    const conversationRef = db.collection('whatsappConversations').doc(conversationId);
+    const now = Timestamp.now();
+    await db.runTransaction(async tx => {
+      const conversation = await tx.get(conversationRef);
+      tx.create(conversationRef.collection('messages').doc(messageId), {
+        wamid, direction: 'outbound', type: 'template', content: { type: 'template', name, language },
+        status: 'sent', phoneNumberId, waId: to, messageAt: now, createdAt: FieldValue.serverTimestamp()
+      });
+      tx.set(conversationRef, { phoneNumberId, waId: to, unreadCount: conversation.data()?.unreadCount ?? 0,
+        updatedAt: FieldValue.serverTimestamp(), lastMessageAt: now, lastMessagePreview: `[Template] ${name}`,
+        lastMessageDirection: 'outbound' }, { merge: true });
+    });
+    return { sent: true, wamid };
+  }
+);
+
 export const sendWhatsAppMessage = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
   async request => {
@@ -243,6 +284,12 @@ export const sendWhatsAppMessage = onCall(
     const phoneNumberId = PHONE_NUMBER_ID.value();
     const token = ACCESS_TOKEN.value();
     if (!phoneNumberId || !token) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
+    const conversationId = digest(`${phoneNumberId}:${to}`);
+    const conversationSnapshot = await getFirestore().collection('whatsappConversations').doc(conversationId).get();
+    const lastInboundAt = conversationSnapshot.data()?.lastInboundAt as Timestamp | undefined;
+    if (!lastInboundAt || Date.now() - lastInboundAt.toMillis() >= 24 * 60 * 60 * 1000) {
+      throw new HttpsError('failed-precondition', 'The 24-hour customer-service window has expired. Send an approved WhatsApp template instead.');
+    }
     const response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -259,7 +306,6 @@ export const sendWhatsAppMessage = onCall(
     const wamid = String(result?.messages?.[0]?.id ?? '');
     if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
     const db = getFirestore();
-    const conversationId = digest(`${phoneNumberId}:${to}`);
     const messageId = digest(`${phoneNumberId}:${wamid}`);
     const conversationRef = db.collection('whatsappConversations').doc(conversationId);
     const messageRef = conversationRef.collection('messages').doc(messageId);
