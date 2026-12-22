@@ -78,6 +78,30 @@ export const manageWhatsAppInbox = onCall(
         }).reverse()
       };
     }
+    if (action === 'getCustomerContext') {
+      const rawPhone = clean(request.data?.waId, 'a customer mobile number', 40).replace(/[^0-9]/g, '');
+      const normalized = rawPhone.startsWith('91') && rawPhone.length === 12 ? rawPhone.slice(2) : rawPhone;
+      const customerSnap = await db.collection('customers').where('mobileNormalized', '==', normalized).limit(1).get();
+      const customer = customerSnap.docs[0];
+      if (!customer) return { customer: null, orders: [], ledger: { outstanding: 0, customerCredit: 0 } };
+      const customerId = customer.id;
+      const [ordersSnap, salesSnap] = await Promise.all([
+        db.collection('customerStoreOrders').where('customerId', '==', customerId).limit(10).get(),
+        db.collection('sales').where('customerId', '==', customerId).limit(100).get()
+      ]);
+      const orders = ordersSnap.docs.map(doc => {
+        const data = doc.data();
+        return { id: doc.id, invoiceNo: String(data.invoiceNo ?? ''), total: Number(data.total ?? 0),
+          status: String(data.status ?? ''), paymentStatus: String(data.payment?.status ?? ''),
+          createdAt: iso(data.createdAt) };
+      }).sort((a,b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 8);
+      const sales = salesSnap.docs.map(doc => doc.data()).filter(data => String(data.status ?? '').toLowerCase() === 'completed');
+      return { customer: { id: customerId, name: String(customer.data().name ?? ''), mobile: String(customer.data().mobile ?? rawPhone) },
+        orders, ledger: {
+          outstanding: sales.reduce((sum, sale) => sum + Math.max(0, Number(sale.balanceDue ?? 0)), 0),
+          customerCredit: sales.reduce((sum, sale) => sum + Math.max(0, Number(sale.customerCreditBalance ?? 0)), 0)
+        } };
+    }
     if (action === 'listStaff') {
       const snapshot = await db.collection('users').where('status', '==', 'active').get();
       return { staff: snapshot.docs.filter(doc => STAFF_ROLES.has(String(doc.data().role ?? ''))).map(doc => ({
