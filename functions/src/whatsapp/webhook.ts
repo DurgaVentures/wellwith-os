@@ -96,7 +96,9 @@ async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: s
     });
 
     const previousAt = conversation.data()?.lastMessageAt as Timestamp | undefined;
+    const previousInboundAt = conversation.data()?.lastInboundAt as Timestamp | undefined;
     const isLatest = !previousAt || messageAt.toMillis() >= previousAt.toMillis();
+    const isLatestInbound = !previousInboundAt || messageAt.toMillis() >= previousInboundAt.toMillis();
     transaction.set(conversationRef, {
       phoneNumberId,
       displayPhoneNumber,
@@ -104,8 +106,8 @@ async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: s
       ...(contactName ? { customerName: contactName.slice(0, 120) } : {}),
       unreadCount: FieldValue.increment(1),
       updatedAt: FieldValue.serverTimestamp(),
+      ...(isLatestInbound ? { lastInboundAt: messageAt } : {}),
       ...(isLatest ? {
-        lastInboundAt: messageAt,
         lastMessageAt: messageAt,
         lastMessagePreview: messagePreview(content),
         lastMessageDirection: 'inbound'
