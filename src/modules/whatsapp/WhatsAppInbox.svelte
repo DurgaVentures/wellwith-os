@@ -50,7 +50,7 @@
       if (pushEnabled) {
         await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'unregisterPushToken' });
         if ('Notification' in window && Notification.permission === 'granted' && await isSupported()) {
-          try { await deleteToken(getMessaging(app)); } catch { /* Server-side token removal already disables delivery. */ }
+          try { await deleteToken(getMessaging(app!)); } catch { /* Server-side token removal already disables delivery. */ }
         }
         pushEnabled = false;
         pushMessage = 'WhatsApp notifications disabled on all your registered devices.';
@@ -62,7 +62,7 @@
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') throw new Error('Notification permission was not granted. Enable notifications in your browser or device settings.');
       const registration = await navigator.serviceWorker.ready;
-      const token = await getToken(getMessaging(app), { vapidKey: VAPID_PUBLIC_KEY, serviceWorkerRegistration: registration });
+      const token = await getToken(getMessaging(app!), { vapidKey: VAPID_PUBLIC_KEY, serviceWorkerRegistration: registration });
       if (!token) throw new Error('The browser did not provide a push token. Please try again.');
       await httpsCallable(functions, 'manageWhatsAppInbox')({
         action: 'registerPushToken', token, userAgent: navigator.userAgent
@@ -144,7 +144,7 @@
     void loadPushStatus();
     if (app) {
       void isSupported().then(supported => {
-        if (supported) stopForegroundMessages = onMessage(getMessaging(app), payload => {
+        if (supported) stopForegroundMessages = onMessage(getMessaging(app!), payload => {
           const sender = payload.notification?.title || 'WhatsApp';
           const preview = payload.notification?.body || 'New customer message received.';
           notice = `${sender}: ${preview}`;
