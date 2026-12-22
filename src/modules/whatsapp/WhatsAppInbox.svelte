@@ -2,10 +2,13 @@
   import { onMount } from 'svelte';
   import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
   import { httpsCallable } from 'firebase/functions';
-  import { app, functions } from '../../services/firebase/client';
+  import { app, auth, functions } from '../../services/firebase/client';
   import { getMessaging, getToken, deleteToken, isSupported } from 'firebase/messaging';
 
-  type Conversation = { id: string; waId: string; customerName: string; lastMessagePreview: string; lastMessageAt: string; unreadCount: number; assignedToName: string };
+  type Conversation = { id: string; waId: string; customerName: string; lastMessagePreview: string; lastMessageAt: string; lastInboundAt?: string; unreadCount: number; assignedToName: string; assignedToUid?: string; archived?: boolean; status?: string; tags?: string[] };
+  type InternalNote = { id: string; text: string; authorUid: string; authorName: string; createdAt: string; editedAt?: string };
+  type StaffMember = { uid: string; name: string; role: string };
+  type CustomerContext = { customer: {id:string;name:string;mobile:string}|null; orders: {id:string;invoiceNo:string;total:number;status:string;paymentStatus:string;createdAt:string}[]; ledger: {outstanding:number;customerCredit:number} };
   type Message = { id: string; direction: string; type: string; content: Record<string, unknown>; status: string; messageAt: string; senderName: string };
   let conversations: Conversation[] = $state([]);
   let messages: Message[] = $state([]);
@@ -20,13 +23,28 @@
   let pushBusy = $state(false);
   let pushTestBusy = $state(false);
   let pushMessage = $state('');
+  let notes = $state<InternalNote[]>([]);
+  let noteDraft = $state('');
+  let staffMembers = $state<StaffMember[]>([]);
+  let currentUid = $state('');
+  let currentRole = $state('');
+  let selectedTags = $state<string[]>([]);
+  let customerContext = $state<CustomerContext | null>(null);
+  let quickReplies = $state([{trigger:'/delivery',text:'Delivery within Karnataka generally takes 5–7 working days. Bengaluru and Mysuru orders usually arrive within 2 days.'},{trigger:'/tracking',text:'Please share your order number. We will check the latest dispatch and tracking status for you.'},{trigger:'/timings',text:'Our store timings are 8:00 AM to 10:00 PM. Sunday is a weekly holiday.'}]);
+  const matchingReplies = $derived(draft.startsWith('/') ? quickReplies.filter(reply => reply.trigger.startsWith(draft.split(' ')[0].toLowerCase())) : []);
+  let now = $state(Date.now());
+  let showArchived = $state(false);
+  let conversationFilter = $state('all');
   const VAPID_PUBLIC_KEY = 'BIAfFO_B8vRSqN310rzMW9Kmle5QU_PkiCINY_obfmNrqb0MWQBdKYHOvaqhK7SabpvGf6xVFmHGeXRpSlsswHU';
   let searchTerm = $state('');
-  let conversationFilter = $state('all');
   const filteredConversations = $derived(conversations.filter(item => {
     const q = searchTerm.trim().toLowerCase();
     const matches = !q || [item.customerName, item.waId, item.lastMessagePreview].some(value => String(value ?? '').toLowerCase().includes(q));
-    return matches && (conversationFilter === 'all' || item.unreadCount > 0);
+    const mine = item.assignedToUid === currentUid;
+    const inboundAt = item.lastInboundAt ? new Date(item.lastInboundAt).getTime() : 0;
+    const expiring = inboundAt > 0 && inboundAt > now - 24 * 60 * 60 * 1000 && inboundAt < now - 20 * 60 * 60 * 1000;
+    const filterMatch = conversationFilter === 'all' || (conversationFilter === 'unread' && item.unreadCount > 0) || (conversationFilter === 'mine' && mine) || (conversationFilter === 'unassigned' && !item.assignedToUid) || (conversationFilter === 'expiring' && expiring);
+    return matches && filterMatch && (showArchived || !item.archived);
   }));
   function readableError(e: unknown, fallback: string) {
     const message = e instanceof Error ? e.message : fallback;
@@ -109,9 +127,86 @@
     } catch (e) { error = readableError(e, 'Unable to load WhatsApp inbox.'); }
     finally { loading = false; }
   }
+  async function loadStaff() {
+    if (!functions) return;
+    try {
+      const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'listStaff' });
+      staffMembers = ((result.data as any).staff ?? []) as StaffMember[];
+    } catch (e) { console.warn('WhatsApp staff list unavailable:', e); }
+  }
+  async function loadCustomerContext(waId: string) {
+    if (!functions) return;
+    try { const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'getCustomerContext', waId }); customerContext = result.data as CustomerContext; }
+    catch (e) { console.warn('WhatsApp customer context unavailable:', e); customerContext = null; }
+  }
+  function insertQuickReply(text: string) { draft = text; }
+  async function sendTemplate() {
+    if (!functions || !selected) return;
+    const name = window.prompt('Enter the approved WhatsApp template name:');
+    if (!name) return;
+    sending = true; error = ''; notice = '';
+    try { await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: selected.waId, name, language: 'en' }); notice = 'Approved template submitted.'; await openConversation(selected); }
+    catch (e) { error = readableError(e, 'Template could not be be sent.'); }
+    finally { sending = false; }
+  }
+  async function loadNotes(conversationId: string) {
+    if (!functions) return;
+    try {
+      const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'listInternalNotes', conversationId });
+      notes = ((result.data as any).notes ?? []) as InternalNote[];
+    } catch (e) { error = readableError(e, 'Unable to load internal notes.'); }
+  }
+  async function saveNote() {
+    if (!functions || !selected || !noteDraft.trim()) return;
+    try {
+      await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'saveInternalNote', conversationId: selected.id, text: noteDraft.trim() });
+      noteDraft = ''; await loadNotes(selected.id);
+    } catch (e) { error = readableError(e, 'Unable to save internal note.'); }
+  }
+  async function assignConversation(uid: string) {
+    if (!functions || !selected) return;
+    try {
+      await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'assign', conversationId: selected.id, assigneeUid: uid });
+      await loadInbox();
+    } catch (e) { error = readableError(e, 'Unable to assign conversation.'); }
+  }
+  async function saveTags() {
+    if (!functions || !selected) return;
+    try { await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'updateTags', conversationId: selected.id, tags: selectedTags }); await loadInbox(); }
+    catch (e) { error = readableError(e, 'Unable to update tags.'); }
+  }
+  async function setConversationStatus(status: string) {
+    if (!functions || !selected) return;
+    try {
+      await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'updateStatus', conversationId: selected.id, status });
+      await loadInbox();
+    } catch (e) { error = readableError(e, 'Unable to update status.'); }
+  }
+  async function toggleArchive(item: Conversation) {
+    if (!functions) return;
+    try {
+      await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'archive', conversationId: item.id, archived: !item.archived });
+      await loadInbox();
+      if (selected?.id === item.id && !item.archived) { selected = null; messages = []; notes = []; }
+    } catch (e) { error = readableError(e, 'Unable to archive conversation.'); }
+  }
+  function windowRemaining(item: Conversation | null) {
+    const stamp = item?.lastInboundAt ? new Date(item.lastInboundAt).getTime() : 0;
+    return stamp ? Math.max(0, stamp + 24 * 60 * 60 * 1000 - now) : 0;
+  }
+  function relativeTime(value: string) {
+    const stamp = new Date(value).getTime();
+    if (!stamp) return '';
+    const minutes = Math.max(0, Math.floor((now - stamp) / 60000));
+    if (minutes < 1) return 'Just now';
+    if (minutes < 60) return minutes + 'm ago';
+    if (minutes < 1440) return Math.floor(minutes / 60) + 'h ago';
+    if (minutes < 2880) return 'Yesterday';
+    return new Date(stamp).toLocaleDateString(undefined, { day: '2-digit', month: 'short' });
+  }
   async function openConversation(item: Conversation) {
     if (!functions) return;
-    selected = item; notice = ''; error = '';
+    selected = item; notice = ''; error = ''; notes = []; selectedTags = item.tags ?? []; void loadNotes(item.id); void loadCustomerContext(item.waId);
     try {
       const call = httpsCallable(functions, 'manageWhatsAppInbox');
       const result = await call({ action: 'messages', conversationId: item.id, limit: 100 });
@@ -154,6 +249,10 @@
     return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
   }
   onMount(() => {
+    currentUid = auth?.currentUser?.uid ?? '';
+    void auth?.currentUser?.getIdTokenResult().then(token => { currentRole = String(token.claims.role ?? ''); }).catch(() => {});
+    const clock = window.setInterval(() => { now = Date.now(); }, 30000);
+    void loadStaff();
     // The inbox uses authenticated callables; push registration is opt-in per staff device.
     const timer = window.setInterval(() => {
       if (!loading) void loadInbox();
@@ -170,7 +269,7 @@
         window.history.replaceState({}, '', url.toString());
       }
     });
-    return () => window.clearInterval(timer);
+    return () => { window.clearInterval(timer); window.clearInterval(clock); };
   });
 </script>
 
@@ -180,7 +279,7 @@
     <div><p class="eyebrow">CUSTOMER COMMUNICATION</p><h1>WhatsApp Inbox</h1><p class="sub">Shared Cloud API conversations for authorised WELLWITH staff.</p></div>
     <div class="header-actions">
       <button class="notification-toggle" onclick={togglePushNotifications} disabled={pushBusy}>{pushBusy ? 'Please wait…' : pushEnabled ? '🔔 Notifications on' : '🔕 Enable alerts'}</button>
-      {#if pushEnabled}<button class="refresh" onclick={sendTestNotification} disabled={pushTestBusy}>{pushTestBusy ? 'Sending test…' : 'Send test notification'}</button>{/if}
+      {#if currentRole === 'super_admin'}<details class="dev-menu"><summary>Settings</summary><button class="refresh" onclick={sendTestNotification} disabled={pushTestBusy}>{pushTestBusy ? 'Sending test…' : 'Send test notification'}</button></details>{/if}
       <button class="refresh" onclick={loadInbox} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
     </div>
   </header>
@@ -192,7 +291,7 @@
       <div class="list-title"><strong>Conversations</strong><span>{filteredConversations.length} / {conversations.length}</span></div>
       <div class="list-tools">
         <input class="conversation-search" type="search" bind:value={searchTerm} placeholder="Search name or number…" aria-label="Search conversations" />
-        <div class="filter-tabs"><button class:active={conversationFilter === 'all'} onclick={() => conversationFilter = 'all'}>All</button><button class:active={conversationFilter === 'unread'} onclick={() => conversationFilter = 'unread'}>Unread</button></div>
+        <div class="filter-tabs">{#each [{id:'all',label:'All'},{id:'unread',label:'Unread'},{id:'mine',label:'Mine'},{id:'unassigned',label:'Unassigned'},{id:'expiring',label:'Expiring Soon'}] as filter}<button class:active={conversationFilter === filter.id} onclick={() => conversationFilter = filter.id}>{filter.label}</button>{/each}<button class:active={showArchived} onclick={() => showArchived = !showArchived}>Archived</button></div>
       </div>
       {#if loading && !conversations.length}<p class="empty">Loading conversations…</p>
       {:else if !conversations.length}<p class="empty">No WhatsApp conversations yet. Incoming messages will appear here.</p>
@@ -201,8 +300,8 @@
         {#each filteredConversations as item (item.id)}
           <button class:chosen={selected?.id === item.id} class="conversation" onclick={() => openConversation(item)}>
             <span class="avatar">{(item.customerName || item.waId || '?').slice(0,1).toUpperCase()}</span>
-            <span class="conversation-copy"><strong>{item.customerName || item.waId}</strong><small>{item.lastMessagePreview || 'No messages'}</small><small>{time(item.lastMessageAt)}</small></span>
-            {#if item.unreadCount}<span class="unread">{item.unreadCount}</span>{/if}
+            <span class="conversation-copy"><strong>{item.customerName || item.waId}</strong><small>{item.lastMessagePreview || 'No messages'}</small><small>{relativeTime(item.lastMessageAt)}</small></span>
+            {#if item.unreadCount}<span class="unread">{item.unreadCount}</span>{/if}<span class="row-archive" role="button" tabindex="0" onclick={(event) => { event.stopPropagation(); void toggleArchive(item); }} onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.stopPropagation(); void toggleArchive(item); } }} aria-label={item.archived ? 'Unarchive conversation' : 'Archive conversation'}>{item.archived ? '↩' : '⌑'}</span>
           </button>
         {/each}
         {/if}
@@ -212,26 +311,29 @@
       {#if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head"><button class="mobile-back" type="button" onclick={() => { selected = null; messages = []; }} aria-label="Back to conversations">← <span>Chats</span></button><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><span>{selected.assignedToName ? 'Assigned: '+selected.assignedToName : 'Unassigned'}</span></div>
+        <div class="thread-head"><button class="mobile-back" type="button" onclick={() => { selected = null; messages = []; }} aria-label="Back to conversations">← <span>Chats</span></button><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
         <div class="messages">
-          {#each messages as message (message.id)}
-            <div class="bubble-row" class:outbound={message.direction === 'outbound'}>
-              <article class="bubble"><p>{String(message.content.text ?? message.content.caption ?? (message.type + ' message'))}</p><small>{time(message.messageAt)} · {message.status}</small></article>
+          {#each messages as message, index (message.id)}
+            {#if index === 0 || new Date(message.messageAt).toDateString() !== new Date(messages[index - 1].messageAt).toDateString()}<div class="date-divider"><span>{new Date(message.messageAt).toDateString() === new Date().toDateString() ? 'Today' : new Date(message.messageAt).toDateString() === new Date(Date.now()-86400000).toDateString() ? 'Yesterday' : new Date(message.messageAt).toLocaleDateString(undefined,{day:'2-digit',month:'short',year:'numeric'})}</span></div>{/if}
+            <div class="bubble-row" class:outbound={message.direction === 'outbound'} class:grouped={index > 0 && messages[index-1].direction === message.direction && new Date(message.messageAt).toDateString() === new Date(messages[index-1].messageAt).toDateString()}>
+              <article class="bubble"><p>{String(message.content.text ?? message.content.caption ?? (message.type + ' message'))}</p><small>{new Date(message.messageAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})} · {message.direction === 'outbound' ? (message.status === 'read' ? '✓✓' : message.status === 'delivered' ? '✓✓' : message.status === 'failed' ? '⚠ Retry' : '✓') : ''}</small></article>
             </div>
           {/each}
           {#if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
         </div>
+        <section class="team-notes"><header><strong>Internal team notes</strong><small>Visible to authorized WhatsApp staff · private from customers</small></header><div class="note-list">{#each notes as note (note.id)}<article class="internal-note"><p>{note.text}</p><small>{note.authorName} · {relativeTime(note.createdAt)}{note.editedAt ? ' · edited' : ''}</small></article>{/each}</div><form class="note-composer" onsubmit={(event) => { event.preventDefault(); void saveNote(); }}><input bind:value={noteDraft} maxlength="4000" placeholder="Leave handoff context for the team…"/><button type="submit" disabled={!noteDraft.trim()}>Add note</button></form></section>
         <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
-          <WhatsAppMediaLibrary recipient={selected.waId} onSent={() => { void refreshSelectedMessages(); void loadInbox(); }} />
-          <input bind:value={draft} maxlength="4096" placeholder="Write a WhatsApp message…" />
-          <button type="submit" disabled={sending || !draft.trim()}>{sending ? 'Sending…' : 'Send'}</button>
+          <WhatsAppMediaLibrary recipient={selected.waId} disabled={windowRemaining(selected) === 0} onSent={() => { void refreshSelectedMessages(); void loadInbox(); }} />
+          <button type="button" class="template-secondary" onclick={sendTemplate} disabled={sending}>＋ Template</button>
+          {#if windowRemaining(selected) > 0}<div class="draft-wrap"><input bind:value={draft} maxlength="4096" placeholder="Write a message… Type / for quick replies" />{#if matchingReplies.length}<div class="quick-replies">{#each matchingReplies as reply}<button type="button" onclick={() => insertQuickReply(reply.text)}><strong>{reply.trigger}</strong><small>{reply.text}</small></button>{/each}</div>{/if}</div><button type="submit" disabled={sending || !draft.trim()}>{sending ? 'Sending…' : 'Send'}</button>{:else}<button type="button" class="template-action" onclick={sendTemplate} disabled={sending}>Send Approved Template</button>{/if}
         </form>
       {/if}
     </main>
+    {#if selected}<aside class="context-pane"><header><strong>Customer context</strong></header><section><strong>Conversation status</strong><select value={selected.status ?? 'open'} onchange={(event) => void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option></select></section><section><strong>Tags</strong>{#each ['Reorder Due','VIP','Support'] as tag}<label class="tag-option"><input type="checkbox" checked={selectedTags.includes(tag)} onchange={(event) => { selectedTags = event.currentTarget.checked ? [...selectedTags, tag] : selectedTags.filter(value => value !== tag); void saveTags(); }}/>{tag}</label>{/each}</section><section><strong>Orders & ledger</strong>{#if customerContext?.customer}<b>{customerContext.customer.name}</b><small>{customerContext.orders.length} recent App Orders</small>{#each customerContext.orders.slice(0,4) as order}<div class="context-order"><b>{order.invoiceNo || order.id.slice(0,8)}</b><small>₹{order.total.toLocaleString('en-IN')} · {order.paymentStatus || order.status}</small></div>{/each}<small>Outstanding: ₹{customerContext.ledger.outstanding.toLocaleString('en-IN')}<br/>Customer credit: ₹{customerContext.ledger.customerCredit.toLocaleString('en-IN')}</small>{:else}<small>No matching customer record found.</small>{/if}<button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}}))}>Open App Orders ↗</button><button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'customerLedger'}}))}>Customer Ledger ↗</button></section></aside>{/if}
   </div>
-  <p class="footnote">Free-form replies are subject to WhatsApp's customer-service window. Outside that window, use an approved message template. Saved media and direct attachments are available through the media library. Free-form and media replies are subject to WhatsApp messaging rules.</p>
+
 </section>
 
 <style>
-  .wa-page{padding:clamp(16px,3vw,30px);color:var(--text,#17211b);min-height:100%;box-sizing:border-box;}.wa-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.header-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}.notification-toggle{border:1px solid #d9e5d8;border-radius:9px;background:#f4f8f2;color:#315238;padding:10px 12px;font-weight:650;font-size:12px;cursor:pointer}.notification-toggle:disabled{opacity:.6;cursor:wait}.eyebrow{font-size:11px;letter-spacing:.12em;color:#687b65;font-weight:700;margin:0 0 6px}.wa-header h1{font-size:26px;margin:0}.sub{color:#718071;margin:6px 0 0;font-size:13px}.refresh,.composer button{border:0;border-radius:9px;background:#344b35;color:white;padding:10px 16px;font-weight:650;cursor:pointer}.workspace{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);height:calc(100dvh - 220px);min-height:500px;max-height:900px;border:1px solid #dfe6dd;border-radius:14px;overflow:hidden;background:#fff}.conversation-list{border-right:1px solid #e3e9e1;overflow:auto}.list-title,.thread-head{padding:15px 17px;border-bottom:1px solid #e8ede7;display:flex;justify-content:space-between;align-items:center}.list-title span{color:#728071;font-size:12px}.list-tools{padding:11px 12px;border-bottom:1px solid #edf0eb;display:grid;gap:9px}.conversation-search{width:100%;box-sizing:border-box;border:1px solid #dfe6dd;border-radius:9px;padding:10px 11px;font:inherit;font-size:12px}.filter-tabs{display:flex;gap:6px}.filter-tabs button{border:1px solid #e2e8df;background:#fff;color:#687667;border-radius:20px;padding:5px 11px;font-size:11px;cursor:pointer}.filter-tabs button.active{background:#eaf2e7;border-color:#d3e2cf;color:#315238;font-weight:700}.conversation{width:100%;display:flex;align-items:center;gap:11px;text-align:left;padding:13px;border:0;border-bottom:1px solid #f0f2ef;background:white;cursor:pointer;color:inherit}.conversation.chosen{background:#f0f5ed}.avatar{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:#e6eddf;color:#344b35;font-weight:700;flex:none}.conversation-copy{display:grid;gap:4px;min-width:0;flex:1}.conversation-copy strong,.thread-head strong{font-size:13px}.conversation-copy small,.thread-head small{font-size:11px;color:#778276;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.unread{background:#3e6844;color:white;border-radius:20px;padding:2px 7px;font-size:11px}.thread{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}.thread-head{align-items:center}.thread-head div{display:grid;gap:4px}.thread-head>span{font-size:11px;color:#758171}.messages{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:22px;background:#f6f8f4}.bubble-row{display:flex;margin:8px 0}.bubble-row.outbound{justify-content:flex-end}.bubble{max-width:min(78%,520px);background:white;border:1px solid #e3e9e1;border-radius:12px 12px 12px 3px;padding:10px 12px;box-shadow:0 1px 2px #1a2a1a0a}.outbound .bubble{background:#e8f3e5;border-color:#d9e9d5;border-radius:12px 12px 3px 12px}.bubble p{margin:0 0 7px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble small{font-size:10px;color:#758171}.composer{display:flex;flex:0 0 auto;gap:9px;padding:14px;border-top:1px solid #e5eae3;background:#fff;position:sticky;bottom:0;z-index:2}.composer input{min-width:0;flex:1;border:1px solid #d9e1d6;border-radius:9px;padding:11px 12px;font:inherit}.composer button:disabled,.refresh:disabled{opacity:.55;cursor:default}.empty{padding:18px;color:#788477;font-size:13px}.empty-thread{margin:auto;text-align:center;color:#718071}.empty-thread span{font-size:30px}.empty-thread strong{display:block;color:#26382a;margin-top:10px}.empty-thread p{font-size:13px}.alert{padding:10px 13px;border-radius:9px;margin:10px 0;font-size:13px}.error{background:#fff0ed;color:#9b3024}.success{background:#edf7eb;color:#315f35}.footnote{font-size:11px;color:#7b8678;margin-top:12px}@media(max-width:760px){:global(.page-content:has(.wa-page)){min-height:0!important;height:auto!important;flex:1 1 0!important;display:flex!important;flex-direction:column!important;overflow:hidden!important;overscroll-behavior:none!important;padding:6px 10px 0!important}.wa-page{height:100%;min-height:0;max-height:100%;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none;padding:0}.wa-header{flex:0 0 auto;display:flex;flex-direction:column;align-items:stretch;gap:5px;margin:0 0 6px}.wa-header>div:first-child{min-width:0}.eyebrow{display:none}.wa-header h1{font-size:16px;line-height:1.15;white-space:nowrap}.sub{display:none}.header-actions{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:4px}.header-actions button{font-size:9px;padding:5px 7px;border-radius:7px;white-space:nowrap}.alert{flex:0 0 auto;max-height:34px;overflow:auto;padding:5px 8px;margin:3px 0;font-size:10px;line-height:1.2}.workspace{display:flex;flex:1 1 0;flex-direction:column;width:100%;min-height:0;height:auto;max-height:none;box-sizing:border-box;overflow:hidden}.conversation-list{height:100%;max-height:none;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border:0}.workspace.mobile-thread-open .conversation-list{display:none}.thread{display:none;flex:1 1 0;min-height:0;height:auto;overflow:hidden}.workspace.mobile-thread-open .thread{display:flex}.thread-head{flex:0 0 auto;gap:8px;padding:10px 12px}.mobile-back{display:inline-flex;align-items:center;gap:4px;flex:none;border:0;background:#edf3e9;color:#344b35;border-radius:8px;padding:8px 10px;font:inherit;font-size:12px;font-weight:700}.thread-head>span{font-size:10px}.messages{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:12px}.composer{display:flex!important;position:fixed!important;left:10px;right:10px;bottom:calc(88px + env(safe-area-inset-bottom))!important;box-sizing:border-box;width:auto;min-height:58px;gap:7px;padding:8px 9px;border:1px solid #dfe6dd;border-radius:12px;background:#fff;z-index:1000;box-shadow:0 3px 18px #1a2a1a24}.composer input{display:block;min-width:0;flex:1 1 auto;font-size:16px;padding:10px 11px}.composer button{display:block;flex:0 0 auto;padding:10px 14px}.messages{padding-bottom:82px}.footnote{display:none}}@media(min-width:761px){.mobile-back{display:none}}
+  .wa-page{padding:clamp(16px,3vw,30px);color:var(--text,#17211b);min-height:100%;box-sizing:border-box;}.wa-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.header-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}.notification-toggle{border:1px solid #d9e5d8;border-radius:9px;background:#f4f8f2;color:#315238;padding:10px 12px;font-weight:650;font-size:12px;cursor:pointer}.notification-toggle:disabled{opacity:.6;cursor:wait}.dev-menu{position:relative;font-size:12px}.dev-menu summary{cursor:pointer;border:1px solid #d9e5d8;border-radius:9px;padding:10px 12px}.dev-menu .refresh{position:absolute;right:0;top:100%;z-index:20;white-space:nowrap}.row-archive{font-size:14px;color:#7b8678;padding:4px}.window-expired{color:#b42318!important;font-weight:700}.team-notes{flex:0 0 auto;max-height:180px;overflow:auto;border-top:1px solid #e7e4d6;background:#fff9df;padding:9px 13px}.team-notes header{display:flex;justify-content:space-between;gap:8px;font-size:12px}.team-notes header small,.internal-note small{font-size:10px;color:#80744f}.note-list{display:grid;gap:5px;margin:7px 0}.internal-note{background:#fffdf2;border:1px solid #eee4b8;border-radius:7px;padding:6px 8px}.internal-note p{margin:0 0 3px;font-size:12px;white-space:pre-wrap}.note-composer{display:flex;gap:6px}.note-composer input{min-width:0;flex:1;border:1px solid #e7dfbd;border-radius:7px;padding:7px;font:inherit;font-size:12px}.note-composer button{border:0;border-radius:7px;background:#6c633d;color:white;padding:7px 10px;font-size:11px}.template-action{background:#315d38!important}.eyebrow{font-size:11px;letter-spacing:.12em;color:#687b65;font-weight:700;margin:0 0 6px}.wa-header h1{font-size:26px;margin:0}.sub{color:#718071;margin:6px 0 0;font-size:13px}.refresh,.composer button{border:0;border-radius:9px;background:#344b35;color:white;padding:10px 16px;font-weight:650;cursor:pointer}.workspace{display:grid;grid-template-columns:minmax(240px,300px) minmax(0,1fr) 260px;height:calc(100dvh - 220px);min-height:500px;max-height:900px;border:1px solid #dfe6dd;border-radius:14px;overflow:hidden;background:#fff}.conversation-list{border-right:1px solid #e3e9e1;overflow:auto}.context-pane{border-left:1px solid #e3e9e1;background:#fbfcfa;padding:13px;overflow:auto;display:grid;align-content:start;gap:14px}.context-pane header{font-size:13px}.context-pane section{display:grid;gap:7px;font-size:12px}.context-pane select{border:1px solid #dfe6dd;border-radius:7px;padding:8px;background:white}.context-pane button{border:1px solid #dfe6dd;border-radius:7px;padding:7px;background:white;text-align:left;font-size:11px;color:#344b35}.context-pane small{font-size:10px;color:#748071}.tag-option{display:flex;gap:7px;align-items:center;font-size:11px}.list-title,.thread-head{padding:15px 17px;border-bottom:1px solid #e8ede7;display:flex;justify-content:space-between;align-items:center}.list-title span{color:#728071;font-size:12px}.list-tools{padding:11px 12px;border-bottom:1px solid #edf0eb;display:grid;gap:9px}.conversation-search{width:100%;box-sizing:border-box;border:1px solid #dfe6dd;border-radius:9px;padding:10px 11px;font:inherit;font-size:12px}.filter-tabs{display:flex;gap:6px}.filter-tabs button{border:1px solid #e2e8df;background:#fff;color:#687667;border-radius:20px;padding:5px 11px;font-size:11px;cursor:pointer}.filter-tabs button.active{background:#eaf2e7;border-color:#d3e2cf;color:#315238;font-weight:700}.conversation{width:100%;display:flex;align-items:center;gap:11px;text-align:left;padding:13px;border:0;border-bottom:1px solid #f0f2ef;background:white;cursor:pointer;color:inherit}.conversation.chosen{background:#f0f5ed}.avatar{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:#e6eddf;color:#344b35;font-weight:700;flex:none}.conversation-copy{display:grid;gap:4px;min-width:0;flex:1}.conversation-copy strong,.thread-head strong{font-size:13px}.conversation-copy small,.thread-head small{font-size:11px;color:#778276;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.unread{background:#3e6844;color:white;border-radius:20px;padding:2px 7px;font-size:11px}.thread{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}.thread-head{align-items:center}.thread-head div{display:grid;gap:4px}.thread-head>span{font-size:11px;color:#758171}.messages{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:22px;background:#f6f8f4}.date-divider{display:flex;align-items:center;justify-content:center;margin:14px 0;color:#788477;font-size:10px}.date-divider span{background:#e9eee6;border-radius:12px;padding:4px 10px}.bubble-row{display:flex;margin:4px 0}.bubble-row.grouped{margin-top:1px}.bubble{padding:7px 10px}.bubble p{margin-bottom:4px}.draft-wrap{position:relative;display:flex;flex:1;min-width:0}.draft-wrap input{width:100%}.quick-replies{position:absolute;bottom:calc(100% + 8px);left:0;right:0;background:white;border:1px solid #dfe6dd;border-radius:9px;box-shadow:0 8px 22px #17211b20;padding:5px;z-index:30;display:grid}.quick-replies button{background:white;color:#26382a;border:0;text-align:left;padding:7px;display:grid;gap:3px}.quick-replies small{font-size:10px;color:#748071}.template-secondary{white-space:nowrap;border:1px solid #d9e1d6;background:#f7faf5;color:#344b35;border-radius:9px;padding:9px 10px;font-size:11px}.context-order{display:grid;gap:2px;border-bottom:1px solid #e8ede7;padding:4px 0}.context-order b{font-size:11px}.bubble-row.outbound{justify-content:flex-end}.bubble{max-width:min(78%,520px);background:white;border:1px solid #e3e9e1;border-radius:12px 12px 12px 3px;padding:10px 12px;box-shadow:0 1px 2px #1a2a1a0a}.outbound .bubble{background:#e8f3e5;border-color:#d9e9d5;border-radius:12px 12px 3px 12px}.bubble p{margin:0 0 7px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble small{font-size:10px;color:#758171}.composer{display:flex;flex:0 0 auto;gap:9px;padding:14px;border-top:1px solid #e5eae3;background:#fff;position:sticky;bottom:0;z-index:2}.composer input{min-width:0;flex:1;border:1px solid #d9e1d6;border-radius:9px;padding:11px 12px;font:inherit}.composer button:disabled,.refresh:disabled{opacity:.55;cursor:default}.empty{padding:18px;color:#788477;font-size:13px}.empty-thread{margin:auto;text-align:center;color:#718071}.empty-thread span{font-size:30px}.empty-thread strong{display:block;color:#26382a;margin-top:10px}.empty-thread p{font-size:13px}.alert{padding:10px 13px;border-radius:9px;margin:10px 0;font-size:13px}.error{background:#fff0ed;color:#9b3024}.success{background:#edf7eb;color:#315f35}.footnote{font-size:11px;color:#7b8678;margin-top:12px}@media(max-width:760px){:global(.page-content:has(.wa-page)){min-height:0!important;height:auto!important;flex:1 1 0!important;display:flex!important;flex-direction:column!important;overflow:hidden!important;overscroll-behavior:none!important;padding:6px 10px 0!important}.wa-page{height:100%;min-height:0;max-height:100%;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none;padding:0}.wa-header{flex:0 0 auto;display:flex;flex-direction:column;align-items:stretch;gap:5px;margin:0 0 6px}.wa-header>div:first-child{min-width:0}.eyebrow{display:none}.wa-header h1{font-size:16px;line-height:1.15;white-space:nowrap}.sub{display:none}.header-actions{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:4px}.header-actions button{font-size:9px;padding:5px 7px;border-radius:7px;white-space:nowrap}.alert{flex:0 0 auto;max-height:34px;overflow:auto;padding:5px 8px;margin:3px 0;font-size:10px;line-height:1.2}.workspace{display:flex;flex:1 1 0;flex-direction:column;width:100%;min-height:0;height:auto;max-height:none;box-sizing:border-box;overflow:hidden}.conversation-list{height:100%;max-height:none;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border:0}.workspace.mobile-thread-open .conversation-list{display:none}.thread{display:none;flex:1 1 0;min-height:0;height:auto;overflow:hidden}.context-pane{display:none}.workspace.mobile-thread-open .thread{display:flex}.workspace.mobile-thread-open .context-pane{display:none}.thread-head{flex:0 0 auto;gap:8px;padding:10px 12px}.mobile-back{display:inline-flex;align-items:center;gap:4px;flex:none;border:0;background:#edf3e9;color:#344b35;border-radius:8px;padding:8px 10px;font:inherit;font-size:12px;font-weight:700}.thread-head>span{font-size:10px}.messages{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:12px}.composer{display:flex!important;position:fixed!important;left:10px;right:10px;bottom:calc(88px + env(safe-area-inset-bottom))!important;box-sizing:border-box;width:auto;min-height:58px;gap:7px;padding:8px 9px;border:1px solid #dfe6dd;border-radius:12px;background:#fff;z-index:1000;box-shadow:0 3px 18px #1a2a1a24}.composer input{display:block;min-width:0;flex:1 1 auto;font-size:16px;padding:10px 11px}.composer button{display:block;flex:0 0 auto;padding:10px 14px}.messages{padding-bottom:82px}.footnote{display:none}}@media(min-width:761px){.mobile-back{display:none}}@media(max-width:1050px){.workspace{grid-template-columns:minmax(230px,280px) minmax(0,1fr)}.context-pane{display:none}}
 </style>

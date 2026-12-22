@@ -53,8 +53,9 @@ export const manageWhatsAppInbox = onCall(
             id: doc.id, waId: String(data.waId ?? ''), phoneNumberId: String(data.phoneNumberId ?? ''),
             displayPhoneNumber: String(data.displayPhoneNumber ?? ''), customerName: String(data.customerName ?? ''),
             lastMessagePreview: String(data.lastMessagePreview ?? ''), lastMessageDirection: String(data.lastMessageDirection ?? ''),
-            lastMessageAt: iso(data.lastMessageAt), unreadCount: Number(data.unreadCount ?? 0),
-            assignedToUid: String(data.assignedToUid ?? ''), assignedToName: String(data.assignedToName ?? '')
+            lastMessageAt: iso(data.lastMessageAt), lastInboundAt: iso(data.lastInboundAt), unreadCount: Number(data.unreadCount ?? 0),
+            assignedToUid: String(data.assignedToUid ?? ''), assignedToName: String(data.assignedToName ?? ''),
+            archived: data.archived === true, status: String(data.status ?? 'open'), tags: Array.isArray(data.tags) ? data.tags.filter((tag: unknown) => typeof tag === 'string').slice(0, 20) : []
           };
         })
       };
@@ -76,6 +77,105 @@ export const manageWhatsAppInbox = onCall(
           };
         }).reverse()
       };
+    }
+    if (action === 'getCustomerContext') {
+      const rawPhone = clean(request.data?.waId, 'a customer mobile number', 40).replace(/[^0-9]/g, '');
+      const normalized = rawPhone.startsWith('91') && rawPhone.length === 12 ? rawPhone.slice(2) : rawPhone;
+      const customerSnap = await db.collection('customers').where('mobileNormalized', '==', normalized).limit(1).get();
+      const customer = customerSnap.docs[0];
+      if (!customer) return { customer: null, orders: [], ledger: { outstanding: 0, customerCredit: 0 } };
+      const customerId = customer.id;
+      const [ordersSnap, salesSnap] = await Promise.all([
+        db.collection('customerStoreOrders').where('customerId', '==', customerId).limit(10).get(),
+        db.collection('sales').where('customerId', '==', customerId).limit(100).get()
+      ]);
+      const orders = ordersSnap.docs.map(doc => {
+        const data = doc.data();
+        return { id: doc.id, invoiceNo: String(data.invoiceNo ?? ''), total: Number(data.total ?? 0),
+          status: String(data.status ?? ''), paymentStatus: String(data.payment?.status ?? ''),
+          createdAt: iso(data.createdAt) };
+      }).sort((a,b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 8);
+      const sales = salesSnap.docs.map(doc => doc.data()).filter(data => String(data.status ?? '').toLowerCase() === 'completed');
+      return { customer: { id: customerId, name: String(customer.data().name ?? ''), mobile: String(customer.data().mobile ?? rawPhone) },
+        orders, ledger: {
+          outstanding: sales.reduce((sum, sale) => sum + Math.max(0, Number(sale.balanceDue ?? 0)), 0),
+          customerCredit: sales.reduce((sum, sale) => sum + Math.max(0, Number(sale.customerCreditBalance ?? 0)), 0)
+        } };
+    }
+    if (action === 'listStaff') {
+      const snapshot = await db.collection('users').where('status', '==', 'active').get();
+      return { staff: snapshot.docs.filter(doc => STAFF_ROLES.has(String(doc.data().role ?? ''))).map(doc => ({
+        uid: doc.id, name: String(doc.data().displayName ?? doc.data().name ?? 'WELLWITH Staff'),
+        role: String(doc.data().role ?? '')
+      })) };
+    }
+    if (action === 'archive') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      await db.collection('whatsappConversations').doc(conversationId).set({
+        archived: request.data?.archived === true, archivedAt: FieldValue.serverTimestamp(),
+        archivedByUid: staff.uid
+      }, { merge: true });
+      return { archived: request.data?.archived === true };
+    }
+    if (action === 'updateStatus') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const status = clean(request.data?.status, 'a conversation status', 20);
+      if (!['open', 'pending', 'resolved'].includes(status)) throw new HttpsError('invalid-argument', 'Choose Open, Pending or Resolved.');
+      await db.collection('whatsappConversations').doc(conversationId).set({
+        status, statusUpdatedAt: FieldValue.serverTimestamp(), statusUpdatedByUid: staff.uid
+      }, { merge: true });
+      return { status };
+    }
+    if (action === 'updateTags') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const tags = request.data?.tags;
+      const allowed = new Set(['Reorder Due', 'VIP', 'Support']);
+      if (!Array.isArray(tags) || tags.length > 10 || tags.some((tag: unknown) => typeof tag !== 'string' || !allowed.has(tag))) {
+        throw new HttpsError('invalid-argument', 'One or more conversation tags are invalid.');
+      }
+      await db.collection('whatsappConversations').doc(conversationId).set({
+        tags: [...new Set(tags)], tagsUpdatedAt: FieldValue.serverTimestamp(), tagsUpdatedByUid: staff.uid
+      }, { merge: true });
+      return { tags: [...new Set(tags)] };
+    }
+    if (action === 'listInternalNotes') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const snapshot = await db.collection('whatsappConversations').doc(conversationId)
+        .collection('internalNotes').orderBy('createdAt', 'asc').limit(200).get();
+      return { notes: snapshot.docs.map(doc => {
+        const data = doc.data();
+        return { id: doc.id, text: String(data.text ?? ''), authorUid: String(data.authorUid ?? ''),
+          authorName: String(data.authorName ?? ''), createdAt: iso(data.createdAt),
+          editedAt: iso(data.editedAt), editedByUid: String(data.editedByUid ?? '') };
+      }) };
+    }
+    if (action === 'saveInternalNote') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const text = clean(request.data?.text, 'a note', 4000);
+      const conversationRef = db.collection('whatsappConversations').doc(conversationId);
+      if (!(await conversationRef.get()).exists) throw new HttpsError('not-found', 'Conversation not found.');
+      const note = await conversationRef.collection('internalNotes').add({
+        text, authorUid: staff.uid, authorName: staff.name,
+        createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+      });
+      return { id: note.id, saved: true };
+    }
+    if (action === 'updateInternalNote' || action === 'deleteInternalNote') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const noteId = clean(request.data?.noteId, 'a note ID', 128);
+      const noteRef = db.collection('whatsappConversations').doc(conversationId).collection('internalNotes').doc(noteId);
+      const note = await noteRef.get();
+      if (!note.exists) throw new HttpsError('not-found', 'Internal note not found.');
+      if (note.data()?.authorUid !== staff.uid && staff.role !== 'super_admin') {
+        throw new HttpsError('permission-denied', 'Only the note author or Super Admin can change this note.');
+      }
+      if (action === 'deleteInternalNote') {
+        await noteRef.delete();
+        return { deleted: true };
+      }
+      const text = clean(request.data?.text, 'a note', 4000);
+      await noteRef.update({ text, editedAt: FieldValue.serverTimestamp(), editedByUid: staff.uid });
+      return { updated: true };
     }
     if (action === 'assign') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
@@ -154,6 +254,47 @@ export const manageWhatsAppInbox = onCall(
   }
 );
 
+export const sendApprovedWhatsAppTemplate = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
+  async request => {
+    await requireWhatsAppStaff(request);
+    const rawTo = clean(request.data?.to, 'a recipient mobile number', 40);
+    const to = rawTo.replace(/[^0-9]/g, '');
+    const name = clean(request.data?.name, 'an approved template name', 128);
+    const language = clean(request.data?.language ?? 'en', 'a template language', 20);
+    if (!/^[0-9]{10,15}$/.test(to) || !/^[a-z0-9_]+$/.test(name) || !/^[a-zA-Z0-9_-]+$/.test(language)) {
+      throw new HttpsError('invalid-argument', 'Check the recipient, template name and language.');
+    }
+    const token = ACCESS_TOKEN.value();
+    const phoneNumberId = PHONE_NUMBER_ID.value();
+    if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
+    const response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: language } } })
+    });
+    const result = await response.json().catch(() => ({})) as any;
+    if (!response.ok) throw new HttpsError('failed-precondition', String(result?.error?.message ?? 'Approved template could not be sent.'));
+    const wamid = String(result?.messages?.[0]?.id ?? '');
+    if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
+    const db = getFirestore();
+    const conversationId = digest(`${phoneNumberId}:${to}`);
+    const messageId = digest(`${phoneNumberId}:${wamid}`);
+    const conversationRef = db.collection('whatsappConversations').doc(conversationId);
+    const now = Timestamp.now();
+    await db.runTransaction(async tx => {
+      const conversation = await tx.get(conversationRef);
+      tx.create(conversationRef.collection('messages').doc(messageId), {
+        wamid, direction: 'outbound', type: 'template', content: { type: 'template', name, language },
+        status: 'sent', phoneNumberId, waId: to, messageAt: now, createdAt: FieldValue.serverTimestamp()
+      });
+      tx.set(conversationRef, { phoneNumberId, waId: to, unreadCount: conversation.data()?.unreadCount ?? 0,
+        updatedAt: FieldValue.serverTimestamp(), lastMessageAt: now, lastMessagePreview: `[Template] ${name}`,
+        lastMessageDirection: 'outbound' }, { merge: true });
+    });
+    return { sent: true, wamid };
+  }
+);
+
 export const sendWhatsAppMessage = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
   async request => {
@@ -167,6 +308,12 @@ export const sendWhatsAppMessage = onCall(
     const phoneNumberId = PHONE_NUMBER_ID.value();
     const token = ACCESS_TOKEN.value();
     if (!phoneNumberId || !token) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
+    const conversationId = digest(`${phoneNumberId}:${to}`);
+    const conversationSnapshot = await getFirestore().collection('whatsappConversations').doc(conversationId).get();
+    const lastInboundAt = conversationSnapshot.data()?.lastInboundAt as Timestamp | undefined;
+    if (!lastInboundAt || Date.now() - lastInboundAt.toMillis() >= 24 * 60 * 60 * 1000) {
+      throw new HttpsError('failed-precondition', 'The 24-hour customer-service window has expired. Send an approved WhatsApp template instead.');
+    }
     const response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -183,7 +330,6 @@ export const sendWhatsAppMessage = onCall(
     const wamid = String(result?.messages?.[0]?.id ?? '');
     if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
     const db = getFirestore();
-    const conversationId = digest(`${phoneNumberId}:${to}`);
     const messageId = digest(`${phoneNumberId}:${wamid}`);
     const conversationRef = db.collection('whatsappConversations').doc(conversationId);
     const messageRef = conversationRef.collection('messages').doc(messageId);

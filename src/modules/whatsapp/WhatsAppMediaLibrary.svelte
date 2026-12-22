@@ -5,7 +5,7 @@
   import { httpsCallable } from 'firebase/functions';
 
   type MediaItem = { id: string; name: string; mimeType: string; size: number; category: string; createdAt: string; uploadedByName: string };
-  let { recipient, onSent }: { recipient: string; onSent?: () => void } = $props();
+  let { recipient, onSent, disabled = false }: { recipient: string; onSent?: () => void; disabled?: boolean } = $props();
   let open = $state(false);
   let items = $state<MediaItem[]>([]);
   let loading = $state(false);
@@ -89,7 +89,7 @@
 </script>
 
 <div class="media-entry">
-  <button type="button" class="media-open" onclick={() => { open = !open; if (open) void load(); }}>＋ Media library</button>
+  <button type="button" class="media-open" disabled={disabled} onclick={() => { open = !open; if (open) void load(); }}>＋ Media library</button>
   {#if open}
     <section class="media-panel" aria-label="WhatsApp media library">
       <header><strong>Saved media library</strong><button type="button" class="close" onclick={() => open = false}>Close</button></header>
