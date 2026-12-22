@@ -79,8 +79,8 @@ self.addEventListener('push', event => {
     const title = notification.title || data.title || 'New WhatsApp message';
     const options = {
       body: notification.body || data.body || 'You received a new WhatsApp message.',
-      icon: notification.icon || '/icons/icon-192.png',
-      badge: notification.badge || '/icons/icon-192.png',
+      icon: notification.icon || '/icons/wellwith-icon.svg',
+      badge: notification.badge || '/icons/wellwith-icon.svg',
       tag: notification.tag || (data.conversationId ? 'whatsapp-' + data.conversationId : 'whatsapp-message'),
       renotify: Boolean(notification.renotify),
       data: { url: data.url || (data.conversationId ? APP_SHELL + '?whatsappConversation=' + encodeURIComponent(data.conversationId) : APP_SHELL) }
