@@ -136,7 +136,7 @@ async function sendWhatsAppPushNotifications(conversationId: string, sender: str
       notification: { title: sender.slice(0, 80), body: preview.slice(0, 180) || 'New WhatsApp message' },
       data: { type: 'whatsapp_message', conversationId, url: `https://app.wellwithkarnataka.in/?whatsappConversation=${encodeURIComponent(conversationId)}` },
       webpush: {
-        notification: { icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', tag: `whatsapp-${conversationId}`, renotify: true },
+        notification: { icon: '/icons/wellwith-icon.svg', badge: '/icons/wellwith-icon.svg', tag: `whatsapp-${conversationId}`, renotify: true },
         fcmOptions: { link: `https://app.wellwithkarnataka.in/?whatsappConversation=${encodeURIComponent(conversationId)}` }
       }
     });
