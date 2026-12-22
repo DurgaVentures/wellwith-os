@@ -45,7 +45,7 @@ service firebase.storage {
         && request.resource.contentType.matches('application/pdf|image/jpeg|image/png|image/webp');
     }
 
-    match /{allPaths=**} {
+    function hasWhatsAppMediaAccess() {\n      return request.auth != null\n        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'active'\n        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role\n          in ['super_admin', 'owner', 'manager', 'marketing', 'telecaller'];\n    }\n\n    match /whatsappMedia/{userId}/{fileName} {\n      // Staff may read shared media; each uploader may create only in their own folder.\n      allow read: if hasWhatsAppMediaAccess();\n      allow create: if hasWhatsAppMediaAccess()\n        && request.auth.uid == userId\n        && request.resource.size > 0\n        && (\n          (request.resource.contentType.matches('image/jpeg|image/png|image/webp') && request.resource.size <= 5 * 1024 * 1024)\n          || (request.resource.contentType.matches('video/mp4|video/3gpp') && request.resource.size <= 16 * 1024 * 1024)\n          || (request.resource.contentType.matches('application/pdf|application/msword|application/vnd.openxmlformats-officedocument.wordprocessingml.document|application/vnd.ms-excel|application/vnd.openxmlformats-officedocument.spreadsheetml.sheet|text/plain') && request.resource.size <= 100 * 1024 * 1024)\n        );\n      allow update, delete: if false;\n    }\n\n    match /{allPaths=**} {
       allow read, write: if false;
     }
   }
