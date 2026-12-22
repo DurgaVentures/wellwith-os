@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
 import { defineSecret } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
 
@@ -61,10 +62,10 @@ function messagePreview(content: Record<string, unknown>): string {
   return (text || caption || `${String(content.type ?? 'unknown')} message`).slice(0, 180);
 }
 
-async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>) {
+async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>): Promise<{ inserted: boolean; conversationId: string; sender: string; preview: string }> {
   const waId = String(message.from ?? '').trim();
   const wamid = String(message.id ?? '').trim();
-  if (!waId || waId.length > 64 || waId.includes('/') || !wamid || wamid.length > 512 || wamid.includes('/')) return;
+  if (!waId || waId.length > 64 || waId.includes('/') || !wamid || wamid.length > 512 || wamid.includes('/')) return { inserted: false, conversationId: '', sender: '', preview: '' };
 
   const db = getFirestore();
   const conversationId = digest(`${phoneNumberId}:${waId}`);
@@ -75,12 +76,12 @@ async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: s
   const seconds = Number(message.timestamp);
   const messageAt = Number.isFinite(seconds) && seconds > 0 ? Timestamp.fromMillis(seconds * 1000) : Timestamp.now();
 
-  await db.runTransaction(async transaction => {
+  const inserted = await db.runTransaction(async transaction => {
     const [existingMessage, conversation] = await Promise.all([
       transaction.get(messageRef),
       transaction.get(conversationRef)
     ]);
-    if (existingMessage.exists) return;
+    if (existingMessage.exists) return false;
 
     transaction.create(messageRef, {
       wamid,
@@ -109,7 +110,44 @@ async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: s
         lastMessageDirection: 'inbound'
       } : {})
     }, { merge: true });
+    return true;
   });
+  return { inserted, conversationId, sender: contactName || waId, preview: messagePreview(content) };
+}
+
+async function sendWhatsAppPushNotifications(conversationId: string, sender: string, preview: string) {
+  const db = getFirestore();
+  const snapshot = await db.collection('whatsappPushTokens').where('enabled', '==', true).limit(500).get();
+  if (snapshot.empty) return;
+  const eligible: Array<{ ref: FirebaseFirestore.DocumentReference; token: string }> = [];
+  const profiles = await Promise.all(snapshot.docs.map(doc => db.collection('users').doc(String(doc.data().uid ?? '')).get()));
+  snapshot.docs.forEach((doc, index) => {
+    const profile = profiles[index].data();
+    const role = String(profile?.role ?? '');
+    if (profile?.status === 'active' && ['super_admin', 'owner', 'manager', 'marketing', 'telecaller'].includes(role)) {
+      eligible.push({ ref: doc.ref, token: String(doc.data().token ?? '') });
+    }
+  });
+  const valid = eligible.filter(item => item.token.length > 40);
+  for (let offset = 0; offset < valid.length; offset += 500) {
+    const batch = valid.slice(offset, offset + 500);
+    const response = await getMessaging().sendEachForMulticast({
+      tokens: batch.map(item => item.token),
+      notification: { title: sender.slice(0, 80), body: preview.slice(0, 180) || 'New WhatsApp message' },
+      data: { type: 'whatsapp_message', conversationId, url: `https://app.wellwithkarnataka.in/?whatsappConversation=${encodeURIComponent(conversationId)}` },
+      webpush: {
+        notification: { icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', tag: `whatsapp-${conversationId}`, renotify: true },
+        fcmOptions: { link: `https://app.wellwithkarnataka.in/?whatsappConversation=${encodeURIComponent(conversationId)}` }
+      }
+    });
+    const invalid: Promise<unknown>[] = [];
+    response.responses.forEach((result, index) => {
+      if (!result.success && ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(String(result.error?.code ?? ''))) {
+        invalid.push(batch[index].ref.delete());
+      }
+    });
+    await Promise.all(invalid);
+  }
 }
 
 async function storeMessageStatus(phoneNumberId: string, status: Record<string, any>) {
@@ -212,7 +250,11 @@ export const whatsappWebhook = onRequest(
           if (Array.isArray(value.messages)) {
             for (const message of value.messages) {
               const waId = String(message.from ?? '');
-              await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message);
+              const stored = await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message);
+              if (stored.inserted) {
+                try { await sendWhatsAppPushNotifications(stored.conversationId, stored.sender, stored.preview); }
+                catch (pushError) { console.error('WhatsApp push notification delivery failed', pushError); }
+              }
             }
           }
           if (Array.isArray(value.statuses)) {
