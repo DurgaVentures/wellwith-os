@@ -249,7 +249,7 @@
       void isSupported().then(supported => {
         if (!supported) return;
         stopForegroundPush = onMessage(getMessaging(app!), payload => {
-          if (payload.data?.type !== 'whatsapp_message' || !('Notification' in window) || Notification.permission !== 'granted') return;
+          if (!['whatsapp_message', 'whatsapp_push_test'].includes(String(payload.data?.type ?? '')) || !('Notification' in window) || Notification.permission !== 'granted') return;
           const url = payload.data.url || (payload.data.conversationId ? `https://app.wellwithkarnataka.in/?whatsappConversation=${encodeURIComponent(payload.data.conversationId)}` : 'https://app.wellwithkarnataka.in/');
           void navigator.serviceWorker.ready.then(registration => registration.showNotification(
             payload.notification?.title || 'New WhatsApp message',
