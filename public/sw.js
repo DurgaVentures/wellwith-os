@@ -1,6 +1,6 @@
 const CACHE_PREFIX = 'wellwith-os-shell-';
 // Bump this when the offline shell or its precache strategy changes.
-const CACHE_NAME = CACHE_PREFIX + 'v4';
+const CACHE_NAME = CACHE_PREFIX + 'v5';
 const APP_BASE = new URL('./', self.registration.scope);
 const APP_SHELL = APP_BASE.toString();
 const BUILD_MANIFEST = new URL('.vite/manifest.json', APP_BASE).toString();
@@ -75,7 +75,7 @@ self.addEventListener('push', event => {
     try { payload = event.data ? event.data.json() : {}; } catch { payload = { notification: { body: event.data?.text?.() ?? 'New WhatsApp message' } }; }
     const data = payload.data || {};
     const notification = payload.notification || {};
-    if (data.type && data.type !== 'whatsapp_message') return;
+    if (data.type && !['whatsapp_message', 'whatsapp_push_test'].includes(data.type)) return;
     const title = notification.title || data.title || 'New WhatsApp message';
     const options = {
       body: notification.body || data.body || 'You received a new WhatsApp message.',

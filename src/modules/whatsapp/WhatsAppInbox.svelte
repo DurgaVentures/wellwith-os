@@ -17,6 +17,7 @@
   let notice = $state('');
   let pushEnabled = $state(false);
   let pushBusy = $state(false);
+  let pushTestBusy = $state(false);
   let pushMessage = $state('');
   const VAPID_PUBLIC_KEY = 'BIAfFO_B8vRSqN310rzMW9Kmle5QU_PkiCINY_obfmNrqb0MWQBdKYHOvaqhK7SabpvGf6xVFmHGeXRpSlsswHU';
   let searchTerm = $state('');
@@ -76,6 +77,23 @@
     }
   }
 
+  async function sendTestNotification() {
+    if (!functions || pushTestBusy) return;
+    pushTestBusy = true; pushMessage = ''; error = '';
+    try {
+      const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'testPush' });
+      const data = result.data as { attempted?: number; successCount?: number; failureCount?: number; errors?: string[] };
+      if (!data.successCount) {
+        throw new Error(`Firebase rejected the test notification. Attempted: ${data.attempted ?? 0}; failures: ${data.failureCount ?? 0}; ${(data.errors ?? []).join(', ') || 'No FCM error code returned'}`);
+      }
+      pushMessage = `Firebase accepted the test notification for ${data.successCount} device(s). Check this device's notification tray.`;
+      if (data.failureCount) pushMessage += ` ${data.failureCount} device(s) failed: ${(data.errors ?? []).join(', ')}.`;
+    } catch (e) {
+      error = readableError(e, 'Push test failed.');
+    } finally {
+      pushTestBusy = false;
+    }
+  }
   async function loadInbox() {
     if (!functions) { error = 'Firebase Functions is not configured.'; return; }
     loading = true; error = '';
@@ -161,6 +179,7 @@
     <div><p class="eyebrow">CUSTOMER COMMUNICATION</p><h1>WhatsApp Inbox</h1><p class="sub">Shared Cloud API conversations for authorised WELLWITH staff.</p></div>
     <div class="header-actions">
       <button class="notification-toggle" onclick={togglePushNotifications} disabled={pushBusy}>{pushBusy ? 'Please wait…' : pushEnabled ? '🔔 Notifications on' : '🔕 Enable alerts'}</button>
+      {#if pushEnabled}<button class="refresh" onclick={sendTestNotification} disabled={pushTestBusy}>{pushTestBusy ? 'Sending test…' : 'Send test notification'}</button>{/if}
       <button class="refresh" onclick={loadInbox} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
     </div>
   </header>
