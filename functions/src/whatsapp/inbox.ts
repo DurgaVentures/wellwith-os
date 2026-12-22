@@ -53,8 +53,9 @@ export const manageWhatsAppInbox = onCall(
             id: doc.id, waId: String(data.waId ?? ''), phoneNumberId: String(data.phoneNumberId ?? ''),
             displayPhoneNumber: String(data.displayPhoneNumber ?? ''), customerName: String(data.customerName ?? ''),
             lastMessagePreview: String(data.lastMessagePreview ?? ''), lastMessageDirection: String(data.lastMessageDirection ?? ''),
-            lastMessageAt: iso(data.lastMessageAt), unreadCount: Number(data.unreadCount ?? 0),
-            assignedToUid: String(data.assignedToUid ?? ''), assignedToName: String(data.assignedToName ?? '')
+            lastMessageAt: iso(data.lastMessageAt), lastInboundAt: iso(data.lastInboundAt), unreadCount: Number(data.unreadCount ?? 0),
+            assignedToUid: String(data.assignedToUid ?? ''), assignedToName: String(data.assignedToName ?? ''),
+            archived: data.archived === true, status: String(data.status ?? 'open'), tags: Array.isArray(data.tags) ? data.tags.filter((tag: unknown) => typeof tag === 'string').slice(0, 20) : []
           };
         })
       };
@@ -76,6 +77,81 @@ export const manageWhatsAppInbox = onCall(
           };
         }).reverse()
       };
+    }
+    if (action === 'listStaff') {
+      const snapshot = await db.collection('users').where('status', '==', 'active').get();
+      return { staff: snapshot.docs.filter(doc => STAFF_ROLES.has(String(doc.data().role ?? ''))).map(doc => ({
+        uid: doc.id, name: String(doc.data().displayName ?? doc.data().name ?? 'WELLWITH Staff'),
+        role: String(doc.data().role ?? '')
+      })) };
+    }
+    if (action === 'archive') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      await db.collection('whatsappConversations').doc(conversationId).set({
+        archived: request.data?.archived === true, archivedAt: FieldValue.serverTimestamp(),
+        archivedByUid: staff.uid
+      }, { merge: true });
+      return { archived: request.data?.archived === true };
+    }
+    if (action === 'updateStatus') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const status = clean(request.data?.status, 'a conversation status', 20);
+      if (!['open', 'pending', 'resolved'].includes(status)) throw new HttpsError('invalid-argument', 'Choose Open, Pending or Resolved.');
+      await db.collection('whatsappConversations').doc(conversationId).set({
+        status, statusUpdatedAt: FieldValue.serverTimestamp(), statusUpdatedByUid: staff.uid
+      }, { merge: true });
+      return { status };
+    }
+    if (action === 'updateTags') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const tags = request.data?.tags;
+      const allowed = new Set(['Reorder Due', 'VIP', 'Support']);
+      if (!Array.isArray(tags) || tags.length > 10 || tags.some((tag: unknown) => typeof tag !== 'string' || !allowed.has(tag))) {
+        throw new HttpsError('invalid-argument', 'One or more conversation tags are invalid.');
+      }
+      await db.collection('whatsappConversations').doc(conversationId).set({
+        tags: [...new Set(tags)], tagsUpdatedAt: FieldValue.serverTimestamp(), tagsUpdatedByUid: staff.uid
+      }, { merge: true });
+      return { tags: [...new Set(tags)] };
+    }
+    if (action === 'listInternalNotes') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const snapshot = await db.collection('whatsappConversations').doc(conversationId)
+        .collection('internalNotes').orderBy('createdAt', 'asc').limit(200).get();
+      return { notes: snapshot.docs.map(doc => {
+        const data = doc.data();
+        return { id: doc.id, text: String(data.text ?? ''), authorUid: String(data.authorUid ?? ''),
+          authorName: String(data.authorName ?? ''), createdAt: iso(data.createdAt),
+          editedAt: iso(data.editedAt), editedByUid: String(data.editedByUid ?? '') };
+      }) };
+    }
+    if (action === 'saveInternalNote') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const text = clean(request.data?.text, 'a note', 4000);
+      const conversationRef = db.collection('whatsappConversations').doc(conversationId);
+      if (!(await conversationRef.get()).exists) throw new HttpsError('not-found', 'Conversation not found.');
+      const note = await conversationRef.collection('internalNotes').add({
+        text, authorUid: staff.uid, authorName: staff.name,
+        createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+      });
+      return { id: note.id, saved: true };
+    }
+    if (action === 'updateInternalNote' || action === 'deleteInternalNote') {
+      const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
+      const noteId = clean(request.data?.noteId, 'a note ID', 128);
+      const noteRef = db.collection('whatsappConversations').doc(conversationId).collection('internalNotes').doc(noteId);
+      const note = await noteRef.get();
+      if (!note.exists) throw new HttpsError('not-found', 'Internal note not found.');
+      if (note.data()?.authorUid !== staff.uid && staff.role !== 'super_admin') {
+        throw new HttpsError('permission-denied', 'Only the note author or Super Admin can change this note.');
+      }
+      if (action === 'deleteInternalNote') {
+        await noteRef.delete();
+        return { deleted: true };
+      }
+      const text = clean(request.data?.text, 'a note', 4000);
+      await noteRef.update({ text, editedAt: FieldValue.serverTimestamp(), editedByUid: staff.uid });
+      return { updated: true };
     }
     if (action === 'assign') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
