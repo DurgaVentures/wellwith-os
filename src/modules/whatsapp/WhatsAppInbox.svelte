@@ -12,6 +12,19 @@
   let sending = $state(false);
   let error = $state('');
   let notice = $state('');
+  let searchTerm = $state('');
+  let conversationFilter = $state('all');
+  const filteredConversations = $derived(conversations.filter(item => {
+    const q = searchTerm.trim().toLowerCase();
+    const matches = !q || [item.customerName, item.waId, item.lastMessagePreview].some(value => String(value ?? '').toLowerCase().includes(q));
+    return matches && (conversationFilter === 'all' || item.unreadCount > 0);
+  }));
+  function readableError(e: unknown, fallback: string) {
+    const message = e instanceof Error ? e.message : fallback;
+    return /viewer cannot access the provided paid message account/i.test(message)
+      ? 'Meta is denying this app access to the Paid Message Account. This is a Meta business/payment permission issue, separate from the recipient number. Check the business portfolio and payment-account permissions when billing is linked.'
+      : message;
+  }
 
   async function loadInbox() {
     if (!functions) { error = 'Firebase Functions is not configured.'; return; }
@@ -20,7 +33,7 @@
       const call = httpsCallable(functions, 'manageWhatsAppInbox');
       const result = await call({ action: 'list', limit: 75 });
       conversations = ((result.data as any).conversations ?? []) as Conversation[];
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to load WhatsApp inbox.'; }
+    } catch (e) { error = readableError(e, 'Unable to load WhatsApp inbox.'); }
     finally { loading = false; }
   }
   async function openConversation(item: Conversation) {
@@ -32,7 +45,7 @@
       messages = ((result.data as any).messages ?? []) as Message[];
       await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'markRead', conversationId: item.id });
       conversations = conversations.map(c => c.id === item.id ? { ...c, unreadCount: 0 } : c);
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to load conversation.'; }
+    } catch (e) { error = readableError(e, 'Unable to load conversation.'); }
   }
   async function sendMessage() {
     if (!selected || !draft.trim() || !functions) return;
@@ -42,7 +55,7 @@
       draft = ''; notice = 'Message submitted to WhatsApp.';
       await openConversation(selected);
       await loadInbox();
-    } catch (e) { error = e instanceof Error ? e.message : 'Message could not be sent.'; }
+    } catch (e) { error = readableError(e, 'Message could not be sent.'); }
     finally { sending = false; }
   }
   function time(value: string) {
