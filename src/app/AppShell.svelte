@@ -57,7 +57,7 @@
   import { getMessaging, isSupported, onMessage } from 'firebase/messaging';
   import { canAccessModule, getRoleLabel, type AppRole, type ModuleKey } from '../permissions/rbac';
 
-  type HomeAction = 'menu' | 'dashboard' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
+  type HomeAction = 'menu' | 'dashboard' | 'whatsappInbox' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
   type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string; exhibitionId?:string; exhibitionName?:string };
   let active: ModuleKey = $state('dashboard');
   let posPrefill: CrmBillPrefill | null = $state(null);
