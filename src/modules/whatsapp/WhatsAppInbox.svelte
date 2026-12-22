@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
   import { functions } from '../../services/firebase/client';
 
@@ -9,6 +10,7 @@
   let selected: Conversation | null = $state(null);
   let draft = $state('');
   let loading = $state(false);
+  let refreshingMessages = false;
   let sending = $state(false);
   let error = $state('');
   let notice = $state('');
@@ -33,6 +35,10 @@
       const call = httpsCallable(functions, 'manageWhatsAppInbox');
       const result = await call({ action: 'list', limit: 75 });
       conversations = ((result.data as any).conversations ?? []) as Conversation[];
+      if (selected) {
+        const latest = conversations.find(item => item.id === selected?.id);
+        if (latest) selected = latest;
+      }
     } catch (e) { error = readableError(e, 'Unable to load WhatsApp inbox.'); }
     finally { loading = false; }
   }
@@ -46,6 +52,23 @@
       await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'markRead', conversationId: item.id });
       conversations = conversations.map(c => c.id === item.id ? { ...c, unreadCount: 0 } : c);
     } catch (e) { error = readableError(e, 'Unable to load conversation.'); }
+  }
+  async function refreshSelectedMessages() {
+    const conversationId = selected?.id;
+    if (!functions || !conversationId || refreshingMessages) return;
+    refreshingMessages = true;
+    try {
+      const call = httpsCallable(functions, 'manageWhatsAppInbox');
+      const result = await call({ action: 'messages', conversationId, limit: 100 });
+      if (selected?.id === conversationId) {
+        messages = ((result.data as any).messages ?? []) as Message[];
+      }
+    } catch (e) {
+      // Keep the current thread visible; the next polling cycle will retry.
+      console.warn('WhatsApp message refresh failed:', e);
+    } finally {
+      refreshingMessages = false;
+    }
   }
   async function sendMessage() {
     if (!selected || !draft.trim() || !functions) return;
@@ -63,6 +86,16 @@
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
   }
+  onMount(() => {
+    // The inbox uses the existing authenticated callable API, so live updates
+    // do not require broader Firestore client permissions or rule changes.
+    const timer = window.setInterval(() => {
+      if (!loading) void loadInbox();
+      if (selected) void refreshSelectedMessages();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  });
+
   loadInbox();
 </script>
 
