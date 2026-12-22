@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { app, functions } from '../../services/firebase/client';
   import { getMessaging, getToken, deleteToken, isSupported } from 'firebase/messaging';
@@ -221,13 +222,14 @@
           {#if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
         </div>
         <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
+          <WhatsAppMediaLibrary recipient={selected.waId} onSent={() => { void refreshSelectedMessages(); void loadInbox(); }} />
           <input bind:value={draft} maxlength="4096" placeholder="Write a WhatsApp message…" />
           <button type="submit" disabled={sending || !draft.trim()}>{sending ? 'Sending…' : 'Send'}</button>
         </form>
       {/if}
     </main>
   </div>
-  <p class="footnote">Free-form replies are subject to WhatsApp's customer-service window. Outside that window, use an approved message template. Media and template sending are not included in this first release.</p>
+  <p class="footnote">Free-form replies are subject to WhatsApp's customer-service window. Outside that window, use an approved message template. Saved media and direct attachments are available through the media library. Free-form and media replies are subject to WhatsApp messaging rules.</p>
 </section>
 
 <style>

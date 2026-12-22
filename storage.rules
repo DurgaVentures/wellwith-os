@@ -21,7 +21,7 @@ service firebase.storage {
         && firestore.exists(/databases/(default)/documents/purchaseInvoices/$(purchaseId))
         && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
-        && request.resource.contentType.matches('application/pdf|image/jpeg|image/png|image/webp');
+        && request.resource.contentType.matches('application/pdf|image/jpeg|image/png');
     }
 
     function hasExpenseReviewAccess() {
@@ -43,6 +43,27 @@ service firebase.storage {
         && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('application/pdf|image/jpeg|image/png|image/webp');
+    }
+
+    function hasWhatsAppMediaAccess() {
+      return request.auth != null
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'active'
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role
+          in ['super_admin', 'owner', 'manager', 'marketing', 'telecaller'];
+    }
+
+    match /whatsappMedia/{userId}/{fileName} {
+      // Staff may read shared media; each uploader may create only in their own folder.
+      allow read: if hasWhatsAppMediaAccess();
+      allow create: if hasWhatsAppMediaAccess()
+        && request.auth.uid == userId
+        && request.resource.size > 0
+        && (
+          (request.resource.contentType.matches('image/jpeg|image/png|image/webp') && request.resource.size <= 5 * 1024 * 1024)
+          || (request.resource.contentType.matches('video/mp4|video/3gpp') && request.resource.size <= 16 * 1024 * 1024)
+          || (request.resource.contentType.matches('application/pdf|application/msword|application/vnd.openxmlformats-officedocument.wordprocessingml.document|application/vnd.ms-excel|application/vnd.openxmlformats-officedocument.spreadsheetml.sheet|text/plain') && request.resource.size <= 100 * 1024 * 1024)
+        );
+      allow update, delete: if false;
     }
 
     match /{allPaths=**} {
