@@ -38,10 +38,11 @@ metadata and lagging counters separately. It writes nothing. No production
 audit was run. Coordinate any historical review with #215 and forward-only
 admin adjustment with #13. The preview stays informational.
 
-**Index review required.** The emulator does not enforce production composite
-indexes. The repository does not declare a sales collection index on
-invoiceSequenceId ASC and invoiceSequenceNumber ASC. Verify availability or
-review an index proposal before activation. Never bypass the probe on error.
+**Index verified READY.** The emulator does not enforce production composite
+indexes. PR #309 added the exact sales collection index on invoiceSequenceId ASC
+and invoiceSequenceNumber ASC. The targeted production workflow run
+51424915153 succeeded only after the exact index reported READY. Never bypass
+the probe on error.
 
 ## Reproduction
 
@@ -114,4 +115,9 @@ The current PR adds a deliberately development-only POS route (`MODE=atomic-pos-
 
 Manual local verification used isolated Firebase Auth and Firestore, the actual callable HTTP wrapper, a localhost origin permitted by existing CORS, and synthetic Chromium. Commands: `npm run check` (zero errors, 178 existing warnings); `npm --prefix functions run build`; `POS_HTTP=1 POS_UI=1 POS_ATOMIC_UI=1 CHROMIUM=/tmp/chromium bash functions/test/posTransport.sh`; and the same command with `POS_ATOMIC_LOST_RESPONSE=1`. Both harness test scripts exited zero: authenticated callable, original POS demo browser-to-callable receipt, invoice fields/totals/sequence and stock deductions agreed. Lost response mode intercepted a successful committed request, aborted browser response, retried identical request ID and checked exactly two synthetic sales including baseline. Firebase CLI's local update-config check failed after the successful test script; no production access or deploy occurred. Full Functions emulator worker environment still not verified by this local harness.
 
-Remaining cutover gates: exact sales composite index READY in production; all representative UI channel/payment cases and any intentional legacy behaviour differences; authorize/verify callable registration without changing Firestore permissions. Begin with the proven store walk-in cash path after backend deploy and verification; do not migrate other paths or remove obsolete rules until individually demonstrated. Existing offline queue, invoice edits, held bills and other channels should not be switched silently. No automatic repairs of existing invoices or production records.
+Remaining cutover gates: all representative UI channel/payment cases and any intentional legacy behaviour differences; authorize/verify callable registration without changing Firestore permissions. Begin with the proven store walk-in cash path after backend deploy and verification; do not migrate other paths or remove obsolete rules until individually demonstrated. Existing offline queue, invoice edits, held bills and other channels should not be switched silently. No automatic repairs of existing invoices or production records.
+
+
+### 24 Dec release sequencing
+
+PR #309 has satisfied the composite-index gate. The safe next step is to land and validate the review-only implementation and tests without exporting the callable or changing the production POS path. Register only a separately reviewed, explicitly constrained checkout path after authorization, authenticated transport checks and verification of the existing runtime service identity. Start with the proven store walk-in cash path; retain legacy paths for all unverified cases. No production writes or rule changes are included in this review PR.
