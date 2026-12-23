@@ -1,7 +1,8 @@
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { addDoc, collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
 
   type Sale = {
@@ -34,6 +35,8 @@
   let error = $state(''); let notice = $state(''); let search = $state(''); let filter = $state('all');
   let selected = $state<Sale | null>(null); let draft = $state<DispatchRecord | null>(null);
   let cameraOpen = $state(false); let cameraError = $state(''); let videoElement = $state<HTMLVideoElement>(); let cameraStream: MediaStream | null = null; let scanActive = false;
+  const pendingPreparations=new Map<string,{requestId:string;message:string;uid:string}>();
+  const activePreparations=new Set<string>();
   let currentUid = ''; let currentRole = $state<AppRole | null>(null);
   const isTelecaller = $derived(currentRole === 'telecaller');
   function eventDate(value: unknown) {
@@ -82,21 +85,29 @@
   }
   const displayStatus = (s: Sale) => records[s.id]?.status ?? 'pending';
   async function recordWhatsAppPrepared(sale: Sale) {
-    if (!db || !currentUid) return;
+    if (!functions || !currentUid || !isTelecaller || activePreparations.has(sale.id)) return;
+    const operator=currentUid,message=customerUpdateMessage(sale);
+    let pending=pendingPreparations.get(sale.id);
+    if(pending && pending.uid!==operator){pendingPreparations.delete(sale.id);pending=undefined;}
+    if(pending && pending.message!==message){error='An earlier preparation may have been recorded. Refresh the order history before preparing changed text.';return;}
+    if(!pending){pending={requestId:crypto.randomUUID(),message,uid:operator};pendingPreparations.set(sale.id,pending);}
+    activePreparations.add(sale.id);
     try {
-      await addDoc(collection(db,'dispatchOrders',sale.id,'communicationLog'), {
-        eventType:'communication', channel:'whatsapp', action:'prepared',
-        actorUid:currentUid, actorName:auth?.currentUser?.displayName || auth?.currentUser?.email || 'Telecaller',
-        createdAt:serverTimestamp(), invoiceNo:sale.invoiceNo,
-        message:customerUpdateMessage(sale)
-      });
-      eventHistory = { ...eventHistory, [sale.id]: [
-        { id:`local-${Date.now()}`, type:'communication', channel:'whatsapp', message:`WhatsApp update prepared · ${statusLabel(sale)}`, actorName:auth?.currentUser?.displayName || 'Telecaller' },
-        ...(eventHistory[sale.id] ?? [])
-      ] };
-    } catch (e) {
-      error = e instanceof Error ? `Unable to record customer update: ${e.message}` : 'Unable to record customer update.';
-    }
+      const result=await httpsCallable(functions,'recordDispatchCommunication')({saleId:sale.id,requestId:pending.requestId,expectedMessage:message});
+      const receipt=result.data as {id?:string;prepared?:boolean};
+      if(!receipt?.id||!receipt.prepared)throw new Error('Preparation could not be confirmed.');
+      pendingPreparations.delete(sale.id);
+      if(currentUid!==operator)return;
+      const history=eventHistory[sale.id]??[];
+      if(!history.some(item=>item.id===receipt.id))eventHistory={...eventHistory,[sale.id]:[
+        {id:receipt.id,type:'communication',channel:'whatsapp',message:'WhatsApp update prepared · '+statusLabel(sale),actorName:auth?.currentUser?.displayName||'Telecaller'},
+        ...history
+      ]};
+    } catch(e) {
+      const code=String((e as {code?:string})?.code??'');
+      if(/invalid-argument|permission-denied|unauthenticated|failed-precondition|not-found/.test(code))pendingPreparations.delete(sale.id);
+      error=e instanceof Error?'Unable to record customer update: '+e.message:'Unable to record customer update.';
+    } finally {activePreparations.delete(sale.id);}
   }
   const queued = $derived(sales.filter(s => s.status === 'completed'));
   const filtered = $derived(queued.filter(s => {
