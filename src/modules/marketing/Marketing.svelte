@@ -2,10 +2,11 @@
   import { onMount } from 'svelte';
   import { onAuthStateChanged } from 'firebase/auth';
   import {
-    addDoc, collection, doc, getDoc, getDocs, query, where, serverTimestamp, updateDoc,
+    collection, doc, getDoc, getDocFromServer, getDocs, query, where,
     type DocumentData
   } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
   import { canAccessModule } from '../../permissions/rbac';
 
   type Platform = 'Meta Ads' | 'Google Ads' | 'Organic' | 'Influencer' | 'Offline' | 'Other';
@@ -76,6 +77,11 @@
   let platformFilter = $state('all');
   let formOpen = $state(false);
   let editingId = $state('');
+  let editingVersion = $state<number|null>(null);
+  let createRequestId = '';
+  let pendingCreatePayload = '';
+  let createOutcomeUnknown = $state(false);
+  function campaignVersion(c:Campaign):number|null { const v=c.updatedAt as {toMillis?:()=>number}|undefined; return v?.toMillis?.()??null; }
   let form = $state<CampaignForm>(emptyForm());
   let uid = $state('');
   type RoiRow = {campaignId:string; campaignCode:string; name:string; leads:number; converted:number; orders:number; revenue:number; spend:number; roas:number; cpl:number; cac:number};
@@ -141,6 +147,7 @@
   onMount(() => {
     if (!auth) { error = 'Firebase Authentication is not configured.'; loading = false; return; }
     const unsubscribe = onAuthStateChanged(auth, user => {
+      if (uid !== (user?.uid ?? '')) { createOutcomeUnknown = false; createRequestId = ''; pendingCreatePayload = ''; editingId = ''; editingVersion = null; formOpen = false; form = emptyForm(); }
       if (!user) { campaigns = []; uid = ''; error = 'Sign in with an active WELLWITH OS account assigned to Marketing.'; loading = false; return; }
       uid = user.uid; void loadCampaigns();
     });
@@ -238,18 +245,39 @@
   }
 
   function openNew() {
-    editingId = ''; form = emptyForm(); formOpen = true; error = ''; success = '';
+    if (saving) return;
+    if (createOutcomeUnknown) { error = 'Previous campaign creation is not confirmed. Reopen the same form and check it before starting a new campaign.'; formOpen = true; return; }
+    editingId = ''; editingVersion = null; pendingCreatePayload = ''; createRequestId = crypto.randomUUID(); form = emptyForm(); formOpen = true; error = ''; success = '';
   }
   function openEdit(c: Campaign) {
-    editingId = c.id;
+    if (saving) return;
+    if (createOutcomeUnknown) { error = 'Resolve the previous campaign creation before editing another campaign.'; return; }
+    editingId = c.id; editingVersion = campaignVersion(c);
     const { id, campaignCode, createdAt, updatedAt, ...editable } = c;
     void campaignCode; void createdAt; void updatedAt;
     form = { ...editable }; formOpen = true; error = ''; success = '';
   }
-  function closeForm() { formOpen = false; editingId = ''; form = emptyForm(); }
+  function closeForm() { if (createOutcomeUnknown) { error = 'The last create result is unknown. Retry the same form or reload the campaign list to inspect it before closing.'; return; } formOpen = false; editingId = ''; editingVersion = null; createRequestId = ''; pendingCreatePayload = ''; form = emptyForm(); }
 
+  async function checkCreateOutcome() {
+    if (!db || !uid || !createRequestId || !createOutcomeUnknown || saving) return;
+    const operator = uid;
+    saving = true;
+    try {
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(operator+':'+createRequestId.toLowerCase()));
+      const campaignId = Array.from(new Uint8Array(hash), x=>x.toString(16).padStart(2,'0')).join('');
+      const snap = await getDocFromServer(doc(db,'marketingCampaigns',campaignId));
+      if (uid !== operator) return;
+      if (snap.exists() && snap.data().createdBy === operator && snap.data().campaignCode) {
+        createOutcomeUnknown = false;
+        success = 'Campaign '+String(snap.data().campaignCode)+' already saved. No duplicate was created.';
+        closeForm(); await loadCampaigns();
+      } else error = 'No confirmed campaign found yet. Retrying the unchanged form uses the same request ID.';
+    } catch(e) { error = e instanceof Error ? e.message : 'Unable to verify the pending campaign.'; }
+    finally { saving = false; }
+  }
   async function saveCampaign() {
-    if (!db || !uid) { error = 'Your authenticated session is unavailable.'; return; }
+    if (!functions || !uid || saving) { if (!functions || !uid) error = 'Your authenticated session is unavailable.'; return; }
     const name = form.name.trim();
     if (!name) { error = 'Enter a campaign name.'; return; }
     if (!form.startDate) { error = 'Select a start date.'; return; }
@@ -260,6 +288,7 @@
       if (!Number.isFinite(value) || value < 0) { error = `Enter a valid non-negative value for ${key}.`; return; }
     }
     if (form.reach > form.impressions && form.impressions > 0) { error = 'Reach cannot exceed impressions.'; return; }
+    const operator=uid;
     saving = true; error = ''; success = '';
     try {
       const payload = {
@@ -267,34 +296,44 @@
         dailyBudget: num(form.dailyBudget), totalBudget: num(form.totalBudget), spend: num(form.spend),
         impressions: num(form.impressions), reach: num(form.reach), clicks: num(form.clicks),
         conversations: num(form.conversations), leads: num(form.leads), orders: num(form.orders),
-        storeVisits: num(form.storeVisits), revenue: num(form.revenue), updatedAt: serverTimestamp(), updatedBy: uid
+        storeVisits: num(form.storeVisits), revenue: num(form.revenue)
       };
+      const call = httpsCallable(functions, 'manageMarketingCampaigns');
       if (editingId) {
-        await updateDoc(doc(db, 'marketingCampaigns', editingId), payload);
+        await call({action:'update',campaignId:editingId,expectedUpdatedAt:editingVersion,campaign:payload});
+        if (uid!==operator) return;
         success = 'Campaign updated successfully.';
       } else {
-        const code = `MKT-${today().replace(/-/g, '')}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-        const ref = await addDoc(collection(db, 'marketingCampaigns'), {
-          ...payload, campaignCode: code, createdAt: serverTimestamp(), createdBy: uid
-        });
-        campaigns = [mapCampaign(ref.id, { ...payload, campaignCode: code }), ...campaigns];
-        success = `Campaign ${code} created successfully.`;
+        if (!createRequestId) createRequestId = crypto.randomUUID();
+        const serialized = JSON.stringify(payload);
+        if (createOutcomeUnknown && pendingCreatePayload !== serialized) { error = 'Restore the unchanged form or check whether the previous campaign was saved.'; return; }
+        pendingCreatePayload = serialized;
+        const result = await call({action:'create',requestId:createRequestId,campaign:payload});
+        if (uid!==operator) return;
+        const receipt = result.data as {id:string;campaignCode:string};
+        if (!receipt?.id) throw new Error('Campaign creation was not confirmed.');
+        createOutcomeUnknown = false;
+        success = `Campaign ${receipt.campaignCode} created successfully.`;
       }
       closeForm();
       await loadCampaigns();
     } catch (e) {
+      if (uid!==operator) return;
+      const code=String((e as {code?:string})?.code??'');
+      if (!editingId && (!/invalid-argument|permission-denied|unauthenticated|failed-precondition/.test(code) || createOutcomeUnknown)) createOutcomeUnknown = true;
       error = e instanceof Error ? e.message : 'Unable to save this campaign.';
+      if (createOutcomeUnknown) error += ' Creation outcome may be unknown. Retry unchanged or check the saved campaign.'; else pendingCreatePayload = '';
     } finally { saving = false; }
   }
 
   async function changeStatus(c: Campaign, status: Status) {
-    if (!db || !uid) return;
-    error = ''; success = '';
+    if (!functions || !uid || saving) return;
+    saving = true; error = ''; success = '';
     try {
-      await updateDoc(doc(db, 'marketingCampaigns', c.id), { status, updatedAt: serverTimestamp(), updatedBy: uid });
-      campaigns = campaigns.map(row => row.id === c.id ? { ...row, status } : row);
+      await httpsCallable(functions,'manageMarketingCampaigns')({action:'setStatus',campaignId:c.id,expectedUpdatedAt:campaignVersion(c),status});
+      await loadCampaigns();
       success = `${c.name} marked ${statusLabel(status).toLowerCase()}.`;
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to update campaign status.'; }
+    } catch (e) { error = e instanceof Error ? e.message : 'Unable to update campaign status.'; } finally { saving = false; }
   }
 
   function exportCsv() {
@@ -313,7 +352,7 @@
 
 <div class="page-heading">
   <div><p class="eyebrow">MANAGEMENT</p><h1>Marketing</h1><p class="muted">Campaign planning, budget tracking and performance reporting.</p></div>
-  <div class="head-actions"><button class="secondary" onclick={loadCampaigns} disabled={loading}>↻ Refresh</button><button class="primary" onclick={openNew}>+ Add campaign</button></div>
+  <div class="head-actions"><button class="secondary" onclick={loadCampaigns} disabled={loading}>↻ Refresh</button><button class="primary" onclick={openNew} disabled={saving}>+ Add campaign</button></div>
 </div>
 
 {#if error}<div class="message error">{error}</div>{/if}
@@ -353,6 +392,7 @@
       <label>Store visits<input type="number" min="0" step="1" bind:value={form.storeVisits}/></label>
       <label class="wide">Notes<textarea rows="3" bind:value={form.notes} placeholder="Audience, creative, offer, test notes or campaign reference…"></textarea></label>
     </div>
+    {#if createOutcomeUnknown}<div class="form-foot"><p>Previous save not confirmed. Check the server for the existing campaign or retry unchanged.</p><button class="secondary" onclick={checkCreateOutcome} disabled={saving}>Check previous save</button></div>{/if}
     <div class="form-foot"><p>Marketing performance is tracked here. Record the actual advertising invoice/payment once in Expenses for accounting; this form does not create a second expense entry.</p><div><button class="secondary" onclick={closeForm} disabled={saving}>Cancel</button><button class="primary" onclick={saveCampaign} disabled={saving}>{saving ? 'Saving…' : editingId ? 'Save changes' : 'Create campaign'}</button></div></div>
   </section>
 {/if}
@@ -380,7 +420,7 @@
   {#if loading}
     <div class="empty">Loading marketing campaigns…</div>
   {:else if !filteredCampaigns.length}
-    <div class="empty"><div class="empty-icon">◇</div><h3>No campaigns recorded</h3><p>Create your first campaign to track budget, spend, conversations, leads, orders and revenue.</p><button class="primary" onclick={openNew}>+ Add campaign</button></div>
+    <div class="empty"><div class="empty-icon">◇</div><h3>No campaigns recorded</h3><p>Create your first campaign to track budget, spend, conversations, leads, orders and revenue.</p><button class="primary" onclick={openNew} disabled={saving}>+ Add campaign</button></div>
   {:else}
     <div class="table-wrap"><table><thead><tr><th>Campaign</th><th>Platform</th><th>Geography</th><th>Daily budget</th><th>Spend</th><th>Primary results</th><th>Cost / result</th><th>Orders</th><th>Revenue</th><th>ROAS</th><th>Status</th><th></th></tr></thead><tbody>
       {#each filteredCampaigns as c (c.id)}
@@ -390,7 +430,7 @@
           <td>{integer(primaryResult(c))}<small>{resultLabel(c.resultMetric)}</small></td>
           <td>{primaryResult(c)>0 ? money(costPerResult(c)) : '—'}</td><td>{integer(c.orders)}</td><td>{money(c.revenue)}</td><td>{c.spend>0 ? `${roas(c).toFixed(2)}x` : '—'}</td>
           <td><span class={`status ${c.status}`}>{statusLabel(c.status)}</span></td>
-          <td class="actions"><button class="text-button" onclick={()=>openEdit(c)}>Edit</button>{#if c.status==='active'}<button class="text-button" onclick={()=>changeStatus(c,'paused')}>Pause</button>{:else if c.status==='paused'}<button class="text-button" onclick={()=>changeStatus(c,'active')}>Resume</button>{:else if c.status==='draft'}<button class="text-button" onclick={()=>changeStatus(c,'active')}>Activate</button>{/if}</td>
+          <td class="actions"><button class="text-button" onclick={()=>openEdit(c)} disabled={saving}>Edit</button>{#if c.status==='active'}<button class="text-button" disabled={saving} onclick={()=>changeStatus(c,'paused')}>Pause</button>{:else if c.status==='paused'}<button class="text-button" disabled={saving} onclick={()=>changeStatus(c,'active')}>Resume</button>{:else if c.status==='draft'}<button class="text-button" disabled={saving} onclick={()=>changeStatus(c,'active')}>Activate</button>{/if}</td>
         </tr>
       {/each}
     </tbody></table></div>
