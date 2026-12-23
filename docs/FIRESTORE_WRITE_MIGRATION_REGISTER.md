@@ -155,38 +155,17 @@ Confirmation is staff attestation. No external payment verification occurs.
 - The live form permits creation-time final prices and intentional free lines.
   Paid invoice edits remain separate. Confirm the role matrix including
   telecaller channel restrictions and post-commit exhibition writes.
-- A new offline sale cannot assert another operator as its creator. Matching
-  stored receipts and legacy invoices allow replay. A first sync by different
-  staff needs trusted provenance or an approved alternative. Test the real
-  queue before routing it here. Existing queue code is unchanged.
-- The #215 Settings proposal at 80b0ae61 reads formatted invoices and linked
-  sequence metadata. This draft checks both inside checkout, blocking
-  duplicates, invalid metadata and lagging counters. #13 preview remains
-  informational. Only a separate reviewed Super Admin workflow should advance
-  a stale counter. No manual repair, preview write or historical renumbering
-  is included. Scanning the current series on each sale needs scale testing
-  and a bounded integrity strategy before rollout.
+- New and replayed offline orders require the original authenticated
+  operator. A different operator gets an explicit failure before any write.
+  Main allows shared-device sync. Resolve that difference before cutover.
+- The channel/FY counter serializes allocation. Two limit-one probes catch
+  candidate or later numbers under both printed and sequence identifiers.
+  Keep historical integrity review separate from checkout. The sequence
+  metadata probe needs composite-index verification before activation.
 
 ### Verification and proposed cutover checks
 
-From functions run `npm run test:claims` and then
-`FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 node --test test/walkInCheckout.emulator.mjs`
-with an isolated Firestore emulator. TypeScript and five role tests passed.
-All 27 checkout tests passed with Firestore emulator 1.19.8 and synthetic
-handler auth, including the prior suite with corrected offline attribution.
-
-1. Exercise an emulator-only export in a demo project with Auth, Functions
-   and Firestore. Call through httpsCallable with real emulator ID tokens
-   across active, revoked, missing and reassigned roles. Check stale claims,
-   unauthenticated calls, retries and projection drift. Use no live credentials.
-2. Run the actual POS page against those emulators. Verify a stable request ID
-   across double taps, connectivity loss and queue replay, two tills sharing
-   the same preview, every channel and payment, printed and register totals,
-   CRM warnings and pending fulfilment. Compare canonical and legacy event
-   selection, unusual mobile aliases, mixed batches, large carts and prior
-   offline prices. Verify edit and held-bill workflows remain independent.
-3. Review receipt storage, query cost, role and warehouse decisions, identity
-   migration and deficit policy with Sam. After approval, stage a single
-   creation path with no automatic fallback to client writes on ambiguous
-   failure. Reconcile unknown outcomes by request ID before any rollback.
-   Review rules and deployment separately. No activation is authorized here.
+See [POS checkout review](POS_CHECKOUT_REVIEW.md) for original-path and
+invoice-field comparisons, exact local commands, the 29-test suite,
+authenticated HTTP and original browser checkout evidence, environment
+limitations and decisions for Sam. The callable remains unregistered.

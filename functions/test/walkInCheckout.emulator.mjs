@@ -398,7 +398,8 @@ test('new offline attribution cannot impersonate another operator; verified repl
   const sale = await read('sales/' + first.saleId);
   assert.equal(sale.offlineQueuedByUid, 'staff');
   assert.equal(sale.createdBy, 'staff');
-  assert.deepEqual(await run(data, 'boss'), first);
+  await assert.rejects(run(data, 'boss'), /another operator/);
+  assert.deepEqual(await run(data), first);
   await assert.rejects(run({ ...data, queuedByUid: 'boss' }), { code: 'failed-precondition' });
   await assert.rejects(run(data, 'former'), { code: 'permission-denied' });
 });
@@ -410,6 +411,7 @@ test('recognize matching legacy offline invoice without allocating or changing s
     channel: 'store',
     offlineQueueId: data.requestId,
     offlineQueuedByUid: 'boss',
+    createdBy: 'boss',
     invoiceNo: 'legacy',
     saleDate: today,
     status: 'completed',
@@ -417,8 +419,11 @@ test('recognize matching legacy offline invoice without allocating or changing s
     items: [{ productId: 'p', quantity: 1, saleUnit: 'pack', unitPrice: 118 }],
   });
   const before = await count('inventoryMovements');
-  assert.deepEqual(await run(data), { saleId, invoiceNo: 'legacy' });
-  await assert.rejects(run({ ...data, lines: [{ ...line, quantity: 2 }] }), { code: 'failed-precondition' });
+  await assert.rejects(run(data), /another operator/);
+  assert.deepEqual(await run(data, 'boss'), { saleId, invoiceNo: 'legacy' });
+  await assert.rejects(run({ ...data, lines: [{ ...line, quantity: 2 }] }, 'boss'), {
+    code: 'failed-precondition',
+  });
   assert.equal(await count('inventoryMovements'), before);
   assert.equal(await read('posCheckoutReceipts/' + data.requestId), undefined);
 });
@@ -577,8 +582,9 @@ test('sequence guard checks both printed invoices and metadata after prefix chan
     assert.equal((await counter.ref.get()).get('lastNumber'), last);
     assert.equal(await count('inventoryMovements'), before);
   };
-  await bad({ invoiceNo: prefix + '000001' });
-  for (const invoiceSequenceNumber of [last + 2, 1, 0, '7', 1.5]) {
+  await bad({ invoiceNo: prefix + String(last + 1).padStart(6, '0') });
+  await bad({ invoiceNo: prefix + String(last + 20).padStart(6, '0') });
+  for (const invoiceSequenceNumber of [last + 1, last + 2]) {
     await bad({ invoiceNo: 'OLD-000001', invoiceSequenceId: counter.id, invoiceSequenceNumber });
   }
   await set('sales/integrity', { channel: 'store', invoiceNo: 'OLD-000001' });
@@ -609,4 +615,76 @@ test('prefix collisions and oversized prefixes fail before allocation', async ()
   }
   await db.doc(path).update({ storeInvoicePrefix: 'NEW-' });
   assert.match((await invoice(data)).invoiceNo, /^NEW-/);
+});
+
+test('two bounded probes with 1200 legacy B2B sales, no counter reset or invoice scan', async (t) => {
+  const counter = (await db.collection('invoiceSequences').where('series', '==', 'b2b').get()).docs[0];
+  const prefix = 'B2B-' + counter.get('financialYear') + '/';
+  const last = counter.get('lastNumber');
+  for (let page = 0; page < 4; page++) {
+    const batch = db.batch();
+    for (let i = 1; i <= 300; i++) {
+      const n = last + page * 300 + i;
+      batch.create(db.doc('sales/volume_' + n), {
+        channel: 'b2b',
+        invoiceNo: prefix + String(n).padStart(6, '0'),
+        invoiceSequenceId: counter.id,
+        invoiceSequenceNumber: n,
+      });
+    }
+    await batch.commit();
+  }
+  await counter.ref.update({ lastNumber: last + 1200 });
+  const reads = [];
+  const original = db.runTransaction.bind(db);
+  t.mock.method(db, 'runTransaction', (callback) =>
+    original(async (tx) => {
+      const get = tx.get.bind(tx);
+      tx.get = async (ref) => {
+        const result = await get(ref);
+        if (result.docs) {
+          // All query results together include the small product inventory fixture.
+          reads.push(result.size);
+        }
+        return result;
+      };
+      return callback(tx);
+    }),
+  );
+  const result = await invoice({ ...order(), channel: 'b2b', lines: [{ ...line, expectedPaise: 5900 }] });
+  assert.equal(result.invoiceSequenceNumber, last + 1201);
+  assert.deepEqual(reads.slice(0, 2), [0, 0]);
+  assert.ok(Math.max(...reads) < 10);
+  await counter.ref.update({ lastNumber: last });
+  reads.length = 0;
+  await assert.rejects(
+    run({ ...order(), channel: 'b2b', lines: [{ ...line, expectedPaise: 5900 }] }),
+    /reconcile/,
+  );
+  assert.deepEqual(reads.sort(), [1, 1]);
+});
+
+test('separate paginated preflight detects legacy duplicates and malformed metadata without mutation', async () => {
+  const { auditSeries } = await import('./posSequenceAudit.mjs');
+  const sales = db.collection('sales');
+  const counter = (await db.collection('invoiceSequences').where('series', '==', 'b2b').get()).docs[0];
+  const prefix = 'B2B-' + counter.get('financialYear') + '/';
+  const before = counter.data();
+  const audit = () => auditSeries(sales, prefix, counter.id, 'b2b', before.lastNumber);
+  const summary = await audit();
+  assert.equal(summary.highest, before.lastNumber + 1201);
+  assert.deepEqual(summary.problems, ['lagging counter']);
+  await set('sales/oldDuplicate', { channel: 'b2b', invoiceNo: prefix + '000001' });
+  for (const number of [0, '7', 1.5]) {
+    await set('sales/oldInvalid' + String(number), {
+      channel: 'b2b',
+      invoiceNo: 'OLD',
+      invoiceSequenceId: counter.id,
+      invoiceSequenceNumber: number,
+    });
+  }
+  const after = await audit();
+  assert.ok(after.problems.includes('duplicate number'));
+  assert.ok(after.problems.includes('invalid number'));
+  assert.deepEqual((await counter.ref.get()).data(), before);
 });

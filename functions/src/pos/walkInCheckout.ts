@@ -1,4 +1,5 @@
 // Review only. Deliberately absent from index.ts until all POS workflows are covered.
+import { callableCors } from '../config/cors.js';
 import { createHash } from 'node:crypto';
 import { Timestamp, FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
@@ -268,49 +269,38 @@ async function allocateNumber(
   tx: FirebaseFirestore.Transaction,
   sales: FirebaseFirestore.CollectionReference,
   counter: FirebaseFirestore.DocumentReference,
-  channel: Checkout['channel'],
   series: string,
   last: number,
 ) {
-  // Same two sources as #215 Settings. #13 leaves manual counter
-  // advancement to Super Admin. A checkout never repairs a lagging counter.
+  // All writers contend on the same channel/FY counter. Probe only the
+  // candidate and later records. A metadata probe also covers prefix changes.
+  // Older integrity problems belong to the separate #215 audit.
+  const next = last + 1;
+  const candidate = series + String(next).padStart(6, '0');
   const [printed, linked] = await Promise.all([
     tx.get(
       sales
-        .where('invoiceNo', '>=', series)
+        .where('invoiceNo', '>=', candidate)
         .where('invoiceNo', '<=', series + '\uf8ff')
+        .limit(1)
         .select('invoiceNo'),
     ),
     tx.get(
       sales
         .where('invoiceSequenceId', '==', counter.id)
-        .select('invoiceSequenceNumber', 'invoiceNo', 'channel'),
+        .where('invoiceSequenceNumber', '>=', next)
+        .limit(1)
+        .select('invoiceSequenceNumber'),
     ),
   ]);
-  const numbers = new Map<number, string>();
-  let highest = 0;
-  function record(n: number, document: string) {
-    current(Number.isSafeInteger(n) && n > 0 && n <= 999999);
-    current(!numbers.has(n) || numbers.get(n) === document);
-    numbers.set(n, document);
-    highest = Math.max(highest, n);
-  }
-  for (const bill of printed.docs) {
-    const suffix = bill.get('invoiceNo').slice(series.length);
-    current(/^\d{6}$/.test(suffix));
-    record(Number(suffix), bill.id);
-  }
-  for (const bill of linked.docs) {
-    const n = bill.get('invoiceSequenceNumber');
-    const label = bill.get('invoiceNo');
-    current(bill.get('channel') === channel && filled(label));
-    current(!label.startsWith(series) || label === series + String(n).padStart(6, '0'));
-    record(n, bill.id);
-  }
-  current(last >= highest);
-  return series + String(last + 1).padStart(6, '0');
+  if (!printed.empty || !linked.empty)
+    throw new HttpsError(
+      'failed-precondition',
+      'Invoice sequence conflicts with recorded sales. Ask Super Admin to reconcile this series.',
+    );
+  return candidate;
 }
-export const walkInCheckout = onCall<Checkout>(async (request) => {
+export const walkInCheckout = onCall<Checkout>({region:'asia-south1',cors:callableCors},async (request) => {
   const uid = request.auth?.uid;
   if (!uid || !id(uid)) throw new HttpsError('unauthenticated', 'Staff login required');
   const payload = parse(request.data);
@@ -344,18 +334,23 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
       (leadId && !['manager', 'marketing', 'owner', 'super_admin', 'telecaller'].includes(role))
     )
       throw new HttpsError('permission-denied', 'Active POS role required');
+    // Never use an unverified queue author as permission to replay someone else's sale.
+    const wrongOperator = () =>
+      new HttpsError(
+        'failed-precondition',
+        'Offline order belongs to another operator. Sign in as the original operator or reconcile the existing invoice before retrying.',
+      );
+    if (queuedByUid && queuedByUid !== uid) throw wrongOperator();
     const previous = (await tx.get(receipt)).data();
     if (previous) {
-      current(
-        (previous.uid === uid || (offline && !!queuedByUid)) &&
-          previous.intent === intent &&
-          previous.saleId === sale.id,
-      );
+      if (offline && previous.uid !== uid) throw wrongOperator();
+      current(previous.uid === uid && previous.intent === intent && previous.saleId === sale.id);
       return { saleId: sale.id, invoiceNo: String(previous.invoiceNo) };
     }
     const prior = (await tx.get(sale)).data();
     // Old clients wrote the queue ID directly to sales, before receipts existed.
     if (prior) {
+      if (offline && (prior.createdBy !== uid || prior.offlineQueuedByUid !== uid)) throw wrongOperator();
       current(
         offline &&
           prior.offlineQueueId === requestId &&
@@ -389,9 +384,6 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
       );
       return { saleId: sale.id, invoiceNo: prior.invoiceNo };
     }
-    // The offline queue has no signed provenance. Only previously committed
-    // metadata can establish a different creator on replay.
-    if (queuedByUid) current(queuedByUid === uid);
     const exhibition = channel === 'exhibition';
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const offset = (Date.parse(saleDate) - Date.parse(today)) / 86400000;
@@ -422,7 +414,7 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
     const prefix = prefixes[channel];
     const series = prefix + financialYear + '/';
 
-    const invoiceNo = await allocateNumber(tx, sales, counter, channel, series, last);
+    const invoiceNo = await allocateNumber(tx, sales, counter, series, last);
     const event = exhibition
       ? (await tx.get(db.collection('exhibitionEvents').where('status', '==', 'active').limit(51))).docs
       : [];
