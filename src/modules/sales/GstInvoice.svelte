@@ -2,7 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
 
   type Line = { productName?: string; sku?: string; quantity?: number; unit?: string; unitPrice?: number; lineTotal?: number; gstRate?: number; hsn?: string; gstSnapshot?: { calculation?: string; placeOfSupplyStateCode?: string; taxType?: string; taxableValue?: number; cgst?: number; sgst?: number; igst?: number; totalTax?: number; grossValue?: number } };
   type Sale = { id:string; invoiceNo:string; channel:string; status:string; paymentMode:string; customerName:string; customerMobile:string; customerGstin?:string; customerAddress?:string; customerState?:string; customerStateCode?:string; items:Line[]; total:number; createdAt?:unknown; saleDate?:string; invoiceIssueDate?:string };
@@ -65,10 +66,10 @@
     }catch(e){error=e instanceof Error?e.message:'Unable to load invoice data.';}finally{loading=false;}
   }
   async function saveSettings(){
-    if(!db||!auth?.currentUser)return;
+    if(!functions||!auth?.currentUser||saving)return;
     if(!canManageSettings){error='Only Owner or Super Admin can change company invoice settings.';return;}
     saving=true;error='';notice='';
-    try{await setDoc(doc(db,'businessSettings','invoice'),{...settings,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});notice='Company invoice settings saved to Firestore.';}
+    try{const {legalName,gstin,address,phone,stateCode,stateName}=settings;const result=await httpsCallable<{legalName:string;gstin:string;address:string;phone:string;stateCode:string;stateName:string},{saved:boolean}>(functions,'saveInvoiceCompanyDetails')({legalName,gstin,address,phone,stateCode,stateName});if(!result.data.saved)throw new Error('Company invoice settings save not confirmed.');notice='Company invoice settings saved.';}
     catch(e){error=e instanceof Error?e.message:'Unable to save settings.';}finally{saving=false;}
   }
   function printA4(){window.print();}
