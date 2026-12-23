@@ -2,7 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { classifyExistingBatchPair } from './goodsReceiptValidation';
 
   type ExhibitionOption = { id:string; eventName:string; city:string; status:string };
@@ -22,6 +23,11 @@
   let suppliers = $state<Supplier[]>([]);
   let canCreateInvoice = $state(false);
   let showManualInvoiceForm = $state(false);
+  type ManualPayload={supplierId:string;supplierInvoiceNo:string;invoiceDate:string;dueDate:string;taxType:string;notes:string;items:{productId:string;quantity:number;unitCost:number;gstRate:number}[]};
+  let manualPending=$state<{uid:string;payload:ManualPayload}|null>(null);
+  type InvoiceMeta={supplierInvoiceNo:string;invoiceDate:string;dueDate:string;notes:string};
+  type EditPayload={invoiceId:string;requestId:string;before:InvoiceMeta;metadata:InvoiceMeta;reason:string};
+  let editPending=$state<{uid:string;payload:EditPayload}|null>(null);
   let manualSupplierId = $state('');
   let manualSupplierInvoiceNo = $state('');
   let manualInvoiceDate = $state(today);
@@ -142,35 +148,36 @@
   const progressId=(invoiceId:string,lineIndex:number)=>`${invoiceId}_${lineIndex}`;
 
   function openManualInvoice(){
+    if(manualPending){showManualInvoiceForm=true;return;}
     if(!canCreateInvoice){error='Only Owner, Manager or Inventory Manager can create supplier invoices.';return;}
     showManualInvoiceForm=true;manualSupplierId='';manualSupplierInvoiceNo='';manualInvoiceDate=today;manualDueDate=today;manualTaxType='same';manualNotes='';manualLines=[{productId:'',productName:'',sku:'',hsn:'',unit:'pcs',quantity:1,unitCost:0,gstRate:0}];error='';notice='';
   }
-  function closeManualInvoice(){showManualInvoiceForm=false;manualLines=[];}
-  function addManualInvoiceLine(){manualLines=[...manualLines,{productId:'',productName:'',sku:'',hsn:'',unit:'pcs',quantity:1,unitCost:0,gstRate:0}];}
-  function chooseManualProduct(index:number,productId:string){const product=products.find((p:Product)=>p.id===productId);if(!product)return;manualLines=manualLines.map((line,i)=>i===index?{...line,productId:product.id,productName:product.name,sku:product.sku,hsn:'',unit:product.unit,unitCost:product.purchaseCost}:line);}
-  function updateManualLine(index:number,key:'quantity'|'unitCost'|'gstRate',value:string){const number=Number(value);manualLines=manualLines.map((line,i)=>i===index?{...line,[key]:Number.isFinite(number)?number:0}:line);}
+  function closeManualInvoice(){if(manualPending){error='Retry the previous unconfirmed invoice before closing.';return;}showManualInvoiceForm=false;manualLines=[];}
+  function addManualInvoiceLine(){if(saving||manualPending)return;manualLines=[...manualLines,{productId:'',productName:'',sku:'',hsn:'',unit:'pcs',quantity:1,unitCost:0,gstRate:0}];}
+  function chooseManualProduct(index:number,productId:string){if(saving||manualPending)return;const product=products.find((p:Product)=>p.id===productId);if(!product)return;manualLines=manualLines.map((line,i)=>i===index?{...line,productId:product.id,productName:product.name,sku:product.sku,hsn:'',unit:product.unit,unitCost:product.purchaseCost}:line);}
+  function updateManualLine(index:number,key:'quantity'|'unitCost'|'gstRate',value:string){if(saving||manualPending)return;const number=Number(value);manualLines=manualLines.map((line,i)=>i===index?{...line,[key]:Number.isFinite(number)?number:0}:line);}
   function normalizeSupplierInvoiceNo(invoiceNo:string){return invoiceNo.normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g,'');}
   function manualInvoiceKey(supplierId:string,invoiceNo:string){let hash=2166136261;for(const ch of `${supplierId}|${normalizeSupplierInvoiceNo(invoiceNo)}`){hash^=ch.charCodeAt(0);hash=Math.imul(hash,16777619);}return `MAN-${(hash>>>0).toString(16).toUpperCase()}`;}
   async function saveManualInvoice(){
-    if(!db||!auth?.currentUser||!canCreateInvoice)return;
-    const supplier=manualSupplier;const invoiceNo=manualSupplierInvoiceNo.trim();
+    if(!functions||!auth?.currentUser||!canCreateInvoice||saving)return;
+    const supplier=manualSupplier,invoiceNo=manualSupplierInvoiceNo.trim(),operator=auth.currentUser.uid,prior=manualPending;
+    if(prior&&prior.uid!==operator){manualPending=null;return;}
     if(!supplier){error='Select a supplier.';return;}
-    if(!invoiceNo){error='Enter the supplier invoice number exactly as printed.';return;}
-    if(!manualInvoiceDate){error='Invoice date is required.';return;}
-    if(manualDueDate&&manualDueDate<manualInvoiceDate){error='Due date cannot be earlier than invoice date.';return;}
+    if(!invoiceNo||!normalizeSupplierInvoiceNo(invoiceNo)){error='Enter a valid supplier invoice number.';return;}
+    if(!manualInvoiceDate||manualDueDate&&manualDueDate<manualInvoiceDate){error='Check invoice and due dates.';return;}
     if(!manualLines.length||manualLines.some(l=>!l.productId||!Number.isInteger(Number(l.quantity))||Number(l.quantity)<=0||!Number.isFinite(Number(l.unitCost))||Number(l.unitCost)<0||!Number.isFinite(Number(l.gstRate))||Number(l.gstRate)<0||Number(l.gstRate)>100)){error='Choose a product and enter a whole-number quantity, non-negative cost and GST rate from 0% to 100% on every line.';return;}
-    const normalized=normalizeSupplierInvoiceNo(invoiceNo);
-    if(!normalized){error='Enter a valid supplier invoice number containing letters or numbers.';return;}
-    if(invoices.some(i=>i.supplierId===supplier.id&&normalizeSupplierInvoiceNo(i.supplierInvoiceNo)===normalized)){error='Possible duplicate: this supplier invoice number is already recorded for this supplier. Formatting differences such as spaces, slashes and hyphens are ignored.';return;}
+    if(!prior&&invoices.some(i=>i.supplierId===supplier.id&&normalizeSupplierInvoiceNo(i.supplierInvoiceNo)===normalizeSupplierInvoiceNo(invoiceNo))){error='Possible duplicate: this supplier invoice number is already recorded.';return;}
     if(manualGrandTotal<=0){error='Invoice total must be greater than zero.';return;}
-    const key=manualInvoiceKey(supplier.id,invoiceNo);const invoiceRef=doc(db!,'purchaseInvoices',key);const uid=auth!.currentUser!.uid;
-    const cleanLines=manualLines.map(l=>{const quantity=Number(l.quantity),unitCost=Number(l.unitCost),gstRate=Number(l.gstRate),taxableValue=Math.round(quantity*unitCost*100)/100,taxAmount=Math.round((taxableValue*gstRate/100)*100)/100;return{productId:l.productId,productName:l.productName,sku:l.sku,hsn:l.hsn,unit:l.unit,quantity,unitCost,gstRate,taxableValue,taxAmount,lineTotal:Math.round((taxableValue+taxAmount)*100)/100};});
-    const taxableTotal=Math.round(cleanLines.reduce((n,l)=>n+l.taxableValue,0)*100)/100;const taxTotal=Math.round(cleanLines.reduce((n,l)=>n+l.taxAmount,0)*100)/100;const cgstTotal=manualTaxType==='same'?Math.round(taxTotal/2*100)/100:0;const sgstTotal=manualTaxType==='same'?Math.round((taxTotal-cgstTotal)*100)/100:0;const igstTotal=manualTaxType==='inter'?taxTotal:0;const totalAmount=Math.round((taxableTotal+taxTotal)*100)/100;const purchaseNo=`PUR-${manualInvoiceDate.replace(/-/g,'')}-${key.slice(-6)}`;
-    saving=true;error='';notice='';let invoiceCreated=false;
+    const fresh:ManualPayload={supplierId:supplier.id,supplierInvoiceNo:invoiceNo,invoiceDate:manualInvoiceDate,dueDate:manualDueDate||manualInvoiceDate,taxType:manualTaxType,notes:manualNotes.trim(),items:manualLines.map(l=>({productId:l.productId,quantity:Number(l.quantity),unitCost:Number(l.unitCost),gstRate:Number(l.gstRate)}))};
+    if(prior&&JSON.stringify(prior.payload)!==JSON.stringify(fresh)){error='Retry the previous unconfirmed invoice unchanged.';return;}
+    const payload=prior?.payload??fresh;manualPending={uid:operator,payload};saving=true;error='';notice='';
     try{
-      await runTransaction(db!,async tx=>{const existing=await tx.get(invoiceRef);if(existing.exists())throw new Error('This supplier invoice number is already recorded. Refresh the register before retrying.');tx.set(invoiceRef,{purchaseNo,supplierInvoiceNo:invoiceNo,supplierId:supplier.id,supplierName:supplier.name,supplierGstin:supplier.gstin,invoiceDate:manualInvoiceDate,dueDate:manualDueDate||manualInvoiceDate,status:'active',paymentStatus:'unpaid',totalAmount,taxableTotal,taxType:manualTaxType,cgstTotal,sgstTotal,igstTotal,items:cleanLines,paidAmount:0,balanceDue:totalAmount,purchaseReturnAmount:0,netBalanceDue:totalAmount,notes:manualNotes.trim(),purchaseOrderId:'',invoiceSource:'manual',attachments:[],createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});});invoiceCreated=true;
-      notice=`Supplier invoice ${purchaseNo} recorded for ${supplier.name}. Payable created; stock remains pending Goods Receipt.`;closeManualInvoice();await load();
-    }catch(e){const reason=e instanceof Error?e.message:'Unable to save supplier invoice.';if(invoiceCreated)closeManualInvoice();error=invoiceCreated?`Invoice ${purchaseNo} was saved, but a follow-up operation failed: ${reason}`:reason;if(invoiceCreated)await load();}finally{saving=false;}
+      const result=await httpsCallable<ManualPayload,{saved:boolean;id:string;purchaseNo:string;replayed:boolean}>(functions,'recordManualPurchaseInvoice')(payload);
+      if(!result.data.saved||!result.data.id)throw new Error('Invoice creation not confirmed.');
+      manualPending=null;if(auth?.currentUser?.uid!==operator)return;
+      notice='Supplier invoice '+result.data.purchaseNo+' recorded for '+supplier.name+'. Payable created; stock remains pending Goods Receipt.';
+      closeManualInvoice();await load();
+    }catch(e){const code=String((e as {code?:string})?.code??'');if(!prior&&/invalid-argument|permission-denied|unauthenticated|failed-precondition|already-exists/.test(code))manualPending=null;error=e instanceof Error?e.message:'Unable to save supplier invoice.';if(manualPending)error+=' Retry unchanged to avoid a duplicate payable.';}finally{saving=false;}
   }
 
   function receivedFor(invoiceId:string,lineIndex:number){return progressMap.get(`${invoiceId}|${lineIndex}`)?.receivedQty??0;}
@@ -185,38 +192,24 @@
   function closeGrn(){selectedGrnInvoiceId='';grnSelectedKeys=[];grnLineDrafts={};}
   function toggleGrnLine(key:string,checked:boolean){grnSelectedKeys=checked?[...grnSelectedKeys,key]:grnSelectedKeys.filter(k=>k!==key);}
   function updateGrnDraft(key:string,field:'batchNo'|'mfgDate'|'expiryDate'|'quantity'|'note',value:string|number){grnLineDrafts={...grnLineDrafts,[key]:{...grnLineDrafts[key], [field]:value}};}
-  function openInvoice(invoice:PurchaseInvoice){selectedInvoiceId=invoice.id;selectedKey='';error='';notice='';}
-  function closeInvoice(){selectedInvoiceId='';invoiceEditOpen=false;}
-  function startInvoiceEdit(){if(!selectedInvoice||!canMaintainInvoice)return;invoiceEditDraft={supplierInvoiceNo:selectedInvoice.supplierInvoiceNo,invoiceDate:selectedInvoice.invoiceDate||today,dueDate:selectedInvoice.dueDate||today,notes:selectedInvoice.notes||'',reason:''};invoiceEditOpen=true;}
+  function openInvoice(invoice:PurchaseInvoice){if(editPending){error='Retry the previous unconfirmed correction before switching invoice.';return;}selectedInvoiceId=invoice.id;selectedKey='';error='';notice='';}
+  function closeInvoice(){if(editPending){error='Retry the previous unconfirmed invoice correction before closing.';return;}selectedInvoiceId='';invoiceEditOpen=false;}
+  function startInvoiceEdit(){if(!selectedInvoice||!canMaintainInvoice||editPending)return;invoiceEditDraft={supplierInvoiceNo:selectedInvoice.supplierInvoiceNo,invoiceDate:selectedInvoice.invoiceDate||today,dueDate:selectedInvoice.dueDate||today,notes:selectedInvoice.notes||'',reason:''};invoiceEditOpen=true;}
   async function saveInvoiceEdit(){
-    if(!selectedInvoice||!db||!auth?.currentUser)return;
-    const uid=auth!.currentUser!.uid;
-    const supplierInvoiceNo=invoiceEditDraft.supplierInvoiceNo.trim();
-    const invoiceDate=invoiceEditDraft.invoiceDate;
-    const dueDate=invoiceEditDraft.dueDate;
-    const notes=invoiceEditDraft.notes.trim();
-    const reason=invoiceEditDraft.reason.trim();
-    if(!supplierInvoiceNo||supplierInvoiceNo.length>120){error='Enter a supplier invoice number (maximum 120 characters).';return;}
-    const normalizedInvoiceNo=normalizeSupplierInvoiceNo(supplierInvoiceNo);
-    if(!normalizedInvoiceNo){error='Enter a valid supplier invoice number containing letters or numbers.';return;}
-    if(invoices.some(inv=>inv.id!==selectedInvoice.id&&inv.supplierId===selectedInvoice.supplierId&&normalizeSupplierInvoiceNo(inv.supplierInvoiceNo)===normalizedInvoiceNo)){error='Duplicate supplier invoice number: this supplier already has another invoice with the same number. Formatting differences such as spaces, slashes and hyphens are ignored.';return;}
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)||!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)){error='Enter valid invoice and due dates.';return;}
-    if(reason.length<5||reason.length>500){error='Enter a correction reason between 5 and 500 characters.';return;}
-    if(notes.length>2000){error='Notes cannot exceed 2,000 characters.';return;}
-    invoiceActionSaving=true;error='';notice='';
+    if(!selectedInvoice||!functions||!auth?.currentUser||!canMaintainInvoice||invoiceActionSaving)return;
+    const operator=auth.currentUser.uid,invoice=selectedInvoice,prior=editPending;
+    if(prior&&prior.uid!==operator){editPending=null;return;}
+    const metadata={supplierInvoiceNo:invoiceEditDraft.supplierInvoiceNo.trim(),invoiceDate:invoiceEditDraft.invoiceDate,dueDate:invoiceEditDraft.dueDate,notes:invoiceEditDraft.notes.trim()},reason=invoiceEditDraft.reason.trim();
+    if(!normalizeSupplierInvoiceNo(metadata.supplierInvoiceNo)||metadata.supplierInvoiceNo.length>120||!metadata.invoiceDate||!metadata.dueDate||metadata.dueDate<metadata.invoiceDate||metadata.notes.length>2000||reason.length<5||reason.length>500){error='Check invoice number, dates, notes and correction reason.';return;}
+    if(prior&&(prior.payload.invoiceId!==invoice.id||JSON.stringify(prior.payload.metadata)!==JSON.stringify(metadata)||prior.payload.reason!==reason)){error='Retry the previous correction unchanged.';return;}
+    const payload=prior?.payload??{invoiceId:invoice.id,requestId:crypto.randomUUID(),before:{supplierInvoiceNo:invoice.supplierInvoiceNo,invoiceDate:invoice.invoiceDate,dueDate:invoice.dueDate,notes:invoice.notes},metadata,reason};
+    editPending={uid:operator,payload};invoiceActionSaving=true;error='';notice='';
     try{
-      const invoiceRef=doc(db!,'purchaseInvoices',selectedInvoice.id);
-      const auditRef=doc(collection(db!,'purchaseInvoiceAudit'));
-      const batch=writeBatch(db);
-      const before={supplierInvoiceNo:selectedInvoice.supplierInvoiceNo,invoiceDate:selectedInvoice.invoiceDate,dueDate:selectedInvoice.dueDate,notes:selectedInvoice.notes};
-      const after={supplierInvoiceNo,invoiceDate,dueDate,notes};
-      batch.update(invoiceRef,{...after,lastEditAuditId:auditRef.id,lastEditReason:reason,lastEditedAt:serverTimestamp(),lastEditedBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
-      batch.set(auditRef,{purchaseInvoiceId:selectedInvoice.id,purchaseNo:selectedInvoice.purchaseNo,action:'metadata_edit',before,after,reason,changedBy:uid,changedAt:serverTimestamp()});
-      await batch.commit();
-      notice=`Supplier invoice ${selectedInvoice.purchaseNo} details updated. Financial values and line items were not changed.`;
-      invoiceEditOpen=false;await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to update supplier invoice. Check Firestore rules and retry.';}
-    finally{invoiceActionSaving=false;}
+      const result=await httpsCallable<EditPayload,{saved:boolean;auditId:string}>(functions,'editPurchaseInvoiceMetadata')(payload);
+      if(!result.data.saved||!result.data.auditId)throw new Error('Invoice correction not confirmed.');
+      editPending=null;if(auth?.currentUser?.uid!==operator)return;
+      notice='Supplier invoice '+invoice.purchaseNo+' details updated. Financial values and line items were not changed.';invoiceEditOpen=false;await load();
+    }catch(e){const code=String((e as {code?:string})?.code??'');if((!prior&&/invalid-argument|permission-denied|unauthenticated|already-exists/.test(code))||/failed-precondition/.test(code))editPending=null;error=e instanceof Error?e.message:'Unable to update supplier invoice.';if(editPending)error+=' Retry unchanged to prevent duplicate audit records.';}finally{invoiceActionSaving=false;}
   }
   function cancelSupplierInvoice(){error='Supplier invoice cancellation is unavailable in the Firebase Spark-compatible release. It remains protected until a trusted backend or equivalent secure workflow is available.';}
 
@@ -226,6 +219,8 @@
 
   async function load(){
     loading=true;error='';
+    if(manualPending&&manualPending.uid!==auth?.currentUser?.uid)manualPending=null;
+    if(editPending&&editPending.uid!==auth?.currentUser?.uid)editPending=null;
     if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to Purchases.';return;}
     try{
       const profile=await getDoc(doc(db!,'users',auth!.currentUser!.uid));
@@ -390,24 +385,24 @@
  <div class="manual-invoice-form">
   <div class="section-head"><div><p class="eyebrow">DIRECT SUPPLIER BILL ENTRY</p><h3>New supplier purchase invoice</h3><p class="muted">For invoices received without a Purchase Order. Saving records the supplier payable only; physical stock must be received separately.</p></div><button class="text-action" onclick={closeManualInvoice}>Close</button></div>
   <div class="manual-invoice-grid">
-   <label>Supplier *<select bind:value={manualSupplierId}><option value="">Select supplier</option>{#each suppliers as supplier}<option value={supplier.id}>{supplier.name}{supplier.gstin?` · ${supplier.gstin}`:''}</option>{/each}</select></label>
-   <label>Supplier invoice number *<input bind:value={manualSupplierInvoiceNo} placeholder="As printed on supplier invoice"/></label>
-   <label>Invoice date *<input type="date" bind:value={manualInvoiceDate}/></label>
-   <label>Due date<input type="date" bind:value={manualDueDate}/></label>
-   <label>Tax treatment<select bind:value={manualTaxType}><option value="same">Intra-state — CGST + SGST</option><option value="inter">Inter-state — IGST</option></select></label>
-   <label class="wide">Notes<textarea bind:value={manualNotes} placeholder="Optional invoice notes"></textarea></label>
+   <label>Supplier *<select bind:value={manualSupplierId} disabled={saving||!!manualPending}><option value="">Select supplier</option>{#each suppliers as supplier}<option value={supplier.id}>{supplier.name}{supplier.gstin?` · ${supplier.gstin}`:''}</option>{/each}</select></label>
+   <label>Supplier invoice number *<input bind:value={manualSupplierInvoiceNo} disabled={saving||!!manualPending} placeholder="As printed on supplier invoice"/></label>
+   <label>Invoice date *<input type="date" bind:value={manualInvoiceDate} disabled={saving||!!manualPending}/></label>
+   <label>Due date<input type="date" bind:value={manualDueDate} disabled={saving||!!manualPending}/></label>
+   <label>Tax treatment<select bind:value={manualTaxType} disabled={saving||!!manualPending}><option value="same">Intra-state — CGST + SGST</option><option value="inter">Inter-state — IGST</option></select></label>
+   <label class="wide">Notes<textarea bind:value={manualNotes} disabled={saving||!!manualPending} placeholder="Optional invoice notes"></textarea></label>
   </div>
-  <div class="manual-lines-head"><h4>Invoice items</h4><button class="secondary" onclick={addManualInvoiceLine}>＋ Add line</button></div>
+  <div class="manual-lines-head"><h4>Invoice items</h4><button class="secondary" onclick={addManualInvoiceLine} disabled={saving||!!manualPending}>＋ Add line</button></div>
   <div class="manual-lines">{#each manualLines as line,i}<div class="manual-line" >
-   <label class="product-field">Product *<select value={line.productId} onchange={(e:Event)=>chooseManualProduct(i,(e.currentTarget as HTMLSelectElement).value)}><option value="">Select product</option>{#each products as product}<option value={product.id}>{product.name}{product.sku?` · ${product.sku}`:''}</option>{/each}</select></label>
-   <label>Qty<input type="number" min="1" step="1" value={line.quantity} oninput={(e:Event)=>updateManualLine(i,'quantity',(e.currentTarget as HTMLInputElement).value)}/></label>
-   <label>Rate (₹)<input type="number" min="0" step="0.01" value={line.unitCost} oninput={(e:Event)=>updateManualLine(i,'unitCost',(e.currentTarget as HTMLInputElement).value)}/></label>
-   <label>GST %<input type="number" min="0" max="100" step="0.01" value={line.gstRate} oninput={(e:Event)=>updateManualLine(i,'gstRate',(e.currentTarget as HTMLInputElement).value)}/></label>
+   <label class="product-field">Product *<select value={line.productId} disabled={saving||!!manualPending} onchange={(e:Event)=>chooseManualProduct(i,(e.currentTarget as HTMLSelectElement).value)}><option value="">Select product</option>{#each products as product}<option value={product.id}>{product.name}{product.sku?` · ${product.sku}`:''}</option>{/each}</select></label>
+   <label>Qty<input type="number" min="1" step="1" value={line.quantity} disabled={saving||!!manualPending} oninput={(e:Event)=>updateManualLine(i,'quantity',(e.currentTarget as HTMLInputElement).value)}/></label>
+   <label>Rate (₹)<input type="number" min="0" step="0.01" value={line.unitCost} disabled={saving||!!manualPending} oninput={(e:Event)=>updateManualLine(i,'unitCost',(e.currentTarget as HTMLInputElement).value)}/></label>
+   <label>GST %<input type="number" min="0" max="100" step="0.01" value={line.gstRate} disabled={saving||!!manualPending} oninput={(e:Event)=>updateManualLine(i,'gstRate',(e.currentTarget as HTMLInputElement).value)}/></label>
    <div class="line-total"><span>Line total</span><b>{fmt(Number(line.quantity||0)*Number(line.unitCost||0)*(1+Number(line.gstRate||0)/100))}</b></div>
-   <button class="remove-line" onclick={()=>manualLines=manualLines.filter((_,j)=>j!==i)} disabled={manualLines.length===1}>Remove</button>
+   <button class="remove-line" onclick={()=>manualLines=manualLines.filter((_,j)=>j!==i)} disabled={manualLines.length===1||saving||!!manualPending}>Remove</button>
   </div>{/each}</div>
   <div class="manual-total"><div><span>Taxable value</span><b>{fmt(manualTaxableTotal)}</b></div><div><span>GST</span><b>{fmt(manualTaxTotal)}</b></div><div><span>Invoice total</span><strong>{fmt(manualGrandTotal)}</strong></div></div>
-  <div class="form-actions"><button class="secondary" onclick={closeManualInvoice}>Cancel</button><button class="primary" onclick={saveManualInvoice} disabled={saving}>{saving?'Saving…':'Save supplier invoice'}</button></div>
+  <div class="form-actions"><button class="secondary" onclick={closeManualInvoice} disabled={saving||!!manualPending}>Cancel</button><button class="primary" onclick={saveManualInvoice} disabled={saving}>{saving?'Saving…':'Save supplier invoice'}</button></div>
  </div>
  {/if}
  <div class="register-filters">
@@ -432,7 +427,7 @@
    <div class="register-actions"><button class="secondary" onclick={startInvoiceEdit}>Edit invoice details</button><span class="hint">Cancellation is disabled on the Spark-compatible release to protect payment, return and stock records.</span></div>
   {/if}
   {#if invoiceEditOpen}
-   <div class="manual-invoice-form"><h3>Edit supplier invoice metadata</h3><p class="hint">Only reference number, dates and notes can be edited. Invoice lines, tax, totals, payments and stock history remain unchanged.</p><div class="manual-invoice-grid"><label>Supplier invoice number<input bind:value={invoiceEditDraft.supplierInvoiceNo}/></label><label>Invoice date<input type="date" bind:value={invoiceEditDraft.invoiceDate}/></label><label>Due date<input type="date" bind:value={invoiceEditDraft.dueDate}/></label><label class="wide">Notes<textarea bind:value={invoiceEditDraft.notes}></textarea></label><label class="wide">Correction reason<input bind:value={invoiceEditDraft.reason} placeholder="Why are these details being corrected?"/></label></div><div class="form-actions"><button class="secondary" onclick={()=>invoiceEditOpen=false}>Discard</button><button class="primary" onclick={saveInvoiceEdit} disabled={invoiceActionSaving || invoiceEditDraft.reason.trim().length<5 || !invoiceEditDraft.supplierInvoiceNo.trim()}>Save correction</button></div></div>
+   <div class="manual-invoice-form"><h3>Edit supplier invoice metadata</h3><p class="hint">Only reference number, dates and notes can be edited. Invoice lines, tax, totals, payments and stock history remain unchanged.</p><div class="manual-invoice-grid"><label>Supplier invoice number<input bind:value={invoiceEditDraft.supplierInvoiceNo} disabled={invoiceActionSaving||!!editPending}/></label><label>Invoice date<input type="date" bind:value={invoiceEditDraft.invoiceDate} disabled={invoiceActionSaving||!!editPending}/></label><label>Due date<input type="date" bind:value={invoiceEditDraft.dueDate} disabled={invoiceActionSaving||!!editPending}/></label><label class="wide">Notes<textarea bind:value={invoiceEditDraft.notes} disabled={invoiceActionSaving||!!editPending}></textarea></label><label class="wide">Correction reason<input bind:value={invoiceEditDraft.reason} disabled={invoiceActionSaving||!!editPending} placeholder="Why are these details being corrected?"/></label></div><div class="form-actions"><button class="secondary" onclick={()=>invoiceEditOpen=false} disabled={invoiceActionSaving||!!editPending}>Discard</button><button class="primary" onclick={saveInvoiceEdit} disabled={invoiceActionSaving || invoiceEditDraft.reason.trim().length<5 || !invoiceEditDraft.supplierInvoiceNo.trim()}>Save correction</button></div></div>
   {/if}
   <div class="invoice-meta">
    <div><span>Supplier</span><b>{selectedInvoice.supplierName || '—'}</b></div>
