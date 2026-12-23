@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
@@ -17,6 +17,32 @@
   let draft = $state('');
   let loading = $state(false);
   let refreshingMessages = false;
+  let messageList: HTMLDivElement | undefined = $state();
+  let followingLatest = $state(true);
+  let threadLoading = $state(false);
+  let messageRevision = 0;
+  let conversationGeneration = 0;
+
+  function trackMessageScroll() {
+    if (messageList) followingLatest = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight <= 64;
+  }
+  async function jumpToLatest() {
+    followingLatest = true;
+    await tick();
+    if (followingLatest && messageList) messageList.scrollTop = messageList.scrollHeight;
+  }
+  function applyMessages(conversationId: string, generation: number, next: Message[]) {
+    if (selected?.id !== conversationId || generation !== conversationGeneration) return;
+    messages = [...next].sort((a, b) => timestampMillis(a.messageAt) - timestampMillis(b.messageAt));
+    threadLoading = false;
+    if (followingLatest) void jumpToLatest();
+  }
+  function closeConversation() {
+    conversationGeneration++;
+    unsubscribeThread?.(); unsubscribeThread = null;
+    selected = null; messages = []; notes = []; customerContext = null;
+    threadLoading = false; followingLatest = true;
+  }
   let unsubscribeInbox: (() => void) | null = null;
   let unsubscribeThread: (() => void) | null = null;
   let sending = $state(false);
@@ -183,10 +209,14 @@
     unsubscribeThread?.();
     unsubscribeThread = null;
     if (!db) return;
-    const messagesQuery = query(collection(db, 'whatsappConversations', conversationId, 'messages'), orderBy('messageAt', 'asc'), limit(100));
+    const generation = conversationGeneration;
+    // Select the newest window, then present it chronologically like a normal chat.
+    const messagesQuery = query(collection(db, 'whatsappConversations', conversationId, 'messages'), orderBy('messageAt', 'desc'), limit(100));
     unsubscribeThread = onSnapshot(messagesQuery, snapshot => {
-      if (selected?.id !== conversationId) return;
-      messages = snapshot.docs.map(item => {
+      if (selected?.id !== conversationId || generation !== conversationGeneration) return;
+      if (snapshot.metadata.fromCache && messages.length) return;
+      if (!snapshot.metadata.fromCache) { threadFailure = ''; messageRevision++; }
+      const next = snapshot.docs.map(item => {
         const data = item.data();
         return {
           id: item.id, direction: String(data.direction ?? ''), type: String(data.type ?? ''),
@@ -194,9 +224,10 @@
           messageAt: firestoreIso(data.messageAt), senderName: String(data.senderName ?? '')
         } as Message;
       });
+      applyMessages(conversationId, generation, next);
     }, e => {
       console.error('WhatsApp real-time message listener failed:', e);
-      if (selected?.id === conversationId) threadFailure = 'Live message sync is unavailable for this conversation.';
+      if (selected?.id === conversationId && generation === conversationGeneration) threadFailure = 'Live message sync is unavailable for this conversation.';
     });
   }
   async function loadInbox() {
@@ -222,8 +253,8 @@
   }
   async function loadCustomerContext(waId: string) {
     if (!functions) return;
-    try { const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'getCustomerContext', waId }); customerContext = result.data as CustomerContext; }
-    catch (e) { console.warn('WhatsApp customer context unavailable:', e); customerContext = null; }
+    try { const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'getCustomerContext', waId }); if (selected?.waId === waId) customerContext = result.data as CustomerContext; }
+    catch (e) { console.warn('WhatsApp customer context unavailable:', e); if (selected?.waId === waId) customerContext = null; }
   }
   function insertQuickReply(text: string) { draft = text; }
   async function loadWhatsAppTemplates() {
@@ -253,12 +284,15 @@
   }
   async function useWhatsAppTemplate(item: WaTemplate) {
     if (!functions || !selected || item.status !== 'APPROVED') return;
+    const conversation = selected;
     sending = true; error = ''; notice = '';
     try {
-      await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: selected.waId, name: item.name, language: item.language });
-      notice = 'Approved template submitted to WhatsApp.';
-      templateManagerOpen = false;
-      await openConversation(selected);
+      await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: conversation.waId, name: item.name, language: item.language });
+      if (selected?.id === conversation.id) {
+        templateManagerOpen = false;
+        await openConversation(conversation);
+        notice = 'Approved template submitted to WhatsApp.';
+      }
     } catch (e) { error = readableError(e, 'Template could not be sent.'); }
     finally { sending = false; }
   }
@@ -266,7 +300,7 @@
     if (!functions) return;
     try {
       const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'listInternalNotes', conversationId });
-      notes = ((result.data as any).notes ?? []) as InternalNote[];
+      if (selected?.id === conversationId) notes = ((result.data as any).notes ?? []) as InternalNote[];
     } catch (e) { error = readableError(e, 'Unable to load internal notes.'); }
   }
   async function saveNote() {
@@ -300,7 +334,7 @@
     try {
       await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'archive', conversationId: item.id, archived: !item.archived });
       await loadInbox();
-      if (selected?.id === item.id && !item.archived) { selected = null; messages = []; notes = []; }
+      if (selected?.id === item.id && !item.archived) closeConversation();
     } catch (e) { error = readableError(e, 'Unable to archive conversation.'); }
   }
   function timestampMillis(value: unknown): number {
@@ -343,24 +377,35 @@
   }
   async function openConversation(item: Conversation) {
     if (!functions) return;
-    selected = item; notice = ''; error = ''; notes = []; selectedTags = item.tags ?? []; watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.waId);
+    const changed = selected?.id !== item.id;
+    const generation = ++conversationGeneration;
+    selected = item; notice = ''; error = ''; notes = []; selectedTags = item.tags ?? [];
+    if (changed) { messages = []; customerContext = null; draft = ''; }
+    followingLatest = true; threadLoading = !messages.length;
+    const requestedRevision = messageRevision;
+    watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.waId);
     try {
       const call = httpsCallable(functions, 'manageWhatsAppInbox');
       const result = await call({ action: 'messages', conversationId: item.id, limit: 100 });
-      messages = ((result.data as any).messages ?? []) as Message[];
+      if (selected?.id !== item.id || generation !== conversationGeneration) return;
+      // An authoritative newer snapshot must not be replaced by a slower request.
+      if (requestedRevision === messageRevision || !messages.length) applyMessages(item.id, generation, ((result.data as any).messages ?? []) as Message[]);
       await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'markRead', conversationId: item.id });
       conversations = conversations.map(c => c.id === item.id ? { ...c, unreadCount: 0 } : c);
-    } catch (e) { error = readableError(e, 'Unable to load conversation.'); }
+    } catch (e) { if (selected?.id === item.id && generation === conversationGeneration) error = readableError(e, 'Unable to load conversation.'); }
+    finally { if (selected?.id === item.id && generation === conversationGeneration) threadLoading = false; }
   }
   async function refreshSelectedMessages() {
     const conversationId = selected?.id;
     if (!functions || !conversationId || refreshingMessages) return;
     refreshingMessages = true;
+    const generation = conversationGeneration;
+    const requestedRevision = messageRevision;
     try {
       const call = httpsCallable(functions, 'manageWhatsAppInbox');
       const result = await call({ action: 'messages', conversationId, limit: 100 });
-      if (selected?.id === conversationId) {
-        messages = ((result.data as any).messages ?? []) as Message[];
+      if (selected?.id === conversationId && generation === conversationGeneration && (requestedRevision === messageRevision || !messages.length)) {
+        applyMessages(conversationId, generation, ((result.data as any).messages ?? []) as Message[]);
       }
     } catch (e) {
       // Keep the current thread visible; the next polling cycle will retry.
@@ -371,11 +416,16 @@
   }
   async function sendMessage() {
     if (!selected || !draft.trim() || !functions) return;
+    const conversation = selected;
+    const outgoing = draft.trim();
     sending = true; error = ''; notice = '';
     try {
-      await httpsCallable(functions, 'sendWhatsAppMessage')({ to: selected.waId, text: draft.trim() });
-      draft = ''; notice = 'Message submitted to WhatsApp.';
-      await openConversation(selected);
+      await httpsCallable(functions, 'sendWhatsAppMessage')({ to: conversation.waId, text: outgoing });
+      if (selected?.id === conversation.id) {
+        if (draft.trim() === outgoing) draft = '';
+        await openConversation(conversation);
+        notice = 'Message submitted to WhatsApp.';
+      }
       await loadInbox();
     } catch (e) { error = readableError(e, 'Message could not be sent.'); }
     finally { sending = false; }
@@ -462,21 +512,24 @@
       {#if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head"><button class="mobile-back" type="button" onclick={() => { selected = null; messages = []; }} aria-label="Back to conversations" title="Back to conversations">←</button><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
-        <div class="messages">
+        <div class="thread-head"><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
+        <div class="message-viewport">
+        <div class="messages" bind:this={messageList} onscroll={trackMessageScroll}>
           {#each messages as message, index (message.id)}
             {#if index === 0 || new Date(message.messageAt).toDateString() !== new Date(messages[index - 1].messageAt).toDateString()}<div class="date-divider"><span>{new Date(message.messageAt).toDateString() === new Date().toDateString() ? 'Today' : new Date(message.messageAt).toDateString() === new Date(Date.now()-86400000).toDateString() ? 'Yesterday' : new Date(message.messageAt).toLocaleDateString(undefined,{day:'2-digit',month:'short',year:'numeric'})}</span></div>{/if}
             <div class="bubble-row" class:outbound={message.direction === 'outbound'} class:grouped={index > 0 && messages[index-1].direction === message.direction && new Date(message.messageAt).toDateString() === new Date(messages[index-1].messageAt).toDateString()}>
               <article class="bubble"><p>{String(message.content.text ?? message.content.caption ?? (message.type + ' message'))}</p><small>{new Date(message.messageAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}{#if message.direction === 'outbound'} · {message.status === 'read' ? '✓✓' : message.status === 'delivered' ? '✓✓' : message.status === 'failed' ? '⚠ Retry' : '✓'}{/if}</small></article>
             </div>
           {/each}
-          {#if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
+          {#if threadLoading && !messages.length}<p class="empty" role="status">Loading recent messages…</p>{:else if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
+        </div>
+        {#if !followingLatest}<button type="button" class="latest-message" onclick={jumpToLatest} aria-label="Jump to latest message">↓ Latest</button>{/if}
         </div>
         
         <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
           <WhatsAppMediaLibrary recipient={selected.waId} disabled={windowRemaining(selected) === 0} onSent={() => { void refreshSelectedMessages(); void loadInbox(); }} />
           {#if windowRemaining(selected) > 0}<button type="button" class="icon-action template-secondary" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
-          {#if windowRemaining(selected) > 0}<div class="draft-wrap"><input aria-label="Message" bind:value={draft} maxlength="4096" placeholder="Write a message… Type / for quick replies" />{#if matchingReplies.length}<div class="quick-replies">{#each matchingReplies as reply}<button type="button" onclick={() => insertQuickReply(reply.text)}><strong>{reply.trigger}</strong><small>{reply.text}</small></button>{/each}</div>{/if}</div><button class="icon-action send-action" type="submit" disabled={sending || !draft.trim()} title="Send message" aria-label="Send message">➤</button>{:else}<button type="button" class="icon-action template-action" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
+          {#if windowRemaining(selected) > 0}<div class="draft-wrap"><input aria-label="Message; type slash for quick replies" bind:value={draft} maxlength="4096" placeholder="Message…" />{#if matchingReplies.length}<div class="quick-replies">{#each matchingReplies as reply}<button type="button" onclick={() => insertQuickReply(reply.text)}><strong>{reply.trigger}</strong><small>{reply.text}</small></button>{/each}</div>{/if}</div><button class="icon-action send-action" type="submit" disabled={sending || !draft.trim()} title="Send message" aria-label="Send message">➤</button>{:else}<button type="button" class="icon-action template-action" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
         </form>
       {/if}
     </main>
@@ -649,4 +702,25 @@
   .template-card-actions{display:grid;justify-items:end;gap:8px;flex:none}.template-card-actions span{font-size:10px;font-weight:700;background:#f1f3ef;color:#697468;border-radius:20px;padding:5px 8px}.template-card-actions span.approved{background:#e8f4e5;color:#276333}.template-card-actions span.rejected{background:#fff0ed;color:#a33}
   .template-card-actions button:disabled{opacity:.4}.template-rejection{color:#a33!important}
   @media(max-width:620px){.template-manager{padding:13px}.template-form-grid{grid-template-columns:1fr}.template-card{flex-direction:column}.template-card-actions{display:flex;align-items:center;justify-items:start}.template-card-actions button{justify-self:auto}}
+  /* Compact message timeline and explicit latest-message navigation. */
+  .message-viewport{position:relative;flex:1 1 0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  .message-viewport .messages{min-height:0;flex:1 1 0;overflow-y:auto;overflow-anchor:none}
+  .latest-message{position:absolute;right:14px;bottom:12px;z-index:3;min-height:44px;padding:0 14px;border:1px solid #d8e4d5;border-radius:999px;background:#fff;color:#315238;box-shadow:0 2px 9px #1a2a1a18;font-weight:650;cursor:pointer}
+  .bubble-row{margin:3px 0}
+  .bubble-row.grouped{margin-top:1px}
+  .bubble{padding:7px 10px;border-radius:11px 11px 11px 4px}
+  .outbound .bubble{border-radius:11px 11px 4px 11px}
+  .bubble p{display:inline;margin:0;line-height:1.35}
+  .bubble small{display:inline-block;margin:0 0 0 8px;white-space:nowrap;font-size:10px;vertical-align:baseline}
+  @media(max-width:760px){
+    .thread-head{min-height:0;padding:3px 8px;gap:2px 7px}
+    .thread-head>div strong{font-size:15px}
+    .thread-head>div small{font-size:11px}
+    .thread-head>select{font-size:14px}
+    .thread-head>span{font-size:11px}
+    .message-viewport .messages{padding:8px 10px}
+    .bubble{max-width:82%;padding:7px 9px}
+    .bubble p{font-size:15px}
+    .composer .draft-wrap input{padding:8px 10px}
+  }
 </style>
