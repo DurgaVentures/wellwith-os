@@ -341,7 +341,7 @@
   });
 </script>
 
-<div class="app-frame" class:sidebar-collapsed={sidebarCollapsed}>
+<div class="app-frame" class:sidebar-collapsed={sidebarCollapsed} class:whatsapp-focus={active === 'whatsappInbox'}>
   {#if mobileNavOpen && sessionState === 'ready'}
     <button class="mobile-nav-backdrop" aria-label="Close navigation menu" onclick={() => { mobileNavOpen = false; mobileMenuSearch = ''; }}></button>
     <aside class="mobile-nav-drawer" aria-label="Mobile navigation">
