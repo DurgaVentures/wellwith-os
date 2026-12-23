@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -59,7 +60,60 @@ try{
  assert.equal((await db.collection('hrRecords').doc(runId).get()).data().status,'processed_unpaid');
  await rejected(await call(approverToken,{action:'approvePayrollRun',runId,note:'Duplicate approval attempt'}),'duplicate approval');
  await rejected(await call(preparerToken,{action:'createPayrollRun',month:period,testMode:false,attendancePeriodReviewId:reviewId,deductions:{[employeeId]:500},attendanceReviewAcknowledged:true,attendanceReviewNote:'Reviewed all attendance entries'}),'duplicate payroll run');
- console.log('PASS: payroll creation, server-side calculation, role checks, attendance lock, and independent approval');
+ // Exercise a legacy salary payment created under the current client-side schema.
+ const entryRef=entryQuery.docs[0].ref, runRef=db.collection('hrRecords').doc(runId);
+ const legacyId='legacySalaryPayment_'+suffix, legacyReference='LEGACY'+suffix;
+ const legacyRef=db.collection('hrRecords').doc(legacyId), legacyIndex=db.collection('salaryPaymentReferences').doc(legacyReference);
+ const total=run.totalNet;
+ const legacy={recordType:'salaryPayment',payrollEntryId:entryRef.id,runId,runNo:run.runNo,month:period,
+   employeeId,employeeCode:employee.employeeCode,employeeName:employee.name,amount:10.01,
+   paymentDate:period+'-10',paymentMode:'UPI',testMode:false,reference:legacyReference,
+   referenceNormalized:legacyReference,referenceIndexId:legacyReference,notes:'Legacy client payment',createdBy:preparer};
+ const fixture=db.batch();
+ fixture.set(legacyRef,legacy);
+ fixture.set(legacyIndex,{recordType:'salaryPaymentReference',referenceIndexId:legacyReference,
+   referenceNormalized:legacyReference,paymentId:legacyId,createdBy:preparer});
+ fixture.update(entryRef,{paidAmount:10.01,balanceDue:roundTest(total-10.01),paymentStatus:'partial',lastPaymentId:legacyId});
+ fixture.update(runRef,{paidAmount:10.01,balanceDue:roundTest(total-10.01),paymentStatus:'partial',lastSalaryPaymentId:legacyId});
+ await fixture.commit();createdDocs.push(['hrRecords',legacyId],['salaryPaymentReferences',legacyReference]);
+ const requestId=randomUUID(), paymentId='salaryPayment_'+requestId, reference='TEST'+suffix;
+ const payment={action:'recordSalaryPayment',requestId,payrollEntryId:entryRef.id,amount:123.45,
+   paymentMode:'UPI',paymentDate:period+'-10',reference,notes:'Authenticated emulator payment'};
+ await rejected(await call(null,payment),'unauthenticated payment');
+ await rejected(await call(staffToken,payment),'cashier payment');
+ await rejected(await call(preparerToken,{...payment,amount:roundTest(total-10.01+0.01)}),'one-paisa overpayment');
+ const paid=await call(preparerToken,payment), paidBody=await paid.json();
+ assert.equal(paid.ok,true,JSON.stringify(paidBody));assert.equal(paidBody.result.id,paymentId);
+ createdDocs.push(['hrRecords',paymentId],['salaryPaymentReferences',reference]);
+ const paidRecord=(await db.collection('hrRecords').doc(paymentId).get()).data();
+ assert.equal(paidRecord.createdBy,preparer);assert.equal(paidRecord.employeeId,employeeId);
+ async function assertBalances(paid,due,status){
+   for(const ref of [entryRef,runRef]){
+     const data=(await ref.get()).data();
+     assert.deepEqual([data.paidAmount,data.balanceDue,data.paymentStatus],[paid,due,status]);
+   }
+ }
+ await assertBalances(133.46,roundTest(total-133.46),'partial');
+ await rejected(await call(preparerToken,payment),'duplicate request');
+ await rejected(await call(preparerToken,{...payment,requestId:randomUUID()}),'duplicate transfer reference');
+ await rejected(await call(approverToken,{action:'voidPayrollRun',runId,reason:'Cannot void while salary is paid'}),'void with outstanding payments');
+ const reversal={action:'reverseSalaryPayment',paymentId,reason:'Returned by bank'};
+ await rejected(await call(staffToken,reversal),'cashier reversal');
+ const reversed=await call(approverToken,reversal);assert.equal(reversed.ok,true,JSON.stringify(await reversed.json()));
+ createdDocs.push(['hrRecords','salaryPaymentReversal_'+paymentId]);
+ await assertBalances(10.01,roundTest(total-10.01),'partial');
+ assert.deepEqual((await db.collection('hrRecords').doc(paymentId).get()).data(),paidRecord);
+ await rejected(await call(approverToken,reversal),'duplicate reversal');
+ const reverseLegacy=await call(approverToken,{...reversal,paymentId:legacyId});
+ assert.equal(reverseLegacy.ok,true,JSON.stringify(await reverseLegacy.json()));
+ createdDocs.push(['hrRecords','salaryPaymentReversal_'+legacyId]);
+ await assertBalances(0,total,'unpaid');
+ assert.deepEqual((await legacyRef.get()).data(),legacy);
+ const voided=await call(approverToken,{action:'voidPayrollRun',runId,reason:'Emulator test payroll void'});
+ assert.equal(voided.ok,true,JSON.stringify(await voided.json()));createdDocs.push(['hrRecords','payrollVoid_'+runId]);
+ assert.equal((await db.collection('hrRecords').doc('payrollMonthLock_'+period).get()).data().lastVoidRecordId,'payrollVoid_'+runId);
+ await rejected(await call(preparerToken,{...payment,requestId:randomUUID(),paymentMode:'Cash',reference:''}),'payment after void');
+ console.log('PASS: authenticated payroll creation, independent approval, exact payment, duplicate prevention, legacy reversal, and void');
 }catch(error){console.error(error);process.exitCode=1;}
 finally{
  for(const [collection,id] of createdDocs){try{await db.collection(collection).doc(id).delete();}catch{}}
