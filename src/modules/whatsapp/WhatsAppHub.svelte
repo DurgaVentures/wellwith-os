@@ -29,6 +29,21 @@
   let templateSearch = $state('');
   let statusFilter = $state('ALL');
   let copyStatus = $state('');
+  type PaymentCheck = { credentialConfigured:boolean; mode:'live'|'test'|'unknown'; webhookSecretConfigured:boolean; webhookDeliveryVerified:boolean; collectionEnabled:boolean; apiReachable:boolean; status:string };
+  let paymentCheck = $state<PaymentCheck|null>(null);
+  let checkingPayment = $state(false);
+  let paymentError = $state('');
+  async function checkPaymentConfiguration() {
+    if (!functions || checkingPayment) return;
+    checkingPayment = true; paymentCheck = null; paymentError = '';
+    try {
+      const result = await httpsCallable(functions, 'checkWhatsAppPaymentConfiguration', {timeout: 20_000})({});
+      paymentCheck = result.data as PaymentCheck;
+    } catch (e) {
+      const code = String((e as {code?:string})?.code ?? '');
+      paymentError = /permission-denied|unauthenticated/.test(code) ? 'Only an owner or super administrator can check the payment connection.' : 'Could not check the payment connection. Try again.';
+    } finally { checkingPayment = false; }
+  }
   const approvedCount = $derived(templates.filter(item => item.status === 'APPROVED').length);
   const visibleTemplates = $derived(templates.filter(item => {
     const q = templateSearch.trim().toLowerCase();
@@ -148,6 +163,19 @@
         <div class="security-note"><strong>Secure backend</strong><p>Access tokens stay in Firebase Secret Manager. These references are displayed for information only; editing them here does not change the account.</p></div>
         <button type="button" class="primary-button full-width" onclick={openTemplates}>Manage message templates <span aria-hidden="true">›</span></button>
       </div>
+      <div class="panel config-card payment-config">
+        <div class="card-heading"><div><h2>Razorpay payments</h2><p>Secure hosted payment links · existing merchant account</p></div><span class="status-pill neutral">{paymentCheck?.apiReachable ? 'Connected' : 'Setup'}</span></div>
+        <div class="reference-list">
+          <div class="reference-row"><div><small>API connection</small><strong>{paymentCheck ? (paymentCheck.apiReachable ? 'Verified' : 'Not verified') : 'Not checked'}</strong></div></div>
+          <div class="reference-row"><div><small>Account mode</small><strong>{paymentCheck?.mode === 'live' ? 'Live' : paymentCheck?.mode === 'test' ? 'Test' : 'Not verified'}</strong></div></div>
+          <div class="reference-row"><div><small>Webhook secret</small><strong>{paymentCheck ? (paymentCheck.webhookSecretConfigured ? 'Configured · delivery not verified' : 'Not configured') : 'Not checked'}</strong></div></div>
+          <div class="reference-row"><div><small>WhatsApp payment collection</small><strong>Not enabled yet</strong></div></div>
+        </div>
+        {#if paymentError}<p class="error-banner" role="alert">{paymentError}</p>{/if}
+        {#if paymentCheck && !paymentCheck.apiReachable}<p class="error-banner" role="status">Payment Links API connection could not be verified.</p>{/if}
+        <div class="security-note"><strong>Credentials stay on the server</strong><p>Checking the connection does not create a payment link, send a message or charge a customer. Collection will be enabled only when order matching and payment verification are ready.</p></div>
+        <button type="button" class="primary-button full-width" disabled={checkingPayment} onclick={() => void checkPaymentConfiguration()}>{checkingPayment ? 'Checking…' : 'Check payment connection'}</button>
+      </div>
     {:else}
       <div class="template-layout">
         <div class="panel template-library">
@@ -191,6 +219,7 @@
 </section>
 
 <style>
+  .payment-config{margin-top:12px}.payment-config .reference-row strong{font-size:13px;font-weight:600}
   .wa-hub{max-width:1100px;width:100%;box-sizing:border-box;margin:0 auto;padding:20px;color:#1e3024;font-family:inherit}
   .wa-hub button,.wa-hub select,.wa-hub input,.wa-hub textarea{font-family:inherit}
   .hub-header{display:flex;align-items:center;gap:10px;margin:0 0 15px;min-height:48px}
