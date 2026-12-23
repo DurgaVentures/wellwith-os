@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
-  import { addDoc, arrayUnion, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+  import { collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query, where } from 'firebase/firestore';
+
+  import { httpsCallable } from 'firebase/functions';
 
   type Category = 'General' | 'Important' | 'Policy Update' | 'Event' | 'Urgent';
   type Notice = { id: string; recordType: 'announcement'; title: string; body: string; category: Category; priority: 'normal' | 'high'; status: 'published'; expiryDate: string; readBy?: string[]; createdAt?: any; createdBy?: string; updatedAt?: any };
@@ -14,13 +16,15 @@
   let role = $state<AppRole|null>(null), notices = $state<Notice[]>([]), receipts = $state<Record<string, Receipt[]>>({});
   let loading = $state(true), saving = $state(false), error = $state(''), notice = $state(''), currentStaffName = $state('Team member');
   let showForm = $state(false), editingId = $state(''), selectedId = $state('');
+  let editingVersion:number|null = null, publishRequestId='', pendingPublishPayload='';
+  let publishUnknown=$state(false);
   let title = $state(''), body = $state(''), category = $state<Category>('General'), priority = $state<'normal'|'high'>('normal'), expiryDate = $state('');
   const canManage = $derived(role === 'super_admin' || role === 'owner' || role === 'hr');
   const visibleNotices = $derived(notices.filter(n => n.expiryDate >= today()).sort((a,b) => (a.priority === 'high' ? 0 : 1) - (b.priority === 'high' ? 0 : 1) || (Number(b.createdAt?.seconds ?? 0) - Number(a.createdAt?.seconds ?? 0))));
   function clearMessages(){ error=''; notice=''; }
-  function resetForm(){ showForm=false; editingId=''; title=''; body=''; category='General'; priority='normal'; expiryDate=''; }
-  function openNew(){ clearMessages(); editingId=''; title=''; body=''; category='General'; priority='normal'; expiryDate=today(); showForm=true; }
-  function openEdit(n: Notice){ clearMessages(); editingId=n.id; title=n.title; body=n.body; category=n.category; priority=n.priority; expiryDate=n.expiryDate; showForm=true; }
+  function resetForm(){ if(publishUnknown){error='Check or retry the unconfirmed publication before closing.';return;} showForm=false; editingId=''; editingVersion=null;publishRequestId='';pendingPublishPayload=''; title=''; body=''; category='General'; priority='normal'; expiryDate=''; }
+  function openNew(){ if(saving||publishUnknown)return; clearMessages(); editingId=''; editingVersion=null;publishRequestId=crypto.randomUUID();pendingPublishPayload=''; title=''; body=''; category='General'; priority='normal'; expiryDate=today(); showForm=true; }
+  function openEdit(n: Notice){ if(saving||publishUnknown)return; clearMessages(); editingId=n.id;editingVersion=n.updatedAt?.toMillis?.()??null; title=n.title; body=n.body; category=n.category; priority=n.priority; expiryDate=n.expiryDate; showForm=true; }
   async function load(){
     loading=true; error='';
     try {
@@ -47,26 +51,46 @@
   }
   async function saveNotice(){
     clearMessages();
-    if(!db || !auth?.currentUser || !canManage || saving) return;
+    if(!functions || !auth?.currentUser || !canManage || saving) return;
     if(!title.trim() || title.trim().length>120){error='Enter a title between 1 and 120 characters.';return;}
     if(!body.trim() || body.trim().length>3000){error='Enter notice text between 1 and 3,000 characters.';return;}
     if(!/^\d{4}-\d{2}-\d{2}$/.test(expiryDate) || expiryDate<today()){error='Choose an expiry date today or later.';return;}
     saving=true;
     try {
-      const payload={title:title.trim(),body:body.trim(),category,priority,status:'published' as const,expiryDate,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid};
-      if(editingId){await updateDoc(doc(db,'announcements',editingId),payload);notice='Announcement updated.';}
-      else {await addDoc(collection(db,'announcements'),{recordType:'announcement',...payload,readBy:[],createdBy:auth.currentUser.uid,createdAt:serverTimestamp()});notice='Announcement published to all employees.';}
+      const payload={title:title.trim(),body:body.trim(),category,priority,expiryDate};
+      const call=httpsCallable(functions,'manageAnnouncements');
+      if(editingId){await call({action:'update',noticeId:editingId,expectedUpdatedAt:editingVersion,notice:payload});notice='Announcement updated.';}
+      else {
+        if(!publishRequestId)publishRequestId=crypto.randomUUID();
+        const serialized=JSON.stringify(payload);
+        if(publishUnknown&&pendingPublishPayload!==serialized){error='Restore the unchanged notice or check the previous publish outcome.';return;}
+        pendingPublishPayload=serialized;
+        const result=await call({action:'create',requestId:publishRequestId,notice:payload});
+        if(!(result.data as {id?:string})?.id)throw new Error('Publication not confirmed.');
+        publishUnknown=false;notice='Announcement published to all employees.';
+      }
       resetForm();await load();
-    } catch(e){error=e instanceof Error?e.message:'Unable to save announcement.';}
+    } catch(e){const code=String((e as {code?:string})?.code??'');if(!editingId&&(!/invalid-argument|permission-denied|unauthenticated|failed-precondition/.test(code)||publishUnknown))publishUnknown=true;else pendingPublishPayload='';error=e instanceof Error?e.message:'Unable to save announcement.';if(publishUnknown)error+=' Check the previous publication or retry unchanged to prevent duplicate notices.';}
     finally{saving=false;}
   }
+  async function checkPublication(){
+    if(!db||!auth?.currentUser||!publishUnknown||!publishRequestId||saving)return;
+    saving=true;
+    try{
+      const uid=auth.currentUser.uid,bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(uid+':'+publishRequestId.toLowerCase()));
+      const id=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+      const snap=await getDocFromServer(doc(db,'announcements',id));
+      if(auth?.currentUser?.uid!==uid)return;
+      if(snap.exists()&&snap.data().createdBy===uid&&snap.data().recordType==='announcement'){publishUnknown=false;resetForm();notice='Announcement was already published; no duplicate was created.';await load();}
+      else error='No publication confirmed yet. Retry the unchanged notice using the same request.';
+    }catch(e){error=e instanceof Error?e.message:'Unable to check previous publication.';}finally{saving=false;}
+  }
   async function markRead(n: Notice){
-    const firestore=db;
     const user=auth?.currentUser;
-    if(!firestore || !user || saving || (n.readBy ?? []).includes(user.uid)) return;
+    if(!functions || !user || saving || (n.readBy ?? []).includes(user.uid)) return;
     saving=true;clearMessages();
     try{
-      await updateDoc(doc(firestore,'announcements',n.id),{readBy:arrayUnion(user.uid)});
+      await httpsCallable(functions,'manageAnnouncements')({action:'acknowledge',noticeId:n.id});
       const readBy=[...(n.readBy ?? []),user.uid];
       notices=notices.map(item=>item.id===n.id?{...item,readBy}:item);
       receipts={...receipts,[n.id]:[...(receipts[n.id]??[]),{staffUid:user.uid,staffName:currentStaffName,announcementId:n.id}]};
@@ -87,7 +111,7 @@
 <section class="announcements">
   <header class="page-head">
     <div><p class="eyebrow">PEOPLE OPERATIONS <span>•</span> TEAM COMMUNICATION</p><h1>Announcements</h1><p class="sub">Company updates, important notices and team acknowledgements.</p></div>
-    <div class="head-actions"><button class="refresh" onclick={()=>void load()} disabled={loading} aria-label="Refresh announcements">↻</button>{#if canManage}<button class="add" onclick={openNew}>+ New notice</button>{/if}</div>
+    <div class="head-actions"><button class="refresh" onclick={()=>void load()} disabled={loading} aria-label="Refresh announcements">↻</button>{#if canManage}<button class="add" onclick={openNew} disabled={saving||publishUnknown}>+ New notice</button>{/if}</div>
   </header>
   {#if error}<div class="alert error" role="alert">{error}</div>{/if}{#if notice}<div class="alert success" role="status">{notice}</div>{/if}
   {#if canManage}
@@ -105,7 +129,7 @@
         <label>Message<textarea bind:value={body} rows="5" maxlength="3000" placeholder="Write the update for your team…" required></textarea><small>{body.length}/3000 characters</small></label>
         <div class="form-grid"><label>Category<select bind:value={category}>{#each categories as c}<option value={c}>{c}</option>{/each}</select></label><label>Priority<select bind:value={priority}><option value="normal">Normal</option><option value="high">Important — pin to top</option></select></label></div>
         <label>Visible until<input type="date" bind:value={expiryDate} min={today()} required /></label>
-        <div class="form-actions"><button type="button" class="secondary" onclick={resetForm}>Cancel</button><button type="submit" class="primary" disabled={saving}>{saving?'Publishing…':editingId?'Save changes':'Publish announcement'}</button></div>
+        {#if publishUnknown}<button type="button" class="secondary" onclick={checkPublication} disabled={saving}>Check previous publication</button>{/if}<div class="form-actions"><button type="button" class="secondary" onclick={resetForm} disabled={saving||publishUnknown}>Cancel</button><button type="submit" class="primary" disabled={saving}>{saving?'Publishing…':editingId?'Save changes':'Publish announcement'}</button></div>
       </form>
     </section>
   {/if}
@@ -127,7 +151,7 @@
           {#if canManage && (receipts[n.id]?.length??0)>0}
             <details class="read-details"><summary>View acknowledgement list ({receipts[n.id].length})</summary><div class="read-list">{#each receipts[n.id] as receipt}<span>{receipt.staffName||receipt.staffUid}</span>{/each}</div></details>
           {/if}
-          {#if canManage}<div class="admin-actions"><button onclick={()=>openEdit(n)}>Edit</button><button class="delete" onclick={()=>void removeNotice(n)} disabled={saving}>Delete</button></div>{/if}
+          {#if canManage}<div class="admin-actions"><button onclick={()=>openEdit(n)} disabled={saving||publishUnknown}>Edit</button><button class="delete" onclick={()=>void removeNotice(n)} disabled={saving}>Delete</button></div>{/if}
         </article>
       {/each}
     </div>
