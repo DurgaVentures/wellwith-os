@@ -127,3 +127,9 @@ The first pass focused on major operational Svelte modules with obvious Firestor
 - `MIGRATED-VERIFY`: prior migration exists; production verification still required.
 
 All newly identified rows start at `AUDIT-OPEN`. This register must be updated with PR links, test evidence, deployment run IDs and Rules release evidence as work progresses.
+
+### Payroll payment and reversal — staged migration (Dec 24, 2026)
+
+PR #303 stages the server implementation of salary payments, reversals and unpaid payroll run voids in the existing `managePayrollRecords` callable. Existing HR/Owner/Super Admin authorisation and independent approval remain unchanged. Exact paise arithmetic, bounded ledger validation, immutable reversals, duplicate reference guards and forward-compatible legacy records are covered by isolated emulator tests. The updated authenticated CI test executes creation, independent approval, salary payment, one-paisa overpayment denial, duplicate denial, legacy reversal, and void.
+
+Release order: (1) land and verify the Functions backend, leaving the current staff UI unchanged; (2) separately migrate the existing payroll UI to the tested callable; (3) verify normal payment, reversal and void behaviour on the authorised test workflow; (4) consider narrowly removing the obsolete client writes only after verified cutover and security review. Do not remove Firestore rules or backfill production data as part of this PR. Any pre-existing inconsistent records fail closed and require reconciliation rather than automatic repair. The original draft UI patch is retained in the PR history for step 2.
