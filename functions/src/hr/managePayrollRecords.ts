@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { FieldValue, getFirestore, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type Transaction, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 
@@ -132,5 +132,206 @@ export const managePayrollRecords = onCall({ cors: callableCors, region: REGION,
     });
     return {id:runId,action:'approved'};
   }
+
+  function consistent(ok: unknown): asserts ok {
+    if (!ok) throw new HttpsError('failed-precondition', 'Conflicting payroll records. Reconcile before continuing.');
+  }
+
+  function linkedId(value: unknown): string {
+    consistent(typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value));
+    return value;
+  }
+
+  function paise(value: unknown, input = false): number {
+    const n = typeof value === 'number' ? Math.round(value * 100) : NaN;
+    if (!Number.isSafeInteger(n) || n < 0 || n / 100 !== value)
+      throw new HttpsError(input ? 'invalid-argument' : 'failed-precondition', 'Invalid payroll amount.');
+    return n;
+  }
+
+  // Reconcile the complete run inside the same transaction as the mutation.
+  async function verifyLedger(tx: Transaction, runId: string, run: DocumentData) {
+    const records = db.collection('hrRecords');
+    const monthLockRef = records.doc('payrollMonthLock_' + monthValue(run.month));
+    const [lock, rows, actor] = await Promise.all([
+      tx.get(monthLockRef), tx.get(records.where('runId', '==', runId).limit(4001)), tx.get(db.collection('users').doc(uid!))
+    ]);
+    if (actor.get('status') !== 'active' || !HR_ROLES.has(actor.get('role')))
+      throw new HttpsError('permission-denied', 'Payroll access required.');
+    consistent(lock.get('recordType') === 'payrollMonthLock' && lock.get('runId') === runId &&
+      lock.get('month') === run.month && !lock.get('lastVoidRecordId'));
+    if (rows.size > 4000) throw new HttpsError('failed-precondition', 'Payroll ledger exceeds the safe transaction review limit. No changes were made; reconciliation is required.');
+    const ofType = (type: string) => rows.docs.filter(d => d.get('recordType') === type);
+    const entries = ofType('payrollEntry');
+    consistent(Array.isArray(run.employeeIds));
+    const employees = new Set<string>(run.employeeIds);
+    consistent(entries.length && entries.length === run.employeeCount &&
+      employees.size === entries.length && employees.size === run.employeeIds.length);
+    const byId = new Map(entries.map(e => [e.id, e.data()]));
+    const payments = new Map(ofType('salaryPayment').map(p => [p.id, p.data()]));
+    for (const reversal of ofType('salaryPaymentReversal')) {
+      const r = reversal.data(), original = payments.get(r.paymentId);
+      consistent(original && reversal.id === 'salaryPaymentReversal_' + r.paymentId &&
+        r.amount === original.amount && r.employeeId === original.employeeId &&
+        r.payrollEntryId === original.payrollEntryId);
+      payments.delete(r.paymentId);
+    }
+    const outstanding = new Map<string, number>();
+    for (const payment of payments.values()) {
+      const id = payment.payrollEntryId;
+      consistent(byId.get(id)?.employeeId === payment.employeeId && payment.month === run.month &&
+        payment.runNo === run.runNo && !payment.testMode && paise(payment.amount) > 0);
+      outstanding.set(id, (outstanding.get(id) || 0) + paise(payment.amount));
+    }
+    let paid = 0, net = 0;
+    for (const [id, e] of byId) {
+      consistent(employees.delete(linkedId(e.employeeId)) && e.month === run.month && e.runNo === run.runNo &&
+        e.testMode === run.testMode && paise(e.paidAmount) === (outstanding.get(id) || 0) &&
+        paise(e.netPayable) === paise(e.paidAmount) + paise(e.balanceDue));
+      paid += paise(e.paidAmount);
+      net += paise(e.netPayable);
+    }
+    consistent(net === paise(run.totalNet) && paid === paise(run.paidAmount) &&
+      net - paid === paise(run.balanceDue) && net === paise(run.totalGross) - paise(run.totalDeductions));
+    return { entries, monthLockRef };
+  }
+
+  if (data.action === 'voidPayrollRun') {
+    const runId = typeof data.runId === 'string' ? data.runId.trim() : '';
+    const reason = typeof data.reason === 'string' ? data.reason.trim() : '';
+    if (!runId || runId.includes('/') || runId.length > 160) throw new HttpsError('invalid-argument', 'Invalid payroll run identifier.');
+    if (reason.length < 8 || reason.length > 500) throw new HttpsError('invalid-argument', 'Enter a void reason of 8-500 characters.');
+    const runRef = db.collection('hrRecords').doc(runId);
+    const voidId = `payrollVoid_${runId}`;
+    const voidRef = db.collection('hrRecords').doc(voidId);
+    await db.runTransaction(async tx => {
+      const [currentRun, currentVoid] = await Promise.all([tx.get(runRef), tx.get(voidRef)]);
+      if (!currentRun.exists || currentRun.data()?.recordType !== 'payrollRun' || !['pending_review', 'processed_unpaid'].includes(String(currentRun.data()?.status ?? ''))) {
+        throw new HttpsError('failed-precondition', 'Only an existing unpaid payroll run can be voided.');
+      }
+      if (currentVoid.exists) throw new HttpsError('already-exists', 'This payroll run is already voided.');
+      const stored = currentRun.data()!;
+      const { entries, monthLockRef } = await verifyLedger(tx, runId, stored);
+      if (stored.paidAmount !== 0) throw new HttpsError('failed-precondition', 'Reverse outstanding payments before voiding.');
+      tx.create(voidRef, {
+        recordType: 'payrollVoid', status: 'voided', runId, runNo: String(stored.runNo ?? ''),
+        month: String(stored.month ?? ''), reason, entryCount: entries.length,
+        employeeIds: entries.map(s => String(s.data()?.employeeId ?? '')),
+        totalGross: Number(stored.totalGross ?? 0), totalDeductions: Number(stored.totalDeductions ?? 0),
+        totalNet: Number(stored.totalNet ?? 0), createdAt: FieldValue.serverTimestamp(), createdBy: uid
+      });
+      tx.update(monthLockRef, { lastVoidRecordId: voidId, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
+    });
+    return { id: runId, action: 'voided', voidId };
+  }
+
+  if (data.action === 'recordSalaryPayment') {
+    const entryId = typeof data.payrollEntryId === 'string' ? data.payrollEntryId.trim() : '';
+    const cents = paise(data.amount, true), amount = cents / 100;
+    if (typeof data.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(data.requestId) ||
+        typeof data.paymentMode !== 'string' || typeof data.reference !== 'string' || typeof data.notes !== 'string')
+      throw new HttpsError('invalid-argument', 'Invalid payment request.');
+    const paymentDate = typeof data.paymentDate === 'string' ? data.paymentDate : '';
+    const paymentMode = data.paymentMode;
+    const reference = typeof data.reference === 'string' ? data.reference.trim() : '';
+    const notes = typeof data.notes === 'string' ? data.notes.trim() : '';
+    const normalized = reference.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!entryId || entryId.includes('/') || entryId.length > 160) throw new HttpsError('invalid-argument', 'Select a valid payroll entry.');
+    if (!Number.isFinite(amount) || amount <= 0) throw new HttpsError('invalid-argument', 'Enter a payment amount greater than zero.');
+    const parsedPaymentDate = new Date(`${paymentDate}T00:00:00.000Z`);
+    const validPaymentDate = /^\d{4}-\d{2}-\d{2}$/.test(paymentDate)
+      && Number.isFinite(parsedPaymentDate.getTime())
+      && parsedPaymentDate.toISOString().slice(0, 10) === paymentDate;
+    if (!validPaymentDate || paymentDate > indiaToday()) throw new HttpsError('invalid-argument', 'Enter a valid actual payment date that is not in the future.');
+    if (!['Bank transfer', 'UPI', 'Cash', 'Cheque'].includes(String(paymentMode))) throw new HttpsError('invalid-argument', 'Choose a valid salary payment mode.');
+    if (reference.length > 120 || notes.length > 500) throw new HttpsError('invalid-argument', 'Payment reference or notes exceed the allowed length.');
+    if (paymentMode !== 'Cash' && (!reference || !normalized)) throw new HttpsError('invalid-argument', 'Enter a valid UTR, bank reference, UPI transaction ID or cheque number.');
+    const entryRef = db.collection('hrRecords').doc(entryId);
+    const paymentRef = db.collection('hrRecords').doc('salaryPayment_' + data.requestId);
+    const referenceRef = paymentMode !== 'Cash' ? db.collection('salaryPaymentReferences').doc(normalized) : null;
+    await db.runTransaction(async tx => {
+      const [entrySnap, referenceSnap] = await Promise.all([
+        tx.get(entryRef), referenceRef ? tx.get(referenceRef) : Promise.resolve(null)
+      ]);
+      if (!entrySnap.exists || entrySnap.data()?.recordType !== 'payrollEntry') throw new HttpsError('not-found', 'Payroll entry was not found.');
+      const entry = entrySnap.data()!;
+      const runRef = db.collection('hrRecords').doc(linkedId(entry.runId));
+      const voidRef = db.collection('hrRecords').doc(`payrollVoid_${linkedId(entry.runId)}`);
+      const [runSnap, voidSnap] = await Promise.all([tx.get(runRef), tx.get(voidRef)]);
+      if (!runSnap.exists || runSnap.data()?.recordType !== 'payrollRun' || runSnap.data()?.status !== 'processed_unpaid' || runSnap.data()?.approvalStatus !== 'approved') {
+        throw new HttpsError('failed-precondition', 'Only an independently approved payroll run can receive salary payments.');
+      }
+      if (voidSnap.exists) throw new HttpsError('failed-precondition', 'This payroll run has been voided.');
+      if (entry.testMode !== false || runSnap.data()?.testMode !== false) throw new HttpsError('failed-precondition', 'Test payroll runs cannot receive real salary payments.');
+      if (referenceRef && referenceSnap?.exists) throw new HttpsError('already-exists', 'This UTR / transaction reference is already used by another salary payment.');
+      const run = runSnap.data()!;
+      consistent(typeof run.approvedBy === 'string' && run.approvedBy && run.createdBy && run.approvedBy !== run.createdBy);
+      await verifyLedger(tx, runRef.id, run);
+      if ((await tx.get(paymentRef)).exists) throw new HttpsError('already-exists', 'Payment already recorded.');
+      if (referenceRef) {
+        const prior = await tx.get(db.collection('hrRecords').where('referenceNormalized', '==', normalized));
+        if (prior.docs.some(d => d.get('recordType') === 'salaryPayment' && !d.get('testMode')))
+          throw new HttpsError('already-exists', 'Reference already recorded.');
+      }
+      if (cents > paise(entry.balanceDue) || cents > paise(run.balanceDue))
+        throw new HttpsError('failed-precondition', 'Payment exceeds salary balance.');
+      const nextPaid = (paise(entry.paidAmount) + cents) / 100, nextDue = (paise(entry.balanceDue) - cents) / 100;
+      const nextRunPaid = (paise(run.paidAmount) + cents) / 100, nextRunDue = (paise(run.balanceDue) - cents) / 100;
+      tx.update(entryRef, { paidAmount: nextPaid, balanceDue: nextDue, paymentStatus: nextDue <= 0.009 ? 'paid' : 'partial', lastPaymentId: paymentRef.id, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
+      tx.update(runRef, { paidAmount: nextRunPaid, balanceDue: nextRunDue, paymentStatus: nextRunDue <= 0.009 ? 'paid' : 'partial', lastSalaryPaymentId: paymentRef.id, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
+      tx.create(paymentRef, {
+        recordType: 'salaryPayment', payrollEntryId: entryId, runId: String(entry.runId), runNo: String(entry.runNo ?? ''),
+        month: String(entry.month ?? ''), employeeId: String(entry.employeeId ?? ''), employeeCode: String(entry.employeeCode ?? ''),
+        employeeName: String(entry.employeeName ?? ''), amount, paymentDate, paymentMode, testMode: false,
+        reference, referenceNormalized: normalized, referenceIndexId: referenceRef ? normalized : '',
+        notes, createdAt: FieldValue.serverTimestamp(), createdBy: uid
+      });
+      if (referenceRef) tx.create(referenceRef, { recordType: 'salaryPaymentReference', referenceIndexId: normalized, referenceNormalized: normalized, paymentId: paymentRef.id, createdAt: FieldValue.serverTimestamp(), createdBy: uid });
+    });
+    return { id: paymentRef.id, action: 'recorded', amount };
+  }
+
+  if (data.action === 'reverseSalaryPayment') {
+    const paymentId = typeof data.paymentId === 'string' ? data.paymentId.trim() : '';
+    const reason = typeof data.reason === 'string' ? data.reason.trim() : '';
+    if (!paymentId || paymentId.includes('/') || paymentId.length > 160) throw new HttpsError('invalid-argument', 'Invalid salary payment identifier.');
+    if (reason.length < 8 || reason.length > 500) throw new HttpsError('invalid-argument', 'Enter a reversal reason of 8-500 characters.');
+    const paymentRef = db.collection('hrRecords').doc(paymentId);
+    const reversalRef = db.collection('hrRecords').doc(`salaryPaymentReversal_${paymentId}`);
+    await db.runTransaction(async tx => {
+      const [paymentSnap, reversalSnap] = await Promise.all([tx.get(paymentRef), tx.get(reversalRef)]);
+      if (!paymentSnap.exists || paymentSnap.data()?.recordType !== 'salaryPayment') throw new HttpsError('not-found', 'Original salary payment was not found.');
+      if (reversalSnap.exists) throw new HttpsError('already-exists', 'This salary payment has already been reversed.');
+      const payment = paymentSnap.data()!;
+      const entryRef = db.collection('hrRecords').doc(linkedId(payment.payrollEntryId));
+      const runRef = db.collection('hrRecords').doc(linkedId(payment.runId));
+      const voidRef = db.collection('hrRecords').doc(`payrollVoid_${linkedId(payment.runId)}`);
+      const [entrySnap, runSnap, voidSnap] = await Promise.all([tx.get(entryRef), tx.get(runRef), tx.get(voidRef)]);
+      if (!entrySnap.exists || !runSnap.exists || entrySnap.data()?.recordType !== 'payrollEntry' || runSnap.data()?.recordType !== 'payrollRun') {
+        throw new HttpsError('failed-precondition', 'Linked payroll records are missing.');
+      }
+      if (voidSnap.exists) throw new HttpsError('failed-precondition', 'This payroll run is already voided.');
+      const entry = entrySnap.data()!, run = runSnap.data()!;
+      consistent(entry.runId === runRef.id && payment.employeeId === entry.employeeId &&
+        run.status === 'processed_unpaid' && run.approvalStatus === 'approved' && !run.testMode);
+      await verifyLedger(tx, runRef.id, run);
+      if (payment.paymentMode !== 'Cash') {
+        const key = linkedId(payment.referenceIndexId);
+        consistent(key === payment.referenceNormalized && typeof payment.reference === 'string' &&
+          key === payment.reference.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+        const index = await tx.get(db.collection('salaryPaymentReferences').doc(key));
+        consistent(index.get('recordType') === 'salaryPaymentReference' && index.get('paymentId') === paymentId);
+      }
+      const amount = payment.amount, cents = paise(amount);
+      consistent(cents > 0 && paise(entry.paidAmount) >= cents && paise(run.paidAmount) >= cents);
+      const nextEntryPaid = (paise(entry.paidAmount) - cents) / 100, nextRunPaid = (paise(run.paidAmount) - cents) / 100;
+      const entryDue = (paise(entry.balanceDue) + cents) / 100, runDue = (paise(run.balanceDue) + cents) / 100;
+      tx.update(entryRef, { paidAmount: nextEntryPaid, balanceDue: entryDue, paymentStatus: nextEntryPaid <= 0.009 ? 'unpaid' : entryDue <= 0.009 ? 'paid' : 'partial', lastPaymentReversalId: reversalRef.id, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
+      tx.update(runRef, { paidAmount: nextRunPaid, balanceDue: runDue, paymentStatus: nextRunPaid <= 0.009 ? 'unpaid' : runDue <= 0.009 ? 'paid' : 'partial', lastPaymentReversalId: reversalRef.id, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
+      tx.create(reversalRef, { recordType: 'salaryPaymentReversal', paymentId, payrollEntryId: String(payment.payrollEntryId), runId: String(payment.runId), runNo: String(payment.runNo ?? ''), month: String(payment.month ?? ''), employeeId: String(payment.employeeId ?? ''), employeeCode: String(payment.employeeCode ?? ''), employeeName: String(payment.employeeName ?? ''), amount, reason, reversedAt: FieldValue.serverTimestamp(), reversedBy: uid, createdAt: FieldValue.serverTimestamp(), createdBy: uid });
+    });
+    return { id: paymentId, action: 'reversed' };
+  }
+
   throw new HttpsError('invalid-argument','Unsupported payroll operation.');
 });
