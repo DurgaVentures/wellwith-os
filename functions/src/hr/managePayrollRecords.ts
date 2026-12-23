@@ -154,12 +154,13 @@ export const managePayrollRecords = onCall({ cors: callableCors, region: REGION,
     const records = db.collection('hrRecords');
     const monthLockRef = records.doc('payrollMonthLock_' + monthValue(run.month));
     const [lock, rows, actor] = await Promise.all([
-      tx.get(monthLockRef), tx.get(records.where('runId', '==', runId)), tx.get(db.collection('users').doc(uid!))
+      tx.get(monthLockRef), tx.get(records.where('runId', '==', runId).limit(4001)), tx.get(db.collection('users').doc(uid!))
     ]);
     if (actor.get('status') !== 'active' || !HR_ROLES.has(actor.get('role')))
       throw new HttpsError('permission-denied', 'Payroll access required.');
     consistent(lock.get('recordType') === 'payrollMonthLock' && lock.get('runId') === runId &&
       lock.get('month') === run.month && !lock.get('lastVoidRecordId'));
+    if (rows.size > 4000) throw new HttpsError('failed-precondition', 'Payroll ledger exceeds the safe transaction review limit. No changes were made; reconciliation is required.');
     const ofType = (type: string) => rows.docs.filter(d => d.get('recordType') === type);
     const entries = ofType('payrollEntry');
     consistent(Array.isArray(run.employeeIds));
