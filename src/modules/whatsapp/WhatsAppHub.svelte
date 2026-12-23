@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
-  import { functions } from '../../services/firebase/client';
+  import { watchTemplateSignal } from './templateSignal';
+  import { db, functions } from '../../services/firebase/client';
 
   type Template = { id: string; name: string; status: string; category: string; language: string; body: string; rejectedReason: string };
   let section = $state<'home' | 'config' | 'templates'>('home');
@@ -12,9 +13,12 @@
   let templateLoaded = $state(false);
   let templateError = $state('');
   let templateOnline = $state(true);
+  let templateEventLive = $state(false);
+  let signalDirty = false;
+  let stopTemplateSignal: (()=>void) | null = null;
   let mounted = false;
   let pendingRead: Promise<void> | null = null;
-  const syncStatus = $derived(!templateOnline ? 'Offline' : templateError ? 'Retrying' : templateLoaded ? 'Sync · 30s' : 'Connecting');
+  const syncStatus = $derived(!templateOnline ? 'Offline' : templateError ? 'Retrying' : templateEventLive && templateLoaded ? 'Live · 30s backup' : templateLoaded ? 'Sync · 30s' : 'Connecting');
   let error = $state('');
   let notice = $state('');
   let name = $state('');
@@ -38,6 +42,7 @@
   function loadTemplates(): Promise<void> {
     if (!functions) { templateError = 'WhatsApp template service is unavailable.'; return Promise.resolve(); }
     if (pendingRead) return pendingRead;
+    signalDirty = false;
     loading = true;
     const promise = Promise.resolve().then(async () => {
       try {
@@ -50,13 +55,24 @@
         const code = String((e as {code?:string})?.code ?? '');
         if (/permission-denied|unauthenticated/.test(code)) { templates = []; templateLoaded = false; }
         templateError = e instanceof Error ? e.message : 'Unable to load templates.';
-      } finally { loading = false; pendingRead = null; }
+      } finally { loading = false; pendingRead = null; if (signalDirty && mounted) queueMicrotask(syncTemplatesIfVisible); }
     });
     pendingRead = promise;
     return promise;
   }
+  function startTemplateSignal() {
+    if (!db || stopTemplateSignal || section !== 'templates') return;
+    stopTemplateSignal = watchTemplateSignal(db, () => {
+      signalDirty = true; syncTemplatesIfVisible();
+    }, live => { templateEventLive = live; }, () => { stopTemplateSignal = null; });
+  }
+  function closeTemplateSignal() {
+    stopTemplateSignal?.(); stopTemplateSignal = null; templateEventLive = false; signalDirty = false;
+  }
   function syncTemplatesIfVisible() {
-    if (mounted && section === 'templates' && !document.hidden && templateOnline && !saving) void loadTemplates();
+    if (mounted && section === 'templates' && !document.hidden && templateOnline && !saving) {
+      startTemplateSignal(); void loadTemplates();
+    }
   }
   onMount(() => {
     mounted = true; templateOnline = navigator.onLine;
@@ -65,7 +81,7 @@
     window.addEventListener('online', reconnect); window.addEventListener('offline', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     return () => {
-      mounted = false; window.clearInterval(timer);
+      mounted = false; closeTemplateSignal(); window.clearInterval(timer);
       window.removeEventListener('online', reconnect); window.removeEventListener('offline', reconnect);
       document.removeEventListener('visibilitychange', reconnect);
     };
@@ -82,10 +98,10 @@
     finally { saving = false; }
   }
   function back() {
-    if (section !== 'home') { section = 'home'; error = ''; notice = ''; return; }
+    if (section !== 'home') { closeTemplateSignal(); section = 'home'; error = ''; notice = ''; return; }
     window.dispatchEvent(new CustomEvent('wellwith:navigate-module', { detail: { key: 'dashboard', compact: true } }));
   }
-  function openTemplates() { section = 'templates'; error = ''; notice = ''; void loadTemplates(); }
+  function openTemplates() { section = 'templates'; error = ''; notice = ''; syncTemplatesIfVisible(); }
   async function copyId(label: string, value: string) {
     try { await navigator.clipboard.writeText(value); copyStatus = label + ' copied.'; }
     catch { copyStatus = 'Copy unavailable. Select and copy the reference instead.'; }
@@ -114,7 +130,7 @@
   {:else}
     <div class="hub-toolbar">
       <div class="hub-tabs" aria-label="WhatsApp settings sections">
-        <button type="button" class:active={section === 'config'} aria-pressed={section === 'config'} onclick={() => { section = 'config'; error = ''; notice = ''; }}>Configuration</button>
+        <button type="button" class:active={section === 'config'} aria-pressed={section === 'config'} onclick={() => { closeTemplateSignal(); section = 'config'; error = ''; notice = ''; }}>Configuration</button>
         <button type="button" class:active={section === 'templates'} aria-pressed={section === 'templates'} onclick={openTemplates}>Templates {#if templates.length}<span class="tab-count">{templates.length}</span>{/if}</button>
       </div>
     </div>
@@ -135,7 +151,7 @@
     {:else}
       <div class="template-layout">
         <div class="panel template-library">
-          <div class="card-heading"><div><h2>Message templates</h2><p>{templates.length} loaded · {approvedCount} approved</p></div><div class="template-sync-actions"><span class="template-sync-status" role="status" title="Template status automatically updates every 30 seconds while open">{syncStatus}</span><button type="button" class="secondary-button" disabled={loading || !templateOnline} onclick={() => void loadTemplates()} aria-label="Refresh templates" title="Refresh now">↻</button></div></div>
+          <div class="card-heading"><div><h2>Message templates</h2><p>{templates.length} loaded · {approvedCount} approved</p></div><div class="template-sync-actions"><span class="template-sync-status" role="status" title="Meta template events refresh the list when connected; 30-second automatic checks remain as backup">{syncStatus}</span><button type="button" class="secondary-button" disabled={loading || !templateOnline} onclick={() => void loadTemplates()} aria-label="Refresh templates" title="Refresh now">↻</button></div></div>
           <div class="template-tools">
             <input aria-label="Search message templates" type="search" bind:value={templateSearch} placeholder="Search templates…" />
             <select aria-label="Filter template approval status" bind:value={statusFilter}><option value="ALL">All statuses</option><option value="APPROVED">Approved</option><option value="PENDING">Pending</option><option value="REJECTED">Rejected</option></select>
@@ -238,3 +254,4 @@
     .reference-row code{font-size:14px}.template-row summary{padding:8px}
   }
 </style>
+
