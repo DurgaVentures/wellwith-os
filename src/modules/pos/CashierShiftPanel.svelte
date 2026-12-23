@@ -2,7 +2,8 @@
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { canAccessModule } from '../../permissions/rbac';
 
   let { onShiftAccessChange = () => {} }: { onShiftAccessChange?: (ready: boolean, shiftId?: string) => void } = $props();
@@ -19,12 +20,16 @@
     handoverFromShiftId?: string | null;
     closedAt?: any;
     closingNote?: string;
+    closeRequestId?: string;
   };
 
   let ready = $state(false);
   let allowed = $state(false);
   let loading = $state(true);
   let saving = $state(false);
+  let openingAttempt=$state<{uid:string;requestId:string;openingCash:number}|null>(null);
+  let closingAttempt=$state<{uid:string;requestId:string;shiftId:string;closingCash:number;reason:string}|null>(null);
+  let pettyAttempt=$state<{uid:string;requestId:string;shiftId:string;amount:number;category:string;description:string}|null>(null);
 
   let active = $state<Shift | null>(null);
   let previousShift = $state<Shift | null>(null);
@@ -44,6 +49,7 @@
   let currentUid = $state('');
   let currentName = $state('');
   let canManage = $state(false);
+  let canRecordPettyCash=$state(false);
 
   const money = (n: number) =>
     new Intl.NumberFormat('en-IN', {
@@ -88,6 +94,9 @@
       const role = String(profile.data().role ?? '');
 
       currentUid = user.uid;
+      if(openingAttempt&&openingAttempt.uid!==currentUid)openingAttempt=null;
+      if(closingAttempt&&closingAttempt.uid!==currentUid)closingAttempt=null;
+      if(pettyAttempt&&pettyAttempt.uid!==currentUid)pettyAttempt=null;
 
       currentName = String(
         profile.data().displayName ??
@@ -98,6 +107,7 @@
       );
 
       canManage = ['super_admin', 'owner', 'manager', 'accounts'].includes(role);
+      canRecordPettyCash=role==='cashier'||canManage;
       allowed = true;
 
       const control = await getDoc(controlRef());
@@ -134,6 +144,17 @@
         }
       }
 
+      if(openingAttempt&&openingAttempt.uid===currentUid){
+        const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(currentUid+':'+openingAttempt.requestId.toLowerCase()));
+        const expected=Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
+        if(active?.id===expected||previousShift?.id===expected){openingAttempt=null;openingCash='';}
+      }
+      if(closingAttempt&&closingAttempt.uid===currentUid&&previousShift?.id===closingAttempt.shiftId){
+        const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(currentUid+':'+closingAttempt.requestId.toLowerCase()));
+        const expected=Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
+        if(previousShift.closeRequestId===expected){closingAttempt=null;closingCash='';closingNote='';}
+      }
+      if(pettyAttempt&&active?.id!==pettyAttempt.shiftId){pettyAttempt=null;pettyAmount='';pettyDescription='';error='An earlier petty cash result was unconfirmed. Accounts should inspect the previous drawer before reconciling it.';}
       onShiftAccessChange(
         Boolean(active && active.cashierUid === currentUid && active.status === 'open'),
         active && active.cashierUid === currentUid && active.status === 'open'
@@ -155,366 +176,76 @@
   }
 
   async function openShift() {
-    error = '';
-    notice = '';
-
-    if (!db || !currentUid) return;
-
-    const amount = Number(openingCash);
-
-    if (
-      inputText(openingCash) === '' ||
-      !Number.isFinite(amount) ||
-      amount < 0
-    ) {
-      error = 'Enter a valid non-negative opening cash float.';
-      return;
-    }
-
-    saving = true;
-
-    try {
-      const control = controlRef();
-      const shift = doc(collection(db!, 'cashierShifts'));
-
-      await runTransaction(db!, async tx => {
-        const current = await tx.get(control);
-
-        if (
-          current.exists() &&
-          current.data().status === 'open' &&
-          current.data().activeShiftId
-        ) {
-          throw new Error(
-            'A cashier shift is already open. Close or resolve it before opening another shift.'
-          );
-        }
-
-        const previousId = current.exists()
-          ? String(current.data().lastClosedShiftId ?? '')
-          : '';
-
-        let previous: any = null;
-
-        if (previousId) {
-          const previousSnap = await tx.get(
-            doc(db!, 'cashierShifts', previousId)
-          );
-
-          if (!previousSnap.exists()) {
-            throw new Error(
-              'The previous cashier shift record is missing. Ask a manager to investigate before opening the drawer.'
-            );
-          }
-
-          previous = previousSnap.data();
-
-          if (previous.status !== 'reviewed') {
-            throw new Error(
-              'The previous cashier shift must be reconciled by Accounts or a manager before the next cashier can take the drawer.'
-            );
-          }
-
-          const expectedFloat = Number(previous.closingCash);
-
-          if (
-            !Number.isFinite(expectedFloat) ||
-            Math.round(amount * 100) !== Math.round(expectedFloat * 100)
-          ) {
-            throw new Error(
-              `Opening float must match the previous verified closing cash of ${money(expectedFloat)}. Count the drawer again or ask a manager to correct the prior shift record.`
-            );
-          }
-        }
-
-        const normalizedAmount = Math.round(amount * 100) / 100;
-
-        tx.set(shift, {
-          cashierUid: currentUid,
-          cashierName: currentName,
-          status: 'open',
-          openingCash: normalizedAmount,
-          openedAt: serverTimestamp(),
-          openedAtClient: new Date().toISOString(),
-          createdAt: serverTimestamp(),
-          createdBy: currentUid,
-          handoverFromShiftId: previousId || null,
-          handoverConfirmed: Boolean(previousId),
-          handoverConfirmedBy: previousId ? currentUid : null
-        });
-
-        tx.set(control, {
-          status: 'open',
-          activeShiftId: shift.id,
-          lastClosedShiftId: previousId || null,
-          updatedAt: serverTimestamp(),
-          updatedBy: currentUid
-        });
-      });
-
-      openingCash = '';
-
-      notice = previousShift
-        ? `Drawer accepted from ${previousShift.cashierName}. Opening float matches the reconciled closing cash.`
-        : 'First cashier shift opened. Record all cash activity against this single store drawer.';
-
+    error='';notice='';
+    if(!functions||!currentUid||saving)return;
+    const amount=Number(openingCash);
+    if(inputText(openingCash)===''||!Number.isFinite(amount)||amount<0||amount>10000000){error='Enter a valid non-negative opening cash float.';return;}
+    const value=Math.round(amount*100)/100,operator=currentUid,prior=openingAttempt;
+    if(prior&&(prior.uid!==operator||prior.openingCash!==value)){error='Retry the previous opening cash count unchanged first.';return;}
+    const payload=prior??{uid:operator,requestId:crypto.randomUUID(),openingCash:value};
+    openingAttempt=payload;saving=true;
+    try{
+      const result=await httpsCallable<{requestId:string;openingCash:number},{opened:boolean;shiftId:string;handover:boolean}>(functions,'openCashierShift')({requestId:payload.requestId,openingCash:payload.openingCash});
+      if(!result.data.opened||!result.data.shiftId)throw new Error('Cash drawer opening not confirmed.');
+      openingAttempt=null;if(currentUid!==operator)return;
+      openingCash='';notice=result.data.handover?'Drawer accepted. Opening float matches the reconciled closing cash.':'First cashier shift opened. Record cash activity against this single drawer.';
       await refresh();
-
-    } catch (e) {
-      error = e instanceof Error
-        ? e.message
-        : 'Unable to open cashier shift.';
-
-    } finally {
-      saving = false;
-    }
+    }catch(e){
+      const code=String((e as {code?:string})?.code??'');
+      if((!prior&&/permission-denied|unauthenticated|invalid-argument/.test(code))||/failed-precondition/.test(code))openingAttempt=null;
+      error=e instanceof Error?e.message:'Unable to open cashier shift.';
+      if(openingAttempt)error+=' Retry unchanged to prevent a duplicate drawer session.';
+    }finally{saving=false;}
   }
 
   async function recordPettyCash() {
-    error = '';
-    notice = '';
-
-    if (
-      !db ||
-      !active ||
-      active.cashierUid !== currentUid ||
-      active.status !== 'open'
-    ) {
-      error = 'Only the assigned cashier can record petty cash against an open shift.';
-      return;
-    }
-
-    const shift = active;
-    const amount = Number(pettyAmount);
-
-    if (
-      inputText(pettyAmount) === '' ||
-      !Number.isFinite(amount) ||
-      amount <= 0 ||
-      amount > 100000
-    ) {
-      error = 'Enter a petty cash amount greater than zero and not above ₹1,00,000.';
-      return;
-    }
-
-    if (!inputText(pettyDescription)) {
-      error = 'Enter what the cash was used for.';
-      return;
-    }
-
-    saving = true;
-
-    try {
-      const control = controlRef();
-      const shiftRef = doc(db!, 'cashierShifts', shift.id);
-      const expenseRef = doc(collection(db!, 'expenses'));
-
-      const date = new Date();
-
-      const expenseDate =
-        `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-
-      const expenseNo =
-        `PC-${expenseDate.replace(/-/g, '')}-${expenseRef.id.slice(0, 6).toUpperCase()}`;
-
-      await runTransaction(db!, async tx => {
-        const [controlSnap, shiftSnap] = await Promise.all([
-          tx.get(control),
-          tx.get(shiftRef)
-        ]);
-
-        if (
-          !controlSnap.exists() ||
-          controlSnap.data().status !== 'open' ||
-          controlSnap.data().activeShiftId !== shift.id
-        ) {
-          throw new Error(
-            'The store drawer is no longer open. Refresh before recording petty cash.'
-          );
-        }
-
-        if (
-          !shiftSnap.exists() ||
-          shiftSnap.data().status !== 'open' ||
-          shiftSnap.data().cashierUid !== currentUid
-        ) {
-          throw new Error('This shift is not open for your account.');
-        }
-
-        tx.set(expenseRef, {
-          expenseNo,
-          expenseDate,
-          category: pettyCategory,
-          description: inputText(pettyDescription),
-          vendorName: '',
-          vendorGstin: '',
-          vendorStateCode: '',
-          supplierInvoiceNo: '',
-          amountEntered: Number(amount.toFixed(2)),
-          amountIncludesGst: true,
-          taxableAmount: Number(amount.toFixed(2)),
-          gstRate: 0,
-          gstAmount: 0,
-          cgstAmount: 0,
-          sgstAmount: 0,
-          igstAmount: 0,
-          itcEligible: false,
-          itcAmount: 0,
-          totalAmount: Number(amount.toFixed(2)),
-          paymentMode: 'Cash',
-          paymentReference: '',
-          attachmentUrl: '',
-          attachments: [],
-          reviewStatus: 'awaiting_document',
-          reviewNote: '',
-          notes: 'Petty cash withdrawal recorded against cashier shift.',
-          status: 'paid',
-          recordedFrom: 'cashier_shift',
-          cashierShiftId: shift.id,
-          createdAt: serverTimestamp(),
-          createdBy: currentUid,
-          createdByName: currentName
-        });
-      });
-
-      pettyAmount = '';
-      pettyDescription = '';
-
-      notice =
-        `Petty cash of ${money(amount)} recorded. It will be included in shift cash-out reconciliation.`;
-
-    } catch (e) {
-      error = e instanceof Error
-        ? e.message
-        : 'Unable to record petty cash.';
-
-    } finally {
-      saving = false;
-    }
+    error='';notice='';
+    if(!functions||!active||!currentUid||!canRecordPettyCash||active.cashierUid!==currentUid||active.status!=='open'||saving){error='Only the assigned cashier can record petty cash against an open shift.';return;}
+    const amount=Number(pettyAmount),value=Math.round(amount*100)/100,description=inputText(pettyDescription),operator=currentUid,shiftId=active.id;
+    if(inputText(pettyAmount)===''||!Number.isFinite(amount)||amount<=0||amount>100000||value<=0){error='Enter a petty cash amount greater than zero and not above ₹1,00,000.';return;}
+    if(!description){error='Enter what the cash was used for.';return;}
+    const prior=pettyAttempt;
+    if(prior&&(prior.uid!==operator||prior.shiftId!==shiftId||prior.amount!==value||prior.description!==description||prior.category!==pettyCategory)){error='Retry the previous petty cash record unchanged first.';return;}
+    const payload=prior??{uid:operator,requestId:crypto.randomUUID(),shiftId,amount:value,category:pettyCategory,description};
+    pettyAttempt=payload;saving=true;
+    try{
+      const result=await httpsCallable<{shiftId:string;requestId:string;amount:number;category:string;description:string},{recorded:boolean;id:string;expenseNo:string}>(functions,'recordCashierPettyCash')({shiftId:payload.shiftId,requestId:payload.requestId,amount:payload.amount,category:payload.category,description:payload.description});
+      if(!result.data.recorded||!result.data.id)throw new Error('Petty cash recording not confirmed.');
+      pettyAttempt=null;if(currentUid!==operator)return;
+      pettyAmount='';pettyDescription='';notice='Petty cash of '+money(value)+' recorded. It will be included in shift cash-out reconciliation.';
+    }catch(e){
+      const code=String((e as {code?:string})?.code??'');
+      if((!prior&&/permission-denied|unauthenticated|invalid-argument|already-exists/.test(code))||/failed-precondition/.test(code))pettyAttempt=null;
+      error=e instanceof Error?e.message:'Unable to record petty cash.';
+      if(pettyAttempt)error+=' Retry unchanged to prevent duplicate cash-out records.';
+    }finally{saving=false;}
   }
 
   async function closeShift() {
-    error = '';
-    notice = '';
-
-    if (!db || !active) return;
-
-    const amount = Number(closingCash);
-
-    if (
-      inputText(closingCash) === '' ||
-      !Number.isFinite(amount) ||
-      amount < 0
-    ) {
-      error = 'Enter a valid non-negative physical closing cash count.';
-      return;
-    }
-
-    const managerOverride = active.cashierUid !== currentUid;
-
-    if (managerOverride && !canManage) {
-      error = 'Only the cashier who opened this shift or a manager can close it.';
-      return;
-    }
-
-    if (managerOverride && closingNote.trim().length < 12) {
-      error =
-        'Manager emergency closure requires a detailed reason of at least 12 characters.';
-      return;
-    }
-
-    const shift = active;
-
-    saving = true;
-
-    try {
-      const shiftRef = doc(db!, 'cashierShifts', shift.id);
-      const control = controlRef();
-
-      const managerEventRef = managerOverride
-        ? doc(collection(db!, 'cashierShifts', shift.id, 'managerEvents'))
-        : null;
-
-      await runTransaction(db!, async tx => {
-        const [shiftSnap, controlSnap] = await Promise.all([
-          tx.get(shiftRef),
-          tx.get(control)
-        ]);
-
-        if (!shiftSnap.exists() || shiftSnap.data().status !== 'open') {
-          throw new Error(
-            'This shift is no longer open. Refresh and review its status.'
-          );
-        }
-
-        if (
-          shiftSnap.data().cashierUid !== currentUid &&
-          !canManage
-        ) {
-          throw new Error('You cannot close another cashier’s shift.');
-        }
-
-        if (
-          !controlSnap.exists() ||
-          controlSnap.data().activeShiftId !== shift.id
-        ) {
-          throw new Error(
-            'The active shift control does not match this session.'
-          );
-        }
-
-        tx.update(shiftRef, {
-          status: 'pending_review',
-          closingCash: Math.round(amount * 100) / 100,
-          closedAt: serverTimestamp(),
-          closedAtClient: new Date().toISOString(),
-          closingNote: managerOverride
-            ? `MANAGER EMERGENCY CLOSE: ${closingNote.trim()}`
-            : closingNote.trim(),
-          closedBy: currentUid,
-          closedByName: currentName,
-          ...(managerEventRef
-            ? { lastManagerEventId: managerEventRef.id }
-            : {})
-        });
-
-        tx.set(control, {
-          status: 'closed',
-          activeShiftId: null,
-          lastClosedShiftId: shift.id,
-          updatedAt: serverTimestamp(),
-          updatedBy: currentUid
-        });
-
-        if (managerEventRef) {
-          tx.set(managerEventRef, {
-            eventType: 'emergency_close',
-            reason: closingNote.trim(),
-            physicalCash: Math.round(amount * 100) / 100,
-            previousStatus: 'open',
-            newStatus: 'pending_review',
-            actorUid: currentUid,
-            createdAt: serverTimestamp()
-          });
-        }
-      });
-
-      closingCash = '';
-      closingNote = '';
-
-      notice =
-        'Physical count saved. The shift is awaiting Accounts / Manager reconciliation.';
-
+    error='';notice='';
+    if(!functions||!active||!currentUid||saving)return;
+    if(pettyAttempt?.shiftId===active.id){error='Confirm the previous petty cash record before closing this drawer.';return;}
+    const amount=Number(closingCash),operator=currentUid;
+    if(inputText(closingCash)===''||!Number.isFinite(amount)||amount<0||!Number.isSafeInteger(Math.round(amount*100))){error='Enter a valid non-negative physical closing cash count.';return;}
+    const override=active.cashierUid!==operator,reason=closingNote.trim(),shiftId=active.id,value=Math.round(amount*100)/100;
+    if(override&&!canManage){error='Only the opening cashier or a manager can close this shift.';return;}
+    if(override&&reason.length<12){error='Manager emergency closure requires a detailed reason of at least 12 characters.';return;}
+    const prior=closingAttempt;
+    if(prior&&(prior.uid!==operator||prior.shiftId!==shiftId||prior.closingCash!==value||prior.reason!==reason)){error='Retry the previous physical cash count unchanged first.';return;}
+    const payload=prior??{uid:operator,requestId:crypto.randomUUID(),shiftId,closingCash:value,reason};
+    closingAttempt=payload;saving=true;
+    try{
+      const result=await httpsCallable<{shiftId:string;requestId:string;closingCash:number;reason:string},{closed:boolean;status:string}>(functions,'closeCashierShift')({shiftId:payload.shiftId,requestId:payload.requestId,closingCash:payload.closingCash,reason:payload.reason});
+      if(!result.data.closed)throw new Error('Cash drawer closure not confirmed.');
+      closingAttempt=null;if(currentUid!==operator)return;
+      closingCash='';closingNote='';notice='Physical count saved. The shift is awaiting Accounts / Manager reconciliation.';
       await refresh();
-
-    } catch (e) {
-      error = e instanceof Error
-        ? e.message
-        : 'Unable to close cashier shift.';
-
-    } finally {
-      saving = false;
-    }
+    }catch(e){
+      const code=String((e as {code?:string})?.code??'');
+      if((!prior&&/permission-denied|unauthenticated|invalid-argument/.test(code))||/failed-precondition/.test(code))closingAttempt=null;
+      error=e instanceof Error?e.message:'Unable to close cashier shift.';
+      if(closingAttempt)error+=' Retry the unchanged physical count to prevent duplicate closure.';
+    }finally{saving=false;}
   }
 
   if (auth) {
@@ -592,7 +323,7 @@
           {/if}
         </div>
 
-        {#if active.cashierUid === currentUid}
+        {#if active.cashierUid === currentUid && canRecordPettyCash}
           <div class="petty-cash-box">
             <div class="shift-section-heading">
               <span class="shift-section-icon">−₹</span>
@@ -604,7 +335,7 @@
 
             <label>
               Expense category
-              <select bind:value={pettyCategory}>
+              <select bind:value={pettyCategory} disabled={saving||!!pettyAttempt}>
                 <option>Travel & conveyance</option>
                 <option>Fuel</option>
                 <option>Office supplies</option>
@@ -623,6 +354,7 @@
                 max="100000"
                 step="0.01"
                 bind:value={pettyAmount}
+                disabled={saving||!!pettyAttempt}
                 placeholder="Cash withdrawn"
               />
             </label>
@@ -631,6 +363,7 @@
               Purpose / description
               <input
                 bind:value={pettyDescription}
+                disabled={saving||!!pettyAttempt}
                 maxlength="180"
                 placeholder="What was the cash used for?"
               />
@@ -670,6 +403,7 @@
                 min="0"
                 step="0.01"
                 bind:value={closingCash}
+            disabled={saving||!!closingAttempt}
                 placeholder="Enter drawer cash"
               />
             </label>
@@ -678,6 +412,7 @@
               Closing note <span class="shift-optional">Optional</span>
               <input
                 bind:value={closingNote}
+            disabled={saving||!!closingAttempt}
                 maxlength="300"
                 placeholder="Explain any shortage or excess"
               />
@@ -686,7 +421,7 @@
             <button
               class="shift-primary"
               onclick={closeShift}
-              disabled={saving}
+              disabled={saving||!!pettyAttempt}
             >
               {saving ? 'Saving…' : 'Submit cash count & close shift'}
             </button>
@@ -742,6 +477,7 @@
             min="0"
             step="0.01"
             bind:value={openingCash}
+            disabled={saving||!!openingAttempt}
             placeholder={previousShift?.closingCash === undefined
               ? 'Enter starting cash'
               : `Must equal ${money(previousShift.closingCash)}`}
