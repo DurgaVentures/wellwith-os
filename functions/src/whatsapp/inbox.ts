@@ -340,9 +340,7 @@ export const sendWhatsAppMessage = onCall(
     }
     const wamid = String(result?.messages?.[0]?.id ?? '');
     if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
-    const db = getFirestore();
     const messageId = digest(`${phoneNumberId}:${wamid}`);
-    const conversationRef = db.collection('whatsappConversations').doc(conversationId);
     const messageRef = conversationRef.collection('messages').doc(messageId);
     const now = Timestamp.now();
     await db.runTransaction(async tx => {
