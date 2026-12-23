@@ -309,8 +309,19 @@ export const sendWhatsAppMessage = onCall(
     const token = ACCESS_TOKEN.value();
     if (!phoneNumberId || !token) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
     const conversationId = digest(`${phoneNumberId}:${to}`);
-    const conversationSnapshot = await getFirestore().collection('whatsappConversations').doc(conversationId).get();
-    const lastInboundAt = conversationSnapshot.data()?.lastInboundAt as Timestamp | undefined;
+    const db = getFirestore();
+    const conversationRef = db.collection('whatsappConversations').doc(conversationId);
+    const conversationSnapshot = await conversationRef.get();
+    const storedInboundAt = conversationSnapshot.data()?.lastInboundAt as Timestamp | undefined;
+    // Reconcile the denormalized conversation field with recent inbound message history.
+    // The customer-service window is always anchored to the newest inbound customer message.
+    const recentMessages = await conversationRef.collection('messages')
+      .orderBy('messageAt', 'desc').limit(100).get();
+    const latestInboundMessage = recentMessages.docs.find(doc => doc.data().direction === 'inbound');
+    const messageInboundAt = latestInboundMessage?.data().messageAt as Timestamp | undefined;
+    const lastInboundAt = [storedInboundAt, messageInboundAt]
+      .filter((value): value is Timestamp => !!value && typeof value.toMillis === 'function')
+      .reduce<Timestamp | null>((latest, value) => !latest || value.toMillis() > latest.toMillis() ? value : latest, null);
     if (!lastInboundAt || Date.now() - lastInboundAt.toMillis() >= 24 * 60 * 60 * 1000) {
       throw new HttpsError('failed-precondition', 'The 24-hour customer-service window has expired. Send an approved WhatsApp template instead.');
     }
@@ -329,9 +340,7 @@ export const sendWhatsAppMessage = onCall(
     }
     const wamid = String(result?.messages?.[0]?.id ?? '');
     if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
-    const db = getFirestore();
     const messageId = digest(`${phoneNumberId}:${wamid}`);
-    const conversationRef = db.collection('whatsappConversations').doc(conversationId);
     const messageRef = conversationRef.collection('messages').doc(messageId);
     const now = Timestamp.now();
     await db.runTransaction(async tx => {
