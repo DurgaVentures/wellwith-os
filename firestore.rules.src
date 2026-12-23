@@ -4005,6 +4005,25 @@ service cloud.firestore {
     }
 
     // ==========================================
+    // WHATSAPP INBOX — STAFF READ-ONLY REAL-TIME ACCESS
+    // Writes remain exclusively through trusted callable Functions.
+    // ==========================================
+    match /whatsappConversations/{conversationId} {
+      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']);
+      allow write: if false;
+
+      match /messages/{messageId} {
+        allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']);
+        allow write: if false;
+      }
+
+      match /internalNotes/{noteId} {
+        allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']);
+        allow write: if false;
+      }
+    }
+
+    // ==========================================
     // DEFAULT DENY
     // ==========================================
 
