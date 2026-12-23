@@ -1,21 +1,34 @@
 // Review only. Deliberately absent from index.ts until all POS workflows are covered.
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { createHash } from 'node:crypto';
+import { Timestamp, FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { resolveActiveRole } from '../auth/roleClaims.js';
 
+const paidMethods = ['Cash', 'UPI', 'Card', 'Bank transfer'] as const;
+type Tender = { method: (typeof paidMethods)[number]; paise: number; reference: string };
+type Shipping = { address: string; city: string; state: string; pincode: string; postOffice: string };
 type Line = { productId: string; quantity: number; saleUnit: 'pack' | 'piece'; expectedPaise: number };
 type Checkout = {
   requestId: string;
   offline: boolean;
-  channel: 'store' | 'exhibition';
+  // Local queue provenance is untrusted audit metadata, never authorization.
+  queuedByUid?: string;
+  channel: 'store' | 'exhibition' | 'online' | 'b2b';
   eventId: string | null;
   saleDate: string;
-  paymentMode: 'Cash';
+  paymentMode: Tender['method'] | 'Cheque' | 'Split' | 'COD' | 'Credit';
+  paymentConfirmed: boolean;
+  tenders?: Tender[];
+  dueDate?: string;
+  customer?: { id: string; mobile: string };
+  shipping?: Shipping;
+  leadId?: string;
+  saleDateReason?: string;
   lines: Line[];
 };
 const id = (s: unknown) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
 function input(ok: unknown): asserts ok {
-  if (!ok) throw new HttpsError('invalid-argument', 'Invalid walk-in checkout');
+  if (!ok) throw new HttpsError('invalid-argument', 'Invalid POS checkout');
 }
 function current(ok: unknown): asserts ok {
   if (!ok) throw new HttpsError('failed-precondition', 'Checkout data changed or unavailable');
@@ -29,12 +42,92 @@ function exact(value: unknown, keys: string[]) {
       keys.every((k) => Object.hasOwn(value, k)),
   );
 }
+function validDate(v: unknown): v is string {
+  return (
+    typeof v === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+    Number.isFinite(Date.parse(v)) &&
+    new Date(v).toISOString().slice(0, 10) === v
+  );
+}
+function filled(v: unknown): v is string {
+  return typeof v === 'string' && !!v.trim();
+}
 function parse(value: unknown): Checkout {
-  exact(value, ['requestId', 'offline', 'channel', 'eventId', 'saleDate', 'paymentMode', 'lines']);
-  const { requestId, offline, channel, eventId, saleDate, paymentMode, lines } = value as Checkout;
+  input(value && typeof value === 'object');
+  const optional = [
+    'queuedByUid',
+    'customer',
+    'shipping',
+    'leadId',
+    'dueDate',
+    'tenders',
+    'saleDateReason',
+  ].filter((k) => Object.hasOwn(value, k));
+  exact(value, [
+    'requestId',
+    'offline',
+    'channel',
+    'eventId',
+    'saleDate',
+    'paymentMode',
+    'paymentConfirmed',
+    'lines',
+    ...optional,
+  ]);
+  const {
+    requestId,
+    offline,
+    channel,
+    eventId,
+    saleDate,
+    paymentMode,
+    lines,
+    customer,
+    shipping,
+    leadId,
+    dueDate,
+    tenders,
+    paymentConfirmed,
+    saleDateReason,
+    queuedByUid,
+  } = value as Checkout;
   input(typeof requestId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestId));
-  input(typeof offline === 'boolean' && paymentMode === 'Cash' && typeof saleDate === 'string');
-  input(channel === 'store' ? eventId === null : channel === 'exhibition' && id(eventId));
+  input(typeof offline === 'boolean' && validDate(saleDate));
+  input(
+    channel === 'exhibition' ? id(eventId) : ['online', 'store', 'b2b'].includes(channel) && eventId === null,
+  );
+  input([...paidMethods, 'Credit', 'COD', 'Cheque', 'Split'].includes(paymentMode));
+  const unpaid = paymentMode === 'Credit' || paymentMode === 'COD';
+  input(typeof paymentConfirmed === 'boolean' && (unpaid || paymentConfirmed));
+  input(queuedByUid === undefined || (offline && id(queuedByUid)));
+  input(!offline || (!leadId && (unpaid || paymentMode === 'Cash')));
+  input(paymentMode === 'Credit' ? !!customer && validDate(dueDate) : dueDate === undefined);
+  input(paymentMode !== 'COD' || channel === 'online');
+  input(leadId === undefined || (id(leadId) && !!customer));
+  input(saleDateReason === undefined || typeof saleDateReason === 'string');
+  if (customer !== undefined) {
+    exact(customer, ['id', 'mobile']);
+    input(id(customer.id) && typeof customer.mobile === 'string' && /^\d{10}$/.test(customer.mobile));
+  }
+  if (channel === 'online') {
+    input(customer && shipping);
+    exact(shipping, ['address', 'city', 'state', 'pincode', 'postOffice']);
+    input(Object.values(shipping).every(filled) && /^\d{6}$/.test(shipping.pincode));
+  } else input(shipping === undefined);
+  if (paymentMode === 'Split') {
+    input(Array.isArray(tenders) && tenders.length >= 2 && tenders.length <= 4);
+    for (const t of tenders) {
+      exact(t, ['method', 'paise', 'reference']);
+      input(
+        paidMethods.includes(t.method) &&
+          Number.isSafeInteger(t.paise) &&
+          t.paise > 0 &&
+          typeof t.reference === 'string' &&
+          t.reference.length <= 64,
+      );
+    }
+  } else input(tenders === undefined);
   input(Array.isArray(lines) && lines.length && lines.length <= 30);
   const seen = new Set<string>();
   return {
@@ -44,6 +137,20 @@ function parse(value: unknown): Checkout {
     eventId,
     saleDate,
     paymentMode,
+    paymentConfirmed,
+    leadId,
+    dueDate,
+    saleDateReason,
+    queuedByUid,
+    customer: customer && { id: customer.id, mobile: customer.mobile },
+    shipping: shipping && {
+      address: shipping.address.trim(),
+      city: shipping.city.trim(),
+      state: shipping.state.trim(),
+      pincode: shipping.pincode,
+      postOffice: shipping.postOffice.trim(),
+    },
+    tenders: tenders?.map(({ method, paise, reference }) => ({ method, paise, reference: reference.trim() })),
     lines: lines.map((line) => {
       exact(line, ['productId', 'quantity', 'saleUnit', 'expectedPaise']);
       const { productId, quantity, saleUnit, expectedPaise } = line;
@@ -56,30 +163,139 @@ function parse(value: unknown): Checkout {
   };
 }
 
+const INDIA_STATE_CODES: Record<string, string> = {
+  'andhra pradesh': '37',
+  'arunachal pradesh': '12',
+  assam: '18',
+  bihar: '10',
+  chhattisgarh: '22',
+  goa: '30',
+  gujarat: '24',
+  haryana: '06',
+  'himachal pradesh': '02',
+  jharkhand: '20',
+  karnataka: '29',
+  kerala: '32',
+  'madhya pradesh': '23',
+  maharashtra: '27',
+  manipur: '14',
+  meghalaya: '17',
+  mizoram: '15',
+  nagaland: '13',
+  odisha: '21',
+  punjab: '03',
+  rajasthan: '08',
+  sikkim: '11',
+  'tamil nadu': '33',
+  telangana: '36',
+  tripura: '16',
+  'uttar pradesh': '09',
+  uttarakhand: '05',
+  'west bengal': '19',
+  'andaman and nicobar islands': '35',
+  chandigarh: '04',
+  'dadra and nagar haveli and daman and diu': '26',
+  delhi: '07',
+  'jammu and kashmir': '01',
+  ladakh: '38',
+  lakshadweep: '31',
+  puducherry: '34',
+};
+function normalizeIndianMobile(value: unknown): string {
+  let mobile = String(value ?? '').replace(/\D/g, '');
+  if (mobile.length === 12 && mobile.startsWith('91')) mobile = mobile.slice(2);
+  if (mobile.length === 11 && mobile.startsWith('0')) mobile = mobile.slice(1);
+  return mobile;
+}
 const scale = 100_000_000;
 const stamp = FieldValue.serverTimestamp;
 export const walkInCheckout = onCall<Checkout>(async (request) => {
   const uid = request.auth?.uid;
   if (!uid || !id(uid)) throw new HttpsError('unauthenticated', 'Staff login required');
   const payload = parse(request.data);
-  const { channel, eventId, lines, offline, requestId, saleDate, paymentMode } = payload;
+  const {
+    channel,
+    eventId,
+    lines,
+    offline,
+    requestId,
+    saleDate,
+    paymentMode,
+    customer,
+    shipping,
+    leadId,
+    dueDate,
+    tenders,
+    saleDateReason,
+    queuedByUid,
+  } = payload;
   const db = getFirestore();
   const sales = db.collection('sales');
-  const sale = sales.doc((offline ? 'offline_' : 'pos_') + requestId);
+  const sale = sales.doc(leadId ? 'crm_' + leadId : (offline ? 'offline_' : 'pos_') + requestId);
   const receipt = db.collection('posCheckoutReceipts').doc(requestId);
-  const intent = JSON.stringify(payload);
-  return db.runTransaction(async (tx) => {
-    const role = resolveActiveRole((await tx.get(db.doc('users/' + uid))).data());
-    if (!role || !['cashier', 'manager', 'owner', 'super_admin'].includes(role))
-      throw new HttpsError('permission-denied', 'Active billing role required');
+  const intent = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+  const result = await db.runTransaction(async (tx) => {
+    const profile = (await tx.get(db.doc('users/' + uid))).data();
+    const role = resolveActiveRole(profile);
+    if (
+      !role ||
+      (role === 'telecaller' && channel !== 'online') ||
+      (leadId && !['manager', 'marketing', 'owner', 'super_admin', 'telecaller'].includes(role))
+    )
+      throw new HttpsError('permission-denied', 'Active POS role required');
     const previous = (await tx.get(receipt)).data();
     if (previous) {
-      current(previous.uid === uid && previous.intent === intent && previous.saleId === sale.id);
+      current(
+        (previous.uid === uid || (offline && !!queuedByUid)) &&
+          previous.intent === intent &&
+          previous.saleId === sale.id,
+      );
       return { saleId: sale.id, invoiceNo: String(previous.invoiceNo) };
     }
-    current(!(await tx.get(sale)).exists);
+    const prior = (await tx.get(sale)).data();
+    // Old clients wrote the queue ID directly to sales, before receipts existed.
+    if (prior) {
+      current(
+        offline &&
+          prior.offlineQueueId === requestId &&
+          prior.offlineQueuedByUid === (queuedByUid ?? uid) &&
+          prior.channel === channel &&
+          prior.paymentMode === paymentMode &&
+          prior.saleDate === saleDate &&
+          prior.status === 'completed' &&
+          filled(prior.invoiceNo) &&
+          (prior.customerId ?? null) === (customer?.id ?? null) &&
+          (prior.exhibitionId ?? null) === eventId &&
+          (prior.dueDate ?? '') === (dueDate ?? '') &&
+          (!shipping ||
+            (prior.shippingAddress === shipping.address &&
+              prior.shippingCity === shipping.city &&
+              prior.shippingState === shipping.state &&
+              prior.shippingPincode === shipping.pincode &&
+              prior.shippingPostOffice === shipping.postOffice)) &&
+          Array.isArray(prior.items) &&
+          prior.items.length === lines.length &&
+          lines.every((line, i) => {
+            const item = prior.items[i];
+            return (
+              item?.productId === line.productId &&
+              item.quantity === line.quantity &&
+              item.saleUnit === line.saleUnit &&
+              item.unitPrice === line.expectedPaise / 100
+            );
+          }),
+      );
+      return { saleId: sale.id, invoiceNo: prior.invoiceNo };
+    }
+    const queueCreator =
+      queuedByUid && queuedByUid !== uid ? (await tx.get(db.doc('users/' + queuedByUid))).data() : profile;
+    if (queuedByUid) current(queueCreator);
+
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-    current(saleDate === today);
+    const offset = (Date.parse(saleDate) - Date.parse(today)) / 86400000;
+    current(offset >= -30 && offset <= (eventId ? 1 : 0));
+    const overstock = !!eventId && offset >= 0;
+    if (dueDate) current(dueDate >= today);
     const start = Number(today.slice(0, 4)) - Number(Number(today.slice(5, 7)) < 4);
     const financialYear = start + '-' + String(start + 1).slice(-2);
     const counter = db.doc('invoiceSequences/' + channel + '_' + financialYear.replace('-', '_'));
@@ -88,12 +304,13 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
     current(!sequence || (sequence.series === channel && sequence.financialYear === financialYear));
     current(Number.isSafeInteger(last) && last >= 0 && last < 999999);
     const settings = (await tx.get(db.doc('businessSettings/invoice'))).data() ?? {};
-    current(
-      !settings.paymentMethods ||
-        (Array.isArray(settings.paymentMethods) &&
-          (!settings.paymentMethods.length || settings.paymentMethods.includes('Cash'))),
-    );
-    const prefix = settings[channel + 'InvoicePrefix'] ?? (eventId ? 'EX-' : 'INV-');
+    current(settings.paymentMethods === undefined || Array.isArray(settings.paymentMethods));
+    const enabled = settings.paymentMethods?.length ? settings.paymentMethods : [...paidMethods, 'Credit'];
+    current(paymentMode === 'COD' || paymentMode === 'Split' || enabled.includes(paymentMode));
+    const configured =
+      settings[channel + 'InvoicePrefix'] ??
+      { store: 'INV-', online: 'ONL-', b2b: 'B2B-', exhibition: 'EX-' }[channel];
+    const prefix = channel === 'b2b' && String(configured).toLowerCase() === 'b2b-' ? 'B2B-' : configured;
     current(typeof prefix === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(prefix));
     const series = prefix + financialYear + '/';
     const invoiceNo = series + String(last + 1).padStart(6, '0');
@@ -114,8 +331,56 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
     current(event.length <= 50);
     const active = event.filter((d) => d.get('startDate') <= today && today <= d.get('endDate'));
     const e = active[0]?.data();
-    if (eventId) current(active.length === 1 && active[0].id === eventId && e.state === 'Karnataka');
+    if (eventId) current(active.length === 1 && active[0].id === eventId && filled(e.state));
 
+    const customerRef = customer ? db.doc('customers/' + customer.id) : null;
+    const c = customerRef ? (await tx.get(customerRef)).data() : undefined;
+    const mobile = customer?.mobile ?? '';
+    if (customer) {
+      current(
+        c &&
+          c.status === 'active' &&
+          filled(c.name) &&
+          normalizeIndianMobile(c.mobile) === mobile &&
+          (!c.mobileNormalized || c.mobileNormalized === mobile),
+      );
+      current(
+        Number.isSafeInteger(c.totalOrders ?? 0) &&
+          (c.totalOrders ?? 0) >= 0 &&
+          (c.totalOrders ?? 0) < Number.MAX_SAFE_INTEGER,
+      );
+      const matches = await tx.get(
+        db.collection('customers').where('mobileNormalized', '==', mobile).limit(2),
+      );
+      current(matches.docs.every((d) => d.id === customer.id));
+    }
+    const customerType = channel === 'online' || channel === 'b2b' ? channel : (c?.type ?? 'retail');
+    const state = shipping?.state ?? e?.state ?? c?.state ?? 'Karnataka';
+    current(typeof state === 'string');
+    const code = INDIA_STATE_CODES[state.trim().toLowerCase()];
+    const place = shipping || eventId ? code : c?.stateCode || code || '29';
+    current(Object.values(INDIA_STATE_CODES).includes(place));
+    const local = place === '29';
+    const posLead = customer ? db.doc('leads/pos_mobile_' + mobile) : null;
+    const existingPos = posLead ? (await tx.get(posLead)).data() : null;
+    if (existingPos) current(!existingPos.customerId || existingPos.customerId === customer?.id);
+    const assignment = customer ? (await tx.get(db.doc('businessSettings/crmAssignment'))).data() : null;
+    const assigned = assignment?.enabled === true && filled(assignment.defaultAssigneeUid);
+    const assignedToUid = assigned ? assignment.defaultAssigneeUid : uid;
+    const assignedTo = assigned ? (assignment.defaultAssigneeName ?? '') : profile?.displayName || 'POS Team';
+    const crmRef = leadId ? db.doc('leads/' + leadId) : null;
+    const crm = crmRef ? (await tx.get(crmRef)).data() : null;
+    if (crmRef) {
+      current(
+        crm &&
+          ['new', 'contacted', 'follow_up'].includes(crm.stage) &&
+          normalizeIndianMobile(crm.mobile) === mobile &&
+          crm.customerId === customer?.id,
+      );
+      if (role === 'telecaller' && crm.assignedToUid !== uid)
+        throw new HttpsError('permission-denied', 'Not assigned');
+      current((await tx.get(sales.where('sourceLeadId', '==', leadId).limit(1))).empty);
+    }
     const items = [];
     const deductions = [];
     const shortages = [];
@@ -127,7 +392,13 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
       current(p && p.status === 'active' && typeof p.name === 'string' && typeof p.sku === 'string');
       const piece = saleUnit === 'piece';
       const divisor = piece ? p.piecesPerPack : 1;
-      const unitPrice = piece ? p.piecePrice : p.retailPrice;
+      const unitPrice = piece
+        ? p.piecePrice
+        : channel === 'online'
+          ? p.onlinePrice
+          : channel === 'b2b'
+            ? p.b2bPrice
+            : p.retailPrice;
       current(Number.isSafeInteger(divisor) && divisor >= (piece ? 2 : 1) && divisor <= 10000);
       current(
         unitPrice === expectedPaise / 100 && Number.isFinite(p.gstRate) && p.gstRate >= 0 && p.gstRate <= 100,
@@ -179,12 +450,12 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
         current(deductions.length <= 150);
         needed -= take;
       }
-      current(!needed || eventId);
+      current(!needed || overstock);
       if (needed) shortages.push({ productId, quantity: needed / scale });
       const amount = quantity * expectedPaise;
       const taxable = Math.round(amount / (1 + p.gstRate / 100));
       const lineTax = amount - taxable,
-        cgst = Math.round(lineTax / 2);
+        cgst = local ? Math.round(lineTax / 2) : 0;
       gross += amount;
       tax += lineTax;
       central += cgst;
@@ -213,16 +484,16 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
         },
         gstSnapshot: {
           calculation: 'inclusive',
-          placeOfSupplyStateCode: '29',
-          taxType: p.gstRate ? 'cgst_sgst' : 'none',
+          placeOfSupplyStateCode: place,
+          taxType: p.gstRate ? (local ? 'cgst_sgst' : 'igst') : 'none',
           taxableValue: taxable / 100,
           cgst: cgst / 100,
-          sgst: (lineTax - cgst) / 100,
-          igst: 0,
+          sgst: local ? (lineTax - cgst) / 100 : 0,
+          igst: local ? 0 : lineTax / 100,
           totalTax: lineTax / 100,
           grossValue: amount / 100,
         },
-        ...(eventId
+        ...(overstock
           ? {
               stockFulfilment: {
                 status: needed ? 'shortage_pending' : 'stock_fulfilled',
@@ -234,6 +505,73 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
       });
     }
 
+    const unpaid = paymentMode === 'Credit' || paymentMode === 'COD';
+    if (tenders) current(tenders.reduce((sum, t) => sum + t.paise, 0) === gross);
+    const interest = items
+      .map((i) => i.productName)
+      .join(', ')
+      .slice(0, 500);
+    if (customerRef && c && posLead) {
+      tx.update(customerRef, {
+        lastPurchaseAt: stamp(),
+        lastPurchaseChannel: channel,
+        lastInvoiceNo: invoiceNo,
+        totalOrders: (c.totalOrders ?? 0) + 1,
+        updatedAt: stamp(),
+        updatedBy: uid,
+      });
+      if (!existingPos)
+        tx.create(posLead, {
+          leadNo: 'POS-' + invoiceNo,
+          name: c.name,
+          mobile,
+          alternateMobile: c.alternateMobile ?? '',
+          email: '',
+          address: shipping?.address ?? c.billingAddress ?? '',
+          city: shipping?.city ?? c.city ?? '',
+          state: shipping?.state ?? c.state ?? 'Karnataka',
+          pincode: shipping?.pincode ?? c.pincode ?? '',
+          postOffice: shipping?.postOffice ?? c.postOffice ?? '',
+          customerType: channel === 'b2b' || channel === 'online' ? channel : 'retail',
+          interest,
+          source: { store: 'POS Store', online: 'POS Online', exhibition: 'POS Exhibition', b2b: 'POS B2B' }[
+            channel
+          ],
+          stage: eventId ? 'follow_up' : 'new',
+          priority: 'normal',
+          assignedTo,
+          assignedToUid,
+          followUpDate: '',
+          estimatedValue: gross / 100,
+          notes:
+            channel === 'exhibition'
+              ? `Exhibition purchase already completed. First invoice: ${invoiceNo}. Telecaller task: thank the customer, check product experience and work toward a repeat order.`
+              : `Customer purchased through POS. First invoice: ${invoiceNo}. Assign to a telecaller for repeat-purchase follow-up.`,
+
+          customerId: customerRef.id,
+          lostReason: '',
+          campaignId: '',
+          campaignCode: '',
+          campaignName: '',
+          createdAt: stamp(),
+          createdBy: uid,
+          updatedAt: stamp(),
+          updatedBy: uid,
+        });
+    }
+    if (crmRef && crm) {
+      const prior = crm.convertedInvoiceNos ?? [];
+      current(Array.isArray(prior) && prior.every(filled));
+      tx.update(crmRef, {
+        stage: 'converted',
+        convertedAt: stamp(),
+        convertedBy: uid,
+        latestInvoiceNo: invoiceNo,
+        convertedInvoiceNos: [...new Set([...prior, invoiceNo])],
+        updatedAt: stamp(),
+        updatedBy: uid,
+      });
+    }
     for (const { batch, projection, p, take, remainingQty } of deductions) {
       const movement = db.collection('inventoryMovements').doc();
       const patch = {
@@ -286,26 +624,93 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
       transactionChannel: channel,
       status: 'completed',
       paymentMode,
-      paymentStatus: 'paid',
-      paidAmount: gross / 100,
-      balanceDue: 0,
-      dueDate: '',
-      customerId: null,
-      customerType: 'retail',
-      customerName: 'Walk-in Customer',
-      customerMobile: '',
-      customerAlternateMobile: '',
-      customerGstin: '',
-      customerState: 'Karnataka',
-      customerStateCode: '29',
-      customerAddress: eventId ? [e.venue, e.city, e.state, e.pincode].filter(Boolean).join(', ') : '',
+      paymentStatus: unpaid ? 'unpaid' : 'paid',
+      paidAmount: unpaid ? 0 : gross / 100,
+      balanceDue: unpaid ? gross / 100 : 0,
+      dueDate: dueDate ?? '',
+      ...(tenders
+        ? {
+            paymentBreakdown: tenders.map((t) => ({
+              method: t.method,
+              amount: t.paise / 100,
+              ...(t.reference ? { reference: t.reference } : {}),
+            })),
+          }
+        : {}),
+      customerId: customer?.id ?? null,
+      customerType,
+      customerName: c?.name ?? 'Walk-in Customer',
+      customerMobile: c?.mobile ?? '',
+      customerAlternateMobile: c?.alternateMobile ?? '',
+      customerGstin: c?.gstin ?? '',
+      customerState: state,
+      customerStateCode: place,
+      customerAddress: (shipping
+        ? [shipping.address, shipping.city, state, shipping.pincode]
+        : eventId
+          ? [e.venue, e.city, state, e.pincode]
+          : c
+            ? [c.billingAddress, c.city, c.state, c.stateCode]
+            : []
+      )
+        .filter(Boolean)
+        .join(', '),
+      ...(shipping
+        ? {
+            shippingAddress: shipping.address,
+            shippingCity: shipping.city,
+            shippingState: state,
+            shippingPincode: shipping.pincode,
+            shippingPostOffice: shipping.postOffice,
+          }
+        : {}),
+      ...(crm
+        ? {
+            source: 'crm',
+            sourceLeadId: leadId,
+            sourceLeadNo: crm.leadNo ?? leadId,
+            sourceLeadAssignedToUid: crm.assignedToUid ?? '',
+            sourceLeadAssignedToName: crm.assignedTo ?? '',
+            sourceLeadAttributionCapturedAt: stamp(),
+            ...(crm.campaignId
+              ? {
+                  sourceLeadCampaignId: crm.campaignId,
+                  sourceLeadCampaignCode: crm.campaignCode ?? '',
+                  sourceLeadCampaignName: crm.campaignName ?? '',
+                }
+              : {}),
+          }
+        : {}),
+      ...(eventId && customer
+        ? {
+            crmFollowUp: {
+              sourceChannel: 'exhibition',
+              dueAt: Timestamp.fromMillis(Date.now() + 86400000),
+              status: 'pending',
+              assignedToUid,
+              assignedToName: assignedTo,
+              productSummary: interest,
+              saleTotal: gross / 100,
+              createdAt: stamp(),
+              createdBy: uid,
+              callHistory: [],
+            },
+          }
+        : {}),
       items,
       subtotal: gross / 100,
       total: gross / 100,
       currency: 'INR',
       saleDate,
       invoiceIssueDate: today,
-      saleDateBackdated: false,
+      saleDateBackdated: offset < 0,
+      ...(offset < 0
+        ? {
+            saleDateChangedAt: stamp(),
+            saleDateChangedBy: uid,
+            ...(saleDateReason?.trim() ? { saleDateReason: saleDateReason.trim() } : {}),
+          }
+        : {}),
       invoiceIssuedAt: stamp(),
       createdAt: stamp(),
       createdBy: uid,
@@ -313,17 +718,23 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
         version: 1,
         calculation: 'inclusive',
         sellerStateCode: '29',
-        placeOfSupplyStateCode: '29',
-        taxType: central ? 'cgst_sgst' : 'none',
+        placeOfSupplyStateCode: place,
+        taxType: tax ? (local ? 'cgst_sgst' : 'igst') : 'none',
         taxableValue: (gross - tax) / 100,
         cgst: central / 100,
-        sgst: (tax - central) / 100,
-        igst: 0,
+        sgst: local ? (tax - central) / 100 : 0,
+        igst: local ? 0 : tax / 100,
         totalTax: tax / 100,
         grossValue: gross / 100,
         capturedAt: stamp(),
       },
-      ...(offline ? { offlineQueueId: requestId, offlineQueuedByUid: uid } : {}),
+      ...(offline
+        ? {
+            offlineQueueId: requestId,
+            offlineQueuedByUid: queuedByUid ?? uid,
+            offlineQueuedByName: queueCreator?.displayName ?? '',
+          }
+        : {}),
       ...(eventId
         ? {
             acquisitionSource: 'exhibition',
@@ -335,19 +746,154 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
             exhibitionPincode: e.pincode,
             exhibitionStartDate: e.startDate,
             exhibitionEndDate: e.endDate,
-            stockOverride: {
-              type: 'exhibition_overstock',
-              date: today,
-              enabled: true,
-              expiresOn: new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10),
-              note: 'Unallocated quantity requires fulfilment.',
-            },
-            stockFulfilmentStatus: shortages.length ? 'shortage_pending' : 'stock_fulfilled',
-            stockShortageLines: shortages,
+            ...(overstock
+              ? {
+                  stockOverride: {
+                    type: 'exhibition_overstock',
+                    date: today,
+                    enabled: true,
+                    expiresOn: new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10),
+                    note: 'Unallocated quantity requires fulfilment.',
+                  },
+                  stockFulfilmentStatus: shortages.length ? 'shortage_pending' : 'stock_fulfilled',
+                  stockShortageLines: shortages,
+                }
+              : {}),
           }
         : {}),
     });
     tx.create(receipt, { uid, intent, saleId: sale.id, invoiceNo, createdAt: stamp() });
     return { saleId: sale.id, invoiceNo };
   });
+
+  if (eventId && customer) {
+    try {
+      await convertExhibition(sale.id, uid, customer.id, eventId, result.invoiceNo);
+    } catch {
+      return {
+        ...result,
+        warning: 'Sale succeeded, but CRM conversion update failed. Update the CRM lead manually.',
+      };
+    }
+  }
+  return result;
 });
+
+// A conversion failure must never turn a committed bill into a checkout failure.
+async function convertExhibition(
+  saleId: string,
+  uid: string,
+  resolvedCustomerId: string,
+  eventId: string,
+  invoiceNo: string,
+) {
+  const db = getFirestore();
+  const saleRef = db.doc('sales/' + saleId);
+  const eventKey = eventId
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const exhibitionLeadRef = db.doc('leads/exh_' + eventKey + '_' + resolvedCustomerId);
+  await db.runTransaction(async (tx) => {
+    const profile = (await tx.get(db.doc('users/' + uid))).data();
+    const role = resolveActiveRole(profile);
+    current(role && ['cashier', 'manager', 'owner', 'super_admin', 'marketing'].includes(role));
+    const sale = (await tx.get(saleRef)).data();
+    current(
+      sale &&
+        sale.status === 'completed' &&
+        sale.createdBy === uid &&
+        sale.invoiceNo === invoiceNo &&
+        sale.customerId === resolvedCustomerId &&
+        sale.exhibitionId === eventId &&
+        sale.channel === 'exhibition',
+    );
+    const normalizedLeadMobile = normalizeIndianMobile(sale.customerMobile);
+    const master = (await tx.get(db.doc('customers/' + resolvedCustomerId))).data();
+    current(master && normalizeIndianMobile(master.mobile) === normalizedLeadMobile);
+    const exhibition = {
+      startDate: sale.exhibitionStartDate,
+      id: eventId,
+      name: sale.exhibitionName,
+      venue: sale.exhibitionVenue,
+      city: sale.exhibitionCity,
+    };
+    const customerName = sale.customerName,
+      customerAlternateMobile = sale.customerAlternateMobile,
+      subtotal = sale.total;
+    const leadNo = `EXH-${exhibition.startDate.replace(/-/g, '')}-${resolvedCustomerId.slice(-6).toUpperCase()}`;
+    const existing = await tx.get(exhibitionLeadRef);
+    const previous = existing.data() ?? {};
+    const invoiceNos = Array.isArray(previous.convertedInvoiceNos)
+      ? previous.convertedInvoiceNos.map(String)
+      : [];
+    const alreadyCounted = invoiceNos.includes(invoiceNo);
+    const previousValue = Number(previous.estimatedValue ?? 0);
+
+    if (existing.exists) {
+      current(
+        previous.source === 'Exhibition' &&
+          previous.customerId === resolvedCustomerId &&
+          previous.mobile === normalizedLeadMobile &&
+          ['exhibitionId', 'exhibitionName', 'exhibitionCity', 'exhibitionVenue'].every(
+            (k) => !previous[k] || previous[k] === sale[k],
+          ) &&
+          previousValue >= 0 &&
+          Number.isFinite(previousValue),
+      );
+      if (alreadyCounted) return;
+      current(role !== 'cashier' || previous.createdBy === uid);
+      // Keep the original lead/customer identity intact. A repeat POS
+      // purchase only appends invoice evidence and reconciles value.
+      tx.update(exhibitionLeadRef, {
+        stage: 'converted',
+        estimatedValue: previousValue + subtotal,
+        latestInvoiceNo: invoiceNo,
+        latestSaleId: saleRef.id,
+        convertedInvoiceNos: [...invoiceNos, invoiceNo],
+        convertedAt: previous.convertedAt ?? stamp(),
+        convertedBy: previous.convertedBy ?? uid,
+        updatedAt: stamp(),
+        updatedBy: uid,
+      });
+    } else {
+      tx.create(exhibitionLeadRef, {
+        leadNo,
+        name: customerName.trim(),
+        mobile: normalizedLeadMobile,
+        alternateMobile: customerAlternateMobile.trim(),
+        email: previous.email ?? '',
+        address: previous.address ?? '',
+        city: previous.city ?? '',
+        state: previous.state ?? '',
+        pincode: previous.pincode ?? '',
+        postOffice: previous.postOffice ?? '',
+        customerType: 'retail',
+        interest: sale.crmFollowUp.productSummary,
+        source: 'Exhibition',
+        stage: 'converted',
+        priority: previous.priority ?? 'normal',
+        assignedTo: previous.assignedTo ?? (profile?.displayName || 'Exhibition Team'),
+        assignedToUid: previous.assignedToUid ?? uid,
+        followUpDate: '',
+        estimatedValue: previousValue + subtotal,
+        notes: `Exhibition customer converted. Event: ${exhibition.name}; Venue: ${exhibition.venue}.`,
+        customerId: resolvedCustomerId,
+        exhibitionId: exhibition.id ?? '',
+        exhibitionName: exhibition.name,
+        exhibitionVenue: exhibition.venue,
+        exhibitionCity: exhibition.city,
+        latestInvoiceNo: invoiceNo,
+        latestSaleId: saleRef.id,
+        convertedInvoiceNos: [...invoiceNos, invoiceNo],
+        convertedAt: previous.convertedAt ?? stamp(),
+        convertedBy: uid,
+        createdAt: stamp(),
+        createdBy: uid,
+        updatedAt: stamp(),
+        updatedBy: uid,
+      });
+    }
+  });
+}

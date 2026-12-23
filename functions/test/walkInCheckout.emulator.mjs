@@ -19,6 +19,7 @@ const order = () => ({
   eventId: null,
   saleDate: today,
   paymentMode: 'Cash',
+  paymentConfirmed: true,
   offline: false,
   requestId: randomUUID(),
   lines: [line],
@@ -169,4 +170,254 @@ test('abort after staging the sale, movements, receipt and counter rolls everyth
   assert.equal(await count('inventoryMovements'), 4);
   for (const c of ['inventoryBatches', 'posStockBatches'])
     assert.equal((await read(c + '/a')).remainingQty, 7.5);
+});
+
+const customer = { id: 'saved', mobile: '9000000001' };
+const shipping = {
+  address: 'Test street',
+  city: 'Test city',
+  state: 'Kerala',
+  pincode: '600001',
+  postOffice: 'Test PO',
+};
+const buyer = {
+  status: 'active',
+  name: 'Synthetic',
+  mobile: '+91' + customer.mobile,
+  mobileNormalized: customer.mobile,
+  totalOrders: 7,
+  type: 'retail',
+  gstin: 'TEST',
+  state: 'Karnataka',
+  stateCode: '29',
+  acquisitionChannel: 'store',
+  billingAddress: 'Original',
+};
+const invoice = async (data, uid) => read('sales/' + (await run(data, uid)).saleId);
+const online = () => ({
+  ...order(),
+  channel: 'online',
+  customer,
+  shipping,
+  lines: [{ ...line, expectedPaise: 23600 }],
+});
+const tender = (method, paise, reference = '') => ({ method, paise, reference });
+const split = () => ({
+  ...order(),
+  paymentMode: 'Split',
+  tenders: [tender('Cash', 4000), tender('UPI', 7800, ' ref ')],
+});
+const exhibition = () => ({
+  ...order(),
+  customer,
+  channel: 'exhibition',
+  eventId: 'show',
+  lines: [{ ...line, productId: 'empty' }],
+});
+const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10);
+
+test('paid methods require confirmation, enabled settings and online verification for electronic payments', async () => {
+  await set('customers/saved', buyer);
+  await set('products/p', { ...product, onlinePrice: 236, b2bPrice: 59 });
+  for (const c of ['posStockBatches', 'inventoryBatches'])
+    await set(c + '/extra', { productId: 'p', expiryDate: '2099-12-31', remainingQty: 30, status: 'active' });
+  for (const data of [
+    { ...order(), paymentConfirmed: false },
+    { ...order(), paymentMode: 'UPI', offline: true },
+    { ...order(), paymentMode: 'COD' },
+    { ...online(), shipping: { ...shipping, postOffice: '' } },
+    { ...order(), paymentMode: 'Credit', customer, dueDate: '2026-02-30' },
+  ])
+    await assert.rejects(run(data), { code: 'invalid-argument' });
+  await assert.rejects(run({ ...order(), paymentMode: 'Cheque' }), { code: 'failed-precondition' });
+  await set('businessSettings/invoice', {
+    paymentMethods: ['Cheque', 'Credit', 'Card', 'Cash', 'UPI', 'Bank transfer'],
+  });
+  for (const paymentMode of ['Cheque', 'Card', 'UPI', 'Bank transfer']) {
+    const sale = await invoice({ ...order(), paymentMode });
+    assert.equal(sale.paymentStatus, 'paid');
+    assert.equal(sale.paidAmount, 118);
+    assert.equal(sale.balanceDue, 0);
+  }
+});
+
+test('split requires two to four positive paid tenders totalling the exact server price', async () => {
+  for (const tenders of [
+    [tender('Cash', 11800)],
+    Array(5).fill(tender('Cash', 2360)),
+    [tender('Cash', 0), tender('UPI', 11800)],
+    [tender('Credit', 5900), tender('Card', 5900)],
+    [tender('Cash', 1.5), tender('UPI', 11798.5)],
+  ])
+    await assert.rejects(run({ ...split(), tenders }), { code: 'invalid-argument' });
+  await assert.rejects(run({ ...split(), tenders: [tender('Cash', 1), tender('UPI', 11798)] }), {
+    code: 'failed-precondition',
+  });
+  assert.deepEqual((await invoice(split())).paymentBreakdown, [
+    { method: 'Cash', amount: 40 },
+    { method: 'UPI', amount: 78, reference: 'ref' },
+  ]);
+  const sale = await invoice({
+    ...split(),
+    tenders: ['UPI', 'Bank transfer', 'Cash', 'Card'].map((m) => tender(m, 2950)),
+  });
+  assert.equal(sale.paymentBreakdown.length, 4);
+});
+
+test('credit fails for stale or duplicate identity, missing customer and past date; offline retry increments history once', async () => {
+  const data = {
+    ...order(),
+    paymentMode: 'Credit',
+    customer,
+    dueDate: today,
+    paymentConfirmed: false,
+    offline: true,
+  };
+  for (const patch of [
+    { customer: { ...customer, id: 'missing' } },
+    { customer: { ...customer, mobile: '9000000002' } },
+    { dueDate: yesterday },
+  ])
+    await assert.rejects(run({ ...data, ...patch }), { code: 'failed-precondition' });
+  await set('customers/duplicate', buyer);
+  await assert.rejects(run(data), { code: 'failed-precondition' });
+  await set('customers/duplicate', { ...buyer, mobile: '9000000002', mobileNormalized: '9000000002' });
+  await set('businessSettings/crmAssignment', {
+    enabled: true,
+    defaultAssigneeUid: 'phone',
+    defaultAssigneeName: 'Test',
+  });
+  const sale = await invoice(data);
+  assert.equal(sale.paymentStatus, 'unpaid');
+  assert.equal(sale.balanceDue, 118);
+  assert.equal(sale.dueDate, today);
+  assert.equal(sale.customerGstin, 'TEST');
+  await run(data);
+  const master = await read('customers/saved');
+  assert.equal(master.totalOrders, 8);
+  for (const key of Object.keys(buyer).filter((k) => k !== 'totalOrders'))
+    assert.equal(master[key], buyer[key]);
+  const lead = await read('leads/pos_mobile_' + customer.mobile);
+  assert.equal(lead.assignedToUid, 'phone');
+  assert.equal(lead.customerId, customer.id);
+});
+
+test('online COD uses shipping state and channel price, preserving customer master and existing lead', async () => {
+  const data = { ...online(), paymentMode: 'COD', offline: true, paymentConfirmed: false };
+  const before = await read('leads/pos_mobile_' + customer.mobile);
+  const sale = await invoice(data);
+  assert.equal(sale.paymentStatus, 'unpaid');
+  assert.equal(sale.paidAmount, 0);
+  assert.equal(sale.balanceDue, 236);
+  assert.equal(sale.gstSnapshot.igst, 36);
+  assert.equal(sale.items[0].gstSnapshot.cgst, 0);
+  assert.equal(sale.shippingPostOffice, shipping.postOffice);
+  await run(data);
+  assert.equal((await read('customers/saved')).state, 'Karnataka');
+  assert.equal((await read('customers/saved')).totalOrders, 9);
+  assert.deepEqual(await read('leads/pos_mobile_' + customer.mobile), before);
+});
+
+test('B2B backdate uses wholesale price and keeps issue date separate', async () => {
+  const sale = await invoice({
+    ...order(),
+    channel: 'b2b',
+    customer,
+    lines: [{ ...line, expectedPaise: 5900 }],
+    saleDate: yesterday,
+    saleDateReason: 'Test',
+  });
+  assert.equal(sale.total, 59);
+  assert.equal(sale.saleDateBackdated, true);
+  assert.equal(sale.invoiceIssueDate, today);
+  assert.equal(sale.saleDateReason, 'Test');
+  assert.match(sale.invoiceNo, /^B2B-/);
+});
+
+test('assigned telecaller converts open lead atomically, competing request cannot bill it again', async () => {
+  const data = { ...online(), leadId: 'opportunity' };
+  const lead = {
+    customerId: customer.id,
+    mobile: customer.mobile,
+    stage: 'contacted',
+    assignedToUid: 'boss',
+    assignedTo: 'Test',
+    campaignId: 'camp',
+  };
+  await set('leads/opportunity', lead);
+  await assert.rejects(run(data, 'phone'), { code: 'permission-denied' });
+  await assert.rejects(run(data, 'staff'), { code: 'permission-denied' });
+  await set('leads/opportunity', { ...lead, assignedToUid: 'phone' });
+  await assert.rejects(run({ ...data, lines: [{ ...data.lines[0], quantity: 999 }] }, 'phone'), {
+    code: 'failed-precondition',
+  });
+  assert.equal((await read('leads/opportunity')).stage, 'contacted');
+  const duplicate = { ...data, requestId: randomUUID() };
+  const results = await Promise.allSettled([run(data, 'phone'), run(duplicate, 'phone')]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  const sale = await read('sales/crm_opportunity');
+  assert.equal(sale.sourceLeadCampaignId, 'camp');
+  assert.equal(sale.sourceLeadAssignedToUid, 'phone');
+  assert.deepEqual((await read('leads/opportunity')).convertedInvoiceNos, [sale.invoiceNo]);
+  assert.equal((await read('leads/opportunity')).stage, 'converted');
+});
+
+test('post-commit conversion failure returns a warning, retry repairs once without rebilling', async (t) => {
+  const data = exhibition();
+  await assert.rejects(run({ ...data, saleDate: yesterday }), { code: 'failed-precondition' });
+  const original = db.runTransaction.bind(db);
+  let calls = 0;
+  const mock = t.mock.method(db, 'runTransaction', (cb) =>
+    ++calls === 2 ? Promise.reject(new Error('CRM unavailable')) : original(cb),
+  );
+  const result = await run(data);
+  mock.mock.restore();
+  assert.match(result.warning, /Sale succeeded/);
+  const sale = await read('sales/' + result.saleId);
+  assert.equal(sale.stockFulfilmentStatus, 'shortage_pending');
+  assert.equal(sale.crmFollowUp.assignedToUid, 'phone');
+  const total = await count('sales');
+  assert.equal((await run(data)).warning, undefined);
+  await run(data);
+  assert.equal(await count('sales'), total);
+  const path = 'leads/exh_show_saved';
+  assert.equal((await read(path)).estimatedValue, 118);
+  const next = await run(exhibition());
+  const converted = await read(path);
+  assert.deepEqual(converted.convertedInvoiceNos, [result.invoiceNo, next.invoiceNo]);
+  assert.equal(converted.estimatedValue, 236);
+  await run(data);
+  assert.equal((await read(path)).latestSaleId, next.saleId);
+});
+
+test('explicit queue provenance keeps original staff separate from sync actor across retries', async () => {
+  const data = { ...order(), offline: true, queuedByUid: 'boss' };
+  await assert.rejects(run({ ...data, queuedByUid: 'missing' }), { code: 'failed-precondition' });
+  const first = await run(data);
+  const sale = await read('sales/' + first.saleId);
+  assert.equal(sale.offlineQueuedByUid, 'boss');
+  assert.equal(sale.createdBy, 'staff');
+  assert.deepEqual(await run(data, 'boss'), first);
+  await assert.rejects(run({ ...data, queuedByUid: 'staff' }), { code: 'failed-precondition' });
+  await assert.rejects(run(data, 'former'), { code: 'permission-denied' });
+});
+
+test('recognize matching legacy offline invoice without allocating or changing stock', async () => {
+  const data = { ...order(), offline: true, queuedByUid: 'boss' };
+  const saleId = 'offline_' + data.requestId;
+  await set('sales/' + saleId, {
+    channel: 'store',
+    offlineQueueId: data.requestId,
+    offlineQueuedByUid: 'boss',
+    invoiceNo: 'legacy',
+    saleDate: today,
+    status: 'completed',
+    paymentMode: 'Cash',
+    items: [{ productId: 'p', quantity: 1, saleUnit: 'pack', unitPrice: 118 }],
+  });
+  const before = await count('inventoryMovements');
+  assert.deepEqual(await run(data), { saleId, invoiceNo: 'legacy' });
+  await assert.rejects(run({ ...data, lines: [{ ...line, quantity: 2 }] }), { code: 'failed-precondition' });
+  assert.equal(await count('inventoryMovements'), before);
+  assert.equal(await read('posCheckoutReceipts/' + data.requestId), undefined);
 });

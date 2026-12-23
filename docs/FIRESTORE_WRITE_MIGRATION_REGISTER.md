@@ -130,24 +130,39 @@ All newly identified rows start at `AUDIT-OPEN`. This register must be updated w
 
 ### POS creation in review
 
-The deployed path remains PosHome.svelte. The unregistered Functions module
-`src/pos/walkInCheckout.ts` exercises same-day cash walk-ins for store and a
-single active Karnataka exhibition. It stages sequence, invoice, FEFO, both
-stock views, movements and a caller-bound retry receipt together. It rejects
-lagging formatted numbers and does not implement #215 metadata reconciliation.
-Preview remains informational (#13). The restricted role list and receipt
-collection need security review and Sam's approval before activation.
+PosHome.svelte remains the live checkout. Draft #302 keeps the callable
+in functions/src/pos/walkInCheckout.ts outside the Functions entry point.
 
-Before wiring POS, cover canonical customer matching, credit, split tenders,
-COD, card references, B2B and online shipping, pricing overrides, free lines,
-interstate GST, date windows, legacy events, existing offline queues and
-CRM sale IDs. Verify warehouse eligibility, rounding for repeating pack
-fractions and sequence integrity across prefix changes. Keep applied CRM
-conversion and mobile lead creation in checkout. Preserve the separate
-post-commit event/customer lead transaction and invoice deduplication.
-Do not switch any client path until UI and offline replay tests pass.
+The handler reads staff access, current prices, GST location, event,
+customer, CRM, sequence and stock inside the checkout transaction.
+It covers anonymous store and exhibition bills and selected existing
+customers, including B2B and online delivery. The server checks payment
+settings, staff confirmation, split totals in paise, credit due dates
+and online COD. Staff confirmation is an attestation. The legacy create
+path does not persist terminal fields or verify external settlement.
 
-From functions, run `npm run test:claims`, then with an isolated local
-Firestore emulator run
-`FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 node --test test/walkInCheckout.emulator.mjs`.
-The suite invokes the callable handler directly with synthetic auth.
+Purchase history, mobile lead creation, applied opportunity conversion,
+invoice, sequence, stock, movements and retry receipt commit together.
+An exhibition conversion runs afterward. A failure returns a warning
+and a retry can repair the conversion without charging stock twice.
+Explicit queue creator metadata permits another active operator to
+synchronize the same intent. The authenticated operator remains the
+writer. Local creator metadata cannot prove who used the offline device.
+Matching pre-receipt offline bills return their original invoice number.
+
+### Verification and remaining work
+
+From functions, run `npm run test:claims` and then
+`FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 node --test test/walkInCheckout.emulator.mjs`
+with an isolated Firestore emulator. The TypeScript build and five role
+tests passed. All 17 checkout tests passed using Firestore emulator 1.19.8
+and synthetic auth through the callable handler.
+
+Before activation, cover new and unlinked customers, legacy mobile aliases,
+CRM leads without customer IDs, edited prices, free items, legacy events,
+warehouse eligibility, repeating pack fractions, large cart and batch
+limits, configured prefixes and #215 metadata reconciliation. Keep #13
+preview informational. Exercise authenticated transport and the actual
+POS and offline queue, including cross-operator exhibition warning recovery.
+Review role mapping, receipt storage and queue provenance with Sam before
+enabling any client path or registering the callable.
