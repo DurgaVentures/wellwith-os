@@ -335,7 +335,7 @@
       {#if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head"><button class="mobile-back" type="button" onclick={() => { selected = null; messages = []; }} aria-label="Back to conversations">← <span>Chats</span></button><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
+        <div class="thread-head"><button class="mobile-back" type="button" onclick={() => { selected = null; messages = []; }} aria-label="Back to conversations" title="Back to conversations">←</button><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
         <div class="messages">
           {#each messages as message, index (message.id)}
             {#if index === 0 || new Date(message.messageAt).toDateString() !== new Date(messages[index - 1].messageAt).toDateString()}<div class="date-divider"><span>{new Date(message.messageAt).toDateString() === new Date().toDateString() ? 'Today' : new Date(message.messageAt).toDateString() === new Date(Date.now()-86400000).toDateString() ? 'Yesterday' : new Date(message.messageAt).toLocaleDateString(undefined,{day:'2-digit',month:'short',year:'numeric'})}</span></div>{/if}
@@ -392,3 +392,63 @@
   @media(max-width:760px){.wa-page{padding-top:0}.workspace{min-height:0}.messages{min-height:0;flex:1 1 0}.team-notes{max-height:100px}.composer{flex-wrap:wrap;height:auto;position:fixed!important}.composer>*{flex:0 0 auto}.composer .draft-wrap{flex:1 1 130px}}
 
 </style>
+
+
+/* WhatsApp inbox visual refinement */
+.wa-page{background:#f5f7f3;padding:14px!important;gap:10px}
+.wa-header{margin:0!important;padding:2px 2px 8px!important;align-items:center}
+.wa-header h1{font-size:22px;letter-spacing:-.025em;color:#1d2d21}
+.workspace{height:auto!important;max-height:none!important;min-height:0!important;flex:1 1 auto;grid-template-columns:minmax(230px,270px) minmax(0,1fr) minmax(225px,260px)!important;border:1px solid #e1e8df;border-radius:14px;box-shadow:0 4px 18px #2030200a;background:#fff}
+.conversation-list,.thread,.context-pane{min-height:0}
+.list-title{padding:17px 16px 13px}
+.list-title strong,.context-pane>header strong{font-size:14px;letter-spacing:-.01em}
+.list-tools{padding:10px 12px 13px;gap:10px}
+.conversation-search{height:40px;border-radius:11px;background:#fbfcfa}
+.filter-tabs{gap:6px}
+.filter-tabs button{padding:7px 11px;border-radius:999px;font-size:11px}
+.conversation{padding:13px 12px;min-height:76px;transition:background .15s ease}
+.conversation:hover{background:#f7faf5}
+.conversation.chosen{background:#edf5ea;box-shadow:inset 3px 0 #527b4e}
+.conversation-copy strong{font-size:13px;color:#26372a}
+.conversation-copy small{line-height:1.35}
+.thread{background:#fff}
+.thread-head{min-height:58px;padding:10px 14px;gap:12px;background:#fff}
+.thread-head>div{min-width:0;flex:1}
+.thread-head>div strong{font-size:14px}
+.thread-head select{max-width:170px;border:1px solid #e0e7dd;border-radius:9px;padding:8px 10px;background:#fbfcfa}
+.thread-head>span{white-space:nowrap}
+.mobile-back{display:inline-grid!important;place-items:center;width:30px;height:30px;min-width:30px;padding:0!important;border:1px solid #e0e7dd!important;border-radius:8px!important;background:#f7faf5!important;color:#344b35!important;font-size:17px!important;line-height:1;cursor:pointer}
+.mobile-back:hover{background:#eaf2e7!important;border-color:#c8d8c2!important}
+.messages{background:#f4f7f2;padding:22px 24px}
+.bubble-row{width:100%;align-items:flex-end;margin:7px 0}
+.bubble{width:fit-content;min-width:38px;max-width:min(76%,620px);padding:10px 13px;border-radius:14px 14px 14px 4px;box-shadow:0 1px 3px #1a2a1a0d}
+.outbound .bubble{border-radius:14px 14px 4px 14px}
+.bubble p{font-size:13px;line-height:1.5}
+.bubble small{display:block;text-align:right;margin-top:4px}
+.composer{flex-wrap:nowrap!important;gap:8px!important;padding:10px!important;border-top:1px solid #e8ede6!important;background:#fff!important}
+.composer .media-entry{flex:0 0 40px!important;min-width:40px!important}
+.composer .media-open{width:40px;height:40px;display:grid;place-items:center;padding:0!important;border-radius:11px!important;font-size:0!important;background:#f0f5ed!important;color:#315238!important;border:1px solid #dce7d8!important}
+.composer .media-open::before{content:"＋";font-size:24px;font-weight:400;line-height:1}
+.composer .draft-wrap{flex:1 1 auto!important;min-width:80px!important}
+.composer .draft-wrap input{height:42px;border-radius:11px;background:#fbfcfa;padding:10px 13px}
+.composer .icon-action{width:40px;height:40px;min-width:40px;border-radius:11px}
+.composer .send-action{font-size:18px}
+.context-pane{padding:15px!important;gap:15px!important;background:#fcfdfa!important}
+.context-pane section{padding-bottom:12px;border-bottom:1px solid #edf1eb;gap:8px}
+.context-pane section:last-child{border-bottom:0}
+.context-pane section>strong{font-size:12px;color:#344536}
+.context-pane select{min-height:38px;border-radius:9px}
+.context-pane button{border-radius:9px;padding:9px 10px}
+.team-notes{max-height:220px;border-radius:11px!important}
+.note-composer button{width:36px;height:36px;min-width:36px;display:grid;place-items:center;padding:0!important}
+@media(max-width:1050px){.workspace{grid-template-columns:minmax(220px,260px) minmax(0,1fr)!important}}
+@media(max-width:760px){
+ .wa-page{padding:6px!important}
+ .workspace{border-radius:11px}
+ .thread-head{grid-template-columns:34px minmax(0,1fr);padding:8px 10px}
+ .thread-head>.mobile-back{grid-column:1;grid-row:1;width:30px;height:30px}
+ .thread-head>div{grid-column:2;grid-row:1}
+ .thread-head>select{grid-column:1 / -1;grid-row:2;max-width:none;width:100%}
+ .thread-head>span{grid-column:1 / -1;grid-row:3}
+ .composer{left:8px!important;right:8px!important}
+}
