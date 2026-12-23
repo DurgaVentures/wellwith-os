@@ -26,6 +26,7 @@ cat > "$work/harness/lib/index.js" <<'JS'
 if (process.env.GCLOUD_PROJECT !== 'demo-pos-test') throw Error('Only demo-pos-test is supported');
 require('firebase-admin/app').initializeApp({projectId:'demo-pos-test'});
 exports.walkInCheckout=require('../../../pos/walkInCheckout.js').walkInCheckout;
+exports.storeCashCheckout=require('../../../pos/storeCashCheckout.js').storeCashCheckout;
 JS
 services=auth,firestore,functions
 if [[ "${POS_HTTP:-}" == 1 ]]; then services=auth,firestore; fi

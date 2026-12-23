@@ -47,7 +47,10 @@ jobs:
       - name: Test atomic POS checkout against isolated Firestore emulator (Node 22)
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":8787},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/wellwith-pos-emulator.json
-          firebase emulators:exec --config /tmp/wellwith-pos-emulator.json --project demo-pos-ci --only firestore "cd functions && node --test test/walkInCheckout.emulator.mjs"
+          firebase emulators:exec --config /tmp/wellwith-pos-emulator.json --project demo-pos-ci --only firestore "cd functions && node --test --test-concurrency=1 test/walkInCheckout.emulator.mjs test/storeCashCheckout.emulator.mjs"
 
       - name: Test POS checkout client attempt and recovery adapter
         run: node --experimental-strip-types --test tests/pos-atomic-checkout-attempt.test.mjs
+
+      - name: Test registered store cash callable with Auth, Firestore and Functions emulators
+        run: firebase emulators:exec --config firebase.json --project demo-pos-transport --only auth,firestore,functions "node functions/test/storeCashCheckout.transport.mjs"
