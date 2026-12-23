@@ -264,12 +264,34 @@ export const manageWhatsAppTemplates = onCall(
     if (!token) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API access token is not configured.');
     const action = request.data?.action;
     if (action === 'list') {
+      const headers = { Authorization: 'Bearer ' + token };
+      const wabaUrl = new URL('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID);
+      wabaUrl.searchParams.set('fields', 'id,name');
+      const wabaResponse = await fetch(wabaUrl, { headers });
+      const wabaResult = await wabaResponse.json().catch(() => ({})) as any;
+      if (!wabaResponse.ok || String(wabaResult?.id ?? '') !== WHATSAPP_BUSINESS_ACCOUNT_ID) {
+        const metaError = wabaResult?.error ?? {};
+        throw new HttpsError('failed-precondition',
+          'WABA access check failed before listing templates. ' +
+          String(metaError.message ?? 'Meta did not return the configured WhatsApp Business Account.') +
+          ' [stage=waba_lookup, code=' + String(metaError.code ?? 'unknown') +
+          ', subcode=' + String(metaError.error_subcode ?? 'none') +
+          ', type=' + String(metaError.type ?? 'unknown') + ']');
+      }
       const url = new URL('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '/message_templates');
       url.searchParams.set('fields', 'id,name,status,category,language,components,rejected_reason');
       url.searchParams.set('limit', '100');
-      const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
+      const response = await fetch(url, { headers });
       const result = await response.json().catch(() => ({})) as any;
-      if (!response.ok) throw new HttpsError('failed-precondition', String(result?.error?.message ?? 'Could not load WhatsApp templates. Check WhatsApp Business Management permissions.'));
+      if (!response.ok) {
+        const metaError = result?.error ?? {};
+        throw new HttpsError('failed-precondition',
+          'Template listing failed after WABA access succeeded. ' +
+          String(metaError.message ?? 'Meta could not load WhatsApp templates.') +
+          ' [stage=template_list, code=' + String(metaError.code ?? 'unknown') +
+          ', subcode=' + String(metaError.error_subcode ?? 'none') +
+          ', type=' + String(metaError.type ?? 'unknown') + ']');
+      }
       return { templates: (result.data ?? []).map((item: any) => ({
         id: String(item.id ?? ''), name: String(item.name ?? ''), status: String(item.status ?? 'UNKNOWN'),
         category: String(item.category ?? ''), language: String(item.language ?? 'en'),
