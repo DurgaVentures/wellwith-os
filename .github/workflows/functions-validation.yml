@@ -43,3 +43,8 @@ jobs:
 
       - name: Test HR holiday and leave callables in Firebase emulators
         run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:hr:emulator"
+
+      - name: Test atomic POS checkout against isolated Firestore emulator (Node 22)
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":8787},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/wellwith-pos-emulator.json
+          firebase emulators:exec --config /tmp/wellwith-pos-emulator.json --project demo-pos-ci --only firestore "npm --prefix functions exec -- node --test test/walkInCheckout.emulator.mjs"
