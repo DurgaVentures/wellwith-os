@@ -353,10 +353,16 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const token = ACCESS_TOKEN.value();
     const phoneNumberId = PHONE_NUMBER_ID.value();
     if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
-    const response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
-      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: language } } })
-    });
+    let response: Response;
+    try {
+      response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: language } } })
+      });
+    } catch {
+      // A connection failure is not proof Meta did not accept the message.
+      throw new HttpsError('unavailable', 'WhatsApp template submission could not be confirmed. Check the conversation before retrying.');
+    }
     const result = await response.json().catch(() => ({})) as any;
     if (!response.ok) throw new HttpsError('failed-precondition', String(result?.error?.message ?? 'Approved template could not be sent.'));
     const wamid = String(result?.messages?.[0]?.id ?? '');
@@ -366,7 +372,8 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const messageId = digest(`${phoneNumberId}:${wamid}`);
     const conversationRef = db.collection('whatsappConversations').doc(conversationId);
     const now = Timestamp.now();
-    await db.runTransaction(async tx => {
+    try {
+      await db.runTransaction(async tx => {
       const conversation = await tx.get(conversationRef);
       tx.create(conversationRef.collection('messages').doc(messageId), {
         wamid, direction: 'outbound', type: 'template', content: { type: 'template', name, language },
@@ -375,8 +382,14 @@ export const sendApprovedWhatsAppTemplate = onCall(
       tx.set(conversationRef, { phoneNumberId, waId: to, unreadCount: conversation.data()?.unreadCount ?? 0,
         updatedAt: FieldValue.serverTimestamp(), lastMessageAt: now, lastMessagePreview: `[Template] ${name}`,
         lastMessageDirection: 'outbound' }, { merge: true });
-    });
-    return { sent: true, wamid };
+      });
+    } catch {
+      // Meta already returned an accepted message ID. A failed internal
+      // record must not turn that into a resend suggestion.
+      console.error('WhatsApp template accepted but local message record could not be saved.');
+      return { sent: true, wamid, logged: false, warning: 'Meta accepted the template, but the inbox record could not be saved. Do not resend until delivery is checked.' };
+    }
+    return { sent: true, wamid, logged: true };
   }
 );
 
