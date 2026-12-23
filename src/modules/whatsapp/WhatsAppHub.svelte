@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
   import { functions } from '../../services/firebase/client';
 
@@ -7,6 +8,13 @@
   let templates = $state<Template[]>([]);
   let loading = $state(false);
   let saving = $state(false);
+  const TEMPLATE_REFRESH_MS = 30_000;
+  let templateLoaded = $state(false);
+  let templateError = $state('');
+  let templateOnline = $state(true);
+  let mounted = false;
+  let pendingRead: Promise<void> | null = null;
+  const syncStatus = $derived(!templateOnline ? 'Offline' : templateError ? 'Retrying' : templateLoaded ? 'Sync · 30s' : 'Connecting');
   let error = $state('');
   let notice = $state('');
   let name = $state('');
@@ -27,23 +35,49 @@
   let phoneNumberId = $state('1410527608820316');
   let metaAppId = $state('29570161746008651');
 
-  async function loadTemplates() {
-    if (!functions) { error = 'WhatsApp template service is unavailable.'; return; }
-    if (loading) return;
-    loading = true; error = '';
-    try {
-      const result = await httpsCallable(functions, 'manageWhatsAppTemplates')({ action: 'list' });
-      templates = ((result.data as any).templates ?? []) as Template[];
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to load templates.'; }
-    finally { loading = false; }
+  function loadTemplates(): Promise<void> {
+    if (!functions) { templateError = 'WhatsApp template service is unavailable.'; return Promise.resolve(); }
+    if (pendingRead) return pendingRead;
+    loading = true;
+    const promise = Promise.resolve().then(async () => {
+      try {
+        const result = await httpsCallable(functions!, 'manageWhatsAppTemplates', { timeout: 20_000 })({ action: 'list' });
+        if (!mounted) return;
+        templates = ((result.data as any).templates ?? []) as Template[];
+        templateLoaded = true; templateError = '';
+      } catch (e) {
+        if (!mounted) return;
+        const code = String((e as {code?:string})?.code ?? '');
+        if (/permission-denied|unauthenticated/.test(code)) { templates = []; templateLoaded = false; }
+        templateError = e instanceof Error ? e.message : 'Unable to load templates.';
+      } finally { loading = false; pendingRead = null; }
+    });
+    pendingRead = promise;
+    return promise;
   }
+  function syncTemplatesIfVisible() {
+    if (mounted && section === 'templates' && !document.hidden && templateOnline && !saving) void loadTemplates();
+  }
+  onMount(() => {
+    mounted = true; templateOnline = navigator.onLine;
+    function reconnect() { templateOnline = navigator.onLine; syncTemplatesIfVisible(); }
+    const timer = window.setInterval(syncTemplatesIfVisible, TEMPLATE_REFRESH_MS);
+    window.addEventListener('online', reconnect); window.addEventListener('offline', reconnect);
+    document.addEventListener('visibilitychange', reconnect);
+    return () => {
+      mounted = false; window.clearInterval(timer);
+      window.removeEventListener('online', reconnect); window.removeEventListener('offline', reconnect);
+      document.removeEventListener('visibilitychange', reconnect);
+    };
+  });
   async function createTemplate() {
     if (!functions || saving) return;
     saving = true; error = ''; notice = '';
     try {
       await httpsCallable(functions, 'manageWhatsAppTemplates')({ action: 'create', name, category, language, body });
       name = ''; body = ''; createOpen = false; notice = 'Template submitted to Meta for approval.';
-      await loadTemplates();
+      if (pendingRead) await pendingRead;
+      if (mounted && section === 'templates') await loadTemplates();
     } catch (e) { error = e instanceof Error ? e.message : 'Template submission failed.'; }
     finally { saving = false; }
   }
@@ -101,20 +135,21 @@
     {:else}
       <div class="template-layout">
         <div class="panel template-library">
-          <div class="card-heading"><div><h2>Message templates</h2><p>{templates.length} loaded · {approvedCount} approved</p></div><button type="button" class="secondary-button" disabled={loading} onclick={loadTemplates}>{loading ? 'Refreshing…' : '↻ Refresh'}</button></div>
+          <div class="card-heading"><div><h2>Message templates</h2><p>{templates.length} loaded · {approvedCount} approved</p></div><div class="template-sync-actions"><span class="template-sync-status" role="status" title="Template status automatically updates every 30 seconds while open">{syncStatus}</span><button type="button" class="secondary-button" disabled={loading || !templateOnline} onclick={() => void loadTemplates()} aria-label="Refresh templates" title="Refresh now">↻</button></div></div>
           <div class="template-tools">
             <input aria-label="Search message templates" type="search" bind:value={templateSearch} placeholder="Search templates…" />
             <select aria-label="Filter template approval status" bind:value={statusFilter}><option value="ALL">All statuses</option><option value="APPROVED">Approved</option><option value="PENDING">Pending</option><option value="REJECTED">Rejected</option></select>
           </div>
-          {#if loading}<p class="empty-state" role="status">Loading templates…</p>
-          {:else if !templates.length}<p class="empty-state">No templates returned. Refresh after checking the Meta connection.</p>
+          {#if templateError}<p class="error-banner" role="status">{templateError} Retrying automatically while open.</p>{/if}
+          {#if loading && !templateLoaded}<p class="empty-state" role="status">Loading templates…</p>
+          {:else if !templates.length}<p class="empty-state">No templates available.</p>
           {:else if !visibleTemplates.length}<p class="empty-state">No matching templates. Try another search or status.</p>
           {:else}<div class="template-list">
             {#each visibleTemplates as item (item.id || item.name)}
               <details class="template-row">
                 <summary><span class="template-copy"><strong>{item.name}</strong><small>{item.category} · {item.language}</small></span><span class="status-pill" class:approved={item.status === 'APPROVED'} class:pending={item.status === 'PENDING'} class:rejected={item.status === 'REJECTED'}>{item.status}</span><span class="details-chevron" aria-hidden="true">⌄</span></summary>
                 <p class="message-preview">{item.body || 'No text preview available.'}</p>
-                {#if item.rejectedReason}<p class="error-text">{item.rejectedReason}</p>{/if}
+                {#if item.status === 'REJECTED' && item.rejectedReason && item.rejectedReason !== 'NONE'}<p class="error-text">{item.rejectedReason}</p>{/if}
               </details>
             {/each}
           </div>{/if}
@@ -168,6 +203,7 @@
   .reference-row>div{min-width:0;flex:1}.reference-row small{display:block;color:#5b6d5b;font-size:11px;font-weight:650;margin-bottom:5px;line-height:1.25}
   .reference-row code{display:block;user-select:all;overflow-wrap:anywhere;color:#213b29;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
   .copy-button,.secondary-button{background:#fff;border:1px solid #dae4d7;border-radius:9px;color:#37583e;min-height:44px;padding:0 10px;font-size:12px;font-weight:650;cursor:pointer;white-space:nowrap}
+  .template-sync-actions{display:flex;align-items:center;gap:5px;flex:none}.template-sync-status{font-size:10px;font-weight:650;color:#526553;white-space:nowrap}.template-sync-actions .secondary-button{width:36px;min-height:36px;padding:0;font-size:17px}
   .copy-status{font-size:12px;color:#315b35;margin:8px 0 0}
   .security-note{background:#f2f6f0;border-radius:10px;padding:11px;margin:12px 0;color:#3c5540}
   .security-note strong{display:block;font-size:12px}.security-note p{font-size:11px;line-height:1.45;margin:4px 0 0;color:#5a6c5a}
