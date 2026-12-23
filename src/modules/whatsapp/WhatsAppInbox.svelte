@@ -30,6 +30,15 @@
   let currentRole = $state('');
   let selectedTags = $state<string[]>([]);
   let customerContext = $state<CustomerContext | null>(null);
+  type WaTemplate = { id:string; name:string; status:string; category:string; language:string; body:string; rejectedReason:string };
+  let templateManagerOpen = $state(false);
+  let templateLoading = $state(false);
+  let templateSaving = $state(false);
+  let templates = $state<WaTemplate[]>([]);
+  let templateName = $state('');
+  let templateCategory = $state('UTILITY');
+  let templateLanguage = $state('en');
+  let templateBody = $state('');
   let quickReplies = $state([{trigger:'/delivery',text:'Delivery within Karnataka generally takes 5–7 working days. Bengaluru and Mysuru orders usually arrive within 2 days.'},{trigger:'/tracking',text:'Please share your order number. We will check the latest dispatch and tracking status for you.'},{trigger:'/timings',text:'Our store timings are 8:00 AM to 10:00 PM. Sunday is a weekly holiday.'}]);
   const matchingReplies = $derived(draft.startsWith('/') ? quickReplies.filter(reply => reply.trigger.startsWith(draft.split(' ')[0].toLowerCase())) : []);
   let now = $state(Date.now());
@@ -140,13 +149,40 @@
     catch (e) { console.warn('WhatsApp customer context unavailable:', e); customerContext = null; }
   }
   function insertQuickReply(text: string) { draft = text; }
+  async function loadWhatsAppTemplates() {
+    if (!functions) return;
+    templateLoading = true; error = '';
+    try {
+      const result = await httpsCallable(functions, 'manageWhatsAppTemplates')({ action: 'list' });
+      templates = ((result.data as any).templates ?? []) as WaTemplate[];
+    } catch (e) { error = readableError(e, 'Unable to load WhatsApp templates.'); }
+    finally { templateLoading = false; }
+  }
   async function sendTemplate() {
-    if (!functions || !selected) return;
-    const name = window.prompt('Enter the approved WhatsApp template name:');
-    if (!name) return;
+    if (!selected) return;
+    templateManagerOpen = true;
+    await loadWhatsAppTemplates();
+  }
+  async function createWhatsAppTemplate() {
+    if (!functions || templateSaving) return;
+    templateSaving = true; error = ''; notice = '';
+    try {
+      await httpsCallable(functions, 'manageWhatsAppTemplates')({ action: 'create', name: templateName, category: templateCategory, language: templateLanguage, body: templateBody });
+      templateName = ''; templateBody = '';
+      notice = 'Template submitted to Meta for approval. Refresh the list to see its status.';
+      await loadWhatsAppTemplates();
+    } catch (e) { error = readableError(e, 'Template could not be submitted.'); }
+    finally { templateSaving = false; }
+  }
+  async function useWhatsAppTemplate(item: WaTemplate) {
+    if (!functions || !selected || item.status !== 'APPROVED') return;
     sending = true; error = ''; notice = '';
-    try { await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: selected.waId, name, language: 'en' }); notice = 'Approved template submitted.'; await openConversation(selected); }
-    catch (e) { error = readableError(e, 'Template could not be be sent.'); }
+    try {
+      await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: selected.waId, name: item.name, language: item.language });
+      notice = 'Approved template submitted to WhatsApp.';
+      templateManagerOpen = false;
+      await openConversation(selected);
+    } catch (e) { error = readableError(e, 'Template could not be sent.'); }
     finally { sending = false; }
   }
   async function loadNotes(conversationId: string) {
@@ -353,6 +389,32 @@
         </form>
       {/if}
     </main>
+    {#if templateManagerOpen}
+      <div class="template-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) templateManagerOpen = false; }}>
+        <section class="template-manager" role="dialog" aria-modal="true" aria-label="WhatsApp template manager">
+          <header class="template-manager-head"><div><h2>WhatsApp templates</h2><p>Create templates and track Meta approval.</p></div><button type="button" class="template-close" onclick={() => templateManagerOpen = false} aria-label="Close">×</button></header>
+          <div class="template-create"><h3>Create a template</h3>
+            <div class="template-form-grid">
+              <label>Template name<input bind:value={templateName} maxlength="512" placeholder="e.g. order_update" /></label>
+              <label>Category<select bind:value={templateCategory}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
+              <label>Language<select bind:value={templateLanguage}><option value="en">English</option><option value="en_US">English (US)</option><option value="en_GB">English (UK)</option><option value="kn">Kannada</option><option value="hi">Hindi</option></select></label>
+            </div>
+            <label>Message body<textarea bind:value={templateBody} maxlength="1024" rows="4" placeholder="Write the exact message customers will receive." /></label>
+            <small>Meta reviews every submission. Only APPROVED templates can be sent. Text-body templates are supported in this version.</small>
+            <button type="button" class="template-submit" onclick={() => void createWhatsAppTemplate()} disabled={templateSaving || !templateName.trim() || !templateBody.trim()}>{templateSaving ? 'Submitting…' : 'Submit for Meta approval'}</button>
+          </div>
+          <div class="template-list-head"><h3>Existing templates</h3><button type="button" onclick={() => void loadWhatsAppTemplates()} disabled={templateLoading}>↻ Refresh</button></div>
+          <div class="template-list">
+            {#if templateLoading}<p>Loading templates…</p>
+            {:else if !templates.length}<p>No templates returned from the connected WhatsApp Business Account.</p>
+            {:else}{#each templates as item (item.id || item.name)}
+              <article class="template-card"><div><strong>{item.name}</strong><small>{item.category} · {item.language}</small><p>{item.body}</p>{#if item.rejectedReason}<small class="template-rejection">{item.rejectedReason}</small>{/if}</div>
+                <div class="template-card-actions"><span class:approved={item.status === 'APPROVED'} class:rejected={item.status === 'REJECTED'}>{item.status}</span><button type="button" onclick={() => void useWhatsAppTemplate(item)} disabled={item.status !== 'APPROVED' || sending}>Use</button></div></article>
+            {/each}{/if}
+          </div>
+        </section>
+      </div>
+    {/if}
     {#if selected}<aside class="context-pane"><header><strong>Customer context</strong></header><section><strong>Conversation status</strong><select value={selected.status ?? 'open'} onchange={(event) => void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option></select></section><section><strong>Tags</strong>{#each ['Reorder Due','VIP','Support'] as tag}<label class="tag-option"><input type="checkbox" checked={selectedTags.includes(tag)} onchange={(event) => { selectedTags = event.currentTarget.checked ? [...selectedTags, tag] : selectedTags.filter(value => value !== tag); void saveTags(); }}/>{tag}</label>{/each}</section><section><strong>Orders & ledger</strong>{#if customerContext?.customer}<b>{customerContext.customer.name}</b><small>{customerContext.orders.length} recent App Orders</small>{#each customerContext.orders.slice(0,4) as order}<div class="context-order"><b>{order.invoiceNo || order.id.slice(0,8)}</b><small>₹{order.total.toLocaleString('en-IN')} · {order.paymentStatus || order.status}</small></div>{/each}<small>Outstanding: ₹{customerContext.ledger.outstanding.toLocaleString('en-IN')}<br/>Customer credit: ₹{customerContext.ledger.customerCredit.toLocaleString('en-IN')}</small>{:else}<small>No matching customer record found.</small>{/if}<button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}}))}>Open App Orders ↗</button><button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'customerLedger'}}))}>Customer Ledger ↗</button></section><section class="team-notes"><header><strong>Internal team notes</strong><small>Visible to authorized WhatsApp staff · private from customers</small></header><div class="note-list">{#each notes as note (note.id)}<article class="internal-note"><p>{note.text}</p><small>{note.authorName} · {relativeTime(note.createdAt)}{note.editedAt ? ' · edited' : ''}</small></article>{/each}</div><form class="note-composer" onsubmit={(event) => { event.preventDefault(); void saveNote(); }}><input bind:value={noteDraft} maxlength="4000" placeholder="Leave handoff context for the team…"/><button type="submit" class="icon-action" disabled={!noteDraft.trim()} title="Add note" aria-label="Add note">＋</button></form></section></aside>{/if}
   </div>
 
@@ -452,4 +514,21 @@
    .composer{left:8px!important;right:8px!important}
   }
   
+  .template-overlay{position:fixed;inset:0;z-index:2000;background:#17211b80;display:grid;place-items:center;padding:18px}
+  .template-manager{width:min(760px,96vw);max-height:min(88dvh,850px);overflow:auto;background:#fff;border:1px solid #dfe6dd;border-radius:16px;padding:20px;box-shadow:0 20px 60px #0003;color:#243327;display:grid;gap:16px}
+  .template-manager-head,.template-list-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+  .template-manager h2{margin:0;font-size:20px}.template-manager h3{margin:0;font-size:14px}.template-manager p{margin:4px 0 0;color:#748071;font-size:12px}
+  .template-close{border:0;background:#f1f4ef;border-radius:9px;width:34px;height:34px;font-size:22px}
+  .template-create{display:grid;gap:10px;background:#f8faf6;border:1px solid #e5ebe2;border-radius:12px;padding:14px}
+  .template-form-grid{display:grid;grid-template-columns:2fr 1fr 1fr;gap:10px}
+  .template-manager label{display:grid;gap:5px;font-size:11px;font-weight:650;color:#4b5a4d}
+  .template-manager input,.template-manager select,.template-manager textarea{width:100%;box-sizing:border-box;border:1px solid #d9e1d6;border-radius:8px;padding:9px;background:#fff;font:inherit;font-size:12px;color:#243327}
+  .template-manager small{font-size:10px;color:#748071}
+  .template-submit,.template-card-actions button{border:0;border-radius:8px;background:#344b35;color:#fff;padding:9px 12px;font-weight:650;font-size:11px;justify-self:start}
+  .template-submit:disabled{opacity:.5}.template-list-head button{border:1px solid #dfe6dd;border-radius:8px;background:#fff;padding:7px 10px;color:#344b35}
+  .template-list{display:grid;gap:8px}.template-card{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;border:1px solid #e5ebe2;border-radius:10px;padding:11px}
+  .template-card>div:first-child{min-width:0}.template-card strong{font-size:12px}.template-card small{display:block;color:#748071;font-size:10px;margin-top:3px}.template-card p{white-space:pre-wrap;line-height:1.4;color:#344536;font-size:12px;margin-top:7px}
+  .template-card-actions{display:grid;justify-items:end;gap:8px;flex:none}.template-card-actions span{font-size:10px;font-weight:700;background:#f1f3ef;color:#697468;border-radius:20px;padding:5px 8px}.template-card-actions span.approved{background:#e8f4e5;color:#276333}.template-card-actions span.rejected{background:#fff0ed;color:#a33}
+  .template-card-actions button:disabled{opacity:.4}.template-rejection{color:#a33!important}
+  @media(max-width:620px){.template-manager{padding:13px}.template-form-grid{grid-template-columns:1fr}.template-card{flex-direction:column}.template-card-actions{display:flex;align-items:center;justify-items:start}.template-card-actions button{justify-self:auto}}
 </style>
