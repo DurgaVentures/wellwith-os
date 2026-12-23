@@ -5,11 +5,11 @@
   import { app, auth, functions } from '../../services/firebase/client';
   import { getMessaging, getToken, deleteToken, isSupported } from 'firebase/messaging';
 
-  type Conversation = { id: string; waId: string; customerName: string; lastMessagePreview: string; lastMessageAt: unknown; lastInboundAt?: unknown; lastMessageDirection?: string; unreadCount: number; assignedToName: string; assignedToUid?: string; archived?: boolean; status?: string; tags?: string[] };
+  type Conversation = { id: string; waId: string; customerName: string; lastMessagePreview: string; lastMessageAt: string; lastInboundAt?: string; lastMessageDirection?: string; unreadCount: number; assignedToName: string; assignedToUid?: string; archived?: boolean; status?: string; tags?: string[] };
   type InternalNote = { id: string; text: string; authorUid: string; authorName: string; createdAt: string; editedAt?: string };
   type StaffMember = { uid: string; name: string; role: string };
   type CustomerContext = { customer: {id:string;name:string;mobile:string}|null; orders: {id:string;invoiceNo:string;total:number;status:string;paymentStatus:string;createdAt:string}[]; ledger: {outstanding:number;customerCredit:number} };
-  type Message = { id: string; direction: string; type: string; content: Record<string, unknown>; status: string; messageAt: unknown; senderName: string };
+  type Message = { id: string; direction: string; type: string; content: Record<string, unknown>; status: string; messageAt: string; senderName: string };
   let conversations: Conversation[] = $state([]);
   let messages: Message[] = $state([]);
   let selected: Conversation | null = $state(null);
