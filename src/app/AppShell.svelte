@@ -272,8 +272,12 @@
       active = 'pos';
     };
     const handleModuleNavigation = (event: Event) => {
-      const key = (event as CustomEvent<{key?: ModuleKey}>).detail?.key;
-      if (key && currentRole && canAccessModule(currentRole, key)) selectModule(key);
+      const detail = (event as CustomEvent<{key?: ModuleKey; compact?: boolean}>).detail;
+      const key = detail?.key;
+      if (key && currentRole && canAccessModule(currentRole, key)) {
+        if (key === 'dashboard' && detail?.compact && active === 'whatsapp') returnToCompactDashboard();
+        else selectModule(key);
+      }
     };
     window.addEventListener('wellwith:navigate-module', handleModuleNavigation);
     window.addEventListener('wellwith:crm-immediate-bill', handleCrmImmediateBill);
