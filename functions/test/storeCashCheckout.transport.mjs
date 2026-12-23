@@ -45,7 +45,22 @@ try {
   assert.equal((await db.collection('sales').get()).size,1);
   const status=await call({statusRequestId:order.requestId},login.idToken);
   assert.deepEqual((await status.json()).result,{status:'committed',saleId,invoiceNo});
+  const customer={id:'buyer',mobile:'9876543210'};
+  const saved={...order,requestId:randomUUID(),customer};
+  await db.doc('customers/buyer').set({name:'Demo Buyer',status:'active',type:'retail',
+    mobile:customer.mobile,mobileNormalized:customer.mobile,totalOrders:2});
+  await denied(await call(saved),'UNAUTHENTICATED');
+  await denied(await call({...saved,customer:{...customer,name:'Edited'}},login.idToken),'FAILED_PRECONDITION');
+  const billed=await call(saved,login.idToken);
+  assert.ok(billed.ok);
+  const receipt=(await billed.json()).result;
+  assert.deepEqual((await (await call(saved,login.idToken)).json()).result,receipt);
+  assert.equal((await db.doc('sales/'+receipt.saleId).get()).get('customerId'),customer.id);
+  assert.equal((await db.doc('customers/buyer').get()).get('totalOrders'),3);
+  for(const path of ['inventoryBatches','posStockBatches'])
+    assert.equal((await db.doc(path+'/transport-fixture').get()).get('remainingQty'),3);
   await db.doc('users/'+uid).update({status:'inactive'});
+  await denied(await call(saved,login.idToken),'PERMISSION_DENIED');
   await denied(await call(order,login.idToken),'PERMISSION_DENIED');
   console.log('PASS real Functions emulator callable transport: scoped store cash, auth, replay, stock and receipt status');
 } finally { await db.terminate(); }

@@ -130,8 +130,33 @@ All newly identified rows start at `AUDIT-OPEN`. This register must be updated w
 
 ### POS creation in review
 
-PosHome.svelte remains the live checkout. Draft #302 keeps the handler
-in functions/src/pos/walkInCheckout.ts outside the Functions entry point.
+The broad #302 handler remains unregistered. #313 registered only
+`storeCashCheckout` and #316 routed eligible anonymous same-day store
+cash sales from PosHome. Other paths still use the existing POS writer.
+
+**Saved retail customer extension — review only.** The proposed backend
+accepts only an additional `customer: {id, mobile}`. It requires an active
+retail master with matching normalized identity, no conflicting indexed or
+common legacy mobile alias, and consistent GST state/code (the existing
+Karnataka default applies for absent state). Store uses retail pack price
+regardless of other channel prices. No profile creation, contact edits, CRM
+selection, free lines, overrides, splits, offline or backdating. The shared
+transaction updates purchase history and can create the existing deterministic
+POS lead. Only whole available packs may be consumed. More than 150 active
+batch candidates across this cart fails closed before allocation can commit,
+including expired candidates. The existing anonymous scan is unchanged.
+
+The test-only Vite transform in `functions/test/posTransport.mjs` selects a
+saved customer in the real PosHome demo. Run after the Functions build with
+`POS_STORE_CASH=1 POS_KNOWN_CUSTOMER=1 POS_UI=1 POS_STORE_CASH_UI=1 POS_ATOMIC_LOST_RESPONSE=1 bash functions/test/posTransport.sh`.
+Use `POS_HTTP=1` for the loopback onCall wrapper if worker sockets are blocked.
+No production routing change. Require registered emulator CI and explicit
+approval before merge (main deploys Functions). Review profile eligibility,
+candidate cap and lead side effects. Separately review client routing for
+unchanged contacts, stock eligibility and unresolved receipt recovery before
+cutover. Never retry an unknown result through the direct writer.
+
+#### Shared core behavior
 
 The transaction checks the active staff profile, channel price, final selling
 price or explicit free intent, delivery state, GST, event, tenders, identity,

@@ -1,18 +1,17 @@
-// The initial production boundary deliberately exposes only the tested
-// ordinary anonymous store cash checkout. Other workflows retain legacy POS.
+// Same-day store cash for anonymous or saved customers. Other workflows retain legacy POS.
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
-import { walkInCheckout } from './walkInCheckout.js';
+import { walkInCheckout, executeCheckout } from './walkInCheckout.js';
 
 type CoreRequest = Parameters<typeof walkInCheckout.run>[0];
 type CheckoutData = CoreRequest['data'];
 const permittedRoot = new Set([
-  'requestId','offline','channel','eventId','saleDate','paymentMode','paymentConfirmed','lines'
+  'requestId','offline','channel','eventId','saleDate','paymentMode','paymentConfirmed','lines','customer'
 ]);
 
 function rejectPath(): never {
   throw new HttpsError('failed-precondition',
-    'This checkout path is limited to an ordinary same-day store cash walk-in at the current master price.');
+    'This checkout path is limited to an ordinary same-day store cash sale at the current master price.');
 }
 
 // The core independently validates the entire request and active staff role,
@@ -42,5 +41,13 @@ export const storeCashCheckout = onCall<CheckoutData>({
     return item.saleUnit !== 'pack' || item.isFree === true ||
       (item.finalPaise !== undefined && item.finalPaise !== item.expectedPaise);
   })) rejectPath();
+  if (Object.hasOwn(payload, 'customer')) {
+    const buyer = payload.customer;
+    // Never let the broader core interpret this as a new profile or contact edit.
+    if (!buyer || typeof buyer !== 'object' || Array.isArray(buyer) ||
+        Object.keys(buyer).length !== 2 || !Object.hasOwn(buyer, 'id') ||
+        !Object.hasOwn(buyer, 'mobile')) rejectPath();
+    return executeCheckout(request, 'saved-store-cash');
+  }
   return walkInCheckout.run(request);
 });
