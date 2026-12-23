@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { collection, doc, onSnapshot, query, where, updateDoc, serverTimestamp } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule } from '../../permissions/rbac';
 
@@ -122,7 +123,7 @@
     return rows;
   })());
   const bestWeekday = $derived(weekdayRows.filter(row=>row.daysCount>0).sort((a,b)=>b.revenue-a.revenue)[0]??null);
-  const canSetTarget = $derived(['super_admin','owner','manager'].includes(currentRole) && !selectedEvent?.isPosConfig);
+  const canSetTarget = $derived(['super_admin','owner','manager'].includes(currentRole) && !selectedEvent?.isPosConfig && selectedEvent?.status!=='closed');
 
   function subscribe() {
     if(!db||!auth?.currentUser)return;
@@ -165,11 +166,11 @@
     }catch(e){error=e instanceof Error?e.message:'Unable to load exhibition dashboard.';loading=false;}
   }
   async function saveTarget(){
-    if(!db||!selectedEvent||!canSetTarget||savingTarget)return;
+    if(!functions||!selectedEvent||!canSetTarget||savingTarget)return;
     const value=Number(targetDraft);
     if(!Number.isFinite(value)||value<0||value>100000000){error='Enter a valid daily target amount.';return;}
     savingTarget=true;error='';notice='';
-    try{await updateDoc(doc(db,'exhibitionEvents',selectedEvent.id),{dailySalesTarget:value,updatedAt:serverTimestamp(),updatedBy:auth!.currentUser!.uid});notice='Daily target saved.';}
+    try{const result=await httpsCallable<{eventId:string;target:number},{saved:boolean}>(functions,'saveExhibitionDailyTarget')({eventId:selectedEvent.id,target:value});if(!result.data.saved)throw new Error('Daily target save could not be confirmed.');notice='Daily target saved.';}
     catch(e){error=e instanceof Error?e.message:'Unable to save target.';}
     finally{savingTarget=false;}
   }
@@ -182,7 +183,7 @@
 <div class="heading"><div><p class="eyebrow">FIELD SALES INTELLIGENCE</p><h1>Exhibition Performance</h1><p class="muted">Live sales performance for each configured exhibition.</p></div><div class="live"><i></i> LIVE {#if lastUpdated}<small>Updated {lastUpdated}</small>{/if}</div></div>
 {#if error}<div class="alert" role="alert">{error}</div>{/if}{#if notice}<div class="notice" role="status">{notice}</div>{/if}
 {#if loading}<section class="panel">Loading exhibition performance…</section>{:else if !authorized}<section class="panel">Exhibition dashboard access is unavailable.</section>{:else if !events.length}<section class="panel empty"><h2>No exhibitions configured</h2><p>Create an exhibition in Exhibition Desk to start tracking its sales.</p></section>{:else}
-  <section class="toolbar panel"><label>Exhibition<select bind:value={selectedEventId}>{#each events as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select></label><div class="event-meta"><strong>{selectedEvent?.venue}</strong><span>{selectedEvent?.status?.toUpperCase()} · {selectedEvent?.city}</span></div></section>
+  <section class="toolbar panel"><label>Exhibition<select bind:value={selectedEventId} onchange={(e)=>{targetDraft=String(events.find(event=>event.id===e.currentTarget.value)?.dailySalesTarget??'');}}>{#each events as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select></label><div class="event-meta"><strong>{selectedEvent?.venue}</strong><span>{selectedEvent?.status?.toUpperCase()} · {selectedEvent?.city}</span></div></section>
   <section class="panel period-panel"><div class="period-heading"><div><p class="eyebrow">REPORTING PERIOD</p><strong>Filter this exhibition</strong></div><span>{rangeStart} to {rangeEnd}</span></div><div class="period-controls"><label>Period<select bind:value={periodPreset}><option value="event">Entire exhibition</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last2">Last 2 days</option><option value="custom">Custom date range</option></select></label>{#if periodPreset==='custom'}<label>From<input type="date" bind:value={customStart} min={eventStart} max={eventEnd}/></label><label>To<input type="date" bind:value={customEnd} min={customStart>eventStart?customStart:eventStart} max={eventEnd}/></label>{/if}</div></section>
   {#if selectedEvent}
     <div class="metrics">
@@ -193,7 +194,7 @@
       <article class="metric"><span>Exhibition expenses</span><strong>{money(expenseTotal)}</strong><small>{eventExpenses.length} expense entries · selected period</small></article>
       <article class="metric primary"><span>Net profit (before other costs)</span><strong>{money(netProfit)}</strong><small>Sales revenue − linked exhibition expenses</small></article>
     </div>
-    <details class="panel accordion target-accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">DAILY SALES TARGET</span><strong>{target?money(todayRevenue)+" / "+money(target):"Set a daily target"}</strong><small>{target?targetPct+"% achieved":"Configure daily target"}</small></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content"><div class="target-panel"><div><p class="eyebrow">DAILY SALES TARGET</p><h2>{target?money(todayRevenue)+' / '+money(target):'Set a daily target'}</h2><p class="muted">{target?targetPct+'% achieved · '+money(Math.max(0,target-todayRevenue))+' remaining':'Configure a target to track daily progress.'}</p></div>{#if canSetTarget}<form onsubmit={(e)=>{e.preventDefault();void saveTarget();}}><label>Target (₹)<input type="number" min="0" step="500" bind:value={targetDraft} placeholder="e.g. 25000"/></label><button disabled={savingTarget}>{savingTarget?'Saving…':'Save target'}</button></form>{:else if selectedEvent?.isPosConfig}<p class="muted">Daily target editing is available for events created in Exhibition Desk.</p>{/if}</div></details>
+    <details class="panel accordion target-accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">DAILY SALES TARGET</span><strong>{target?money(todayRevenue)+" / "+money(target):"Set a daily target"}</strong><small>{target?targetPct+"% achieved":"Configure daily target"}</small></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content"><div class="target-panel"><div><p class="eyebrow">DAILY SALES TARGET</p><h2>{target?money(todayRevenue)+' / '+money(target):'Set a daily target'}</h2><p class="muted">{target?targetPct+'% achieved · '+money(Math.max(0,target-todayRevenue))+' remaining':'Configure a target to track daily progress.'}</p></div>{#if canSetTarget}<form onsubmit={(e)=>{e.preventDefault();void saveTarget();}}><label>Target (₹)<input type="number" min="0" step="500" bind:value={targetDraft} placeholder="e.g. 25000"/></label><button disabled={savingTarget}>{savingTarget?'Saving…':'Save target'}</button></form>{:else if selectedEvent?.isPosConfig}<p class="muted">Daily target editing is available for events created in Exhibition Desk.</p>{:else if selectedEvent?.status==='closed'}<p class="muted">Closed exhibition targets cannot be changed.</p>{/if}</div></details>
     {#if target}<div class="progress"><div style={'width:'+targetPct+'%'}></div></div>{/if}
     <div class="columns"><details class="panel accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">PRODUCT MIX</span><strong>Best-selling products</strong><small>{productRows.length} SKUs</small></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content">{#if productRows.length}<div class="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Sales</th></tr></thead><tbody>{#each productRows.slice(0,12) as row (row.key)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.qty}</td><td>{money(row.revenue)}</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No completed exhibition sales yet.</p>{/if}</div></details>
     <details class="panel accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">PAYMENT COLLECTIONS</span><strong>Payment method split</strong></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content">{#if paymentRows.length}{#each paymentRows as row (row.method)}<div class="payment-row"><span>{row.method}</span><strong>{money(row.amount)}</strong><div class="bar"><i style={'width:'+(revenue?Math.min(100,row.amount/revenue*100):0)+'%'}></i></div></div>{/each}{:else}<p class="muted">No payment data yet.</p>{/if}</div></details></div>
