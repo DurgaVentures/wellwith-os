@@ -13,13 +13,23 @@
   let category = $state('UTILITY');
   let language = $state('en');
   let body = $state('');
+  let createOpen = $state(false);
+  let templateSearch = $state('');
+  let statusFilter = $state('ALL');
+  let copyStatus = $state('');
+  const approvedCount = $derived(templates.filter(item => item.status === 'APPROVED').length);
+  const visibleTemplates = $derived(templates.filter(item => {
+    const q = templateSearch.trim().toLowerCase();
+    return (statusFilter === 'ALL' || item.status === statusFilter) && (!q || [item.name,item.body,item.category,item.language].some(value => String(value ?? '').toLowerCase().includes(q)));
+  }));
   let businessPortfolioId = $state('1289007054294259');
   let wabaId = $state('1024692244044681');
   let phoneNumberId = $state('1410527608820316');
   let metaAppId = $state('29570161746008651');
 
   async function loadTemplates() {
-    if (!functions) return;
+    if (!functions) { error = 'WhatsApp template service is unavailable.'; return; }
+    if (loading) return;
     loading = true; error = '';
     try {
       const result = await httpsCallable(functions, 'manageWhatsAppTemplates')({ action: 'list' });
@@ -32,10 +42,19 @@
     saving = true; error = ''; notice = '';
     try {
       await httpsCallable(functions, 'manageWhatsAppTemplates')({ action: 'create', name, category, language, body });
-      name = ''; body = ''; notice = 'Template submitted to Meta for approval.';
+      name = ''; body = ''; createOpen = false; notice = 'Template submitted to Meta for approval.';
       await loadTemplates();
     } catch (e) { error = e instanceof Error ? e.message : 'Template submission failed.'; }
     finally { saving = false; }
+  }
+  function back() {
+    if (section !== 'home') { section = 'home'; error = ''; notice = ''; return; }
+    window.dispatchEvent(new CustomEvent('wellwith:navigate-module', { detail: { key: 'dashboard', compact: true } }));
+  }
+  function openTemplates() { section = 'templates'; error = ''; notice = ''; void loadTemplates(); }
+  async function copyId(label: string, value: string) {
+    try { await navigator.clipboard.writeText(value); copyStatus = label + ' copied.'; }
+    catch { copyStatus = 'Copy unavailable. Select and copy the reference instead.'; }
   }
   function openInbox() {
     window.dispatchEvent(new CustomEvent('wellwith:navigate-module', { detail: { key: 'whatsappInbox' } }));
@@ -45,64 +64,141 @@
 <svelte:head><title>WELLWITH OS · WhatsApp</title></svelte:head>
 <section class="wa-hub">
   <header class="hub-header">
-    {#if section === 'home'}<button type="button" class="dashboard-back" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module', { detail: { key: 'dashboard', compact: true } }))} aria-label="Back to main dashboard">← Back</button>{/if}
-    <div><p class="eyebrow">CUSTOMER COMMUNICATION</p><h1>WhatsApp Hub</h1><p>Manage your WhatsApp Cloud API connection and customer conversations.</p></div>
+    <button type="button" class="icon-button back" onclick={back} aria-label={section === 'home' ? 'Back to main dashboard' : 'Back to WhatsApp Hub'} title="Back">←</button>
+    <div class="title-block"><h1>{section === 'home' ? 'WhatsApp Hub' : 'WhatsApp settings'}</h1><p>{section === 'home' ? 'Customer communication' : 'Cloud API management'}</p></div>
+    <span class="header-tag">WhatsApp</span>
   </header>
   {#if section === 'home'}
     <div class="hub-cards">
-      <button class="hub-card" onclick={openInbox}><span class="hub-icon" aria-hidden="true">◉</span><span class="hub-copy"><strong>WhatsApp Inbox</strong><span>Customer conversations and messages</span></span><b aria-hidden="true">›</b></button>
-      <button class="hub-card" onclick={() => section = 'config'}><span class="hub-icon" aria-hidden="true">⚙</span><span class="hub-copy"><strong>Configuration</strong><span>Account IDs, diagnostics and templates</span></span><b aria-hidden="true">›</b></button>
+      <button type="button" class="hub-card" onclick={openInbox}><span class="hub-icon" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 11.5a8 8 0 0 1-8 8H5l1.8-3A8 8 0 1 1 20 11.5Z"/><path d="M9 10h6m-6 4h4"/></svg>
+      </span><span class="hub-copy"><strong>WhatsApp Inbox</strong><span>Conversations and customer messages</span></span><b aria-hidden="true">›</b></button>
+      <button type="button" class="hub-card" onclick={() => section = 'config'}><span class="hub-icon" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1"/><circle cx="12" cy="12" r="7"/></svg>
+      </span><span class="hub-copy"><strong>Configuration &amp; templates</strong><span>Account references and message templates</span></span><b aria-hidden="true">›</b></button>
     </div>
   {:else}
-    <div class="hub-toolbar"><button class="back-button" onclick={() => section = 'home'}>← WhatsApp</button><div class="hub-tabs"><button class:active={section === 'config'} onclick={() => section = 'config'}>Configuration</button><button class:active={section === 'templates'} onclick={() => { section = 'templates'; void loadTemplates(); }}>Templates</button></div></div>
+    <div class="hub-toolbar">
+      <div class="hub-tabs" aria-label="WhatsApp settings sections">
+        <button type="button" class:active={section === 'config'} aria-pressed={section === 'config'} onclick={() => { section = 'config'; error = ''; notice = ''; }}>Configuration</button>
+        <button type="button" class:active={section === 'templates'} aria-pressed={section === 'templates'} onclick={openTemplates}>Templates {#if templates.length}<span class="tab-count">{templates.length}</span>{/if}</button>
+      </div>
+    </div>
+    {#if error}<p class="error-banner" role="alert">{error}</p>{/if}
+    {#if notice}<p class="success-banner" role="status">{notice}</p>{/if}
     {#if section === 'config'}
-      <div class="config-card">
-        <div><h2>Meta account configuration</h2><p>Central reference for the WhatsApp Cloud API account. Access tokens remain in Firebase Secret Manager.</p></div>
-        <div class="config-grid">
-          <label>Business Portfolio ID<input bind:value={businessPortfolioId} /></label>
-          <label>WhatsApp Business Account ID<input bind:value={wabaId} /></label>
-          <label>Phone Number ID<input bind:value={phoneNumberId} /></label>
-          <label>Meta App ID<input bind:value={metaAppId} /></label>
+      <div class="panel config-card">
+        <div class="card-heading"><div><h2>Meta account</h2><p>Cloud API integration references</p></div><span class="status-pill neutral">Read-only</span></div>
+        <div class="reference-list">
+          {#each [{label:'Business Portfolio ID',value:businessPortfolioId},{label:'WhatsApp Business Account ID',value:wabaId},{label:'Phone Number ID',value:phoneNumberId},{label:'Meta App ID',value:metaAppId}] as account (account.label)}
+            <div class="reference-row"><div><small>{account.label}</small><code>{account.value}</code></div><button type="button" class="copy-button" onclick={() => void copyId(account.label,account.value)} aria-label={'Copy ' + account.label}>Copy</button></div>
+          {/each}
         </div>
-        <p class="config-note">These values are currently displayed as the active integration references. Persistent configuration and automatic Meta account discovery will be connected through the secured backend configuration service.</p>
-        <button class="primary-button" onclick={() => { section = 'templates'; void loadTemplates(); }}>Manage message templates →</button>
+        {#if copyStatus}<p class="copy-status" role="status">{copyStatus}</p>{/if}
+        <div class="security-note"><strong>Secure backend</strong><p>Access tokens stay in Firebase Secret Manager. These references are displayed for information only; editing them here does not change the account.</p></div>
+        <button type="button" class="primary-button full-width" onclick={openTemplates}>Manage message templates <span aria-hidden="true">›</span></button>
       </div>
     {:else}
       <div class="template-layout">
-        <div class="config-card">
-          <div class="card-heading"><div><h2>Create message template</h2><p>Submit a template to Meta for review.</p></div></div>
-          <label>Template name<input bind:value={name} placeholder="order_confirmation" /></label>
-          <div class="config-grid">
-            <label>Category<select bind:value={category}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
-            <label>Language<input bind:value={language} placeholder="en" /></label>
+        <div class="panel template-library">
+          <div class="card-heading"><div><h2>Message templates</h2><p>{templates.length} loaded · {approvedCount} approved</p></div><button type="button" class="secondary-button" disabled={loading} onclick={loadTemplates}>{loading ? 'Refreshing…' : '↻ Refresh'}</button></div>
+          <div class="template-tools">
+            <input aria-label="Search message templates" type="search" bind:value={templateSearch} placeholder="Search templates…" />
+            <select aria-label="Filter template approval status" bind:value={statusFilter}><option value="ALL">All statuses</option><option value="APPROVED">Approved</option><option value="PENDING">Pending</option><option value="REJECTED">Rejected</option></select>
           </div>
-          <label>Message body<textarea bind:value={body} rows="5" placeholder="Your order &#123;&#123;1&#125;&#125; has been confirmed." /></label>
-          <button class="primary-button" disabled={saving || !name.trim() || !body.trim()} onclick={createTemplate}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
+          {#if loading}<p class="empty-state" role="status">Loading templates…</p>
+          {:else if !templates.length}<p class="empty-state">No templates returned. Refresh after checking the Meta connection.</p>
+          {:else if !visibleTemplates.length}<p class="empty-state">No matching templates. Try another search or status.</p>
+          {:else}<div class="template-list">
+            {#each visibleTemplates as item (item.id || item.name)}
+              <details class="template-row">
+                <summary><span class="template-copy"><strong>{item.name}</strong><small>{item.category} · {item.language}</small></span><span class="status-pill" class:approved={item.status === 'APPROVED'} class:pending={item.status === 'PENDING'} class:rejected={item.status === 'REJECTED'}>{item.status}</span><span class="details-chevron" aria-hidden="true">⌄</span></summary>
+                <p class="message-preview">{item.body || 'No text preview available.'}</p>
+                {#if item.rejectedReason}<p class="error-text">{item.rejectedReason}</p>{/if}
+              </details>
+            {/each}
+          </div>{/if}
         </div>
-        <div class="config-card">
-          <div class="card-heading"><div><h2>Existing templates</h2><p>Approval status and rejection details from Meta.</p></div><button class="secondary-button" disabled={loading} onclick={loadTemplates}>{loading ? 'Refreshing…' : 'Refresh'}</button></div>
-          {#if loading}<p>Loading templates…</p>{:else if !templates.length}<p>No templates returned. Refresh after checking the Meta connection.</p>{:else}
-            <div class="template-list">{#each templates as item}<article class="template-row"><div><strong>{item.name}</strong><small>{item.category} · {item.language}</small><p>{item.body}</p>{#if item.rejectedReason}<small class="error-text">{item.rejectedReason}</small>{/if}</div><span class="status-pill">{item.status}</span></article>{/each}</div>
+        <div class="panel create-card">
+          <div class="card-heading"><div><h2>New template</h2><p>Submit to Meta for approval</p></div><button type="button" class="primary-button" aria-expanded={createOpen} onclick={() => createOpen = !createOpen}>{createOpen ? 'Close' : '＋ Create'}</button></div>
+          {#if createOpen}
+            <form class="template-form" onsubmit={(event) => { event.preventDefault(); void createTemplate(); }}>
+              <label>Template name<input bind:value={name} placeholder="order_confirmation" required /></label>
+              <div class="form-grid">
+                <label>Category<select bind:value={category}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
+                <label>Language<input bind:value={language} placeholder="en" /></label>
+              </div>
+              <label>Message body<textarea bind:value={body} rows="5" placeholder="Your order &#123;&#123;1&#125;&#125; has been confirmed." required /></label>
+              {#if body.trim()}<div class="draft-preview"><small>Message preview</small><p>{body}</p></div>{/if}
+              <button class="primary-button full-width" type="submit" disabled={saving || !name.trim() || !body.trim()}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
+            </form>
           {/if}
         </div>
       </div>
     {/if}
-    {#if error}<p class="error-banner" role="alert">{error}</p>{/if}
-    {#if notice}<p class="success-banner" role="status">{notice}</p>{/if}
   {/if}
 </section>
 
 <style>
-  .wa-hub{max-width:1240px;margin:0 auto;padding:28px;color:var(--text,#17251f)}.hub-header h1{font-size:30px;margin:4px 0}.hub-header p{color:var(--muted,#718078)}.eyebrow{font-size:11px;letter-spacing:.14em;font-weight:800;color:#678173}.hub-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:28px}.hub-card,.config-card{background:var(--surface,#fff);border:1px solid var(--border,#dce5df);border-radius:16px;padding:24px}.hub-card{text-align:left;display:flex;flex-direction:column;gap:12px;cursor:pointer;color:inherit;min-height:220px}.hub-card strong{font-size:19px}.hub-card span:not(.hub-icon){color:var(--muted,#718078);line-height:1.5}.hub-card b{margin-top:auto;color:#24734b}.hub-icon{font-size:28px}.hub-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:20px 0}.back-button,.secondary-button,.hub-tabs button{border:1px solid var(--border,#dce5df);background:var(--surface,#fff);padding:10px 14px;border-radius:9px;cursor:pointer}.hub-tabs{display:flex;gap:8px}.hub-tabs button.active{background:#e8f3ec;border-color:#a9cbb5;color:#175d37}.config-card h2{margin:0 0 6px}.config-card p{color:var(--muted,#718078)}.config-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.config-card label{display:flex;flex-direction:column;gap:7px;font-weight:650;margin:14px 0}.config-card input,.config-card select,.config-card textarea{width:100%;box-sizing:border-box;padding:11px;border:1px solid var(--border,#dce5df);border-radius:8px;background:var(--surface,#fff);color:inherit}.config-note{font-size:13px}.primary-button{background:#176b42;color:white;border:0;border-radius:9px;padding:12px 16px;font-weight:700;cursor:pointer}.primary-button:disabled,.secondary-button:disabled{opacity:.55;cursor:not-allowed}.template-layout{display:grid;grid-template-columns:minmax(280px,.85fr) minmax(340px,1.15fr);gap:16px}.card-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.template-list{display:flex;flex-direction:column}.template-row{display:flex;justify-content:space-between;gap:12px;padding:14px 0;border-bottom:1px solid var(--border,#dce5df)}.template-row small{display:block;color:var(--muted,#718078);margin-top:5px}.template-row p{margin:8px 0;white-space:pre-wrap}.status-pill{height:max-content;padding:5px 9px;border-radius:20px;background:#edf2ef;font-size:11px;font-weight:800}.error-banner,.success-banner{padding:12px;border-radius:9px;margin-top:14px}.error-banner{background:#fff0ee;color:#a32c20}.success-banner{background:#eaf6ed;color:#176b42}.error-text{color:#a32c20!important}@media(max-width:760px){.wa-hub{padding:18px}.hub-cards,.template-layout,.config-grid{grid-template-columns:1fr}.hub-toolbar{align-items:flex-start;flex-direction:column}.hub-card{min-height:180px}}
-  .dashboard-back{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border:1px solid var(--border,#dce5df);border-radius:10px;background:var(--surface,#fff);color:inherit;font:inherit;font-weight:650;cursor:pointer;margin-bottom:12px}
-  .hub-cards{gap:12px;margin-top:18px}
-  .hub-card{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:12px;min-height:88px;padding:14px;width:100%;box-sizing:border-box;font:inherit}
-  .hub-card .hub-icon{display:grid;place-items:center;width:48px;height:48px;border-radius:12px;background:#e8f3ec;color:#176b42;font-size:24px}
-  .hub-card .hub-copy{display:grid;gap:4px;min-width:0}
-  .hub-card strong{font-size:16px;color:var(--text,#17251f)}
-  .hub-card .hub-copy span{font-size:13px;line-height:1.4}
-  .hub-card b{margin:0;font-size:24px}
-  .hub-card:hover,.dashboard-back:hover{border-color:#80ad90}
-  .hub-card:focus-visible,.dashboard-back:focus-visible{outline:2px solid #24734b;outline-offset:2px}
-  @media(max-width:760px){.wa-hub{padding: max(12px,env(safe-area-inset-top)) 14px 18px}.hub-header h1{font-size:23px}.hub-header p{font-size:13px;margin:6px 0}.hub-header .eyebrow{font-size:10px}.hub-cards{margin-top:16px}.hub-card{min-height:88px}}
+  .wa-hub{max-width:1100px;width:100%;box-sizing:border-box;margin:0 auto;padding:20px;color:#1e3024;font-family:inherit}
+  .wa-hub button,.wa-hub select,.wa-hub input,.wa-hub textarea{font-family:inherit}
+  .hub-header{display:flex;align-items:center;gap:10px;margin:0 0 15px;min-height:48px}
+  .icon-button{display:grid;place-items:center;flex:0 0 44px;height:44px;border:1px solid #dce5d9;border-radius:12px;background:#f8faf7;color:#315238;font-size:23px;cursor:pointer}
+  .title-block{min-width:0;flex:1}
+  .title-block h1{font-size:22px;line-height:1.18;letter-spacing:-.03em;margin:0;color:#203428}
+  .title-block p{font-size:12px;color:#5b6e5c;margin:3px 0 0}
+  .header-tag{background:#eaf2e7;color:#345a38;padding:5px 9px;border-radius:999px;font-weight:650;font-size:11px;white-space:nowrap}
+  .hub-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .hub-card,.panel{background:#fff;border:1px solid #dfe7df;border-radius:14px}
+  .hub-card{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:12px;min-height:78px;padding:12px;width:100%;text-align:left;cursor:pointer;color:inherit}
+  .hub-icon{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;color:#315c3a;background:#e9f1e7}
+  .hub-copy{display:grid;gap:3px;min-width:0}
+  .hub-copy strong{font-size:15px;color:#263a2b}.hub-copy span{font-size:12px;color:#637565;line-height:1.35}
+  .hub-card b{font-size:25px;color:#42634a;font-weight:500}.hub-card:hover{border-color:#91af8a;background:#f9fcf8}
+  .hub-toolbar{margin-bottom:12px}.hub-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;max-width:460px;padding:3px;background:#e9eee8;border-radius:12px}
+  .hub-tabs button{min-height:44px;border:0;background:transparent;border-radius:9px;color:#526553;font-size:14px;font-weight:650;cursor:pointer}
+  .hub-tabs button.active{background:#fff;color:#275131;box-shadow:0 1px 3px #00000010}
+  .tab-count{font-size:11px;background:#eaf2e7;border-radius:9px;padding:2px 6px}
+  .panel{padding:15px;min-width:0}.card-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+  .card-heading>div{min-width:0}.card-heading h2{font-size:16px;line-height:1.2;letter-spacing:-.02em;margin:0;color:#243b2b}.card-heading p{font-size:12px;color:#677666;margin:4px 0 0}
+  .status-pill{font-size:10px;line-height:1.2;font-weight:700;text-transform:uppercase;border-radius:999px;background:#e9eeea;color:#465649;padding:6px 8px;white-space:nowrap}
+  .status-pill.approved{background:#e4f2e5;color:#206129}.status-pill.pending{background:#fff2d9;color:#805713}.status-pill.rejected{background:#fde9e4;color:#922b20}
+  .reference-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .reference-row{border:1px solid #e4ebe2;background:#f8faf7;border-radius:10px;display:flex;align-items:center;justify-content:space-between;min-width:0;gap:8px;padding:9px 8px 9px 11px}
+  .reference-row>div{min-width:0;flex:1}.reference-row small{display:block;color:#5b6d5b;font-size:11px;font-weight:650;margin-bottom:5px;line-height:1.25}
+  .reference-row code{display:block;user-select:all;overflow-wrap:anywhere;color:#213b29;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+  .copy-button,.secondary-button{background:#fff;border:1px solid #dae4d7;border-radius:9px;color:#37583e;min-height:44px;padding:0 10px;font-size:12px;font-weight:650;cursor:pointer;white-space:nowrap}
+  .copy-status{font-size:12px;color:#315b35;margin:8px 0 0}
+  .security-note{background:#f2f6f0;border-radius:10px;padding:11px;margin:12px 0;color:#3c5540}
+  .security-note strong{display:block;font-size:12px}.security-note p{font-size:11px;line-height:1.45;margin:4px 0 0;color:#5a6c5a}
+  .primary-button{min-height:44px;display:inline-flex;justify-content:center;align-items:center;gap:9px;border:0;border-radius:10px;background:#325a37;color:white;padding:0 13px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}
+  .primary-button:disabled,.secondary-button:disabled{opacity:.55;cursor:not-allowed}.full-width{width:100%;justify-content:space-between;text-align:left}
+  .template-layout{display:grid;grid-template-columns:minmax(350px,1.2fr) minmax(280px,1fr);gap:12px;align-items:start}
+  .template-tools{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;margin-bottom:8px}
+  .template-tools input,.template-tools select,.template-form input,.template-form select,.template-form textarea{width:100%;box-sizing:border-box;min-width:0;border:1px solid #dce6d9;background:#f8faf7;color:#263a2b;border-radius:9px;min-height:44px;padding:8px 9px;font-size:14px}
+  .template-list{display:grid;gap:6px}
+  .template-row{border:1px solid #e6ece3;border-radius:10px;overflow:hidden}
+  .template-row summary{display:flex;min-height:56px;align-items:center;gap:7px;cursor:pointer;padding:8px 10px;list-style:none}
+  .template-row summary::-webkit-details-marker{display:none}.template-row[open] summary{background:#f8faf7;border-bottom:1px solid #e9efe7}
+  .template-copy{display:grid;gap:4px;min-width:0;flex:1}.template-copy strong{font-size:13px;color:#273b2b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .template-copy small{font-size:11px;color:#657665}.details-chevron{color:#6b826b;font-size:17px}.template-row[open] .details-chevron{transform:rotate(180deg)}
+  .message-preview,.template-row .error-text{font-size:13px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;margin:10px;padding:9px 10px;background:#f1f6ef;border-radius:8px;color:#334a37}
+  .template-row .error-text{background:#fdf0ed;color:#952e20}
+  .template-form{display:grid;gap:12px}.template-form label{display:grid;gap:4px;font-size:12px;font-weight:650;color:#405543}
+  .template-form textarea{min-height:100px;resize:vertical}
+  .form-grid{display:grid;grid-template-columns:1.2fr 1fr;gap:8px}
+  .draft-preview{padding:9px;border-radius:8px;background:#eaf2e7;color:#33563a}.draft-preview small{font-size:11px;font-weight:650}.draft-preview p{margin:5px 0 0;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+  .empty-state{padding:14px 4px;color:#657665;font-size:13px;line-height:1.5}
+  .error-banner,.success-banner{border-radius:9px;padding:9px 11px;font-size:13px;margin:0 0 10px;line-height:1.4;overflow-wrap:anywhere}
+  .error-banner{background:#fff0ec;color:#982c20}.success-banner{background:#eaf5e8;color:#285b32}
+  .wa-hub :is(button,input,select,textarea,summary):focus-visible{outline:2px solid #4d754a;outline-offset:2px}
+  @media(max-width:760px){
+    .wa-hub{padding:max(8px,env(safe-area-inset-top)) 10px max(12px,env(safe-area-inset-bottom))}
+    .hub-header{gap:8px;margin-bottom:9px}.title-block h1{font-size:18px}.title-block p{font-size:11px}.header-tag{display:none}
+    .hub-cards,.reference-list,.template-layout{grid-template-columns:1fr;gap:8px}
+    .hub-card{min-height:74px;padding:10px}.panel{padding:12px}.hub-toolbar{margin-bottom:9px}.card-heading{margin-bottom:10px}
+    .template-tools input,.template-tools select,.template-form input,.template-form select,.template-form textarea{font-size:16px}
+    .template-tools{grid-template-columns:minmax(0,1fr) minmax(110px,.7fr)}
+    .reference-row code{font-size:14px}.template-row summary{padding:8px}
+  }
 </style>
