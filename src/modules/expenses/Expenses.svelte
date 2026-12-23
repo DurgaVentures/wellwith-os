@@ -2,7 +2,8 @@
 import { canAccessModule } from '../../permissions/rbac';
 import { observeComponentAuth } from '../../services/firebase/componentAuth';
 import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, runTransaction, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
-import { auth, db } from '../../services/firebase/client';
+import { auth, db, functions } from '../../services/firebase/client';
+import { httpsCallable } from 'firebase/functions';
 type Unit='store'|'online'|'exhibition'|'administration'|'general';
 type Cat={id:string;businessUnit:Unit;category:string;subcategories:string[]};
 type EventOption={id:string;eventName:string;venue:string;city:string;startDate:string;endDate:string;status:string};
@@ -28,8 +29,12 @@ const filtered=$derived(entries.filter(e=>{
 function clearRegisterFilters(){search='';dateFrom='';dateTo='';filterUnit='';filterCategory='';filterExhibition='';}
 const pendingReviews=$derived(entries.filter(e=>['pending_review','awaiting_document','legacy_unreviewed'].includes(e.reviewStatus)));
 const pendingReviewTotal=$derived(pendingReviews.reduce((sum,e)=>sum+e.totalAmount,0));
+type ReviewPayload={expenseId:string;requestId:string;action:'approved'|'rejected';reason:string};
+const pendingReviewsByExpense=new Map<string,{uid:string;payload:ReviewPayload}>();
+let retryReviewAction=$state<ReviewPayload['action']|null>(null);
 async function openExpenseDetail(entry:Entry){
- selectedEntry=entry;reviewNote='';reviewHistory=[];error='';
+ selectedEntry=entry;reviewNote='';reviewHistory=[];error='';retryReviewAction=null;
+ const old=pendingReviewsByExpense.get(entry.id);if(old&&old.uid===auth?.currentUser?.uid){retryReviewAction=old.payload.action;reviewNote=old.payload.reason;}else if(old)pendingReviewsByExpense.delete(entry.id);
  if(!db||!canReview)return;
  try{
   const history=await getDocs(query(collection(db,'expenseReviewHistory'),where('expenseId','==',entry.id),limit(30)));
@@ -38,21 +43,23 @@ async function openExpenseDetail(entry:Entry){
 }
 async function reviewExpense(action:'approved'|'rejected'){
  const entry=selectedEntry;
- if(!entry||!db||!auth?.currentUser||!canReview||reviewing)return;
- const reason=reviewNote.trim();
+ if(!entry||!functions||!auth?.currentUser||!canReview||reviewing)return;
+ const reason=reviewNote.trim(),operator=auth.currentUser.uid;
+ const old=pendingReviewsByExpense.get(entry.id);
+ if(old&&old.uid!==operator){pendingReviewsByExpense.delete(entry.id);retryReviewAction=null;return;}
+ if(old&&(old.payload.action!==action||old.payload.reason!==reason)){error='Retry the previous review unchanged before deciding another outcome.';return;}
  if(action==='rejected'&&reason.length<5){error='Enter a rejection reason (at least 5 characters).';return;}
- if(action==='approved'&&!([entry.attachmentUrl,entry.supplierInvoiceNo,entry.paymentReference].some(v=>String(v??'').trim()))){error='Approval requires an attachment, supplier invoice number, or payment reference. Add supporting proof before approval.';return;}
- if(!['pending_review','awaiting_document','legacy_unreviewed'].includes(entry.reviewStatus)){error='This expense has already been reviewed. Refresh the register.';return;}
- reviewing=true;error='';notice='';
+ if(!old&&action==='approved'&&!([entry.attachmentUrl,entry.supplierInvoiceNo,entry.paymentReference].some(v=>String(v??'').trim()))){error='Approval requires an attachment, supplier invoice number, or payment reference. Add supporting proof before approval.';return;}
+ if(!old&&!['pending_review','awaiting_document','legacy_unreviewed'].includes(entry.reviewStatus)){error='This expense has already been reviewed. Refresh the register.';return;}
+ const payload=old?.payload??{expenseId:entry.id,requestId:crypto.randomUUID(),action,reason};
+ pendingReviewsByExpense.set(entry.id,{uid:operator,payload});retryReviewAction=action;reviewing=true;error='';notice='';
  try{
-  const batch=writeBatch(db),historyRef=doc(collection(db,'expenseReviewHistory')),expenseRef=doc(db,'expenses',entry.id);
-  const nextStatus=action;
-  batch.update(expenseRef,{reviewStatus:nextStatus,reviewNote:action==='rejected'?reason:'',reviewedAt:serverTimestamp(),reviewedBy:auth.currentUser.uid,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
-  batch.set(historyRef,{expenseId:entry.id,action,reason:action==='rejected'?reason:'Approved',createdAt:serverTimestamp(),createdBy:auth.currentUser.uid,createdByName:auth.currentUser.displayName??''});
-  await batch.commit();
-  notice=`Expense ${entry.expenseNo} ${action}.`;
-  selectedEntry=null;await load();
- }catch(e){error=e instanceof Error?e.message:'Unable to update expense review.';}finally{reviewing=false;}
+  const result=await httpsCallable<ReviewPayload,{reviewed:boolean;status:string}>(functions,'reviewExpense')(payload);
+  if(!result.data.reviewed||result.data.status!==action)throw new Error('Review outcome not confirmed.');
+  pendingReviewsByExpense.delete(entry.id);retryReviewAction=null;
+  if(auth?.currentUser?.uid!==operator)return;
+  notice='Expense '+entry.expenseNo+' '+action+'.';selectedEntry=null;await load();
+ }catch(e){const code=String((e as {code?:string})?.code??'');if(!old&&/permission-denied|unauthenticated|invalid-argument|failed-precondition/.test(code)){pendingReviewsByExpense.delete(entry.id);retryReviewAction=null;}error=e instanceof Error?e.message:'Unable to update expense review.';if(retryReviewAction)error+=' Retry unchanged to prevent duplicate history.';}finally{reviewing=false;}
 }
 
 const monthTotal=$derived(entries.filter(e=>e.expenseDate.slice(0,7)===today().slice(0,7)).reduce((s,e)=>s+e.totalAmount,0));
@@ -179,8 +186,8 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
    <section class="expense-review-panel">
     <div class="review-panel-heading"><div><h3>Review & approval</h3><p>Approval is available only when supporting proof is recorded.</p></div><span class="review-proof">{[detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim())?'Proof available':'Proof required'}</span></div>
     {#if ['pending_review','awaiting_document','legacy_unreviewed'].includes(detail.reviewStatus)}
-     <label class="review-note-label">Review note / rejection reason<textarea bind:value={reviewNote} rows="2" maxlength="500" placeholder="Required when rejecting this expense"></textarea></label>
-     <div class="review-actions"><button type="button" class="secondary reject-action" onclick={()=>void reviewExpense('rejected')} disabled={reviewing||reviewNote.trim().length<5}>{reviewing?'Saving…':'Reject expense'}</button><button type="button" class="primary approve-action" onclick={()=>void reviewExpense('approved')} disabled={reviewing||![detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim())}>{reviewing?'Saving…':'Approve expense'}</button></div>
+     <label class="review-note-label">Review note / rejection reason<textarea bind:value={reviewNote} disabled={reviewing||!!retryReviewAction} rows="2" maxlength="500" placeholder="Required when rejecting this expense"></textarea></label>
+     <div class="review-actions"><button type="button" class="secondary reject-action" onclick={()=>void reviewExpense('rejected')} disabled={reviewing||reviewNote.trim().length<5||(!!retryReviewAction&&retryReviewAction!=='rejected')}>{reviewing?'Saving…':retryReviewAction==='rejected'?'Retry rejection':'Reject expense'}</button><button type="button" class="primary approve-action" onclick={()=>void reviewExpense('approved')} disabled={reviewing||(!!retryReviewAction&&retryReviewAction!=='approved')||(!retryReviewAction&&![detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim()))}>{reviewing?'Saving…':retryReviewAction==='approved'?'Retry approval':'Approve expense'}</button></div>
     {:else}<p class="review-complete">This expense has already been reviewed.</p>{/if}
     <div class="review-history"><h4>Review history</h4>{#each reviewHistory as item (item.id)}<div class="review-history-item"><div><strong>{item.action}</strong><span>{item.createdByName||'Authorised reviewer'}</span></div><small>{item.reason}</small></div>{:else}<p>No review history yet.</p>{/each}</div>
    </section>
