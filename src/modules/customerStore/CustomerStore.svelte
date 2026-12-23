@@ -26,6 +26,8 @@
   let pinCode = $state('');
   let city = $state('');
   let stateName = $state('');
+  let editingDelivery = $state(true);
+  const deliveryComplete = $derived(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim());
   const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman and Nicobar Islands','Chandigarh','Dadra and Nagar Haveli and Daman and Diu','Delhi','Jammu and Kashmir','Ladakh','Lakshadweep','Puducherry'];
   let products = $state<Product[]>([]);
   let history = $state<History[]>([]);
@@ -164,6 +166,7 @@
     const result=await call({});
     const data=result.data as {customer:{name:string;mobile:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[]};
     customerName=data.customer.name; mobile=data.customer.mobile??''; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
+    editingDelivery = !(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim());
     products=data.products; history=data.history; onlineOrders=data.orders??[]; recentlyPurchasedProductIds=data.recentlyPurchasedProductIds??[];
   }
   async function updatePin() {
@@ -351,13 +354,13 @@
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
     products=[];history=[];onlineOrders=[];cart={};selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
-    customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; mobile=''; pin=''; step='mobile';
+    customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; editingDelivery=true; mobile=''; pin=''; step='mobile';
   }
 </script>
 
 <svelte:head><title>WELLWITH · Online Store</title><meta name="description" content="Shop WELLWITH products online with secure checkout."/></svelte:head>
 <div class="store-shell">
- <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<div class="header-actions"><button class="quiet" onclick={()=>view='account'}>{customerName}</button><button class="header-signout" onclick={logout}>Sign out</button></div>{/if}</header>
+ <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<div class="header-actions"><button class="quiet" aria-label="Account" onclick={()=>view='account'}>Account</button><button class="header-signout" onclick={logout}>Sign out</button></div>{/if}</header>
  {#if error}<div class="alert error">{error}</div>{/if}{#if notice}<div class="alert success">{notice}</div>{/if}
  {#if recommendation}
   <div class="recommendation-overlay" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)dismissRecommendation();}}>
@@ -376,7 +379,7 @@
   </div>
  {/if}
  {#if !customerName && !mustChangePin}
-  <section class="login-card"><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Shop WELLWITH.</h1><p>Enter your mobile number to access the online store.</p>
+  <section class="login-card"><p class="eyebrow">WELCOME TO WELLWITH</p><h1>Sign in to see your personal prices.</h1><p>Use your mobile number to shop or reorder from WELLWITH.</p>
    {#if step==='mobile'}
     <label>Mobile number<input bind:value={mobile} inputmode="numeric" autocomplete="tel" maxlength="10" placeholder="10-digit mobile number"/></label>
     <button class="primary" onclick={checkMobile} disabled={busy}>{busy?'Checking…':'Continue'}</button>
@@ -389,7 +392,7 @@
    {:else}
     <p>You are not registered with WELLWITH. Please create a new customer account.</p><label>Mobile number<input value={mobile} disabled/></label><label>Your name<input bind:value={registrationName} autocomplete="name" maxlength="100" placeholder="Enter your name"/></label><label>Create 4-digit PIN<input bind:value={pin} inputmode="numeric" maxlength="4" type="password" placeholder="Choose your PIN"/></label>
     <button class="primary" onclick={registerCustomer} disabled={busy}>{busy?'Creating account…':'Create account & continue'}</button><button class="text-button" onclick={backToMobile}>Use a different mobile number</button>
-   {/if}<small>Your PIN is securely stored. No SMS OTP is required.</small>
+   {/if}<small>Your PIN is securely stored. No SMS OTP is required.</small><div class="login-help"><a href="tel:+918618486377">Need help or forgot your PIN? Contact support</a><small>We’ll help you recover access securely. Never share your PIN.</small></div>
    {#if !isAppInstalled && (canInstallApp || isIosDevice)}
     <div class="install-panel">
       <button class="install-app-button" onclick={installCustomerApp}>{canInstallApp?'＋ Install WELLWITH app':'＋ Install WELLWITH on iPhone'}</button>
@@ -400,6 +403,7 @@
    {/if}
   </section>
  {:else}
+  <nav class="store-secondary-menu" aria-label="More store options"><button class:active={view==='health'} onclick={()=>view='health'}>Shop by concern</button><button class:active={view==='learn'} onclick={()=>view='learn'}>Learn</button><button class:active={view==='tickets'} onclick={()=>view='tickets'}>Support</button></nav>
   <nav class="main-nav" aria-label="Customer menu">
     <button class:active={view==='home'} onclick={()=>view='home'}>Home</button>
     <button class:active={view==='shop'} onclick={()=>view='shop'}>Shop</button>
@@ -411,42 +415,26 @@
     <button class:active={view==='account'} onclick={()=>view='account'}>Account</button>
   </nav>
   {#if view==='home'}
-    <section class="home-welcome">
-      <div class="home-welcome-copy">
-        <span class="home-kicker">YOUR WELLNESS STORE</span>
-        <p class="home-greeting">Welcome back, {customerName.split(' ')[0]}.</p>
-        <h1>Feel good.<br/><em>Live well.</em></h1>
-        <p class="home-description">Explore Himalayan superfruit goodness and everyday wellness essentials, thoughtfully brought to your doorstep.</p>
-        <button class="home-shop-cta" onclick={()=>view='shop'}>Explore the collection <span>↗</span></button>
-      </div>
-      <div class="home-welcome-seal" aria-hidden="true"><span>W</span><small>WELLNESS<br/>FROM NATURE</small></div>
-      <div class="home-welcome-foot"><span>HIMALAYAN SUPERFRUIT</span><span>WELLWITH · MANGALURU</span></div>
-    </section>
-    <section class="home-trust-row" aria-label="Store benefits">
-      <div><span>✳</span><p><strong>Thoughtfully selected</strong><small>Everyday wellness essentials</small></p></div>
-      <div><span>⌂</span><p><strong>Delivered to you</strong><small>Convenient online ordering</small></p></div>
-      <div><span>♡</span><p><strong>Made for your routine</strong><small>Reorder your favourites easily</small></p></div>
-    </section>
+    <div class="home-greeting-bar"><div><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div>{#if recentlyPurchasedProducts.length>0}<button class="primary" onclick={()=>view='shop'}>Shop all →</button>{/if}</div>
+    {#if recentlyPurchasedProducts.length>0}
     <section class="home-section home-recent-section">
-      <div class="home-section-heading"><div><span class="home-kicker">PICK UP WHERE YOU LEFT OFF</span><h2>Your recent purchases</h2><p>Your familiar favourites, ready to reorder.</p></div><button class="home-text-link" onclick={()=>view='shop'}>Shop all <span>→</span></button></div>
-      {#if recentlyPurchasedProducts.length>0}
+      <div class="home-section-heading"><div><h2>Buy again</h2><p>Your recent purchases</p></div></div>
         <div class="home-product-rail">{#each recentlyPurchasedProducts as p}<article class="home-product-card">
           <button class="home-product-image" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<span class="home-product-placeholder">W</span>{/if}</button>
           <div class="home-product-details"><small>{p.category}</small><button class="home-product-name" onclick={()=>openProduct(p)}>{p.name}</button>
             <div class="home-product-price">{#if p.retailPrice && p.retailPrice > p.price}<del>{fmt(p.retailPrice)}</del>{/if}<strong>{fmt(displayUnitPrice(p))}</strong><span>/ {p.unit}</span></div>
-            <button class="home-add-button" onclick={()=>{addProductToCart(p.id);view='cart';}}>＋ Add to cart</button>
+            {#if (cart[p.id]??0)>0}<div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div>{:else}<button class="home-add-button" onclick={()=>addProductToCart(p.id)}>＋ Add</button>{/if}
           </div>
         </article>{/each}</div>
-      {:else}
-        <div class="home-recent-empty"><div class="home-empty-mark">W</div><div><strong>Your favourites will appear here</strong><p>Once you make your first purchase, you can quickly find and reorder it from this section.</p></div><button class="home-text-link" onclick={()=>view='shop'}>Explore the shop →</button></div>
-      {/if}
     </section>
-    <section class="health-discovery-home"><div><span class="home-kicker">A MORE INFORMED WAY TO EXPLORE</span><h2>Shop by health concern</h2><p>Select a topic to browse products that have been specifically tagged in our catalogue. This is product discovery only, not medical advice.</p></div><button onclick={()=>view='health'}>Explore topics <span>→</span></button></section>
+    {/if}
+    {#if !recentlyPurchasedProducts.length}<section class="home-shop-strip"><div><h2>Shop WELLWITH products</h2><p>Discover everyday wellness essentials.</p></div><button onclick={()=>view='shop'}>Browse products →</button></section>{/if}
     <section class="home-category-section">
       <div class="home-section-heading"><div><span class="home-kicker">FIND YOUR FAVOURITES</span><h2>Explore by category</h2><p>Discover the range at WELLWITH.</p></div></div>
       <div class="home-category-list">{#each categories.filter(category=>category!=='All') as category}<button onclick={()=>{selectedCategory=category;query='';view='shop';}}>{category}<span>↗</span></button>{/each}</div>
       <button class="home-all-products" onclick={()=>{selectedCategory='All';query='';view='shop';}}>View all products <span>→</span></button>
     </section>
+    <section class="health-discovery-home"><div><h2>Shop by health concern</h2><p>Browse relevant catalogue products. Product discovery only, not medical advice.</p></div><button onclick={()=>view='health'}>Explore topics <span>→</span></button></section>
   {:else if view==='health'}
     <section class="health-discovery-page">
       <button class="product-back" onclick={()=>view='home'}>← Back to home</button>
@@ -458,7 +446,7 @@
         {#if healthFilteredProducts.length}
           <div class="product-grid">{#each healthFilteredProducts as p}<article class="product-card compact-product">
             <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}</button>
-            <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row"><strong>{fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div><button class="quick-add" onclick={()=>{addProductToCart(p.id);view='cart';}}>＋ Add</button>
+            <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row"><strong>{fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>{#if (cart[p.id]??0)>0}<div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div>{:else}<button class="quick-add" onclick={()=>addProductToCart(p.id)}>＋ Add</button>{/if}
           </article>{/each}</div>
         {:else}
           <div class="health-no-results"><strong>No products have been approved and tagged for this topic yet.</strong><p>Please browse the full catalogue or contact WELLWITH support. We will not show an unverified product match.</p><button onclick={()=>view='shop'}>Browse all products</button></div>
@@ -483,7 +471,7 @@
         {/if}
       </article>{/each}</div>{/if}
     </section>
-    {#if cartQuantity>0}<button class="sticky-cart" onclick={()=>view='cart'}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View your cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
+    
   {:else if view==='product'}
     {#if selectedProduct}
       <section class="product-detail-page">
@@ -494,7 +482,7 @@
           <h1>{selectedProduct.name}</h1>
           <p class="product-detail-description">{selectedProduct.description || 'Discover this WELLWITH product.'}</p>
           <div class="product-detail-price">{#if selectedProduct.retailPrice && selectedProduct.retailPrice > selectedProduct.price}<del>MRP {fmt(selectedProduct.retailPrice)}</del>{/if}<strong>{fmt(displayUnitPrice(selectedProduct))} <small>/ {selectedProduct.unit}</small></strong><span>{isComboProduct(selectedProduct.id) ? 'Combo price' : selectedProduct.isCustomerPrice ? 'Your price' : 'Selling price'}</span></div>
-          <div class="product-detail-actions"><button class="primary" onclick={()=>{addProductToCart(selectedProduct.id);view='cart';}}>＋ Add to cart</button>{#if (cart[selectedProduct.id]??0)>0}<div class="quantity"><button onclick={()=>changeQty(selectedProduct.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[selectedProduct.id]}</b><button onclick={()=>changeQty(selectedProduct.id,1)} aria-label="Increase quantity">+</button></div>{/if}</div>
+          <div class="product-detail-actions">{#if (cart[selectedProduct.id]??0)>0}<div class="quantity"><button onclick={()=>changeQty(selectedProduct.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[selectedProduct.id]}</b><button onclick={()=>changeQty(selectedProduct.id,1)} aria-label="Increase quantity">+</button></div>{:else}<button class="primary" onclick={()=>addProductToCart(selectedProduct.id)}>＋ Add to cart</button>{/if}</div>
         </div>
       </section>
     {:else}<section class="empty-state"><h2>Product not found</h2><button class="primary" onclick={backToProducts}>Back to shop</button></section>{/if}
@@ -602,9 +590,9 @@
         {#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}
         <div class="cart-total"><span>Subtotal · {cartQuantity} items</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
         <div class="cart-secure-note"><span>✓</span><div><b>Secure checkout</b><small>Payments protected by Razorpay</small></div></div>
-        <div class="checkout-fields"><label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label><label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label><label>PIN code<input bind:value={pinCode} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="Enter 6-digit PIN code"/></label><div class="location-fields"><label>City<input bind:value={city} autocomplete="address-level2" maxlength="100" placeholder="Type your city"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div></div>
+        <div class="delivery-heading"><h3>Delivery address</h3>{#if deliveryComplete && !editingDelivery}<button class="cart-continue" onclick={()=>editingDelivery=true}>Edit</button>{:else if deliveryComplete}<button class="cart-continue" onclick={()=>editingDelivery=false}>Done</button>{/if}</div>{#if deliveryComplete && !editingDelivery}<div class="saved-delivery-card"><strong>{deliveryName}</strong><p>{address}</p><p>{city}, {stateName} {pinCode}</p></div>{:else}<div class="checkout-fields"><label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label><label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label><label>PIN code<input bind:value={pinCode} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="Enter 6-digit PIN code"/></label><div class="location-fields"><label>City<input bind:value={city} autocomplete="address-level2" maxlength="100" placeholder="Type your city"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div></div>{/if}
         <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
-        <button class="cart-primary cart-pay-button" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Proceed to secure checkout'} <span>→</span></button><small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
+        <button class="cart-primary cart-pay-button" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay '+fmt(total)} <span>→</span></button><small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
       </aside></div>
     {/if}
     {:else if view==='tickets'}
@@ -632,9 +620,10 @@
     </section>
   {/if}
  {/if}
- {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={view==='shop'} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='learn'} onclick={()=>view='learn'}>✧<small>Learn</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button><button class:active={view==='tickets'} onclick={()=>view='tickets'}>✉<small>Support</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart</small></button><button class:active={view==='account'} onclick={()=>view='account'}>○<small>Account</small></button></nav>{/if}
+ {#if customerName && !mustChangePin && cartQuantity>0 && ['home','shop','product','health'].includes(view)}<button class="sticky-cart" onclick={()=>view='cart'}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
+ {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={['shop','product','health'].includes(view)} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart {#if cartQuantity>0}<b>{cartQuantity}</b>{/if}</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button></nav>{/if}
  <footer class="store-footer">
-  <div>WELLWITH · Mangaluru <span>Questions? Contact the store.</span></div>
+  <div>WELLWITH · Mangaluru <a href="tel:+918618486377">Need help? Call us</a></div>
   <nav class="store-policy-links" aria-label="Customer policies">
    <a href="?store=1&amp;policy=privacy">Privacy Policy</a><a href="?store=1&amp;policy=shipping">Shipping &amp; Delivery</a><a href="?store=1&amp;policy=returns">Returns, Exchange &amp; Refund</a><a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>
   </nav>
@@ -744,14 +733,14 @@
  .product-price-row{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin-top:auto}.product-price-row del{color:#8a8f83;font-size:11px}.product-price-row>strong{font-size:15px;color:#263d2b}.product-price-row>strong span{display:block;font-size:10px;color:#6d7868;font-weight:650}.product-price-row>strong small{font-size:10px;color:#7c8577}
  .quantity{display:flex;align-items:center;gap:11px;margin-top:12px;padding-top:11px;border-top:1px solid #f0f1eb}.quantity button{width:32px;height:32px;border-radius:9px;background:#edf0e7;color:#344326;font-size:20px;line-height:1}.quantity button:hover{background:#dfe6d6}.quantity b{min-width:16px;text-align:center;font-size:13px}
  .cart{position:sticky;top:16px;background:#fff;border:1px solid #dfe4d8;border-radius:16px;padding:20px;box-shadow:0 12px 30px #2634260a}.cart h2{font-size:19px;margin-bottom:4px}.cart-line{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:10px 0;border-bottom:1px solid #f0f1eb}.cart-total{display:flex;justify-content:space-between;align-items:center;padding:14px 0;font-size:13px}.cart-total strong{font-size:20px}.cart textarea{resize:vertical;min-height:96px}.cart label{margin:10px 0 14px}.cart small{margin-top:11px}.cart .primary{margin-top:2px}
- footer{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;border-top:1px solid #e4e6dc;margin-top:38px;padding-top:18px;color:#67715e;font-size:12px}footer span{color:#92988a}
+ footer{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;border-top:1px solid #e4e6dc;margin-top:38px;padding-top:18px;color:#67715e;font-size:12px}
  .store-footer>div{display:flex;gap:8px;flex-wrap:wrap}.store-policy-links,.login-policy-links{display:flex;gap:9px 16px;flex-wrap:wrap}
  .store-policy-links a,.login-policy-links a{color:#526346;font-size:11px;font-weight:700;text-decoration:underline;text-underline-offset:3px}
  .login-policy-links{justify-content:center;margin-top:18px;padding-top:15px;border-top:1px solid #edf0e8}
  .login-policy-links a{font-size:10px}
  .checkout-legal-note{font-size:11px;line-height:1.6;margin:14px 0;color:#788071}
  .checkout-legal-note a{color:#344326;font-weight:750;text-decoration:underline;text-underline-offset:2px}
- @media(max-width:480px){.store-footer>div{display:block}.store-footer>div span{display:block;margin-top:5px}.store-policy-links{gap:8px 12px}}
+ @media(max-width:480px){.store-footer>div{display:block}.store-policy-links{gap:8px 12px}}
  @media(max-width:1050px){.catalog-layout{grid-template-columns:minmax(0,1fr) 320px}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.checkout-layout{grid-template-columns:minmax(0,1fr) 340px}}
  @media(max-width:760px){.store-shell{padding:14px 16px calc(84px + env(safe-area-inset-bottom))}.main-nav{display:none}.catalog-layout,.checkout-layout{grid-template-columns:1fr}.cart{position:static;order:initial}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.home-products{grid-template-columns:repeat(2,minmax(0,1fr))}.section-head{align-items:flex-start;flex-direction:column}.section-head input{max-width:none}.home-hero{padding:28px 22px}.hero-mark{font-size:100px}.mobile-nav{position:fixed;z-index:50;left:0;right:0;bottom:0;box-sizing:border-box;height:calc(68px + env(safe-area-inset-bottom));display:flex;align-items:center;justify-content:space-around;gap:3px;padding:6px 6px env(safe-area-inset-bottom);background:#fff;border-top:1px solid #e4e6dc;box-shadow:0 -8px 24px #26342612}.mobile-nav button{flex:1;min-width:0;height:54px;background:transparent;color:#70796b;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:19px;padding:4px 2px;border-radius:10px}.mobile-nav button.active{color:#344326;background:#f0f2eb}.mobile-nav small{font-size:10px;font-weight:700;line-height:1.2}.page-heading{align-items:flex-start}.cart-product{gap:9px}.cart-product img,.cart-product .product-placeholder{width:68px;height:68px}}
  @media(max-width:480px){
@@ -775,7 +764,7 @@
   .product-detail-page{margin:8px 0 28px}.product-detail-image{border-radius:15px;max-height:420px}.product-detail-copy{padding:18px 2px}.product-detail-description{font-size:14px}.product-detail-actions{align-items:stretch;flex-direction:column}.product-detail-actions .quantity{justify-content:center}
   .product-grid{gap:9px}.product-card{padding:9px;border-radius:12px}.product-card img,.product-placeholder{height:108px}.product-card h3{font-size:13px;min-height:34px}.product-card p{font-size:10px;min-height:42px}
   .home-hero .eyebrow{font-size:9px;letter-spacing:1.7px}
-  .section-title h2{font-size:19px}.page-heading h1{font-size:25px}.login-card{margin:6vh auto;padding:24px 20px}.customer-order{padding:14px}.order-top{align-items:flex-start}.account-card{padding:18px}footer{display:block}footer span{display:block;margin-top:5px}
+  .section-title h2{font-size:19px}.page-heading h1{font-size:25px}.login-card{margin:6vh auto;padding:24px 20px}.customer-order{padding:14px}.order-top{align-items:flex-start}.account-card{padding:18px}footer{display:block}
  }
 
  .recommendation-overlay{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:18px;background:rgba(24,34,23,.58);backdrop-filter:blur(4px)}
@@ -841,27 +830,7 @@
 
 
  /* Premium customer home */
- .home-welcome{position:relative;display:flex;align-items:center;justify-content:space-between;gap:30px;min-height:390px;margin:34px 0 22px;padding:48px 54px 58px;overflow:hidden;border-radius:24px;background:radial-gradient(ellipse at 82% 32%,#65754d 0%,#3b4c30 34%,#263a29 75%);color:#fff}
- .home-welcome:after{content:"";position:absolute;width:330px;height:330px;right:9%;top:12%;border:1px solid #ffffff24;border-radius:50%;box-shadow:0 0 0 24px #ffffff08,0 0 0 48px #ffffff06}
- .home-welcome-copy{position:relative;z-index:1;max-width:600px}
  .home-kicker{display:block;color:#a9985e;font-size:10px;font-weight:900;letter-spacing:2.3px}
- .home-greeting{margin:20px 0 12px;color:#e0e6d8;font-size:14px}
- .home-welcome h1{margin:0;color:#fff;font-family:Georgia,serif;font-size:clamp(48px,7vw,76px);font-weight:500;line-height:.98;letter-spacing:-2.8px}
- .home-welcome h1 em{color:#d5c58b;font-weight:400}
- .home-description{max-width:440px;margin:18px 0 24px;color:#e0e5d9;font-size:14px;line-height:1.75}
- .home-shop-cta{display:inline-flex;align-items:center;gap:28px;min-height:49px;padding:0 20px;border-radius:5px;background:#f3f0e4;color:#2d3d2b;font-size:12px;font-weight:850}
- .home-shop-cta span{font-size:18px}
- .home-welcome-seal{position:relative;z-index:1;width:190px;height:190px;flex:0 0 190px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;border:1px solid #d5c58b70;border-radius:50%;background:#ffffff08}
- .home-welcome-seal:before,.home-welcome-seal:after{content:"";position:absolute;inset:12px;border:1px solid #d5c58b35;border-radius:50%}
- .home-welcome-seal:after{inset:24px}
- .home-welcome-seal>span{color:#e3d7aa;font-family:Georgia,serif;font-size:76px;line-height:1}
- .home-welcome-seal small{color:#e2ddc8;font-size:8px;font-weight:800;letter-spacing:2px;text-align:center;line-height:1.6}
- .home-welcome-foot{position:absolute;left:54px;right:54px;bottom:22px;display:flex;justify-content:space-between;color:#d4d9ca9c;font-size:8px;font-weight:800;letter-spacing:1.6px}
- .home-trust-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 52px;padding:18px 0;border-bottom:1px solid #e3e6dc}
- .home-trust-row>div{display:flex;align-items:center;gap:12px;padding:0 14px;border-right:1px solid #e3e6dc}
- .home-trust-row>div:first-child{padding-left:0}.home-trust-row>div:last-child{border:0}
- .home-trust-row>div>span{width:34px;height:34px;display:grid;place-items:center;border-radius:50%;background:#e9ede2;color:#586a48;font-size:18px}
- .home-trust-row p{margin:0}.home-trust-row strong,.home-trust-row small{display:block}.home-trust-row strong{color:#344326;font-size:11px}.home-trust-row small{margin-top:4px;color:#818879;font-size:10px}
  .home-section{margin:0 0 48px}.home-section-heading{display:flex;align-items:end;justify-content:space-between;gap:18px;margin-bottom:18px}
  .home-section-heading h2{margin:8px 0 5px;color:#253528;font-family:Georgia,serif;font-size:30px;font-weight:500;letter-spacing:-.7px}
  .home-section-heading p{margin:0;color:#7b8375;font-size:12px}
@@ -878,28 +847,12 @@
  .home-product-price{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px;margin-top:auto;color:#344326}
  .home-product-price del{color:#92998b;font-size:10px}.home-product-price strong{font-size:15px}.home-product-price>span{color:#838a7e;font-size:10px}
  .home-add-button{width:100%;margin-top:12px;padding:10px 8px;border-radius:5px;background:#344326;color:#fff;font-size:10px;font-weight:850}
- .home-recent-empty{display:flex;align-items:center;gap:18px;padding:24px;background:#f0f2e9;border:1px solid #e1e6da;border-radius:12px}
- .home-empty-mark{width:54px;height:54px;flex:0 0 54px;display:grid;place-items:center;border-radius:50%;background:#344326;color:#fff;font-family:Georgia,serif;font-size:26px}
- .home-recent-empty strong{color:#344326;font-size:13px}.home-recent-empty p{margin:5px 0 0;font-size:11px}
  .home-category-section{margin:0 0 36px;padding:30px;background:#eeefe5;border:1px solid #e1e5d9;border-radius:14px}
  .home-category-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:20px}
  .home-category-list button{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;padding:15px;background:#fafaf6;border:1px solid #e2e6dc;border-radius:6px;color:#344326;text-align:left;font-size:11px;font-weight:800}
  .home-category-list button span{color:#9a8548;font-size:15px}
  .home-all-products{display:flex;align-items:center;gap:12px;margin:18px 0 0;padding:0;background:transparent;color:#344326;font-size:11px;font-weight:900}
  @media(max-width:760px){
-  .home-welcome{min-height:0;margin:20px 0 16px;padding:30px 24px 55px;border-radius:18px}
-  .home-welcome:after{width:210px;height:210px;right:-45px;top:20px}
-  .home-welcome-copy{max-width:100%}.home-greeting{margin:16px 0 10px;font-size:12px}
-  .home-welcome h1{font-size:clamp(48px,13vw,66px);letter-spacing:-2px}
-  .home-description{max-width:300px;font-size:12px;line-height:1.65}
-  .home-shop-cta{min-height:48px;font-size:11px}
-  .home-welcome-seal{position:absolute;right:18px;top:24px;width:86px;height:86px;opacity:.75}
-  .home-welcome-seal:before{inset:6px}.home-welcome-seal:after{inset:12px}
-  .home-welcome-seal>span{font-size:36px}.home-welcome-seal small{display:none}
-  .home-welcome-foot{left:24px;right:24px;bottom:18px;font-size:7px}
-  .home-trust-row{gap:4px;margin-bottom:34px;padding:13px 0}
-  .home-trust-row>div{gap:7px;padding:0 5px}.home-trust-row>div>span{width:27px;height:27px;flex:0 0 27px;font-size:14px}
-  .home-trust-row strong{font-size:9px}.home-trust-row small{font-size:8px;line-height:1.3}
   .home-section{margin-bottom:34px}.home-section-heading{align-items:flex-start;gap:8px}
   .home-section-heading h2{font-size:25px}.home-section-heading p{font-size:11px}
   .home-product-rail{grid-auto-columns:minmax(275px,84%);gap:10px;margin-right:-16px;padding-right:16px}
@@ -909,9 +862,8 @@
   .home-category-section{padding:22px 17px;margin-bottom:24px}.health-discovery-home{align-items:flex-start;flex-direction:column;padding:21px 18px}.health-discovery-home h2{font-size:25px}.health-discovery-home>button{width:100%}.health-concern-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.health-concern-grid button{min-height:98px;padding:13px}.health-concern-grid strong{font-size:16px}.health-results-heading{align-items:flex-start;flex-direction:column}
   .home-category-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
   .home-category-list button{padding:13px 10px;font-size:10px}
-  .home-recent-empty{align-items:flex-start;flex-wrap:wrap;padding:18px}
  }
- @media(max-width:380px){.home-trust-row>div>span{display:none}.home-product-rail{grid-auto-columns:92%}.home-welcome-seal{right:12px;top:20px;width:72px;height:72px}}
+ @media(max-width:380px){.home-product-rail{grid-auto-columns:92%}}
 
 
  /* Premium customer orders */
@@ -1000,7 +952,6 @@
 .store-shell:has(.login-card)>header{padding:4px 0 18px}
 .store-shell:has(.login-card)>.store-footer{margin-top:clamp(38px,7vh,76px);padding-top:20px}
 .store-footer{border-top:1px solid #e2e6dc;padding-top:20px;color:#747d6d;font-size:13px;line-height:1.6}
-.store-footer>div span{display:block;margin-top:3px;color:#929a8b}
 .store-policy-links{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:8px}
 .store-policy-links a{color:#526346;font-size:12px;font-weight:750;text-underline-offset:3px}
 @media(max-width:600px){
@@ -1023,4 +974,18 @@
  .store-policy-links{gap:7px 11px}
 }
 
+  /* Compact reorder-first storefront; no checkout logic or pricing changes. */
+  .store-secondary-menu{display:none}
+  .home-greeting-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 10px;padding:8px 0}
+  .home-greeting-bar strong{display:block;font-size:17px;color:#344326}.home-greeting-bar small{display:block;font-size:12px;color:#697461;margin-top:2px}
+  .home-greeting-bar .primary{width:auto;white-space:nowrap;font-size:13px;padding:10px 14px;margin:0}
+  .home-shop-strip{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px;background:#f0f4eb;border:1px solid #e0e6d8;border-radius:14px;margin:14px 0}
+  .home-shop-strip h2{font-size:18px;margin:0 0 4px}.home-shop-strip p{font-size:13px;margin:0;color:#697461}
+  .home-shop-strip button{background:#344326;color:#fff;font-size:12px;white-space:nowrap;padding:10px;border-radius:9px;border:0}
+  .home-recent-section{margin-top:0!important}.home-recent-section .home-section-heading h2{font-size:22px;margin:0}
+  .login-help{display:grid;gap:5px;margin-top:13px;font-size:12px}.login-help a,.store-footer a{color:#344326;font-weight:700;text-decoration:underline}
+  .delivery-heading{display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px}.delivery-heading h3{font-size:15px;margin:0}
+  .saved-delivery-card{border:1px solid #dce5d9;border-radius:12px;padding:10px 12px;background:#f7faf4;font-size:13px}.saved-delivery-card p{margin:4px 0;color:#5c6b55}
+  @media(max-width:760px){.store-secondary-menu{display:flex;gap:7px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px}.store-secondary-menu button{background:transparent;border:0;border-radius:7px;color:#64705b;font-size:11px;padding:5px 7px}.store-secondary-menu button.active{background:#e7efdf;color:#344326;font-weight:700}.header-signout{display:none}.home-greeting-bar{margin:5px 0 6px}.home-shop-strip{padding:12px}.home-shop-strip h2{font-size:15px}.home-shop-strip p{font-size:11px}.home-shop-strip button{font-size:11px;padding:8px}.mobile-nav button small b{color:#344326}.store-shell:has(.sticky-cart){padding-bottom:calc(150px + env(safe-area-inset-bottom))}}
 </style>
+
