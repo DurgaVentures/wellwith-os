@@ -300,9 +300,27 @@ async function allocateNumber(
     );
   return candidate;
 }
-export const walkInCheckout = onCall<Checkout>({region:'asia-south1',cors:callableCors},async (request) => {
+export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({region:'asia-south1',cors:callableCors},async (request) => {
   const uid = request.auth?.uid;
   if (!uid || !id(uid)) throw new HttpsError('unauthenticated', 'Staff login required');
+  // A lost or interrupted response is not proof that a sale failed. An
+  // authenticated creator may reconcile their receipt without submitting again.
+  if (request.data && typeof request.data === 'object' && Object.hasOwn(request.data, 'statusRequestId')) {
+    exact(request.data, ['statusRequestId']);
+    const statusRequestId = (request.data as { statusRequestId: string }).statusRequestId;
+    input(typeof statusRequestId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(statusRequestId));
+    const db = getFirestore();
+    const profile = (await db.doc('users/' + uid).get()).data();
+    if (!resolveActiveRole(profile)) throw new HttpsError('permission-denied', 'Active POS role required');
+    const receipt = (await db.doc('posCheckoutReceipts/' + statusRequestId).get()).data();
+    // Do not disclose another operator's receipt or treat a missing receipt as
+    // proof a concurrent in-flight transaction cannot still commit.
+    if (!receipt || receipt.uid !== uid) return { status: 'unknown' };
+    current(id(receipt.saleId) && filled(receipt.invoiceNo));
+    const sale = (await db.doc('sales/' + receipt.saleId).get()).data();
+    current(sale && sale.createdBy === uid && sale.invoiceNo === receipt.invoiceNo);
+    return { status: 'committed', saleId: receipt.saleId, invoiceNo: receipt.invoiceNo };
+  }
   const payload = parse(request.data);
   const {
     channel,
