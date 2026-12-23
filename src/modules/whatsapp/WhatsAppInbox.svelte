@@ -17,6 +17,25 @@
   let draft = $state('');
   let loading = $state(false);
   let refreshingMessages = false;
+  let inboxRevision = 0;
+  let inboxRequest = 0;
+  let inboxRequests = 0;
+  let mounted = false;
+  let online = $state(true);
+  let inboxLive = $state(false);
+  let threadLive = $state(false);
+  let inboxSynced = $state(false);
+  let threadSynced = $state(false);
+  let inboxRetryAt = 0;
+  let threadRetryAt = 0;
+  const SYNC_INTERVAL = 10_000;
+  const LISTENER_RETRY_INTERVAL = 60_000;
+  let inboxFailure = $state('');
+  let threadFailure = $state('');
+  const syncLabel = $derived(!online ? 'Offline' :
+    inboxLive && (!selected || threadLive) ? 'Live · instant' :
+    inboxFailure || (selected && threadFailure) ? 'Sync retrying' :
+    (inboxLive || inboxSynced) && (!selected || threadLive || threadSynced) ? 'Auto-sync · 10s' : 'Connecting…');
   let messageList: HTMLDivElement | undefined = $state();
   let followingLatest = $state(true);
   let threadLoading = $state(false);
@@ -41,6 +60,7 @@
     conversationGeneration++;
     unsubscribeThread?.(); unsubscribeThread = null;
     selected = null; messages = []; notes = []; customerContext = null;
+    threadLive = false; threadSynced = false; threadFailure = ''; threadRetryAt = 0;
     threadLoading = false; followingLatest = true;
   }
   let unsubscribeInbox: (() => void) | null = null;
@@ -156,8 +176,6 @@
     const date = typeof value.toDate === 'function' ? value.toDate() : new Date(value);
     return Number.isNaN(date.getTime()) ? '' : date.toISOString();
   }
-  let inboxFailure = $state('');
-  let threadFailure = $state('');
   let page: HTMLElement;
 
   // iOS can pan the visual viewport while the layout viewport stays full height.
@@ -181,7 +199,11 @@
   function startRealtimeInbox() {
     if (!db || unsubscribeInbox) return;
     const inboxQuery = query(collection(db, 'whatsappConversations'), orderBy('updatedAt', 'desc'), limit(75));
-    unsubscribeInbox = onSnapshot(inboxQuery, snapshot => {
+    unsubscribeInbox = onSnapshot(inboxQuery, { includeMetadataChanges: true }, snapshot => {
+      if (!mounted) return;
+      inboxLive = !snapshot.metadata.fromCache;
+      if (snapshot.metadata.fromCache) return;
+      inboxFailure = ''; inboxSynced = true; inboxRevision++;
       conversations = snapshot.docs.map(item => {
         const data = item.data();
         return {
@@ -200,22 +222,27 @@
       loading = false;
     }, e => {
       console.error('WhatsApp real-time inbox listener failed:', e);
-      inboxFailure = 'Live inbox sync is unavailable. Check WhatsApp staff access and Firestore rules.';
-      loading = false;
+      if (!mounted) return;
+      unsubscribeInbox = null;
+      inboxLive = false;
+      inboxRetryAt = Date.now() + LISTENER_RETRY_INTERVAL;
+      // A denied listener does not imply that the staff-authorized callable is unavailable.
+      void syncNow();
     });
   }
   function watchConversationMessages(conversationId: string) {
-    threadFailure = '';
+    threadLive = false;
     unsubscribeThread?.();
     unsubscribeThread = null;
     if (!db) return;
     const generation = conversationGeneration;
     // Select the newest window, then present it chronologically like a normal chat.
     const messagesQuery = query(collection(db, 'whatsappConversations', conversationId, 'messages'), orderBy('messageAt', 'desc'), limit(100));
-    unsubscribeThread = onSnapshot(messagesQuery, snapshot => {
+    unsubscribeThread = onSnapshot(messagesQuery, { includeMetadataChanges: true }, snapshot => {
       if (selected?.id !== conversationId || generation !== conversationGeneration) return;
-      if (snapshot.metadata.fromCache && messages.length) return;
-      if (!snapshot.metadata.fromCache) { threadFailure = ''; messageRevision++; }
+      threadLive = !snapshot.metadata.fromCache;
+      if (snapshot.metadata.fromCache) return;
+      threadFailure = ''; threadSynced = true; messageRevision++;
       const next = snapshot.docs.map(item => {
         const data = item.data();
         return {
@@ -227,22 +254,51 @@
       applyMessages(conversationId, generation, next);
     }, e => {
       console.error('WhatsApp real-time message listener failed:', e);
-      if (selected?.id === conversationId && generation === conversationGeneration) threadFailure = 'Live message sync is unavailable for this conversation.';
+      if (!mounted || selected?.id !== conversationId || generation !== conversationGeneration) return;
+      unsubscribeThread = null;
+      threadLive = false;
+      threadRetryAt = Date.now() + LISTENER_RETRY_INTERVAL;
+      void syncNow();
     });
   }
-  async function loadInbox() {
-    if (!functions) { error = 'Firebase Functions is not configured.'; return; }
-    loading = true; error = '';
+  async function loadInbox(background = false) {
+    if (!functions) { inboxFailure = 'Unable to sync inbox.'; if (!background) error = 'Firebase Functions is not configured.'; return; }
+    if (background && (inboxRequests || inboxLive)) return;
+    const request = ++inboxRequest;
+    const revision = inboxRevision;
+    inboxRequests++;
+    if (!background) { loading = true; error = ''; }
     try {
-      const call = httpsCallable(functions, 'manageWhatsAppInbox');
+      const call = httpsCallable(functions, 'manageWhatsAppInbox', { timeout: 15_000 });
       const result = await call({ action: 'list', limit: 75 });
+      if (!mounted || request !== inboxRequest || revision !== inboxRevision) return;
       conversations = ((result.data as any).conversations ?? []) as Conversation[];
+      inboxSynced = true; inboxFailure = '';
       if (selected) {
         const latest = conversations.find(item => item.id === selected?.id);
         if (latest) selected = latest;
       }
-    } catch (e) { error = readableError(e, 'Unable to load WhatsApp inbox.'); }
-    finally { loading = false; }
+    } catch (e) {
+      if (mounted && request === inboxRequest && revision === inboxRevision && !inboxLive) {
+        inboxFailure = 'Inbox sync failed; automatically retrying.';
+        console.warn('WhatsApp inbox refresh failed:', e);
+      }
+    } finally {
+      inboxRequests--;
+      if (!background && request === inboxRequest) loading = false;
+    }
+  }
+  // Use the existing authorized read-only callable only where a server snapshot
+  // is unavailable. No background polling while hidden/offline, no overlap.
+  async function syncNow() {
+    if (!mounted || document.hidden || !online) return;
+    const time = Date.now();
+    if (!unsubscribeInbox && time >= inboxRetryAt) startRealtimeInbox();
+    if (selected && !unsubscribeThread && time >= threadRetryAt) watchConversationMessages(selected.id);
+    await Promise.all([
+      !inboxLive ? loadInbox(true) : Promise.resolve(),
+      selected && !threadLive && !threadLoading ? refreshSelectedMessages() : Promise.resolve()
+    ]);
   }
   async function loadStaff() {
     if (!functions) return;
@@ -380,6 +436,7 @@
     const changed = selected?.id !== item.id;
     const generation = ++conversationGeneration;
     selected = item; notice = ''; error = ''; notes = []; selectedTags = item.tags ?? [];
+    threadSynced = false; threadFailure = ''; threadRetryAt = 0;
     if (changed) { messages = []; customerContext = null; draft = ''; }
     followingLatest = true; threadLoading = !messages.length;
     const requestedRevision = messageRevision;
@@ -390,9 +447,10 @@
       if (selected?.id !== item.id || generation !== conversationGeneration) return;
       // An authoritative newer snapshot must not be replaced by a slower request.
       if (requestedRevision === messageRevision || !messages.length) applyMessages(item.id, generation, ((result.data as any).messages ?? []) as Message[]);
+      threadSynced = true; threadFailure = '';
       await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'markRead', conversationId: item.id });
       conversations = conversations.map(c => c.id === item.id ? { ...c, unreadCount: 0 } : c);
-    } catch (e) { if (selected?.id === item.id && generation === conversationGeneration) error = readableError(e, 'Unable to load conversation.'); }
+    } catch (e) { if (selected?.id === item.id && generation === conversationGeneration) { if (!threadSynced && !threadLive) threadFailure = 'Message sync failed; automatically retrying.'; error = readableError(e, 'Unable to load conversation.'); } }
     finally { if (selected?.id === item.id && generation === conversationGeneration) threadLoading = false; }
   }
   async function refreshSelectedMessages() {
@@ -402,13 +460,15 @@
     const generation = conversationGeneration;
     const requestedRevision = messageRevision;
     try {
-      const call = httpsCallable(functions, 'manageWhatsAppInbox');
+      const call = httpsCallable(functions, 'manageWhatsAppInbox', { timeout: 15_000 });
       const result = await call({ action: 'messages', conversationId, limit: 100 });
-      if (selected?.id === conversationId && generation === conversationGeneration && (requestedRevision === messageRevision || !messages.length)) {
-        applyMessages(conversationId, generation, ((result.data as any).messages ?? []) as Message[]);
+      if (mounted && selected?.id === conversationId && generation === conversationGeneration) {
+        if (requestedRevision === messageRevision || !messages.length) applyMessages(conversationId, generation, ((result.data as any).messages ?? []) as Message[]);
+        threadSynced = true; threadFailure = '';
       }
     } catch (e) {
       // Keep the current thread visible; the next polling cycle will retry.
+      if (mounted && selected?.id === conversationId && generation === conversationGeneration && requestedRevision === messageRevision && !threadLive) threadFailure = 'Message sync failed; automatically retrying.';
       console.warn('WhatsApp message refresh failed:', e);
     } finally {
       refreshingMessages = false;
@@ -436,6 +496,15 @@
     return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
   }
   onMount(() => {
+    mounted = true; online = navigator.onLine;
+    function reconnect() {
+      online = navigator.onLine;
+      if (online && !document.hidden) void syncNow();
+    }
+    window.addEventListener('online', reconnect);
+    window.addEventListener('offline', reconnect);
+    document.addEventListener('visibilitychange', reconnect);
+    const syncTimer = window.setInterval(() => void syncNow(), SYNC_INTERVAL);
     currentUid = auth?.currentUser?.uid ?? '';
     void auth?.currentUser?.getIdTokenResult().then(token => { currentRole = String(token.claims.role ?? ''); }).catch(() => {});
     const clock = window.setInterval(() => { now = Date.now(); }, 30000);
@@ -452,7 +521,13 @@
         window.history.replaceState({}, '', url.toString());
       }
     });
-    return () => { unsubscribeInbox?.(); unsubscribeThread?.(); unsubscribeInbox = null; unsubscribeThread = null; window.clearInterval(clock); };
+    return () => {
+      mounted = false; conversationGeneration++; inboxRequest++;
+      unsubscribeInbox?.(); unsubscribeThread?.(); unsubscribeInbox = null; unsubscribeThread = null;
+      window.clearInterval(clock); window.clearInterval(syncTimer);
+      window.removeEventListener('online', reconnect); window.removeEventListener('offline', reconnect);
+      document.removeEventListener('visibilitychange', reconnect);
+    };
   });
 </script>
 
@@ -465,13 +540,10 @@
     </div>
     <span class="mobile-count" aria-label="Matching and total conversations">{filteredConversations.length} / {conversations.length}</span>
   </header>
-  {#if inboxFailure || (selected && threadFailure)}
-    <details class="sync-warning">
-      <summary><span role="status">Live sync unavailable</span></summary>
-      {#if inboxFailure}<p>{inboxFailure}</p>{/if}
-      {#if selected && threadFailure}<p>{threadFailure}</p>{/if}
-    </details>
-  {/if}
+  <div class="sync-indicator" class:live={syncLabel === 'Live · instant'} class:retrying={!online || !!inboxFailure || (!!selected && !!threadFailure)} role="status"
+    title={syncLabel === 'Live · instant' ? 'Server updates arrive automatically' : 'Automatically refreshes through the authorized server while this page is visible'}>
+    <span class="sync-dot" aria-hidden="true"></span>{syncLabel}
+  </div>
   {#if error}<div class="alert error" role="alert">{error}</div>{/if}
   {#if notice}<div class="alert success">{notice}</div>{/if}
   <div class="workspace" class:mobile-thread-open={!!selected}>
@@ -669,9 +741,10 @@
   }
 
   .mobile-count{display:none}
-  .sync-warning{flex:none;background:#fff3ed;color:#912e20;font-size:13px;max-height:30dvh;overflow:auto}
-  .sync-warning summary{cursor:pointer;line-height:44px;padding:0 14px;font-weight:650}
-  .sync-warning p{margin:0;padding:0 14px 10px}
+  .sync-indicator{flex:none;display:flex;align-items:center;gap:5px;align-self:flex-end;justify-content:flex-end;font-size:10px;font-weight:650;color:#53665b;line-height:16px;padding:1px 8px;margin:0 0 3px}
+  .sync-dot{width:7px;height:7px;border-radius:50%;background:#879784}
+  .sync-indicator.live{color:#21743f}.sync-indicator.live .sync-dot{background:#279c50}
+  .sync-indicator.retrying{color:#9b5d18}.sync-indicator.retrying .sync-dot{background:#d18b38}
   .conversation-row{display:flex;align-items:center;border-bottom:1px solid #ebefe9}
   .conversation-row .conversation{min-width:0;flex:1;gap:8px;padding:9px 2px 9px 10px;min-height:66px;border:0}
   .conversation-copy{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 6px}
