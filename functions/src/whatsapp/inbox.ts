@@ -254,7 +254,7 @@ export const manageWhatsAppInbox = onCall(
   }
 );
 
-const WHATSAPP_BUSINESS_ACCOUNT_ID = '102469224404681';
+const WHATSAPP_BUSINESS_ACCOUNT_ID = '1024692244044681';
 
 export const manageWhatsAppTemplates = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN] },
