@@ -8,7 +8,9 @@
     addDoc, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query, where, runTransaction, setDoc,
     serverTimestamp, Timestamp, type DocumentReference
   } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { app, auth, db, functions } from '../../services/firebase/client';
+  import { connectFunctionsEmulator, httpsCallable } from 'firebase/functions';
+  import { checkoutStorageKey, currencyPaise, finishCheckoutAttempt, prepareCheckoutAttempt, type AtomicIntent, type CheckoutReceipt } from './atomicCheckoutAttempt';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import { createConnectivityMonitor, type ConnectivityState } from '../../services/offline/connectivityMonitor';
   import { enqueueOfflineOrder, getOfflineOrderQueue, getOfflineSaleDocumentId, updateOfflineOrder, type OfflineQueuedOrder } from '../../services/offline/offlineOrderQueue';
@@ -1834,6 +1836,70 @@ authorized = true;
     error = '';
   }
 
+  // Demo-only actual POS entry point. The production writer remains unchanged.
+  // Require a development build, explicit emulator setup, demo project and
+  // localhost to rule out accidentally running this path against live data.
+  let atomicDemoFunctionsConnected = false;
+  async function completeAtomicDemoCheckout() {
+    if (!import.meta.env.DEV || import.meta.env.MODE !== 'atomic-pos-demo' ||
+        import.meta.env.VITE_USE_FIREBASE_EMULATOR !== 'true' ||
+        !['localhost','127.0.0.1'].includes(location.hostname) ||
+        !app?.options.projectId?.startsWith('demo-') || !auth?.currentUser || !functions) {
+      error = 'Atomic POS demo requires authenticated local Firebase emulators.'; return;
+    }
+    if (offlineSyncQueueId) { error = 'Demo checkout does not process existing offline queues.'; return; }
+    if (!atomicDemoFunctionsConnected) {
+      connectFunctionsEmulator(functions, '127.0.0.1', 5001);
+      atomicDemoFunctionsConnected = true;
+    }
+    const modes = ['Cash','UPI','Card','Bank transfer','Cheque','Split','COD','Credit'];
+    if (!modes.includes(paymentMode)) { error = 'Unsupported demo payment mode.'; return; }
+    const normalized = normalizeIndianMobile(customerMobile);
+    const matched = selectedCustomerId
+      ? customers.find(c => c.id === selectedCustomerId)
+      : (normalized.length === 10 ? customers.find(c => normalizeIndianMobile(c.mobile) === normalized) : undefined);
+    if (selectedCustomerId && !matched) { error = 'Saved customer is unavailable. Refresh before checkout.'; return; }
+    if ((customerName.trim() || customerMobile.trim()) && !matched && (normalized.length !== 10 || !customerName.trim())) {
+      error = 'This demo needs the complete name and ten-digit mobile for a new customer.'; return;
+    }
+    const customer = matched
+      ? { id:matched.id,mobile:normalizeIndianMobile(matched.mobile) }
+      : (normalized.length === 10 && customerName.trim() ? {id:'mobile_'+normalized,mobile:normalized,name:customerName.trim(),alternateMobile:customerAlternateMobile.trim()} : undefined);
+    if (customer && customer.mobile.length !== 10) { error = 'Customer mobile requires review.'; return; }
+    saving = true;
+    const key=checkoutStorageKey(auth.currentUser.uid);
+    try {
+      const intent: AtomicIntent = {
+        offline:false, channel,eventId:channel === 'exhibition' ? (activeExhibition?.id || '') : null,
+        saleDate:selectedSaleDate, paymentMode:paymentMode as AtomicIntent['paymentMode'],paymentConfirmed,
+        ...(saleDateReason.trim() ? {saleDateReason:saleDateReason.trim()} : {}),
+        ...(customer ? {customer} : {}),
+        ...(appliedCrmLeadId ? {leadId:appliedCrmLeadId} : {}),
+        ...(paymentMode === 'Credit' ? {dueDate:creditDueDate} : {}),
+        ...(paymentMode === 'Split' ? {tenders:splitTenders.map(t=>({method:t.method,paise:currencyPaise(Number(t.amount)),reference:t.reference.trim()}))} : {}),
+        ...(channel === 'online' ? {shipping:{address:shippingAddress.trim(),city:shippingCity.trim(),state:shippingState.trim(),pincode:shippingPincode.trim(),postOffice:shippingPostOffice.trim()}} : {}),
+        lines:cart.map(row=>({productId:row.product.id,quantity:row.qty,saleUnit:row.saleUnit,expectedPaise:currencyPaise(row.masterPrice),finalPaise:currencyPaise(row.unitPrice),isFree:row.isFree===true})),
+      };
+      const attempt=await prepareCheckoutAttempt(localStorage,key,intent);
+      const call=httpsCallable<typeof attempt,CheckoutReceipt>(functions,'walkInCheckout');
+      const result=(await call(attempt)).data;
+      if (!result?.invoiceNo || !result?.saleId) throw new Error('Checkout outcome is not confirmed.');
+      lastInvoice=result.invoiceNo;
+      checkoutOpen=false; paymentConfirmed=false;
+      selectedSaleDate=today; saleDateReason='';
+      cardTerminalTxnRef=''; cardTerminalRrn=''; cardTerminalApprovalCode=''; cardTerminalLast4='';
+      splitTenders=[{method:'Cash',amount:0,reference:''},{method:'UPI',amount:0,reference:''}];
+      cart=[]; clearCustomer();
+      appliedCrmLeadId=''; appliedCrmLeadNo=''; appliedCrmAssignedToUid=''; appliedCrmAssignedToName=''; appliedCrmCampaignId=''; appliedCrmCampaignCode=''; appliedCrmCampaignName='';
+      finishCheckoutAttempt(localStorage,key,attempt.requestId,result);
+      notice='Demo sale completed. Invoice '+result.invoiceNo+(result.warning ? ' · '+result.warning : '');
+      await refreshNextInvoicePreview();
+      await loadData();
+    } catch (e) {
+      error=e instanceof Error ? e.message : 'Checkout outcome unknown. Retry the same bill only; do not use another writer.';
+    } finally { saving=false; }
+  }
+
   async function completeSale() {
     let billingStep = 'validating bill';
     error = ''; notice = '';
@@ -1889,6 +1955,8 @@ authorized = true;
       if (!shippingPostOffice.trim()) { error = ''; return; }
       if (!resolveStateCode(shippingState)) { error = 'Enter a recognised Indian state or union territory name so the invoice applies the correct place-of-supply GST treatment.'; return; }
     }
+
+    if (import.meta.env.MODE === 'atomic-pos-demo') { await completeAtomicDemoCheckout(); return; }
 
     saving = true;
     try {
