@@ -40,7 +40,7 @@ export const recordCrmLeadCall=onCall(
   if(oldStage!==d.expectedStage||oldDate!==d.expectedFollowUpDate)throw new HttpsError('failed-precondition','Lead stage or follow-up changed. Refresh before recording.');
   if(!stages.has(oldStage)||typeof lead.name!=='string'||!lead.name.length||typeof lead.mobile!=='string'||!/^\d{10}$/.test(lead.mobile)||typeof lead.estimatedValue!=='number'||!Number.isFinite(lead.estimatedValue)||lead.estimatedValue<0||typeof lead.createdBy!=='string'||!lead.createdAt||!Number.isSafeInteger(count)||count<0)throw new HttpsError('failed-precondition','Lead has incomplete legacy fields. No changes made.');
   const stage=['interested','callback'].includes(d.outcome)?'follow_up':d.outcome==='answered'&&oldStage==='new'?'contacted':oldStage;
-  if(oldStage==='converted'&&stage!=='converted')throw new HttpsError('failed-precondition','Converted leads cannot be reopened by call activity.');
+  if(oldStage==='converted'&&(stage!=='converted'||d.nextFollowUpDate!==oldDate))throw new HttpsError('failed-precondition','Converted leads cannot be reopened or rescheduled by call activity.');
   if(stage==='lost'&&(typeof lead.lostReason!=='string'||!lead.lostReason.length))throw new HttpsError('failed-precondition','Lost lead is missing its reason.');
   const today=localToday();
   if(d.nextFollowUpDate&&d.nextFollowUpDate<today)throw new HttpsError('invalid-argument','Follow-up date must be today or later.');

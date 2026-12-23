@@ -49,3 +49,9 @@ test('deployment includes recordCrmLeadCall',async()=>{
  const deploy=await readFile(new URL('../../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
  assert.match(deploy,/functions:recordCrmLeadCall(?:,|\s)/);
 });
+test('converted lead follow-up cannot be changed by a call activity',async()=>{
+ const ref=db.doc('leads/converted');
+ const before=(await ref.get()).data();
+ await assert.rejects(run(input({leadId:'converted',expectedStage:'converted',outcome:'answered',nextFollowUpDate:'2099-01-03'})),{code:'failed-precondition'});
+ assert.deepEqual((await ref.get()).data(),before);
+});
