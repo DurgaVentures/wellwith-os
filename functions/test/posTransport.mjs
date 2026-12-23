@@ -101,6 +101,7 @@ async function checkBrowser(first) {
   };
   const dev = await createServer({
     configFile: false,
+    mode: process.env.POS_ATOMIC_UI === '1' ? 'atomic-pos-demo' : 'development',
     envDir: false,
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 15731, strictPort: true, hmr: false },
@@ -145,7 +146,15 @@ async function checkBrowser(first) {
     console.log(stdout);
     const bills = await db.collection('sales').get();
     assert.equal(bills.size, 2);
-    const legacy = bills.docs.find((d) => d.id !== first.saleId).data();
+    const browserBill = bills.docs.find((d) => d.id !== first.saleId);
+    const legacy = browserBill.data();
+    if (process.env.POS_ATOMIC_UI === '1') {
+      assert.match(browserBill.id, /^pos_[a-f0-9-]{36}$/);
+      const receipt = (await db.doc('posCheckoutReceipts/' + browserBill.id.slice(4)).get()).data();
+      assert.equal(receipt.uid, browserUser.user.uid);
+      assert.equal(receipt.saleId, browserBill.id);
+      assert.equal(receipt.invoiceNo, legacy.invoiceNo);
+    }
     const created = bills.docs.find((d) => d.id === first.saleId).data();
     assert.equal(legacy.invoiceSequenceNumber, created.invoiceSequenceNumber + 1);
     assert.equal(legacy.createdBy, browserUser.user.uid);
@@ -165,7 +174,7 @@ async function checkBrowser(first) {
     ])
       assert.deepEqual(legacy[field], created[field], field);
     assert.equal((await db.doc('inventoryBatches/fixture').get()).get('remainingQty'), 3);
-    console.log('PASS original POS vs callable field names, items, totals, buyer, sequence and deductions');
+    console.log(process.env.POS_ATOMIC_UI === '1' ? 'PASS actual POS demo-to-callable receipt, fields, totals, sequence and stock deductions' : 'PASS original POS vs callable field names, items, totals, buyer, sequence and deductions');
   } catch (error) {
     console.error(error.stdout ?? error.message);
     if (error.stderr) console.error(error.stderr.slice(-1600));
