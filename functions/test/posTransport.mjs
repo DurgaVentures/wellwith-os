@@ -14,6 +14,8 @@ const app = initializeApp({ projectId, apiKey: 'demo-key' });
 const auth = getAuth(app);
 connectAuthEmulator(auth, 'http://127.0.0.1:19199', { disableWarnings: true });
 const functions = getFunctions(app, 'asia-south1');
+const narrow = process.env.POS_STORE_CASH === '1';
+const endpoint = narrow ? 'storeCashCheckout' : 'walkInCheckout';
 connectFunctionsEmulator(functions, '127.0.0.1', 15101);
 // Some containers prohibit the CLI worker's Unix socket. Exercise the
 // actual onCall HTTP wrapper on loopback in that case, never .run().
@@ -21,15 +23,16 @@ let server;
 if (process.env.POS_HTTP === '1') {
   const { default: express } = await import('express');
   const { walkInCheckout } = await import('../lib/pos/walkInCheckout.js');
+  const { storeCashCheckout } = await import('../lib/pos/storeCashCheckout.js');
   const api = express();
   api.use(express.json());
-  api.post('/demo-pos-test/asia-south1/walkInCheckout', walkInCheckout);
+  api.post('/demo-pos-test/asia-south1/'+endpoint, narrow ? storeCashCheckout : walkInCheckout);
   await new Promise((resolve, reject) => {
     server = api.listen(15101, '127.0.0.1', resolve);
     server.once('error', reject);
   });
 }
-const call = httpsCallable(functions, 'walkInCheckout', { timeout: 20000 });
+const call = httpsCallable(functions, endpoint, { timeout: 20000 });
 const data = {
   requestId: randomUUID(),
   channel: 'store',
@@ -60,16 +63,21 @@ try {
     await db
       .doc(path + '/fixture')
       .set({ productId: 'widget', batchNo: 'TEST', remainingQty: 5, status: 'active' });
-  await assert.rejects(call({ ...data, total: 0 }), { code: 'functions/invalid-argument' });
+  await assert.rejects(call({ ...data, total: 0 }), { code: narrow ? 'functions/failed-precondition' : 'functions/invalid-argument' });
+  if (narrow) {
+    await assert.rejects(call({ ...data, paymentMode: 'UPI' }), { code:'functions/failed-precondition' });
+    await assert.rejects(call({ ...data, channel: 'b2b' }), { code:'functions/failed-precondition' });
+  }
   const first = (await call(data)).data;
   assert.deepEqual((await call(data)).data, first);
+  if (narrow) assert.deepEqual((await call({statusRequestId:data.requestId})).data,{status:'committed',saleId:first.saleId,invoiceNo:first.invoiceNo});
   assert.equal((await db.doc('sales/' + first.saleId).get()).get('createdBy'), user.uid);
   assert.equal((await db.doc('inventoryBatches/fixture').get()).get('remainingQty'), 4);
   await profile.update({ status: 'inactive' });
   await assert.rejects(call(data), { code: 'functions/permission-denied' });
-  if (process.env.POS_UI === '1') await checkBrowser(first);
+  if (process.env.POS_UI === '1' && !narrow) await checkBrowser(first);
   console.log(
-    'PASS authenticated Firebase callable: anonymous request, missing profile, forged total, sale, replay, disabled profile',
+    'PASS authenticated Firebase callable '+endpoint+': anonymous request, missing profile, forged total, sale, replay, disabled profile',
   );
 } finally {
   server?.close();

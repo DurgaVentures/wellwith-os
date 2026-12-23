@@ -121,3 +121,35 @@ Remaining cutover gates: all representative UI channel/payment cases and any int
 ### 24 Dec release sequencing
 
 PR #309 has satisfied the composite-index gate. The safe next step is to land and validate the review-only implementation and tests without exporting the callable or changing the production POS path. Register only a separately reviewed, explicitly constrained checkout path after authorization, authenticated transport checks and verification of the existing runtime service identity. Start with the proven store walk-in cash path; retain legacy paths for all unverified cases. No production writes or rule changes are included in this review PR.
+
+## 24 Dec: narrowly staged server registration
+
+PR #302 landed the review-only implementation. The sequence index was
+verified READY via PR #309. The next backend-only stage registers
+`storeCashCheckout` under the existing runtime service identity and CORS
+configuration, but does not route production UI requests to it. The wrapper
+rejects all unverified workflows before invoking the tested core: other
+channels or payments, offline/CRM/customer/shipping metadata, old dates,
+piece sales, free items or price overrides. It permits only same-day,
+anonymous store cash packs at the current master price. The core still
+independently validates authenticated active staff, input, price, stock,
+sequence, tax and atomic receipts. The existing read-only, owner-bound
+receipt status operation is retained. No direct rules are modified.
+
+Local Functions TypeScript build passed. Isolated emulator tests passed
+31/31 (29 core and two narrow-scope tests covering unsupported writes,
+identity, concurrent retry, one invoice and stock deduction). The actual
+onCall HTTP wrapper on loopback with synthetic Auth/Firestore emulators
+passed signed-out, missing profile, wrong scope, forged input, sale,
+duplicate request, owner-bound status, and disabled profile; script exited
+zero before the CLI's unrelated local cleanup/config error. A separate
+Node 22 CI step exercises the registered endpoint through the real Functions
+emulator worker. Production activation remains gated by security review and
+verified deployment; the staff UI remains unchanged for this backend stage.
+
+A later, separate client cutover must route ONLY the proven subset, retain
+all legacy workflows for ineligible bills, and reconcile any pending receipt
+before permitting either writer to handle a different checkout. No fallback
+to a legacy writer after an uncertain server response. No production test
+sale, stock adjustment, security rule retirement or historical correction
+is included in this stage.
