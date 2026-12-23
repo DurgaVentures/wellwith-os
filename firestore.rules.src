@@ -2330,41 +2330,8 @@ service cloud.firestore {
     
 
 
-      // HR-only document access helpers are scoped here to avoid expanding every rules match.
-    function afterDocHrRecords(id) {
-      return getAfter(/databases/$(database)/documents/hrRecords/$(id)).data;
-    }
-    function beforeDocHrRecords(id) {
-      return get(/databases/$(database)/documents/hrRecords/$(id)).data;
-    }
-      function payrollRunBefore() {
-        return beforeDocHrRecords(request.resource.data.runId);
-      }
-      function payrollRunAfter() {
-        return afterDocHrRecords(request.resource.data.runId);
-      }
-      function payrollEntryBefore() {
-        return beforeDocHrRecords(request.resource.data.payrollEntryId);
-      }
-      function payrollEntryAfter() {
-        return afterDocHrRecords(request.resource.data.payrollEntryId);
-      }
-      function paymentReversalAfter() {
-        return afterDocHrRecords(request.resource.data.lastPaymentReversalId);
-      }
-      function salaryPaymentBefore() {
-        return beforeDocHrRecords(request.resource.data.paymentId);
-      }
-      function voidRecordAfter() {
-        return afterDocHrRecords(request.resource.data.lastVoidRecordId);
-      }
-
       function isCompanyHolidayDecisionKeysOnly() {
         return getChangedKeys().hasOnly(['status','decisionNote','decidedBy','decidedAt','updatedAt']);
-      }
-
-      function isPayrollPaymentReversalKeysOnly() {
-        return getChangedKeys().hasOnly(['paidAmount','balanceDue','paymentStatus','lastPaymentReversalId','updatedAt','updatedBy']);
       }
 
       function validAttendanceStatus(status) {
@@ -2448,117 +2415,6 @@ service cloud.firestore {
         && beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId == request.resource.data.employeeId
         && request.resource.data.keys().hasOnly(['recordType','staffUid','employeeId','employeeName','leaveType','startDate','endDate','days','reason','status','createdBy','createdAt']);
 
-      // STAFF SELF-SERVICE CORRECTION REQUEST — one request per employee/date.
-      function validSalaryPaymentCreate() {
-        return request.resource.data.recordType == 'salaryPayment'
-          && validSalaryPaymentEvidence();
-      }
-
-      function validSalaryPaymentEvidence() {
-        let entryBefore = payrollEntryBefore();
-        let runBefore = payrollRunBefore();
-        let entryAfter = payrollEntryAfter();
-        let runAfter = payrollRunAfter();
-        return request.resource.data.payrollEntryId is string
-            && request.resource.data.runId is string
-            && request.resource.data.runNo is string
-            && request.resource.data.month is string
-            && request.resource.data.employeeId is string
-            && request.resource.data.employeeCode is string
-            && request.resource.data.employeeName is string
-            && request.resource.data.amount is number
-            && request.resource.data.amount > 0
-            && request.resource.data.paymentDate is string
-            && request.resource.data.paymentMode in [
-              'Bank transfer',
-              'UPI',
-              'Cash',
-              'Cheque'
-            ]
-            && request.resource.data.reference is string
-            && (request.resource.data.paymentMode == 'Cash' || (request.resource.data.reference.size() > 0 && request.resource.data.reference.size() <= 120))
-            && request.resource.data.referenceNormalized.matches('^[A-Z0-9]*$')
-            && request.resource.data.referenceIndexId is string
-            && request.resource.data.notes is string
-            && ((request.resource.data.paymentMode == 'Cash' && request.resource.data.referenceIndexId == '') || (request.resource.data.paymentMode != 'Cash' && request.resource.data.referenceNormalized.size() > 0 && request.resource.data.referenceIndexId == request.resource.data.referenceNormalized && existsAfter(/databases/$(database)/documents/salaryPaymentReferences/$(request.resource.data.referenceIndexId)) && getAfter(/databases/$(database)/documents/salaryPaymentReferences/$(request.resource.data.referenceIndexId)).data.paymentId == recordId))
-            && (
-              request.resource.data.paymentMode == 'Cash'
-              || request.resource.data.reference.size() > 0
-            )
-            
-            
-            && entryBefore.recordType == 'payrollEntry'
-            && entryBefore.get('testMode', false) != true
-            && runBefore.recordType == 'payrollRun'
-            && runBefore.status == 'processed_unpaid'
-            && entryBefore.runId == request.resource.data.runId
-            && entryBefore.employeeId == request.resource.data.employeeId
-            
-            
-            && entryAfter.lastPaymentId == recordId
-            && runAfter.lastSalaryPaymentId == recordId
-            && closeTo(
-              request.resource.data.amount,
-              entryAfter.paidAmount
-              - entryBefore.get('paidAmount', 0)
-            )
-            && closeTo(
-              request.resource.data.amount,
-              runAfter.paidAmount
-              - runBefore.get('paidAmount', 0)
-            );
-      }
-
-      // Read each linked payroll document once per validation branch.
-      function validPayrollPaymentLink(paymentIdField, isEntry) {
-        let paymentId = request.resource.data.get(paymentIdField, '');
-        let payment = getAfter(/databases/$(database)/documents/hrRecords/$(paymentId));
-        return payment.data.recordType == 'salaryPayment'
-          && (isEntry
-            ? payment.data.payrollEntryId == recordId && payment.data.runId == resource.data.runId
-            : payment.data.runId == recordId)
-          && closeTo(
-            payment.data.amount,
-            request.resource.data.paidAmount - resource.data.get('paidAmount', 0)
-          );
-      }
-
-      function validPayrollPaymentReversalLink(isEntry) {
-        let reversal = paymentReversalAfter();
-        return reversal.recordType == 'salaryPaymentReversal'
-          && (isEntry ? reversal.payrollEntryId == recordId : reversal.runId == recordId)
-          && closeTo(
-            reversal.amount,
-            resource.data.get('paidAmount', 0) - request.resource.data.paidAmount
-          );
-      }
-
-      function validPayrollVoidCreate() {
-        return request.resource.data.recordType == 'payrollVoid'
-          && validPayrollVoidEvidence();
-      }
-
-      function validPayrollVoidEvidence() {
-        let run = payrollRunBefore();
-        return request.resource.data.status == 'voided'
-            && request.resource.data.runId is string
-            && request.resource.data.runNo is string
-            && request.resource.data.month is string
-            && validReason(request.resource.data.reason, 8, 500)
-            && request.resource.data.entryCount is number
-            && request.resource.data.entryCount > 0
-            && request.resource.data.totalGross is number
-            && request.resource.data.totalDeductions is number
-            && request.resource.data.totalNet is number
-            && recordId == 'payrollVoid_' + request.resource.data.runId
-            && run.recordType == 'payrollRun'
-            && run.status in ['pending_review', 'processed_unpaid']
-            && run.runNo == request.resource.data.runNo
-            && run.month == request.resource.data.month
-            && run.employeeCount == request.resource.data.entryCount
-            && run.get('paidAmount', 0) == 0;
-      }
-
       allow create: if isAllActiveStaff()
         && request.resource.data.recordType == 'attendanceCorrectionRequest'
         && isCreatedByCaller()
@@ -2576,7 +2432,8 @@ service cloud.firestore {
         && beforeDocStaffAttendanceProfiles(request.auth.uid).status == 'active'
         && beforeDocStaffAttendanceProfiles(request.auth.uid).employeeId == request.resource.data.employeeId;
 
-      // EMPLOYEE, ATTENDANCE, PAYROLL AND AUDIT CREATION
+      // EMPLOYEE, ATTENDANCE AND AUDIT CREATION
+      // Payroll run, entry, lock, void, salary payment and reversal writes are callable-only.
       allow create: if isOwnerOrHr()
         && isCreatedByCaller()
         && (
@@ -2637,52 +2494,6 @@ service cloud.firestore {
 
           ||
 
-          // PAYROLL MONTH LOCK — one active run per calendar month
-          (
-            request.resource.data.recordType == 'payrollMonthLock'
-            && recordId == 'payrollMonthLock_' + request.resource.data.month
-            && request.resource.data.month.matches('^[0-9]{4}-[0-9]{2}$')
-            && request.resource.data.runId is string
-            && request.resource.data.runNo is string
-            && isCreatedByCaller()
-                        && payrollRunAfter().recordType == 'payrollRun'
-            && payrollRunAfter().month == request.resource.data.month
-            && payrollRunAfter().employeeIds.hasAny([request.resource.data.employeeId])
-            && payrollRunAfter().runNo == request.resource.data.runNo
-          )
-
-          ||
-
-          // PAYROLL RUN
-          (
-            request.resource.data.recordType == 'payrollRun'
-            && request.resource.data.runNo is string
-            && request.resource.data.month is string
-            && request.resource.data.monthDays is number
-            && request.resource.data.employeeCount is number
-            && request.resource.data.employeeCount > 0
-            && request.resource.data.employeeIds is list
-            && request.resource.data.employeeIds.size() == request.resource.data.employeeCount
-            && request.resource.data.totalGross is number
-            && request.resource.data.totalDeductions is number
-            && request.resource.data.totalNet is number
-            && closeTo(
-              request.resource.data.totalNet,
-              request.resource.data.totalGross
-                - request.resource.data.totalDeductions
-            )
-            && request.resource.data.status == 'pending_review'
-            && request.resource.data.approvalStatus == 'pending_review'
-            && request.resource.data.attendanceReviewStatus == 'reviewed'
-            && request.resource.data.attendanceReviewedBy == request.auth.uid
-            && request.resource.data.attendanceReviewNote is string
-            && request.resource.data.attendanceReviewNote.size() <= 1000
-            && request.resource.data.attendanceExceptionCount is number
-            && request.resource.data.attendanceExceptionCount >= 0
-          )
-
-          ||
-
           // ATTENDANCE CORRECTION AUDIT — immutable before/after snapshot
           (
             request.resource.data.recordType == 'attendanceCorrection'
@@ -2702,73 +2513,6 @@ service cloud.firestore {
             && validReason(request.resource.data.reason, 8, 500)
           )
 
-          ||
-
-          // PAYROLL ENTRY
-          // PAYROLL ENTRY
-          (
-            request.resource.data.recordType == 'payrollEntry'
-            && request.resource.data.runId is string
-            && request.resource.data.month is string
-            && request.resource.data.employeeId is string
-            && request.resource.data.employeeCode is string
-            && request.resource.data.employeeName is string
-            && request.resource.data.monthDays is number
-            && request.resource.data.paidDays is number
-            && request.resource.data.payableGross is number
-            && request.resource.data.deductions is number
-            && request.resource.data.netPayable is number
-            && request.resource.data.paidDays >= 0
-            && request.resource.data.paidDays <= request.resource.data.monthDays
-            && request.resource.data.deductions >= 0
-            && closeTo(
-              request.resource.data.netPayable,
-              request.resource.data.payableGross
-                - request.resource.data.deductions
-            )
-            && request.resource.data.paymentStatus == 'unpaid'
-            && existsAfter(
-              /databases/$(database)/documents/hrRecords/$(request.resource.data.runId)
-            )
-            && payrollRunAfter().recordType == 'payrollRun'
-            && payrollRunAfter().month == request.resource.data.month
-          )
-
-          ||
-
-          // PAYROLL VOID AUDIT
-          validPayrollVoidCreate()
-
-          ||
-
-          // SALARY PAYMENT
-          validSalaryPaymentCreate()
-
-          ||
-
-          // SALARY PAYMENT REVERSAL — full reversal, immutable audit, one per payment
-          (
-            request.resource.data.recordType == 'salaryPaymentReversal'
-            && recordId == 'salaryPaymentReversal_' + request.resource.data.paymentId
-            && request.resource.data.paymentId is string
-            && request.resource.data.payrollEntryId is string
-            && request.resource.data.runId is string
-            && request.resource.data.amount is number
-            && request.resource.data.amount > 0
-            && validReason(request.resource.data.reason, 8, 500)
-            && request.resource.data.reversedBy == request.auth.uid
-            && isCreatedByCaller()
-            && exists(/databases/$(database)/documents/hrRecords/$(request.resource.data.paymentId))
-            && salaryPaymentBefore().recordType == 'salaryPayment'
-            && salaryPaymentBefore().payrollEntryId == request.resource.data.payrollEntryId
-            && salaryPaymentBefore().runId == request.resource.data.runId
-            && closeTo(request.resource.data.amount, salaryPaymentBefore().amount)
-            && !exists(/databases/$(database)/documents/hrRecords/$(recordId))
-                                    && payrollEntryAfter().lastPaymentReversalId == recordId
-            && payrollRunAfter().lastPaymentReversalId == recordId
-            && closeTo(request.resource.data.amount, payrollEntryBefore().get('paidAmount', 0) - payrollEntryAfter().paidAmount)
-            && closeTo(request.resource.data.amount, payrollRunBefore().get('paidAmount', 0) - payrollRunAfter().paidAmount)
-          )
         );
 
       // HR/Owner approval or rejection is a one-way decision with a required audit note.
@@ -2884,161 +2628,6 @@ service cloud.firestore {
           && isUpdatedByCaller()
         )
 
-        ||
-
-        // PAYROLL APPROVAL — explicit HR/Owner/Super Admin review before payment eligibility
-        (
-          resource.data.recordType == 'payrollRun'
-          && request.resource.data.recordType == 'payrollRun'
-          && resource.data.status == 'pending_review'
-          && resource.data.get('approvalStatus', 'pending_review') == 'pending_review'
-          && request.resource.data.status == 'processed_unpaid'
-          && request.resource.data.approvalStatus == 'approved'
-          && request.resource.data.approvedBy == request.auth.uid
-          && request.resource.data.approvedBy != resource.data.createdBy
-          && request.resource.data.approvalNote is string
-          && validReason(request.resource.data.approvalNote, 8, 500)
-          && resource.data.attendanceReviewStatus == 'reviewed'
-          && resource.data.attendanceReviewedBy is string
-          && !exists(/databases/$(database)/documents/hrRecords/$('payrollVoid_' + recordId ))
-          && getChangedKeys().hasOnly(['status','approvalStatus','approvedBy','approvedAt','approvalNote','updatedBy','updatedAt'])
-          && isUpdatedByCaller()
-        )
-
-        ||
-
-        // PAYROLL MONTH LOCK VOID MARKER — written atomically with the void audit
-        (
-          resource.data.recordType == 'payrollMonthLock'
-          && request.resource.data.recordType == 'payrollMonthLock'
-          && getChangedKeys().hasOnly(['lastVoidRecordId','updatedAt','updatedBy'])
-          && request.resource.data.lastVoidRecordId is string
-          && request.resource.data.lastVoidRecordId == 'payrollVoid_' + resource.data.runId
-          && isUpdatedByCaller()
-                    && voidRecordAfter().recordType == 'payrollVoid'
-          && voidRecordAfter().runId == resource.data.runId
-        )
-
-        ||
-
-        // PAYROLL MONTH LOCK REASSIGNMENT — only after the previous run is voided
-        (
-          resource.data.recordType == 'payrollMonthLock'
-          && request.resource.data.recordType == 'payrollMonthLock'
-          && getChangedKeys().hasOnly(['runId','runNo','lastVoidRecordId','updatedAt','updatedBy'])
-          && request.resource.data.runId is string
-          && request.resource.data.runNo is string
-          && request.resource.data.lastVoidRecordId == ''
-          && isUpdatedByCaller()
-          && exists(/databases/$(database)/documents/hrRecords/$(resource.data.runId))
-          && resource.data.get('lastVoidRecordId', '') == 'payrollVoid_' + resource.data.runId
-          && exists(/databases/$(database)/documents/hrRecords/$(resource.data.lastVoidRecordId))
-          && beforeDocHrRecords(resource.data.lastVoidRecordId).recordType == 'payrollVoid'
-          && beforeDocHrRecords(resource.data.lastVoidRecordId).runId == resource.data.runId
-                    && payrollRunAfter().recordType == 'payrollRun'
-          && payrollRunAfter().month == resource.data.month
-          && payrollRunAfter().runNo == request.resource.data.runNo
-        )
-
-        ||
-
-        // PAYROLL ENTRY PAYMENT UPDATE
-        (
-          resource.data.recordType == 'payrollEntry'
-          && request.resource.data.recordType == 'payrollEntry'
-          && getChangedKeys()
-            .hasOnly([
-              'paidAmount',
-              'balanceDue',
-              'paymentStatus',
-              'lastPaymentId',
-              'updatedAt',
-              'updatedBy'
-            ])
-          && request.resource.data.paidAmount is number
-          && request.resource.data.paidAmount > resource.data.get('paidAmount', 0)
-          && request.resource.data.paidAmount <= resource.data.netPayable
-          && request.resource.data.balanceDue is number
-          && closeTo(
-            request.resource.data.balanceDue,
-            resource.data.netPayable - request.resource.data.paidAmount
-          )
-          && request.resource.data.paymentStatus in ['partial', 'paid']
-          && request.resource.data.lastPaymentId is string
-          && isUpdatedByCaller()
-          && existsAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastPaymentId)
-          )
-          && validPayrollPaymentLink('lastPaymentId', true)
-        )
-
-        ||
-
-        // PAYROLL ENTRY PAYMENT REVERSAL
-        (
-          resource.data.recordType == 'payrollEntry'
-          && request.resource.data.recordType == 'payrollEntry'
-          && isPayrollPaymentReversalKeysOnly()
-          && request.resource.data.paidAmount is number
-          && request.resource.data.paidAmount >= 0
-          && request.resource.data.paidAmount < resource.data.get('paidAmount', 0)
-          && request.resource.data.balanceDue is number
-          && closeTo(request.resource.data.balanceDue, resource.data.netPayable - request.resource.data.paidAmount)
-          && request.resource.data.paymentStatus in ['unpaid','partial','paid']
-          && request.resource.data.lastPaymentReversalId is string
-          && isUpdatedByCaller()
-                    && validPayrollPaymentReversalLink(true)
-        )
-
-        ||
-
-        // PAYROLL RUN PAYMENT TOTALS
-        (
-          resource.data.recordType == 'payrollRun'
-          && request.resource.data.recordType == 'payrollRun'
-          && getChangedKeys()
-            .hasOnly([
-              'paidAmount',
-              'balanceDue',
-              'paymentStatus',
-              'lastSalaryPaymentId',
-              'updatedAt',
-              'updatedBy'
-            ])
-          && request.resource.data.paidAmount is number
-          && request.resource.data.paidAmount > resource.data.get('paidAmount', 0)
-          && request.resource.data.paidAmount <= resource.data.totalNet
-          && request.resource.data.balanceDue is number
-          && closeTo(
-            request.resource.data.balanceDue,
-            resource.data.totalNet - request.resource.data.paidAmount
-          )
-          && request.resource.data.paymentStatus in ['partial', 'paid']
-          && request.resource.data.lastSalaryPaymentId is string
-          && isUpdatedByCaller()
-          && existsAfter(
-            /databases/$(database)/documents/hrRecords/$(request.resource.data.lastSalaryPaymentId)
-          )
-          && validPayrollPaymentLink('lastSalaryPaymentId', false)
-        )
-
-        ||
-
-        // PAYROLL RUN PAYMENT REVERSAL
-        (
-          resource.data.recordType == 'payrollRun'
-          && request.resource.data.recordType == 'payrollRun'
-          && isPayrollPaymentReversalKeysOnly()
-          && request.resource.data.paidAmount is number
-          && request.resource.data.paidAmount >= 0
-          && request.resource.data.paidAmount < resource.data.get('paidAmount', 0)
-          && request.resource.data.balanceDue is number
-          && closeTo(request.resource.data.balanceDue, resource.data.totalNet - request.resource.data.paidAmount)
-          && request.resource.data.paymentStatus in ['unpaid','partial','paid']
-          && request.resource.data.lastPaymentReversalId is string
-          && isUpdatedByCaller()
-                    && validPayrollPaymentReversalLink(false)
-        )
       );
 
       allow delete: if isOwnerOrHr() && resource.data.recordType == 'companyHoliday';
@@ -3063,21 +2652,8 @@ service cloud.firestore {
     // SALARY PAYMENT REFERENCE INDEX
     // ==========================================
     match /salaryPaymentReferences/{referenceId} {
-      function salaryPaymentAfter(paymentId) {
-        return getAfter(/databases/$(database)/documents/hrRecords/$(paymentId)).data;
-      }
-
+      // New reference records are written only by managePayrollRecords.
       allow read: if isOwnerOrHr();
-      allow create: if isOwnerOrHr()
-        && request.resource.data.recordType == 'salaryPaymentReference'
-        && request.resource.data.referenceNormalized.matches('^[A-Z0-9]+$')
-        && referenceId == request.resource.data.referenceNormalized
-        && request.resource.data.paymentId is string
-        && isCreatedByCaller()
-                && salaryPaymentAfter(request.resource.data.paymentId).recordType == 'salaryPayment'
-        && salaryPaymentAfter(request.resource.data.paymentId).referenceIndexId == referenceId
-        && salaryPaymentAfter(request.resource.data.paymentId).referenceNormalized == request.resource.data.referenceNormalized;
-
     }
 
     // ==========================================
