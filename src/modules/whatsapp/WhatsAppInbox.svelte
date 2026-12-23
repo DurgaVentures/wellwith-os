@@ -209,13 +209,13 @@
   }
   function windowRemaining(item: Conversation | null) {
     if (!item) return 0;
-    let stamp = timestampMillis(item.lastInboundAt);
-    if (!stamp) {
-      const threadInbound = selected?.id === item.id
-        ? messages.filter(message => message.direction === 'inbound').reduce((latest, message) => Math.max(latest, timestampMillis(message.messageAt)), 0)
-        : 0;
-      stamp = threadInbound || (item.lastMessageDirection === 'inbound' ? timestampMillis(item.lastMessageAt) : 0);
-    }
+    const storedInbound = timestampMillis(item.lastInboundAt);
+    const threadInbound = selected?.id === item.id
+      ? messages.filter(message => message.direction === 'inbound').reduce((latest, message) => Math.max(latest, timestampMillis(message.messageAt)), 0)
+      : 0;
+    const lastMessageInbound = item.lastMessageDirection === 'inbound' ? timestampMillis(item.lastMessageAt) : 0;
+    // Use the newest inbound timestamp from every available source, never the first message.
+    const stamp = Math.max(storedInbound, threadInbound, lastMessageInbound);
     return stamp > 0 ? Math.max(0, stamp + 24 * 60 * 60 * 1000 - Date.now()) : 0;
   }
   function relativeTime(value: string) {
