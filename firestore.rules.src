@@ -39,6 +39,9 @@ service cloud.firestore {
     function isManagementTeam() { return hasAnyRole(['manager', 'owner', 'super_admin']); }
     function isAccounts() { return hasAnyRole(['accounts']); }
 
+    // Shared authorization predicate for the WhatsApp live inbox and message thread.
+    function isWhatsAppStaff() { return hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']); }
+
     // Compute the changed-field set through one shared helper.
     function getChangedKeys() {
       return request.resource.data.diff(resource.data).affectedKeys();
@@ -4009,17 +4012,10 @@ service cloud.firestore {
     // Writes remain exclusively through trusted callable Functions.
     // ==========================================
     match /whatsappConversations/{conversationId} {
-      allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']);
-      allow write: if false;
+      allow read: if isWhatsAppStaff();
 
       match /messages/{messageId} {
-        allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']);
-        allow write: if false;
-      }
-
-      match /internalNotes/{noteId} {
-        allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']);
-        allow write: if false;
+        allow read: if isWhatsAppStaff();
       }
     }
 
