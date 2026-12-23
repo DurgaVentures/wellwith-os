@@ -178,7 +178,7 @@ Release order: (1) land and verify the Functions backend, leaving the current st
 
 24 Dec update: #303 backend deployment and #308 callable UI rollout were verified; #309 targeted POS composite index READY. #311 proposes retiring obsolete payroll client writes after security review. No POS callable is exported yet.
 
-## 24 Dec 2026 04:36 IST — verified manual migration checkpoint
+## 24 Dec 2026 05:18 IST — verified manual migration checkpoint
 
 This checkpoint supersedes the early status statements above. It records source and deployment evidence without claiming live user acceptance or removal of the corresponding rules. All new mutations were tested with synthetic records, not production customer, stock or payment records.
 
@@ -189,12 +189,14 @@ This checkpoint supersedes the early status statements above. It records source 
 | Announcements | #332 `manageAnnouncements` | #333 | Function create 51452169865, UI Hosting 51453256429 and Pages 51453256449 successful; publish/edit/self-ack migrated, legacy deletion retained |
 | Dispatch communication preparation and CRM daily targets | #334 `recordDispatchCommunication`, `saveCrmDailyTarget` | #335 | Function create 51454664913, UI Hosting 51455727014 and Pages 51455726880 successful; both source files mixed, remaining writes retained |
 | Exhibition Performance daily target | #336 `saveExhibitionDailyTarget` | #337 | Function create 51456963736, UI Hosting 51458044582 and Pages 51458044761 successful; sole direct write migrated; outside the original 34-file register |
-| Post-sale CRM call history and exhibition metadata create/import | #338 `recordPostSaleCall`, `createExhibitionEvent` | #339 | Function create 51459140085, Hosting 51459140186 and Pages 51459139935 successful; UI checks all passed and merged; actual #339 UI deployment still to verify at checkpoint |
+| Post-sale CRM call history and exhibition metadata create/import | #338 `recordPostSaleCall`, `createExhibitionEvent` | #339 | Function create 51459140085, UI Hosting 51460280886 and Pages 51460280822 successful; PostSaleTasks fully callable outside original register, ExhibitionDesk mixed |
+| Private CRM manual history, product category creation and product visibility | #340 `appendCrmLeadRecord`, `createProductCategory`, `setProductStatus` | #341 | Function create 51461342077, UI Hosting 51462714083 and Pages 51462714178 successful; CRM, ProductCategoryMaster, ProductMaster mixed; other writes unchanged |
+| CRM call activity and follow-up summary | #342 `recordCrmLeadCall` | #343 | Function create 51464418220, UI Hosting 51466213047 and Pages 51466212954 successful; seven emulator tests and mobile retry fixture, CRM remains mixed |
 
 The scoped POS cash checkout callable and client release were completed earlier in #313/#316. This is a partial POS migration, not a claim that all checkout paths now use the server. Financial, stock, security/auth and destructive operation changes remain separately gated.
 
-Original register measurement: 34 unique source files, 9 callable-only (26.5%), 7 mixed (20.6%), 18 direct-only (52.9%) after verified #337 deployment. ExhibitionPerformance and nested PostSaleTasks are outside this register; do not add them to the numerator without changing the denominator. When #339 UI deployment is verified, ExhibitionDesk becomes mixed (9 / 8 / 17). This is a source-file classification, not a project completion percentage, work-hour estimate, or guarantee of end-to-end production acceptance.
+Original register measurement: 34 unique source files, 9 callable-only (26.5%), 10 mixed (29.4%), 15 direct-only (44.1%) after verified #343 deployment. ExhibitionPerformance and nested PostSaleTasks are outside this register; do not add them to the numerator without changing the denominator. This is a source-file classification, not a project completion percentage, work-hour estimate, or guarantee of end-to-end production acceptance.
 
 Main generated firestore.rules at #337 is 127243 bytes (124.26 KiB); readable firestore.rules.src is 175943 bytes. These are source artifact sizes, not the compiled Firebase rules size. The actual rules release through #315 succeeded; no new rule cleanup was performed here. Do not weaken rules, remove active write paths, delete data or release security-sensitive changes without specific authorization and verification.
 
-Held financial/stock/security-sensitive drafts: #318, #325, #328, #329, #330, #331. Verify exact current head and integration before any explicitly authorized release. No real customer messages, payments, production data edits or backfill were used for testing.
+Held financial/stock/security-sensitive drafts: #318, #325, #328, #329, #330, #331. Verify exact current head and integration before any explicitly authorized release. No real customer messages, payments, production data edits or backfill were used for testing. Additional tested, unregistered source/client drafts are held for specific approval: expense review, invoice company identity, default CRM lead routing, cashier drawer open/close/petty cash, manual purchase invoice, metadata correction, and atomic whole-GRN goods receipt. These are **not** production releases or counted toward the migration result. Whole-GRN all-or-nothing behavior is an intentional proposal requiring review because the legacy UI can partially commit lines.
