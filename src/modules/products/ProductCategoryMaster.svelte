@@ -2,7 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
 
   type Category = { id: string; name: string; productCount: number };
   let categories = $state<Category[]>([]);
@@ -35,7 +36,7 @@
   function reset() { name=''; editingId=null; error=''; }
   function edit(c:Category) { editingId=c.id; name=c.name; error=''; notice=''; }
   async function save() {
-    if (!db || !auth?.currentUser || !authorized) return;
+    if (!db || !functions || !auth?.currentUser || !authorized || saving) return;
     const clean=name.trim();
     if (!clean) { error='Enter a category name.'; return; }
     if (categories.some(c=>c.name.toLowerCase()===clean.toLowerCase()&&c.id!==editingId)) { error='A category with this name already exists.'; return; }
@@ -57,8 +58,9 @@
         if (editingId!==newId) { const oldRef=doc(db,'productCategories',editingId); const oldSnap=await getDoc(oldRef); if(oldSnap.exists()) await deleteDoc(oldRef); }
         notice=`Category renamed to ${clean}. ${matches.length} product(s) updated.`;
       } else {
-        await setDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),createdAt:serverTimestamp(),createdBy:actorUid});
-        notice='Category added.';
+        const result=await httpsCallable<{name:string},{id:string;created:boolean}>(functions,'createProductCategory')({name:clean});
+        if(!result.data.id)throw new Error('Category creation could not be confirmed.');
+        notice=result.data.created?'Category added.':'Category already exists; no duplicate was created.';
       }
       reset(); await load();
     } catch(e) { error=e instanceof Error?e.message:'Could not save category.'; }

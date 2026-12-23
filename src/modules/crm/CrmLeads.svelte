@@ -131,6 +131,12 @@
   const HISTORY_PAGE_SIZE = 50;
   type InternalNote = { id:string; text:string; createdBy:string; createdByName:string; createdAt:unknown };
   let notesLead = $state<Lead | null>(null);
+  type LeadRecordPayload={kind:'note'|'communication';leadId:string;requestId:string;text:string;eventType?:'prepared'|'sent_manual'|'customer_replied'};
+  const pendingLeadRecords=new Map<string,{uid:string;payload:LeadRecordPayload}>();
+  let noteRetryPending=$state(false),communicationRetryType=$state<LeadRecordPayload['eventType']|null>(null);
+  const leadRecordKey=(kind:string,leadId:string)=>kind+':'+leadId;
+  function pendingRecord(kind:string,leadId:string){const key=leadRecordKey(kind,leadId),record=pendingLeadRecords.get(key);if(record&&record.uid!==uid){pendingLeadRecords.delete(key);return undefined;}return record;}
+  const definitiveRecordError=(e:unknown)=>/invalid-argument|permission-denied|unauthenticated/.test(String((e as {code?:string})?.code??''));
   let internalNotes = $state<InternalNote[]>([]);
   let internalNoteText = $state('');
   type DuplicateGroup = { key:string; signal:string; matchType:'mobile'|'email'|'name_pin'; leads:Lead[] };
@@ -1046,6 +1052,7 @@
   }
   async function openWhatsApp(lead:Lead) {
     whatsappLead=lead; whatsappMessage=''; whatsappLogs=[]; whatsappLoading=true; error='';
+    const pending=pendingRecord('communication',lead.id);communicationRetryType=pending?.payload.eventType??null;if(pending)whatsappMessage=pending.payload.text;
     try {
       const snap=await getDocs(query(collection(db!,'leads',lead.id,'communications'),orderBy('createdAt','desc'),limit(50)));
       whatsappLogs=snap.docs.map(d=>({id:d.id,eventType:String(d.data().eventType??''),message:String(d.data().message??''),createdByName:String(d.data().createdByName??''),createdBy:String(d.data().createdBy??''),createdAt:d.data().createdAt}));
@@ -1053,16 +1060,22 @@
     finally { whatsappLoading=false; }
   }
   async function recordWhatsAppEvent(eventType:'prepared'|'sent_manual'|'customer_replied') {
-    if (!db || !whatsappLead || !whatsappMessage.trim() || whatsappSaving) return;
-    whatsappSaving=true; error='';
+    if(!functions||!whatsappLead||!uid||whatsappSaving)return;
+    const leadId=whatsappLead.id,operator=uid,text=whatsappMessage.trim(),key=leadRecordKey('communication',leadId);
+    if(text.length<2||text.length>2000){error='Enter a WhatsApp record of 2–2,000 characters.';return;}
+    const prior=pendingRecord('communication',leadId);
+    if(prior&&(prior.payload.eventType!==eventType||prior.payload.text!==text)){error='Retry the previous unchanged record before recording a different outcome.';return;}
+    const payload=prior?.payload??{kind:'communication' as const,leadId,requestId:crypto.randomUUID(),text,eventType};
+    pendingLeadRecords.set(key,{uid:operator,payload});communicationRetryType=eventType;whatsappSaving=true;error='';
     try {
-      const lead=whatsappLead;
-      await addDoc(collection(db!,'leads',lead.id,'communications'),{channel:'whatsapp',eventType,message:whatsappMessage.trim(),createdBy:uid,createdByName:userName,createdAt:serverTimestamp()});
-      const snap=await getDocs(query(collection(db!,'leads',lead.id,'communications'),orderBy('createdAt','desc'),limit(50)));
-      whatsappLogs=snap.docs.map(d=>({id:d.id,eventType:String(d.data().eventType??''),message:String(d.data().message??''),createdByName:String(d.data().createdByName??''),createdBy:String(d.data().createdBy??''),createdAt:d.data().createdAt}));
+      const result=await httpsCallable<LeadRecordPayload,{id:string;createdByName:string}>(functions,'appendCrmLeadRecord')(payload);
+      if(!result.data.id)throw new Error('Communication record not confirmed.');
+      pendingLeadRecords.delete(key);if(uid!==operator||whatsappLead?.id!==leadId)return;
+      communicationRetryType=null;
+      if(!whatsappLogs.some(item=>item.id===result.data.id))whatsappLogs=[{id:result.data.id,eventType,message:text,createdBy:operator,createdByName:result.data.createdByName,createdAt:new Date()},...whatsappLogs].slice(0,50);
       success=eventType==='prepared'?'WhatsApp message prepared. Delivery is not confirmed.':eventType==='sent_manual'?'Manual send recorded. This is not an API delivery receipt.':'Customer reply recorded manually.';
-    } catch(e) { error=firebaseErrorMessage(e,'Unable to save WhatsApp communication record.'); }
-    finally { whatsappSaving=false; }
+    }catch(e){if(!prior&&definitiveRecordError(e)){pendingLeadRecords.delete(key);communicationRetryType=null;}error=firebaseErrorMessage(e,'Unable to save WhatsApp communication record.');}
+    finally{whatsappSaving=false;}
   }
   function launchWhatsAppChat() {
     if (!whatsappLead || !whatsappMessage.trim()) return;
@@ -1127,6 +1140,7 @@
   async function openInternalNotes(lead: Lead) {
     if (!db) return;
     notesLead=lead; internalNotes=[]; internalNoteText=''; notesLoading=true; notesHasMore=false; notesCursor=null; error='';
+    const pending=pendingRecord('note',lead.id);noteRetryPending=Boolean(pending);if(pending)internalNoteText=pending.payload.text;
     try {
       const snap=await getDocs(query(collection(db,'leads',lead.id,'internalNotes'),orderBy('createdAt','desc'),limit(NOTES_PAGE_SIZE)));
       internalNotes=snap.docs.map(d=>({id:d.id,text:String(d.data().text??''),createdBy:String(d.data().createdBy??''),createdByName:String(d.data().createdByName??''),createdAt:d.data().createdAt}));
@@ -1186,17 +1200,22 @@ Reason: ${reason}`;
   }
 
   async function saveInternalNote() {
-    if (!db || !notesLead || !uid || savingInternalNote) return;
-    const text=internalNoteText.trim();
-    if (text.length < 2) { error='Enter an internal note of at least 2 characters.'; return; }
-    if (text.length > 1500) { error='Internal notes are limited to 1,500 characters.'; return; }
-    savingInternalNote=true; error='';
+    if(!functions||!notesLead||!uid||savingInternalNote)return;
+    const leadId=notesLead.id,operator=uid,text=internalNoteText.trim(),key=leadRecordKey('note',leadId);
+    if(text.length<2){error='Enter an internal note of at least 2 characters.';return;}
+    if(text.length>1500){error='Internal notes are limited to 1,500 characters.';return;}
+    const prior=pendingRecord('note',leadId);
+    if(prior&&prior.payload.text!==text){error='Retry the previous unchanged note before adding a different note.';return;}
+    const payload=prior?.payload??{kind:'note' as const,leadId,requestId:crypto.randomUUID(),text};
+    pendingLeadRecords.set(key,{uid:operator,payload});noteRetryPending=true;savingInternalNote=true;error='';
     try {
-      const ref=await addDoc(collection(db,'leads',notesLead.id,'internalNotes'),{text,createdBy:uid,createdByName:userName,createdAt:serverTimestamp()});
-      internalNotes=[{id:ref.id,text,createdBy:uid,createdByName:userName,createdAt:new Date()},...internalNotes];
-      internalNoteText=''; success='Internal note added.';
-    } catch(e) { error=e instanceof Error?e.message:'Unable to save internal note.'; }
-    finally { savingInternalNote=false; }
+      const result=await httpsCallable<LeadRecordPayload,{id:string;createdByName:string}>(functions,'appendCrmLeadRecord')(payload);
+      if(!result.data.id)throw new Error('Note save not confirmed.');
+      pendingLeadRecords.delete(key);if(uid!==operator||notesLead?.id!==leadId)return;
+      if(!internalNotes.some(item=>item.id===result.data.id))internalNotes=[{id:result.data.id,text,createdBy:operator,createdByName:result.data.createdByName,createdAt:new Date()},...internalNotes];
+      noteRetryPending=false;internalNoteText='';success='Internal note added.';
+    }catch(e){if(!prior&&definitiveRecordError(e)){pendingLeadRecords.delete(key);noteRetryPending=false;}error=e instanceof Error?e.message:'Unable to save internal note.';}
+    finally{savingInternalNote=false;}
   }
 
   function formatTimestamp(value: unknown): string {
@@ -2219,8 +2238,9 @@ Reason: ${reason}`;
   <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingInternalNote)notesLead=null;}}>
     <div class="modal panel history-modal" role="dialog" aria-modal="true" aria-labelledby="internal-notes-title">
       <div class="modal-head"><div><p class="eyebrow">PRIVATE STAFF COMMUNICATION</p><h2 id="internal-notes-title">Internal Notes · {notesLead.name}</h2><p class="form-intro">Visible only to CRM managers and the telecaller currently assigned to this lead. Notes are permanent and cannot be edited or deleted.</p></div><button class="icon-button" onclick={()=>notesLead=null} aria-label="Close" disabled={savingInternalNote}>×</button></div>
-      <div class="call-form-grid"><label class="wide">Add a staff note <em>Internal only</em><textarea bind:value={internalNoteText} rows="3" maxlength="1500" placeholder="Record an objection, product preference, handover detail or next action…"></textarea></label></div>
-      <div class="modal-foot"><span class="muted">{internalNoteText.length}/1500 characters</span><button class="primary" onclick={saveInternalNote} disabled={savingInternalNote || internalNoteText.trim().length<2}>{savingInternalNote?'Saving…':'Add note'}</button></div>
+      {#if noteRetryPending}<p class="muted">Previous save unconfirmed. Retry unchanged to prevent duplicate notes.</p>{/if}
+      <div class="call-form-grid"><label class="wide">Add a staff note <em>Internal only</em><textarea bind:value={internalNoteText} disabled={savingInternalNote||noteRetryPending} rows="3" maxlength="1500" placeholder="Record an objection, product preference, handover detail or next action…"></textarea></label></div>
+      <div class="modal-foot"><span class="muted">{internalNoteText.length}/1500 characters</span><button class="primary" onclick={saveInternalNote} disabled={savingInternalNote || internalNoteText.trim().length<2}>{savingInternalNote?'Saving…':noteRetryPending?'Retry unchanged note':'Add note'}</button></div>
       {#if notesLoading && !internalNotes.length}<div class="empty">Loading internal notes…</div>{:else if !internalNotes.length}<div class="empty">No internal notes for this lead yet.</div>{:else}<div class="history-list">{#each internalNotes as note (note.id)}<article class="history-item"><div class="history-top"><strong>{note.createdByName || note.createdBy || 'Staff member'}</strong><time>{formatTimestamp(note.createdAt)}</time></div><p>{note.text}</p></article>{/each}</div>{/if}
       <div class="modal-foot"><span class="muted">Showing {internalNotes.length} notes{notesHasMore ? ' · more available' : ' · all notes loaded'}.</span>{#if notesHasMore}<button class="secondary" onclick={loadMoreInternalNotes} disabled={notesLoading}>{notesLoading?'Loading…':'Load more'}</button>{/if}<button class="secondary" onclick={()=>notesLead=null}>Close</button></div>
     </div>
@@ -2231,9 +2251,10 @@ Reason: ${reason}`;
   <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !whatsappSaving)whatsappLead=null;}}>
     <div class="modal panel history-modal" role="dialog" aria-modal="true" aria-labelledby="whatsapp-title">
       <div class="modal-head"><div><p class="eyebrow">CUSTOMER COMMUNICATION · WHATSAPP</p><h2 id="whatsapp-title">WhatsApp · {whatsappLead.name}</h2><p class="form-intro">Prepare a message, open WhatsApp, then record the outcome manually. CRM does not verify delivery or read status.</p></div><button class="icon-button" onclick={()=>whatsappLead=null} aria-label="Close">×</button></div>
-      <div class="call-form-grid"><label>Message template<select onchange={(e)=>{const value=(e.currentTarget as HTMLSelectElement).value; const item=whatsappTemplates.find(t=>t.label===value); if(item)applyWhatsAppTemplate(item.text);}}><option value="">Choose a template…</option>{#each whatsappTemplates as item}<option value={item.label}>{item.label}</option>{/each}</select></label><label>Customer mobile<input value={whatsappLead.mobile} readonly/></label><label class="wide">Message<textarea bind:value={whatsappMessage} rows="5" maxlength="2000" placeholder="Write your WhatsApp message…"></textarea></label></div>
-      <div class="modal-foot"><button class="secondary" onclick={()=>recordWhatsAppEvent('prepared')} disabled={whatsappSaving || whatsappMessage.trim().length<2}>Log as prepared</button><button class="primary" onclick={()=>{launchWhatsAppChat();}} disabled={!whatsappMessage.trim()}>Open WhatsApp</button></div>
-      <div class="modal-foot"><span class="muted">After sending, record it manually. These are staff-entered events, not WhatsApp API receipts.</span><button class="secondary" onclick={()=>recordWhatsAppEvent('sent_manual')} disabled={whatsappSaving || whatsappMessage.trim().length<2}>Record sent</button><button class="secondary" onclick={()=>recordWhatsAppEvent('customer_replied')} disabled={whatsappSaving || whatsappMessage.trim().length<2}>Record reply</button></div>
+      {#if communicationRetryType}<p class="muted">Previous record unconfirmed. Retry the same outcome to prevent duplicates.</p>{/if}
+      <div class="call-form-grid"><label>Message template<select disabled={whatsappSaving||!!communicationRetryType} onchange={(e)=>{const value=(e.currentTarget as HTMLSelectElement).value; const item=whatsappTemplates.find(t=>t.label===value); if(item)applyWhatsAppTemplate(item.text);}}><option value="">Choose a template…</option>{#each whatsappTemplates as item}<option value={item.label}>{item.label}</option>{/each}</select></label><label>Customer mobile<input value={whatsappLead.mobile} readonly/></label><label class="wide">Message<textarea bind:value={whatsappMessage} disabled={whatsappSaving||!!communicationRetryType} rows="5" maxlength="2000" placeholder="Write your WhatsApp message…"></textarea></label></div>
+      <div class="modal-foot"><button class="secondary" onclick={()=>recordWhatsAppEvent('prepared')} disabled={whatsappSaving || whatsappMessage.trim().length<2 || (!!communicationRetryType&&communicationRetryType!=='prepared')}>{communicationRetryType==='prepared'?'Retry previous record':'Log as prepared'}</button><button class="primary" onclick={()=>{launchWhatsAppChat();}} disabled={!whatsappMessage.trim()}>Open WhatsApp</button></div>
+      <div class="modal-foot"><span class="muted">After sending, record it manually. These are staff-entered events, not WhatsApp API receipts.</span><button class="secondary" onclick={()=>recordWhatsAppEvent('sent_manual')} disabled={whatsappSaving || whatsappMessage.trim().length<2 || (!!communicationRetryType&&communicationRetryType!=='sent_manual')}>{communicationRetryType==='sent_manual'?'Retry previous record':'Record sent'}</button><button class="secondary" onclick={()=>recordWhatsAppEvent('customer_replied')} disabled={whatsappSaving || whatsappMessage.trim().length<2 || (!!communicationRetryType&&communicationRetryType!=='customer_replied')}>{communicationRetryType==='customer_replied'?'Retry previous record':'Record reply'}</button></div>
       <h3 class="history-section-title">Communication history</h3>
       {#if whatsappLoading}<div class="empty">Loading communication history…</div>{:else if !whatsappLogs.length}<div class="empty">No WhatsApp events recorded for this lead.</div>{:else}<div class="history-list">{#each whatsappLogs as item (item.id)}<article class="history-item"><div class="history-top"><strong>{item.eventType.replaceAll('_',' ').toUpperCase()}</strong><time>{formatTimestamp(item.createdAt)}</time></div><p>{item.message}</p><footer>Recorded by {item.createdByName || item.createdBy || 'Staff member'}</footer></article>{/each}</div>{/if}
       <div class="modal-foot"><button class="secondary" onclick={()=>whatsappLead=null}>Close</button></div>
