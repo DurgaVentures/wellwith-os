@@ -1,7 +1,8 @@
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, query, where, setDoc, addDoc, updateDoc, serverTimestamp, orderBy, limit } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { canAccessModule } from '../../permissions/rbac';
 
   type Product = { id: string; name: string; sku: string; unit: string; status: string };
@@ -23,6 +24,10 @@
   let loading = $state(true);
   let saving = $state(false);
   let eventSaving = $state(false);
+  type EventDetails={eventName:string;venue:string;city:string;state:string;pincode:string;startDate:string;endDate:string};
+  type EventRequest={action:'create'|'import';event:EventDetails;requestId:string};
+  let pendingEvent=$state<{uid:string;request:EventRequest}|null>(null);
+  let eventLocked=$derived(Boolean(pendingEvent));
   let authorized = $state(false);
   let error = $state('');
   let notice = $state('');
@@ -58,6 +63,7 @@
 
   async function load() {
     loading = true; error = '';
+    if(pendingEvent&&pendingEvent.uid!==auth?.currentUser?.uid)pendingEvent=null;
     if (!db || !auth?.currentUser) { authorized = false; loading = false; error = 'Sign in with an active WELLWITH OS account to use Exhibition Desk.'; return; }
     try {
       const profile = await getDoc(doc(db!, 'users', auth!.currentUser!.uid));
@@ -98,49 +104,53 @@
     finally { loading = false; }
   }
 
-  async function createExhibition() {
-    error = ''; notice = '';
-    if (!db || !auth?.currentUser || !canManageExhibitions || eventSaving) return;
-    const eventName = eventForm.eventName.trim();
-    if (!eventName || !eventForm.venue.trim() || !eventForm.city.trim() || !eventForm.startDate || !eventForm.endDate) { error = 'Complete exhibition name, venue, city and dates before saving.'; return; }
-    if (eventForm.endDate < eventForm.startDate) { error = 'Exhibition end date cannot be before its start date.'; return; }
-    if (eventForm.pincode && !/^\d{6}$/.test(eventForm.pincode)) { error = 'Exhibition PIN code must contain six digits.'; return; }
-    eventSaving = true;
-    try {
-      const ref = doc(collection(db!, 'exhibitionEvents')); const now = serverTimestamp();
-      await setDoc(ref, { eventName, venue: eventForm.venue.trim(), city: eventForm.city.trim(), state: eventForm.state.trim(), pincode: eventForm.pincode.trim(), startDate: eventForm.startDate, endDate: eventForm.endDate, status: 'active', createdAt: now, createdBy: auth!.currentUser!.uid, updatedAt: now, updatedBy: auth!.currentUser!.uid });
-      eventForm = { eventName: '', venue: '', city: '', state: 'Karnataka', pincode: '', startDate: '', endDate: '' };
-      await load(); selectedEventId = ref.id; notice = 'Exhibition created and activated. Staff can now capture visitors without entering event details.';
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to create exhibition.'; }
-    finally { eventSaving = false; }
+  function eventDetails(v:EventDetails):EventDetails {
+    return {eventName:v.eventName.trim(),venue:v.venue.trim(),city:v.city.trim(),state:v.state.trim(),pincode:v.pincode.trim(),startDate:v.startDate,endDate:v.endDate};
   }
-
-  async function importCurrentPosExhibition() {
-    error = ''; notice = '';
-    if (!db || !auth?.currentUser || !canManageExhibitions || eventSaving) return;
-    const legacy = exhibitions.find(e => e.isPosConfig && e.id === selectedEventId) ?? exhibitions.find(e => e.isPosConfig);
-    if (!legacy) { error = 'No legacy POS exhibition configuration is available to import.'; return; }
-    eventSaving = true;
+  async function submitEvent(action:'create'|'import',details:EventDetails) {
+    if(!functions||!auth?.currentUser||!canManageExhibitions||eventSaving)return;
+    const operator=auth.currentUser.uid;
+    if(pendingEvent&&pendingEvent.uid!==operator)pendingEvent=null;
+    const prior=pendingEvent;
+    if(prior && (prior.request.action!==action || JSON.stringify(prior.request.event)!==JSON.stringify(details))){
+      error='Retry the previous unconfirmed exhibition request before starting another.';return;
+    }
+    const request=prior?.request??{action,event:details,requestId:crypto.randomUUID()};
+    pendingEvent={uid:operator,request};eventSaving=true;error='';notice='';
     try {
-      const existing = exhibitions.find(e => !e.isPosConfig && e.eventName.trim().toLowerCase() === legacy.eventName.trim().toLowerCase() && e.startDate === legacy.startDate && e.endDate === legacy.endDate);
-      if (existing) {
-        selectedEventId = existing.id;
-        notice = 'This exhibition is already registered in Exhibition Management.';
-        return;
-      }
-      const ref = doc(collection(db!, 'exhibitionEvents'));
-      const now = serverTimestamp();
-      await setDoc(ref, {
-        eventName: legacy.eventName, venue: legacy.venue, city: legacy.city, state: legacy.state,
-        pincode: legacy.pincode, startDate: legacy.startDate, endDate: legacy.endDate,
-        status: 'active', migratedFrom: 'businessSettings/invoice.activeExhibition',
-        createdAt: now, createdBy: auth!.currentUser!.uid, updatedAt: now, updatedBy: auth!.currentUser!.uid
-      });
-      await load();
-      selectedEventId = ref.id;
-      notice = 'Current POS exhibition added to Exhibition Management. Existing sales and expenses were not changed.';
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to import the current POS exhibition.'; }
-    finally { eventSaving = false; }
+      const result=await httpsCallable<EventRequest,{id:string;created:boolean;replayed:boolean}>(functions,'createExhibitionEvent')(request);
+      if(!result.data.id)throw new Error('Exhibition creation not confirmed.');
+      pendingEvent=null;
+      if(auth?.currentUser?.uid!==operator)return;
+      if(action==='create')eventForm={eventName:'',venue:'',city:'',state:'Karnataka',pincode:'',startDate:'',endDate:''};
+      await load();selectedEventId=result.data.id;
+      notice=action==='create'?'Exhibition created and activated. Staff can now capture visitors without entering event details.':result.data.created?'Current POS exhibition added to Exhibition Management. Existing sales and expenses were not changed.':'This exhibition is already registered in Exhibition Management.';
+    }catch(e){
+      const code=String((e as {code?:string})?.code??'');
+      if((!prior&&/invalid-argument|permission-denied|unauthenticated|failed-precondition/.test(code))||(action==='import'&&/failed-precondition/.test(code)))pendingEvent=null;
+      error=e instanceof Error?e.message:'Unable to save exhibition.';
+      if(pendingEvent)error+=' Retry the unchanged request to avoid a duplicate exhibition.';
+    }finally{eventSaving=false;}
+  }
+  async function createExhibition() {
+    error='';notice='';
+    if(!functions||!auth?.currentUser||!canManageExhibitions||eventSaving)return;
+    const details=eventDetails(eventForm);
+    if(!details.eventName||!details.venue||!details.city||!details.startDate||!details.endDate){error='Complete exhibition name, venue, city and dates before saving.';return;}
+    if(details.endDate<details.startDate){error='Exhibition end date cannot be before its start date.';return;}
+    if(details.pincode&&!/^\d{6}$/.test(details.pincode)){error='Exhibition PIN code must contain six digits.';return;}
+    await submitEvent('create',details);
+  }
+  async function importCurrentPosExhibition() {
+    error='';notice='';
+    if(!functions||!auth?.currentUser||!canManageExhibitions||eventSaving)return;
+    const legacy=exhibitions.find(e=>e.isPosConfig&&e.id===selectedEventId)??exhibitions.find(e=>e.isPosConfig);
+    if(!legacy){error='No legacy POS exhibition configuration is available to import.';return;}
+    await submitEvent('import',eventDetails(legacy));
+  }
+  async function retryEvent(){
+    const previous=pendingEvent;
+    if(previous&&auth?.currentUser?.uid===previous.uid)await submitEvent(previous.request.action,previous.request.event);
   }
 
   async function openExhibitionClose(event: ExhibitionEvent) {
@@ -332,9 +342,10 @@
 {#if loading}<section class="panel empty">Loading Exhibition Desk…</section>{:else if !authorized}<section class="panel empty">Exhibition Desk access is unavailable. Check your role and Firestore rules.</section>{:else}
   {#if canManageExhibitions}
     <section class="panel setup-panel"><div class="section-head"><div><p class="eyebrow">MANAGER / SUPER ADMIN</p><h2>Exhibition Setup</h2><p class="muted">Configure event details before the exhibition begins.</p></div></div>
-      <div class="form-grid setup-grid"><label class="wide">Exhibition name *<input bind:value={eventForm.eventName} placeholder="e.g. Bengaluru Cake Show 2026"/></label><label>Venue *<input bind:value={eventForm.venue} placeholder="e.g. Palace Grounds"/></label><label>City *<input bind:value={eventForm.city} placeholder="Bengaluru"/></label><label>State<input bind:value={eventForm.state} placeholder="Karnataka"/></label><label>Venue PIN code<input bind:value={eventForm.pincode} maxlength="6" inputmode="numeric" placeholder="6-digit PIN"/></label><label>Start date *<input type="date" bind:value={eventForm.startDate}/></label><label>End date *<input type="date" bind:value={eventForm.endDate}/></label></div>
-      <div class="actions setup-actions"><button class="primary" onclick={createExhibition} disabled={eventSaving}>{eventSaving ? 'Saving…' : 'Create & activate exhibition'}</button></div>
-      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={eventDisplayStatus(event) === 'Active'} class:closed-status={eventDisplayStatus(event) === 'Closed' || eventDisplayStatus(event) === 'Completed'}>{event.isPosConfig ? 'Active in POS settings' : eventDisplayStatus(event)}</span>{#if event.isPosConfig}<button class="secondary compact" onclick={importCurrentPosExhibition} disabled={eventSaving}>{eventSaving ? 'Adding…' : 'Add to management'}</button>{:else if eventDisplayStatus(event) === 'Upcoming' && event.status !== 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Enable for start date</button>{:else if event.status === 'closed' && event.stockReconciliation?.status !== 'completed'}<button class="secondary compact" onclick={() => openExhibitionClose(event)}>Enter closing stock</button>{:else if event.status === 'active' && event.startDate <= localDateKey()}<button class="secondary compact" onclick={() => openExhibitionClose(event)}>Close exhibition</button>{:else if eventDisplayStatus(event) === 'Closed' && eventIsInDateRange(event)}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
+      <div class="form-grid setup-grid"><label class="wide">Exhibition name *<input bind:value={eventForm.eventName} disabled={eventSaving||eventLocked} placeholder="e.g. Bengaluru Cake Show 2026"/></label><label>Venue *<input bind:value={eventForm.venue} disabled={eventSaving||eventLocked} placeholder="e.g. Palace Grounds"/></label><label>City *<input bind:value={eventForm.city} disabled={eventSaving||eventLocked} placeholder="Bengaluru"/></label><label>State<input bind:value={eventForm.state} disabled={eventSaving||eventLocked} placeholder="Karnataka"/></label><label>Venue PIN code<input bind:value={eventForm.pincode} disabled={eventSaving||eventLocked} maxlength="6" inputmode="numeric" placeholder="6-digit PIN"/></label><label>Start date *<input type="date" bind:value={eventForm.startDate} disabled={eventSaving||eventLocked}/></label><label>End date *<input type="date" bind:value={eventForm.endDate} disabled={eventSaving||eventLocked}/></label></div>
+      {#if pendingEvent}<div class="actions setup-actions"><button class="secondary" onclick={retryEvent} disabled={eventSaving}>Retry previous exhibition request</button></div>{/if}
+      <div class="actions setup-actions"><button class="primary" onclick={createExhibition} disabled={eventSaving||eventLocked}>{eventSaving ? 'Saving…' : 'Create & activate exhibition'}</button></div>
+      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={eventDisplayStatus(event) === 'Active'} class:closed-status={eventDisplayStatus(event) === 'Closed' || eventDisplayStatus(event) === 'Completed'}>{event.isPosConfig ? 'Active in POS settings' : eventDisplayStatus(event)}</span>{#if event.isPosConfig}<button class="secondary compact" onclick={importCurrentPosExhibition} disabled={eventSaving||eventLocked}>{eventSaving ? 'Adding…' : 'Add to management'}</button>{:else if eventDisplayStatus(event) === 'Upcoming' && event.status !== 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Enable for start date</button>{:else if event.status === 'closed' && event.stockReconciliation?.status !== 'completed'}<button class="secondary compact" onclick={() => openExhibitionClose(event)}>Enter closing stock</button>{:else if event.status === 'active' && event.startDate <= localDateKey()}<button class="secondary compact" onclick={() => openExhibitionClose(event)}>Close exhibition</button>{:else if eventDisplayStatus(event) === 'Closed' && eventIsInDateRange(event)}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
     </section>
   {/if}
   {#if closingEvent}
