@@ -7,7 +7,15 @@ import { resolveActiveRole } from '../auth/roleClaims.js';
 const paidMethods = ['Cash', 'UPI', 'Card', 'Bank transfer'] as const;
 type Tender = { method: (typeof paidMethods)[number]; paise: number; reference: string };
 type Shipping = { address: string; city: string; state: string; pincode: string; postOffice: string };
-type Line = { productId: string; quantity: number; saleUnit: 'pack' | 'piece'; expectedPaise: number };
+type Line = {
+  productId: string;
+  quantity: number;
+  saleUnit: 'pack' | 'piece';
+  expectedPaise: number;
+  // expectedPaise guards the master price. Final price and free intent are independent.
+  finalPaise?: number;
+  isFree?: boolean;
+};
 type Checkout = {
   requestId: string;
   offline: boolean;
@@ -20,7 +28,7 @@ type Checkout = {
   paymentConfirmed: boolean;
   tenders?: Tender[];
   dueDate?: string;
-  customer?: { id: string; mobile: string };
+  customer?: { id: string; mobile: string; name?: string; alternateMobile?: string };
   shipping?: Shipping;
   leadId?: string;
   saleDateReason?: string;
@@ -95,7 +103,9 @@ function parse(value: unknown): Checkout {
   input(typeof requestId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestId));
   input(typeof offline === 'boolean' && validDate(saleDate));
   input(
-    channel === 'exhibition' ? id(eventId) : ['online', 'store', 'b2b'].includes(channel) && eventId === null,
+    channel === 'exhibition'
+      ? id(eventId) || eventId === ''
+      : ['online', 'store', 'b2b'].includes(channel) && eventId === null,
   );
   input([...paidMethods, 'Credit', 'COD', 'Cheque', 'Split'].includes(paymentMode));
   const unpaid = paymentMode === 'Credit' || paymentMode === 'COD';
@@ -107,8 +117,20 @@ function parse(value: unknown): Checkout {
   input(leadId === undefined || (id(leadId) && !!customer));
   input(saleDateReason === undefined || typeof saleDateReason === 'string');
   if (customer !== undefined) {
-    exact(customer, ['id', 'mobile']);
-    input(id(customer.id) && typeof customer.mobile === 'string' && /^\d{10}$/.test(customer.mobile));
+    input(customer && typeof customer.mobile === 'string' && /^\d{10}$/.test(customer.mobile));
+    if (customer.name !== undefined) {
+      exact(customer, ['id', 'mobile', 'name', 'alternateMobile']);
+      input(
+        customer.id === 'mobile_' + customer.mobile &&
+          filled(customer.name) &&
+          typeof customer.alternateMobile === 'string' &&
+          (!customer.alternateMobile || /^[0-9+\-\s]{8,15}$/.test(customer.alternateMobile)),
+      );
+      input(paymentMode !== 'Credit');
+    } else {
+      exact(customer, ['id', 'mobile']);
+      input(id(customer.id));
+    }
   }
   if (channel === 'online') {
     input(customer && shipping);
@@ -142,7 +164,12 @@ function parse(value: unknown): Checkout {
     dueDate,
     saleDateReason,
     queuedByUid,
-    customer: customer && { id: customer.id, mobile: customer.mobile },
+    customer: customer && {
+      id: customer.id,
+      mobile: customer.mobile,
+      name: customer.name?.trim(),
+      alternateMobile: customer.alternateMobile?.trim(),
+    },
     shipping: shipping && {
       address: shipping.address.trim(),
       city: shipping.city.trim(),
@@ -152,13 +179,28 @@ function parse(value: unknown): Checkout {
     },
     tenders: tenders?.map(({ method, paise, reference }) => ({ method, paise, reference: reference.trim() })),
     lines: lines.map((line) => {
-      exact(line, ['productId', 'quantity', 'saleUnit', 'expectedPaise']);
+      input(line && typeof line === 'object');
+      exact(line, [
+        'productId',
+        'quantity',
+        'saleUnit',
+        'expectedPaise',
+        ...['isFree', 'finalPaise'].filter((k) => Object.hasOwn(line, k)),
+      ]);
+      const { isFree, finalPaise } = line;
+      input(isFree === undefined || typeof isFree === 'boolean');
+      input(
+        finalPaise === undefined ||
+          (Number.isSafeInteger(finalPaise) &&
+            finalPaise <= 1e9 &&
+            (isFree ? finalPaise === 0 : finalPaise > 0)),
+      );
       const { productId, quantity, saleUnit, expectedPaise } = line;
       input(id(productId) && !seen.has(productId) && ['pack', 'piece'].includes(saleUnit));
       seen.add(productId);
       input(Number.isSafeInteger(quantity) && quantity > 0 && quantity <= 10000);
       input(Number.isSafeInteger(expectedPaise) && expectedPaise > 0 && expectedPaise <= 1e9);
-      return { productId, quantity, saleUnit, expectedPaise };
+      return { productId, quantity, saleUnit, expectedPaise, isFree, finalPaise };
     }),
   };
 }
@@ -207,8 +249,67 @@ function normalizeIndianMobile(value: unknown): string {
   if (mobile.length === 11 && mobile.startsWith('0')) mobile = mobile.slice(1);
   return mobile;
 }
+// Normalize aliases recognized by Inventory.svelte. Preserve unassigned
+// legacy stock without treating unknown named warehouses as interchangeable.
+function warehouseKey(value: unknown) {
+  current(value == null || typeof value === 'string');
+  const key = String(value ?? '')
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
+  if (key.includes('exhibition')) return 'exhibition';
+  if (key.includes('online') || key.includes('ecom')) return 'online';
+  if (key === 'store' || key.includes('storewarehouse') || key === 'physicalstore') return 'store';
+  current(!value);
+  return '';
+}
 const scale = 100_000_000;
 const stamp = FieldValue.serverTimestamp;
+async function allocateNumber(
+  tx: FirebaseFirestore.Transaction,
+  sales: FirebaseFirestore.CollectionReference,
+  counter: FirebaseFirestore.DocumentReference,
+  channel: Checkout['channel'],
+  series: string,
+  last: number,
+) {
+  // Same two sources as #215 Settings. #13 leaves manual counter
+  // advancement to Super Admin. A checkout never repairs a lagging counter.
+  const [printed, linked] = await Promise.all([
+    tx.get(
+      sales
+        .where('invoiceNo', '>=', series)
+        .where('invoiceNo', '<=', series + '\uf8ff')
+        .select('invoiceNo'),
+    ),
+    tx.get(
+      sales
+        .where('invoiceSequenceId', '==', counter.id)
+        .select('invoiceSequenceNumber', 'invoiceNo', 'channel'),
+    ),
+  ]);
+  const numbers = new Map<number, string>();
+  let highest = 0;
+  function record(n: number, document: string) {
+    current(Number.isSafeInteger(n) && n > 0 && n <= 999999);
+    current(!numbers.has(n) || numbers.get(n) === document);
+    numbers.set(n, document);
+    highest = Math.max(highest, n);
+  }
+  for (const bill of printed.docs) {
+    const suffix = bill.get('invoiceNo').slice(series.length);
+    current(/^\d{6}$/.test(suffix));
+    record(Number(suffix), bill.id);
+  }
+  for (const bill of linked.docs) {
+    const n = bill.get('invoiceSequenceNumber');
+    const label = bill.get('invoiceNo');
+    current(bill.get('channel') === channel && filled(label));
+    current(!label.startsWith(series) || label === series + String(n).padStart(6, '0'));
+    record(n, bill.id);
+  }
+  current(last >= highest);
+  return series + String(last + 1).padStart(6, '0');
+}
 export const walkInCheckout = onCall<Checkout>(async (request) => {
   const uid = request.auth?.uid;
   if (!uid || !id(uid)) throw new HttpsError('unauthenticated', 'Staff login required');
@@ -281,20 +382,21 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
               item?.productId === line.productId &&
               item.quantity === line.quantity &&
               item.saleUnit === line.saleUnit &&
-              item.unitPrice === line.expectedPaise / 100
+              !!item.isFree === !!line.isFree &&
+              item.unitPrice === (line.isFree ? 0 : (line.finalPaise ?? line.expectedPaise) / 100)
             );
           }),
       );
       return { saleId: sale.id, invoiceNo: prior.invoiceNo };
     }
-    const queueCreator =
-      queuedByUid && queuedByUid !== uid ? (await tx.get(db.doc('users/' + queuedByUid))).data() : profile;
-    if (queuedByUid) current(queueCreator);
-
+    // The offline queue has no signed provenance. Only previously committed
+    // metadata can establish a different creator on replay.
+    if (queuedByUid) current(queuedByUid === uid);
+    const exhibition = channel === 'exhibition';
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const offset = (Date.parse(saleDate) - Date.parse(today)) / 86400000;
-    current(offset >= -30 && offset <= (eventId ? 1 : 0));
-    const overstock = !!eventId && offset >= 0;
+    current(offset >= -30 && offset <= (exhibition ? 1 : 0));
+    const overstock = exhibition && offset >= 0;
     if (dueDate) current(dueDate >= today);
     const start = Number(today.slice(0, 4)) - Number(Number(today.slice(5, 7)) < 4);
     const financialYear = start + '-' + String(start + 1).slice(-2);
@@ -307,34 +409,87 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
     current(settings.paymentMethods === undefined || Array.isArray(settings.paymentMethods));
     const enabled = settings.paymentMethods?.length ? settings.paymentMethods : [...paidMethods, 'Credit'];
     current(paymentMode === 'COD' || paymentMode === 'Split' || enabled.includes(paymentMode));
-    const configured =
-      settings[channel + 'InvoicePrefix'] ??
-      { store: 'INV-', online: 'ONL-', b2b: 'B2B-', exhibition: 'EX-' }[channel];
-    const prefix = channel === 'b2b' && String(configured).toLowerCase() === 'b2b-' ? 'B2B-' : configured;
-    current(typeof prefix === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(prefix));
+    // Match the prefix validation in Settings before selecting the channel.
+    const prefixes = { store: 'INV-', online: 'ONL-', b2b: 'B2B-', exhibition: 'EX-' };
+    const seenPrefixes = new Set<string>();
+    for (const key of Object.keys(prefixes) as Checkout['channel'][]) {
+      const configured = settings[key + 'InvoicePrefix'] ?? prefixes[key];
+      current(typeof configured === 'string' && /^[A-Za-z0-9_-]{1,12}$/.test(configured));
+      current(!seenPrefixes.has(configured.toUpperCase()));
+      seenPrefixes.add(configured.toUpperCase());
+      prefixes[key] = key === 'b2b' && configured.toLowerCase() === 'b2b-' ? 'B2B-' : configured;
+    }
+    const prefix = prefixes[channel];
     const series = prefix + financialYear + '/';
-    const invoiceNo = series + String(last + 1).padStart(6, '0');
-    // Fail closed on a lagging counter. Reconciliation remains separate (#215).
-    current(
-      (
-        await tx.get(
-          sales
-            .where('invoiceNo', '>=', invoiceNo)
-            .where('invoiceNo', '<=', series + '999999')
-            .limit(1),
-        )
-      ).empty,
-    );
-    const event = eventId
+
+    const invoiceNo = await allocateNumber(tx, sales, counter, channel, series, last);
+    const event = exhibition
       ? (await tx.get(db.collection('exhibitionEvents').where('status', '==', 'active').limit(51))).docs
       : [];
     current(event.length <= 50);
     const active = event.filter((d) => d.get('startDate') <= today && today <= d.get('endDate'));
-    const e = active[0]?.data();
-    if (eventId) current(active.length === 1 && active[0].id === eventId && filled(e.state));
+    let e = active[0]?.data();
+    if (exhibition) {
+      current(active.length <= 1);
+      if (active.length === 1) current(active[0].id === eventId);
+      else {
+        const legacy = settings.activeExhibition;
+        current(
+          eventId === '' &&
+            legacy?.enabled === true &&
+            validDate(legacy.startDate) &&
+            validDate(legacy.endDate) &&
+            legacy.startDate <= today &&
+            today <= legacy.endDate,
+        );
+        e = {
+          eventName: legacy.name,
+          venue: legacy.venue,
+          city: legacy.city,
+          state: legacy.state,
+          pincode: legacy.pincode,
+          startDate: legacy.startDate,
+          endDate: legacy.endDate,
+        };
+      }
+      current(filled(e.state) && filled(e.eventName));
+      e = { ...e, venue: e.venue ?? '', city: e.city ?? '', pincode: e.pincode ?? '' };
+    }
 
     const customerRef = customer ? db.doc('customers/' + customer.id) : null;
-    const c = customerRef ? (await tx.get(customerRef)).data() : undefined;
+    const saved = customerRef ? (await tx.get(customerRef)).data() : undefined;
+    const c =
+      saved ??
+      (customer?.name
+        ? {
+            name: customer.name,
+            mobile: customer.mobile,
+            mobileNormalized: customer.mobile,
+            alternateMobile: customer.alternateMobile,
+            type: channel === 'online' || channel === 'b2b' ? channel : 'retail',
+            email: '',
+            gstin: '',
+            billingAddress: '',
+            shippingAddress: shipping?.address ?? '',
+            city: shipping?.city ?? '',
+            state: shipping?.state ?? '',
+            stateCode: shipping ? INDIA_STATE_CODES[shipping.state.toLowerCase()] : '',
+            pincode: shipping?.pincode ?? '',
+            postOffice: shipping?.postOffice ?? '',
+            notes: 'Created automatically from POS checkout.',
+            status: 'active',
+            acquisitionChannel: channel,
+            acquisitionSource: channel,
+            ...(exhibition
+              ? {
+                  acquisitionEventId: eventId,
+                  acquisitionEventName: e.eventName,
+                  acquisitionEventCity: e.city,
+                }
+              : {}),
+            totalOrders: 0,
+          }
+        : undefined);
     const mobile = customer?.mobile ?? '';
     if (customer) {
       current(
@@ -353,17 +508,38 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
         db.collection('customers').where('mobileNormalized', '==', mobile).limit(2),
       );
       current(matches.docs.every((d) => d.id === customer.id));
+      // Legacy profiles may omit mobileNormalized. Reject aliases instead of
+      // silently selecting another customer or creating a second identity.
+      const aliases = await tx.get(
+        db
+          .collection('customers')
+          .where('mobile', 'in', [
+            mobile,
+            '0' + mobile,
+            '91' + mobile,
+            '+91' + mobile,
+            '+91 ' + mobile,
+            '+91-' + mobile,
+          ])
+          .limit(2),
+      );
+      current(aliases.docs.every((d) => d.id === customer.id));
+      if (saved && customer.name) current(saved.name.trim() === customer.name);
     }
     const customerType = channel === 'online' || channel === 'b2b' ? channel : (c?.type ?? 'retail');
-    const state = shipping?.state ?? e?.state ?? c?.state ?? 'Karnataka';
+    const state = shipping?.state ?? e?.state ?? (c?.state || 'Karnataka');
     current(typeof state === 'string');
     const code = INDIA_STATE_CODES[state.trim().toLowerCase()];
-    const place = shipping || eventId ? code : c?.stateCode || code || '29';
+    const place = shipping || exhibition ? code : c?.stateCode || code || '29';
     current(Object.values(INDIA_STATE_CODES).includes(place));
     const local = place === '29';
     const posLead = customer ? db.doc('leads/pos_mobile_' + mobile) : null;
     const existingPos = posLead ? (await tx.get(posLead)).data() : null;
-    if (existingPos) current(!existingPos.customerId || existingPos.customerId === customer?.id);
+    if (existingPos)
+      current(
+        (!existingPos.customerId || existingPos.customerId === customer?.id) &&
+          normalizeIndianMobile(existingPos.mobile) === mobile,
+      );
     const assignment = customer ? (await tx.get(db.doc('businessSettings/crmAssignment'))).data() : null;
     const assigned = assignment?.enabled === true && filled(assignment.defaultAssigneeUid);
     const assignedToUid = assigned ? assignment.defaultAssigneeUid : uid;
@@ -375,24 +551,25 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
         crm &&
           ['new', 'contacted', 'follow_up'].includes(crm.stage) &&
           normalizeIndianMobile(crm.mobile) === mobile &&
-          crm.customerId === customer?.id,
+          (!crm.customerId || crm.customerId === customer?.id),
       );
       if (role === 'telecaller' && crm.assignedToUid !== uid)
         throw new HttpsError('permission-denied', 'Not assigned');
       current((await tx.get(sales.where('sourceLeadId', '==', leadId).limit(1))).empty);
     }
+    const locations = (await tx.get(db.doc('businessSettings/warehouseLocations'))).get('locations');
     const items = [];
     const deductions = [];
     const shortages = [];
     let gross = 0,
       tax = 0,
       central = 0;
-    for (const { productId, quantity, saleUnit, expectedPaise } of lines) {
+    for (const { productId, quantity, saleUnit, expectedPaise, finalPaise, isFree = false } of lines) {
       const p = (await tx.get(db.doc('products/' + productId))).data();
       current(p && p.status === 'active' && typeof p.name === 'string' && typeof p.sku === 'string');
       const piece = saleUnit === 'piece';
       const divisor = piece ? p.piecesPerPack : 1;
-      const unitPrice = piece
+      const masterUnitPrice = piece
         ? p.piecePrice
         : channel === 'online'
           ? p.onlinePrice
@@ -401,15 +578,19 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
             : p.retailPrice;
       current(Number.isSafeInteger(divisor) && divisor >= (piece ? 2 : 1) && divisor <= 10000);
       current(
-        unitPrice === expectedPaise / 100 && Number.isFinite(p.gstRate) && p.gstRate >= 0 && p.gstRate <= 100,
+        masterUnitPrice === expectedPaise / 100 &&
+          Number.isFinite(p.gstRate) &&
+          p.gstRate >= 0 &&
+          p.gstRate <= 100,
       );
       current(Number.isFinite(p.purchaseCost) && p.purchaseCost >= 0 && p.purchaseCost <= 1e9);
-      const required = Math.round((quantity * scale) / divisor);
-      let needed = required;
+      // Work in whole pieces until the batch boundary. Round each residual
+      // pack balance once so three successive thirds consume exactly one pack.
+      let unitsLeft = piece ? quantity : quantity * scale;
+      let allocated = 0;
       const batches = await tx.get(
-        db.collection('inventoryBatches').where('productId', '==', productId).limit(151),
+        db.collection('inventoryBatches').where('productId', '==', productId).where('status', '==', 'active'),
       );
-      current(batches.size <= 150);
       for (const batch of batches.docs) {
         const expiry = batch.get('expiryDate');
         if (expiry != null && expiry !== '') {
@@ -429,30 +610,54 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
             a.id.localeCompare(b.id),
         );
       for (const batch of eligible) {
-        if (!needed) break;
+        if (!unitsLeft) break;
         const projection = db.doc('posStockBatches/' + batch.id);
         const projected = await tx.get(projection);
         current(
           projected.exists &&
-            ['remainingQty', 'productId', 'status', 'expiryDate', 'warehouseId', 'exhibitionId'].every(
+            ['remainingQty', 'productId', 'status', 'expiryDate', 'exhibitionId'].every(
               (k) => projected.get(k) === batch.get(k),
             ),
         );
+        // PosHome pools unassigned and shared batches. Reject contradictory
+        // warehouse tags and never consume another event's explicit allocation.
+        const [warehouse, mirror] = [batch, projected].map((doc) => {
+          const type = warehouseKey(doc.get('warehouseType')),
+            key = warehouseKey(doc.get('warehouseId'));
+          current(!type || !key || type === key);
+          return type || key;
+        });
+        current(warehouse === mirror);
+        if (warehouse && locations?.[warehouse] && locations[warehouse].status !== 'active') continue;
+        if (batch.get('exhibitionId') && batch.get('exhibitionId') !== eventId) continue;
         const available = Math.round(batch.get('remainingQty') * scale);
         current(
           Number.isSafeInteger(available) &&
             available >= 0 &&
             available / scale === batch.get('remainingQty'),
         );
-        const take = Math.min(available, needed);
-        if (!take) continue;
-        deductions.push({ batch, projection, p, take, remainingQty: (available - take) / scale });
+        const stockUnits = Math.round((available * divisor) / scale);
+        if (piece) {
+          current(Number.isSafeInteger(available * divisor) && Number.isSafeInteger(stockUnits * scale));
+          current(Math.abs(Math.round((stockUnits * scale) / divisor) - available) <= 1);
+        }
+        const used = Math.min(unitsLeft, piece ? stockUnits : available);
+        if (!used) continue;
+        const residual = piece ? Math.round(((stockUnits - used) * scale) / divisor) : available - used;
+        const take = available - residual;
+        current(take > 0 && residual >= 0);
+        deductions.push({ batch, projection, p, take, remainingQty: residual / scale });
         current(deductions.length <= 150);
-        needed -= take;
+        allocated += take;
+        unitsLeft -= used;
       }
+      const needed = piece ? Math.round((unitsLeft * scale) / divisor) : unitsLeft;
+      const required = allocated + needed;
       current(!needed || overstock);
       if (needed) shortages.push({ productId, quantity: needed / scale });
-      const amount = quantity * expectedPaise;
+      const sellingPaise = isFree ? 0 : (finalPaise ?? expectedPaise);
+      const unitPrice = sellingPaise / 100;
+      const amount = quantity * sellingPaise;
       const taxable = Math.round(amount / (1 + p.gstRate / 100));
       const lineTax = amount - taxable,
         cgst = local ? Math.round(lineTax / 2) : 0;
@@ -472,10 +677,10 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
         piecesPerPack: piece ? divisor : null,
         stockQuantity: required / scale,
         unitPrice,
-        masterUnitPrice: unitPrice,
+        masterUnitPrice,
         lineTotal: amount / 100,
-        lineType: 'sale',
-        isFree: false,
+        lineType: isFree ? 'free_item' : 'sale',
+        isFree,
         gstRate: p.gstRate,
         costSnapshot: {
           unitCost: Math.round((p.purchaseCost / divisor) * 1e4) / 1e4,
@@ -512,14 +717,16 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
       .join(', ')
       .slice(0, 500);
     if (customerRef && c && posLead) {
-      tx.update(customerRef, {
+      const history = {
         lastPurchaseAt: stamp(),
         lastPurchaseChannel: channel,
         lastInvoiceNo: invoiceNo,
         totalOrders: (c.totalOrders ?? 0) + 1,
         updatedAt: stamp(),
         updatedBy: uid,
-      });
+      };
+      if (saved) tx.update(customerRef, history);
+      else tx.create(customerRef, { ...c, ...history, createdBy: uid, createdAt: stamp() });
       if (!existingPos)
         tx.create(posLead, {
           leadNo: 'POS-' + invoiceNo,
@@ -537,7 +744,7 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
           source: { store: 'POS Store', online: 'POS Online', exhibition: 'POS Exhibition', b2b: 'POS B2B' }[
             channel
           ],
-          stage: eventId ? 'follow_up' : 'new',
+          stage: exhibition ? 'follow_up' : 'new',
           priority: 'normal',
           assignedTo,
           assignedToUid,
@@ -563,6 +770,7 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
       const prior = crm.convertedInvoiceNos ?? [];
       current(Array.isArray(prior) && prior.every(filled));
       tx.update(crmRef, {
+        customerId: customerRef!.id,
         stage: 'converted',
         convertedAt: stamp(),
         convertedBy: uid,
@@ -647,7 +855,7 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
       customerStateCode: place,
       customerAddress: (shipping
         ? [shipping.address, shipping.city, state, shipping.pincode]
-        : eventId
+        : exhibition
           ? [e.venue, e.city, state, e.pincode]
           : c
             ? [c.billingAddress, c.city, c.state, c.stateCode]
@@ -681,7 +889,7 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
               : {}),
           }
         : {}),
-      ...(eventId && customer
+      ...(exhibition && customer
         ? {
             crmFollowUp: {
               sourceChannel: 'exhibition',
@@ -731,11 +939,11 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
       ...(offline
         ? {
             offlineQueueId: requestId,
-            offlineQueuedByUid: queuedByUid ?? uid,
-            offlineQueuedByName: queueCreator?.displayName ?? '',
+            offlineQueuedByUid: uid,
+            offlineQueuedByName: profile?.displayName ?? '',
           }
         : {}),
-      ...(eventId
+      ...(exhibition
         ? {
             acquisitionSource: 'exhibition',
             exhibitionId: eventId,
@@ -750,7 +958,7 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
               ? {
                   stockOverride: {
                     type: 'exhibition_overstock',
-                    date: today,
+                    date: saleDate,
                     enabled: true,
                     expiresOn: new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10),
                     note: 'Unallocated quantity requires fulfilment.',
@@ -766,7 +974,7 @@ export const walkInCheckout = onCall<Checkout>(async (request) => {
     return { saleId: sale.id, invoiceNo };
   });
 
-  if (eventId && customer) {
+  if (eventId !== null && customer) {
     try {
       await convertExhibition(sale.id, uid, customer.id, eventId, result.invoiceNo);
     } catch {
@@ -789,12 +997,6 @@ async function convertExhibition(
 ) {
   const db = getFirestore();
   const saleRef = db.doc('sales/' + saleId);
-  const eventKey = eventId
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 48);
-  const exhibitionLeadRef = db.doc('leads/exh_' + eventKey + '_' + resolvedCustomerId);
   await db.runTransaction(async (tx) => {
     const profile = (await tx.get(db.doc('users/' + uid))).data();
     const role = resolveActiveRole(profile);
@@ -822,6 +1024,12 @@ async function convertExhibition(
     const customerName = sale.customerName,
       customerAlternateMobile = sale.customerAlternateMobile,
       subtotal = sale.total;
+    const eventKey = (eventId || exhibition.name + '_' + exhibition.startDate)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48);
+    const exhibitionLeadRef = db.doc('leads/exh_' + eventKey + '_' + resolvedCustomerId);
     const leadNo = `EXH-${exhibition.startDate.replace(/-/g, '')}-${resolvedCustomerId.slice(-6).toUpperCase()}`;
     const existing = await tx.get(exhibitionLeadRef);
     const previous = existing.data() ?? {};

@@ -130,39 +130,63 @@ All newly identified rows start at `AUDIT-OPEN`. This register must be updated w
 
 ### POS creation in review
 
-PosHome.svelte remains the live checkout. Draft #302 keeps the callable
+PosHome.svelte remains the live checkout. Draft #302 keeps the handler
 in functions/src/pos/walkInCheckout.ts outside the Functions entry point.
 
-The handler reads staff access, current prices, GST location, event,
-customer, CRM, sequence and stock inside the checkout transaction.
-It covers anonymous store and exhibition bills and selected existing
-customers, including B2B and online delivery. The server checks payment
-settings, staff confirmation, split totals in paise, credit due dates
-and online COD. Staff confirmation is an attestation. The legacy create
-path does not persist terminal fields or verify external settlement.
+The transaction checks the active staff profile, channel price, final selling
+price or explicit free intent, delivery state, GST, event, tenders, identity,
+CRM assignment, sequence and mirrored stock. It records new mobile-keyed
+customers or updates existing purchase history, links eligible unlinked CRM
+opportunities and writes invoice, counter, FEFO movements, projections and
+receipt together. Piece sales round the residual pack balance to eight places.
+Exhibition conversion runs afterward and returns a warning on failure.
+Confirmation is staff attestation. No external payment verification occurs.
 
-Purchase history, mobile lead creation, applied opportunity conversion,
-invoice, sequence, stock, movements and retry receipt commit together.
-An exhibition conversion runs afterward. A failure returns a warning
-and a retry can repair the conversion without charging stock twice.
-Explicit queue creator metadata permits another active operator to
-synchronize the same intent. The authenticated operator remains the
-writer. Local creator metadata cannot prove who used the offline device.
-Matching pre-receipt offline bills return their original invoice number.
+### Source checks and review decisions
 
-### Verification and remaining work
+- Main a8de8621 pools FEFO stock in PosHome.availableFor and completeSale.
+  WarehouseMaster documents different location purposes. This draft retains
+  pooling for shared and unassigned batches. As proposed safeguards it skips
+  inactive locations and other events' allocations and rejects inconsistent
+  warehouse tags. Confirm routing for all channels, particularly B2B, before
+  activation. No separate deficit collection was found in main. Exhibition
+  shortages today and tomorrow use stockShortageLines and per-line pending
+  fulfilment. Other shortages abort. Do not infer a new ledger schema.
+- The live form permits creation-time final prices and intentional free lines.
+  Paid invoice edits remain separate. Confirm the role matrix including
+  telecaller channel restrictions and post-commit exhibition writes.
+- A new offline sale cannot assert another operator as its creator. Matching
+  stored receipts and legacy invoices allow replay. A first sync by different
+  staff needs trusted provenance or an approved alternative. Test the real
+  queue before routing it here. Existing queue code is unchanged.
+- The #215 Settings proposal at 80b0ae61 reads formatted invoices and linked
+  sequence metadata. This draft checks both inside checkout, blocking
+  duplicates, invalid metadata and lagging counters. #13 preview remains
+  informational. Only a separate reviewed Super Admin workflow should advance
+  a stale counter. No manual repair, preview write or historical renumbering
+  is included. Scanning the current series on each sale needs scale testing
+  and a bounded integrity strategy before rollout.
 
-From functions, run `npm run test:claims` and then
+### Verification and proposed cutover checks
+
+From functions run `npm run test:claims` and then
 `FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 node --test test/walkInCheckout.emulator.mjs`
-with an isolated Firestore emulator. The TypeScript build and five role
-tests passed. All 17 checkout tests passed using Firestore emulator 1.19.8
-and synthetic auth through the callable handler.
+with an isolated Firestore emulator. TypeScript and five role tests passed.
+All 27 checkout tests passed with Firestore emulator 1.19.8 and synthetic
+handler auth, including the prior suite with corrected offline attribution.
 
-Before activation, cover new and unlinked customers, legacy mobile aliases,
-CRM leads without customer IDs, edited prices, free items, legacy events,
-warehouse eligibility, repeating pack fractions, large cart and batch
-limits, configured prefixes and #215 metadata reconciliation. Keep #13
-preview informational. Exercise authenticated transport and the actual
-POS and offline queue, including cross-operator exhibition warning recovery.
-Review role mapping, receipt storage and queue provenance with Sam before
-enabling any client path or registering the callable.
+1. Exercise an emulator-only export in a demo project with Auth, Functions
+   and Firestore. Call through httpsCallable with real emulator ID tokens
+   across active, revoked, missing and reassigned roles. Check stale claims,
+   unauthenticated calls, retries and projection drift. Use no live credentials.
+2. Run the actual POS page against those emulators. Verify a stable request ID
+   across double taps, connectivity loss and queue replay, two tills sharing
+   the same preview, every channel and payment, printed and register totals,
+   CRM warnings and pending fulfilment. Compare canonical and legacy event
+   selection, unusual mobile aliases, mixed batches, large carts and prior
+   offline prices. Verify edit and held-bill workflows remain independent.
+3. Review receipt storage, query cost, role and warehouse decisions, identity
+   migration and deficit policy with Sam. After approval, stage a single
+   creation path with no automatic fallback to client writes on ambiguous
+   failure. Reconcile unknown outcomes by request ID before any rollback.
+   Review rules and deployment separately. No activation is authorized here.

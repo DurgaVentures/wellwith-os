@@ -390,15 +390,16 @@ test('post-commit conversion failure returns a warning, retry repairs once witho
   assert.equal((await read(path)).latestSaleId, next.saleId);
 });
 
-test('explicit queue provenance keeps original staff separate from sync actor across retries', async () => {
-  const data = { ...order(), offline: true, queuedByUid: 'boss' };
+test('new offline attribution cannot impersonate another operator; verified replay keeps the writer', async () => {
+  const data = { ...order(), offline: true, queuedByUid: 'staff' };
   await assert.rejects(run({ ...data, queuedByUid: 'missing' }), { code: 'failed-precondition' });
+  await assert.rejects(run({ ...data, queuedByUid: 'boss' }), { code: 'failed-precondition' });
   const first = await run(data);
   const sale = await read('sales/' + first.saleId);
-  assert.equal(sale.offlineQueuedByUid, 'boss');
+  assert.equal(sale.offlineQueuedByUid, 'staff');
   assert.equal(sale.createdBy, 'staff');
   assert.deepEqual(await run(data, 'boss'), first);
-  await assert.rejects(run({ ...data, queuedByUid: 'staff' }), { code: 'failed-precondition' });
+  await assert.rejects(run({ ...data, queuedByUid: 'boss' }), { code: 'failed-precondition' });
   await assert.rejects(run(data, 'former'), { code: 'permission-denied' });
 });
 
@@ -420,4 +421,192 @@ test('recognize matching legacy offline invoice without allocating or changing s
   await assert.rejects(run({ ...data, lines: [{ ...line, quantity: 2 }] }), { code: 'failed-precondition' });
   assert.equal(await count('inventoryMovements'), before);
   assert.equal(await read('posCheckoutReceipts/' + data.requestId), undefined);
+});
+
+const newBuyer = (mobile) => ({
+  id: 'mobile_' + mobile,
+  mobile,
+  name: 'Synthetic Buyer',
+  alternateMobile: '',
+});
+const batchPair = async (id, fields) => {
+  for (const path of ['inventoryBatches/', 'posStockBatches/'])
+    await set(path + id, { status: 'active', ...fields });
+};
+test('concurrent new buyer sales create one canonical profile and preserve original acquisition', async () => {
+  const customer = newBuyer('9000000003');
+  const data = { ...order(), customer };
+  await assert.rejects(run({ ...data, customer: { ...customer, id: 'saved' } }), {
+    code: 'invalid-argument',
+  });
+  await assert.rejects(run({ ...data, paymentMode: 'Credit', dueDate: today }), { code: 'invalid-argument' });
+  await Promise.all([run(data), run({ ...data, requestId: randomUUID() })]);
+  const master = await read('customers/' + customer.id);
+  assert.equal(master.totalOrders, 2);
+  assert.equal(master.mobileNormalized, customer.mobile);
+  assert.equal(master.acquisitionChannel, 'store');
+  assert.equal((await read('leads/pos_mobile_' + customer.mobile)).customerId, customer.id);
+  await assert.rejects(run({ ...order(), customer: { ...customer, name: 'Impostor' } }), {
+    code: 'failed-precondition',
+  });
+});
+
+test('reject legacy alias and roll back new customer, lead and stock on a later line shortage', async () => {
+  const customer = newBuyer('9000000004');
+  await set('customers/legacy', { name: 'Test', mobile: '+91 ' + customer.mobile, status: 'active' });
+  await assert.rejects(run({ ...order(), customer }), { code: 'failed-precondition' });
+  const fresh = newBuyer('9000000005');
+  const data = { ...order(), customer: fresh, lines: [line, { ...line, productId: 'empty' }] };
+  const before = await count('inventoryMovements');
+  await assert.rejects(run(data), { code: 'failed-precondition' });
+  assert.equal(await read('customers/' + fresh.id), undefined);
+  assert.equal(await read('leads/pos_mobile_' + fresh.mobile), undefined);
+  assert.equal(await count('inventoryMovements'), before);
+});
+
+test('unlinked assigned lead becomes linked to the canonical buyer only on successful conversion', async () => {
+  const customer = newBuyer('9000000006');
+  const data = { ...online(), customer, leadId: 'unlinked' };
+  await set('leads/unlinked', { stage: 'new', assignedToUid: 'phone', mobile: '9000000007' });
+  await assert.rejects(run(data, 'phone'), { code: 'failed-precondition' });
+  assert.equal(await read('customers/' + customer.id), undefined);
+  await set('leads/unlinked', { stage: 'new', assignedToUid: 'phone', mobile: customer.mobile });
+  const sale = await invoice(data, 'phone');
+  assert.equal(sale.customerId, customer.id);
+  assert.equal((await read('leads/unlinked')).customerId, customer.id);
+  assert.equal((await read('customers/' + customer.id)).shippingAddress, shipping.address);
+});
+
+test('final selling price is distinct from master price and intentional free items consume stock', async () => {
+  const custom = (patch) => ({ ...order(), lines: [{ ...line, ...patch }] });
+  for (const patch of [
+    { finalPaise: 0 },
+    { isFree: 'true' },
+    { isFree: true, finalPaise: 20 },
+    { finalPaise: 1.2 },
+    { discount: 25 },
+    { finalPaise: 1000000001 },
+  ])
+    await assert.rejects(run(custom(patch)), { code: 'invalid-argument' });
+  await assert.rejects(run(custom({ expectedPaise: 1, finalPaise: 5900 })), { code: 'failed-precondition' });
+  await assert.rejects(run(custom({ isFree: true }), 'former'), { code: 'permission-denied' });
+  const paid = await invoice(custom({ finalPaise: 5900 }));
+  assert.equal(paid.items[0].masterUnitPrice, 118);
+  assert.equal(paid.items[0].unitPrice, 59);
+  assert.equal(paid.gstSnapshot.totalTax, 9);
+  const before = await count('inventoryMovements');
+  const free = await invoice(custom({ isFree: true, finalPaise: 0 }));
+  assert.equal(free.total, 0);
+  assert.equal(free.items[0].lineType, 'free_item');
+  assert.equal(free.items[0].costSnapshot.lineCost, 50);
+  assert.equal(free.gstSnapshot.totalTax, 0);
+  assert.equal(await count('inventoryMovements'), before + 1);
+});
+
+test('successive thirds and sixths exactly deplete packs and never leave sellable dust', async () => {
+  for (const n of [3, 6]) {
+    const productId = 'pieces' + n;
+    await set('products/' + productId, { ...product, piecesPerPack: n });
+    await batchPair(productId, { productId, remainingQty: 1 });
+    const pieces = () => ({
+      ...order(),
+      lines: [{ productId, saleUnit: 'piece', quantity: 1, expectedPaise: 2950 }],
+    });
+    let used = 0;
+    for (let i = 0; i < n; i++) used += Math.round((await invoice(pieces())).items[0].stockQuantity * 1e8);
+    assert.equal(used, 1e8);
+    for (const path of ['inventoryBatches/', 'posStockBatches/'])
+      assert.equal((await read(path + productId)).remainingQty, 0);
+    await assert.rejects(run(pieces()), { code: 'failed-precondition' });
+  }
+});
+
+test('warehouse disagreement aborts and an event allocation cannot supply a different event', async () => {
+  const productId = 'isolated';
+  await set('products/' + productId, product);
+  await batchPair('isolated', {
+    productId,
+    remainingQty: 2,
+    warehouseType: 'exhibition',
+    exhibitionId: 'another',
+  });
+  const data = { ...exhibition(), lines: [{ ...line, productId }] };
+  const sale = await invoice(data);
+  assert.equal(sale.stockShortageLines[0].quantity, 1);
+  assert.equal((await read('inventoryBatches/isolated')).remainingQty, 2);
+  await db.doc('posStockBatches/isolated').update({ warehouseType: 'store' });
+  await assert.rejects(run({ ...data, requestId: randomUUID() }), { code: 'failed-precondition' });
+});
+
+test('legacy exhibition fallback is disabled by a current event and supports next day shortages', async () => {
+  const customer = newBuyer('9000000008');
+  const activeExhibition = {
+    enabled: true,
+    name: 'Legacy',
+    venue: 'Hall',
+    city: 'Test',
+    state: 'Kerala',
+    startDate: today,
+    endDate: today,
+  };
+  await db.doc('businessSettings/invoice').update({ activeExhibition });
+  const tomorrow = new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10);
+  const data = { ...exhibition(), customer, eventId: '', saleDate: tomorrow };
+  await assert.rejects(run(data), { code: 'failed-precondition' });
+  await db.doc('exhibitionEvents/show').update({ status: 'closed' });
+  const result = await run(data);
+  assert.equal(result.warning, undefined);
+  const sale = await read('sales/' + result.saleId);
+  assert.equal(sale.exhibitionName, 'Legacy');
+  assert.equal(sale.stockOverride.date, tomorrow);
+  assert.equal(sale.stockFulfilmentStatus, 'shortage_pending');
+  assert.equal(sale.gstSnapshot.igst, 18);
+  assert.equal((await read('leads/exh_legacy_' + today + '_' + customer.id)).estimatedValue, 118);
+  await db.doc('businessSettings/invoice').update({ 'activeExhibition.enabled': false });
+  await assert.rejects(run({ ...data, requestId: randomUUID() }), { code: 'failed-precondition' });
+});
+
+test('sequence guard checks both printed invoices and metadata after prefix changes', async () => {
+  const counter = (await db.collection('invoiceSequences').where('series', '==', 'store').get()).docs[0];
+  const last = counter.get('lastNumber');
+  const prefix = 'INV-' + counter.get('financialYear') + '/';
+  const before = await count('inventoryMovements');
+  const bad = async (fields) => {
+    await set('sales/integrity', { channel: 'store', ...fields });
+    await assert.rejects(run(order()), { code: 'failed-precondition' });
+    assert.equal((await counter.ref.get()).get('lastNumber'), last);
+    assert.equal(await count('inventoryMovements'), before);
+  };
+  await bad({ invoiceNo: prefix + '000001' });
+  for (const invoiceSequenceNumber of [last + 2, 1, 0, '7', 1.5]) {
+    await bad({ invoiceNo: 'OLD-000001', invoiceSequenceId: counter.id, invoiceSequenceNumber });
+  }
+  await set('sales/integrity', { channel: 'store', invoiceNo: 'OLD-000001' });
+  const sale = await invoice(order());
+  assert.equal(sale.invoiceSequenceNumber, last + 1);
+});
+
+test('inactive location cannot supply a sale; equivalent store aliases agree', async () => {
+  const productId = 'warehouse';
+  await set('products/warehouse', product);
+  await batchPair(productId, { productId, remainingQty: 1, warehouseType: 'Physical Store' });
+  await db.doc('posStockBatches/warehouse').update({ warehouseType: 'store' });
+  const data = { ...order(), lines: [{ ...line, productId }] };
+  const path = 'businessSettings/warehouseLocations';
+  await set(path, { locations: { store: { status: 'inactive' } } });
+  await assert.rejects(run(data), { code: 'failed-precondition' });
+  await set(path, { locations: { store: { status: 'active' } } });
+  assert.equal((await invoice(data)).items[0].stockQuantity, 1);
+});
+
+test('prefix collisions and oversized prefixes fail before allocation', async () => {
+  const data = order();
+  const path = 'businessSettings/invoice';
+  for (const storeInvoicePrefix of ['onl-', 'ABCDEFGHIJKLM']) {
+    await db.doc(path).update({ storeInvoicePrefix });
+    await assert.rejects(run(data), { code: 'failed-precondition' });
+    assert.equal(await read('sales/pos_' + data.requestId), undefined);
+  }
+  await db.doc(path).update({ storeInvoicePrefix: 'NEW-' });
+  assert.match((await invoice(data)).invoiceNo, /^NEW-/);
 });
