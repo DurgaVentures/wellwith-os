@@ -75,7 +75,7 @@ try {
   assert.equal((await db.doc('inventoryBatches/fixture').get()).get('remainingQty'), 4);
   await profile.update({ status: 'inactive' });
   await assert.rejects(call(data), { code: 'functions/permission-denied' });
-  if (process.env.POS_UI === '1' && !narrow) await checkBrowser(first);
+  if (process.env.POS_UI === '1' && (!narrow || process.env.POS_STORE_CASH_UI === '1')) await checkBrowser(first);
   console.log(
     'PASS authenticated Firebase callable '+endpoint+': anonymous request, missing profile, forged total, sale, replay, disabled profile',
   );
@@ -109,7 +109,7 @@ async function checkBrowser(first) {
   };
   const dev = await createServer({
     configFile: false,
-    mode: process.env.POS_ATOMIC_UI === '1' ? 'atomic-pos-demo' : 'development',
+    mode: process.env.POS_STORE_CASH_UI === '1' ? 'atomic-pos-store-cash-demo' : process.env.POS_ATOMIC_UI === '1' ? 'atomic-pos-demo' : 'development',
     envDir: false,
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 15731, strictPort: true, hmr: false },
@@ -156,7 +156,7 @@ async function checkBrowser(first) {
     assert.equal(bills.size, 2);
     const browserBill = bills.docs.find((d) => d.id !== first.saleId);
     const legacy = browserBill.data();
-    if (process.env.POS_ATOMIC_UI === '1') {
+    if (process.env.POS_ATOMIC_UI === '1' || process.env.POS_STORE_CASH_UI === '1') {
       assert.match(browserBill.id, /^pos_[a-f0-9-]{36}$/);
       const receipt = (await db.doc('posCheckoutReceipts/' + browserBill.id.slice(4)).get()).data();
       assert.equal(receipt.uid, browserUser.user.uid);
@@ -182,7 +182,7 @@ async function checkBrowser(first) {
     ])
       assert.deepEqual(legacy[field], created[field], field);
     assert.equal((await db.doc('inventoryBatches/fixture').get()).get('remainingQty'), 3);
-    console.log(process.env.POS_ATOMIC_UI === '1' ? 'PASS actual POS demo-to-callable receipt, fields, totals, sequence and stock deductions' : 'PASS original POS vs callable field names, items, totals, buyer, sequence and deductions');
+    console.log(process.env.POS_ATOMIC_UI === '1' || process.env.POS_STORE_CASH_UI === '1' ? 'PASS actual POS demo-to-callable receipt, fields, totals, sequence and stock deductions' : 'PASS original POS vs callable field names, items, totals, buyer, sequence and deductions');
   } catch (error) {
     console.error(error.stdout ?? error.message);
     if (error.stderr) console.error(error.stderr.slice(-1600));

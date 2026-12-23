@@ -153,3 +153,33 @@ before permitting either writer to handle a different checkout. No fallback
 to a legacy writer after an uncertain server response. No production test
 sale, stock adjustment, security rule retirement or historical correction
 is included in this stage.
+
+## 24 Dec: scoped staff UI cutover
+
+PR #313's exact `storeCashCheckout` function creation was verified on
+production. The staff UI now routes only an explicit anonymous store
+walk-in with confirmed same-day Cash, pack units, master prices, positive
+available stock, no customer/CRM/edit/offline metadata, and a connected
+supported browser. All other pathways retain the existing writer; no client
+rules or role changes. This is not the full migration.
+
+A device-wide Web Lock serializes new checkouts within a browser. In-memory
+UI state mirrors a persisted request UUID/fingerprint; no customer data is
+cached. A possibly committed request blocks new bills, other operators on
+that device, held/offline queue actions and invoice edits until reconciled.
+Receipt status is owner-bound. A changed cart is kept after a prior receipt
+is confirmed, but checkout closes and requires explicit new confirmation.
+Only an unequivocally rejected *first* server attempt clears its matching
+marker; network errors and earlier uncertain attempts never fall back to
+the legacy writer. The operator may check the previous receipt even after
+the review dialog closes, and receipt comparison ignores only the re-set
+payment confirmation checkbox.
+
+Local tests: Svelte check zero errors, six client tests passed; synthetic
+Chromium with isolated Auth and Firestore emulators and actual onCall HTTP
+wrapper passed normal scoped checkout, lost response/retry with identical
+UUID, read-only reconciliation without a second write, and changed-cart
+confirmation without a second write. Every case verified exactly two sales
+including the baseline, atomic receipts, invoice totals, sequence and stock.
+The local harness script exited zero; Firebase CLI emitted its known
+cleanup/config error afterward. No production test invoice or stock mutation.

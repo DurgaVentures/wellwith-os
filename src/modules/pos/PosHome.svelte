@@ -10,7 +10,7 @@
   } from 'firebase/firestore';
   import { app, auth, db, functions } from '../../services/firebase/client';
   import { connectFunctionsEmulator, httpsCallable } from 'firebase/functions';
-  import { checkoutStorageKey, currencyPaise, finishCheckoutAttempt, prepareCheckoutAttempt, readPendingCheckout, checkoutFingerprint, type AtomicIntent, type CheckoutReceipt, type CheckoutStatus } from './atomicCheckoutAttempt';
+  import { checkoutStorageKey, currencyPaise, finishCheckoutAttempt, prepareCheckoutAttempt, readPendingCheckout, checkoutFingerprint, eligibleStoreCashIntent, hasForeignPendingCheckout, clearDefinitivelyRejectedCheckout, type AtomicIntent, type CheckoutReceipt, type CheckoutStatus } from './atomicCheckoutAttempt';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import { createConnectivityMonitor, type ConnectivityState } from '../../services/offline/connectivityMonitor';
   import { enqueueOfflineOrder, getOfflineOrderQueue, getOfflineSaleDocumentId, updateOfflineOrder, type OfflineQueuedOrder } from '../../services/offline/offlineOrderQueue';
@@ -93,6 +93,11 @@
   let checkoutOpen = $state(false);
   let paymentConfirmed = $state(false);
   let authorized = $state(false);
+  let pendingReceipt = $state(false);
+  let checkingReceipt = $state(false);
+  const storeCashProduction = import.meta.env.PROD && app?.options.projectId === 'wellwithosnew';
+  const storeCashDemo = import.meta.env.DEV && import.meta.env.MODE === 'atomic-pos-store-cash-demo' && import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true' && ['localhost','127.0.0.1'].includes(location.hostname) && app?.options.projectId?.startsWith('demo-');
+  const storeCashUi = storeCashProduction || storeCashDemo;
   let currentRole = $state('');
   let isTelecaller = $state(false);
   let error = $state('');
@@ -233,6 +238,7 @@
 
   async function queueCurrentOrder() {
     if (offlineQueueSaving || !auth?.currentUser || !authorized) return;
+    if (hasPendingStoreCash()) { offlineQueueError = 'Reconcile the previous POS receipt before saving another order to the queue.'; return; }
     if (editingExistingInvoice || appliedCrmLeadId) {
       offlineQueueError = 'Invoice corrections and CRM-attributed bills must be completed online.';
       return;
@@ -328,7 +334,7 @@
 
   async function syncQueuedOfflineOrders() {
     const syncingUid = auth?.currentUser?.uid;
-    if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice) return;
+    if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice || hasPendingStoreCash()) return;
     offlineSyncRunnerActive = true;
     try {
       const queue = await getOfflineOrderQueue();
@@ -686,6 +692,7 @@
   }
 
   async function saveExistingInvoiceEdit() {
+    if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before editing another invoice.'; return; }
     const sale = invoiceEditSale;
     const firestore = db;
     if (!sale || !firestore || !auth?.currentUser || invoiceEditSaving) return;
@@ -1382,6 +1389,7 @@
       isTelecaller = profile.data().role === 'telecaller';
 if (isTelecaller) channel = 'online';
 authorized = true;
+      hasPendingStoreCash();
       startConnectivityMonitor();
       void refreshHeldBills();
 
@@ -1489,6 +1497,7 @@ authorized = true;
   }
   async function holdCurrentBill() {
     if (!db || !auth?.currentUser || !authorized || !cart.length || editingExistingInvoice || holdingBill) return;
+    if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before holding this bill.'; return; }
     holdingBill = true; error = ''; notice = '';
     try {
       const user = auth.currentUser;
@@ -1501,6 +1510,7 @@ authorized = true;
   }
   async function resumeHeldBill(held: HeldBill) {
     if (!db || !auth?.currentUser || !authorized || resumingHeldBillId) return;
+    if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before resuming a different bill.'; return; }
     if (cart.length) { error = 'Hold or clear the current bill before resuming another bill.'; return; }
     resumingHeldBillId = held.id; error = '';
     try {
@@ -1753,6 +1763,7 @@ authorized = true;
   }
 
   onDestroy(() => {
+    window.removeEventListener('storage',handleStoreCashStorage);
     stopCameraBarcodeScanner();
     connectivityMonitor?.stop();
     connectivityMonitor = null;
@@ -1911,10 +1922,132 @@ authorized = true;
     } finally { saving=false; }
   }
 
+  function hasPendingStoreCash() {
+    if (!storeCashUi || !auth?.currentUser) { pendingReceipt=false; return false; }
+    try {
+      const uid=auth.currentUser.uid;
+      pendingReceipt=hasForeignPendingCheckout(localStorage,uid) || !!readPendingCheckout(localStorage,checkoutStorageKey(uid));
+    } catch { pendingReceipt=true; }
+    return pendingReceipt;
+  }
+
+  function storeCashIntent(forReceiptComparison=false): AtomicIntent|null {
+    if (!storeCashUi || !functions || !auth?.currentUser ||
+        (!forReceiptComparison && (!navigator.locks || connectivityState !== 'online' || !navigator.onLine)) || offlineSyncQueueId || editingExistingInvoice ||
+        !walkInSale || selectedCustomerId || selectedCrmLeadId || appliedCrmLeadId ||
+        customerName.trim() || customerMobile.trim() || customerAlternateMobile.trim() ||
+        saleDateReason.trim() || channel !== 'store' || paymentMode !== 'Cash') return null;
+    // Do not silently change any legacy shortage/exception workflow. Only
+    // positive stock proven by this screen qualifies for the first cutover.
+    if (!forReceiptComparison && cart.some(row=>row.qty>availableFor(row.product.id)+0.0000001)) return null;
+    try {
+      const intent:AtomicIntent={offline:false,channel:'store',eventId:null,saleDate:selectedSaleDate,
+        paymentMode:'Cash',paymentConfirmed:forReceiptComparison?true:paymentConfirmed,lines:cart.map(row=>({productId:row.product.id,quantity:row.qty,
+          saleUnit:row.saleUnit,expectedPaise:currencyPaise(row.masterPrice),finalPaise:currencyPaise(row.unitPrice),isFree:row.isFree===true}))};
+      const currentIndiaDate=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
+      return eligibleStoreCashIntent(intent,forReceiptComparison?selectedSaleDate:currentIndiaDate)?intent:null;
+    } catch { return null; }
+  }
+
+  function clearCommittedStoreCash(receipt:CheckoutReceipt) {
+    lastInvoice=receipt.invoiceNo; checkoutOpen=false; mobileCartOpen=false; paymentConfirmed=false;
+    selectedSaleDate=today; saleDateReason='';
+    cardTerminalTxnRef=''; cardTerminalRrn=''; cardTerminalApprovalCode=''; cardTerminalLast4='';
+    splitTenders=[{method:'Cash',amount:0,reference:''},{method:'UPI',amount:0,reference:''}];
+    cart=[]; clearCustomer();
+    notice='Sale completed. Invoice '+receipt.invoiceNo+' recorded and stock deducted using FEFO.';
+  }
+
+  function connectStoreCashDemo() {
+    if (storeCashDemo && functions && !atomicDemoFunctionsConnected) {
+      connectFunctionsEmulator(functions,'127.0.0.1',15101);atomicDemoFunctionsConnected=true;
+    }
+  }
+
+  async function reconcileStoreCashReceipt() {
+    if (!storeCashUi || !functions || !auth?.currentUser || checkingReceipt) return;
+    const uid=auth.currentUser.uid;
+    checkingReceipt=true;
+    try {
+      if (hasForeignPendingCheckout(localStorage,uid)) throw new Error('Another operator has an unresolved POS receipt on this device. Sign in as that operator to reconcile it.');
+      const key=checkoutStorageKey(uid);
+      const pending=readPendingCheckout(localStorage,key);
+      if (!pending) { pendingReceipt=false; return; }
+      connectStoreCashDemo();
+      const call=httpsCallable<{statusRequestId:string},CheckoutStatus>(functions,'storeCashCheckout');
+      const status=(await call({statusRequestId:pending.requestId})).data;
+      if (auth.currentUser?.uid!==uid) throw new Error('Sign in as the original operator to reconcile this receipt.');
+      if (status.status!=='committed') throw new Error('Previous checkout is not confirmed. Retry only the original bill; do not submit a different bill.');
+      const intent=storeCashIntent(true);
+      const same=!!intent && pending.fingerprint===await checkoutFingerprint(intent);
+      finishCheckoutAttempt(localStorage,key,pending.requestId,status); hasPendingStoreCash();
+      if (same) { clearCommittedStoreCash(status); }
+      else { lastInvoice=status.invoiceNo; checkoutOpen=false; paymentConfirmed=false; notice='Previous bill '+status.invoiceNo+' was already recorded. Review the current cart before confirming any new bill.'; }
+      error='';
+      await loadData();
+    } catch(e) { error=e instanceof Error?e.message:'Receipt verification unavailable. Do not submit a new bill.'; }
+    finally { checkingReceipt=false; hasPendingStoreCash(); }
+  }
+
+  async function withCheckoutLock(action:()=>Promise<void>) {
+    if (!storeCashUi || !navigator.locks) { await action(); return; }
+    try {
+      await navigator.locks.request('wellwith.pos.checkout.v1',{ifAvailable:true},async lock=>{
+        if (!lock) { error='Another checkout is active on this device. Wait for it to finish.';return; }
+        await action();
+      });
+    } catch(e) { error=e instanceof Error?e.message:'Unable to verify the checkout lock. Do not submit another bill.'; }
+  }
+
+  async function completeScopedStoreCash(intent:AtomicIntent) {
+    if (!functions || !auth?.currentUser) {error='POS checkout service unavailable.';return;}
+    const uid=auth.currentUser.uid,key=checkoutStorageKey(uid);
+    saving=true;
+    let requestId='', newAttempt=false;
+    try {
+      connectStoreCashDemo();
+      const prior=readPendingCheckout(localStorage,key);
+      newAttempt=!prior;
+      const payload=await prepareCheckoutAttempt(localStorage,key,intent);
+      requestId=payload.requestId;hasPendingStoreCash();
+      const call=httpsCallable<typeof payload,CheckoutReceipt>(functions,'storeCashCheckout');
+      const receipt=(await call(payload)).data;
+      if (auth.currentUser?.uid!==uid) throw new Error('Your account changed before receipt confirmation. Reconcile as the original operator.');
+      finishCheckoutAttempt(localStorage,key,requestId,receipt);
+      hasPendingStoreCash();clearCommittedStoreCash(receipt);
+      await loadData();
+    } catch(e) {
+      const code=String((e as {code?:string})?.code??'');
+      // A first, definitive pre-commit rejection can safely allow a corrected
+      // checkout. An earlier or ambiguous request keeps its marker forever
+      // until reconciled, with no fallback to the legacy writer.
+      if (newAttempt && requestId && ['functions/failed-precondition','functions/invalid-argument','functions/permission-denied','functions/unauthenticated'].includes(code)) {
+        try { clearDefinitivelyRejectedCheckout(localStorage,key,requestId); }
+        catch { /* A changed marker remains blocked. */ }
+      }
+      error=e instanceof Error?e.message:'Checkout outcome unknown. Retry the same bill only.';
+    } finally { saving=false; hasPendingStoreCash(); }
+  }
+
   async function completeSale() {
+    await withCheckoutLock(completeSaleInternal);
+  }
+
+  async function completeSaleInternal() {
+
     let billingStep = 'validating bill';
     error = ''; notice = '';
     if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS staff profile is required to create a sale.'; return; }
+    const scopedIntent=storeCashIntent();
+    if (hasPendingStoreCash()) {
+      if (offlineSyncQueueId) { error='Reconcile the previous POS receipt before syncing other orders.'; return; }
+      try {
+        const uid=auth.currentUser.uid;
+        if (hasForeignPendingCheckout(localStorage,uid)) { await reconcileStoreCashReceipt(); return; }
+        const pending=readPendingCheckout(localStorage,checkoutStorageKey(uid));
+        if (!scopedIntent || !pending || pending.fingerprint!==await checkoutFingerprint(scopedIntent)) { await reconcileStoreCashReceipt(); return; }
+      } catch(e) { error=e instanceof Error?e.message:'Previous checkout must be reconciled.';return; }
+    }
     if (appliedCrmLeadId) {
       try {
         billingStep = 'verifying the CRM lead';
@@ -1968,6 +2101,7 @@ authorized = true;
     }
 
     if (import.meta.env.MODE === 'atomic-pos-demo') { await completeAtomicDemoCheckout(); return; }
+    if (scopedIntent) { await completeScopedStoreCash(scopedIntent); return; }
 
     saving = true;
     try {
@@ -2451,7 +2585,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   void refreshOfflineOrderQueue();
   if (auth) observeComponentAuth(auth, () => { void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
-  const handleOfflineResume = () => { if (document.visibilityState === 'visible') void syncQueuedOfflineOrders(); };
+  const handleOfflineResume = () => { if (document.visibilityState === 'visible') { hasPendingStoreCash(); void syncQueuedOfflineOrders(); } };
+  const handleStoreCashStorage = () => { hasPendingStoreCash(); };
+  window.addEventListener('storage',handleStoreCashStorage);
   document.addEventListener('visibilitychange', handleOfflineResume);
   import './PosHome.css';
 </script>
@@ -2466,6 +2602,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </div>
 
 {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
+{#if pendingReceipt}<div class="pos-message error">A previous POS checkout needs receipt confirmation. <button type="button" disabled={checkingReceipt || saving || connectivityState !== 'online'} onclick={() => void withCheckoutLock(reconcileStoreCashReceipt)}>{checkingReceipt ? 'Checking…' : 'Check previous receipt'}</button></div>{/if}
 {#if error}<div class="pos-message error">{error}</div>{/if}
 {#if offlineQueueError}<div class="pos-message error">{offlineQueueError}</div>{/if}
 {#if pendingOfflineOrders.length > 0}<div class="pos-message offline-prepared-note"><strong>Offline order queue · {pendingOfflineOrders.length} waiting</strong>{#each pendingOfflineOrders as order (order.id)}<div>{order.channel.toUpperCase()} · {new Date(order.createdAt).toLocaleString('en-IN')} · {order.status === 'blocked' ? 'Needs review: ' + order.lastError : order.status === 'syncing' ? 'Syncing…' : 'Waiting to sync'}</div>{/each}</div>{/if}
@@ -3048,7 +3185,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       </div>
       {#if error}<div class="pos-message error checkout-error">{error}</div>{/if}
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error">{invoiceEditError}</div>{/if}
-      <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock using the existing Firestore transaction. No payment gateway or automatic UPI verification is connected.'}</p>
+      <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock atomically. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
         {#if connectivityState === 'offline' && !editingExistingInvoice}
           <button type="button" class="checkout-cancel" onclick={queueCurrentOrder} disabled={offlineQueueSaving || saving}>{offlineQueueSaving ? 'Saving to queue…' : 'Save to offline queue'}</button>
