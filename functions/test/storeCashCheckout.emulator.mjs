@@ -49,3 +49,81 @@ test('same-day store cash creates exactly one sale on duplicate requests and rec
   await assert.rejects(run({...data,lines:[{...line,quantity:2}]}),{code:'failed-precondition'});
   assert.equal(await count('sales'),1);assert.equal(await count('posCheckoutReceipts'),1);
 });
+
+const buyer = {id:'buyer', mobile:'9876543210'};
+const profile = {name:'Test Buyer', type:'retail', status:'active', mobile:'+91 '+buyer.mobile,
+  mobileNormalized:buyer.mobile, state:'Maharashtra', stateCode:'27', totalOrders:6, notes:'preserve'};
+const known = () => ({...order(), customer:buyer});
+const master = db.doc('customers/buyer');
+const refused = {code:'failed-precondition'};
+
+test('saved retail customer uses authoritative master and one receipt under concurrent retries', async()=>{
+  await master.set(profile);
+  const data=known();
+  for(const uid of ['former','phone','missing']) await assert.rejects(run(data,uid),{code:'permission-denied'});
+  const [first,retry]=await Promise.all([run(data),run(data)]);
+  assert.deepEqual(first,retry);
+  assert.match(first.invoiceNo,/\/000002$/);
+  const sale=(await db.doc('sales/'+first.saleId).get()).data();
+  assert.equal(sale.customerName,profile.name);
+  assert.equal(sale.customerId,buyer.id);
+  assert.equal(sale.customerMobile,profile.mobile);
+  assert.equal(sale.customerStateCode,'27');
+  assert.equal(sale.paymentMode,'Cash');
+  assert.equal(sale.paidAmount,118);
+  assert.equal(sale.balanceDue,0);
+  assert.equal(sale.paymentStatus,'paid');
+  const updated=(await master.get()).data();
+  for(const [key,value] of Object.entries({...profile,totalOrders:7,lastInvoiceNo:first.invoiceNo}))
+    assert.equal(updated[key],value,key);
+  assert.equal((await db.doc('leads/pos_mobile_'+buyer.mobile).get()).get('customerId'),buyer.id);
+  assert.deepEqual(await run({statusRequestId:data.requestId}),{status:'committed',...first});
+  assert.deepEqual(await run({statusRequestId:data.requestId},'boss'),{status:'unknown'});
+  await assert.rejects(run(data,'boss'),refused);
+  await assert.rejects(run({...data,customer:{...buyer,id:'other'}}),refused);
+  await assert.rejects(run({...data,customer:undefined}),refused);
+  await assert.rejects(run({...data,paymentMode:'Credit'}),refused);
+  assert.deepEqual((await db.doc('sales/'+first.saleId).get()).data(),sale);
+});
+
+test('reject new, ambiguous, changed or inactive identities and stale cart without partial effects',async()=>{
+  const before=(await master.get()).data();
+  for(const customer of [null,{...buyer,name:'Override'},{...buyer,alternateMobile:'1234567890'},
+    {...buyer,id:'mobile_'+buyer.mobile,name:'New',alternateMobile:''},{...buyer,mobile:'9876543211'}])
+    await assert.rejects(run({...known(),customer}),refused);
+  for(const patch of [{status:'inactive'},{type:'b2b'},{mobileNormalized:''},{stateCode:'29'},{totalOrders:-1}]) {
+    await master.set({...before,...patch});
+    await assert.rejects(run(known()),refused);
+  }
+  await master.set(before);
+  const alias=db.doc('customers/alias');
+  for(const fields of [{mobileNormalized:buyer.mobile},{mobile:'91'+buyer.mobile}]) {
+    await alias.set(fields);
+    await assert.rejects(run(known()),refused);
+  }
+  await alias.set({mobile:'9876543211'});
+  for(const lines of [[{...line,expectedPaise:11700}],[{...line,quantity:9}],[line,{...line,productId:'missing'}]])
+    await assert.rejects(run({...known(),lines}),refused);
+  for(const path of ['inventoryBatches','posStockBatches']) {
+    const ref=db.doc(path+'/batch');
+    assert.equal((await ref.get()).get('remainingQty'),8);
+    await ref.update({remainingQty:7.5});
+    await assert.rejects(run(known()),refused);
+  }
+  for(const path of ['inventoryBatches','posStockBatches']) await db.doc(path+'/batch').update({remainingQty:8});
+  assert.deepEqual((await master.get()).data(),before);
+  assert.equal(await count('customers'),2);
+  assert.equal(await count('sales'),2);
+  assert.equal(await count('posCheckoutReceipts'),2);
+  assert.equal(await count('inventoryMovements'),2);
+});
+
+test('too many candidates fails closed instead of truncating FEFO',async()=>{
+  const batch=db.batch();
+  for(let i=0;i<150;i++)
+    batch.set(db.doc('inventoryBatches/expired'+i),{productId:'p',remainingQty:1,status:'active',expiryDate:'2000-01-01'});
+  await batch.commit();
+  await assert.rejects(run(known()),refused);
+  assert.equal((await master.get()).get('totalOrders'),7);
+  assert.equal(await count('sales'),2);
+});

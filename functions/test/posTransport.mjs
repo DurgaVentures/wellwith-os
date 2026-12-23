@@ -15,6 +15,8 @@ const auth = getAuth(app);
 connectAuthEmulator(auth, 'http://127.0.0.1:19199', { disableWarnings: true });
 const functions = getFunctions(app, 'asia-south1');
 const narrow = process.env.POS_STORE_CASH === '1';
+const known = process.env.POS_KNOWN_CUSTOMER === '1';
+if (known) assert.ok(narrow);
 const endpoint = narrow ? 'storeCashCheckout' : 'walkInCheckout';
 connectFunctionsEmulator(functions, '127.0.0.1', 15101);
 // Some containers prohibit the CLI worker's Unix socket. Exercise the
@@ -43,6 +45,13 @@ const data = {
   paymentConfirmed: true,
   lines: [{ productId: 'widget', quantity: 1, saleUnit: 'pack', expectedPaise: 11800 }],
 };
+if (known) {
+  data.customer = { id: 'buyer', mobile: '9876543210' };
+  await db.doc('customers/buyer').set({
+    name:'Demo Buyer', mobile:data.customer.mobile, mobileNormalized:data.customer.mobile,
+    status:'active', type:'retail', totalOrders:0, state:'Karnataka', stateCode:'29',
+  });
+}
 try {
   await assert.rejects(call(data), { code: 'functions/unauthenticated' });
   const { user } = await signInAnonymously(auth);
@@ -67,6 +76,10 @@ try {
   if (narrow) {
     await assert.rejects(call({ ...data, paymentMode: 'UPI' }), { code:'functions/failed-precondition' });
     await assert.rejects(call({ ...data, channel: 'b2b' }), { code:'functions/failed-precondition' });
+  }
+  if (known) {
+    for (const customer of [{...data.customer, name:'Edited'}, {...data.customer, mobile:'9876543211'}])
+      await assert.rejects(call({...data, customer}), {code:'functions/failed-precondition'});
   }
   const first = (await call(data)).data;
   assert.deepEqual((await call(data)).data, first);
@@ -117,6 +130,21 @@ async function checkBrowser(first) {
       Object.entries(demo).map(([k, v]) => ['import.meta.env.' + k, JSON.stringify(v)]),
     ),
     plugins: [
+      // Test-only candidate routing. Exercise the real receipt lock, retry and
+      // callable client without shipping a new routing flag or changing PosHome.
+      known && {
+        name:'saved-cash-demo',
+        enforce:'pre',
+        transform(source, id) {
+          if (!id.endsWith('/src/modules/pos/PosHome.svelte')) return;
+          const guard = /!walkInSale \|\| selectedCustomerId \|\| selectedCrmLeadId \|\| appliedCrmLeadId \|\|\s*customerName.trim\(\) \|\| customerMobile.trim\(\) \|\| customerAlternateMobile.trim\(\) \|\|/;
+          const result = 'currentIndiaDate)?intent:null;';
+          assert.match(source, guard);
+          assert.ok(source.includes(result));
+          return source.replace(guard, 'walkInSale || !selectedCustomerId || selectedCrmLeadId || appliedCrmLeadId ||')
+            .replace(result, 'currentIndiaDate)?{...intent,customer:{id:selectedCustomerId,mobile:normalizeIndianMobile(customerMobile)}}:null;');
+        },
+      },
       svelte(),
       {
         name: 'local-pos-test',
@@ -162,6 +190,13 @@ async function checkBrowser(first) {
       assert.equal(receipt.uid, browserUser.user.uid);
       assert.equal(receipt.saleId, browserBill.id);
       assert.equal(receipt.invoiceNo, legacy.invoiceNo);
+    }
+    if (known) {
+      assert.equal(legacy.customerId, data.customer.id);
+      assert.equal(legacy.customerName, 'Demo Buyer');
+      assert.equal((await db.doc('customers/buyer').get()).get('totalOrders'), 2);
+      assert.equal((await db.doc('posStockBatches/fixture').get()).get('remainingQty'), 3);
+      console.log('PASS saved customer identity, purchase history and POS mirror');
     }
     const created = bills.docs.find((d) => d.id === first.saleId).data();
     assert.equal(legacy.invoiceSequenceNumber, created.invoiceSequenceNumber + 1);

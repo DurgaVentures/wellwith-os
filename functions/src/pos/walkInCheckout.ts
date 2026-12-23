@@ -2,7 +2,7 @@
 import { callableCors } from '../config/cors.js';
 import { createHash } from 'node:crypto';
 import { Timestamp, FieldValue, getFirestore } from 'firebase-admin/firestore';
-import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { type CallableRequest, HttpsError, onCall } from 'firebase-functions/v2/https';
 import { resolveActiveRole } from '../auth/roleClaims.js';
 
 const paidMethods = ['Cash', 'UPI', 'Card', 'Bank transfer'] as const;
@@ -300,7 +300,14 @@ async function allocateNumber(
     );
   return candidate;
 }
-export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({region:'asia-south1',cors:callableCors},async (request) => {
+export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({region:'asia-south1',cors:callableCors},request => executeCheckout(request, 'standard'));
+
+// Selected by server code only. Never accept a policy from request.data.
+export async function executeCheckout(
+  request: CallableRequest<Checkout | { statusRequestId: string }>,
+  policy: 'standard' | 'saved-store-cash',
+) {
+  const savedCash = policy === 'saved-store-cash';
   const uid = request.auth?.uid;
   if (!uid || !id(uid)) throw new HttpsError('unauthenticated', 'Staff login required');
   // A lost or interrupted response is not proof that a sale failed. An
@@ -501,6 +508,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
           }
         : undefined);
     const mobile = customer?.mobile ?? '';
+    if (savedCash) current(saved && saved.mobileNormalized === mobile && saved.type === 'retail');
     if (customer) {
       current(
         c &&
@@ -542,6 +550,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
     const code = INDIA_STATE_CODES[state.trim().toLowerCase()];
     const place = shipping || exhibition ? code : c?.stateCode || code || '29';
     current(Object.values(INDIA_STATE_CODES).includes(place));
+    if (savedCash) current(code === place);
     const local = place === '29';
     const posLead = customer ? db.doc('leads/pos_mobile_' + mobile) : null;
     const existingPos = posLead ? (await tx.get(posLead)).data() : null;
@@ -570,6 +579,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
     const locations = (await tx.get(db.doc('businessSettings/warehouseLocations'))).get('locations');
     const items = [];
     const deductions = [];
+    let candidateBudget = 150;
     const shortages = [];
     let gross = 0,
       tax = 0,
@@ -598,9 +608,13 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
       // pack balance once so three successive thirds consume exactly one pack.
       let unitsLeft = piece ? quantity : quantity * scale;
       let allocated = 0;
-      const batches = await tx.get(
-        db.collection('inventoryBatches').where('productId', '==', productId).where('status', '==', 'active'),
-      );
+      const active = db.collection('inventoryBatches').where('productId', '==', productId).where('status', '==', 'active');
+      // Bound the entire saved-customer cart. Never run FEFO on a truncated set.
+      const batches = await tx.get(savedCash ? active.limit(candidateBudget + 1) : active);
+      if (savedCash) {
+        candidateBudget -= batches.size;
+        current(candidateBudget >= 0);
+      }
       for (const batch of batches.docs) {
         const expiry = batch.get('expiryDate');
         if (expiry != null && expiry !== '') {
@@ -640,6 +654,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
         current(warehouse === mirror);
         if (warehouse && locations?.[warehouse] && locations[warehouse].status !== 'active') continue;
         if (batch.get('exhibitionId') && batch.get('exhibitionId') !== eventId) continue;
+        if (savedCash) current(Number.isSafeInteger(batch.get('remainingQty')));
         const available = Math.round(batch.get('remainingQty') * scale);
         current(
           Number.isSafeInteger(available) &&
@@ -995,7 +1010,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
     }
   }
   return result;
-});
+}
 
 // A conversion failure must never turn a committed bill into a checkout failure.
 async function convertExhibition(
