@@ -1,9 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { collection, doc, getDoc, getDocs, query, where, updateDoc, serverTimestamp, Timestamp, arrayUnion } from 'firebase/firestore';
-  import { auth, db } from '../../../services/firebase/client';
+  import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
+  import { auth, db, functions } from '../../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   type Task={id:string;saleId:string;invoiceNo:string;customerId:string;customerName:string;customerMobile:string;sourceChannel:string;dueAt:any;deliveredAt?:any;status:string;assignedToUid:string;assignedToName:string;productSummary:string;saleTotal:number;lastCallOutcome?:string;lastCallNotes?:string;callHistory?:any[]};
   let tasks=$state<Task[]>([]),loading=$state(true),saving=$state(false),error=$state(''),notice=$state(''),role=$state(''),uid='',selected=$state<Task|null>(null),outcome=$state('answered'),notes=$state(''),callback=$state(''),filter=$state('open'),callHistory=$state<any[]>([]);
+  type CallPayload={saleId:string;requestId:string;outcome:string;notes:string;callbackAtMs:number|null};
+  const pending=new Map<string,{uid:string;payload:CallPayload;callback:string}>();
+  let locked=$state(false);
   let isManager=$derived(['super_admin','owner','manager','marketing'].includes(role));
   const money=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format(Number(n||0));
   function ms(v:any){return v?.toMillis?.()??(typeof v?.seconds==='number'?v.seconds*1000:0)}
@@ -20,14 +24,37 @@
       const s=await getDocs(q);tasks=s.docs.flatMap(d=>{const v=d.data(),f=v.crmFollowUp;if(!f||typeof f!=='object')return[];return[{id:d.id,saleId:d.id,invoiceNo:String(v.invoiceNo??''),customerId:String(v.customerId??''),customerName:String(v.customerName??''),customerMobile:String(v.customerMobile??''),sourceChannel:String(f.sourceChannel??v.channel??''),dueAt:f.dueAt,deliveredAt:f.deliveredAt,status:String(f.status??'pending'),assignedToUid:String(f.assignedToUid??''),assignedToName:String(f.assignedToName??''),productSummary:String(f.productSummary??''),saleTotal:Number(f.saleTotal??v.total??0),lastCallOutcome:String(f.lastCallOutcome??''),lastCallNotes:String(f.lastCallNotes??''),callHistory:Array.isArray(f.callHistory)?f.callHistory:[]}]}).sort((a,b)=>ms(a.dueAt)-ms(b.dueAt));
     }catch(e){error=e instanceof Error?e.message:'Unable to load tasks.'}finally{loading=false}
   }
-  async function openLog(t:Task){selected=t;outcome='answered';notes='';callback='';error='';notice='';callHistory=[...(t.callHistory??[])].reverse();}
+  async function openLog(t:Task){
+    selected=t;outcome='answered';notes='';callback='';error='';notice='';locked=false;
+    callHistory=[...(t.callHistory??[])].reverse();
+    const p=pending.get(t.saleId);
+    if(p&&p.uid===uid){outcome=p.payload.outcome;notes=p.payload.notes;callback=p.callback;locked=true;error='Earlier save was not confirmed. Retry unchanged to avoid a duplicate call.';}
+    else if(p)pending.delete(t.saleId);
+  }
   async function saveLog(){
-    if(!db||!selected||saving)return;const missed=['no_answer','busy','switched_off'].includes(outcome);
+    if(!functions||!selected||saving)return;
+    const saleId=selected.saleId,operator=uid,old=pending.get(saleId);
+    const missed=['no_answer','busy','switched_off'].includes(outcome);
     if(!missed&&notes.trim().length<2){error='Add a short note about the conversation.';return}
+    if(notes.length>12000){error='Call notes cannot exceed 12,000 characters.';return}
     if(outcome==='callback'&&!callback){error='Select the callback date and time.';return}
-    if(callback&&new Date(callback).getTime()<=Date.now()){error='Callback time must be in the future.';return}
-    saving=true;error='';
-    try{const done=!missed&&outcome!=='callback';const taskRef=doc(db,'sales',selected.saleId);await updateDoc(taskRef,{'crmFollowUp.status':done?'completed':'pending','crmFollowUp.lastCallOutcome':outcome,'crmFollowUp.lastCallNotes':notes.trim(),'crmFollowUp.lastContactAt':serverTimestamp(),'crmFollowUp.callHistory':arrayUnion({outcome,notes:notes.trim(),...(callback?{callbackAt:Timestamp.fromDate(new Date(callback))}:{}),actorUid:uid,actorName:auth?.currentUser?.displayName||auth?.currentUser?.email||'Telecaller',createdAt:Timestamp.now()}),...(callback?{'crmFollowUp.callbackAt':Timestamp.fromDate(new Date(callback)),'crmFollowUp.dueAt':Timestamp.fromDate(new Date(callback))}:{}),...(done?{'crmFollowUp.completedAt':serverTimestamp(),'crmFollowUp.completedBy':uid}:{}),updatedAt:serverTimestamp(),updatedBy:uid});notice=done?'Call logged and task completed.':outcome==='callback'?'Callback scheduled.':'Call attempt recorded; task remains open.';selected=null;await load()}catch(e){error=e instanceof Error?e.message:'Unable to save call outcome.'}finally{saving=false}
+    const callbackAtMs=callback?new Date(callback).getTime():null;
+    if(!old&&callbackAtMs!==null&&(!Number.isFinite(callbackAtMs)||callbackAtMs<=Date.now())){error='Callback time must be in the future.';return}
+    const payload:CallPayload=old?.uid===operator?old.payload:{saleId,requestId:crypto.randomUUID(),outcome,notes:notes.trim(),callbackAtMs};
+    pending.set(saleId,{uid:operator,payload,callback});saving=true;error='';
+    try{
+      const result=await httpsCallable<CallPayload,{logged:boolean;completed:boolean}>(functions,'recordPostSaleCall')(payload);
+      if(!result.data.logged)throw new Error('Call outcome not confirmed.');
+      pending.delete(saleId);locked=false;if(uid!==operator)return;
+      notice=result.data.completed?'Call logged and task completed.':payload.outcome==='callback'?'Callback scheduled.':'Call attempt recorded; task remains open.';
+      selected=null;await load();
+    }catch(e){
+      const code=String((e as {code?:string})?.code??'');
+      const definite=!old&&/invalid-argument|permission-denied|unauthenticated/.test(code);
+      if(definite){pending.delete(saleId);locked=false;}else locked=true;
+      error=e instanceof Error?e.message:'Unable to save call outcome.';
+      if(locked)error+=' Retry unchanged to avoid a duplicate call.';
+    }finally{saving=false}
   }
   onMount(()=>{ if(auth) return auth.onAuthStateChanged(()=>{void load()}); loading=false; });
 </script>
@@ -41,11 +68,12 @@
       {#if t.sourceChannel==='online'}<p class="sub">Delivered: {dateLabel(t.deliveredAt)}</p>{/if}{#if t.productSummary}<p class="sub">{t.productSummary}</p>{/if}{#if isManager}<p class="sub">Assigned to: {t.assignedToName||t.assignedToUid}</p>{/if}{#if t.lastCallOutcome}<p class="sub">Last call: {t.lastCallOutcome.replaceAll('_',' ')} · {t.lastCallNotes||'No notes'}</p>{/if}
       {#if t.status!=='completed'}<button class="primary" onclick={()=>openLog(t)}>Log call / outcome</button>{/if}</article>{/each}</div>
   {/if}
-  {#if selected}<div class="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-label="Log post-sale call"><header><div><small>POST-SALE CALL</small><h3>{selected.customerName}</h3><p>{selected.invoiceNo} · {selected.customerMobile}</p></div><button class="close" onclick={()=>selected=null}>×</button></header>
-    {#if callHistory.length}<div class="history"><strong>Previous call history</strong>{#each callHistory as h (h.id)}<p><b>{String(h.outcome??'call').replaceAll('_',' ')}</b> · {h.createdAt?.toDate?.().toLocaleString('en-IN')??'Time unavailable'}<br/>{h.notes||'No notes'}{#if h.callbackAt}<br/>Callback: {h.callbackAt.toDate?.().toLocaleString('en-IN')??'Scheduled'}{/if}</p>{/each}</div>{/if}
-    <label>Call outcome<select bind:value={outcome}><option value="answered">Answered – experience checked</option><option value="interested">Interested in repeat purchase</option><option value="not_interested">Not interested</option><option value="no_answer">No answer</option><option value="busy">Busy</option><option value="switched_off">Switched off</option><option value="callback">Customer requested callback</option></select></label>
-    <label>Call notes {#if !['no_answer','busy','switched_off'].includes(outcome)}*{/if}<textarea bind:value={notes} rows="3" placeholder="Product experience, usage guidance, questions, saved contact number…"></textarea></label>
-    {#if outcome==='callback'}<label>Callback date & time *<input type="datetime-local" bind:value={callback}/></label>{/if}
+  {#if selected}<div class="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-label="Log post-sale call"><header><div><small>POST-SALE CALL</small><h3>{selected.customerName}</h3><p>{selected.invoiceNo} · {selected.customerMobile}</p></div><button class="close" onclick={()=>selected=null} disabled={saving}>×</button></header>
+    {#if callHistory.length}<div class="history"><strong>Previous call history</strong>{#each callHistory as h,i (h.id??i)}<p><b>{String(h.outcome??'call').replaceAll('_',' ')}</b> · {h.createdAt?.toDate?.().toLocaleString('en-IN')??'Time unavailable'}<br/>{h.notes||'No notes'}{#if h.callbackAt}<br/>Callback: {h.callbackAt.toDate?.().toLocaleString('en-IN')??'Scheduled'}{/if}</p>{/each}</div>{/if}
+    {#if error}<p class="message error" role="alert">{error}</p>{/if}
+    <label>Call outcome<select bind:value={outcome} disabled={saving||locked}><option value="answered">Answered – experience checked</option><option value="interested">Interested in repeat purchase</option><option value="not_interested">Not interested</option><option value="no_answer">No answer</option><option value="busy">Busy</option><option value="switched_off">Switched off</option><option value="callback">Customer requested callback</option></select></label>
+    <label>Call notes {#if !['no_answer','busy','switched_off'].includes(outcome)}*{/if}<textarea bind:value={notes} rows="3" disabled={saving||locked} maxlength="12000" placeholder="Product experience, usage guidance, questions, saved contact number…"></textarea></label>
+    {#if outcome==='callback'}<label>Callback date & time *<input type="datetime-local" bind:value={callback} disabled={saving||locked}/></label>{/if}
     <footer><button class="secondary" onclick={()=>selected=null} disabled={saving}>Cancel</button><button class="primary" onclick={saveLog} disabled={saving}>{saving?'Saving…':'Save call outcome'}</button></footer>
   </section></div>{/if}
 </section>
