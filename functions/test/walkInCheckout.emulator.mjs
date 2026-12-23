@@ -80,6 +80,14 @@ test('concurrent offline retry, FEFO across batches, pieces, inclusive tax and a
   assert.deepEqual(a, b);
   assert.equal(a.saleId, 'offline_' + data.requestId);
   assert.match(a.invoiceNo, /^INV-\d{4}-\d{2}\/000001$/);
+  // Reconcile a lost response without writing to sales or decrementing stock.
+  assert.deepEqual(await run({ statusRequestId: data.requestId }), {status:'committed', saleId:a.saleId, invoiceNo:a.invoiceNo});
+  assert.deepEqual(await run({ statusRequestId: data.requestId }, 'boss'), {status:'unknown'});
+  assert.deepEqual(await run({ statusRequestId: randomUUID() }), {status:'unknown'});
+  await assert.rejects(run({statusRequestId:data.requestId}, 'former'), {code:'permission-denied'});
+  await assert.rejects(run({statusRequestId:data.requestId}, ''), {code:'unauthenticated'});
+  await assert.rejects(run({statusRequestId:data.requestId, uid:'boss'}), {code:'invalid-argument'});
+  assert.equal(await count('posCheckoutReceipts'), 1);
   const sale = await read('sales/' + a.saleId);
   assert.equal(sale.total, 177);
   assert.equal(sale.gstSnapshot.cgst, 13.5);
