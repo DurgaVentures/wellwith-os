@@ -128,8 +128,52 @@ The first pass focused on major operational Svelte modules with obvious Firestor
 
 All newly identified rows start at `AUDIT-OPEN`. This register must be updated with PR links, test evidence, deployment run IDs and Rules release evidence as work progresses.
 
+### POS creation in review
+
+PosHome.svelte remains the live checkout. Draft #302 keeps the handler
+in functions/src/pos/walkInCheckout.ts outside the Functions entry point.
+
+The transaction checks the active staff profile, channel price, final selling
+price or explicit free intent, delivery state, GST, event, tenders, identity,
+CRM assignment, sequence and mirrored stock. It records new mobile-keyed
+customers or updates existing purchase history, links eligible unlinked CRM
+opportunities and writes invoice, counter, FEFO movements, projections and
+receipt together. Piece sales round the residual pack balance to eight places.
+Exhibition conversion runs afterward and returns a warning on failure.
+Confirmation is staff attestation. No external payment verification occurs.
+
+### Source checks and review decisions
+
+- Main a8de8621 pools FEFO stock in PosHome.availableFor and completeSale.
+  WarehouseMaster documents different location purposes. This draft retains
+  pooling for shared and unassigned batches. As proposed safeguards it skips
+  inactive locations and other events' allocations and rejects inconsistent
+  warehouse tags. Confirm routing for all channels, particularly B2B, before
+  activation. No separate deficit collection was found in main. Exhibition
+  shortages today and tomorrow use stockShortageLines and per-line pending
+  fulfilment. Other shortages abort. Do not infer a new ledger schema.
+- The live form permits creation-time final prices and intentional free lines.
+  Paid invoice edits remain separate. Confirm the role matrix including
+  telecaller channel restrictions and post-commit exhibition writes.
+- New and replayed offline orders require the original authenticated
+  operator. A different operator gets an explicit failure before any write.
+  Main allows shared-device sync. Resolve that difference before cutover.
+- The channel/FY counter serializes allocation. Two limit-one probes catch
+  candidate or later numbers under both printed and sequence identifiers.
+  Keep historical integrity review separate from checkout. The sequence
+  metadata probe has its exact composite index verified READY by PR #309.
+
+### Verification and proposed cutover checks
+
+See [POS checkout review](POS_CHECKOUT_REVIEW.md) for original-path and
+invoice-field comparisons, exact local commands, the 29-test suite,
+authenticated HTTP and original browser checkout evidence, environment
+limitations and decisions for Sam. The callable remains unregistered.
+
 ### Payroll payment and reversal — staged migration (Dec 24, 2026)
 
 PR #303 stages the server implementation of salary payments, reversals and unpaid payroll run voids in the existing `managePayrollRecords` callable. Existing HR/Owner/Super Admin authorisation and independent approval remain unchanged. Exact paise arithmetic, bounded ledger validation, immutable reversals, duplicate reference guards and forward-compatible legacy records are covered by isolated emulator tests. The updated authenticated CI test executes creation, independent approval, salary payment, one-paisa overpayment denial, duplicate denial, legacy reversal, and void.
 
 Release order: (1) land and verify the Functions backend, leaving the current staff UI unchanged; (2) separately migrate the existing payroll UI to the tested callable; (3) verify normal payment, reversal and void behaviour on the authorised test workflow; (4) consider narrowly removing the obsolete client writes only after verified cutover and security review. Do not remove Firestore rules or backfill production data as part of this PR. Any pre-existing inconsistent records fail closed and require reconciliation rather than automatic repair. The original draft UI patch is retained in the PR history for step 2.
+
+24 Dec update: #303 backend deployment and #308 callable UI rollout were verified; #309 targeted POS composite index READY. #311 proposes retiring obsolete payroll client writes after security review. No POS callable is exported yet.
