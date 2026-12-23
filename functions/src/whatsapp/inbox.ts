@@ -254,6 +254,48 @@ export const manageWhatsAppInbox = onCall(
   }
 );
 
+const WHATSAPP_BUSINESS_ACCOUNT_ID = '2251975438895667';
+
+export const manageWhatsAppTemplates = onCall(
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN] },
+  async request => {
+    await requireWhatsAppStaff(request);
+    const token = ACCESS_TOKEN.value();
+    if (!token) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API access token is not configured.');
+    const action = request.data?.action;
+    if (action === 'list') {
+      const url = new URL('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '/message_templates');
+      url.searchParams.set('fields', 'id,name,status,category,language,components,rejected_reason');
+      url.searchParams.set('limit', '100');
+      const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
+      const result = await response.json().catch(() => ({})) as any;
+      if (!response.ok) throw new HttpsError('failed-precondition', String(result?.error?.message ?? 'Could not load WhatsApp templates. Check WhatsApp Business Management permissions.'));
+      return { templates: (result.data ?? []).map((item: any) => ({
+        id: String(item.id ?? ''), name: String(item.name ?? ''), status: String(item.status ?? 'UNKNOWN'),
+        category: String(item.category ?? ''), language: String(item.language ?? 'en'),
+        body: String(item.components?.find((part: any) => part.type === 'BODY')?.text ?? ''),
+        rejectedReason: String(item.rejected_reason ?? '')
+      })) };
+    }
+    if (action === 'create') {
+      const name = clean(request.data?.name, 'a template name', 512).toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
+      const category = clean(request.data?.category, 'a template category', 20).toUpperCase();
+      const language = clean(request.data?.language ?? 'en', 'a template language', 20);
+      const body = clean(request.data?.body, 'template message text', 1024);
+      if (!/^[a-z0-9_]{1,512}$/.test(name) || !['UTILITY', 'MARKETING', 'AUTHENTICATION'].includes(category) || !/^[a-zA-Z]{2,3}(?:_[A-Z]{2})?$/.test(language)) {
+        throw new HttpsError('invalid-argument', 'Check the template name, category and language.');
+      }
+      const response = await fetch('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '/message_templates', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, category, language, components: [{ type: 'BODY', text: body }] })
+      });
+      const result = await response.json().catch(() => ({})) as any;
+      if (!response.ok) throw new HttpsError('failed-precondition', String(result?.error?.error_user_msg ?? result?.error?.message ?? 'Meta could not submit this template.'));
+      return { submitted: true, id: String(result.id ?? ''), status: 'PENDING', name };
+    }
+    throw new HttpsError('invalid-argument', 'Choose list or create.');
+  }
+);
 export const sendApprovedWhatsAppTemplate = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
   async request => {
