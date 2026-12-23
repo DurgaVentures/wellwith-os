@@ -4,7 +4,8 @@
   import {
     addDoc, collection, doc, getDoc, getDocs, query, where, runTransaction, serverTimestamp, writeBatch, updateDoc
   } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { isValidStockMovementQuantity } from './stockMovementValidation.mjs';
   import { buildSalesIntelligence } from './salesIntelligence.mjs';
 
@@ -410,7 +411,7 @@
   }
   async function transferWarehouseStock() {
     error='';notice='';
-    if(!db||!auth?.currentUser||!canReconcileRto||stockTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
+    if(!db||!functions||!auth?.currentUser||!canReconcileRto||stockTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
     const selected=batches.find(b=>b.id===stockTransferForm.batchId);
     const destination=stockTransferForm.destination;
     const quantity=Number(stockTransferForm.quantity);
@@ -418,38 +419,13 @@
     if(!selected||!['store','exhibition','online'].includes(destination)){error='Select a valid source batch and destination warehouse.';return;}
     if(warehouseKey(selected)==='unassigned'){error='Assign this legacy batch to a warehouse before transferring it.';return;}
     if(warehouseKey(selected)===destination){error='Source and destination warehouses must be different.';return;}
-    if(!Number.isFinite(quantity)||quantity<=0||quantity>selected.remainingQty){error='Enter a quantity greater than zero and no more than '+selected.remainingQty+'.';return;}
-    if(!Number.isInteger(quantity)){error='Transfer quantity must be a whole number.';return;}
+    if(!Number.isFinite(quantity)||quantity<=0||quantity>selected.remainingQty||!Number.isInteger(quantity)){error='Enter a whole quantity greater than zero and no more than '+selected.remainingQty+'.';return;}
     if(!stockTransferForm.movementDate){error='Transfer date is required.';return;}
     stockTransferSaving=true;
     try {
-      const uid=auth.currentUser.uid;
-      const transferRef=doc(collection(db,'warehouseTransfers'));
-      const sourceMovementRef=doc(collection(db,'inventoryMovements'));
-      const destinationMovementRef=doc(collection(db,'inventoryMovements'));
-      const destinationBatchRef=doc(collection(db,'inventoryBatches'));
-      await runTransaction(db,async tx=>{
-        const sourceRef=doc(db!,'inventoryBatches',selected.id);
-        const sourcePosRef=doc(db!,'posStockBatches',selected.id);
-        const [sourceSnap,sourcePosSnap]=await Promise.all([tx.get(sourceRef),tx.get(sourcePosRef)]);
-        if(!sourceSnap.exists()||!sourcePosSnap.exists())throw new Error('Source batch or POS stock projection is missing.');
-        const source=sourceSnap.data(),sourcePos=sourcePosSnap.data();
-        const current=Number(source.remainingQty??0);
-        if(current!==Number(sourcePos.remainingQty??-1)||current<quantity)throw new Error('Source stock changed or POS quantity does not match. Refresh and retry.');
-        const sourceKey=String(source.warehouseType??source.warehouseId??'').toLowerCase();
-        if(sourceKey!==warehouseKey(selected))throw new Error('Source warehouse changed. Refresh and retry.');
-        const next=current-quantity;
-        const transferData={sourceBatchId:selected.id,destinationBatchId:destinationBatchRef.id,productId:selected.productId,productName:selected.productName,sku:selected.sku,batchNo:selected.batchNo,quantity,fromWarehouse:warehouseKey(selected),toWarehouse:destination,fromWarehouseName:String(source.warehouseName??names[warehouseKey(selected)]??'Unassigned'),toWarehouseName:names[destination],movementDate:stockTransferForm.movementDate,note:stockTransferForm.note.trim(),status:'completed',createdAt:serverTimestamp(),createdBy:uid,sourceMovementId:sourceMovementRef.id,destinationMovementId:destinationMovementRef.id};
-        const movementBase={productId:selected.productId,productName:selected.productName,sku:selected.sku,batchNo:selected.batchNo,quantity,movementDate:stockTransferForm.movementDate,referenceNo:transferRef.id,sourceType:'warehouse_transfer',sourceId:transferRef.id,sourceDocumentNo:transferRef.id,warehouseFrom:transferData.fromWarehouseName,warehouseTo:names[destination],createdBy:uid,createdAt:serverTimestamp(),note:stockTransferForm.note.trim()||'Warehouse stock transfer'};
-        tx.set(transferRef,transferData);
-        tx.set(sourceMovementRef,{...movementBase,type:'warehouse_transfer_out',batchId:selected.id,relatedBatchId:destinationBatchRef.id});
-        tx.set(destinationMovementRef,{...movementBase,type:'warehouse_transfer_in',batchId:destinationBatchRef.id,relatedBatchId:selected.id});
-        tx.update(sourceRef,{remainingQty:next,status:next<=0?'depleted':'active',lastMovementId:sourceMovementRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
-        tx.update(sourcePosRef,{remainingQty:next,status:next<=0?'depleted':'active',lastMovementId:sourceMovementRef.id,updatedAt:serverTimestamp()});
-        const destinationBatch={productId:source.productId,productName:source.productName,sku:source.sku,batchNo:source.batchNo,mfgDate:String(source.mfgDate??''),expiryDate:String(source.expiryDate??''),receivedDate:String(source.receivedDate??''),supplier:String(source.supplier??''),supplierId:String(source.supplierId??''),referenceNo:String(source.referenceNo??''),quantityReceived:quantity,remainingQty:quantity,unitCost:Number(source.unitCost??0),status:'active',initialMovementId:destinationMovementRef.id,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid,warehouseId:destination,warehouseType:destination,warehouseName:names[destination],exhibitionId:'',exhibitionName:destination==='exhibition'?'Shared Exhibition Warehouse':'',sourceBatchId:selected.id,sourceTransferId:transferRef.id};
-        tx.set(destinationBatchRef,destinationBatch);
-        tx.set(doc(db!,'posStockBatches',destinationBatchRef.id),{productId:source.productId,productName:source.productName,sku:source.sku,batchNo:source.batchNo,expiryDate:String(source.expiryDate??''),receivedDate:String(source.receivedDate??''),remainingQty:quantity,status:'active',lastMovementId:destinationMovementRef.id,warehouseId:destination,warehouseType:destination,warehouseName:names[destination],exhibitionId:'',exhibitionName:destination==='exhibition'?'Shared Exhibition Warehouse':'',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
-      });
+      const transferId=doc(collection(db,'warehouseTransfers')).id;
+      const manageInventory=httpsCallable(functions,'manageInventoryTransactions');
+      await manageInventory({action:'warehouse_transfer',transferId,sourceBatchId:selected.id,destination,quantity,movementDate:stockTransferForm.movementDate,note:stockTransferForm.note.trim()});
       notice='Transferred '+quantity+' '+(products.find(p=>p.id===selected.productId)?.unit??'units')+' of '+selected.productName+' from '+(selected.warehouseName||warehouseKey(selected))+' to '+names[destination]+'.';
       showStockTransfer=false;await loadData();
     }catch(e){error=e instanceof Error?e.message:'Warehouse transfer failed. No transfer should be assumed until the ledger is refreshed.';}
