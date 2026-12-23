@@ -78,3 +78,33 @@ export function finishCheckoutAttempt(storage: StorageLike,key:string,requestId:
   if (!pending || pending.requestId !== requestId) throw new Error('Checkout receipt does not match the pending bill.');
   storage.removeItem(key);
 }
+
+/** Narrow production pilot. Every excluded case keeps the legacy writer. */
+export function eligibleStoreCashIntent(intent: AtomicIntent, today: string): boolean {
+  const allowed=new Set(['offline','channel','eventId','saleDate','paymentMode','paymentConfirmed','lines']);
+  return Object.keys(intent).every(key=>allowed.has(key)) &&
+    intent.channel==='store' && intent.eventId===null && intent.offline===false &&
+    intent.saleDate===today && intent.paymentMode==='Cash' && intent.paymentConfirmed===true &&
+    Array.isArray(intent.lines) && intent.lines.length>0 && intent.lines.every(item=>
+      item.saleUnit==='pack' && item.isFree!==true && Number.isInteger(item.quantity) && item.quantity>0 &&
+      Number.isSafeInteger(item.expectedPaise) && item.expectedPaise>0 &&
+      (item.finalPaise===undefined || item.finalPaise===item.expectedPaise));
+}
+
+/** Do not route another operator's unresolved receipt through either writer. */
+export function hasForeignPendingCheckout(storage: Pick<Storage,'length'|'key'|'getItem'>, uid:string): boolean {
+  const own=checkoutStorageKey(uid);
+  for(let index=0;index<storage.length;index++){
+    const key=storage.key(index);
+    if(key && key.startsWith('wellwith.atomicCheckout.v1.') && key!==own && storage.getItem(key)!==null) return true;
+  }
+  return false;
+}
+
+/** Only used for a known first-attempt server rejection, never a timeout,
+ * unknown result, a prior attempt or a changed marker. */
+export function clearDefinitivelyRejectedCheckout(storage: StorageLike,key:string,requestId:string):void {
+  const pending=readPendingCheckout(storage,key);
+  if (!pending || pending.requestId!==requestId) throw new Error('Checkout marker changed; reconcile before continuing.');
+  storage.removeItem(key);
+}

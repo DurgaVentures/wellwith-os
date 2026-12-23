@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkoutFingerprint, checkoutStorageKey, currencyPaise, finishCheckoutAttempt, pendingCheckoutStatusRequest, prepareCheckoutAttempt } from '../src/modules/pos/atomicCheckoutAttempt.ts';
-function fixture(){const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v),removeItem:k=>m.delete(k),map:m}}
+import { checkoutFingerprint, checkoutStorageKey, currencyPaise, finishCheckoutAttempt, pendingCheckoutStatusRequest, prepareCheckoutAttempt, eligibleStoreCashIntent, hasForeignPendingCheckout, clearDefinitivelyRejectedCheckout } from '../src/modules/pos/atomicCheckoutAttempt.ts';
+function fixture(){const m=new Map();return {get length(){return m.size},key:i=>[...m.keys()][i]??null,getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v),removeItem:k=>m.delete(k),map:m}}
 const intent={offline:false,channel:'store',eventId:null,saleDate:'2026-12-23',paymentMode:'Cash',paymentConfirmed:true,lines:[{productId:'test-product',quantity:1,saleUnit:'pack',expectedPaise:12345,finalPaise:12000}]};
 test('stable idempotency ID across lost response and page reload; only fingerprint is persisted',async()=>{
  const storage=fixture(), key=checkoutStorageKey('cashier1');
@@ -36,4 +36,21 @@ test('operator scope, invalid storage, and exact cents',async()=>{
  assert.equal(currencyPaise(11.01),1101);
  assert.throws(()=>currencyPaise(-1));
  assert.throws(()=>currencyPaise(Infinity));
+});
+
+test('production eligibility excludes all unverified workflows and price overrides',()=>{
+ const base={...intent,lines:[{...intent.lines[0],finalPaise:intent.lines[0].expectedPaise}]};
+ assert.equal(eligibleStoreCashIntent(base,intent.saleDate),true);
+ for(const patch of [{offline:true},{eventId:'e'},{channel:'exhibition'},{channel:'online'},{channel:'b2b'},{paymentMode:'UPI'},{paymentConfirmed:false},{saleDate:'2025-01-01'},{customer:{id:'c',mobile:'9000000000'}},{leadId:'l'},{saleDateReason:'backdate'},{lines:[{...base.lines[0],saleUnit:'piece'}]},{lines:[{...base.lines[0],isFree:true,finalPaise:0}]},{lines:intent.lines},{lines:[]}])
+  assert.equal(eligibleStoreCashIntent({...base,...patch},intent.saleDate),false,JSON.stringify(patch));
+});
+test('another operator pending marker blocks new checkout on shared device', async()=>{
+ const storage=fixture();const key=checkoutStorageKey('cashier1');
+ await prepareCheckoutAttempt(storage,key,intent);
+ assert.equal(hasForeignPendingCheckout(storage,'cashier2'),true);
+ assert.equal(hasForeignPendingCheckout(storage,'cashier1'),false);
+ const pending=pendingCheckoutStatusRequest(storage,key);
+ assert.throws(()=>clearDefinitivelyRejectedCheckout(storage,key,'wrong'),/marker changed/);
+ clearDefinitivelyRejectedCheckout(storage,key,pending.statusRequestId);
+ assert.equal(hasForeignPendingCheckout(storage,'cashier2'),false);
 });
