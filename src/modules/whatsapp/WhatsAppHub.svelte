@@ -75,7 +75,7 @@
             <label>Category<select bind:value={category}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
             <label>Language<input bind:value={language} placeholder="en" /></label>
           </div>
-          <label>Message body<textarea bind:value={body} rows="5" placeholder="Your order {{1}} has been confirmed." /></label>
+          <label>Message body<textarea bind:value={body} rows="5" placeholder="Your order &#123;&#123;1&#125;&#125; has been confirmed." /></label>
           <button class="primary-button" disabled={saving || !name.trim() || !body.trim()} onclick={createTemplate}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
         </div>
         <div class="config-card">
