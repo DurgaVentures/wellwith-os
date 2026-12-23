@@ -1,0 +1,98 @@
+name: Verify and ensure POS sequence index
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'firestore.indexes.json'
+      - '.github/workflows/ensure-pos-sequence-index.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'firestore.indexes.json'
+      - '.github/workflows/ensure-pos-sequence-index.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pos-sequence-index-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact required index declaration
+        run: |
+          python3 - <<'PY'
+          import json
+          with open('firestore.indexes.json') as f:
+              definition = json.load(f)
+          required = {
+            'collectionGroup': 'sales',
+            'queryScope': 'COLLECTION',
+            'fields': [
+              {'fieldPath': 'invoiceSequenceId', 'order': 'ASCENDING'},
+              {'fieldPath': 'invoiceSequenceNumber', 'order': 'ASCENDING'}
+            ]
+          }
+          assert definition['indexes'].count(required) == 1, 'Expected one POS sequence index.'
+          print('PASS exact POS sequence index declaration')
+          PY
+  ensure-index:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Authenticate to Google Cloud with existing deployment identity
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: wellwithosnew
+          workload_identity_provider: projects/368553456605/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Ensure only the required non-destructive composite index
+        shell: bash
+        run: |
+          set -euo pipefail
+          state_of_index() {
+            gcloud firestore indexes composite list --project=wellwithosnew --database='(default)' --format=json > /tmp/pos-index-list.json
+            python3 - <<'PY'
+          import json
+          rows = json.load(open('/tmp/pos-index-list.json'))
+          target = [('invoiceSequenceId','ASCENDING'),('invoiceSequenceNumber','ASCENDING')]
+          for row in rows:
+              if '/collectionGroups/sales/indexes/' not in row.get('name','') or row.get('queryScope') != 'COLLECTION':
+                  continue
+              fields = [(f.get('fieldPath'), f.get('order')) for f in row.get('fields',[]) if f.get('fieldPath') != '__name__']
+              if fields == target:
+                  print(row.get('state','UNKNOWN'))
+                  break
+          else:
+              print('MISSING')
+          PY
+          }
+          state="$(state_of_index)"
+          echo "POS sequence index: ${state}"
+          if [[ "${state}" == MISSING ]]; then
+            gcloud firestore indexes composite create --project=wellwithosnew --database='(default)' --collection-group=sales --query-scope=collection --field-config=field-path=invoiceSequenceId,order=ascending --field-config=field-path=invoiceSequenceNumber,order=ascending --async
+          elif [[ "${state}" != READY && "${state}" != CREATING ]]; then
+            echo "Existing index needs review: ${state}"; exit 1
+          fi
+          for attempt in $(seq 1 30); do
+            state="$(state_of_index)"
+            echo "POS sequence index: ${state}"
+            if [[ "${state}" == READY ]]; then
+              echo 'PASS required POS sequence composite index ready'; exit 0
+            elif [[ "${state}" != CREATING && "${state}" != MISSING ]]; then
+              echo 'Index requires review; no modifications made to existing indexes.'; exit 1
+            fi
+            sleep 20
+          done
+          echo 'Index not ready yet; do not activate POS callable.'; exit 1
