@@ -965,9 +965,19 @@
     finally { updatingLeadStage=false; }
   }
 
-  function openCallLog(l: Lead) { callLead=l; callOutcome='answered'; callNotes=''; nextCallDate=l.followUpDate || ''; callSaveNotice=''; error=''; success=''; }
+  
+  type LeadCallPayload={leadId:string;requestId:string;expectedStage:Stage;expectedFollowUpDate:string;nextFollowUpDate:string;outcome:CallOutcome;notes:string};
+  const pendingLeadCalls=new Map<string,{uid:string;payload:LeadCallPayload}>();
+  let callRetryPending=$state(false);
+  function openCallLog(l:Lead) {
+    callLead=l;callOutcome='answered';callNotes='';nextCallDate=l.followUpDate||'';callSaveNotice='';error='';success='';callRetryPending=false;
+    const prior=pendingLeadCalls.get(l.id);
+    if(prior&&prior.uid===uid){callOutcome=prior.payload.outcome;callNotes=prior.payload.notes;nextCallDate=prior.payload.nextFollowUpDate;callRetryPending=true;error='Earlier call save was not confirmed. Retry unchanged.';}
+    else if(prior)pendingLeadCalls.delete(l.id);
+  }
 
   function setQuickFollowUp(days:number) {
+    if(callRetryPending||loggingCall)return;
     const d=new Date();
     d.setHours(12,0,0,0);
     d.setDate(d.getDate()+days);
@@ -986,59 +996,35 @@
     }
   }
 
-  async function saveCallLog(andNext = false) {
-    if (!db || !uid || !callLead || !authorized || loggingCall) return;
-    const missedCallOutcomes: CallOutcome[] = ['no_answer','busy','switched_off'];
-    const requiresCallNotes = !missedCallOutcomes.includes(callOutcome);
-    if (requiresCallNotes && callNotes.trim().length < 2) { error='Add a short note about the conversation before saving.'; return; }
-    const leadIsOpen = !['converted','lost'].includes(callLead.stage);
-    if (leadIsOpen && callOutcome === 'not_interested' && !nextCallDate) { error='This lead is still open. Set a follow-up date, or update the lead to Lost with a lost reason before closing the activity.'; return; }
-    if (leadIsOpen && callOutcome !== 'not_interested' && !nextCallDate) { error='Set the next follow-up date before saving. Every open lead must have a next action.'; return; }
-    if (nextCallDate && nextCallDate < today()) { error='The next follow-up date cannot be in the past. Choose today or a future date.'; return; }
-    if (nextCallDate) {
-      const dateParts = nextCallDate.split('-').map(Number);
-      const parsedFollowUp = new Date(dateParts[0], dateParts[1] - 1, dateParts[2]);
-      const validFollowUp = /^\d{4}-\d{2}-\d{2}$/.test(nextCallDate)
-        && dateParts.length === 3
-        && parsedFollowUp.getFullYear() === dateParts[0]
-        && parsedFollowUp.getMonth() === dateParts[1] - 1
-        && parsedFollowUp.getDate() === dateParts[2];
-      if (!validFollowUp) { error='Choose a valid follow-up date.'; return; }
-    }
-    const lead=callLead;
-    const nextLead = andNext ? workbenchLeads.find(candidate => candidate.id !== lead.id && !['converted','lost'].includes(candidate.stage)) ?? null : null;
-    loggingCall=true; error=''; callSaveNotice='';
-    let saveStep = 'preparing call activity';
-    try {
-      const stage: Stage = callOutcome==='interested' || callOutcome==='callback' ? 'follow_up' : (callOutcome==='answered' && lead.stage==='new' ? 'contacted' : lead.stage);
-      const batch = writeBatch(db);
-      const activityRef = doc(collection(db!,'leads',lead.id,'activities'));
-      const activityNotes = callNotes.trim() || (callOutcome === 'no_answer' ? 'No answer — call attempt recorded.' : callOutcome === 'busy' ? 'Customer line was busy — call attempt recorded.' : callOutcome === 'switched_off' ? 'Customer phone was switched off — call attempt recorded.' : '');
-      if (activityNotes.trim().length < 2) throw new Error('Call notes are required by the activity record rules. Add at least two characters.');
-      batch.set(activityRef, { type:'call', outcome:callOutcome, notes:activityNotes, nextFollowUpDate:nextCallDate, completedFollowUpDate:lead.followUpDate && lead.followUpDate <= today() && ['answered','interested','not_interested','callback'].includes(callOutcome) ? lead.followUpDate : '', createdBy:uid, createdByName:userName, createdAt:serverTimestamp() });
-      batch.update(doc(db,'leads',lead.id), { stage, followUpDate:nextCallDate, lastContactAt:serverTimestamp(), lastCallOutcome:callOutcome, lastCallActivityId:activityRef.id, callCount: increment(1), updatedAt:serverTimestamp(), updatedBy:uid });
-      saveStep = 'committing the activity and lead update';
-      await batch.commit();
-      saveStep = 'verifying the saved activity';
-      const [savedActivity, savedLead] = await Promise.all([getDoc(activityRef), getDoc(doc(db,'leads',lead.id))]);
-      if (!savedActivity.exists()) throw new Error('Firestore accepted the write but the activity could not be read back. Check activity read permissions.');
-      if (!savedLead.exists() || savedLead.data().lastCallActivityId !== activityRef.id) throw new Error('The call record exists, but the lead summary did not confirm the saved activity. Refresh and inspect this lead before retrying.');
-      success=`Call activity saved and verified for ${lead.name}.`;
-      await load();
-      const refreshedLead = leads.find(item => item.id === lead.id);
-      if (refreshedLead && selectedLead?.id === lead.id) {
-        selectedLead = refreshedLead;
-        await loadLeadTimeline(refreshedLead);
-      }
-      if (andNext && nextLead) {
-        callLead=nextLead; callOutcome='answered'; callNotes=''; nextCallDate=nextLead.followUpDate || '';
-        callSaveNotice=`Saved ${lead.name}. Next customer: ${nextLead.name}.`;
-      } else {
-        callLead=null;
-        if (andNext) success=`Call activity saved for ${lead.name}. No other eligible customer is currently in your queue.`;
-      }
-    } catch(e) { error=`Unable to save call activity while ${saveStep}: ${e instanceof Error ? e.message : 'Unknown Firestore error'}`; }
-    finally { loggingCall=false; }
+  async function saveCallLog(andNext=false) {
+    if(!functions||!uid||!callLead||!authorized||loggingCall)return;
+    const lead=callLead,operator=uid,prior=pendingLeadCalls.get(lead.id);
+    if(prior&&prior.uid!==operator){pendingLeadCalls.delete(lead.id);callRetryPending=false;return;}
+    const missedCallOutcomes:CallOutcome[]=['no_answer','busy','switched_off'];
+    if(!missedCallOutcomes.includes(callOutcome)&&callNotes.trim().length<2){error='Add a short note about the conversation before saving.';return;}
+    const leadIsOpen=!['converted','lost'].includes(lead.stage);
+    if(!prior&&leadIsOpen&&!nextCallDate){error='Set the next follow-up date before saving. Every open lead must have a next action.';return;}
+    if(!prior&&nextCallDate&&nextCallDate<today()){error='The next follow-up date cannot be in the past. Choose today or a future date.';return;}
+    if(prior&&(prior.payload.outcome!==callOutcome||prior.payload.notes!==callNotes.trim()||prior.payload.nextFollowUpDate!==nextCallDate)){error='Retry the earlier call unchanged before recording another.';return;}
+    const nextLead=andNext?workbenchLeads.find(candidate=>candidate.id!==lead.id&&!['converted','lost'].includes(candidate.stage))??null:null;
+    const payload:LeadCallPayload=prior?.payload??{leadId:lead.id,requestId:crypto.randomUUID(),expectedStage:lead.stage,expectedFollowUpDate:lead.followUpDate||'',nextFollowUpDate:nextCallDate,outcome:callOutcome,notes:callNotes.trim()};
+    pendingLeadCalls.set(lead.id,{uid:operator,payload});callRetryPending=true;loggingCall=true;error='';callSaveNotice='';
+    try{
+      const result=await httpsCallable<LeadCallPayload,{id:string;saved:boolean;replayed:boolean}>(functions,'recordCrmLeadCall')(payload);
+      if(!result.data.saved||!result.data.id)throw new Error('Call activity not confirmed.');
+      pendingLeadCalls.delete(lead.id);callRetryPending=false;if(uid!==operator)return;
+      success='Call activity saved and verified for '+lead.name+'.';
+      await load();if(uid!==operator)return;
+      const refreshedLead=leads.find(item=>item.id===lead.id);
+      if(refreshedLead&&selectedLead?.id===lead.id){selectedLead=refreshedLead;await loadLeadTimeline(refreshedLead);}
+      if(andNext&&nextLead){const next=leads.find(item=>item.id===nextLead.id);if(next){openCallLog(next);callSaveNotice='Saved '+lead.name+'. Next customer: '+next.name+'.';}else callLead=null;}
+      else{callLead=null;if(andNext)success='Call activity saved for '+lead.name+'. No other eligible customer is currently in your queue.';}
+    }catch(e){
+      const code=String((e as {code?:string})?.code??'');
+      if((!prior&&definitiveRecordError(e))||/failed-precondition/.test(code)){pendingLeadCalls.delete(lead.id);callRetryPending=false;}
+      error='Unable to save call activity: '+(e instanceof Error?e.message:'Unknown error');
+      if(callRetryPending)error+=' Retry unchanged to prevent duplicate records.';
+    }finally{loggingCall=false;}
   }
 
   const whatsappTemplates = [
@@ -2212,14 +2198,14 @@ Reason: ${reason}`;
       {#if callSaveNotice}<div class="message success" role="status">{callSaveNotice}</div>{/if}
       <div class="call-quick-outcomes" aria-label="Quick call outcomes">
         <span class="muted">Quick outcome</span>
-        <button type="button" class:active={callOutcome==='answered'} class="secondary" onclick={()=>callOutcome='answered'}>Answered</button>
-        <button type="button" class:active={callOutcome==='interested'} class="secondary" onclick={()=>callOutcome='interested'}>Interested</button>
-        <button type="button" class:active={callOutcome==='callback'} class="secondary" onclick={()=>callOutcome='callback'}>Callback</button>
-        <button type="button" class:active={callOutcome==='no_answer'} class="secondary" onclick={()=>callOutcome='no_answer'}>No answer</button>
-        <button type="button" class:active={callOutcome==='not_interested'} class="secondary" onclick={()=>callOutcome='not_interested'}>Not interested</button>
+        <button type="button" class:active={callOutcome==='answered'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='answered'}>Answered</button>
+        <button type="button" class:active={callOutcome==='interested'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='interested'}>Interested</button>
+        <button type="button" class:active={callOutcome==='callback'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='callback'}>Callback</button>
+        <button type="button" class:active={callOutcome==='no_answer'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='no_answer'}>No answer</button>
+        <button type="button" class:active={callOutcome==='not_interested'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='not_interested'}>Not interested</button>
       </div>
-      <div class="call-form-grid"><label>Call outcome<select bind:value={callOutcome}><option value="answered">Answered</option><option value="interested">Interested</option><option value="callback">Requested callback</option><option value="no_answer">No answer</option><option value="busy">Busy</option><option value="switched_off">Switched off</option><option value="not_interested">Not interested</option></select></label><label>Next follow-up date {#if !['converted','lost'].includes(callLead.stage)}<em>Required for open leads</em>{/if}<input type="date" bind:value={nextCallDate} min={today()}/><span class="call-date-shortcuts"><button type="button" class="text-button" onclick={()=>setQuickFollowUp(1)}>Tomorrow</button><button type="button" class="text-button" onclick={()=>setQuickFollowUp(3)}>In 3 days</button><button type="button" class="text-button" onclick={()=>setQuickFollowUp(7)}>In 7 days</button><button type="button" class="text-button" onclick={()=>nextCallDate=''}>Clear</button></span></label><label class="wide">Call notes {#if !['no_answer','busy','switched_off'].includes(callOutcome)}<em>Required</em>{:else}<small>Optional for missed calls — a standard note will be recorded automatically.</small>{/if}<textarea bind:value={callNotes} rows="3" maxlength="1200" placeholder={['no_answer','busy','switched_off'].includes(callOutcome) ? 'Optional: add any useful detail…' : 'What did the customer say? Product interest, objection, callback time…'}></textarea></label></div>
-      <div class="modal-foot"><span class="muted">Open leads must have a future next action. Missed calls still need a retry date.</span><button class="secondary" onclick={()=>callLead=null} disabled={loggingCall}>Cancel</button><button class="secondary" onclick={()=>saveCallLog(true)} disabled={loggingCall}>{loggingCall?'Saving…':'Save & next'}</button><button class="primary" onclick={()=>saveCallLog(false)} disabled={loggingCall}>{loggingCall?'Saving…':'Save call activity'}</button></div>
+      <div class="call-form-grid"><label>Call outcome<select bind:value={callOutcome} disabled={loggingCall||callRetryPending}><option value="answered">Answered</option><option value="interested">Interested</option><option value="callback">Requested callback</option><option value="no_answer">No answer</option><option value="busy">Busy</option><option value="switched_off">Switched off</option><option value="not_interested">Not interested</option></select></label><label>Next follow-up date {#if !['converted','lost'].includes(callLead.stage)}<em>Required for open leads</em>{/if}<input type="date" bind:value={nextCallDate} disabled={loggingCall||callRetryPending} min={today()}/><span class="call-date-shortcuts"><button type="button" class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>setQuickFollowUp(1)}>Tomorrow</button><button type="button" class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>setQuickFollowUp(3)}>In 3 days</button><button type="button" class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>setQuickFollowUp(7)}>In 7 days</button><button type="button" class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>nextCallDate=''}>Clear</button></span></label><label class="wide">Call notes {#if !['no_answer','busy','switched_off'].includes(callOutcome)}<em>Required</em>{:else}<small>Optional for missed calls — a standard note will be recorded automatically.</small>{/if}<textarea bind:value={callNotes} disabled={loggingCall||callRetryPending} rows="3" maxlength="1200" placeholder={['no_answer','busy','switched_off'].includes(callOutcome) ? 'Optional: add any useful detail…' : 'What did the customer say? Product interest, objection, callback time…'}></textarea></label></div>
+      <div class="modal-foot"><span class="muted">Open leads must have a future next action. Missed calls still need a retry date.</span><button class="secondary" onclick={()=>callLead=null} disabled={loggingCall}>Cancel</button><button class="secondary" onclick={()=>saveCallLog(true)} disabled={loggingCall}>{loggingCall?'Saving…':'Save & next'}</button><button class="primary" onclick={()=>saveCallLog(false)} disabled={loggingCall}>{loggingCall?'Saving…':callRetryPending?'Retry call activity':'Save call activity'}</button></div>
     </div>
   </div>
 {/if}
