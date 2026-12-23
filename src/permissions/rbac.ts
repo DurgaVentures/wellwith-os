@@ -74,8 +74,8 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
   ],
   dispatch: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'fulfilment', 'appOrders', 'inventory', 'wallet', 'holidayCalendar', 'announcements'],
   hr: ['payslips', 'dashboard', 'pos', 'hr', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview', 'wallet', 'holidayCalendar', 'announcements'],
-  marketing: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'whatsappInbox', 'wallet', 'holidayCalendar', 'announcements'],
-  telecaller: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'crm', 'whatsappInbox', 'pos', 'inventory', 'fulfilment', 'wallet', 'holidayCalendar', 'announcements']
+  marketing: ['payslips', 'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'marketing', 'crm', 'customers', 'whatsapp', 'whatsappInbox', 'wallet', 'holidayCalendar', 'announcements'],
+  telecaller: ['payslips', 'dashboard', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'crm', 'whatsapp', 'whatsappInbox', 'pos', 'inventory', 'fulfilment', 'wallet', 'holidayCalendar', 'announcements']
 };
 
 export function isAppRole(value: unknown): value is AppRole {
