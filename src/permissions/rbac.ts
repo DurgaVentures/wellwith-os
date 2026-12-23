@@ -17,7 +17,7 @@ export type AppRole =
   | 'telecaller';
 
 export type ModuleKey =
-  | 'dashboard' | 'whatsappInbox' | 'salesRecommendations' | 'customerStoreMembers' | 'customerSupport' | 'customerReorders' | 'appOrders' | 'pos' | 'sales' | 'exhibitionPriceGuide' | 'exhibitionAnalytics' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
+  | 'dashboard' | 'whatsapp' | 'whatsappInbox' | 'salesRecommendations' | 'customerStoreMembers' | 'customerSupport' | 'customerReorders' | 'appOrders' | 'pos' | 'sales' | 'exhibitionPriceGuide' | 'exhibitionAnalytics' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
   | 'productCategories' | 'customerLedger' | 'supplierMaster' | 'supplierLedger' | 'returns' | 'products' | 'crm' | 'books'
   | 'inventory' | 'fulfilment' | 'purchases' | 'purchaseOrders' | 'salesReturns' | 'expenses' | 'expensesMaster' | 'hr'
   | 'marketing' | 'reports' | 'settings' | 'admin' | 'exhibition' | 'wallet' | 'staffAttendance' | 'leaveRequests' | 'lunchAdmin' | 'attendanceCorrections' | 'attendancePeriodReview' | 'shiftSchedules' | 'shiftAttendanceReview' | 'payslips' | 'holidayCalendar' | 'announcements';
@@ -49,7 +49,7 @@ export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
 };
 
 const allBusinessModules: ModuleKey[] = [
-  'dashboard', 'whatsappInbox', 'customerStoreMembers', 'customerSupport', 'customerReorders', 'appOrders', 'exhibitionPriceGuide', 'staffAttendance', 'payslips', 'leaveRequests', 'holidayCalendar', 'announcements', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+  'dashboard', 'whatsapp', 'whatsappInbox', 'customerStoreMembers', 'customerSupport', 'customerReorders', 'appOrders', 'exhibitionPriceGuide', 'staffAttendance', 'payslips', 'leaveRequests', 'holidayCalendar', 'announcements', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
   'customerLedger', 'supplierMaster', 'supplierLedger', 'crm', 'products', 'productCategories', 'inventory',
   'purchases', 'purchaseOrders', 'returns', 'fulfilment', 'books', 'gstReports', 'expenses', 'expensesMaster', 'hr',
   'marketing', 'reports', 'settings', 'exhibition'
@@ -59,7 +59,7 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
   super_admin: [...allBusinessModules, 'salesRecommendations', 'customerSupport', 'admin', 'wallet', 'payslips', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
   owner: [...allBusinessModules, 'salesRecommendations', 'customerSupport', 'wallet', 'payslips', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
   manager: [
-    'dashboard', 'whatsappInbox', 'customerStoreMembers', 'customerSupport', 'appOrders', 'exhibitionPriceGuide', 'staffAttendance', 'payslips', 'leaveRequests', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
+    'dashboard', 'whatsapp', 'whatsappInbox', 'customerStoreMembers', 'customerSupport', 'appOrders', 'exhibitionPriceGuide', 'staffAttendance', 'payslips', 'leaveRequests', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
     'customerLedger', 'customerReorders', 'products', 'productCategories', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
     'fulfilment', 'expenses', 'expensesMaster', 'marketing', 'reports', 'crm', 'exhibition', 'wallet', 'holidayCalendar', 'announcements'
   ],
