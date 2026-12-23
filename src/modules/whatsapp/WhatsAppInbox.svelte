@@ -392,17 +392,7 @@
     {#if templateManagerOpen}
       <div class="template-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) templateManagerOpen = false; }}>
         <section class="template-manager" role="dialog" aria-modal="true" aria-label="WhatsApp template manager">
-          <header class="template-manager-head"><div><h2>WhatsApp templates</h2><p>Create templates and track Meta approval.</p></div><button type="button" class="template-close" onclick={() => templateManagerOpen = false} aria-label="Close">×</button></header>
-          <div class="template-create"><h3>Create a template</h3>
-            <div class="template-form-grid">
-              <label>Template name<input bind:value={templateName} maxlength="512" placeholder="e.g. order_update" /></label>
-              <label>Category<select bind:value={templateCategory}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
-              <label>Language<select bind:value={templateLanguage}><option value="en">English</option><option value="en_US">English (US)</option><option value="en_GB">English (UK)</option><option value="kn">Kannada</option><option value="hi">Hindi</option></select></label>
-            </div>
-            <label>Message body<textarea bind:value={templateBody} maxlength="1024" rows="4" placeholder="Write the exact message customers will receive." /></label>
-            <small>Meta reviews every submission. Only APPROVED templates can be sent. Text-body templates are supported in this version.</small>
-            <button type="button" class="template-submit" onclick={() => void createWhatsAppTemplate()} disabled={templateSaving || !templateName.trim() || !templateBody.trim()}>{templateSaving ? 'Submitting…' : 'Submit for Meta approval'}</button>
-          </div>
+          <header class="template-manager-head"><div><h2>WhatsApp templates</h2><p>Approved templates available to send to this customer.</p></div><button type="button" class="template-close" onclick={() => templateManagerOpen = false} aria-label="Close">×</button></header>
           <div class="template-list-head"><h3>Existing templates</h3><button type="button" onclick={() => void loadWhatsAppTemplates()} disabled={templateLoading}>↻ Refresh</button></div>
           <div class="template-list">
             {#if templateLoading}<p>Loading templates…</p>
