@@ -1849,7 +1849,7 @@ authorized = true;
     }
     if (offlineSyncQueueId) { error = 'Demo checkout does not process existing offline queues.'; return; }
     if (!atomicDemoFunctionsConnected) {
-      connectFunctionsEmulator(functions, '127.0.0.1', 5001);
+      connectFunctionsEmulator(functions, '127.0.0.1', 15101);
       atomicDemoFunctionsConnected = true;
     }
     const modes = ['Cash','UPI','Card','Bank transfer','Cheque','Split','COD','Credit'];
