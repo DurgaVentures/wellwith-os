@@ -19,6 +19,7 @@
     customers: () => import('../modules/customers/CustomerMaster.svelte'),
     customerReorders: () => import('../modules/customerStore/CustomerReorderQueue.svelte'),
     customerSupport: () => import('../modules/customerStore/CustomerSupportAdmin.svelte'),
+    whatsapp: () => import('../modules/whatsapp/WhatsAppHub.svelte'),
     whatsappInbox: () => import('../modules/whatsapp/WhatsAppInbox.svelte'),
     appOrders: () => import('../modules/customerStore/AppOrders.svelte'),
     customerStoreMembers: () => import('../modules/customerStore/CustomerStoreMembers.svelte'),
@@ -57,7 +58,7 @@
   import { getMessaging, isSupported, onMessage } from 'firebase/messaging';
   import { canAccessModule, getRoleLabel, type AppRole, type ModuleKey } from '../permissions/rbac';
 
-  type HomeAction = 'menu' | 'dashboard' | 'whatsappInbox' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
+  type HomeAction = 'menu' | 'dashboard' | 'whatsapp' | 'whatsappInbox' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
   type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string; exhibitionId?:string; exhibitionName?:string };
   let active: ModuleKey = $state('dashboard');
   let posPrefill: CrmBillPrefill | null = $state(null);
@@ -113,7 +114,8 @@
     { key: 'customers', label: 'Customer CRM', group: 'Sales & Customers' },
     { key: 'customerReorders', label: 'Customer Reorder Queue', group: 'Online Store' },
     { key: 'customerSupport', label: 'Customer Support Tickets', group: 'Online Store' },
-    // WhatsApp Inbox is exposed separately under COMMUNICATION.
+    { key: 'whatsapp', label: 'WhatsApp', group: 'Communication' },
+    // WhatsApp Inbox is a child destination within the WhatsApp module.
     { key: 'appOrders', label: 'App Orders', group: 'Online Store' },
     { key: 'customerStoreMembers', label: 'Online Store Members', group: 'Online Store' },
     { key: 'salesRecommendations', label: 'Cross-sell & Up-sell', group: 'Online Store' },
@@ -154,7 +156,7 @@
     { key: 'settings', label: 'Settings', group: 'Administration' },
     { key: 'admin', label: 'Super Admin', group: 'Administration' }
   ];
-  const groups = ['Workspace', 'Sales & Customers', 'Online Store', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
+  const groups = ['Workspace', 'Communication', 'Sales & Customers', 'Online Store', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
   const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.filter(item => canAccessModule(currentRole, item.key)) : []);
 
   function selectModule(key: ModuleKey) {
@@ -341,7 +343,7 @@
   });
 </script>
 
-<div class="app-frame" class:sidebar-collapsed={sidebarCollapsed} class:whatsapp-focus={active === 'whatsappInbox'}>
+<div class="app-frame" class:sidebar-collapsed={sidebarCollapsed} class:whatsapp-focus={active === 'whatsappInbox' || active === 'whatsapp'}>
   {#if mobileNavOpen && sessionState === 'ready'}
     <button class="mobile-nav-backdrop" aria-label="Close navigation menu" onclick={() => { mobileNavOpen = false; mobileMenuSearch = ''; }}></button>
     <aside class="mobile-nav-drawer" aria-label="Mobile navigation">
@@ -414,14 +416,7 @@
     </div>
 
     {#if sessionState === 'ready'}
-      {#if allowedNav.some(item => item.key === 'whatsappInbox')}
-        <div class="nav-group nav-standalone-group">
-          <div class="nav-heading">COMMUNICATION</div>
-          <button class:active={active === 'whatsappInbox'} class="nav-item" title="WhatsApp Inbox" data-short="W" onclick={() => selectModule('whatsappInbox')}>
-            <span class="nav-dot"></span><span class="nav-label">WhatsApp Inbox</span>
-          </button>
-        </div>
-      {/if}
+      
       <div class="nav-scroll">
         {#each groups as group}
           {@const groupItems = allowedNav.filter(item => item.group === group)}
