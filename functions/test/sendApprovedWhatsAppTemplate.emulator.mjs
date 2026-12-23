@@ -16,6 +16,7 @@ await db.doc('users/'+role).set({role:'marketing',status:'active'});
 await db.doc('users/inactive').set({role:'marketing',status:'inactive'});
 await db.doc('users/cashier').set({role:'cashier',status:'active'});
 const run=(payload=data,uid=role)=>sendApprovedWhatsAppTemplate.run({data:payload,auth:uid?{uid}:undefined});
+const catalog=(overrides={})=>new Response(JSON.stringify({data:[{id:'synthetic-template-id',name:'synthetic_test',language:'en',status:'APPROVED',components:[{type:'HEADER',format:'TEXT',text:'Hello'},{type:'BODY',text:'Your order is ready'},{type:'FOOTER',text:'Wellwith'},{type:'BUTTONS',buttons:[{type:'QUICK_REPLY',text:'OK'}]}],...overrides}]}),{status:200});
 const count=async()=> (await db.collectionGroup('messages').get()).size;
 
 test('approved template callable is included in the production function target list',()=>{
@@ -32,27 +33,38 @@ test('rejects unauthorized or invalid template sends without contacting Meta',as
 });
 test('mock Meta acceptance records one sent template and returns acceptance receipt',async t=>{
  const fetchMock=t.mock.method(globalThis,'fetch',async(url,init)=>{
+   if(init?.method!=='POST'){assert.match(String(url),/message_templates\?/);assert.equal(new URL(url).searchParams.get('name'),'synthetic_test');return catalog();}
    assert.match(String(url),/^https:\/\/graph\.facebook\.com\/v27\.0\/999000111\/messages$/);
    assert.equal(init.method,'POST');assert.deepEqual(JSON.parse(init.body).template,{name:'synthetic_test',language:{code:'en'}});
    return new Response(JSON.stringify({messages:[{id:'synthetic-wamid-1'}]}),{status:200});
  });
  const result=await run();assert.deepEqual(result,{sent:true,wamid:'synthetic-wamid-1',logged:true});
- assert.equal(fetchMock.mock.callCount(),1);assert.equal(await count(),1);
+ assert.equal(fetchMock.mock.callCount(),2);assert.equal(await count(),1);
  const snap=await db.collectionGroup('messages').get();const message=snap.docs[0].data();
  assert.equal(message.type,'template');assert.equal(message.status,'sent');assert.equal(message.content.name,'synthetic_test');
+ assert.equal(message.content.text,'Hello\nYour order is ready\nWellwith');
+ assert.deepEqual(message.content.templateSnapshot,{templateId:'synthetic-template-id',header:'Hello',body:'Your order is ready',footer:'Wellwith',buttonLabels:['OK']});
 });
 test('mock Meta rejection is definitive and network failure is uncertain, with no retry',async t=>{
- const mock=t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({error:{message:'Template is not approved'}}),{status:400}));
+ const mock=t.mock.method(globalThis,'fetch',async(url,init)=>init?.method!=='POST'?catalog():new Response(JSON.stringify({error:{message:'Template is not approved'}}),{status:400}));
  await assert.rejects(run(),{code:'failed-precondition',message:'Template is not approved'});
- assert.equal(mock.mock.callCount(),1);mock.mock.restore();
- const network=t.mock.method(globalThis,'fetch',async()=>{throw new Error('synthetic network interruption')});
- await assert.rejects(run(),{code:'unavailable'});assert.equal(network.mock.callCount(),1);
+ assert.equal(mock.mock.callCount(),2);mock.mock.restore();
+ const network=t.mock.method(globalThis,'fetch',async(url,init)=>{if(init?.method!=='POST')return catalog();throw new Error('synthetic network interruption')});
+ await assert.rejects(run(),{code:'unavailable'});assert.equal(network.mock.callCount(),2);
  assert.equal(await count(),1);
 });
 test('mock Meta accepted but inbox logging failed: report acceptance, never resend',async t=>{
- const mock=t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({messages:[{id:'synthetic-wamid-2'}]}),{status:200}));
+ const mock=t.mock.method(globalThis,'fetch',async(url,init)=>init?.method!=='POST'?catalog():new Response(JSON.stringify({messages:[{id:'synthetic-wamid-2'}]}),{status:200}));
  t.mock.method(db,'runTransaction',async()=>{throw Error('synthetic ledger failure')});
  const result=await run();
  assert.deepEqual([result.sent,result.logged,result.wamid],[true,false,'synthetic-wamid-2']);
- assert.match(result.warning,/Do not resend/);assert.equal(mock.mock.callCount(),1);
+ assert.match(result.warning,/Do not resend/);assert.equal(mock.mock.callCount(),2);
+});
+
+test('unapproved, dynamic or media templates are rejected before external submission',async t=>{
+ for(const overrides of [{status:'PENDING'},{components:[{type:'BODY',text:'Hi {{1}}'}]},{components:[{type:'HEADER',format:'IMAGE'},{type:'BODY',text:'Photo'}]}]){
+  const mock=t.mock.method(globalThis,'fetch',async(url,init)=>{assert.notEqual(init?.method,'POST');return catalog(overrides)});
+  await assert.rejects(run(),{code:'failed-precondition'});assert.equal(mock.mock.callCount(),1);mock.mock.restore();
+ }
+ assert.equal(await count(),1);
 });

@@ -339,6 +339,46 @@ export const manageWhatsAppTemplates = onCall(
     throw new HttpsError('invalid-argument', 'Choose list or create.');
   }
 );
+// Fetch the approved template definition from the configured WABA, not from
+// an untrusted browser or from a different WhatsApp Business Account.
+async function readApprovedTemplateSnapshot(name: string, language: string, token: string) {
+  const lookup = new URL('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '/message_templates');
+  lookup.searchParams.set('name', name);
+  lookup.searchParams.set('fields', 'id,name,status,language,components');
+  lookup.searchParams.set('limit', '100');
+  let response: Response;
+  try { response = await fetch(lookup, { headers: { Authorization: 'Bearer ' + token } }); }
+  catch { throw new HttpsError('failed-precondition', 'Could not verify the template contents. No message was sent.'); }
+  const result = await response.json().catch(() => ({})) as any;
+  if (!response.ok || !Array.isArray(result.data)) {
+    throw new HttpsError('failed-precondition', 'Could not verify the template contents with Meta. No message was sent.');
+  }
+  const matches = result.data.filter((item: any) => item?.name === name && item?.language === language && item?.status === 'APPROVED');
+  if (matches.length !== 1 || !matches[0]?.id || !Array.isArray(matches[0].components)) {
+    throw new HttpsError('failed-precondition', 'The selected template is no longer uniquely approved for this language. No message was sent.');
+  }
+  const template = matches[0];
+  const components = template.components;
+  const componentText = (kind:string) => {
+    const value = components.find((part:any) => part?.type === kind)?.text;
+    return typeof value === 'string' ? value.slice(0,4096) : '';
+  };
+  const headerFormat = components.find((part:any) => part?.type === 'HEADER')?.format;
+  if (headerFormat && headerFormat !== 'TEXT') {
+    throw new HttpsError('failed-precondition', 'This template requires a media header. No message was sent.');
+  }
+  const header = componentText('HEADER'), body = componentText('BODY'), footer = componentText('FOOTER');
+  const buttons = components.find((part:any) => part?.type === 'BUTTONS')?.buttons;
+  const buttonLabels = Array.isArray(buttons) ? buttons.map((button:any) => typeof button?.text === 'string' ? button.text.slice(0,120) : '').filter(Boolean).slice(0,20) : [];
+  // This endpoint has no variable parameter contract yet. Do not guess or
+  // store unresolved tokens as if they were the actual personalized message.
+  if ([header,body,footer,...buttonLabels].some(text => /\{\{[^{}]+\}\}/.test(text))) {
+    throw new HttpsError('failed-precondition', 'This template requires variable values. Autofill is not enabled for this template yet. No message was sent.');
+  }
+  return { templateId: String(template.id), header, body, footer, buttonLabels,
+    text: [header,body,footer].filter(Boolean).join('\n') };
+}
+
 export const sendApprovedWhatsAppTemplate = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
   async request => {
@@ -353,6 +393,7 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const token = ACCESS_TOKEN.value();
     const phoneNumberId = PHONE_NUMBER_ID.value();
     if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
+    const snapshot = await readApprovedTemplateSnapshot(name, language, token);
     let response: Response;
     try {
       response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
@@ -376,11 +417,12 @@ export const sendApprovedWhatsAppTemplate = onCall(
       await db.runTransaction(async tx => {
       const conversation = await tx.get(conversationRef);
       tx.create(conversationRef.collection('messages').doc(messageId), {
-        wamid, direction: 'outbound', type: 'template', content: { type: 'template', name, language },
+        wamid, direction: 'outbound', type: 'template', content: { type: 'template', name, language, ...(snapshot.text ? { text: snapshot.text } : {}),
+          templateSnapshot: { templateId: snapshot.templateId, header: snapshot.header, body: snapshot.body, footer: snapshot.footer, buttonLabels: snapshot.buttonLabels } },
         status: 'sent', phoneNumberId, waId: to, messageAt: now, createdAt: FieldValue.serverTimestamp()
       });
       tx.set(conversationRef, { phoneNumberId, waId: to, unreadCount: conversation.data()?.unreadCount ?? 0,
-        updatedAt: FieldValue.serverTimestamp(), lastMessageAt: now, lastMessagePreview: `[Template] ${name}`,
+        updatedAt: FieldValue.serverTimestamp(), lastMessageAt: now, lastMessagePreview: (snapshot.text || `[Template] ${name}`).slice(0, 180),
         lastMessageDirection: 'outbound' }, { merge: true });
       });
     } catch {

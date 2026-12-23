@@ -533,6 +533,30 @@
     } catch (e) { error = readableError(e, 'Message could not be sent.'); }
     finally { sending = false; }
   }
+  // New template sends have an immutable text snapshot. Older records only
+  // carried name/language; a current catalog body is a labeled preview, not
+  // evidence of the original delivered text.
+  function legacyTemplatePreview(message: Message): string {
+    if (message.type !== 'template' || typeof message.content.text === 'string' && message.content.text.trim()) return '';
+    const name = String(message.content.name ?? '');
+    const language = String(message.content.language ?? '');
+    if (!name || !language) return '';
+    return templates.find(item => item.name === name && item.language === language)?.body?.trim() ?? '';
+  }
+  function sentTemplateButtons(message: Message): string[] {
+    if (message.type !== 'template') return [];
+    const snapshot = message.content.templateSnapshot as {buttonLabels?:unknown} | undefined;
+    return Array.isArray(snapshot?.buttonLabels) ? snapshot.buttonLabels.filter((label):label is string => typeof label === 'string') : [];
+  }
+  function messageDisplayText(message: Message): string {
+    if (message.type === 'template') {
+      if (typeof message.content.text === 'string' && message.content.text.trim()) return message.content.text;
+      const preview = legacyTemplatePreview(message);
+      const name = String(message.content.name ?? '').trim();
+      return preview || (name ? 'Template: ' + name : 'WhatsApp template');
+    }
+    return String(message.content.text ?? message.content.caption ?? (message.type + ' message'));
+  }
   function time(value: string) {
     if (!value) return '';
     const date = new Date(value);
@@ -642,7 +666,7 @@
           {#each messages as message, index (message.id)}
             {#if index === 0 || new Date(message.messageAt).toDateString() !== new Date(messages[index - 1].messageAt).toDateString()}<div class="date-divider"><span>{new Date(message.messageAt).toDateString() === new Date().toDateString() ? 'Today' : new Date(message.messageAt).toDateString() === new Date(Date.now()-86400000).toDateString() ? 'Yesterday' : new Date(message.messageAt).toLocaleDateString(undefined,{day:'2-digit',month:'short',year:'numeric'})}</span></div>{/if}
             <div class="bubble-row" class:outbound={message.direction === 'outbound'} class:grouped={index > 0 && messages[index-1].direction === message.direction && new Date(message.messageAt).toDateString() === new Date(messages[index-1].messageAt).toDateString()}>
-              <article class="bubble"><p>{String(message.content.text ?? message.content.caption ?? (message.type + ' message'))}</p><small>{new Date(message.messageAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}{#if message.direction === 'outbound'} · {message.status === 'read' ? '✓✓' : message.status === 'delivered' ? '✓✓' : message.status === 'failed' ? '⚠ Retry' : '✓'}{/if}</small></article>
+              <article class="bubble"><p>{messageDisplayText(message)}</p>{#each sentTemplateButtons(message) as label}<span class="sent-template-button">{label}</span>{/each}{#if legacyTemplatePreview(message)}<span class="template-history-label">Current template preview · original text not stored</span>{/if}<small>{new Date(message.messageAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}{#if message.direction === 'outbound'} · {message.status === 'read' ? '✓✓' : message.status === 'delivered' ? '✓✓' : message.status === 'failed' ? '⚠ Retry' : '✓'}{/if}</small></article>
             </div>
           {/each}
           {#if threadLoading && !messages.length}<p class="empty" role="status">Loading recent messages…</p>{:else if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
@@ -840,6 +864,8 @@
   .template-manager small{font-size:10px;color:#748071}
   .template-submit,.template-card-actions button{border:0;border-radius:8px;background:#344b35;color:#fff;padding:9px 12px;font-weight:650;font-size:11px;justify-self:start}
   .template-submit:disabled{opacity:.5}.template-list-head button{border:1px solid #dfe6dd;border-radius:8px;background:#fff;padding:7px 10px;color:#344b35}
+  .sent-template-button{display:block;margin-top:4px;border-top:1px solid #b5d3bc;padding:5px;text-align:center;font-size:11px;color:#276b46}
+  .template-history-label{display:block;margin-top:3px;font-size:9px;line-height:1.3;color:#667765;font-style:italic}
   .template-send-error{margin:0;padding:8px 10px;border-radius:8px;background:#fdf0ed;color:#952e20;font-size:12px;line-height:1.35}
   .template-sync-actions{display:flex;align-items:center;gap:6px}.template-sync-status{font-size:10px;font-weight:650;color:#526553;white-space:nowrap}.template-list-head .template-sync-actions button{min-height:34px;min-width:34px;padding:3px 6px;font-size:16px}
   .template-list{display:grid;gap:8px}.template-card{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;border:1px solid #e5ebe2;border-radius:10px;padding:11px}
