@@ -532,18 +532,24 @@
 </script>
 
 <svelte:head><title>WELLWITH OS · WhatsApp Inbox</title></svelte:head>
+{#snippet syncBadge()}
+  <span class="sync-indicator" class:live={syncLabel === 'Live · instant'} class:retrying={!online || !!inboxFailure || (!!selected && !!threadFailure)} role="status" aria-label={syncLabel} title={syncLabel}>
+    <span class="sync-dot" aria-hidden="true"></span>
+    <span class="sync-full" aria-hidden="true">{syncLabel}</span>
+    <span class="sync-short" aria-hidden="true">{syncLabel === 'Live · instant' ? 'Live' : syncLabel === 'Auto-sync · 10s' ? '10s' : syncLabel === 'Sync retrying' ? 'Retry' : syncLabel === 'Offline' ? 'Offline' : '…'}</span>
+  </span>
+{/snippet}
 <section class="wa-page" bind:this={page} class:reading={!!selected}>
   <header class="wa-header">
     <div class="wa-title-row">
       <button type="button" class="wa-back" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'whatsapp'}}))} aria-label="Back to WhatsApp" title="Back to WhatsApp">←</button>
       <div><p class="eyebrow">CUSTOMER COMMUNICATION</p><h1>WhatsApp Inbox</h1><p class="sub">Shared Cloud API conversations for authorised WELLWITH staff.</p></div>
     </div>
-    <span class="mobile-count" aria-label="Matching and total conversations">{filteredConversations.length} / {conversations.length}</span>
+    <div class="header-meta">
+      {#if !selected}{@render syncBadge()}{/if}
+      <span class="mobile-count" aria-label="Matching and total conversations">{filteredConversations.length} / {conversations.length}</span>
+    </div>
   </header>
-  <div class="sync-indicator" class:live={syncLabel === 'Live · instant'} class:retrying={!online || !!inboxFailure || (!!selected && !!threadFailure)} role="status"
-    title={syncLabel === 'Live · instant' ? 'Server updates arrive automatically' : 'Automatically refreshes through the authorized server while this page is visible'}>
-    <span class="sync-dot" aria-hidden="true"></span>{syncLabel}
-  </div>
   {#if error}<div class="alert error" role="alert">{error}</div>{/if}
   {#if notice}<div class="alert success">{notice}</div>{/if}
   <div class="workspace" class:mobile-thread-open={!!selected}>
@@ -584,7 +590,7 @@
       {#if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head"><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
+        <div class="thread-head"><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div>{@render syncBadge()}</div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
         <div class="message-viewport">
         <div class="messages" bind:this={messageList} onscroll={trackMessageScroll}>
           {#each messages as message, index (message.id)}
@@ -741,10 +747,26 @@
   }
 
   .mobile-count{display:none}
-  .sync-indicator{flex:none;display:flex;align-items:center;gap:5px;align-self:flex-end;justify-content:flex-end;font-size:10px;font-weight:650;color:#53665b;line-height:16px;padding:1px 8px;margin:0 0 3px}
-  .sync-dot{width:7px;height:7px;border-radius:50%;background:#879784}
+  .header-meta{display:flex;align-items:center;gap:6px;flex:none}
+  .wa-title-row{flex:1;min-width:0}
+  .wa-title-row>div{min-width:0}
+  .wa-header h1{overflow:hidden;text-overflow:ellipsis}
+  .thread-head>.thread-identity{display:flex;align-items:center;gap:6px;min-width:0}
+  .thread-contact{flex:1;min-width:0}
+  .thread-contact strong,.thread-contact small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sync-indicator{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:650;color:#53665b;line-height:16px;white-space:nowrap}
+  .sync-dot{flex:none;width:6px;height:6px;border-radius:50%;background:#879784}
   .sync-indicator.live{color:#21743f}.sync-indicator.live .sync-dot{background:#279c50}
   .sync-indicator.retrying{color:#9b5d18}.sync-indicator.retrying .sync-dot{background:#d18b38}
+  .sync-short{display:none}
+  @media(max-width:760px){
+    .sync-full{display:none}
+    .sync-short{display:inline}
+    .sync-indicator{font-size:10px;gap:3px}
+    .thread-head>.thread-identity{grid-column:2/-1}
+    .wa-header .mobile-count{padding:3px 7px;font-size:12px;white-space:nowrap}
+    .header-meta{gap:5px}
+  }
   .conversation-row{display:flex;align-items:center;border-bottom:1px solid #ebefe9}
   .conversation-row .conversation{min-width:0;flex:1;gap:8px;padding:9px 2px 9px 10px;min-height:66px;border:0}
   .conversation-copy{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 6px}
