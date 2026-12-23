@@ -14,7 +14,7 @@
   let language = $state('en');
   let body = $state('');
   let businessPortfolioId = $state('1289007054294259');
-  let wabaId = $state('102469224404681');
+  let wabaId = $state('1024692244044681');
   let phoneNumberId = $state('1410527608820316');
   let metaAppId = $state('29570161746008651');
 
