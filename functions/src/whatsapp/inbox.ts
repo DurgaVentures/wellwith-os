@@ -285,6 +285,27 @@ export const manageWhatsAppTemplates = onCall(
       if (!/^[a-z0-9_]{1,512}$/.test(name) || !['UTILITY', 'MARKETING', 'AUTHENTICATION'].includes(category) || !/^[a-zA-Z]{2,3}(?:_[A-Z]{2})?$/.test(language)) {
         throw new HttpsError('invalid-argument', 'Check the template name, category and language.');
       }
+      // Preflight the WABA object and token scopes before submitting a template.
+      const permissionsResponse = await fetch('https://graph.facebook.com/v27.0/me/permissions', {
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      const permissionsResult = await permissionsResponse.json().catch(() => ({})) as any;
+      const grantedPermissions = Array.isArray(permissionsResult?.data)
+        ? permissionsResult.data.filter((item: any) => item?.status === 'granted').map((item: any) => String(item.permission ?? ''))
+        : [];
+      if (!permissionsResponse.ok) {
+        throw new HttpsError('failed-precondition', 'Meta token permission check failed: ' + String(permissionsResult?.error?.message ?? 'Could not inspect granted permissions.'));
+      }
+      if (!grantedPermissions.includes('whatsapp_business_management')) {
+        throw new HttpsError('failed-precondition', 'Meta token is missing the granted whatsapp_business_management permission.');
+      }
+      const wabaResponse = await fetch('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '?fields=id,name', {
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      const wabaResult = await wabaResponse.json().catch(() => ({})) as any;
+      if (!wabaResponse.ok || String(wabaResult?.id ?? '') !== WHATSAPP_BUSINESS_ACCOUNT_ID) {
+        throw new HttpsError('failed-precondition', 'Meta WABA access check failed: ' + String(wabaResult?.error?.message ?? 'The configured WABA ID is not accessible with this token.'));
+      }
       const response = await fetch('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '/message_templates', {
         method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, category, language, components: [{ type: 'BODY', text: body }] })
