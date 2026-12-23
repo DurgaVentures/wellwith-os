@@ -85,6 +85,8 @@
   let templateLoading = $state(false);
   let templateLoaded = $state(false);
   let templateError = $state('');
+  let templateSendError = $state('');
+  let templateSendUncertain = $state(false);
   let templateLastSyncedAt = 0;
   let templateEventLive = $state(false);
   let signalDirty = false;
@@ -354,6 +356,7 @@
   function sendTemplate() {
     if (!selected) return;
     templateManagerOpen = true;
+    templateSendError = ''; templateSendUncertain = false;
     // Warmed on inbox entry. A fresh cached list is immediately usable; stale
     // data refreshes quietly rather than blanking the existing template cards.
     if (online && (!templateLoaded || templateError || Date.now() - templateLastSyncedAt >= TEMPLATE_REFRESH_MS)) void loadWhatsAppTemplates();
@@ -370,17 +373,26 @@
     finally { templateSaving = false; }
   }
   async function useWhatsAppTemplate(item: WaTemplate) {
-    if (!functions || !selected || !online || templateError || item.status !== 'APPROVED' || !approvedTemplates.some(current => current.id === item.id && current.name === item.name && current.language === item.language)) return;
+    if (!functions || !selected || sending || templateSendUncertain || !online || templateError || item.status !== 'APPROVED' || !approvedTemplates.some(current => current.id === item.id && current.name === item.name && current.language === item.language)) return;
     const conversation = selected;
-    sending = true; error = ''; notice = '';
+    sending = true; error = ''; notice = ''; templateSendError = '';
     try {
-      await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: conversation.waId, name: item.name, language: item.language });
+      const result = await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: conversation.waId, name: item.name, language: item.language });
+      const receipt = result.data as { sent?:boolean; wamid?:string; logged?:boolean; warning?:string };
+      if (!receipt?.sent || !receipt.wamid) throw new Error('WhatsApp did not confirm the submission.');
       if (selected?.id === conversation.id) {
         templateManagerOpen = false;
         await openConversation(conversation);
-        notice = 'Approved template submitted to WhatsApp.';
+        notice = receipt.warning || 'Approved template submitted to WhatsApp.';
       }
-    } catch (e) { error = readableError(e, 'Template could not be sent.'); }
+    } catch (e) {
+      const code = String((e as {code?:string})?.code ?? '');
+      const detail = readableError(e, 'Template could not be sent.');
+      templateSendUncertain = !/invalid-argument|permission-denied|unauthenticated|failed-precondition|not-found/.test(code);
+      templateSendError = templateSendUncertain
+        ? 'Sending outcome not confirmed. Close this picker and check the conversation before trying again. (' + detail + ')'
+        : detail;
+    }
     finally { sending = false; }
   }
   async function loadNotes(conversationId: string) {
@@ -651,12 +663,13 @@
           <header class="template-manager-head"><div><h2>WhatsApp templates</h2><p>Approved templates available to send to this customer.</p></div><button type="button" class="template-close" onclick={() => templateManagerOpen = false} aria-label="Close">×</button></header>
           <div class="template-list-head"><h3>Approved templates</h3><div class="template-sync-actions"><span class="template-sync-status" role="status" title="Meta template events refresh the list when connected; 30-second automatic checks remain as backup">{templateSyncLabel}</span><button type="button" onclick={() => void loadWhatsAppTemplates()} disabled={templateLoading || !online} aria-label="Refresh approved templates" title="Refresh now">↻</button></div></div>
           <div class="template-list">
+            {#if templateSendError}<p class="template-send-error" role="alert">{templateSendError}</p>{/if}
             {#if templateError}<p class="template-rejection" role="status">{templateError} Retrying automatically while open.</p>{/if}
             {#if templateLoading && !templateLoaded}<p>Loading templates…</p>
             {:else if !approvedTemplates.length}<p>No approved templates available.</p>
             {:else}{#each approvedTemplates as item (item.id || item.name)}
               <article class="template-card"><div><strong>{item.name}</strong><small>{item.category} · {item.language}</small><p>{item.body}</p></div>
-                <div class="template-card-actions"><span class:approved={item.status === 'APPROVED'} class:rejected={item.status === 'REJECTED'}>{item.status}</span><button type="button" onclick={() => void useWhatsAppTemplate(item)} disabled={item.status !== 'APPROVED' || sending || !online || !!templateError}>Use</button></div></article>
+                <div class="template-card-actions"><span class:approved={item.status === 'APPROVED'} class:rejected={item.status === 'REJECTED'}>{item.status}</span><button type="button" onclick={() => void useWhatsAppTemplate(item)} disabled={item.status !== 'APPROVED' || sending || templateSendUncertain || !online || !!templateError}>Use</button></div></article>
             {/each}{/if}
           </div>
         </section>
@@ -827,6 +840,7 @@
   .template-manager small{font-size:10px;color:#748071}
   .template-submit,.template-card-actions button{border:0;border-radius:8px;background:#344b35;color:#fff;padding:9px 12px;font-weight:650;font-size:11px;justify-self:start}
   .template-submit:disabled{opacity:.5}.template-list-head button{border:1px solid #dfe6dd;border-radius:8px;background:#fff;padding:7px 10px;color:#344b35}
+  .template-send-error{margin:0;padding:8px 10px;border-radius:8px;background:#fdf0ed;color:#952e20;font-size:12px;line-height:1.35}
   .template-sync-actions{display:flex;align-items:center;gap:6px}.template-sync-status{font-size:10px;font-weight:650;color:#526553;white-space:nowrap}.template-list-head .template-sync-actions button{min-height:34px;min-width:34px;padding:3px 6px;font-size:16px}
   .template-list{display:grid;gap:8px}.template-card{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;border:1px solid #e5ebe2;border-radius:10px;padding:11px}
   .template-card>div:first-child{min-width:0}.template-card strong{font-size:12px}.template-card small{display:block;color:#748071;font-size:10px;margin-top:3px}.template-card p{white-space:pre-wrap;line-height:1.4;color:#344536;font-size:12px;margin-top:7px}
