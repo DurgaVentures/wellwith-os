@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
@@ -17,6 +17,52 @@
   let draft = $state('');
   let loading = $state(false);
   let refreshingMessages = false;
+  let inboxRevision = 0;
+  let inboxRequest = 0;
+  let inboxRequests = 0;
+  let mounted = false;
+  let online = $state(true);
+  let inboxLive = $state(false);
+  let threadLive = $state(false);
+  let inboxSynced = $state(false);
+  let threadSynced = $state(false);
+  let inboxRetryAt = 0;
+  let threadRetryAt = 0;
+  const SYNC_INTERVAL = 10_000;
+  const LISTENER_RETRY_INTERVAL = 60_000;
+  let inboxFailure = $state('');
+  let threadFailure = $state('');
+  const syncLabel = $derived(!online ? 'Offline' :
+    inboxLive && (!selected || threadLive) ? 'Live · instant' :
+    inboxFailure || (selected && threadFailure) ? 'Sync retrying' :
+    (inboxLive || inboxSynced) && (!selected || threadLive || threadSynced) ? 'Auto-sync · 10s' : 'Connecting…');
+  let messageList: HTMLDivElement | undefined = $state();
+  let followingLatest = $state(true);
+  let threadLoading = $state(false);
+  let messageRevision = 0;
+  let conversationGeneration = 0;
+
+  function trackMessageScroll() {
+    if (messageList) followingLatest = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight <= 64;
+  }
+  async function jumpToLatest() {
+    followingLatest = true;
+    await tick();
+    if (followingLatest && messageList) messageList.scrollTop = messageList.scrollHeight;
+  }
+  function applyMessages(conversationId: string, generation: number, next: Message[]) {
+    if (selected?.id !== conversationId || generation !== conversationGeneration) return;
+    messages = [...next].sort((a, b) => timestampMillis(a.messageAt) - timestampMillis(b.messageAt));
+    threadLoading = false;
+    if (followingLatest) void jumpToLatest();
+  }
+  function closeConversation() {
+    conversationGeneration++;
+    unsubscribeThread?.(); unsubscribeThread = null;
+    selected = null; messages = []; notes = []; customerContext = null;
+    threadLive = false; threadSynced = false; threadFailure = ''; threadRetryAt = 0;
+    threadLoading = false; followingLatest = true;
+  }
   let unsubscribeInbox: (() => void) | null = null;
   let unsubscribeThread: (() => void) | null = null;
   let sending = $state(false);
@@ -130,10 +176,34 @@
     const date = typeof value.toDate === 'function' ? value.toDate() : new Date(value);
     return Number.isNaN(date.getTime()) ? '' : date.toISOString();
   }
+  let page: HTMLElement;
+
+  // iOS can pan the visual viewport while the layout viewport stays full height.
+  onMount(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    function fitViewport() {
+      if (!viewport || viewport.scale !== 1) return;
+      page.style.setProperty('--visible-height', viewport.height + 'px');
+      page.style.setProperty('--visible-top', viewport.offsetTop + 'px');
+    }
+    fitViewport();
+    viewport.addEventListener('resize', fitViewport);
+    viewport.addEventListener('scroll', fitViewport);
+    return () => {
+      viewport.removeEventListener('resize', fitViewport);
+      viewport.removeEventListener('scroll', fitViewport);
+    };
+  });
+
   function startRealtimeInbox() {
     if (!db || unsubscribeInbox) return;
     const inboxQuery = query(collection(db, 'whatsappConversations'), orderBy('updatedAt', 'desc'), limit(75));
-    unsubscribeInbox = onSnapshot(inboxQuery, snapshot => {
+    unsubscribeInbox = onSnapshot(inboxQuery, { includeMetadataChanges: true }, snapshot => {
+      if (!mounted) return;
+      inboxLive = !snapshot.metadata.fromCache;
+      if (snapshot.metadata.fromCache) return;
+      inboxFailure = ''; inboxSynced = true; inboxRevision++;
       conversations = snapshot.docs.map(item => {
         const data = item.data();
         return {
@@ -152,18 +222,28 @@
       loading = false;
     }, e => {
       console.error('WhatsApp real-time inbox listener failed:', e);
-      error = 'Live inbox sync is unavailable. Check WhatsApp staff access and Firestore rules.';
-      loading = false;
+      if (!mounted) return;
+      unsubscribeInbox = null;
+      inboxLive = false;
+      inboxRetryAt = Date.now() + LISTENER_RETRY_INTERVAL;
+      // A denied listener does not imply that the staff-authorized callable is unavailable.
+      void syncNow();
     });
   }
   function watchConversationMessages(conversationId: string) {
+    threadLive = false;
     unsubscribeThread?.();
     unsubscribeThread = null;
     if (!db) return;
-    const messagesQuery = query(collection(db, 'whatsappConversations', conversationId, 'messages'), orderBy('messageAt', 'asc'), limit(100));
-    unsubscribeThread = onSnapshot(messagesQuery, snapshot => {
-      if (selected?.id !== conversationId) return;
-      messages = snapshot.docs.map(item => {
+    const generation = conversationGeneration;
+    // Select the newest window, then present it chronologically like a normal chat.
+    const messagesQuery = query(collection(db, 'whatsappConversations', conversationId, 'messages'), orderBy('messageAt', 'desc'), limit(100));
+    unsubscribeThread = onSnapshot(messagesQuery, { includeMetadataChanges: true }, snapshot => {
+      if (selected?.id !== conversationId || generation !== conversationGeneration) return;
+      threadLive = !snapshot.metadata.fromCache;
+      if (snapshot.metadata.fromCache) return;
+      threadFailure = ''; threadSynced = true; messageRevision++;
+      const next = snapshot.docs.map(item => {
         const data = item.data();
         return {
           id: item.id, direction: String(data.direction ?? ''), type: String(data.type ?? ''),
@@ -171,24 +251,54 @@
           messageAt: firestoreIso(data.messageAt), senderName: String(data.senderName ?? '')
         } as Message;
       });
+      applyMessages(conversationId, generation, next);
     }, e => {
       console.error('WhatsApp real-time message listener failed:', e);
-      error = 'Live message sync is unavailable for this conversation.';
+      if (!mounted || selected?.id !== conversationId || generation !== conversationGeneration) return;
+      unsubscribeThread = null;
+      threadLive = false;
+      threadRetryAt = Date.now() + LISTENER_RETRY_INTERVAL;
+      void syncNow();
     });
   }
-  async function loadInbox() {
-    if (!functions) { error = 'Firebase Functions is not configured.'; return; }
-    loading = true; error = '';
+  async function loadInbox(background = false) {
+    if (!functions) { inboxFailure = 'Unable to sync inbox.'; if (!background) error = 'Firebase Functions is not configured.'; return; }
+    if (background && (inboxRequests || inboxLive)) return;
+    const request = ++inboxRequest;
+    const revision = inboxRevision;
+    inboxRequests++;
+    if (!background) { loading = true; error = ''; }
     try {
-      const call = httpsCallable(functions, 'manageWhatsAppInbox');
+      const call = httpsCallable(functions, 'manageWhatsAppInbox', { timeout: 15_000 });
       const result = await call({ action: 'list', limit: 75 });
+      if (!mounted || request !== inboxRequest || revision !== inboxRevision) return;
       conversations = ((result.data as any).conversations ?? []) as Conversation[];
+      inboxSynced = true; inboxFailure = '';
       if (selected) {
         const latest = conversations.find(item => item.id === selected?.id);
         if (latest) selected = latest;
       }
-    } catch (e) { error = readableError(e, 'Unable to load WhatsApp inbox.'); }
-    finally { loading = false; }
+    } catch (e) {
+      if (mounted && request === inboxRequest && revision === inboxRevision && !inboxLive) {
+        inboxFailure = 'Inbox sync failed; automatically retrying.';
+        console.warn('WhatsApp inbox refresh failed:', e);
+      }
+    } finally {
+      inboxRequests--;
+      if (!background && request === inboxRequest) loading = false;
+    }
+  }
+  // Use the existing authorized read-only callable only where a server snapshot
+  // is unavailable. No background polling while hidden/offline, no overlap.
+  async function syncNow() {
+    if (!mounted || document.hidden || !online) return;
+    const time = Date.now();
+    if (!unsubscribeInbox && time >= inboxRetryAt) startRealtimeInbox();
+    if (selected && !unsubscribeThread && time >= threadRetryAt) watchConversationMessages(selected.id);
+    await Promise.all([
+      !inboxLive ? loadInbox(true) : Promise.resolve(),
+      selected && !threadLive && !threadLoading ? refreshSelectedMessages() : Promise.resolve()
+    ]);
   }
   async function loadStaff() {
     if (!functions) return;
@@ -199,8 +309,8 @@
   }
   async function loadCustomerContext(waId: string) {
     if (!functions) return;
-    try { const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'getCustomerContext', waId }); customerContext = result.data as CustomerContext; }
-    catch (e) { console.warn('WhatsApp customer context unavailable:', e); customerContext = null; }
+    try { const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'getCustomerContext', waId }); if (selected?.waId === waId) customerContext = result.data as CustomerContext; }
+    catch (e) { console.warn('WhatsApp customer context unavailable:', e); if (selected?.waId === waId) customerContext = null; }
   }
   function insertQuickReply(text: string) { draft = text; }
   async function loadWhatsAppTemplates() {
@@ -230,12 +340,15 @@
   }
   async function useWhatsAppTemplate(item: WaTemplate) {
     if (!functions || !selected || item.status !== 'APPROVED') return;
+    const conversation = selected;
     sending = true; error = ''; notice = '';
     try {
-      await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: selected.waId, name: item.name, language: item.language });
-      notice = 'Approved template submitted to WhatsApp.';
-      templateManagerOpen = false;
-      await openConversation(selected);
+      await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: conversation.waId, name: item.name, language: item.language });
+      if (selected?.id === conversation.id) {
+        templateManagerOpen = false;
+        await openConversation(conversation);
+        notice = 'Approved template submitted to WhatsApp.';
+      }
     } catch (e) { error = readableError(e, 'Template could not be sent.'); }
     finally { sending = false; }
   }
@@ -243,7 +356,7 @@
     if (!functions) return;
     try {
       const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'listInternalNotes', conversationId });
-      notes = ((result.data as any).notes ?? []) as InternalNote[];
+      if (selected?.id === conversationId) notes = ((result.data as any).notes ?? []) as InternalNote[];
     } catch (e) { error = readableError(e, 'Unable to load internal notes.'); }
   }
   async function saveNote() {
@@ -277,7 +390,7 @@
     try {
       await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'archive', conversationId: item.id, archived: !item.archived });
       await loadInbox();
-      if (selected?.id === item.id && !item.archived) { selected = null; messages = []; notes = []; }
+      if (selected?.id === item.id && !item.archived) closeConversation();
     } catch (e) { error = readableError(e, 'Unable to archive conversation.'); }
   }
   function timestampMillis(value: unknown): number {
@@ -320,27 +433,42 @@
   }
   async function openConversation(item: Conversation) {
     if (!functions) return;
-    selected = item; notice = ''; error = ''; notes = []; selectedTags = item.tags ?? []; watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.waId);
+    const changed = selected?.id !== item.id;
+    const generation = ++conversationGeneration;
+    selected = item; notice = ''; error = ''; notes = []; selectedTags = item.tags ?? [];
+    threadSynced = false; threadFailure = ''; threadRetryAt = 0;
+    if (changed) { messages = []; customerContext = null; draft = ''; }
+    followingLatest = true; threadLoading = !messages.length;
+    const requestedRevision = messageRevision;
+    watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.waId);
     try {
       const call = httpsCallable(functions, 'manageWhatsAppInbox');
       const result = await call({ action: 'messages', conversationId: item.id, limit: 100 });
-      messages = ((result.data as any).messages ?? []) as Message[];
+      if (selected?.id !== item.id || generation !== conversationGeneration) return;
+      // An authoritative newer snapshot must not be replaced by a slower request.
+      if (requestedRevision === messageRevision || !messages.length) applyMessages(item.id, generation, ((result.data as any).messages ?? []) as Message[]);
+      threadSynced = true; threadFailure = '';
       await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'markRead', conversationId: item.id });
       conversations = conversations.map(c => c.id === item.id ? { ...c, unreadCount: 0 } : c);
-    } catch (e) { error = readableError(e, 'Unable to load conversation.'); }
+    } catch (e) { if (selected?.id === item.id && generation === conversationGeneration) { if (!threadSynced && !threadLive) threadFailure = 'Message sync failed; automatically retrying.'; error = readableError(e, 'Unable to load conversation.'); } }
+    finally { if (selected?.id === item.id && generation === conversationGeneration) threadLoading = false; }
   }
   async function refreshSelectedMessages() {
     const conversationId = selected?.id;
     if (!functions || !conversationId || refreshingMessages) return;
     refreshingMessages = true;
+    const generation = conversationGeneration;
+    const requestedRevision = messageRevision;
     try {
-      const call = httpsCallable(functions, 'manageWhatsAppInbox');
+      const call = httpsCallable(functions, 'manageWhatsAppInbox', { timeout: 15_000 });
       const result = await call({ action: 'messages', conversationId, limit: 100 });
-      if (selected?.id === conversationId) {
-        messages = ((result.data as any).messages ?? []) as Message[];
+      if (mounted && selected?.id === conversationId && generation === conversationGeneration) {
+        if (requestedRevision === messageRevision || !messages.length) applyMessages(conversationId, generation, ((result.data as any).messages ?? []) as Message[]);
+        threadSynced = true; threadFailure = '';
       }
     } catch (e) {
       // Keep the current thread visible; the next polling cycle will retry.
+      if (mounted && selected?.id === conversationId && generation === conversationGeneration && requestedRevision === messageRevision && !threadLive) threadFailure = 'Message sync failed; automatically retrying.';
       console.warn('WhatsApp message refresh failed:', e);
     } finally {
       refreshingMessages = false;
@@ -348,11 +476,16 @@
   }
   async function sendMessage() {
     if (!selected || !draft.trim() || !functions) return;
+    const conversation = selected;
+    const outgoing = draft.trim();
     sending = true; error = ''; notice = '';
     try {
-      await httpsCallable(functions, 'sendWhatsAppMessage')({ to: selected.waId, text: draft.trim() });
-      draft = ''; notice = 'Message submitted to WhatsApp.';
-      await openConversation(selected);
+      await httpsCallable(functions, 'sendWhatsAppMessage')({ to: conversation.waId, text: outgoing });
+      if (selected?.id === conversation.id) {
+        if (draft.trim() === outgoing) draft = '';
+        await openConversation(conversation);
+        notice = 'Message submitted to WhatsApp.';
+      }
       await loadInbox();
     } catch (e) { error = readableError(e, 'Message could not be sent.'); }
     finally { sending = false; }
@@ -363,6 +496,15 @@
     return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
   }
   onMount(() => {
+    mounted = true; online = navigator.onLine;
+    function reconnect() {
+      online = navigator.onLine;
+      if (online && !document.hidden) void syncNow();
+    }
+    window.addEventListener('online', reconnect);
+    window.addEventListener('offline', reconnect);
+    document.addEventListener('visibilitychange', reconnect);
+    const syncTimer = window.setInterval(() => void syncNow(), SYNC_INTERVAL);
     currentUid = auth?.currentUser?.uid ?? '';
     void auth?.currentUser?.getIdTokenResult().then(token => { currentRole = String(token.claims.role ?? ''); }).catch(() => {});
     const clock = window.setInterval(() => { now = Date.now(); }, 30000);
@@ -379,37 +521,61 @@
         window.history.replaceState({}, '', url.toString());
       }
     });
-    return () => { unsubscribeInbox?.(); unsubscribeThread?.(); unsubscribeInbox = null; unsubscribeThread = null; window.clearInterval(clock); };
+    return () => {
+      mounted = false; conversationGeneration++; inboxRequest++;
+      unsubscribeInbox?.(); unsubscribeThread?.(); unsubscribeInbox = null; unsubscribeThread = null;
+      window.clearInterval(clock); window.clearInterval(syncTimer);
+      window.removeEventListener('online', reconnect); window.removeEventListener('offline', reconnect);
+      document.removeEventListener('visibilitychange', reconnect);
+    };
   });
 </script>
 
 <svelte:head><title>WELLWITH OS · WhatsApp Inbox</title></svelte:head>
-<section class="wa-page">
+<section class="wa-page" bind:this={page} class:reading={!!selected}>
   <header class="wa-header">
     <div class="wa-title-row">
       <button type="button" class="wa-back" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'whatsapp'}}))} aria-label="Back to WhatsApp" title="Back to WhatsApp">←</button>
       <div><p class="eyebrow">CUSTOMER COMMUNICATION</p><h1>WhatsApp Inbox</h1><p class="sub">Shared Cloud API conversations for authorised WELLWITH staff.</p></div>
     </div>
+    <span class="mobile-count" aria-label="Matching and total conversations">{filteredConversations.length} / {conversations.length}</span>
   </header>
-  {#if error}<div class="alert error">{error}</div>{/if}
+  <div class="sync-indicator" class:live={syncLabel === 'Live · instant'} class:retrying={!online || !!inboxFailure || (!!selected && !!threadFailure)} role="status"
+    title={syncLabel === 'Live · instant' ? 'Server updates arrive automatically' : 'Automatically refreshes through the authorized server while this page is visible'}>
+    <span class="sync-dot" aria-hidden="true"></span>{syncLabel}
+  </div>
+  {#if error}<div class="alert error" role="alert">{error}</div>{/if}
   {#if notice}<div class="alert success">{notice}</div>{/if}
   <div class="workspace" class:mobile-thread-open={!!selected}>
     <aside class="conversation-list">
       <div class="list-title"><strong>Conversations</strong><span>{filteredConversations.length} / {conversations.length}</span></div>
       <div class="list-tools">
         <input class="conversation-search" type="search" bind:value={searchTerm} placeholder="Search name or number…" aria-label="Search conversations" />
-        <div class="filter-tabs">{#each [{id:'all',label:'All'},{id:'unread',label:'Unread'},{id:'mine',label:'Mine'},{id:'unassigned',label:'Unassigned'},{id:'expiring',label:'Expiring Soon'}] as filter}<button class:active={conversationFilter === filter.id} onclick={() => conversationFilter = filter.id}>{filter.label}</button>{/each}<button class:active={showArchived} onclick={() => showArchived = !showArchived}>Archived</button></div>
+        <div class="filter-tabs">{#each [{id:'all',label:'All'},{id:'unread',label:'Unread'},{id:'mine',label:'Mine'},{id:'unassigned',label:'Unassigned'},{id:'expiring',label:'Expiring Soon'}] as filter}<button aria-pressed={conversationFilter === filter.id} class:active={conversationFilter === filter.id} onclick={() => conversationFilter = filter.id}>{filter.label}</button>{/each}<button aria-pressed={showArchived} class:active={showArchived} onclick={() => showArchived = !showArchived}>Archived</button></div>
       </div>
       {#if loading && !conversations.length}<p class="empty">Loading conversations…</p>
       {:else if !conversations.length}<p class="empty">No WhatsApp conversations yet. Incoming messages will appear here.</p>
       {:else}
         {#if !filteredConversations.length}<p class="empty">No conversations match this search or filter.</p>{:else}
         {#each filteredConversations as item (item.id)}
-          <button class:chosen={selected?.id === item.id} class="conversation" onclick={() => openConversation(item)}>
-            <span class="avatar">{(item.customerName || item.waId || '?').slice(0,1).toUpperCase()}</span>
-            <span class="conversation-copy"><strong>{item.customerName || item.waId}</strong><small>{item.lastMessagePreview || 'No messages'}</small><small>{relativeTime(item.lastMessageAt)}</small></span>
-            {#if item.unreadCount}<span class="unread">{item.unreadCount}</span>{/if}<span class="row-archive" role="button" tabindex="0" onclick={(event) => { event.stopPropagation(); void toggleArchive(item); }} onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.stopPropagation(); void toggleArchive(item); } }} aria-label={item.archived ? 'Unarchive conversation' : 'Archive conversation'}>{item.archived ? '↩' : '▱'}</span>
-          </button>
+          <div class="conversation-row">
+            <button class:chosen={selected?.id === item.id} class="conversation" onclick={() => openConversation(item)}>
+              <span class="avatar" aria-hidden="true">{(item.customerName || item.waId || '?').slice(0,1).toUpperCase()}</span>
+              <span class="conversation-copy">
+                <strong>{item.customerName || item.waId}</strong>
+                <small class="stamp">{relativeTime(item.lastMessageAt)}</small>
+                <small class="preview">{item.lastMessagePreview || 'No messages'}</small>
+                {#if item.unreadCount}<span class="unread">{item.unreadCount}</span>{/if}
+              </span>
+            </button>
+            <button type="button" class="row-archive" onclick={() => toggleArchive(item)}
+              aria-label={`${item.archived ? 'Unarchive' : 'Archive'} conversation with ${item.customerName || item.waId}`}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M3 4h18v4H3zM5 8v12h14V8"/>
+                <path d={item.archived ? 'M12 17v-6m-3 3 3-3 3 3' : 'M9 12h6'}/>
+              </svg>
+            </button>
+          </div>
         {/each}
         {/if}
       {/if}
@@ -418,21 +584,24 @@
       {#if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head"><button class="mobile-back" type="button" onclick={() => { selected = null; messages = []; }} aria-label="Back to conversations" title="Back to conversations">←</button><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
-        <div class="messages">
+        <div class="thread-head"><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
+        <div class="message-viewport">
+        <div class="messages" bind:this={messageList} onscroll={trackMessageScroll}>
           {#each messages as message, index (message.id)}
             {#if index === 0 || new Date(message.messageAt).toDateString() !== new Date(messages[index - 1].messageAt).toDateString()}<div class="date-divider"><span>{new Date(message.messageAt).toDateString() === new Date().toDateString() ? 'Today' : new Date(message.messageAt).toDateString() === new Date(Date.now()-86400000).toDateString() ? 'Yesterday' : new Date(message.messageAt).toLocaleDateString(undefined,{day:'2-digit',month:'short',year:'numeric'})}</span></div>{/if}
             <div class="bubble-row" class:outbound={message.direction === 'outbound'} class:grouped={index > 0 && messages[index-1].direction === message.direction && new Date(message.messageAt).toDateString() === new Date(messages[index-1].messageAt).toDateString()}>
               <article class="bubble"><p>{String(message.content.text ?? message.content.caption ?? (message.type + ' message'))}</p><small>{new Date(message.messageAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}{#if message.direction === 'outbound'} · {message.status === 'read' ? '✓✓' : message.status === 'delivered' ? '✓✓' : message.status === 'failed' ? '⚠ Retry' : '✓'}{/if}</small></article>
             </div>
           {/each}
-          {#if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
+          {#if threadLoading && !messages.length}<p class="empty" role="status">Loading recent messages…</p>{:else if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
+        </div>
+        {#if !followingLatest}<button type="button" class="latest-message" onclick={jumpToLatest} aria-label="Jump to latest message">↓ Latest</button>{/if}
         </div>
         
         <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
           <WhatsAppMediaLibrary recipient={selected.waId} disabled={windowRemaining(selected) === 0} onSent={() => { void refreshSelectedMessages(); void loadInbox(); }} />
           {#if windowRemaining(selected) > 0}<button type="button" class="icon-action template-secondary" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
-          {#if windowRemaining(selected) > 0}<div class="draft-wrap"><input bind:value={draft} maxlength="4096" placeholder="Write a message… Type / for quick replies" />{#if matchingReplies.length}<div class="quick-replies">{#each matchingReplies as reply}<button type="button" onclick={() => insertQuickReply(reply.text)}><strong>{reply.trigger}</strong><small>{reply.text}</small></button>{/each}</div>{/if}</div><button class="icon-action send-action" type="submit" disabled={sending || !draft.trim()} title="Send message" aria-label="Send message">➤</button>{:else}<button type="button" class="icon-action template-action" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
+          {#if windowRemaining(selected) > 0}<div class="draft-wrap"><input aria-label="Message; type slash for quick replies" bind:value={draft} maxlength="4096" placeholder="Message…" />{#if matchingReplies.length}<div class="quick-replies">{#each matchingReplies as reply}<button type="button" onclick={() => insertQuickReply(reply.text)}><strong>{reply.trigger}</strong><small>{reply.text}</small></button>{/each}</div>{/if}</div><button class="icon-action send-action" type="submit" disabled={sending || !draft.trim()} title="Send message" aria-label="Send message">➤</button>{:else}<button type="button" class="icon-action template-action" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
         </form>
       {/if}
     </main>
@@ -458,7 +627,7 @@
 </section>
 
 <style>
-  .icon-action{width:38px;height:38px;min-width:38px;display:inline-grid;place-items:center;border:1px solid #d9e5d8;border-radius:9px;background:#f7faf5;color:#315238;padding:0;font-size:17px;font-weight:700;cursor:pointer}.icon-action:hover{background:#eaf2e7;border-color:#b9cdb3}.icon-action:disabled{opacity:.5;cursor:default}.send-action{background:#344b35;color:#fff;border-color:#344b35}.send-action:hover{background:#263b28}.wa-page{padding:clamp(16px,3vw,30px);color:var(--text,#17211b);min-height:100%;box-sizing:border-box;}.wa-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.wa-title-row{display:flex;align-items:center;gap:10px;min-width:0}.wa-back{width:30px;height:30px;flex:0 0 30px;display:grid;place-items:center;border:1px solid #d9e5d8;border-radius:8px;background:#f7faf5;color:#315238;font-size:17px;line-height:1;padding:0;cursor:pointer}.wa-back:hover{background:#eaf2e7;border-color:#b9cdb3}.header-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}.notification-toggle{border:1px solid #d9e5d8;border-radius:9px;background:#f4f8f2;color:#315238;padding:10px 12px;font-weight:650;font-size:12px;cursor:pointer}.notification-toggle:disabled{opacity:.6;cursor:wait}.dev-menu{position:relative;font-size:12px}.dev-menu summary{cursor:pointer;border:1px solid #d9e5d8;border-radius:9px;padding:10px 12px}.dev-menu .refresh{position:absolute;right:0;top:100%;z-index:20;white-space:nowrap}.row-archive{font-size:14px;color:#7b8678;padding:4px}.window-expired{color:#b42318!important;font-weight:700}.team-notes{flex:0 0 auto;max-height:180px;overflow:auto;border-top:1px solid #e7e4d6;background:#fff9df;padding:9px 13px}.team-notes header{display:flex;justify-content:space-between;gap:8px;font-size:12px}.team-notes header small,.internal-note small{font-size:10px;color:#80744f}.note-list{display:grid;gap:5px;margin:7px 0}.internal-note{background:#fffdf2;border:1px solid #eee4b8;border-radius:7px;padding:6px 8px}.internal-note p{margin:0 0 3px;font-size:12px;white-space:pre-wrap}.note-composer{display:flex;gap:6px}.note-composer input{min-width:0;flex:1;border:1px solid #e7dfbd;border-radius:7px;padding:7px;font:inherit;font-size:12px}.note-composer button{border:0;border-radius:7px;background:#6c633d;color:white;padding:7px 10px;font-size:11px}.template-action{background:#315d38!important}.eyebrow{font-size:11px;letter-spacing:.12em;color:#687b65;font-weight:700;margin:0 0 6px}.wa-header h1{font-size:26px;margin:0}.sub{color:#718071;margin:6px 0 0;font-size:13px}.refresh,.composer button{border:0;border-radius:9px;background:#344b35;color:white;padding:10px 16px;font-weight:650;cursor:pointer}.workspace{display:grid;grid-template-columns:minmax(240px,300px) minmax(0,1fr) 260px;height:calc(100dvh - 220px);min-height:500px;max-height:900px;border:1px solid #dfe6dd;border-radius:14px;overflow:hidden;background:#fff}.conversation-list{border-right:1px solid #e3e9e1;overflow:auto}.context-pane{border-left:1px solid #e3e9e1;background:#fbfcfa;padding:13px;overflow:auto;display:grid;align-content:start;gap:14px}.context-pane header{font-size:13px}.context-pane section{display:grid;gap:7px;font-size:12px}.context-pane select{border:1px solid #dfe6dd;border-radius:7px;padding:8px;background:white}.context-pane button{border:1px solid #dfe6dd;border-radius:7px;padding:7px;background:white;text-align:left;font-size:11px;color:#344b35}.context-pane small{font-size:10px;color:#748071}.tag-option{display:flex;gap:7px;align-items:center;font-size:11px}.list-title,.thread-head{padding:15px 17px;border-bottom:1px solid #e8ede7;display:flex;justify-content:space-between;align-items:center}.list-title span{color:#728071;font-size:12px}.list-tools{padding:11px 12px;border-bottom:1px solid #edf0eb;display:grid;gap:9px}.conversation-search{width:100%;box-sizing:border-box;border:1px solid #dfe6dd;border-radius:9px;padding:10px 11px;font:inherit;font-size:12px}.filter-tabs{display:flex;gap:6px}.filter-tabs button{border:1px solid #e2e8df;background:#fff;color:#687667;border-radius:20px;padding:5px 11px;font-size:11px;cursor:pointer}.filter-tabs button.active{background:#eaf2e7;border-color:#d3e2cf;color:#315238;font-weight:700}.conversation{width:100%;display:flex;align-items:center;gap:11px;text-align:left;padding:13px;border:0;border-bottom:1px solid #f0f2ef;background:white;cursor:pointer;color:inherit}.conversation.chosen{background:#f0f5ed}.avatar{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:#e6eddf;color:#344b35;font-weight:700;flex:none}.conversation-copy{display:grid;gap:4px;min-width:0;flex:1}.conversation-copy strong,.thread-head strong{font-size:13px}.conversation-copy small,.thread-head small{font-size:11px;color:#778276;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.unread{background:#3e6844;color:white;border-radius:20px;padding:2px 7px;font-size:11px}.thread{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}.thread-head{align-items:center}.thread-head div{display:grid;gap:4px}.thread-head>span{font-size:11px;color:#758171}.messages{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:22px;background:#f6f8f4}.date-divider{display:flex;align-items:center;justify-content:center;margin:14px 0;color:#788477;font-size:10px}.date-divider span{background:#e9eee6;border-radius:12px;padding:4px 10px}.bubble-row{display:flex;margin:4px 0}.bubble-row.grouped{margin-top:1px}.bubble{padding:7px 10px}.bubble p{margin-bottom:4px}.draft-wrap{position:relative;display:flex;flex:1;min-width:0}.draft-wrap input{width:100%}.quick-replies{position:absolute;bottom:calc(100% + 8px);left:0;right:0;background:white;border:1px solid #dfe6dd;border-radius:9px;box-shadow:0 8px 22px #17211b20;padding:5px;z-index:30;display:grid}.quick-replies button{background:white;color:#26382a;border:0;text-align:left;padding:7px;display:grid;gap:3px}.quick-replies small{font-size:10px;color:#748071}.template-secondary{white-space:nowrap;border:1px solid #d9e1d6;background:#f7faf5;color:#344b35;border-radius:9px;padding:9px 10px;font-size:11px}.context-order{display:grid;gap:2px;border-bottom:1px solid #e8ede7;padding:4px 0}.context-order b{font-size:11px}.bubble-row.outbound{justify-content:flex-end}.bubble{max-width:min(78%,520px);background:white;border:1px solid #e3e9e1;border-radius:12px 12px 12px 3px;padding:10px 12px;box-shadow:0 1px 2px #1a2a1a0a}.outbound .bubble{background:#e8f3e5;border-color:#d9e9d5;border-radius:12px 12px 3px 12px}.bubble p{margin:0 0 7px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble small{font-size:10px;color:#758171}.composer{display:flex;flex:0 0 auto;gap:9px;padding:14px;border-top:1px solid #e5eae3;background:#fff;position:sticky;bottom:0;z-index:2}.composer input{min-width:0;flex:1;border:1px solid #d9e1d6;border-radius:9px;padding:11px 12px;font:inherit}.composer button:disabled,.refresh:disabled{opacity:.55;cursor:default}.empty{padding:18px;color:#788477;font-size:13px}.empty-thread{margin:auto;text-align:center;color:#718071}.empty-thread span{font-size:30px}.empty-thread strong{display:block;color:#26382a;margin-top:10px}.empty-thread p{font-size:13px}.alert{padding:10px 13px;border-radius:9px;margin:10px 0;font-size:13px}.error{background:#fff0ed;color:#9b3024}.success{background:#edf7eb;color:#315f35}.footnote{font-size:11px;color:#7b8678;margin-top:12px}@media(max-width:760px){:global(.page-content:has(.wa-page)){min-height:0!important;height:auto!important;flex:1 1 0!important;display:flex!important;flex-direction:column!important;overflow:hidden!important;overscroll-behavior:none!important;padding:6px 10px 0!important}.wa-page{height:100%;min-height:0;max-height:100%;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none;padding:0}.wa-header{flex:0 0 auto;display:flex;flex-direction:column;align-items:stretch;gap:5px;margin:0 0 6px}.wa-header>div:first-child{min-width:0}.eyebrow{display:none}.wa-header h1{font-size:16px;line-height:1.15;white-space:nowrap}.sub{display:none}.header-actions{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:4px}.header-actions button{font-size:9px;padding:5px 7px;border-radius:7px;white-space:nowrap}.alert{flex:0 0 auto;max-height:34px;overflow:auto;padding:5px 8px;margin:3px 0;font-size:10px;line-height:1.2}.workspace{display:flex;flex:1 1 0;flex-direction:column;width:100%;min-height:0;height:auto;max-height:none;box-sizing:border-box;overflow:hidden}.conversation-list{height:100%;max-height:none;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border:0}.workspace.mobile-thread-open .conversation-list{display:none}.thread{display:none;flex:1 1 0;min-height:0;height:auto;overflow:hidden}.context-pane{display:none}.workspace.mobile-thread-open .thread{display:flex}.workspace.mobile-thread-open .context-pane{display:none}.thread-head{flex:0 0 auto;display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;align-items:center;column-gap:8px;row-gap:7px;padding:9px 12px}.thread-head>.mobile-back{grid-column:1;grid-row:1;white-space:nowrap}.thread-head>div{grid-column:2;grid-row:1;min-width:0}.thread-head>div strong,.thread-head>div small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.thread-head>select{grid-column:1;grid-row:2;width:100%;min-width:0}.thread-head>span{grid-column:2;grid-row:2;justify-self:start;white-space:nowrap}.mobile-back{display:inline-flex;align-items:center;gap:4px;flex:none;border:0;background:#edf3e9;color:#344b35;border-radius:8px;padding:8px 10px;font:inherit;font-size:12px;font-weight:700}.thread-head>span{font-size:10px}.messages{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:12px}.composer{display:flex!important;position:fixed!important;left:10px;right:10px;bottom:calc(88px + env(safe-area-inset-bottom))!important;box-sizing:border-box;width:auto;min-height:58px;gap:7px;padding:8px 9px;border:1px solid #dfe6dd;border-radius:12px;background:#fff;z-index:1000;box-shadow:0 3px 18px #1a2a1a24}.composer input{display:block;min-width:0;flex:1 1 auto;font-size:16px;padding:10px 11px}.composer button{display:block;flex:0 0 auto;padding:10px 14px}.messages{padding-bottom:82px}.footnote{display:none}}@media(min-width:761px){.mobile-back{display:none}}@media(max-width:1050px){.workspace{grid-template-columns:minmax(230px,280px) minmax(0,1fr)}.context-pane{display:none}}
+  .icon-action{width:38px;height:38px;min-width:38px;display:inline-grid;place-items:center;border:1px solid #d9e5d8;border-radius:9px;background:#f7faf5;color:#315238;padding:0;font-size:17px;font-weight:700;cursor:pointer}.icon-action:hover{background:#eaf2e7;border-color:#b9cdb3}.icon-action:disabled{opacity:.5;cursor:default}.send-action{background:#344b35;color:#fff;border-color:#344b35}.send-action:hover{background:#263b28}.wa-page{padding:clamp(16px,3vw,30px);color:var(--text,#17211b);min-height:100%;box-sizing:border-box;}.wa-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.wa-title-row{display:flex;align-items:center;gap:10px;min-width:0}.wa-back{width:30px;height:30px;flex:0 0 30px;display:grid;place-items:center;border:1px solid #d9e5d8;border-radius:8px;background:#f7faf5;color:#315238;font-size:17px;line-height:1;padding:0;cursor:pointer}.wa-back:hover{background:#eaf2e7;border-color:#b9cdb3}.header-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}.notification-toggle{border:1px solid #d9e5d8;border-radius:9px;background:#f4f8f2;color:#315238;padding:10px 12px;font-weight:650;font-size:12px;cursor:pointer}.notification-toggle:disabled{opacity:.6;cursor:wait}.dev-menu{position:relative;font-size:12px}.dev-menu summary{cursor:pointer;border:1px solid #d9e5d8;border-radius:9px;padding:10px 12px}.dev-menu .refresh{position:absolute;right:0;top:100%;z-index:20;white-space:nowrap}.row-archive{font-size:14px;color:#7b8678;padding:4px}.window-expired{color:#b42318!important;font-weight:700}.team-notes{flex:0 0 auto;max-height:180px;overflow:auto;border-top:1px solid #e7e4d6;background:#fff9df;padding:9px 13px}.team-notes header{display:flex;justify-content:space-between;gap:8px;font-size:12px}.team-notes header small,.internal-note small{font-size:10px;color:#80744f}.note-list{display:grid;gap:5px;margin:7px 0}.internal-note{background:#fffdf2;border:1px solid #eee4b8;border-radius:7px;padding:6px 8px}.internal-note p{margin:0 0 3px;font-size:12px;white-space:pre-wrap}.note-composer{display:flex;gap:6px}.note-composer input{min-width:0;flex:1;border:1px solid #e7dfbd;border-radius:7px;padding:7px;font:inherit;font-size:12px}.note-composer button{border:0;border-radius:7px;background:#6c633d;color:white;padding:7px 10px;font-size:11px}.template-action{background:#315d38!important}.eyebrow{font-size:11px;letter-spacing:.12em;color:#687b65;font-weight:700;margin:0 0 6px}.wa-header h1{font-size:26px;margin:0}.sub{color:#718071;margin:6px 0 0;font-size:13px}.refresh,.composer button{border:0;border-radius:9px;background:#344b35;color:white;padding:10px 16px;font-weight:650;cursor:pointer}.workspace{display:grid;grid-template-columns:minmax(240px,300px) minmax(0,1fr) 260px;height:calc(100dvh - 220px);min-height:500px;max-height:900px;border:1px solid #dfe6dd;border-radius:14px;overflow:hidden;background:#fff}.conversation-list{border-right:1px solid #e3e9e1;overflow:auto}.context-pane{border-left:1px solid #e3e9e1;background:#fbfcfa;padding:13px;overflow:auto;display:grid;align-content:start;gap:14px}.context-pane header{font-size:13px}.context-pane section{display:grid;gap:7px;font-size:12px}.context-pane select{border:1px solid #dfe6dd;border-radius:7px;padding:8px;background:white}.context-pane button{border:1px solid #dfe6dd;border-radius:7px;padding:7px;background:white;text-align:left;font-size:11px;color:#344b35}.context-pane small{font-size:10px;color:#748071}.tag-option{display:flex;gap:7px;align-items:center;font-size:11px}.list-title,.thread-head{padding:15px 17px;border-bottom:1px solid #e8ede7;display:flex;justify-content:space-between;align-items:center}.list-title span{color:#728071;font-size:12px}.list-tools{padding:11px 12px;border-bottom:1px solid #edf0eb;display:grid;gap:9px}.conversation-search{width:100%;box-sizing:border-box;border:1px solid #dfe6dd;border-radius:9px;padding:10px 11px;font:inherit;font-size:12px}.filter-tabs{display:flex;gap:6px}.filter-tabs button{border:1px solid #e2e8df;background:#fff;color:#687667;border-radius:20px;padding:5px 11px;font-size:11px;cursor:pointer}.filter-tabs button.active{background:#eaf2e7;border-color:#d3e2cf;color:#315238;font-weight:700}.conversation{width:100%;display:flex;align-items:center;gap:11px;text-align:left;padding:13px;border:0;border-bottom:1px solid #f0f2ef;background:white;cursor:pointer;color:inherit}.conversation.chosen{background:#f0f5ed}.avatar{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:#e6eddf;color:#344b35;font-weight:700;flex:none}.conversation-copy{display:grid;gap:4px;min-width:0;flex:1}.conversation-copy strong,.thread-head strong{font-size:13px}.conversation-copy small,.thread-head small{font-size:11px;color:#778276;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.unread{background:#3e6844;color:white;border-radius:20px;padding:2px 7px;font-size:11px}.thread{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}.thread-head{align-items:center}.thread-head div{display:grid;gap:4px}.thread-head>span{font-size:11px;color:#758171}.messages{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:22px;background:#f6f8f4}.date-divider{display:flex;align-items:center;justify-content:center;margin:14px 0;color:#788477;font-size:10px}.date-divider span{background:#e9eee6;border-radius:12px;padding:4px 10px}.bubble-row{display:flex;margin:4px 0}.bubble-row.grouped{margin-top:1px}.bubble{padding:7px 10px}.bubble p{margin-bottom:4px}.draft-wrap{position:relative;display:flex;flex:1;min-width:0}.draft-wrap input{width:100%}.quick-replies{position:absolute;bottom:calc(100% + 8px);left:0;right:0;background:white;border:1px solid #dfe6dd;border-radius:9px;box-shadow:0 8px 22px #17211b20;padding:5px;z-index:30;display:grid}.quick-replies button{background:white;color:#26382a;border:0;text-align:left;padding:7px;display:grid;gap:3px}.quick-replies small{font-size:10px;color:#748071}.template-secondary{white-space:nowrap;border:1px solid #d9e1d6;background:#f7faf5;color:#344b35;border-radius:9px;padding:9px 10px;font-size:11px}.context-order{display:grid;gap:2px;border-bottom:1px solid #e8ede7;padding:4px 0}.context-order b{font-size:11px}.bubble-row.outbound{justify-content:flex-end}.bubble{max-width:min(78%,520px);background:white;border:1px solid #e3e9e1;border-radius:12px 12px 12px 3px;padding:10px 12px;box-shadow:0 1px 2px #1a2a1a0a}.outbound .bubble{background:#e8f3e5;border-color:#d9e9d5;border-radius:12px 12px 3px 12px}.bubble p{margin:0 0 7px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble small{font-size:10px;color:#758171}.composer{display:flex;flex:0 0 auto;gap:9px;padding:14px;border-top:1px solid #e5eae3;background:#fff;position:sticky;bottom:0;z-index:2}.composer input{min-width:0;flex:1;border:1px solid #d9e1d6;border-radius:9px;padding:11px 12px;font:inherit}.composer button:disabled,.refresh:disabled{opacity:.55;cursor:default}.empty{padding:18px;color:#788477;font-size:13px}.empty-thread{margin:auto;text-align:center;color:#718071}.empty-thread span{font-size:30px}.empty-thread strong{display:block;color:#26382a;margin-top:10px}.empty-thread p{font-size:13px}.alert{padding:10px 13px;border-radius:9px;margin:10px 0;font-size:13px}.error{background:#fff0ed;color:#9b3024}.success{background:#edf7eb;color:#315f35}.footnote{font-size:11px;color:#7b8678;margin-top:12px}@media(max-width:760px){:global(.page-content:has(.wa-page)){min-height:0!important;height:auto!important;flex:1 1 0!important;display:flex!important;flex-direction:column!important;overflow:hidden!important;overscroll-behavior:none!important;padding:6px 10px 0!important}.wa-page{height:100%;min-height:0;max-height:100%;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none;padding:0}.wa-header{flex:0 0 auto;display:flex;flex-direction:column;align-items:stretch;gap:5px;margin:0 0 6px}.wa-header>div:first-child{min-width:0}.eyebrow{display:none}.wa-header h1{font-size:16px;line-height:1.15;white-space:nowrap}.sub{display:none}.header-actions{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:4px}.header-actions button{font-size:9px;padding:5px 7px;border-radius:7px;white-space:nowrap}.alert{flex:0 0 auto;max-height:34px;overflow:auto;padding:5px 8px;margin:3px 0;font-size:10px;line-height:1.2}.workspace{display:flex;flex:1 1 0;flex-direction:column;width:100%;min-height:0;height:auto;max-height:none;box-sizing:border-box;overflow:hidden}.conversation-list{height:100%;max-height:none;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border:0}.workspace.mobile-thread-open .conversation-list{display:none}.thread{display:none;flex:1 1 0;min-height:0;height:auto;overflow:hidden}.context-pane{display:none}.workspace.mobile-thread-open .thread{display:flex}.workspace.mobile-thread-open .context-pane{display:none}.thread-head{flex:0 0 auto;display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;align-items:center;column-gap:8px;row-gap:7px;padding:9px 12px}.thread-head>.mobile-back{grid-column:1;grid-row:1;white-space:nowrap}.thread-head>div{grid-column:2;grid-row:1;min-width:0}.thread-head>div strong,.thread-head>div small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.thread-head>select{grid-column:1;grid-row:2;width:100%;min-width:0}.thread-head>span{grid-column:2;grid-row:2;justify-self:start;white-space:nowrap}.mobile-back{display:inline-flex;align-items:center;gap:4px;flex:none;border:0;background:#edf3e9;color:#344b35;border-radius:8px;padding:8px 10px;font:inherit;font-size:12px;font-weight:700}.thread-head>span{font-size:10px}.messages{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:12px}.composer{display:flex!important;position:relative;box-sizing:border-box;width:auto;min-height:58px;gap:7px;padding:8px 9px;border:1px solid #dfe6dd;border-radius:12px;background:#fff;z-index:1000;box-shadow:0 3px 18px #1a2a1a24}.composer input{display:block;min-width:0;flex:1 1 auto;font-size:16px;padding:10px 11px}.composer button{display:block;flex:0 0 auto;padding:10px 14px}.footnote{display:none}}@media(min-width:761px){.mobile-back{display:none}}@media(max-width:1050px){.workspace{grid-template-columns:minmax(230px,280px) minmax(0,1fr)}.context-pane{display:none}}
 
   /* Desktop/laptop WhatsApp layout corrections */
   .wa-page{padding-top:clamp(22px,2.5vw,34px)}
@@ -488,7 +657,7 @@
   .empty-thread p{margin:0;max-width:340px;line-height:1.5}
   @media(max-width:1200px) and (min-width:761px){.workspace{grid-template-columns:minmax(205px,240px) minmax(300px,1fr) minmax(205px,225px)}}
   @media(max-width:1050px) and (min-width:761px){.workspace{grid-template-columns:minmax(220px,270px) minmax(320px,1fr)}.context-pane{display:none}}
-  @media(max-width:760px){.wa-page{padding-top:0}.workspace{min-height:0}.messages{min-height:0;flex:1 1 0}.team-notes{max-height:100px}.composer{flex-wrap:wrap;height:auto;position:fixed!important}.composer>*{flex:0 0 auto}.composer .draft-wrap{flex:1 1 130px}}
+  @media(max-width:760px){.wa-page{padding-top:0}.workspace{min-height:0}.messages{min-height:0;flex:1 1 0}.team-notes{max-height:100px}.composer>*{flex:0 0 auto}.composer .draft-wrap{flex:1 1 130px}}
 
 
 
@@ -541,16 +710,54 @@
   .note-composer button{width:36px;height:36px;min-width:36px;display:grid;place-items:center;padding:0!important}
   @media(max-width:1050px){.workspace{grid-template-columns:minmax(220px,260px) minmax(0,1fr)!important}}
   @media(max-width:760px){
-   .wa-page{padding:6px!important}
-   .workspace{border-radius:11px}
-   .thread-head{grid-template-columns:34px minmax(0,1fr);padding:8px 10px}
-   .thread-head>.mobile-back{grid-column:1;grid-row:1;width:30px;height:30px}
-   .thread-head>div{grid-column:2;grid-row:1}
-   .thread-head>select{grid-column:1 / -1;grid-row:2;max-width:none;width:100%}
-   .thread-head>span{grid-column:1 / -1;grid-row:3}
-   .composer{left:8px!important;right:8px!important}
+   .wa-page.reading .wa-header,.list-title{display:none}
+   :global(.app-frame.whatsapp-focus) .wa-page{
+     position:fixed;top:var(--visible-top,0px);left:0;height:var(--visible-height,100dvh);
+     padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)!important;
+     gap:0;background:white;
+   }
+   .wa-header{flex-direction:row;gap:4px;padding:2px 14px 2px 4px!important}
+   .wa-title-row{gap:3px}
+   .wa-header .wa-title-row h1{font-size:18px}
+   .wa-back{flex-basis:44px;height:44px;border:none;background:none;font-size:22px}
+   .wa-header .mobile-count{display:block;background:#edf2e7;color:#38532d;border-radius:16px;padding:4px 10px;font-size:13px;font-weight:650}
+   .workspace{border:0;border-radius:0}
+   .list-tools{grid-template-columns:minmax(0,1fr);padding:6px 12px 4px;gap:4px}
+   .conversation-search{height:44px;font-size:16px;background:#f5f7f3}
+   .filter-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;gap:4px}
+   .filter-tabs button{height:44px;font-size:13px;color:#425342;border:none;border-radius:12px;background:#f3f5f0}
+   .filter-tabs button.active{background:#395735;color:white}
+   .thread-head{grid-template-columns:44px minmax(0,1fr) auto;padding:4px 10px;gap:2px 8px}
+   .thread-head>.mobile-back{width:44px;height:44px;font-size:20px!important}
+   .thread-head>div{grid-column:2/-1}
+   .thread-head>select{grid-column:1/3;max-width:none;height:44px;font-size:16px}
+   .thread-head>span{grid-column:3;font-size:12px;color:#475a40}
+   .messages{padding:10px 12px}
+   .bubble p{font-size:15px}
+   .composer{gap:5px!important;padding:6px!important;box-shadow:none;border-radius:0}
+   .composer .icon-action,.composer :global(.media-open){width:44px;height:44px;padding:0}
+   .composer .draft-wrap input{height:44px}
+   .alert{font-size:13px;max-height:20vh}
   }
-  
+
+  .mobile-count{display:none}
+  .sync-indicator{flex:none;display:flex;align-items:center;gap:5px;align-self:flex-end;justify-content:flex-end;font-size:10px;font-weight:650;color:#53665b;line-height:16px;padding:1px 8px;margin:0 0 3px}
+  .sync-dot{width:7px;height:7px;border-radius:50%;background:#879784}
+  .sync-indicator.live{color:#21743f}.sync-indicator.live .sync-dot{background:#279c50}
+  .sync-indicator.retrying{color:#9b5d18}.sync-indicator.retrying .sync-dot{background:#d18b38}
+  .conversation-row{display:flex;align-items:center;border-bottom:1px solid #ebefe9}
+  .conversation-row .conversation{min-width:0;flex:1;gap:8px;padding:9px 2px 9px 10px;min-height:66px;border:0}
+  .conversation-copy{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 6px}
+  .conversation-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+  .conversation-copy small{font-size:13px;color:#536451}
+  .conversation-copy .stamp{font-size:12px;justify-self:end}
+  .conversation-copy .preview:last-child{grid-column:1/-1}
+  .unread{justify-self:end;font-size:12px}
+  .conversation-row .row-archive{flex-basis:44px;height:44px;background:transparent;border:none}
+  .conversation-row .row-archive:hover{background:#edf2e8}
+  .wa-page :is(button,summary,input,select):focus-visible{outline:2px solid #58783e;outline-offset:-3px}
+  .filter-tabs button.active:focus-visible{outline-color:#fff}
+
   .template-overlay{position:fixed;inset:0;z-index:2000;background:#17211b80;display:grid;place-items:center;padding:18px}
   .template-manager{width:min(760px,96vw);max-height:min(88dvh,850px);overflow:auto;background:#fff;border:1px solid #dfe6dd;border-radius:16px;padding:20px;box-shadow:0 20px 60px #0003;color:#243327;display:grid;gap:16px}
   .template-manager-head,.template-list-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -568,4 +775,25 @@
   .template-card-actions{display:grid;justify-items:end;gap:8px;flex:none}.template-card-actions span{font-size:10px;font-weight:700;background:#f1f3ef;color:#697468;border-radius:20px;padding:5px 8px}.template-card-actions span.approved{background:#e8f4e5;color:#276333}.template-card-actions span.rejected{background:#fff0ed;color:#a33}
   .template-card-actions button:disabled{opacity:.4}.template-rejection{color:#a33!important}
   @media(max-width:620px){.template-manager{padding:13px}.template-form-grid{grid-template-columns:1fr}.template-card{flex-direction:column}.template-card-actions{display:flex;align-items:center;justify-items:start}.template-card-actions button{justify-self:auto}}
+  /* Compact message timeline and explicit latest-message navigation. */
+  .message-viewport{position:relative;flex:1 1 0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  .message-viewport .messages{min-height:0;flex:1 1 0;overflow-y:auto;overflow-anchor:none}
+  .latest-message{position:absolute;right:14px;bottom:12px;z-index:3;min-height:44px;padding:0 14px;border:1px solid #d8e4d5;border-radius:999px;background:#fff;color:#315238;box-shadow:0 2px 9px #1a2a1a18;font-weight:650;cursor:pointer}
+  .bubble-row{margin:3px 0}
+  .bubble-row.grouped{margin-top:1px}
+  .bubble{padding:7px 10px;border-radius:11px 11px 11px 4px}
+  .outbound .bubble{border-radius:11px 11px 4px 11px}
+  .bubble p{display:inline;margin:0;line-height:1.35}
+  .bubble small{display:inline-block;margin:0 0 0 8px;white-space:nowrap;font-size:10px;vertical-align:baseline}
+  @media(max-width:760px){
+    .thread-head{min-height:0;padding:3px 8px;gap:2px 7px}
+    .thread-head>div strong{font-size:15px}
+    .thread-head>div small{font-size:11px}
+    .thread-head>select{font-size:14px}
+    .thread-head>span{font-size:11px}
+    .message-viewport .messages{padding:8px 10px}
+    .bubble{max-width:82%;padding:7px 9px}
+    .bubble p{font-size:15px}
+    .composer .draft-wrap input{padding:8px 10px}
+  }
 </style>

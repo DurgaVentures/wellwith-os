@@ -161,7 +161,7 @@ Confirmation is staff attestation. No external payment verification occurs.
 - The channel/FY counter serializes allocation. Two limit-one probes catch
   candidate or later numbers under both printed and sequence identifiers.
   Keep historical integrity review separate from checkout. The sequence
-  metadata probe needs composite-index verification before activation.
+  metadata probe has its exact composite index verified READY by PR #309.
 
 ### Verification and proposed cutover checks
 
@@ -169,3 +169,11 @@ See [POS checkout review](POS_CHECKOUT_REVIEW.md) for original-path and
 invoice-field comparisons, exact local commands, the 29-test suite,
 authenticated HTTP and original browser checkout evidence, environment
 limitations and decisions for Sam. The callable remains unregistered.
+
+### Payroll payment and reversal — staged migration (Dec 24, 2026)
+
+PR #303 stages the server implementation of salary payments, reversals and unpaid payroll run voids in the existing `managePayrollRecords` callable. Existing HR/Owner/Super Admin authorisation and independent approval remain unchanged. Exact paise arithmetic, bounded ledger validation, immutable reversals, duplicate reference guards and forward-compatible legacy records are covered by isolated emulator tests. The updated authenticated CI test executes creation, independent approval, salary payment, one-paisa overpayment denial, duplicate denial, legacy reversal, and void.
+
+Release order: (1) land and verify the Functions backend, leaving the current staff UI unchanged; (2) separately migrate the existing payroll UI to the tested callable; (3) verify normal payment, reversal and void behaviour on the authorised test workflow; (4) consider narrowly removing the obsolete client writes only after verified cutover and security review. Do not remove Firestore rules or backfill production data as part of this PR. Any pre-existing inconsistent records fail closed and require reconciliation rather than automatic repair. The original draft UI patch is retained in the PR history for step 2.
+
+24 Dec update: #303 backend deployment and #308 callable UI rollout were verified; #309 targeted POS composite index READY. #311 proposes retiring obsolete payroll client writes after security review. No POS callable is exported yet.
