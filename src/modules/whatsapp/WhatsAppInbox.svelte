@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
   import { httpsCallable } from 'firebase/functions';
-  import { app, auth, functions } from '../../services/firebase/client';
+  import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+  import { app, auth, db, functions } from '../../services/firebase/client';
   import { getMessaging, getToken, deleteToken, isSupported } from 'firebase/messaging';
 
   type Conversation = { id: string; waId: string; customerName: string; lastMessagePreview: string; lastMessageAt: string; lastInboundAt?: string; lastMessageDirection?: string; unreadCount: number; assignedToName: string; assignedToUid?: string; archived?: boolean; status?: string; tags?: string[] };
@@ -16,6 +17,8 @@
   let draft = $state('');
   let loading = $state(false);
   let refreshingMessages = false;
+  let unsubscribeInbox: (() => void) | null = null;
+  let unsubscribeThread: (() => void) | null = null;
   let sending = $state(false);
   let error = $state('');
   let notice = $state('');
@@ -121,6 +124,57 @@
     } finally {
       pushTestBusy = false;
     }
+  }
+  function firestoreIso(value: any): string {
+    if (!value) return '';
+    const date = typeof value.toDate === 'function' ? value.toDate() : new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  }
+  function startRealtimeInbox() {
+    if (!db || unsubscribeInbox) return;
+    const inboxQuery = query(collection(db, 'whatsappConversations'), orderBy('updatedAt', 'desc'), limit(75));
+    unsubscribeInbox = onSnapshot(inboxQuery, snapshot => {
+      conversations = snapshot.docs.map(item => {
+        const data = item.data();
+        return {
+          id: item.id, waId: String(data.waId ?? ''), customerName: String(data.customerName ?? ''),
+          lastMessagePreview: String(data.lastMessagePreview ?? ''), lastMessageAt: firestoreIso(data.lastMessageAt),
+          lastInboundAt: firestoreIso(data.lastInboundAt), lastMessageDirection: String(data.lastMessageDirection ?? ''),
+          unreadCount: Number(data.unreadCount ?? 0), assignedToName: String(data.assignedToName ?? ''),
+          assignedToUid: String(data.assignedToUid ?? ''), archived: data.archived === true,
+          status: String(data.status ?? 'open'), tags: Array.isArray(data.tags) ? data.tags : []
+        } as Conversation;
+      });
+      if (selected) {
+        const latest = conversations.find(item => item.id === selected?.id);
+        if (latest) selected = latest;
+      }
+      loading = false;
+    }, e => {
+      console.error('WhatsApp real-time inbox listener failed:', e);
+      error = 'Live inbox sync is unavailable. Check WhatsApp staff access and Firestore rules.';
+      loading = false;
+    });
+  }
+  function watchConversationMessages(conversationId: string) {
+    unsubscribeThread?.();
+    unsubscribeThread = null;
+    if (!db) return;
+    const messagesQuery = query(collection(db, 'whatsappConversations', conversationId, 'messages'), orderBy('messageAt', 'asc'), limit(100));
+    unsubscribeThread = onSnapshot(messagesQuery, snapshot => {
+      if (selected?.id !== conversationId) return;
+      messages = snapshot.docs.map(item => {
+        const data = item.data();
+        return {
+          id: item.id, direction: String(data.direction ?? ''), type: String(data.type ?? ''),
+          content: data.content ?? {}, status: String(data.status ?? ''),
+          messageAt: firestoreIso(data.messageAt), senderName: String(data.senderName ?? '')
+        } as Message;
+      });
+    }, e => {
+      console.error('WhatsApp real-time message listener failed:', e);
+      error = 'Live message sync is unavailable for this conversation.';
+    });
   }
   async function loadInbox() {
     if (!functions) { error = 'Firebase Functions is not configured.'; return; }
@@ -266,7 +320,7 @@
   }
   async function openConversation(item: Conversation) {
     if (!functions) return;
-    selected = item; notice = ''; error = ''; notes = []; selectedTags = item.tags ?? []; void loadNotes(item.id); void loadCustomerContext(item.waId);
+    selected = item; notice = ''; error = ''; notes = []; selectedTags = item.tags ?? []; watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.waId);
     try {
       const call = httpsCallable(functions, 'manageWhatsAppInbox');
       const result = await call({ action: 'messages', conversationId: item.id, limit: 100 });
@@ -313,11 +367,7 @@
     void auth?.currentUser?.getIdTokenResult().then(token => { currentRole = String(token.claims.role ?? ''); }).catch(() => {});
     const clock = window.setInterval(() => { now = Date.now(); }, 30000);
     void loadStaff();
-    // The inbox uses authenticated callables; push registration is opt-in per staff device.
-    const timer = window.setInterval(() => {
-      if (!loading) void loadInbox();
-      if (selected) void refreshSelectedMessages();
-    }, 5000);
+    startRealtimeInbox();
     void loadPushStatus();
     const targetConversation = new URL(window.location.href).searchParams.get('whatsappConversation');
     void loadInbox().then(() => {
@@ -329,7 +379,7 @@
         window.history.replaceState({}, '', url.toString());
       }
     });
-    return () => { window.clearInterval(timer); window.clearInterval(clock); };
+    return () => { unsubscribeInbox?.(); unsubscribeThread?.(); unsubscribeInbox = null; unsubscribeThread = null; window.clearInterval(clock); };
   });
 </script>
 
