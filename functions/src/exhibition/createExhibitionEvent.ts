@@ -39,7 +39,7 @@ export const createExhibitionEvent=onCall(
    const settings=await tx.get(db.collection('businessSettings').doc('invoice'));
    const active=settings.data()?.activeExhibition;
    if(active?.enabled!==true)throw new HttpsError('failed-precondition','No current POS exhibition available to import.');
-   event=fields({eventName:active.name,venue:active.venue??'',city:active.city??'',state:active.state??'',pincode:active.pincode??'',startDate:active.startDate,endDate:active.endDate});
+   event=fields({eventName:active.name,venue:active.venue??'',city:active.city??'',state:active.state??'Karnataka',pincode:active.pincode??'',startDate:active.startDate,endDate:active.endDate});
    if(Object.keys(supplied).some(k=>event![k as keyof typeof supplied]!==supplied[k as keyof typeof supplied]))throw new HttpsError('failed-precondition','POS exhibition changed. Refresh before importing.');
    // Existing records may have random IDs; match the current UI's case-insensitive name and dates.
    const matches=await tx.get(db.collection('exhibitionEvents').where('startDate','==',event.startDate));

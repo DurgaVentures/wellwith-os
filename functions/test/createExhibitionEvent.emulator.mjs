@@ -41,3 +41,10 @@ test('new POS import creates one metadata record and replays',async()=>{
  const result=await run(d); assert.equal(result.created,true);assert.equal((await run(d)).id,result.id);
  assert.equal((await db.doc('exhibitionEvents/'+result.id).get()).data().migratedFrom,'businessSettings/invoice.activeExhibition');
 });
+test('legacy POS configuration without state uses the same Karnataka default as the existing UI',async()=>{
+ const third={...event,eventName:'State default',startDate:'2026-12-29',endDate:'2026-12-30'};
+ const {state,eventName,...rest}=third;
+ await db.doc('businessSettings/invoice').set({activeExhibition:{enabled:true,name:eventName,...rest}});
+ const d=input({action:'import',event:third});const r=await run(d);
+ assert.equal((await db.doc('exhibitionEvents/'+r.id).get()).data().state,'Karnataka');
+});
