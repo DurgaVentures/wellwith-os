@@ -127,3 +127,27 @@ The first pass focused on major operational Svelte modules with obvious Firestor
 - `MIGRATED-VERIFY`: prior migration exists; production verification still required.
 
 All newly identified rows start at `AUDIT-OPEN`. This register must be updated with PR links, test evidence, deployment run IDs and Rules release evidence as work progresses.
+
+### POS creation in review
+
+The deployed path remains PosHome.svelte. The unregistered Functions module
+`src/pos/walkInCheckout.ts` exercises same-day cash walk-ins for store and a
+single active Karnataka exhibition. It stages sequence, invoice, FEFO, both
+stock views, movements and a caller-bound retry receipt together. It rejects
+lagging formatted numbers and does not implement #215 metadata reconciliation.
+Preview remains informational (#13). The restricted role list and receipt
+collection need security review and Sam's approval before activation.
+
+Before wiring POS, cover canonical customer matching, credit, split tenders,
+COD, card references, B2B and online shipping, pricing overrides, free lines,
+interstate GST, date windows, legacy events, existing offline queues and
+CRM sale IDs. Verify warehouse eligibility, rounding for repeating pack
+fractions and sequence integrity across prefix changes. Keep applied CRM
+conversion and mobile lead creation in checkout. Preserve the separate
+post-commit event/customer lead transaction and invoice deduplication.
+Do not switch any client path until UI and offline replay tests pass.
+
+From functions, run `npm run test:claims`, then with an isolated local
+Firestore emulator run
+`FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 node --test test/walkInCheckout.emulator.mjs`.
+The suite invokes the callable handler directly with synthetic auth.
