@@ -4,7 +4,8 @@
   import {
     addDoc, collection, getDoc, getDocs, serverTimestamp, updateDoc, doc, setDoc
   } from 'firebase/firestore';
-  import { auth, db, hasConfig } from '../../services/firebase/client';
+  import { auth, db, hasConfig, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
 
   type Product = {
     id: string;
@@ -44,6 +45,7 @@
   let showForm = $state(false);
   let editingId = $state<string | null>(null);
   let authorized = $state(false);
+  let statusSaving=$state<string|null>(null);
   let customCategory = $state('');
   let useCustomCategory = $state(false);
   const standardCategories = ['Juice & Pulp', 'Oils', 'Capsules', 'Gummies', 'Tea & Infusions', 'Foods & Spreads', 'Dried Fruits & Berries', 'Powders', 'Grains & Rice', 'Other'];
@@ -214,20 +216,15 @@
   }
 
   async function toggleStatus(product: Product) {
-    if (!db || !auth?.currentUser || !authorized) return;
-    error = '';
-    notice = '';
-    try {
-      await updateDoc(doc(db, 'products', product.id), {
-        status: product.status === 'active' ? 'inactive' : 'active',
-        updatedAt: serverTimestamp(),
-        updatedBy: auth.currentUser.uid
-      });
-      notice = `${product.name} marked ${product.status === 'active' ? 'inactive' : 'active'}.`;
-      await loadProducts();
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Could not update product status.';
-    }
+    if(!functions||!auth?.currentUser||!authorized||statusSaving)return;
+    const status=product.status==='active'?'inactive':'active';
+    statusSaving=product.id;error='';notice='';
+    try{
+      const result=await httpsCallable<{productId:string;status:'active'|'inactive'},{saved:boolean}>(functions,'setProductStatus')({productId:product.id,status});
+      if(!result.data.saved)throw new Error('Product status update not confirmed.');
+      await loadProducts();notice=product.name+' marked '+status+'.';
+    }catch(e){error=e instanceof Error?e.message:'Could not update product status.';}
+    finally{statusSaving=null;}
   }
 
   if (auth) {
@@ -328,7 +325,7 @@
               <td>{product.sku}</td><td>{product.category}</td><td>{product.subcategory || '—'}</td>
               <td>₹{product.purchaseCost.toFixed(2)}</td><td>₹{product.retailPrice.toFixed(2)}</td><td>₹{product.b2bPrice.toFixed(2)}</td><td>₹{product.onlinePrice.toFixed(2)}</td><td>₹{product.minimumOnlinePrice.toFixed(2)}</td>
               <td><span class:inactive={product.status === 'inactive'} class="status-pill">{product.status}</span></td>
-              <td><div class="row-actions"><button onclick={() => openEdit(product)}>Edit</button><button onclick={() => toggleStatus(product)}>{product.status === 'active' ? 'Disable' : 'Activate'}</button></div></td>
+              <td><div class="row-actions"><button onclick={() => openEdit(product)}>Edit</button><button onclick={() => toggleStatus(product)} disabled={!!statusSaving}>{product.status === 'active' ? 'Disable' : 'Activate'}</button></div></td>
             </tr>
           {/each}
         </tbody>
@@ -352,7 +349,7 @@
           </div>
           <div class="mobile-card-actions">
             <button class="mobile-edit" onclick={() => openEdit(product)}>Edit product</button>
-            <button class="mobile-status-action" onclick={() => toggleStatus(product)}>{product.status === 'active' ? 'Disable' : 'Activate'}</button>
+            <button class="mobile-status-action" onclick={() => toggleStatus(product)} disabled={!!statusSaving}>{product.status === 'active' ? 'Disable' : 'Activate'}</button>
           </div>
         </article>
       {/each}
