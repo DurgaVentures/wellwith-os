@@ -572,20 +572,17 @@
   }
 
   async function saveDefaultLeadAssignment() {
-    if (!db || !uid || !isManagerView || savingDefaultLeadAssignment) return;
-    const staff = assignableStaff.find(item => item.uid === defaultLeadAssignmentUid);
-    if (defaultLeadAssignmentUid && !staff) { error = 'Select an active telecaller from the list.'; return; }
-    savingDefaultLeadAssignment = true; error = ''; success = '';
-    try {
-      await setDoc(doc(db, 'businessSettings', 'crmAssignment'), {
-        enabled: Boolean(staff), defaultAssigneeUid: staff?.uid ?? '', defaultAssigneeName: staff?.name ?? '',
-        updatedAt: serverTimestamp(), updatedBy: uid
-      });
-      defaultLeadAssignmentEnabled = Boolean(staff);
-      defaultLeadAssignmentName = staff?.name ?? '';
-      success = staff ? `Default lead assignment enabled. New CRM and POS leads will go to ${staff.name}.` : 'Default lead assignment disabled. New leads will use the normal creator assignment.';
-    } catch (e) { error = firebaseErrorMessage(e, 'Unable to save the default lead assignment.'); }
-    finally { savingDefaultLeadAssignment = false; }
+    if(!functions||!uid||!canManageDefaultRouting||savingDefaultLeadAssignment)return;
+    const staff=assignableStaff.find(item=>item.uid===defaultLeadAssignmentUid);
+    if(defaultLeadAssignmentUid&&!staff){error='Select an active telecaller from the list.';return;}
+    savingDefaultLeadAssignment=true;error='';success='';
+    try{
+      const result=await httpsCallable<{staffUid:string},{saved:boolean;enabled:boolean;defaultAssigneeName:string}>(functions,'saveDefaultLeadAssignment')({staffUid:staff?.uid??''});
+      if(!result.data.saved)throw new Error('Default assignment save not confirmed.');
+      defaultLeadAssignmentEnabled=result.data.enabled;defaultLeadAssignmentName=result.data.defaultAssigneeName;
+      success=result.data.enabled?'Default lead assignment enabled. New CRM and POS leads will go to '+result.data.defaultAssigneeName+'.':'Default lead assignment disabled. New leads will use the normal creator assignment.';
+    }catch(e){error=firebaseErrorMessage(e,'Unable to save the default lead assignment.');}
+    finally{savingDefaultLeadAssignment=false;}
   }
 
   async function syncHistoricalPosSalesToLeads() {
@@ -1209,6 +1206,7 @@ Reason: ${reason}`;
     return new Date(seconds*1000).toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
   }
   const isManagerView = $derived(['super_admin','owner','manager','marketing'].includes(userRole));
+  const canManageDefaultRouting=$derived(['super_admin','owner','manager'].includes(userRole));
   const managerUnassignedLeads = $derived(openLeads.filter(l => !l.assignedToUid));
   const managerUpcoming7Days = $derived(openLeads.filter(l => l.followUpDate > today() && l.followUpDate <= (() => { const d=new Date(`${today()}T12:00:00`); d.setDate(d.getDate()+7); return calendarDateKey(d); })()));
   // Accountability is derived from the existing lead owner and follow-up fields;
@@ -1969,7 +1967,7 @@ Reason: ${reason}`;
           <div class="crm-assignment-preview-actions"><button class="secondary" onclick={()=>showAutoAssignPreview=false} disabled={autoDistributing}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing}>{autoDistributing?'Assigning…':'Confirm distribution'}</button></div>
         </section>
       {/if}
-      <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p></div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
+      <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p>{#if !canManageDefaultRouting}<p class="muted">Only the Owner, Super Admin or Manager can change this setting.</p>{/if}</div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid} disabled={!canManageDefaultRouting||savingDefaultLeadAssignment}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment||!canManageDefaultRouting}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Telecaller workload</h3><p class="muted">Current workload from the CRM records visible to your manager account.</p></div></div>{#if telecallerPerformance.length}<div class="crm-team-list">{#each telecallerPerformance as staff (staff.staffUid)}<article><div><strong>{staff.name}</strong><small>{staff.leads} open / assigned leads · {staff.calls} calls</small></div><b>{staff.score}/100</b></article>{/each}</div>{:else}<div class="empty">No telecaller workload is available.</div>{/if}</section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Neglected lead recovery</h3><p class="muted">Open leads with no contact for at least 7 days. Review the lead before transferring ownership; every transfer requires a reason and is written to assignment history.</p></div><span class="tab-count">{managerLeadAgeing.total}</span></div>
         {#if managerLeadAgeing.rows.length}
