@@ -5,7 +5,8 @@
     addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, orderBy, limit, startAfter, writeBatch, increment, runTransaction,
     type DocumentData, type QueryDocumentSnapshot
   } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { canAccessModule } from '../../permissions/rbac';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import CrmWorkspaceNav from './components/CrmWorkspaceNav.svelte';
@@ -1287,14 +1288,15 @@ Reason: ${reason}`;
   }
 
   async function saveDailyTarget() {
-    if (!db || !isManagerView || !targetEditUid || savingDailyTarget) return;
+    if (!functions || !isManagerView || !targetEditUid || savingDailyTarget) return;
     const values=[targetDraft.calls,targetDraft.positive,targetDraft.followUps,targetDraft.onlineOrders];
     if (values.some(v=>!Number.isInteger(v) || v<1 || v>10000)) { error='Each target must be a whole number between 1 and 10,000.'; return; }
     savingDailyTarget=true; error='';
     try {
-      const payload={...targetDraft,updatedAt:serverTimestamp(),updatedBy:uid};
-      await setDoc(doc(db,'crmDailyTargets',targetEditUid),payload,{merge:true});
-      dailyTargets={...dailyTargets,[targetEditUid]:{...targetDraft}};
+      const staffUid=targetEditUid, targets={...targetDraft};
+      const result=await httpsCallable<typeof targets & {staffUid:string},{saved:boolean}>(functions,'saveCrmDailyTarget')({staffUid,...targets});
+      if (!result.data.saved) throw new Error('Unable to confirm saved daily targets.');
+      dailyTargets={...dailyTargets,[staffUid]:targets};
       targetEditUid=''; success='Daily targets saved.';
     } catch(e) { error=e instanceof Error?e.message:'Unable to save daily targets.'; }
     finally { savingDailyTarget=false; }
