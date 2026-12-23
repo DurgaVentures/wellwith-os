@@ -3,6 +3,7 @@ import { FieldValue, Timestamp, getFirestore, type DocumentReference } from 'fir
 import { getMessaging } from 'firebase-admin/messaging';
 import { defineSecret } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
+import { publishTemplateStatusSignal } from './templateSync.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -239,6 +240,10 @@ export const whatsappWebhook = onRequest(
       for (const entry of payload.entry) {
         if (!Array.isArray(entry.changes)) continue;
         for (const change of entry.changes) {
+          if (change.field === 'message_template_status_update') {
+            await publishTemplateStatusSignal(entry.id, entry.time, change.value);
+            continue;
+          }
           if (change.field !== 'messages') continue;
           const value = change.value ?? {};
           const phoneNumberId = String(value.metadata?.phone_number_id ?? '').trim();

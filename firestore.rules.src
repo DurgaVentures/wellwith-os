@@ -3587,6 +3587,12 @@ service cloud.firestore {
     // WHATSAPP INBOX — STAFF READ-ONLY REAL-TIME ACCESS
     // Writes remain exclusively through trusted callable Functions.
     // ==========================================
+    // Server-only template invalidation marker. Staff can get the singleton,
+    // never list the collection or modify it. No message/template body is stored.
+    match /whatsappTemplateSync/{signalId} {
+      allow get: if signalId == 'catalog' && isWhatsAppStaff();
+    }
+
     match /whatsappConversations/{conversationId} {
       allow read: if isWhatsAppStaff();
 

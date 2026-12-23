@@ -4,6 +4,7 @@ import { getMessaging } from 'firebase-admin/messaging';
 import { defineSecret } from 'firebase-functions/params';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import { WHATSAPP_BUSINESS_ACCOUNT_ID } from './templateSync.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -254,7 +255,6 @@ export const manageWhatsAppInbox = onCall(
   }
 );
 
-const WHATSAPP_BUSINESS_ACCOUNT_ID = '1024692244044681';
 
 export const manageWhatsAppTemplates = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN] },

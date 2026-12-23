@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
+  import { watchTemplateSignal } from './templateSignal';
   import { httpsCallable } from 'firebase/functions';
   import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
   import { app, auth, db, functions } from '../../services/firebase/client';
@@ -85,8 +86,11 @@
   let templateLoaded = $state(false);
   let templateError = $state('');
   let templateLastSyncedAt = 0;
+  let templateEventLive = $state(false);
+  let signalDirty = false;
+  let stopTemplateSignal: (()=>void) | null = null;
   const TEMPLATE_REFRESH_MS = 30_000;
-  const templateSyncLabel = $derived(!online ? 'Offline' : templateError ? 'Retrying' : templateLoaded ? 'Sync · 30s' : 'Connecting');
+  const templateSyncLabel = $derived(!online ? 'Offline' : templateError ? 'Retrying' : templateEventLive && templateLoaded ? 'Live · 30s backup' : templateLoaded ? 'Sync · 30s' : 'Connecting');
   let templateSaving = $state(false);
   let templates = $state<WaTemplate[]>([]);
   const approvedTemplates = $derived(templates.filter(item => item.status === 'APPROVED'));
@@ -321,6 +325,7 @@
   function insertQuickReply(text: string) { draft = text; }
   async function loadWhatsAppTemplates() {
     if (!functions || templateLoading) return;
+    signalDirty = false;
     templateLoading = true;
     try {
       const result = await httpsCallable(functions, 'manageWhatsAppTemplates', { timeout: 20_000 })({ action: 'list' });
@@ -332,10 +337,19 @@
       const code = String((e as {code?:string})?.code ?? '');
       if (/permission-denied|unauthenticated/.test(code)) { templates = []; templateLoaded = false; }
       templateError = readableError(e, 'Unable to load WhatsApp templates.');
-    } finally { templateLoading = false; }
+    } finally {
+      templateLoading = false;
+      if (signalDirty && mounted) queueMicrotask(refreshTemplatesIfOpen);
+    }
+  }
+  function startTemplateSignal() {
+    if (!db || stopTemplateSignal) return;
+    stopTemplateSignal = watchTemplateSignal(db, () => {
+      signalDirty = true; refreshTemplatesIfOpen();
+    }, live => { templateEventLive = live; }, () => { stopTemplateSignal = null; });
   }
   function refreshTemplatesIfOpen() {
-    if (mounted && templateManagerOpen && !document.hidden && online && !sending) void loadWhatsAppTemplates();
+    if (mounted && (templateManagerOpen || signalDirty) && !document.hidden && online && !sending) { startTemplateSignal(); void loadWhatsAppTemplates(); }
   }
   function sendTemplate() {
     if (!selected) return;
@@ -524,7 +538,7 @@
     const syncTimer = window.setInterval(() => void syncNow(), SYNC_INTERVAL);
     const templateTimer = window.setInterval(refreshTemplatesIfOpen, TEMPLATE_REFRESH_MS);
     // Prefetch once per mounted inbox, never persist template content to disk.
-    if (online) void loadWhatsAppTemplates();
+    if (online) { startTemplateSignal(); void loadWhatsAppTemplates(); }
     currentUid = auth?.currentUser?.uid ?? '';
     void auth?.currentUser?.getIdTokenResult().then(token => { currentRole = String(token.claims.role ?? ''); }).catch(() => {});
     const clock = window.setInterval(() => { now = Date.now(); }, 30000);
@@ -542,7 +556,7 @@
       }
     });
     return () => {
-      mounted = false; conversationGeneration++; inboxRequest++;
+      mounted = false; stopTemplateSignal?.(); stopTemplateSignal = null; conversationGeneration++; inboxRequest++;
       unsubscribeInbox?.(); unsubscribeThread?.(); unsubscribeInbox = null; unsubscribeThread = null;
       window.clearInterval(clock); window.clearInterval(syncTimer); window.clearInterval(templateTimer);
       window.removeEventListener('online', reconnect); window.removeEventListener('offline', reconnect);
@@ -635,7 +649,7 @@
       <div class="template-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) templateManagerOpen = false; }}>
         <section class="template-manager" role="dialog" aria-modal="true" aria-label="WhatsApp template manager">
           <header class="template-manager-head"><div><h2>WhatsApp templates</h2><p>Approved templates available to send to this customer.</p></div><button type="button" class="template-close" onclick={() => templateManagerOpen = false} aria-label="Close">×</button></header>
-          <div class="template-list-head"><h3>Approved templates</h3><div class="template-sync-actions"><span class="template-sync-status" role="status" title="Template status automatically updates every 30 seconds while open">{templateSyncLabel}</span><button type="button" onclick={() => void loadWhatsAppTemplates()} disabled={templateLoading || !online} aria-label="Refresh approved templates" title="Refresh now">↻</button></div></div>
+          <div class="template-list-head"><h3>Approved templates</h3><div class="template-sync-actions"><span class="template-sync-status" role="status" title="Meta template events refresh the list when connected; 30-second automatic checks remain as backup">{templateSyncLabel}</span><button type="button" onclick={() => void loadWhatsAppTemplates()} disabled={templateLoading || !online} aria-label="Refresh approved templates" title="Refresh now">↻</button></div></div>
           <div class="template-list">
             {#if templateError}<p class="template-rejection" role="status">{templateError} Retrying automatically while open.</p>{/if}
             {#if templateLoading && !templateLoaded}<p>Loading templates…</p>
