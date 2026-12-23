@@ -10,7 +10,7 @@
   } from 'firebase/firestore';
   import { app, auth, db, functions } from '../../services/firebase/client';
   import { connectFunctionsEmulator, httpsCallable } from 'firebase/functions';
-  import { checkoutStorageKey, currencyPaise, finishCheckoutAttempt, prepareCheckoutAttempt, type AtomicIntent, type CheckoutReceipt } from './atomicCheckoutAttempt';
+  import { checkoutStorageKey, currencyPaise, finishCheckoutAttempt, prepareCheckoutAttempt, readPendingCheckout, checkoutFingerprint, type AtomicIntent, type CheckoutReceipt, type CheckoutStatus } from './atomicCheckoutAttempt';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import { createConnectivityMonitor, type ConnectivityState } from '../../services/offline/connectivityMonitor';
   import { enqueueOfflineOrder, getOfflineOrderQueue, getOfflineSaleDocumentId, updateOfflineOrder, type OfflineQueuedOrder } from '../../services/offline/offlineOrderQueue';
@@ -1880,6 +1880,17 @@ authorized = true;
         ...(channel === 'online' ? {shipping:{address:shippingAddress.trim(),city:shippingCity.trim(),state:shippingState.trim(),pincode:shippingPincode.trim(),postOffice:shippingPostOffice.trim()}} : {}),
         lines:cart.map(row=>({productId:row.product.id,quantity:row.qty,saleUnit:row.saleUnit,expectedPaise:currencyPaise(row.masterPrice),finalPaise:currencyPaise(row.unitPrice),isFree:row.isFree===true})),
       };
+      const pending=readPendingCheckout(localStorage,key);
+      if (pending && pending.fingerprint !== await checkoutFingerprint(intent)) {
+        const check=httpsCallable<{statusRequestId:string},CheckoutStatus>(functions,'walkInCheckout');
+        const status=(await check({statusRequestId:pending.requestId})).data;
+        if (status.status !== 'committed') {
+          throw new Error('An earlier checkout may still be in progress. Retry the original bill; do not submit a different one.');
+        }
+        finishCheckoutAttempt(localStorage,key,pending.requestId,status);
+        notice='Previous bill '+status.invoiceNo+' was already recorded. Current cart is unchanged; review and confirm to submit a new bill.';
+        return;
+      }
       const attempt=await prepareCheckoutAttempt(localStorage,key,intent);
       const call=httpsCallable<typeof attempt,CheckoutReceipt>(functions,'walkInCheckout');
       const result=(await call(attempt)).data;
