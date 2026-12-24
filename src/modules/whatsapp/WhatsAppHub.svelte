@@ -286,5 +286,7 @@
     .template-tools{grid-template-columns:minmax(0,1fr) minmax(110px,.7fr)}
     .reference-row code{font-size:14px}.template-row summary{padding:8px}
   }
+  /* Inbox focus mode intentionally clips the shell. The Hub owns its scrolling. */
+  :global(.app-frame.whatsapp-focus) .wa-hub{flex:1 1 auto;min-height:0;max-height:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
 </style>
 
