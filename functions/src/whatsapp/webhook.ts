@@ -6,6 +6,7 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { messageContent, messagePreview } from './messageContent.js';
 import { publishTemplateStatusSignal } from './templateSync.js';
 import { captureInvoiceConsentEvidence, INVOICE_PERMISSION_TEXT } from './invoiceConsentIntake.js';
+import { captureInvoiceProviderStatus } from './invoiceProviderStatus.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -133,7 +134,7 @@ async function sendWhatsAppPushNotifications(conversationId: string, sender: str
   }
 }
 
-async function storeMessageStatus(phoneNumberId: string, status: Record<string, any>) {
+export async function storeMessageStatus(phoneNumberId: string, status: Record<string, any>, signedAccountId:unknown) {
   const wamid = String(status.id ?? '').trim();
   const recipientId = String(status.recipient_id ?? '').trim();
   const state = String(status.status ?? '').trim();
@@ -154,6 +155,11 @@ async function storeMessageStatus(phoneNumberId: string, status: Record<string, 
       transaction.get(messageRef)
     ]);
     if (event.exists) return;
+    // No broader status access; invoice-specific correlation must verify a
+    // reserved attempt or a known WAMID before updating its server-only outbox.
+    if (status.biz_opaque_callback_data?.startsWith?.('ww-invoice:') || !message.exists || message.data()?.invoiceOutboxId) {
+      await captureInvoiceProviderStatus(db,transaction,signedAccountId,phoneNumberId,status);
+    }
     transaction.create(eventRef, {
       phoneNumberId,
       wamid,
@@ -245,7 +251,7 @@ export const whatsappWebhook = onRequest(
             }
           }
           if (Array.isArray(value.statuses)) {
-            for (const status of value.statuses) await storeMessageStatus(phoneNumberId, status);
+            for (const status of value.statuses) await storeMessageStatus(phoneNumberId, status, entry.id);
           }
         }
       }
@@ -256,3 +262,4 @@ export const whatsappWebhook = onRequest(
     }
   }
 );
+

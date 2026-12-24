@@ -48,8 +48,19 @@ export async function markInvoiceSending(db:Firestore,saleId:string,attemptId:st
  return db.runTransaction(async tx=>{
   const g=await guard(db,tx,saleId,now);if(!g.ok)return g;
   if(g.job.state!=='claimed'||g.job.attemptId!==attemptId||!(g.job.leaseExpiresAt instanceof Timestamp)||g.job.leaseExpiresAt.toMillis()<=now.toMillis())return blocked('lease');
+  const attemptRef=db.doc('whatsappInvoiceSendAttempts/'+attemptId);
+  const existing=await tx.get(attemptRef);if(existing.exists)return blocked('attempt-reserved');
+  tx.create(attemptRef,{saleId,attemptId,phoneNumberId:g.phoneNumberId,accountId:g.template.accountId,recipientHash:hash(g.waId),createdAt:FieldValue.serverTimestamp()});
   tx.update(g.ref,{state:'sending',sendingAt:FieldValue.serverTimestamp()});
   return {ok:true,waId:g.waId,template:g.template,phoneNumberId:g.phoneNumberId,invoiceNo:g.model.invoiceNo} as const;
+ });
+}
+export async function recordInvoicePreSendHold(db:Firestore,saleId:string,attemptId:string,reason:'line'|'template'|'pdf'|'upload'|'permission'){
+ if(!id(saleId)||!hex(attemptId)||!['line','template','pdf','upload','permission'].includes(reason))return false;
+ const ref=db.doc('whatsappInvoiceOutbox/'+saleId);
+ return db.runTransaction(async tx=>{
+  const j=(await tx.get(ref)).data();if(!j||j.state!=='claimed'||j.attemptId!==attemptId)return false;
+  tx.update(ref,{state:'held',needsReview:true,holdReason:reason,heldAt:FieldValue.serverTimestamp()});return true;
  });
 }
 export async function recordInvoiceSendOutcome(db:Firestore,saleId:string,attemptId:string,result:{status:'sent';providerMessageId:string}|{status:'uncertain'|'rejected'}){
@@ -59,6 +70,13 @@ export async function recordInvoiceSendOutcome(db:Firestore,saleId:string,attemp
  return db.runTransaction(async tx=>{
   const j=(await tx.get(ref)).data();
   if(!j||j.attemptId!==attemptId||j.state!=='sending')return false;
+  if(result.status==='sent'){
+   const attempt=(await tx.get(db.doc('whatsappInvoiceSendAttempts/'+attemptId))).data();
+   if(!attempt||attempt.saleId!==saleId||typeof attempt.phoneNumberId!=='string')return false;
+   const link=db.doc('whatsappInvoiceProviderMessages/'+hash(attempt.phoneNumberId+':'+result.providerMessageId));
+   const existing=await tx.get(link);if(existing.exists&&existing.data()?.attemptId!==attemptId)throw Error('Provider message identity conflict.');
+   if(!existing.exists)tx.create(link,{attemptId,createdAt:FieldValue.serverTimestamp()});
+  }
   tx.update(ref,{state:result.status,completedAttemptAt:FieldValue.serverTimestamp(),...(result.status==='sent'?{providerMessageId:result.providerMessageId}:{}),needsReview:result.status!=='sent'});
   return true;
  });
