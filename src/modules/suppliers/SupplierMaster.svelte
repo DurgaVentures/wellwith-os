@@ -1,8 +1,9 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { addDoc, collection, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
 
   type SupplierType = 'manufacturer' | 'distributor' | 'wholesaler' | 'service';
   type Supplier = {
@@ -18,6 +19,10 @@
   let searchText=$state('');
   let form=$state<SupplierForm>(emptyForm());
   let editingId=$state('');
+  let reviewedBefore=$state<SupplierForm|null>(null);
+  type SupplierSaveRequest={supplierId:string;form:SupplierForm;before:SupplierForm|null;requestId:string};
+  let pendingSupplier=$state<{uid:string;payload:SupplierSaveRequest}|null>(null);
+  const retryLocked=$derived(pendingSupplier!==null);
   let showForm=$state(false);
   let loading=$state(true);
   let saving=$state(false);
@@ -29,8 +34,8 @@
   const fmt=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(Number.isFinite(n)?n:0);
   const digits=(v:string)=>v.replace(/\D/g,'');
   function normalizedMobile(v:string){let n=digits(v);if(n.startsWith('91')&&n.length===12)n=n.slice(2);if(n.startsWith('0')&&n.length===11)n=n.slice(1);return n;}
-  function blankForm(){form=emptyForm();editingId='';showForm=true;error='';notice='';}
-  function editSupplier(s:Supplier){editingId=s.id;form={name:s.name,contactPerson:s.contactPerson,mobile:s.mobile,whatsappNumber:s.whatsappNumber??'',email:s.email,gstin:s.gstin,type:s.type,address:s.address,city:s.city,state:s.state,stateCode:s.stateCode,pincode:s.pincode,paymentTermsDays:s.paymentTermsDays,openingBalance:s.openingBalance,openingBalanceDate:s.openingBalanceDate,notes:s.notes};showForm=true;error='';notice='';}
+  function blankForm(){if(saving||retryLocked)return;form=emptyForm();editingId='';reviewedBefore=null;showForm=true;error='';notice='';}
+  function editSupplier(s:Supplier){if(saving||retryLocked)return;editingId=s.id;form={name:s.name,contactPerson:s.contactPerson,mobile:s.mobile,whatsappNumber:s.whatsappNumber??'',email:s.email,gstin:s.gstin,type:s.type,address:s.address,city:s.city,state:s.state,stateCode:s.stateCode,pincode:s.pincode,paymentTermsDays:s.paymentTermsDays,openingBalance:s.openingBalance,openingBalanceDate:s.openingBalanceDate,notes:s.notes};reviewedBefore=$state.snapshot(form);showForm=true;error='';notice='';}
   async function load(){
     loading=true;error='';
     if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
@@ -46,7 +51,7 @@
   }
   async function saveSupplier(){
     error='';notice='';
-    if(!db||!auth?.currentUser||!authorized){error='An active WELLWITH OS profile with access to this module is required.';return;}
+    if(!functions||!auth?.currentUser||!authorized||saving){error='An active WELLWITH OS profile with access to this module is required.';return;}
     const name=form.name.trim();const mobile=normalizedMobile(form.mobile);
     if(!name){error='Enter the supplier legal / trading name.';return;}
     if(mobile.length!==10){error='Enter a valid 10-digit Indian mobile number.';return;}
@@ -56,45 +61,45 @@
     const gstin=form.gstin.trim().toUpperCase();
     if(gstin&&!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)){error='Enter a valid-format 15-character GSTIN.';return;}
     if(gstin&&form.stateCode.trim()&&gstin.slice(0,2)!==form.stateCode.trim()){error='GSTIN state code does not match supplier state code.';return;}
-    const openingBalance=Number(form.openingBalance)||0;
+    const openingBalance=Number(form.openingBalance);
     if(!Number.isFinite(openingBalance)){error='Enter a valid opening balance.';return;}
     if(Math.abs(openingBalance)>0&&!form.openingBalanceDate){error='Select the opening balance as-of date.';return;}
     saving=true;
     try{
-      const [mobileDup,gstinDup]=await Promise.all([
-        getDocs(query(collection(db,'suppliers'),where('mobileNormalized','==',mobile))),
-        gstin?getDocs(query(collection(db,'suppliers'),where('gstin','==',gstin))):Promise.resolve(null)
-      ]);
-      if(mobileDup.docs.some(d=>d.id!==editingId))throw new Error('This mobile number already belongs to another supplier.');
-      if(gstinDup?.docs.some(d=>d.id!==editingId))throw new Error('This GSTIN is already registered to another supplier.');
-      const payload={...form,name,contactPerson:form.contactPerson.trim(),mobile:form.mobile.trim(),mobileNormalized:mobile,whatsappNumber:form.whatsappNumber.trim()?whatsapp:'',email:form.email.trim(),gstin,type:form.type,paymentTermsDays:Math.max(0,Math.round(Number(form.paymentTermsDays)||0)),openingBalance:Math.round(openingBalance*100)/100,openingBalanceDate:openingBalance!==0?form.openingBalanceDate:'',updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid};
-      if(editingId){await updateDoc(doc(db,'suppliers',editingId),payload);selectedId=editingId;notice='Supplier details updated.';}
-      else{const supplierCode=`SUP-${Date.now().toString(36).toUpperCase()}`;const ref=await addDoc(collection(db,'suppliers'),{...payload,supplierCode,status:'active',createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});selectedId=ref.id;notice='Supplier created successfully.';}
-      showForm=false;await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to save supplier.';}finally{saving=false;}
+      const payload:SupplierForm={...$state.snapshot(form),name,contactPerson:form.contactPerson.trim(),mobile:form.mobile.trim(),whatsappNumber:form.whatsappNumber.trim()?whatsapp:'',email:form.email.trim(),gstin,type:form.type,paymentTermsDays:Math.max(0,Math.round(Number(form.paymentTermsDays)||0)),openingBalance:Math.round(openingBalance*100)/100,openingBalanceDate:openingBalance!==0?form.openingBalanceDate:''};
+      const uid=auth.currentUser.uid;
+      if(pendingSupplier){
+        if(pendingSupplier.uid!==uid){error='Sign in with the account that started this supplier save.';return;}
+      }else pendingSupplier={uid,payload:{supplierId:editingId,form:payload,before:editingId?reviewedBefore:null,requestId:crypto.randomUUID()}};
+      const result=await httpsCallable<SupplierSaveRequest,{supplierId:string;created:boolean;replayed:boolean}>(functions,'saveSupplierRecord')($state.snapshot(pendingSupplier.payload));
+      if(!result.data?.supplierId)throw new Error('Supplier save confirmation unavailable.');
+      selectedId=result.data.supplierId;const created=result.data.created;
+      pendingSupplier=null;reviewedBefore=null;showForm=false;
+      await load();notice=created?'Supplier created successfully.':'Supplier details updated.';
+    }catch(e){const code=String((e as {code?:string})?.code??'');if(['functions/invalid-argument','functions/permission-denied','functions/unauthenticated','functions/failed-precondition','functions/not-found','functions/already-exists','functions/resource-exhausted'].includes(code))pendingSupplier=null;error=e instanceof Error?e.message:'Unable to save supplier.';if(pendingSupplier)error+=' Save outcome not confirmed. Retry the same reviewed form.';}finally{saving=false;}
   }
   if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 
 <svelte:head><title>Supplier Master · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Supplier Master</h1><p class="muted">Maintain supplier identity, GST registration, contacts and payment terms.</p></div><button class="primary" onclick={blankForm}>＋ Add supplier</button></div>
+<div class="page-heading"><div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Supplier Master</h1><p class="muted">Maintain supplier identity, GST registration, contacts and payment terms.</p></div><button class="primary" onclick={blankForm} disabled={saving||retryLocked}>＋ Add supplier</button></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading supplier records…</div>{:else if !authorized}<div class="panel empty">Supplier access unavailable. Check your assigned role and Firestore permissions.</div>{:else}
 <div class="stats"><div class="stat"><span>Total suppliers</span><strong>{suppliers.length}</strong></div><div class="stat"><span>Manufacturers</span><strong>{suppliers.filter(s=>s.type==='manufacturer').length}</strong></div><div class="stat"><span>Distributors / wholesalers</span><strong>{suppliers.filter(s=>s.type==='distributor'||s.type==='wholesaler').length}</strong></div><div class="stat"><span>GST registered</span><strong>{suppliers.filter(s=>!!s.gstin).length}</strong></div></div>
 {#if showForm}
-<section class="panel form-panel"><div class="panel-title"><div><h2>{editingId?'Edit supplier':'Add supplier'}</h2><p>Keep legal name and GSTIN consistent with the supplier's invoice.</p></div><button class="text-button" onclick={()=>showForm=false}>Close</button></div>
+<section class="panel form-panel"><div class="panel-title"><div><h2>{editingId?'Edit supplier':'Add supplier'}</h2><p>Keep legal name and GSTIN consistent with the supplier's invoice.</p></div><button class="text-button" onclick={()=>showForm=false} disabled={saving||retryLocked}>Close</button></div>
 <div class="form-grid">
-<label>Supplier name / legal name *<input bind:value={form.name} placeholder="Supplier business name"/></label><label>Contact person<input bind:value={form.contactPerson} placeholder="Contact person"/></label>
-<label>Mobile number *<input bind:value={form.mobile} inputmode="numeric" placeholder="10-digit mobile"/></label><label>WhatsApp number<input bind:value={form.whatsappNumber} inputmode="numeric" placeholder="Optional; defaults to mobile"/></label><label>Email<input type="email" bind:value={form.email} placeholder="accounts@supplier.com"/></label>
-<label>GSTIN (if registered)<input bind:value={form.gstin} maxlength="15" placeholder="15-character GSTIN"/></label><label>Supplier type<select bind:value={form.type}><option value="manufacturer">Manufacturer</option><option value="distributor">Distributor</option><option value="wholesaler">Wholesaler</option><option value="service">Service provider</option></select></label>
-<label class="wide">Address<textarea bind:value={form.address} placeholder="Registered / billing address"></textarea></label>
-<label>City<input bind:value={form.city}/></label><label>State<input bind:value={form.state}/></label><label>State code<input bind:value={form.stateCode} maxlength="2"/></label><label>PIN code<input bind:value={form.pincode} maxlength="6" inputmode="numeric"/></label>
-<label>Payment terms (days)<input type="number" min="0" step="1" bind:value={form.paymentTermsDays}/></label><label>Opening balance (₹)<input type="number" step="0.01" bind:value={form.openingBalance}/><small>Positive = payable to supplier; negative = advance / supplier credit.</small></label><label>Opening balance as-of date<input type="date" bind:value={form.openingBalanceDate}/></label><label class="wide">Notes<textarea bind:value={form.notes} placeholder="Account details or operational notes"></textarea></label>
-</div><div class="form-actions"><button class="secondary" onclick={()=>showForm=false}>Cancel</button><button class="primary" onclick={saveSupplier} disabled={saving}>{saving?'Saving…':editingId?'Save changes':'Create supplier'}</button></div></section>
+<label>Supplier name / legal name *<input bind:value={form.name} disabled={saving||retryLocked} placeholder="Supplier business name"/></label><label>Contact person<input bind:value={form.contactPerson} disabled={saving||retryLocked} placeholder="Contact person"/></label>
+<label>Mobile number *<input bind:value={form.mobile} disabled={saving||retryLocked} inputmode="numeric" placeholder="10-digit mobile"/></label><label>WhatsApp number<input bind:value={form.whatsappNumber} disabled={saving||retryLocked} inputmode="numeric" placeholder="Optional; defaults to mobile"/></label><label>Email<input type="email" bind:value={form.email} disabled={saving||retryLocked} placeholder="accounts@supplier.com"/></label>
+<label>GSTIN (if registered)<input bind:value={form.gstin} disabled={saving||retryLocked} maxlength="15" placeholder="15-character GSTIN"/></label><label>Supplier type<select bind:value={form.type} disabled={saving||retryLocked}><option value="manufacturer">Manufacturer</option><option value="distributor">Distributor</option><option value="wholesaler">Wholesaler</option><option value="service">Service provider</option></select></label>
+<label class="wide">Address<textarea bind:value={form.address} disabled={saving||retryLocked} placeholder="Registered / billing address"></textarea></label>
+<label>City<input bind:value={form.city} disabled={saving||retryLocked}/></label><label>State<input bind:value={form.state} disabled={saving||retryLocked}/></label><label>State code<input bind:value={form.stateCode} disabled={saving||retryLocked} maxlength="2"/></label><label>PIN code<input bind:value={form.pincode} disabled={saving||retryLocked} maxlength="6" inputmode="numeric"/></label>
+<label>Payment terms (days)<input type="number" min="0" step="1" bind:value={form.paymentTermsDays} disabled={saving||retryLocked}/></label><label>Opening balance (₹)<input type="number" step="0.01" bind:value={form.openingBalance} disabled={saving||retryLocked}/><small>Positive = payable to supplier; negative = advance / supplier credit.</small></label><label>Opening balance as-of date<input type="date" bind:value={form.openingBalanceDate} disabled={saving||retryLocked}/></label><label class="wide">Notes<textarea bind:value={form.notes} disabled={saving||retryLocked} placeholder="Account details or operational notes"></textarea></label>
+</div><div class="form-actions"><button class="secondary" onclick={()=>showForm=false} disabled={saving||retryLocked}>Cancel</button><button class="primary" onclick={saveSupplier} disabled={saving}>{saving?'Saving…':retryLocked?'Retry unchanged save':editingId?'Save changes':'Create supplier'}</button></div></section>
 {/if}
 <div class="master-layout"><section class="panel list-panel"><div class="panel-title"><h2>Suppliers</h2><input class="search" bind:value={searchText} placeholder="Search name, mobile, WhatsApp, email, GSTIN…"/></div>
 {#if filtered.length===0}<div class="empty">{suppliers.length?'No matching suppliers.':'No supplier records yet. Add your first supplier.'}</div>{:else}<div class="supplier-list">{#each filtered as s (s.id)}<button class="supplier-row" class:selected={selectedId===s.id} onclick={()=>selectedId=s.id}><span class="initial">{s.name.slice(0,1).toUpperCase()}</span><span class="supplier-copy"><strong>{s.name}</strong><small>{s.supplierCode||'Supplier'} · {s.mobile}</small></span><span class="arrow">›</span></button>{/each}</div>{/if}
-</section><section class="panel detail-panel">{#if selected}<div class="detail-head"><div><p class="eyebrow">SUPPLIER PROFILE</p><h2>{selected.name}</h2><p class="muted">{selected.supplierCode} · {selected.type.toUpperCase()}</p></div><button class="secondary" onclick={()=>editSupplier(selected)}>Edit</button></div>
+</section><section class="panel detail-panel">{#if selected}<div class="detail-head"><div><p class="eyebrow">SUPPLIER PROFILE</p><h2>{selected.name}</h2><p class="muted">{selected.supplierCode} · {selected.type.toUpperCase()}</p></div><button class="secondary" onclick={()=>editSupplier(selected)} disabled={saving||retryLocked}>Edit</button></div>
 <div class="profile-grid"><div><span>Contact person</span><b>{selected.contactPerson||'—'}</b></div><div><span>Mobile</span><b>{selected.mobile}</b></div><div><span>WhatsApp</span><b>{selected.whatsappNumber||selected.mobile||'—'}</b></div><div><span>Email</span><b>{selected.email||'—'}</b></div><div><span>GSTIN</span><b>{selected.gstin||'Unregistered / not provided'}</b></div><div><span>State</span><b>{selected.state||'—'} {selected.stateCode?`(${selected.stateCode})`:''}</b></div><div><span>Payment terms</span><b>{selected.paymentTermsDays} days</b></div><div><span>Opening balance</span><b>{fmt(selected.openingBalance)} {selected.openingBalanceDate?`as of ${selected.openingBalanceDate}`:''}</b></div><div class="wide"><span>Address</span><b>{[selected.address,selected.city,selected.state,selected.pincode].filter(Boolean).join(', ')||'—'}</b></div><div class="wide"><span>Notes</span><b>{selected.notes||'—'}</b></div></div>
 <p class="hint">Supplier invoices and payment history are maintained in Supplier Ledger. Editing this profile does not alter historical invoices.</p>
 {:else}<div class="empty">Select a supplier to view details.</div>{/if}</section></div>
