@@ -1,12 +1,13 @@
 <script lang="ts">
+import { httpsCallable } from 'firebase/functions';
 import { canAccessModule } from '../../permissions/rbac';
 import { observeComponentAuth } from '../../services/firebase/componentAuth';
-import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, runTransaction, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
-import { auth, db } from '../../services/firebase/client';
+import { collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { auth, db, functions } from '../../services/firebase/client';
 type Unit='store'|'online'|'exhibition'|'administration'|'general';
 type Cat={id:string;businessUnit:Unit;category:string;subcategories:string[]};
 type EventOption={id:string;eventName:string;venue:string;city:string;startDate:string;endDate:string;status:string};
-type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string};
+type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string;reviewVersion:ReviewVersion|null};
 type ReviewEvent={id:string;action:string;reason:string;previousStatus:string;newStatus:string;createdByName:string;createdAt:any};
 const units:{value:Unit;label:string}[]=[{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
@@ -29,6 +30,7 @@ function clearRegisterFilters(){search='';dateFrom='';dateTo='';filterUnit='';fi
 const pendingReviews=$derived(entries.filter(e=>['pending_review','awaiting_document','legacy_unreviewed'].includes(e.reviewStatus)));
 const pendingReviewTotal=$derived(pendingReviews.reduce((sum,e)=>sum+e.totalAmount,0));
 async function openExpenseDetail(entry:Entry){
+ if(mutationBlocked())return;
  selectedEntry=entry;reviewNote='';reviewHistory=[];error='';
  if(!db||!canReview)return;
  try{
@@ -36,13 +38,46 @@ async function openExpenseDetail(entry:Entry){
   reviewHistory=history.docs.map(d=>({id:d.id,...d.data()} as ReviewEvent)).sort((a,b)=>{const at=a.createdAt?.toMillis?.()??0,bt=b.createdAt?.toMillis?.()??0;return bt-at;});
  }catch(e){error=e instanceof Error?e.message:'Unable to load review history.';}
 }
+type ReviewVersion={seconds:number;nanoseconds:number};
+const versionOf=(v:any):ReviewVersion|null=>v&&Number.isSafeInteger(v.seconds)&&Number.isInteger(v.nanoseconds)&&v.nanoseconds>=0&&v.nanoseconds<1000000000?{seconds:v.seconds,nanoseconds:v.nanoseconds}:null;
+type ExpenseCreateRequest={requestId:string;mode:'create';expenseId:'';expected:null;form:{date:string;unit:Unit;categoryId:string;subcategory:string;exhibitionId:string;description:string;amount:number;supplierInvoiceNo:string;paymentReference:string}};
+type ExpenseReviewRequest={expenseId:string;requestId:string;action:'approved'|'rejected';reason:string;expectedVersion:ReviewVersion};
+type ExpenseRecovery={kind:'create';uid:string;payload:ExpenseCreateRequest}|{kind:'review';uid:string;payload:ExpenseReviewRequest};
+let pendingExpense=$state<ExpenseRecovery|null>(null),expenseRecoveryBlocked=$state(false);
+const expenseKey=(uid:string)=>'wellwith-expense-recovery-v1:'+uid;
+function restoreExpense(uid:string){pendingExpense=null;expenseRecoveryBlocked=false;selectedEntry=null;showForm=false;editingId='';
+ try{const raw=sessionStorage.getItem(expenseKey(uid));if(!raw)return;const p=JSON.parse(raw) as ExpenseRecovery;
+  if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid recovery marker');
+  if(p.kind==='create'&&p.payload.mode==='create'&&p.payload.form&&typeof p.payload.form.amount==='number'||p.kind==='review'&&typeof p.payload.expenseId==='string'&&['approved','rejected'].includes(p.payload.action)&&!!versionOf(p.payload.expectedVersion))pendingExpense=p;else throw new Error('Invalid recovery payload');
+ }catch{expenseRecoveryBlocked=true;}
+}
+const mutationBlocked=()=>!!pendingExpense||expenseRecoveryBlocked||saving||reviewing;
+async function beginExpense(p:ExpenseRecovery){
+ try{sessionStorage.setItem(expenseKey(p.uid),JSON.stringify(p));}
+ catch{expenseRecoveryBlocked=true;error='Expense action not sent: recovery storage unavailable.';return;}
+ pendingExpense=p;selectedEntry=null;showForm=false;await submitExpense();
+}
+async function submitExpense(){
+ if(!functions||!authorized||!pendingExpense||auth?.currentUser?.uid!==pendingExpense.uid||saving||reviewing||loading)return;
+ const p=$state.snapshot(pendingExpense);saving=p.kind==='create';reviewing=p.kind==='review';error='';notice='';
+ try{
+  if(p.kind==='create'){const r=await httpsCallable<ExpenseCreateRequest,{id:string;expenseNo:string}>(functions,'saveExpenseEntry')(p.payload);if(!r.data.id||!r.data.expenseNo)throw new Error('Expense creation not confirmed.');notice='Expense '+r.data.expenseNo+' recorded.';}
+  else{const r=await httpsCallable<ExpenseReviewRequest,{reviewed:boolean;status:string}>(functions,'reviewExpense')(p.payload);if(!r.data.reviewed||r.data.status!==p.payload.action)throw new Error('Expense review not confirmed.');notice='Expense '+p.payload.action+'.';}
+  sessionStorage.removeItem(expenseKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingExpense=null;reset();selectedEntry=null;await load();
+ }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const c=(e as {code?:string})?.code;
+  if(['functions/invalid-argument','functions/failed-precondition','functions/already-exists','functions/not-found'].includes(c??'')){try{sessionStorage.removeItem(expenseKey(p.uid));pendingExpense=null;await load();error=e instanceof Error?e.message:'Expense action not applied.';}catch{error='Unable to clear saved expense request. Retry unchanged.';}}
+  else error='Expense action outcome not confirmed. Retry the same saved request.';
+ }finally{saving=false;reviewing=false;}
+}
 async function reviewExpense(action:'approved'|'rejected'){
  const entry=selectedEntry;
- if(!entry||!db||!auth?.currentUser||!canReview||reviewing)return;
+ if(!entry||!db||!auth?.currentUser||!canReview||mutationBlocked())return;
  const reason=reviewNote.trim();
  if(action==='rejected'&&reason.length<5){error='Enter a rejection reason (at least 5 characters).';return;}
  if(action==='approved'&&!([entry.attachmentUrl,entry.supplierInvoiceNo,entry.paymentReference].some(v=>String(v??'').trim()))){error='Approval requires an attachment, supplier invoice number, or payment reference. Add supporting proof before approval.';return;}
  if(!['pending_review','awaiting_document','legacy_unreviewed'].includes(entry.reviewStatus)){error='This expense has already been reviewed. Refresh the register.';return;}
+ if(entry.reviewVersion){if(!functions)return;await beginExpense({kind:'review',uid:auth.currentUser.uid,payload:{expenseId:entry.id,requestId:crypto.randomUUID(),action,reason:action==='rejected'?reason:'',expectedVersion:entry.reviewVersion}});return;}
+ // Existing legacy unversioned review remains unchanged; no fallback after a callable attempt.
  reviewing=true;error='';notice='';
  try{
   const batch=writeBatch(db),historyRef=doc(collection(db,'expenseReviewHistory')),expenseRef=doc(db,'expenses',entry.id);
@@ -58,8 +93,8 @@ async function reviewExpense(action:'approved'|'rejected'){
 const monthTotal=$derived(entries.filter(e=>e.expenseDate.slice(0,7)===today().slice(0,7)).reduce((s,e)=>s+e.totalAmount,0));
 const allTotal=$derived(entries.reduce((s,e)=>s+e.totalAmount,0));
 function reset(){form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''};showForm=false;editingId='';}
-function editEntry(entry:Entry){if(!canManage)return;let category=cats.find(c=>c.businessUnit===entry.businessUnit&&c.category===entry.category);if(!category){category={id:`legacy_${entry.id}`,businessUnit:(entry.businessUnit as Unit)||'general',category:entry.category,subcategories:entry.subcategory?[entry.subcategory]:[]};cats=[...cats,category];}form={date:entry.expenseDate||today(),unit:(entry.businessUnit as Unit)||'general',categoryId:category.id,subcategory:entry.subcategory||'',exhibitionId:entry.exhibitionId||'',description:entry.description||'',amount:String(entry.totalAmount??''),supplierInvoiceNo:entry.supplierInvoiceNo||'',paymentReference:entry.paymentReference||''};editingId=entry.id;showForm=true;error='';notice='';}
-async function deleteEntry(entry:Entry){if(!canManage||!db||!auth?.currentUser)return;const confirmed=window.confirm(`Delete ${entry.expenseNo} — ${entry.description} (${money(entry.totalAmount)})? This cannot be undone.`);if(!confirmed)return;error='';notice='';try{await deleteDoc(doc(db,'expenses',entry.id));entries=entries.filter(x=>x.id!==entry.id);notice=`Expense ${entry.expenseNo} deleted.`;}catch(e){error=e instanceof Error?e.message:'Unable to delete expense.';}}
+function editEntry(entry:Entry){if(!canManage||mutationBlocked())return;let category=cats.find(c=>c.businessUnit===entry.businessUnit&&c.category===entry.category);if(!category){category={id:`legacy_${entry.id}`,businessUnit:(entry.businessUnit as Unit)||'general',category:entry.category,subcategories:entry.subcategory?[entry.subcategory]:[]};cats=[...cats,category];}form={date:entry.expenseDate||today(),unit:(entry.businessUnit as Unit)||'general',categoryId:category.id,subcategory:entry.subcategory||'',exhibitionId:entry.exhibitionId||'',description:entry.description||'',amount:String(entry.totalAmount??''),supplierInvoiceNo:entry.supplierInvoiceNo||'',paymentReference:entry.paymentReference||''};editingId=entry.id;showForm=true;error='';notice='';}
+async function deleteEntry(entry:Entry){if(!canManage||!db||!auth?.currentUser||mutationBlocked())return;const confirmed=window.confirm(`Delete ${entry.expenseNo} — ${entry.description} (${money(entry.totalAmount)})? This cannot be undone.`);if(!confirmed)return;error='';notice='';try{await deleteDoc(doc(db,'expenses',entry.id));entries=entries.filter(x=>x.id!==entry.id);notice=`Expense ${entry.expenseNo} deleted.`;}catch(e){error=e instanceof Error?e.message:'Unable to delete expense.';}}
 async function load(){
  loading=true;error='';
  if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account.';return;}
@@ -76,12 +111,12 @@ async function load(){
   }
   events=events.sort((a,b)=>b.startDate.localeCompare(a.startDate));
   cats=cs.docs.map(d=>({id:d.id,businessUnit:String(d.data().businessUnit??'general') as Unit,category:String(d.data().category??''),subcategories:Array.isArray(d.data().subcategories)?d.data().subcategories.map(String):[]})).filter(c=>c.category);
-  entries=es.docs.map(d=>{const v=d.data();return{id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??'')};});
+  entries=es.docs.map(d=>{const v=d.data();return{id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??''),reviewVersion:versionOf(v.updatedAt??v.createdAt)};});
  }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load expenses.';}finally{loading=false;}
 }
 async function save(){
  error='';notice='';
- if(!db||!auth?.currentUser||!authorized)return;
+ if(!db||!auth?.currentUser||!authorized||mutationBlocked())return;
  const amount=Number(form.amount);
  if(!form.date){error='Select the expense date.';return;}
  if(!chosen){error='Select a category. Add categories in Expense Master first.';return;}
@@ -90,6 +125,7 @@ async function save(){
  if(!form.description.trim()){error='Enter an expense description.';return;}
  if(!Number.isFinite(amount)||amount<=0){error='Enter an amount greater than zero.';return;}
  if(form.subcategory&&!chosen.subcategories.includes(form.subcategory)){error='Select a valid subcategory.';return;}
+ if(!editingId){if(!functions)return;await beginExpense({kind:'create',uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),mode:'create',expenseId:'',expected:null,form:{...$state.snapshot(form),exhibitionId:form.unit==='exhibition'?form.exhibitionId:'',amount:Math.round(amount*100)/100}}});return;}
  saving=true;
  try{
   if(editingId){
@@ -98,28 +134,16 @@ async function save(){
    const old=existing.data();const paid=String(old.paymentStatus??'paid')==='paid';const paidAmount=Number(old.paidAmount??(paid?old.totalAmount:0));if(amount<paidAmount)throw new Error('Amount cannot be lower than the amount already paid.');
    await updateDoc(doc(db,'expenses',editingId),{expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,taxableAmount:amount,totalAmount:amount,paidAmount:paidAmount,outstandingAmount:Math.max(0,amount-paidAmount),supplierInvoiceNo:form.supplierInvoiceNo.trim(),paymentReference:form.paymentReference.trim(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
    notice=`Expense ${current.expenseNo} updated.`;
-  }else{
-   const userId=auth.currentUser.uid;
-   const dateKey=form.date.replace(/-/g,'');
-   const sequenceRef=doc(db,'expenseSequences',dateKey);
-   const expenseRef=doc(collection(db,'expenses'));
-   const expenseNo=await runTransaction(db,async tx=>{
-    const sequenceSnap=await tx.get(sequenceRef);
-    const nextSequence=Number(sequenceSnap.exists()?sequenceSnap.data().lastSequence??0:0)+1;
-    const formattedNo=`EXP-${dateKey}-${String(nextSequence).padStart(4,'0')}`;
-    tx.set(sequenceRef,{lastSequence:nextSequence,updatedAt:serverTimestamp(),updatedBy:userId},{merge:true});
-    tx.set(expenseRef,{expenseNo:formattedNo,expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,amountIncludesGst:true,taxableAmount:amount,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:amount,paymentMode:'UPI',paymentReference:form.paymentReference.trim(),vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:form.supplierInvoiceNo.trim(),attachmentUrl:'',attachments:[],paymentStatus:'paid',paidAmount:amount,outstandingAmount:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:'paid',createdAt:serverTimestamp(),createdBy:userId});
-    return formattedNo;
-   });
-   notice=`Expense ${expenseNo} recorded.`;
   }
   reset();await load();
  }catch(e){error=e instanceof Error?e.message:'Unable to save expense.';}finally{saving=false;}
 }
-if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreExpense(uid);else{pendingExpense=null;expenseRecoveryBlocked=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 <svelte:head><title>Expenses · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Expenses</h1><p class="muted">Quick expense recording. Categories are maintained separately in Expense Master.</p></div><button class="primary" onclick={()=>{error='';notice='';showForm=true;}}>＋ Record expense</button></div>
+<div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Expenses</h1><p class="muted">Quick expense recording. Categories are maintained separately in Expense Master.</p></div><button class="primary" onclick={()=>{if(mutationBlocked())return;error='';notice='';showForm=true;}} disabled={!!pendingExpense||expenseRecoveryBlocked||saving||reviewing}>＋ Record expense</button></div>
+{#if pendingExpense}<div class="message error">Expense action awaiting confirmation. <button class="primary" onclick={submitExpense} disabled={saving||reviewing||loading||!authorized}>Retry same expense action</button></div>{/if}
+{#if expenseRecoveryBlocked}<div class="message error">Expense recovery storage unavailable. No changes can be sent from this tab.</div>{/if}
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading expenses…</div>{:else if !authorized}<div class="panel empty">Expense access unavailable.</div>{:else}
 <div class="stats"><div class="stat"><span>Pending review</span><strong>{pendingReviews.length} · {money(pendingReviewTotal)}</strong></div><div class="stat"><span>This month</span><strong>{money(monthTotal)}</strong></div><div class="stat"><span>Total recorded</span><strong>{money(allTotal)}</strong></div><div class="stat"><span>Entries</span><strong>{entries.length}</strong></div></div>
@@ -149,7 +173,7 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
     </div>
     <p class="expense-form-hint">Required fields are marked *. The expense will be saved using the existing accounting workflow.</p>
   </div>
-  <div class="expense-form-footer"><button type="button" class="secondary" onclick={reset}>Cancel</button><button type="button" class="primary" onclick={save} disabled={saving}>{saving?'Saving…':editingId?'Update expense':'Save expense'}</button></div>
+  <div class="expense-form-footer"><button type="button" class="secondary" onclick={reset}>Cancel</button><button type="button" class="primary" onclick={save} disabled={saving||!!pendingExpense||expenseRecoveryBlocked||reviewing}>{saving?'Saving…':editingId?'Update expense':'Save expense'}</button></div>
 </section>
 {/if}
 <section class="panel register"><div class="panel-title"><div><h2>Expense register</h2><p>Recent expense entries.</p></div><span class="muted">{filtered.length} of {entries.length} records</span></div><div class="expense-register-filters"><label class="expense-search-label">Search<input class="search" bind:value={search} placeholder="Expense no., category, description…"/></label><label>From date<input type="date" bind:value={dateFrom}/></label><label>To date<input type="date" bind:value={dateTo}/></label><label>Business activity<select bind:value={filterUnit}><option value="">All activities</option>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label><label>Category<select bind:value={filterCategory}><option value="">All categories</option>{#each registerCategories as category}<option value={category}>{category}</option>{/each}</select></label><label>Exhibition<select bind:value={filterExhibition}><option value="">All exhibitions</option>{#each registerExhibitions as event}<option value={event.id}>{event.name}</option>{/each}</select></label>{#if activeFilters}<button type="button" class="clear-filters" onclick={clearRegisterFilters}>Clear filters ×</button>{/if}</div>
