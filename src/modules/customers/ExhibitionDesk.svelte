@@ -23,6 +23,8 @@
   let recentError = $state('');
   let loading = $state(true);
   let saving = $state(false);
+  type CapturePayload={requestId:string;event:{id:string;name:string;venue:string;city:string;startDate:string;endDate:string};name:string;mobile:string;productIds:string[];notes:string;whatsappConsent:boolean};
+  let pendingCapture=$state<{uid:string;payload:CapturePayload;startBilling:boolean}|null>(null);
   let eventSaving = $state(false);
   type EventDetails={eventName:string;venue:string;city:string;state:string;pincode:string;startDate:string;endDate:string};
   type EventRequest={action:'create'|'import';event:EventDetails;requestId:string};
@@ -252,62 +254,37 @@
 
   function toggleProduct(id: string) { form.interestedProducts = form.interestedProducts.includes(id) ? form.interestedProducts.filter(x => x !== id) : [...form.interestedProducts, id]; }
 
-  async function saveCapture(startBilling = false) {
-    error = ''; notice = '';
-    if (!db || !auth?.currentUser || !authorized || saving) return;
-    const name = form.name.trim(); const mobile = normalizedMobile(form.mobile); const exhibition = selectedExhibition;
-    if (!name) { error = 'Enter the customer name.'; return; }
-    if (mobile.length !== 10) { error = 'Enter a valid 10-digit mobile number.'; return; }
-    if (!exhibition) { error = 'No active exhibition is selected. Ask the manager to set up and activate the exhibition first.'; return; }
-    saving = true;
-    try {
-      const uid = auth!.currentUser!.uid;
-      const mobileVariants = [...new Set([mobile, form.mobile.trim(), `91${mobile}`, `+91${mobile}`, `+91 ${mobile}`, `0${mobile}`])].filter(Boolean);
-      const [normalizedSnap, mobileVariantsSnap] = await Promise.all([
-        getDocs(query(collection(db!, 'customers'), where('mobileNormalized', '==', mobile))),
-        getDocs(query(collection(db!, 'customers'), where('mobile', 'in', mobileVariants)))
-      ]);
-      const matchingCustomers = new Map<string, typeof normalizedSnap.docs[number]>();
-      for (const customer of [...normalizedSnap.docs, ...mobileVariantsSnap.docs]) matchingCustomers.set(customer.id, customer);
-      let customerId = '';
-      if (matchingCustomers.size > 1) {
-        throw new Error('More than one customer record matches this mobile number. No record was changed. Ask a manager to resolve the duplicate customer records in Customer CRM before capturing this visitor.');
-      }
-      const isNewCustomer = matchingCustomers.size === 0;
-      if (matchingCustomers.size === 1) customerId = [...matchingCustomers.keys()][0];
-      const now = serverTimestamp();
-      if (isNewCustomer) {
-        customerId = `mobile_${mobile}`;
-        const customerRef = doc(db!, 'customers', customerId);
-        const canonicalCustomer = await getDoc(customerRef);
-        if (canonicalCustomer.exists()) {
-          throw new Error('A customer record already exists under the canonical mobile ID but could not be matched safely. Please review this number in Customer CRM before continuing.');
-        }
-        await setDoc(customerRef, { name, mobile, mobileNormalized: mobile, type: 'retail', acquisitionChannel: 'exhibition', acquisitionSource: 'exhibition', acquisitionEventId: exhibition.id, acquisitionEventName: exhibition.eventName, acquisitionEventCity: exhibition.city, email: '', gstin: '', billingAddress: '', shippingAddress: '', city: '', state: '', stateCode: '', pincode: '', notes: 'Created from Exhibition Desk.', status: 'active', source: 'exhibition', createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid });
-      }
-      // First-time visitors enter CRM once. Returning customers go straight to reorder billing.
-      let leadId = '';
-      if (isNewCustomer) {
-        leadId = `exhibition_${exhibition.id}_${mobile}`;
-        const leadRef = doc(db!, 'leads', leadId);
-        const existingLead = await getDoc(leadRef);
-        if (existingLead.exists() && String(existingLead.data().customerId ?? '') !== customerId) {
-          throw new Error('An exhibition lead already exists for this number but is linked to a different customer record. No lead was overwritten; ask a manager to reconcile the duplicate.');
-        }
-        if (!existingLead.exists()) {
-          const leadNo = `EXH-${mobile.slice(-4)}-${exhibition.id.slice(-6)}-${Date.now().toString(36).toUpperCase()}`;
-          await setDoc(leadRef, { leadNo, name, mobile, alternateMobile: '', email: '', address: '', city: '', state: '', pincode: '', postOffice: '', customerType: 'retail', interest: form.interestedProducts.map(id => products.find(p => p.id === id)?.name).filter(Boolean).join(', '), source: 'Exhibition', stage: 'new', priority: 'normal', assignedTo: auth!.currentUser!.displayName || '', assignedToUid: uid, followUpDate: '', estimatedValue: 0, notes: [exhibition.eventName, exhibition.venue, exhibition.city, form.notes.trim()].filter(Boolean).join(' · '), customerId, lostReason: '', campaignId: '', campaignCode: '', campaignName: '', utmSource: '', utmMedium: '', utmCampaign: '', utmContent: '', utmTerm: '', createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid });
-        }
-      }
-      const productNames = form.interestedProducts.map(id => products.find(p => p.id === id)?.name).filter(Boolean);
-      await addDoc(collection(db!, 'exhibitionCaptures'), { customerId, customerName: name, mobile, mobileNormalized: mobile, crmLeadId: leadId, exhibitionId: exhibition.id, exhibitionName: exhibition.eventName, exhibitionLocation: `${exhibition.venue}, ${exhibition.city}`, exhibitionStartDate: exhibition.startDate, exhibitionEndDate: exhibition.endDate, interestedProductIds: form.interestedProducts, interestedProducts: productNames, notes: form.notes.trim(), whatsappConsent: form.whatsappConsent, whatsappConsentCapturedAt: form.whatsappConsent ? now : null, createdAt: now, createdBy: uid });
-      savedCount += 1; notice = isNewCustomer
-        ? `New customer saved to Customer Master and CRM under ${exhibition.eventName}. ${form.whatsappConsent ? 'WhatsApp consent recorded for this capture.' : 'No WhatsApp consent recorded.'}`
-        : `Returning customer found. Reusing the existing customer profile for ${exhibition.eventName}; no new CRM lead was created.`;
-      if (startBilling) window.dispatchEvent(new CustomEvent('wellwith:crm-immediate-bill', { detail: { customerId, name, mobile, source: 'Exhibition', customerType: 'retail', exhibitionId: exhibition.id, exhibitionName: exhibition.eventName } }));
-      form = blank(); await loadRecent();
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to save customer capture.'; }
-    finally { saving = false; }
+  async function saveCapture(startBilling=false){
+    if(saving)return;
+    if(pendingCapture){await submitCapture();return;}
+    error='';notice='';
+    if(!functions||!auth?.currentUser||!authorized)return;
+    const name=form.name.trim(),mobile=normalizedMobile(form.mobile),exhibition=selectedExhibition;
+    if(!name){error='Enter the customer name.';return;}
+    if(mobile.length!==10){error='Enter a valid 10-digit mobile number.';return;}
+    if(!exhibition){error='No active exhibition is selected.';return;}
+    pendingCapture={uid:auth.currentUser.uid,startBilling,payload:{requestId:crypto.randomUUID(),event:{id:exhibition.id,name:exhibition.eventName,venue:exhibition.venue,city:exhibition.city,startDate:exhibition.startDate,endDate:exhibition.endDate},name,mobile:form.mobile.trim(),productIds:[...form.interestedProducts],notes:form.notes.trim(),whatsappConsent:form.whatsappConsent}};
+    await submitCapture();
+  }
+  async function submitCapture(){
+    if(!functions||!auth?.currentUser||!authorized||!pendingCapture||saving)return;
+    if(pendingCapture.uid!==auth.currentUser.uid){error='Sign in with the account that reviewed the capture.';return;}
+    const pending=$state.snapshot(pendingCapture);
+    saving=true;error='';notice='';
+    try{
+      const r=(await httpsCallable<CapturePayload,{captureId:string;customerId:string;customerName:string;leadId:string;isNewCustomer:boolean}>(functions,'captureExhibitionVisitor')(pending.payload)).data;
+      if(!r?.captureId||!r.customerId)throw new Error('Visitor capture confirmation unavailable.');
+      pendingCapture=null;
+      if(auth.currentUser?.uid!==pending.uid)return;
+      savedCount+=1;
+      notice=r.isNewCustomer?`New customer saved to Customer Master and CRM under ${pending.payload.event.name}. ${pending.payload.whatsappConsent?'WhatsApp consent recorded for this capture.':'No WhatsApp consent recorded.'}`:`Returning customer found. Reusing existing profile; no new CRM lead created.`;
+      if(pending.startBilling)window.dispatchEvent(new CustomEvent('wellwith:crm-immediate-bill',{detail:{customerId:r.customerId,name:r.customerName||pending.payload.name,mobile:normalizedMobile(pending.payload.mobile),source:'Exhibition',customerType:'retail',exhibitionId:pending.payload.event.id,exhibitionName:pending.payload.event.name}}));
+      form=blank();await loadRecent();
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){pendingCapture=null;error=e instanceof Error?e.message:'Visitor capture not saved. Refresh and review.';}
+      else error='Visitor capture outcome not confirmed. Retry the same reviewed capture before creating a bill.';
+    }finally{saving=false;}
   }
 
   async function loadRecent() {
@@ -365,11 +342,11 @@
       </section>
     </div>
   {/if}
-  <div class="active-event-bar"><div><p class="eyebrow">CURRENT EVENT</p><strong>{selectedExhibition ? selectedExhibition.eventName : 'No active exhibition selected'}</strong><small>{selectedExhibition ? `${selectedExhibition.venue}, ${selectedExhibition.city} · ${selectedExhibition.startDate} to ${selectedExhibition.endDate}` : 'Ask Super Admin or Manager to configure and activate an exhibition.'}</small></div>{#if activeExhibitions.length > 1}<label>Select exhibition<select bind:value={selectedEventId}><option value="">Choose active exhibition</option>{#each activeExhibitions as event (event.id)}<option value={event.id}>{event.eventName} — {event.city}</option>{/each}</select></label>{/if}</div>
+  <div class="active-event-bar"><div><p class="eyebrow">CURRENT EVENT</p><strong>{selectedExhibition ? selectedExhibition.eventName : 'No active exhibition selected'}</strong><small>{selectedExhibition ? `${selectedExhibition.venue}, ${selectedExhibition.city} · ${selectedExhibition.startDate} to ${selectedExhibition.endDate}` : 'Ask Super Admin or Manager to configure and activate an exhibition.'}</small></div>{#if activeExhibitions.length > 1}<label>Select exhibition<select bind:value={selectedEventId} disabled={saving||!!pendingCapture}><option value="">Choose active exhibition</option>{#each activeExhibitions as event (event.id)}<option value={event.id}>{event.eventName} — {event.city}</option>{/each}</select></label>{/if}</div>
   <div class="desk-grid"><section class="panel capture-panel"><div class="section-head"><div><p class="eyebrow">NEW VISITOR</p><h2>Quick customer capture</h2></div><span class="required">* Required</span></div>
-    <div class="form-grid"><label class="wide">Customer name *<input bind:value={form.name} placeholder="Full name" autocomplete="name"/></label><label class="wide">Mobile number *<input bind:value={form.mobile} placeholder="10-digit mobile" inputmode="tel" autocomplete="tel" maxlength="13"/></label><details class="optional-details wide"><summary>Optional CRM details (interests, notes & consent)</summary><div class="optional-content"><div class="field-label">Products interested in</div><div class="product-picker">{#if products.length === 0}<span class="muted">No active products found.</span>{:else}{#each products as product (product.id)}<label class="product-option"><input type="checkbox" checked={form.interestedProducts.includes(product.id)} onchange={() => toggleProduct(product.id)}/><span>{product.name}<small>{product.sku}</small></span></label>{/each}{/if}</div><label class="wide">Notes<textarea bind:value={form.notes} rows="2" placeholder="Customer questions or follow-up details"></textarea></label>
-    <label class="consent"><input type="checkbox" bind:checked={form.whatsappConsent}/><span>Customer explicitly agreed to receive WhatsApp messages from Wellwith.</span></label><p class="consent-note">Leave unchecked unless the customer has clearly agreed. Consent is recorded with this capture.</p></div></details></div>
-    <div class="actions"><button class="secondary" onclick={() => form = blank()} disabled={saving}>Clear form</button><button class="secondary" onclick={() => saveCapture(false)} disabled={saving || !selectedExhibition}>{saving ? 'Saving…' : 'Save customer'}</button><button class="primary" onclick={() => saveCapture(true)} disabled={saving || !selectedExhibition}>{saving ? 'Saving…' : 'Save & create bill'}</button></div>
+    <div class="form-grid"><label class="wide">Customer name *<input bind:value={form.name} disabled={saving||!!pendingCapture} placeholder="Full name" autocomplete="name"/></label><label class="wide">Mobile number *<input bind:value={form.mobile} disabled={saving||!!pendingCapture} placeholder="10-digit mobile" inputmode="tel" autocomplete="tel" maxlength="13"/></label><details class="optional-details wide"><summary>Optional CRM details (interests, notes & consent)</summary><div class="optional-content"><div class="field-label">Products interested in</div><div class="product-picker">{#if products.length === 0}<span class="muted">No active products found.</span>{:else}{#each products as product (product.id)}<label class="product-option"><input type="checkbox" checked={form.interestedProducts.includes(product.id)} disabled={saving||!!pendingCapture} onchange={() => toggleProduct(product.id)}/><span>{product.name}<small>{product.sku}</small></span></label>{/each}{/if}</div><label class="wide">Notes<textarea bind:value={form.notes} disabled={saving||!!pendingCapture} rows="2" placeholder="Customer questions or follow-up details"></textarea></label>
+    <label class="consent"><input type="checkbox" bind:checked={form.whatsappConsent} disabled={saving||!!pendingCapture}/><span>Customer explicitly agreed to receive WhatsApp messages from Wellwith.</span></label><p class="consent-note">Leave unchecked unless the customer has clearly agreed. Consent is recorded with this capture.</p></div></details></div>
+    <div class="actions"><button class="secondary" onclick={() => form = blank()} disabled={saving||!!pendingCapture}>Clear form</button><button class="secondary" onclick={() => saveCapture(false)} disabled={saving || (!selectedExhibition&&!pendingCapture)}>{saving?'Saving…':pendingCapture?'Retry same capture':'Save customer'}</button><button class="primary" onclick={() => saveCapture(true)} disabled={saving || !selectedExhibition || !!pendingCapture}>{saving ? 'Saving…' : 'Save & create bill'}</button></div>
   </section><aside class="side-column"><section class="panel tips"><p class="eyebrow">FAST WORKFLOW</p><h2>At the exhibition</h2><ol><li>Manager configures the event before opening.</li><li>Staff enter only customer name and mobile.</li><li>Optionally record product interests and notes.</li><li>Record WhatsApp consent only after explicit agreement.</li><li>Save to CRM or open POS with customer prefilled for billing.</li></ol></section><section class="panel recent-panel"><div class="section-head"><div><p class="eyebrow">ACTIVITY</p><h2>Recent captures</h2></div><span>{recent.length}</span></div>{#if recentError}<p class="message error" role="status">{recentError}</p>{/if}{#if recent.length === 0}<p class="muted">{recentError ? 'Recent activity could not be loaded.' : 'Newly captured visitors will appear here.'}</p>{:else}<div class="recent-list">{#each recent.slice(0,10) as item (String(item.id))}<div class="recent-row"><div><strong>{String(item.customerName ?? 'Customer')}</strong><small>{String(item.mobile ?? '')} · {String(item.exhibitionName ?? '')}</small></div><span class:yes={item.whatsappConsent === true} class:no={item.whatsappConsent !== true}>{item.whatsappConsent === true ? 'Consented' : 'No consent'}</span></div>{/each}</div>{/if}</section></aside></div>
 {/if}
 
