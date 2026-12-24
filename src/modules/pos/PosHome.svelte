@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import InvoiceConsentAtCheckout from './InvoiceConsentAtCheckout.svelte';
   type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string };
   let { prefill = null, invoiceEdit = null, onPrefillConsumed = () => {}, onInvoiceEditConsumed = () => {}, onInvoiceEditSaved = () => {}, onNavigate = () => {} }: { prefill?: CrmBillPrefill | null; invoiceEdit?: Record<string, any> | null; onPrefillConsumed?: () => void; onInvoiceEditConsumed?: () => void; onInvoiceEditSaved?: () => void; onNavigate?: (key: 'dashboard' | 'pos' | 'sales' | 'customers' | 'inventory' | 'reports') => void } = $props();
   import { canAccessModule } from '../../permissions/rbac';
@@ -91,6 +92,28 @@
   let loading = $state(true);
   let saving = $state(false);
   let checkoutOpen = $state(false);
+  let invoiceConsentChoice=$state<{priorRevision:number}|null>(null);
+  type InvoicePermissionAttempt={saleId:string;requestId:string;priorRevision:number;attested:true};
+  let invoicePermissionRetry=$state<InvoicePermissionAttempt|null>(null),invoicePermissionRetryBusy=$state(false);
+  let invoicePermissionNotice=$state('');
+  function invoicePermissionStorageKey(uid:string,saleId:string){return 'wellwith:invoice-consent:'+uid+':'+saleId;}
+  function refreshInvoicePermissionRecovery(){
+    invoicePermissionRetry=null;const uid=auth?.currentUser?.uid;if(!uid)return;
+    try{const prefix='wellwith:invoice-consent:'+uid+':';for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(!key?.startsWith(prefix))continue;const value=JSON.parse(localStorage.getItem(key)??'null') as InvoicePermissionAttempt|null;if(value&&value.saleId===key.slice(prefix.length)&&typeof value.requestId==='string'&&Number.isSafeInteger(value.priorRevision)&&value.attested===true){invoicePermissionRetry=value;break;}}}catch{/* Billing remains independent of delivery recovery. */}
+  }
+  async function readInvoicePermission(customerId:string|null){
+    if(!functions)throw Error('Invoice permission unavailable.');const r=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:'permissionStatus',input:{customerId}});return r.data;
+  }
+  async function recordInvoicePermission(attempt:InvoicePermissionAttempt){
+    const uid=auth?.currentUser?.uid;if(!uid||!functions)return ' Invoice delivery permission was not recorded; billing is unchanged.';
+    const key=invoicePermissionStorageKey(uid,attempt.saleId);
+    try{localStorage.setItem(key,JSON.stringify(attempt));}catch{/* Exact attempt retained in memory for this screen. */}
+    invoicePermissionRetry=attempt;invoicePermissionRetryBusy=true;
+    try{const r=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:'recordInPersonPermission',input:attempt});if((r.data as {recorded?:boolean})?.recorded!==true)throw Error('Permission not confirmed.');try{localStorage.removeItem(key);}catch{}invoicePermissionRetry=null;refreshInvoicePermissionRecovery();return ' WhatsApp invoice permission recorded; delivery is processed automatically if eligible.';}
+    catch(e){const code=String((e as {code?:unknown}|null)?.code??'');if(['functions/invalid-argument','functions/failed-precondition','functions/permission-denied'].includes(code)){try{localStorage.removeItem(key);}catch{}invoicePermissionRetry=null;refreshInvoicePermissionRecovery();return ' Sale recorded. WhatsApp invoice permission needs review: '+(e instanceof Error?e.message:'permission not recorded')+'. Do not bill again.';}return ' Sale recorded. WhatsApp invoice permission is not confirmed. Retry permission only, not the bill.';}
+    finally{invoicePermissionRetryBusy=false;}
+  }
+  async function retryInvoicePermission(){if(!invoicePermissionRetry||invoicePermissionRetryBusy)return;invoicePermissionNotice=await recordInvoicePermission(invoicePermissionRetry);}
   let paymentConfirmed = $state(false);
   let authorized = $state(false);
   let pendingReceipt = $state(false);
@@ -504,12 +527,12 @@
     paymentConfirmed = false;
     saleDateReason = '';
     mobileCartOpen = false;
-    checkoutOpen = true;
+    invoiceConsentChoice=null;checkoutOpen = true;
   }
   function closeCheckout() {
     if (saving || invoiceEditSaving) return;
     checkoutOpen = false;
-    paymentConfirmed = false;
+    invoiceConsentChoice=null;paymentConfirmed = false;
   }
   function changePaymentMode(next: string) {
     paymentMode = next;
@@ -2103,6 +2126,10 @@ authorized = true;
     if (import.meta.env.MODE === 'atomic-pos-demo') { await completeAtomicDemoCheckout(); return; }
     if (scopedIntent) { await completeScopedStoreCash(scopedIntent); return; }
 
+    // Capture only an explicit staff-recorded customer yes. This is NOT part
+    // of sale/payment mutation and must never block or repeat the invoice.
+    const invoiceAttestation=invoiceConsentChoice&&!offlineSyncQueueId&&checkoutOpen&&!editingExistingInvoice&&!walkInSale&&!paymentIsUnpaid&&connectivityState==='online'&&selectedSaleDate===today&&['store','exhibition'].includes(channel)&&/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile))
+      ? {requestId:crypto.randomUUID(),priorRevision:invoiceConsentChoice.priorRevision,attested:true as const}:null;
     saving = true;
     try {
       // CRM-originated checkouts use a deterministic sale document ID. This is the
@@ -2568,6 +2595,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         }
       }
 
+      if(invoiceAttestation)void recordInvoicePermission({saleId:saleRef.id,...invoiceAttestation}).then(message=>{invoicePermissionNotice=message;});
+      invoiceConsentChoice=null;
       notice = `Sale completed. Invoice ${invoiceNo} recorded and stock deducted using FEFO.${exhibitionLeadMessage}`;
       cart = []; clearCustomer();
       appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId=''; appliedCrmCampaignCode=''; appliedCrmCampaignName='';
@@ -2583,7 +2612,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   }
 
   void refreshOfflineOrderQueue();
-  if (auth) observeComponentAuth(auth, () => { void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
+  if (auth) observeComponentAuth(auth, () => { refreshInvoicePermissionRecovery(); void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   const handleOfflineResume = () => { if (document.visibilityState === 'visible') { hasPendingStoreCash(); void syncQueuedOfflineOrders(); } };
   const handleStoreCashStorage = () => { hasPendingStoreCash(); };
@@ -2603,6 +2632,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 
 {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
 {#if pendingReceipt}<div class="pos-message error">A previous POS checkout needs receipt confirmation. <button type="button" disabled={checkingReceipt || saving || connectivityState !== 'online'} onclick={() => void withCheckoutLock(reconcileStoreCashReceipt)}>{checkingReceipt ? 'Checking…' : 'Check previous receipt'}</button></div>{/if}
+{#if invoicePermissionRetry}<div class="pos-message warning"><strong>WhatsApp invoice permission needs confirmation.</strong> Billing is already recorded. <button type="button" disabled={invoicePermissionRetryBusy||connectivityState!=='online'} onclick={()=>void retryInvoicePermission()}>{invoicePermissionRetryBusy?'Checking…':'Retry permission only'}</button></div>{/if}
+{#if invoicePermissionNotice}<div class="pos-message success" role="status">{invoicePermissionNotice}</div>{/if}
 {#if error}<div class="pos-message error">{error}</div>{/if}
 {#if offlineQueueError}<div class="pos-message error">{offlineQueueError}</div>{/if}
 {#if pendingOfflineOrders.length > 0}<div class="pos-message offline-prepared-note"><strong>Offline order queue · {pendingOfflineOrders.length} waiting</strong>{#each pendingOfflineOrders as order (order.id)}<div>{order.channel.toUpperCase()} · {new Date(order.createdAt).toLocaleString('en-IN')} · {order.status === 'blocked' ? 'Needs review: ' + order.lastError : order.status === 'syncing' ? 'Syncing…' : 'Waiting to sync'}</div>{/each}</div>{/if}
@@ -3183,6 +3214,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       </div>
       {#if error}<div class="pos-message error checkout-error">{error}</div>{/if}
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error">{invoiceEditError}</div>{/if}
+      {#if !editingExistingInvoice&&!walkInSale&&!paymentIsUnpaid&&connectivityState==='online'&&selectedSaleDate===today&&['store','exhibition'].includes(channel)&&/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile))}
+        {#key channel+':'+selectedCustomerId+':'+normalizeIndianMobile(customerMobile)}
+          <InvoiceConsentAtCheckout customerId={selectedCustomerId||null} read={readInvoicePermission} onChange={value=>invoiceConsentChoice=value}/>
+        {/key}
+      {/if}
       <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock atomically. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
         {#if connectivityState === 'offline' && !editingExistingInvoice}
