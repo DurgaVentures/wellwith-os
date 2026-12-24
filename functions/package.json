@@ -15,7 +15,8 @@
     "test:attendance:emulator": "node test/recordStaffAttendance.emulator.mjs",
     "test:hr:emulator": "node test/manageHrRecords.emulator.mjs",
     "test:payroll:emulator": "node test/managePayrollRecords.emulator.mjs",
-    "test:inventory-transactions:emulator": "node test/manageInventoryTransactions.emulator.mjs"
+    "test:inventory-transactions:emulator": "node test/manageInventoryTransactions.emulator.mjs",
+    "test:crm-duplicate:emulator": "node --test test/recordCrmDuplicateReview.emulator.mjs"
   },
   "dependencies": {
     "firebase-admin": "^13.6.0",

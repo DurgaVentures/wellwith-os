@@ -1,0 +1,16 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore} from 'firebase-admin/firestore';
+assert.match(process.env.FIRESTORE_EMULATOR_HOST??'',/^(127\.0\.0\.1|localhost):\d+$/);
+const {recordCrmDuplicateReview}=await import('../lib/crm/recordCrmDuplicateReview.js');
+initializeApp({projectId:'demo-duplicate-review-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+for(const [uid,role] of [['manager','manager'],['marketing','marketing'],['telecaller','telecaller']])await db.doc('users/'+uid).set({role,status:'active',displayName:'Synthetic '+uid});
+const a={name:'Synthetic A',leadNo:'LD-000001',mobile:'0000000001',stage:'new',assignedToUid:'telecaller'},b={name:'Synthetic B',leadNo:'LD-000002',mobile:'0000000002',alternateMobile:'+91 0000000001',stage:'contacted'};
+await db.doc('leads/a').set(a);await db.doc('leads/b').set(b);
+const input=(extra={})=>({requestId:randomUUID(),key:'mobile:0000000001',matchType:'mobile',signal:'0000000001',decision:'separate',reason:'Synthetic reviewed separate customer records',leads:[{id:'a',name:a.name,leadNo:a.leadNo},{id:'b',name:b.name,leadNo:b.leadNo}],...extra});
+const run=(d,uid='manager')=>recordCrmDuplicateReview.run({data:d,auth:uid?{uid}:undefined});
+test('role, mismatch, stale names and duplicate groups denied with no partial note',async()=>{await assert.rejects(run(input(),''),{code:'unauthenticated'});await assert.rejects(run(input(),'telecaller'),{code:'permission-denied'});await assert.rejects(run(input({signal:'0000000003',key:'mobile:0000000003'})),{code:'failed-precondition'});await assert.rejects(run(input({leads:[input().leads[0],{...input().leads[1],name:'Stale'}]})),{code:'failed-precondition'});await assert.rejects(run(input({leads:[input().leads[0],input().leads[0]]})),{code:'invalid-argument'});assert.equal((await db.doc('leads/a').collection('internalNotes').get()).size,0);});
+test('exact same review concurrent retries write identical one note per lead, no record mutations',async()=>{const d=input(),rs=await Promise.all([run(d,'marketing'),run(d,'marketing')]);assert.equal(rs.filter(x=>!x.replayed).length,1);const x=await db.doc('leads/a').collection('internalNotes').get(),y=await db.doc('leads/b').collection('internalNotes').get();assert.equal(x.size,1);assert.equal(y.size,1);assert.equal(x.docs[0].data().text,y.docs[0].data().text);assert.match(x.docs[0].data().text,/^\[CRM DUPLICATE REVIEW\]\nDecision: Reviewed: separate customers/);assert.deepEqual((await db.doc('leads/a').get()).data(),a);assert.deepEqual((await db.doc('leads/b').get()).data(),b);await assert.rejects(run({...d,reason:'Different decision reason'},'marketing'),{code:'already-exists'});});
