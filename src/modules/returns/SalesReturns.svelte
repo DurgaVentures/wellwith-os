@@ -1,8 +1,9 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, limit, orderBy, query, runTransaction, serverTimestamp, where, type DocumentReference } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
 
   type SaleLine = { productId?:string; productName?:string; sku?:string; hsn?:string; unit?:string; quantity?:number; unitPrice?:number; lineTotal?:number; gstRate?:number };
   type Sale = { id:string; invoiceNo:string; customerId:string; customerName:string; customerMobile:string; customerGstin:string; customerStateCode:string; channel:string; status:string; paymentMode:string; total:number; paidAmount:number; balanceDue:number; items:SaleLine[]; saleDate:string };
@@ -77,7 +78,7 @@
       batches=batchSnap.docs.map(d=>{const v=d.data();return{id:d.id,productId:String(v.productId??''),batchNo:String(v.batchNo??''),remainingQty:Number(v.remainingQty??0),expiryDate:String(v.expiryDate??''),status:String(v.status??'active'),unitCost:Number(v.unitCost??0)};});
       priorReturns=returnSnap.docs.map(d=>{const v=d.data();return{id:d.id,returnNo:String(v.returnNo??d.id),creditNoteNo:String(v.creditNoteNo??''),saleId:String(v.saleId??''),invoiceNo:String(v.invoiceNo??''),customerId:String(v.customerId??''),customerName:String(v.customerName??''),sourceMovementId:String(v.sourceMovementId??''),batchId:String(v.batchId??''),batchNo:String(v.batchNo??''),productId:String(v.productId??''),productName:String(v.productName??''),sku:String(v.sku??''),quantity:Number(v.quantity??0),totalAmount:Number(v.totalAmount??0),returnDate:String(v.returnDate??''),restockStatus:String(v.restockStatus??'quarantine')};});
       if(selectedSaleId&&!sales.some(s=>s.id===selectedSaleId)){selectedSaleId='';movements=[];}
-      if(selectedSaleId)await loadMovements(selectedSaleId);
+      if(selectedSaleId)await loadMovements(selectedSaleId);if(auth?.currentUser)restorePendingReturn(auth.currentUser.uid);
     }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load sales returns.';}
     finally{loading=false;}
   }
@@ -89,116 +90,57 @@
     movements=snap.docs.map(d=>{const v=d.data();return{id:d.id,type:String(v.type??''),referenceNo:String(v.referenceNo??''),sourceId:String(v.sourceId??''),batchId:String(v.batchId??''),batchNo:String(v.batchNo??''),productId:String(v.productId??''),productName:String(v.productName??''),sku:String(v.sku??''),quantity:Number(v.quantity??0)};});
     selectedMovementId='';
   }
-  async function chooseSale(id:string){selectedSaleId=id;selectedMovementId='';error='';notice='';await loadMovements(id);}
-  function openAllocation(id:string){selectedMovementId=id;draft={quantity:1,returnDate:today,reason:'Customer changed mind',disposition:canRestock?'restock':'quarantine',note:''};error='';notice='';}
-  function closeForm(){selectedMovementId='';}
+  async function chooseSale(id:string){if(pendingReturn||saving)return;selectedSaleId=id;selectedMovementId='';error='';notice='';await loadMovements(id);}
+  function openAllocation(id:string){if(pendingReturn||saving)return;selectedMovementId=id;draft={quantity:1,returnDate:today,reason:'Customer changed mind',disposition:canRestock?'restock':'quarantine',note:''};error='';notice='';}
+  function closeForm(){if(pendingReturn||saving)return;selectedMovementId='';}
 
+  type ReturnRequest={requestId:string;saleId:string;sourceMovementId:string;quantity:number;returnDate:string;reason:string;disposition:string;note:string;unitPrice:number;gstRate:number};
+  type PendingReturn={uid:string;payload:ReturnRequest};
+  let pendingReturn=$state<PendingReturn|null>(null);
+  let returnRecoveryBlocked=$state(false);
+  const returnKey=(uid:string)=>'wellwith.salesReturn.pending.v1.'+uid;
+  function restorePendingReturn(uid:string){
+    if(pendingReturn?.uid===uid)return;pendingReturn=null;returnRecoveryBlocked=false;
+    try{const raw=sessionStorage.getItem(returnKey(uid));if(!raw)return;const p=JSON.parse(raw);
+      if(p?.uid!==uid||!p.payload||!/^([a-f0-9]{8})(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(p.payload.requestId??'')||
+        typeof p.payload.saleId!=='string'||typeof p.payload.sourceMovementId!=='string'||!Number.isSafeInteger(p.payload.quantity)||p.payload.quantity<=0)throw Error('Invalid recovered return');
+      pendingReturn=p;error='Recovered an unconfirmed return. Retry the existing request to establish its outcome.';
+    }catch{returnRecoveryBlocked=true;error='Return recovery storage unavailable. New returns are blocked until review.';}
+  }
+  function persistReturn(p:PendingReturn){try{const k=returnKey(p.uid),v=JSON.stringify(p),old=sessionStorage.getItem(k);if(old&&old!==v)throw Error('Another return awaits confirmation.');sessionStorage.setItem(k,v);if(sessionStorage.getItem(k)!==v)throw Error('Cannot verify retry.');return true;}catch{returnRecoveryBlocked=true;error='Could not preserve a safe retry. Nothing was sent.';return false;}}
+  function clearReturn(p:PendingReturn){try{const k=returnKey(p.uid),raw=sessionStorage.getItem(k);if(raw&&JSON.parse(raw)?.payload?.requestId===p.payload.requestId)sessionStorage.removeItem(k);}catch{returnRecoveryBlocked=true;}}
   async function confirmReturn(){
+    if(saving||returnRecoveryBlocked)return;if(pendingReturn){await submitPendingReturn();return;}
     error='';notice='';
-    if(!db||!auth?.currentUser||!authorized||!selectedSale||!selectedAllocation){error='Select a sale line with its original batch allocation.';return;}
-    const allocation=selectedAllocation;
-    const batch=allocation.batch;
-    if(!batch){error='The original inventory batch for this sale allocation could not be found.';return;}
-    const qty=Number(draft.quantity);
-    if(!Number.isInteger(qty)||qty<=0){error='Return quantity must be a whole number greater than zero.';return;}
-    if(qty>allocation.returnableQty){error=`Only ${allocation.returnableQty} units from this original batch allocation remain eligible for return.`;return;}
-    if(!draft.returnDate){error='Return date is required.';return;}
+    if(!functions||!auth?.currentUser||!authorized||!selectedSale||!selectedAllocation){error='Select a sale line with its original batch allocation.';return;}
+    const allocation=selectedAllocation,batch=allocation.batch,qty=Number(draft.quantity);
+    if(!batch||!Number.isSafeInteger(qty)||qty<=0||qty>allocation.returnableQty||!draft.returnDate){error='Select valid original batch, return date and returnable whole quantity.';return;}
     if(grossAmount<=0||grossAmount>Number(selectedLine?.lineTotal??(Number(selectedLine?.quantity??0)*unitPrice))){error='Return value is invalid.';return;}
-    let disposition=draft.disposition;
-    if(!canRestock)disposition='quarantine';
-    if(batch.expiryDate&&batch.expiryDate<today)disposition='quarantine';
+    const disposition=(!canRestock||(batch.expiryDate&&batch.expiryDate<today))?'quarantine':draft.disposition;
     if(disposition==='restock'&&batch.status==='expired'){error='Expired batch cannot be returned to saleable inventory. Use quarantine.';return;}
-    saving=true;
+    const p:PendingReturn={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),saleId:selectedSale.id,sourceMovementId:allocation.movement.id,quantity:qty,returnDate:draft.returnDate,reason:draft.reason,disposition,note:draft.note.trim(),unitPrice,gstRate}};if(!persistReturn(p))return;pendingReturn=p;
+    await submitPendingReturn();
+  }
+  async function submitPendingReturn(){
+    if(saving||!pendingReturn)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingReturn.uid||!authorized){error='Sign in using the account that started this return.';return;}
+    const p=$state.snapshot(pendingReturn);saving=true;error='';notice='';
     try{
-      const uid=auth!.currentUser!.uid;
-      const saleRef=doc(db!,'sales',selectedSale.id);
-      const batchRef=doc(db!,'inventoryBatches',batch.id);
-      const sourceMovementRef=doc(db!,'inventoryMovements',allocation.movement.id);
-      const priorRefs=priorReturns.filter(r=>r.saleId===selectedSale.id&&r.sourceMovementId===allocation.movement.id).map(r=>doc(db!,'salesReturns',r.id));
-      const returnRef=doc(collection(db!,'salesReturns'));
-      const progressRef=doc(db!,'salesReturnProgress',allocation.movement.id);
-      const creditRef=doc(collection(db!,'customerCreditNotes'));
-      const movementRef=doc(collection(db!,'inventoryMovements'));
-      const returnNo=`SR-${today.replace(/-/g,'')}-${returnRef.id.slice(0,6).toUpperCase()}`;
-      const creditNoteNo=`CN-${today.replace(/-/g,'')}-${creditRef.id.slice(0,6).toUpperCase()}`;
-      // Query legacy return rows before the transaction: Firestore transaction
-      // get() accepts document references only. New returns also maintain a
-      // per-product aggregate on the sale document, which is transaction-safe.
-      const legacyReturnsSnap=await getDocs(query(collection(db!,'salesReturns'),where('saleId','==',selectedSale.id)));
-      const legacyByProduct:Record<string,number>={};
-      for(const returnDoc of legacyReturnsSnap.docs){const d=returnDoc.data();const key=String(d.productId??'');legacyByProduct[key]=(legacyByProduct[key]??0)+Number(d.totalAmount??0);}
-      await runTransaction(db!,async tx=>{
-        const refs=[saleRef,batchRef,sourceMovementRef,progressRef,...priorRefs];
-        const snapshots=await Promise.all(refs.map(ref=>tx.get(ref)));
-        const saleSnap=snapshots[0];const batchSnap=snapshots[1];const sourceSnap=snapshots[2];const progressSnap=snapshots[3];
-        if(!saleSnap.exists()||!batchSnap.exists()||!sourceSnap.exists())throw new Error('Original sale, batch or stock movement no longer exists. Refresh and retry.');
-        const sale=saleSnap.data();const b=batchSnap.data();const source=sourceSnap.data();
-        if(String(sale.invoiceNo??'')!==selectedSale.invoiceNo||String(sale.status??'').toLowerCase()!=='completed')throw new Error('Only the original completed invoice can be returned.');
-        if(String(source.type??'')!=='sales_out'||String(source.referenceNo??'')!==selectedSale.invoiceNo||String(source.batchId??'')!==batch.id)throw new Error('Original stock allocation could not be verified.');
-        const legacyReturned=snapshots.slice(4).reduce((n,s)=>n+(s.exists()?Number(s.data().quantity??0):0),0);
-        const alreadyReturned=progressSnap.exists()?Number(progressSnap.data().returnedQty??0):legacyReturned;
-        const originalQty=Number(source.quantity??0);
-        if(alreadyReturned+qty>originalQty)throw new Error(`Only ${Math.max(0,originalQty-alreadyReturned)} units remain returnable from this batch allocation.`);
-        if(String(b.productId??'')!==String(source.productId??''))throw new Error('Selected inventory batch does not match the original sale item.');
-        const nowQty=Number(b.remainingQty??0);
-        if(disposition==='restock'&&b.expiryDate&&String(b.expiryDate)<today)throw new Error('This batch is now expired. It cannot be restocked for sale.');
-        const productId=String(source.productId??'');
-        const originalProductValue=Math.round(sale.items
-          .filter((item:SaleLine)=>String(item.productId??'')===productId)
-          .reduce((sum:number,item:SaleLine)=>sum+Number(item.lineTotal??(Number(item.quantity??0)*Number(item.unitPrice??0))),0)*100)/100;
-        const creditedMap=(sale.creditNoteByProduct&&typeof sale.creditNoteByProduct==='object')?sale.creditNoteByProduct as Record<string,number>:legacyByProduct;
-        const previouslyCreditedProduct=Math.round(Number(creditedMap[productId]??0)*100)/100;
-        if(originalProductValue<=0||previouslyCreditedProduct+grossAmount>originalProductValue+0.01)
-          throw new Error(`Credit note would exceed the original value for ${String(source.productName??'this product')}. Remaining creditable value: ${fmt(Math.max(0,originalProductValue-previouslyCreditedProduct))}.`);
-        const total=Number(sale.total??0);const priorCredit=Number(sale.creditNoteAmount??0);const paid=Number.isFinite(sale.paidAmount)?Number(sale.paidAmount):(String(sale.paymentMode??'').toLowerCase()==='credit'?0:total);
-        const newCredit=Math.round((priorCredit+grossAmount)*100)/100;
-        if(newCredit>total+0.01)throw new Error('Total credit notes cannot exceed the original invoice value.');
-        const revisedNetTotal=Math.max(0,Math.round((total-newCredit)*100)/100);
-        const revisedDue=Math.max(0,Math.round((revisedNetTotal-paid)*100)/100);
-        const customerCredit=Math.max(0,Math.round((paid-revisedNetTotal)*100)/100);
-        const paymentStatus=revisedDue<=0.009?'paid':paid>0?'partial':'unpaid';
-        const notePayload={creditNoteNo,returnNo,saleReturnId:returnRef.id,saleId:selectedSale.id,invoiceNo:selectedSale.invoiceNo,customerId:String(sale.customerId??''),customerName:String(sale.customerName??''),customerMobile:String(sale.customerMobile??''),productId:allocation.movement.productId,productName:allocation.movement.productName,sku:allocation.movement.sku,hsn:String(selectedLine?.hsn??''),batchId:batch.id,batchNo:String(b.batchNo??''),sourceMovementId:allocation.movement.id,quantity:qty,unit:String(selectedLine?.unit??'pcs'),unitPrice,gstRate,taxableAmount,taxAmount,totalAmount:grossAmount,taxType:String(sale.customerStateCode??'29')==='29'?'intra':'inter',reason:draft.reason,disposition,returnDate:draft.returnDate,note:draft.note.trim(),createdAt:serverTimestamp(),createdBy:uid};
-        const returnPayload={...notePayload,returnNo,creditNoteId:creditRef.id,creditNoteNo,restockStatus:disposition==='restock'?'restocked':'quarantined',inventoryMovementId:movementRef.id,progressId:allocation.movement.id};
-        if(disposition==='restock')tx.update(batchRef,{remainingQty:nowQty+qty,status:'active',lastSalesReturnId:returnRef.id,lastMovementId:movementRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
-        if(disposition==='restock')tx.set(doc(db!,'posStockBatches',batchRef.id),{productId:String(b.productId??''),productName:String(b.productName??''),sku:String(b.sku??''),batchNo:String(b.batchNo??''),expiryDate:String(b.expiryDate??''),receivedDate:String(b.receivedDate??''),remainingQty:nowQty+qty,status:'active',lastMovementId:movementRef.id,updatedAt:serverTimestamp()},{merge:true});
-        if(progressSnap.exists()) {
-          // Preserve immutable creation metadata on subsequent partial returns.
-          tx.update(progressRef,{
-            returnedQty:alreadyReturned+qty,
-            lastReturnId:returnRef.id,
-            lastReturnQty:qty,
-            updatedAt:serverTimestamp(),
-            updatedBy:uid
-          });
-        } else {
-          tx.set(progressRef,{
-            saleId:selectedSale.id,
-            invoiceNo:selectedSale.invoiceNo,
-            originalMovementId:allocation.movement.id,
-            sourceQuantity:originalQty,
-            batchId:batch.id,
-            productId:allocation.movement.productId,
-            returnedQty:alreadyReturned+qty,
-            lastReturnId:returnRef.id,
-            lastReturnQty:qty,
-            createdAt:serverTimestamp(),
-            createdBy:uid,
-            updatedAt:serverTimestamp(),
-            updatedBy:uid
-          });
-        }
-        tx.update(saleRef,{creditNoteByProduct:{...creditedMap,[productId]:Math.round((previouslyCreditedProduct+grossAmount)*100)/100},creditNoteAmount:newCredit,balanceDue:revisedDue,netBalanceDue:revisedDue,customerCreditBalance:customerCredit,paymentStatus,lastCreditNoteId:creditRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
-        tx.set(movementRef,{type:disposition==='restock'?'customer_return_in':'customer_return_quarantine',batchId:batch.id,batchNo:String(b.batchNo??''),productId:allocation.movement.productId,productName:allocation.movement.productName,sku:allocation.movement.sku,quantity:qty,availableStockEffect:disposition==='restock',referenceNo:creditNoteNo,originalInvoiceNo:selectedSale.invoiceNo,saleReturnId:returnRef.id,creditNoteId:creditRef.id,sourceType:'sales_return',sourceId:returnRef.id,sourceDocumentNo:returnNo,movementDate:draft.returnDate,note:`Customer return · ${draft.reason}${draft.note.trim()?` · ${draft.note.trim()}`:''}`,createdAt:serverTimestamp(),createdBy:uid});
-        tx.set(creditRef,returnPayload);
-        tx.set(returnRef,returnPayload);
-      });
-      notice=`Sales return ${returnNo} and credit note ${creditNoteNo} recorded. ${qty} units ${disposition==='restock'?'returned to available stock':'placed in quarantine'}.`;
-      selectedMovementId='';await load();if(selectedSaleId)await loadMovements(selectedSaleId);
-    }catch(e){error=e instanceof Error?e.message:'Unable to record sales return.';}
-    finally{saving=false;}
+      const submit=httpsCallable<ReturnRequest,{saved:boolean;returnNo:string;creditNoteNo:string;quantity:number;disposition:string}>(functions,'createSalesReturn');
+      const r=(await submit(p.payload)).data;
+      if(!r?.saved)throw new Error('Return confirmation unavailable.');
+      clearReturn(p);if(auth?.currentUser?.uid!==p.uid||pendingReturn?.payload.requestId!==p.payload.requestId)return;pendingReturn=null;selectedMovementId='';await load();
+      notice=`Sales return ${r.returnNo} and credit note ${r.creditNoteNo} recorded. ${r.quantity} units ${r.disposition==='restock'?'returned to available stock':'placed in quarantine'}.`;
+    }catch(e){
+      if(auth?.currentUser?.uid!==p.uid||pendingReturn?.payload.requestId!==p.payload.requestId)return;
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/resource-exhausted'].includes(code??'')){
+        clearReturn(p);pendingReturn=null;error=e instanceof Error?e.message:'Sales return not confirmed. Review original sale and return history.';
+      }else{error='Sales return outcome not confirmed. Do not issue another credit note. Retry the same request; this tab retains the attempt across refresh.';}
+    }finally{saving=false;}
   }
 
-  if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+  if(auth)observeComponentAuth(auth,()=>{if(pendingReturn&&auth?.currentUser?.uid!==pendingReturn.uid)pendingReturn=null;void load();});else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 
 <svelte:head><title>Sales Returns & Credit Notes · WELLWITH OS</title></svelte:head>
@@ -209,11 +151,13 @@
       <h1>Sales Returns <span>& Credit Notes</span></h1>
       <p class="muted">Manage customer returns, stock disposition and credit adjustments in one place.</p>
     </div>
-    <button class="refresh-button" onclick={load} disabled={loading}><span class="refresh-icon">↻</span> Refresh</button>
+    <button class="refresh-button" onclick={load} disabled={loading||saving||!!pendingReturn}><span class="refresh-icon">↻</span> Refresh</button>
   </header>
 
   {#if error}<div class="message error" role="alert"><span>!</span>{error}</div>{/if}
   {#if notice}<div class="message success" role="status"><span>✓</span>{notice}</div>{/if}
+  {#if returnRecoveryBlocked}<div class="message error">New returns are blocked until recovery can be reviewed.</div>{/if}
+  {#if pendingReturn}<div class="message error">Return awaiting confirmation. <button class="primary" onclick={submitPendingReturn} disabled={saving}>Retry same return</button></div>{/if}
   {#if loading}
     <section class="panel loading-panel"><span class="loader"></span><div><b>Loading sales return workspace</b><small>Fetching invoices, batches and return history…</small></div></section>
   {:else if !authorized}
@@ -239,7 +183,7 @@
           </div>
           <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Channel</th><th>Payment</th><th class="amount-cell">Total</th><th></th></tr></thead><tbody>
             {#each pagedSales as s (s.id)}
-              <tr class:chosen-row={selectedSaleId===s.id}><td><b>{s.invoiceNo}</b></td><td>{s.saleDate||'—'}</td><td><b>{s.customerName||'Walk-in customer'}</b><small>{s.customerMobile||'No mobile'}</small></td><td><span class="soft-tag">{s.channel.toUpperCase()}</span></td><td>{s.paymentMode||'—'}</td><td class="amount-cell">{fmt(s.total)}</td><td><button class="text-action" onclick={()=>chooseSale(s.id)}>{selectedSaleId===s.id?'Selected':'Select invoice'}</button></td></tr>
+              <tr class:chosen-row={selectedSaleId===s.id}><td><b>{s.invoiceNo}</b></td><td>{s.saleDate||'—'}</td><td><b>{s.customerName||'Walk-in customer'}</b><small>{s.customerMobile||'No mobile'}</small></td><td><span class="soft-tag">{s.channel.toUpperCase()}</span></td><td>{s.paymentMode||'—'}</td><td class="amount-cell">{fmt(s.total)}</td><td><button class="text-action" onclick={()=>chooseSale(s.id)} disabled={saving||!!pendingReturn}>{selectedSaleId===s.id?'Selected':'Select invoice'}</button></td></tr>
             {/each}
             {#if filteredSales.length===0}<tr><td colspan="7" class="empty-cell">No completed invoices match your search.</td></tr>{/if}
           </tbody></table></div>
@@ -305,7 +249,7 @@
               <div><span>Taxable value</span><b>{fmt(taxableAmount)}</b></div><div><span>GST · {gstRate}%</span><b>{fmt(taxAmount)}</b></div><div class="credit-grand"><span>Credit note total</span><b>{fmt(grossAmount)}</b></div>
             </div>
             <p class="hint">The return is limited to the original invoice and batch, less previous returns. Resalable goods increase stock in the original batch; quarantined goods remain unavailable for sale. A credit note adjusts the invoice balance but does not itself issue a cash or UPI refund.</p>
-            <div class="actions"><button class="secondary" onclick={closeForm}>Cancel</button><button class="primary" onclick={confirmReturn} disabled={saving}>{saving?'Recording…':'Confirm return & issue credit note'}</button></div>
+            <div class="actions"><button class="secondary" onclick={closeForm} disabled={saving||!!pendingReturn}>Cancel</button><button class="primary" onclick={confirmReturn} disabled={saving||!!pendingReturn||returnRecoveryBlocked}>{saving?'Recording…':'Confirm return & issue credit note'}</button></div>
           </div>
         {/if}
       </section>
