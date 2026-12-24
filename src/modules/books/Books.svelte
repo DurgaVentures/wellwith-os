@@ -2,7 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
 
   type AccountType = 'Asset' | 'Liability' | 'Equity' | 'Income' | 'Expense';
   type Account = { code:string; name:string; type:AccountType; normal:'debit'|'credit'; description:string };
@@ -528,27 +529,40 @@
   function exportTrial(){downloadCsv(`wellwith-trial-balance-${today()}.csv`,[['Code','Account','Type','Debit balance','Credit balance'],...asOfAccountTotals.map(a=>[a.code,a.name,a.type,a.debitBalance,a.creditBalance]),['TOTAL','','',tbDebit,tbCredit]]);}
   function exportLedger(){const a=accountByCode.get(selectedAccount);downloadCsv(`wellwith-ledger-${selectedAccount}-${today()}.csv`,[['Date','Entry No','Reference','Description','Debit','Credit'],...selectedAccountEntries.map(({entry,line})=>[entry.date,entry.entryNo,entry.reference,entry.description,line.debit,line.credit])]);}
   function exportCashBank(){downloadCsv(`wellwith-cash-bank-book-${today()}.csv`,[['Date','Entry No','Account','Description','Debit','Credit','Running balance'],...cashBankRows.map(r=>[r.entry.date,r.entry.entryNo,r.line.accountName,r.entry.description,r.line.debit,r.line.credit,r.balance])]);}
-  function openJournal(){journalDate=today();journalReference='';journalDescription='';draftLines=[{accountCode:'1000',debit:'',credit:'',memo:''},{accountCode:'3000',debit:'',credit:'',memo:''}];error='';notice='';showJournalForm=true;}
+  function openJournal(){if(pendingJournal||saving)return;journalDate=today();journalReference='';journalDescription='';draftLines=[{accountCode:'1000',debit:'',credit:'',memo:''},{accountCode:'3000',debit:'',credit:'',memo:''}];error='';notice='';showJournalForm=true;}
   function addJournalLine(){draftLines=[...draftLines,{accountCode:'1000',debit:'',credit:'',memo:''}];}
   function removeJournalLine(i:number){if(draftLines.length>2)draftLines=draftLines.filter((_,idx)=>idx!==i);}
+  type JournalRequest={requestId:string;entryDate:string;reference:string;description:string;lines:{accountCode:string;debit:number;credit:number;memo:string}[]};
+  let pendingJournal=$state<{uid:string;payload:JournalRequest}|null>(null);
   async function saveJournal(){
+    if(saving)return;
+    if(pendingJournal){await submitPendingJournal();return;}
     error='';notice='';
-    if(!db||!auth?.currentUser||!authorized){error='An active account with Accounts, Owner or Super Admin access is required.';return;}
+    if(!functions||!auth?.currentUser||!authorized){error='An active account with Accounts, Owner or Super Admin access is required.';return;}
     if(!journalDescription.trim()){error='Enter a journal narration.';return;}
-    const lines:JournalLine[]=draftLines.map(l=>makeLine(l.accountCode,num(l.debit),num(l.credit),l.memo.trim()));
-    const clean=roundLines(lines); const debit=round(clean.reduce((s,l)=>s+l.debit,0)); const credit=round(clean.reduce((s,l)=>s+l.credit,0));
-    if(clean.length<2){error='A journal requires at least two non-zero lines.';return;}
-    if(clean.some(l=>l.debit>0&&l.credit>0)){error='A journal line cannot contain both debit and credit.';return;}
-    if(Math.abs(debit-credit)>0.009){error=`Journal is not balanced. Debit ${money(debit)}; credit ${money(credit)}.`;return;}
-    if(draftLines.some(l=>!accountByCode.has(l.accountCode))){error='Select a valid account for every line.';return;}
-    saving=true;
+    const lines=draftLines.map(l=>({accountCode:l.accountCode,debit:Number(l.debit||0),credit:Number(l.credit||0),memo:l.memo.trim()}));
+    if(lines.some(l=>!accountByCode.has(l.accountCode)||[l.debit,l.credit].some(n=>!Number.isFinite(n)||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)||l.debit>0&&l.credit>0)){error='Select a valid account and nonnegative whole-paise debit or credit on each line.';return;}
+    const clean=lines.filter(l=>l.debit>0||l.credit>0),dr=clean.reduce((n,l)=>n+Math.round(l.debit*100),0),cr=clean.reduce((n,l)=>n+Math.round(l.credit*100),0);
+    if(clean.length<2||dr<=0||dr!==cr){error='Journal must contain at least two non-zero lines with equal positive debits and credits.';return;}
+    pendingJournal={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),entryDate:journalDate,reference:journalReference.trim(),description:journalDescription.trim(),lines:clean}};
+    await submitPendingJournal();
+  }
+  async function submitPendingJournal(){
+    if(saving||!pendingJournal)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingJournal.uid||!authorized){error='Sign in using the account that started this journal.';return;}
+    saving=true;error='';notice='';
     try{
-      const ref=doc(collection(db,'journalEntries'));
-      const entryNo=`JV-${journalDate.replace(/-/g,'')}-${ref.id.slice(0,5).toUpperCase()}`;
-      await setDoc(ref,{entryNo,entryDate:journalDate,reference:journalReference.trim(),description:journalDescription.trim(),source:'manual',lines:clean,totalDebit:debit,totalCredit:credit,status:'posted',createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
-      showJournalForm=false;notice=`Journal ${entryNo} posted.`;await load();tab='journal';
-    }catch(e){error=e instanceof Error?e.message:'Unable to post journal.';}
-    finally{saving=false;}
+      const submit=httpsCallable<JournalRequest,{saved:boolean;entryNo:string}>(functions,'recordJournalEntry');
+      const result=(await submit($state.snapshot(pendingJournal.payload))).data;
+      if(!result?.saved)throw new Error('Journal confirmation unavailable.');
+      pendingJournal=null;showJournalForm=false;await load();tab='journal';
+      notice=`Journal ${result.entryNo} posted.`;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingJournal=null;error=e instanceof Error?e.message:'Journal was not posted. Review the register before retrying.';
+      }else{error='Journal outcome not confirmed. Do not post a second journal. Retry the same request without leaving this page.';}
+    }finally{saving=false;}
   }
   async function load(){
     loading=true;error='';canManageCashShifts=false;
@@ -572,7 +586,7 @@
     }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load accounting books.';}
     finally{loading=false;}
   }
-  if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+  if(auth)observeComponentAuth(auth,()=>{if(pendingJournal&&auth?.currentUser?.uid!==pendingJournal.uid){pendingJournal=null;showJournalForm=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
   import './Books.css';
 </script>
 <svelte:head><title>Books & Accounts · WELLWITH OS</title></svelte:head>
@@ -753,15 +767,17 @@
 {/if}
 
 {#if showJournalForm}
-<div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)showJournalForm=false;}}>
+<div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget&&!pendingJournal&&!saving)showJournalForm=false;}}>
   <dialog class="journal-modal" open aria-label="Create manual journal">
-    <div class="panel-title"><div><p class="eyebrow">MANUAL VOUCHER</p><h2>New Journal Entry</h2><p>Enter at least two lines. Total debits must equal total credits.</p></div><button class="text-button" onclick={()=>showJournalForm=false}>Close</button></div>
+    <div class="panel-title"><div><p class="eyebrow">MANUAL VOUCHER</p><h2>New Journal Entry</h2><p>Enter at least two lines. Total debits must equal total credits.</p></div><button class="text-button" disabled={!!pendingJournal||saving} onclick={()=>showJournalForm=false}>Close</button></div>
+    {#if pendingJournal}<p>Journal awaiting confirmation. Retry the same request without leaving this page.</p><button class="primary" onclick={submitPendingJournal} disabled={saving}>{saving?'Posting…':'Retry same journal'}</button>{:else}
     {#if error}<div class="message error">{error}</div>{/if}
     <div class="journal-meta"><label>Date<input type="date" bind:value={journalDate}/></label><label>Reference<input bind:value={journalReference} placeholder="Optional ref / voucher no."/></label><label class="wide">Narration *<input bind:value={journalDescription} placeholder="Reason for this journal entry"/></label></div>
     <div class="manual-lines"><div class="manual-head"><span>Account</span><span>Debit (₹)</span><span>Credit (₹)</span><span>Memo</span><span></span></div>{#each draftLines as line,i}<div class="manual-row"><select bind:value={line.accountCode}>{#each accounts as a}<option value={a.code}>{a.code} · {a.name}</option>{/each}</select><input type="number" min="0" step="0.01" bind:value={line.debit} placeholder="0.00"/><input type="number" min="0" step="0.01" bind:value={line.credit} placeholder="0.00"/><input bind:value={line.memo} placeholder="Optional"/><button class="remove" onclick={()=>removeJournalLine(i)} disabled={draftLines.length<=2}>×</button></div>{/each}</div>
     <button class="text-button" onclick={addJournalLine}>＋ Add line</button>
     <div class="manual-totals"><span>Debits <b>{money(manualDebit)}</b></span><span>Credits <b>{money(manualCredit)}</b></span><strong class:balanced={Math.abs(manualDebit-manualCredit)<0.01} class:unbalanced={Math.abs(manualDebit-manualCredit)>=0.01}>{Math.abs(manualDebit-manualCredit)<0.01?'Balanced':'Difference '+money(Math.abs(manualDebit-manualCredit))}</strong></div>
     <div class="modal-actions"><button class="secondary" onclick={()=>showJournalForm=false}>Cancel</button><button class="primary" onclick={saveJournal} disabled={saving||Math.abs(manualDebit-manualCredit)>=0.01||manualDebit<=0}>{saving?'Posting…':'Post journal'}</button></div>
+    {/if}
   </dialog>
 </div>
 {/if}
