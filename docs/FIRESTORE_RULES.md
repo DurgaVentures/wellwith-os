@@ -190,3 +190,17 @@ new exact read/denial cases and unchanged legacy announcement deletion.
 Generated artifact **86,655 bytes**, 34,991 bytes below the last verified
 production artifact of 121,646 bytes (28.76% prospective source reduction).
 The draft is held solely for owner review; no production release.
+
+After the verified Books backend #428 and UI #429 deployments, the standalone
+handover baseline initialization now uses initializeCashHandoverBaseline.
+Repository-wide caller audit found the existing Books review transaction also
+updates the closed drawer pointer, so that permission cannot be removed
+wholesale. The closed-to-closed direct pointer update is limited to an atomic
+pending_review-to-reviewed transition of the referenced shift by the same
+authorized reviewing user. Standalone baseline initialization and pointer
+overwrite are denied; the existing close and atomic finance review paths pass.
+Targeted 3/3 and full isolated 236/236 emulator tests passed; generated artifact
+check passed. The new review-only artifact is 87,016 bytes (361 bytes larger
+than the prior review draft for the narrower authorization, still 34,630 bytes
+or 28.47% below the verified live 121,646-byte artifact). This is source size,
+not compiled size. No production rules merge or release has occurred.

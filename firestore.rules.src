@@ -2550,7 +2550,11 @@ service cloud.firestore {
               && resource.data.status == 'closed'
               && resource.data.activeShiftId == null
               && request.resource.data.lastClosedShiftId is string
-              && getChangedKeys().hasOnly(['lastClosedShiftId', 'updatedAt', 'updatedBy'])));
+              && getChangedKeys().hasOnly(['lastClosedShiftId', 'updatedAt', 'updatedBy'])
+              && request.resource.data.lastClosedShiftId != 'active-control'
+              && get(/databases/$(database)/documents/cashierShifts/$(request.resource.data.lastClosedShiftId)).data.status == 'pending_review'
+              && afterDocCashierShifts(request.resource.data.lastClosedShiftId).status == 'reviewed'
+              && afterDocCashierShifts(request.resource.data.lastClosedShiftId).reviewedBy == request.auth.uid));
       }
 
       allow get: if (shiftId == 'active-control' && isAllActiveStaff())
