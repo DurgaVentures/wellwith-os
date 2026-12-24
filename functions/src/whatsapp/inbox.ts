@@ -1,3 +1,4 @@
+import { prepareReply } from './templateReply.js';
 import { createHash } from 'node:crypto';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
@@ -375,7 +376,9 @@ async function readApprovedTemplateSnapshot(name: string, language: string, toke
   if ([header,body,footer,...buttonLabels].some(text => /\{\{[^{}]+\}\}/.test(text))) {
     throw new HttpsError('failed-precondition', 'This template requires variable values. Autofill is not enabled for this template yet. No message was sent.');
   }
-  return { templateId: String(template.id), header, body, footer, buttonLabels,
+  const quickReply = components.filter((part:any)=>part?.type === 'BUTTONS').length === 1 &&
+    Array.isArray(buttons) && buttons.length === 1 && buttons[0]?.type === 'QUICK_REPLY';
+  return { quickReply, templateId: String(template.id), header, body, footer, buttonLabels,
     text: [header,body,footer].filter(Boolean).join('\n') };
 }
 
@@ -394,11 +397,12 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const phoneNumberId = PHONE_NUMBER_ID.value();
     if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
     const snapshot = await readApprovedTemplateSnapshot(name, language, token);
+    const reply = prepareReply(name, language, snapshot.templateId, snapshot.quickReply);
     let response: Response;
     try {
       response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: language } } })
+        body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: language }, ...(reply ? {components:reply.components} : {}) } })
       });
     } catch {
       // A connection failure is not proof Meta did not accept the message.
@@ -417,6 +421,7 @@ export const sendApprovedWhatsAppTemplate = onCall(
       await db.runTransaction(async tx => {
       const conversation = await tx.get(conversationRef);
       tx.create(conversationRef.collection('messages').doc(messageId), {
+        ...(reply ? {replyOrigin:reply.metadata} : {}),
         wamid, direction: 'outbound', type: 'template', content: { type: 'template', name, language, ...(snapshot.text ? { text: snapshot.text } : {}),
           templateSnapshot: { templateId: snapshot.templateId, header: snapshot.header, body: snapshot.body, footer: snapshot.footer, buttonLabels: snapshot.buttonLabels } },
         status: 'sent', phoneNumberId, waId: to, messageAt: now, createdAt: FieldValue.serverTimestamp()

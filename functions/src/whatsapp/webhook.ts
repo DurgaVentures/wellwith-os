@@ -1,3 +1,4 @@
+import { correlate, replyContext } from './templateReply.js';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { FieldValue, Timestamp, getFirestore, type DocumentReference } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
@@ -27,7 +28,7 @@ function validSignature(rawBody: Buffer, supplied: string, secret: string): bool
   return safeEqual(supplied.toLowerCase(), expected);
 }
 
-async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>): Promise<{ inserted: boolean; conversationId: string; sender: string; preview: string }> {
+async function storeIncomingMessage(account: unknown, phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>): Promise<{ inserted: boolean; conversationId: string; sender: string; preview: string }> {
   const waId = String(message.from ?? '').trim();
   const wamid = String(message.id ?? '').trim();
   if (!waId || waId.length > 64 || waId.includes('/') || !wamid || wamid.length > 512 || wamid.includes('/')) return { inserted: false, conversationId: '', sender: '', preview: '' };
@@ -48,7 +49,14 @@ async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: s
     ]);
     if (existingMessage.exists) return false;
 
+    // Only signed, first-seen messages reach here. The claim and preview are
+    // atomic with the original inbox write. No workflow or transport is invoked.
+    const context = replyContext(account,message);
+    const origin = context ? conversationRef.collection('messages').doc(digest(phoneNumberId+':'+context)) : null;
+    const preview = origin ? correlate(account,phoneNumberId,message,(await transaction.get(origin)).data()) : null;
+    if (origin && preview) transaction.update(origin,{replyClaim:messageId});
     transaction.create(messageRef, {
+      ...(preview ? {replyPreview:preview} : {}),
       wamid,
       direction: 'inbound',
       type: String(message.type ?? 'unknown'),
@@ -222,7 +230,7 @@ export const whatsappWebhook = onRequest(
           if (Array.isArray(value.messages)) {
             for (const message of value.messages) {
               const waId = String(message.from ?? '');
-              const stored = await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message);
+              const stored = await storeIncomingMessage(entry.id, phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message);
               if (stored.inserted) {
                 try { await sendWhatsAppPushNotifications(stored.conversationId, stored.sender, stored.preview); }
                 catch (pushError) { console.error('WhatsApp push notification delivery failed', pushError); }
