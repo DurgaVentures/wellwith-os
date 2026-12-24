@@ -4,7 +4,7 @@ import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {defineSecret} from 'firebase-functions/params';
 import {callableCors} from '../config/cors.js';
 import {configureInvoiceDelivery,invoiceDeliveryConfiguration} from './invoiceDeliveryConfig.js';
-import {createGraphInvoiceProvider} from './invoiceProvider.js';
+import {createGraphInvoiceProvider,listEligibleInvoiceTemplates} from './invoiceProvider.js';
 import {recordInPersonInvoicePermission} from './invoiceInPersonPermission.js';
 import {INVOICE_PERMISSION_SCOPE} from './invoiceConsentIntake.js';
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -49,6 +49,10 @@ export const manageWhatsAppInvoiceDelivery=onCall({region:'asia-south1',serviceA
   if(d.action==='recordInPersonPermission')return await recordInPersonInvoicePermission(db,uid,d.input);
   if(d.action==='configuration'){
    if(d.input!==null)throw Error('Invalid invoice configuration.');return await invoiceDeliveryConfiguration(db,uid);
+  }
+  if(d.action==='listInvoiceTemplates'){
+   if(d.input!==null)throw Error('Invalid invoice configuration.');await invoiceDeliveryConfiguration(db,uid);
+   return {templates:await listEligibleInvoiceTemplates(TOKEN.value())};
   }
   if(d.action==='configure'){
    // Verify owner before accessing existing provider secrets.

@@ -16,6 +16,24 @@ export type InvoiceProvider={
 type Fetcher=typeof fetch;
 const digits=(v:unknown):v is string=>typeof v==='string'&&/^\d{1,64}$/.test(v);
 const graph='https://graph.facebook.com/v27.0/';
+/** Read compatible approved templates; caller must verify active owner first. */
+export async function listEligibleInvoiceTemplates(token:string,fetcher:Fetcher=fetch){
+ if(!token)throw Error('Invoice provider not configured.');
+ const q=new URL(graph+WHATSAPP_BUSINESS_ACCOUNT_ID+'/message_templates');
+ q.searchParams.set('fields','id,name,language,status,category,components,parameter_format');q.searchParams.set('limit','100');
+ const r=await fetcher(q,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(25000)});
+ if(!r.ok)throw Error('Invoice template unavailable.');
+ const data=await r.json() as {data?:unknown;paging?:{next?:unknown}};
+ if(!Array.isArray(data.data)||data.paging?.next)throw Error('Invoice template catalogue incomplete.');
+ const compatible=[];
+ for(const entry of data.data){
+  if(!entry||typeof entry!=='object'||!Array.isArray(entry.components))continue;
+  const body=entry.components.find((x:unknown)=>x&&typeof x==='object'&&(x as {type?:unknown}).type==='BODY')?.text;
+  const t={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,templateId:String(entry.id??''),name:String(entry.name??''),language:String(entry.language??''),body:String(body??'')};
+  try{validateInvoiceTemplate(t,{accountId:t.accountId,complete:true,templates:data.data});compatible.push({templateId:t.templateId,name:t.name,language:t.language,body:t.body});}catch{/* incompatible or unapproved definitions are not selectable */}
+ }
+ return compatible;
+}
 /** Existing WhatsApp Cloud API only, no paid provider or public PDF URL. Tests
  * inject a synthetic fetch; production credentials are never read here. */
 export function createGraphInvoiceProvider(accessToken:string,phoneNumberId:string,fetcher:Fetcher=fetch):InvoiceProvider{
