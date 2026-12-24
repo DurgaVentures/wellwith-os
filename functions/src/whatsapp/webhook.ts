@@ -169,7 +169,7 @@ export async function storeMessageStatus(phoneNumberId: string, status: Record<s
       errors: Array.isArray(status.errors) ? status.errors.slice(0, 3) : [],
       receivedAt: FieldValue.serverTimestamp()
     });
-    if (message.exists) {
+    if (message.exists && !message.data()?.invoiceOutboxId) {
       transaction.update(messageRef, {
         status: state,
         statusAt,

@@ -23,10 +23,10 @@ test('only one active claim, exact fresh STOP recheck, stale pre-send lease can 
  assert.equal((await claimInvoiceDispatch(db,second.saleId,Timestamp.fromMillis(later.toMillis()+300000))).ok,false);
  assert.equal(await recordInvoiceSendOutcome(db,second.saleId,next.attemptId,{status:'uncertain'}),true);
  assert.equal((await claimInvoiceDispatch(db,second.saleId,Timestamp.fromMillis(later.toMillis()+600000))).ok,false);
- assert.equal(await recordInvoiceSendOutcome(db,second.saleId,next.attemptId,{status:'sent',providerMessageId:'wamid.late'}),false);
+ assert.equal(await recordInvoiceSendOutcome(db,second.saleId,next.attemptId,{status:'sent',providerMessageId:'wamid.late',recipientId:'91'+second.mobile}),false);
  const third=await prepare(3),thirdClaim=await claimInvoiceDispatch(db,third.saleId);assert.equal(thirdClaim.ok,true);
  assert.equal((await markInvoiceSending(db,third.saleId,thirdClaim.attemptId)).ok,true);
- assert.equal(await recordInvoiceSendOutcome(db,third.saleId,thirdClaim.attemptId,{status:'sent',providerMessageId:'wamid.synthetic'}),true);
+ assert.equal(await recordInvoiceSendOutcome(db,third.saleId,thirdClaim.attemptId,{status:'sent',providerMessageId:'wamid.synthetic',recipientId:'91'+third.mobile}),true);
  assert.equal((await db.doc('whatsappInvoiceOutbox/'+third.saleId).get()).data().providerMessageId,'wamid.synthetic');
  assert.equal((await claimInvoiceDispatch(db,third.saleId)).ok,false);
 });
