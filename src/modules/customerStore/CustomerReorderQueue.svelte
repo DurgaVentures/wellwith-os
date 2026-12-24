@@ -3,11 +3,12 @@
   import { functions } from '../../services/firebase/client';
 
   type Item={productId:string;sku:string;name:string;quantity:number;unitPrice:number;lineTotal:number};
-  type Order={id:string;customerId:string;customerName:string;customerMobile:string;items:Item[];total:number;deliveryAddress:string;status:string;createdAt:string;staffNote:string;paymentStatus?:string;orderType?:string};
+  type Order={id:string;customerId:string;customerName:string;customerMobile:string;items:Item[];total:number;deliveryAddress:string;status:string;createdAt:string;staffNote:string;paymentStatus?:string;orderType?:string;source?:string;paymentPreference?:string;deliveryName?:string};
   let orders=$state<Order[]>([]);
   let selectedId=$state('');
   let notes=$state<Record<string,string>>({});
   let loading=$state(true);
+  let nextCursor=$state<string|null>(null);
   let savingId=$state('');
   let error=$state('');
   let notice=$state('');
@@ -16,14 +17,17 @@
   const visible=$derived(orders.filter(o=>filter==='all'||(filter==='open'&&['pending_review','contact_customer'].includes(o.status))||(filter==='accepted'&&['accepted','ready_for_fulfilment'].includes(o.status))||(filter==='closed'&&o.status==='rejected')));
   const fmt=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
   const date=(s:string)=>s?new Date(s).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'Time unavailable';
-  async function load() {
+  async function load(more=false) {
+    if(more&&(!nextCursor||loading))return;
     loading=true;error='';
     try {
       if(!functions) throw new Error('Cloud Functions are not configured.');
       const call=httpsCallable(functions,'manageCustomerReorderQueue');
-      const result=await call({action:'list'});
-      const data=result.data as {orders:Order[]};
-      orders=(data.orders??[]).filter(o=>o.orderType!=='paid_online_order');
+      const result=await call({action:'list',...(more&&nextCursor?{cursor:nextCursor}:{})});
+      const data=result.data as {orders:Order[];nextCursor?:string|null};
+      const incoming=(data.orders??[]).filter(o=>o.orderType!=='paid_online_order');
+      orders=more?[...orders,...incoming.filter(o=>!orders.some(existing=>existing.id===o.id))]:incoming;
+      nextCursor=data.nextCursor??null;
       if(!orders.some(o=>o.id===selectedId)) selectedId=visible[0]?.id??orders[0]?.id??'';
     } catch(e) {error=e instanceof Error?e.message:'Unable to load customer reorder requests.';}
     finally {loading=false;}
@@ -44,10 +48,10 @@
 </script>
 
 <svelte:head><title>Customer Reorders · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer Reorder Queue</h1><p class="muted">Review customer-submitted reorder requests before normal POS and fulfilment processing.</p></div><button class="secondary" onclick={()=>void load()} disabled={loading}>↻ Refresh</button></div>
+<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer Reorder Queue</h1><p class="muted">Review customer-store and WhatsApp order requests before normal POS billing and fulfilment. Latest first.</p></div><button class="secondary" onclick={()=>void load()} disabled={loading}>↻ Refresh</button></div>
 {#if error}<div class="alert error">{error}</div>{/if}{#if notice}<div class="alert success">{notice}</div>{/if}
 <div class="queue-stats">
- <div><span>All requests</span><strong>{orders.length}</strong></div>
+ <div><span>Loaded requests</span><strong>{orders.length}</strong></div>
  <div><span>Awaiting review</span><strong>{orders.filter(o=>o.status==='pending_review').length}</strong></div>
  <div><span>Accepted</span><strong>{orders.filter(o=>o.status==='accepted').length}</strong></div>
  <div><span>Ready for fulfilment</span><strong>{orders.filter(o=>o.status==='ready_for_fulfilment').length}</strong></div>
@@ -55,25 +59,27 @@
 <div class="queue-layout">
  <section class="list-panel">
   <div class="list-head"><h2>Requests</h2><select bind:value={filter}><option value="open">Needs attention</option><option value="accepted">Accepted / Fulfilment</option><option value="closed">Rejected</option><option value="all">All requests</option></select></div>
-  {#if loading}<p class="muted">Loading requests…</p>{:else if visible.length===0}<p class="empty">No requests in this view.</p>{:else}
+  {#if loading&&!orders.length}<p class="muted">Loading requests…</p>{:else if visible.length===0}<p class="empty">No requests in this view.</p>{:else}
    {#each visible as order}
     <button class:chosen={selectedId===order.id} class="order-row" onclick={()=>selectedId=order.id}>
      <span class="row-top"><strong>{order.customerName||'Customer'}</strong><small>{date(order.createdAt)}</small></span>
      <span class="row-bottom"><span>{order.items.length} product line(s) · {order.customerMobile}</span><b>{fmt(order.total)}</b></span>
      {#if order.orderType==='paid_online_order'}<span class="status paid-status">PAID · RAZORPAY</span>{/if}
-     <span class="status">{order.status.replaceAll('_',' ')}</span>
+     {#if order.source==='whatsapp_staff'}<span class="status whatsapp-status">WHATSAPP</span>{/if}<span class="status">{order.status.replaceAll('_',' ')}</span>
     </button>
    {/each}
   {/if}
+  {#if nextCursor}<button class="secondary load-more" onclick={()=>void load(true)} disabled={loading}>{loading?'Loading…':'Load earlier requests'}</button>{/if}
  </section>
  <section class="detail-panel">
   {#if !selected}<div class="empty">Select a request to review its details.</div>{:else}
-   <div class="detail-head"><div><p class="eyebrow">REQUEST DETAILS</p><h2>{selected.customerName||'Customer reorder'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><div class="detail-badges">{#if selected.orderType==='paid_online_order'}<span class="status paid-status">PAYMENT RECEIVED · RAZORPAY</span>{:else}<span class="status">REORDER REQUEST</span>{/if}<span class="status">{selected.status.replaceAll('_',' ')}</span></div></div>
+   <div class="detail-head"><div><p class="eyebrow">REQUEST DETAILS</p><h2>{selected.customerName||'Customer reorder'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><div class="detail-badges">{#if selected.orderType==='paid_online_order'}<span class="status paid-status">PAYMENT RECEIVED · RAZORPAY</span>{:else}<span class="status" class:whatsapp-status={selected.source==='whatsapp_staff'}>{selected.source==='whatsapp_staff'?'WHATSAPP REQUEST':'REORDER REQUEST'}</span>{/if}<span class="status">{selected.status.replaceAll('_',' ')}</span></div></div>
    {#if selected.orderType==='paid_online_order'}<div class="payment-notice"><strong>Payment received: {fmt(selected.total)}</strong><p>Customer has already paid through Razorpay. Check stock before accepting. If you reject this order, the payment is <strong>not refunded automatically</strong>; process any approved refund separately in Razorpay.</p></div>{/if}
+   {#if selected.source==='whatsapp_staff'}<div class="request-notice"><strong>{selected.paymentPreference==='prepaid'?'Prepaid preferred':selected.paymentPreference==='cod'?'COD preferred':'Payment method needs review'}</strong><p>Payment has not been collected. Review the request and continue through the existing billing workflow.</p></div>{/if}
    <h3>Items requested</h3>
    <div class="items">{#each selected.items as item}<div class="item"><div><strong>{item.name}</strong><small>{item.sku} · {fmt(item.unitPrice)} × {item.quantity}</small></div><b>{fmt(item.lineTotal)}</b></div>{/each}</div>
-   <div class="total"><span>Customer's estimated total</span><strong>{fmt(selected.total)}</strong></div>
-   <h3>Delivery address</h3><p class="address">{selected.deliveryAddress}</p>
+   <div class="total"><span>{selected.source==='whatsapp_staff'?'Server-verified request total':"Customer’s estimated total"}</span><strong>{fmt(selected.total)}</strong></div>
+   <h3>Delivery address</h3><p class="address">{#if selected.deliveryName}<strong>{selected.deliveryName}</strong><br/>{/if}{selected.deliveryAddress}</p>
    <label>Internal staff note<textarea rows="3" bind:value={notes[selected.id]} placeholder="Call customer, confirm availability, delivery details…"></textarea></label>
    <div class="actions">
     <button class="secondary" onclick={()=>void updateStatus(selected,'contact_customer')} disabled={!!savingId}>Contact customer</button>
@@ -96,4 +102,5 @@
  .detail-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border-bottom:1px solid #edf0e9;padding-bottom:12px}.detail-head h2{margin-bottom:4px}.detail-head .status{white-space:nowrap}.detail-badges{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.paid-status{background:#e8f1df;color:#315b27;border:1px solid #cbdcbd}.payment-notice{margin:14px 0;padding:12px 14px;border:1px solid #e5c98a;background:#fff9e9;border-radius:8px;color:#58451c;font-size:12px;line-height:1.5}.payment-notice p{margin:5px 0 0}.reject-action{border:1px solid #d8b5ae}.detail-panel h3{font-size:13px;margin:18px 0 8px}.items{border:1px solid #edf0e9;border-radius:8px;padding:0 12px}.item{display:flex;justify-content:space-between;gap:10px;padding:11px 0;border-bottom:1px solid #f0f1ed;font-size:12px}.item:last-child{border:0}.item small{display:block;color:#7d8576;font-size:11px;margin-top:4px}.total{display:flex;justify-content:space-between;padding:14px 0;font-size:13px}.total strong{font-size:18px}.address{background:#f7f8f4;border-radius:8px;padding:12px;font-size:13px;white-space:pre-wrap}.detail-panel label{display:block;font-size:12px;font-weight:700}.detail-panel textarea{width:100%;margin-top:7px;padding:10px;border:1px solid #dfe2d8;border-radius:8px;font:inherit;resize:vertical}
  .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.actions button,.page-heading button{border-radius:7px;padding:10px 13px;font-weight:700;font-size:12px}.secondary{background:#edf0e8;color:#344326}.primary{background:#344326;color:#fff}.actions button:disabled{opacity:.5}.footnote{font-size:11px;color:#7d8576;margin:14px 0 0;line-height:1.5}.empty{padding:30px 12px;text-align:center;color:#818979;font-size:13px}.alert{padding:11px 14px;border-radius:8px;margin:12px 0;font-size:13px}.error{background:#fcebea;color:#9b302b}.success{background:#edf4e9;color:#385a32}
  @media(max-width:800px){.queue-layout{grid-template-columns:1fr}.queue-stats{grid-template-columns:repeat(2,1fr)}}
+.whatsapp-status{background:#e4f4e8;color:#225c37}.request-notice{margin:14px 0;padding:12px;background:#f0f6f0;border:1px solid #d8e7d8;border-radius:8px;font-size:12px;color:#315238}.request-notice p{margin:4px 0 0}.load-more{min-height:40px;width:100%;margin-top:14px;border-radius:8px;border:1px solid #dbe5d8;cursor:pointer}
 </style>
