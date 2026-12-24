@@ -20,7 +20,8 @@
   type Definition={name:string;trigger:{kind:string;match:string;template:string};requireConsent:boolean;steps:Step[]};
   type Draft={id:string;revision:number;status:string;definition:Definition;updatedAt:string};
   type Sample={kind:string;value:string;template:string;windowOpen:boolean;consent:boolean;existingLead?:boolean};
-  type Runtime={enabled:boolean;version:number;draftId:string;draftRevision:number;recent?:Array<{id:string;result:string;leadNo:string;createdAt:string}>};
+  type Run={id:string;result:string;leadNo:string;createdAt:string};
+  type Runtime={enabled:boolean;version:number;draftId:string;draftRevision:number;recent?:Run[]};
   type Activation={action:'enable'|'disable';draftId?:string;draftRevision?:number;expectedVersion:number;requestId:string};
   type Preview={simulation:boolean;matched:boolean;conditionMet:boolean;executed:boolean;actions:Array<Step&{result:string;reason:string}>};
   type Template={name:string;language:string;status:string;category:string};
@@ -34,6 +35,27 @@
   let definition=$state<Definition>(empty());
   let sample=$state<Sample>({kind:'message_received',value:'',template:'',windowOpen:true,consent:false});
   let runtime=$state<Runtime|null>(null), runtimeError=$state(''), activating=$state(false), activationPending=$state<Activation|null>(null), confirmedDefinition=$state('');
+  let runtimeLoading=$state(false), runtimeCheckedAt=$state('');
+  let runtimeMounted=true;
+  const recentRuns=$derived(runtime?.recent??[]);
+  const recentCreated=$derived(recentRuns.filter(r=>r.result==='created_assigned'||r.result==='created_unassigned').length);
+  const recentExisting=$derived(recentRuns.filter(r=>r.result==='existing_lead').length);
+  const recentReview=$derived(recentRuns.filter(r=>!['created_assigned','created_unassigned','existing_lead'].includes(r.result)).length);
+  function runLabel(result:string){
+    switch(result){
+      case 'created_assigned': return 'Lead created · assigned';
+      case 'created_unassigned': return 'Lead created · unassigned';
+      case 'existing_lead': return 'Existing lead · no duplicate';
+      case 'identity_review_required': return 'Identity review required';
+      case 'sequence_review_required': return 'Lead numbering review required';
+      case 'configuration_review_required': return 'Configuration review required';
+      case 'unsupported_mobile': return 'Unsupported mobile number';
+      default: return 'Review required';
+    }
+  }
+  function runTime(value:string){
+    const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'Time unavailable';
+  }
   const crmRecipe=$derived(definition.steps.some(s=>s.kind==='create_crm_lead'));
   const activeDraft=$derived(editor && runtime?.enabled===true && runtime.draftId===id);
   const savedRecipe=$derived(crmRecipe&&revision>0&&JSON.stringify(definition)===confirmedDefinition);
@@ -60,17 +82,30 @@
     } catch(e){drafts=[];error=describe(e);}
     finally{loading=false;}
   }
-  onMount(()=>{void load();void loadRuntime();});
+  onMount(()=>{
+    runtimeMounted=true;void load();void loadRuntime();
+    function refreshVisible(){if(!document.hidden&&navigator.onLine&&!activating&&!activationPending)void loadRuntime();}
+    const timer=window.setInterval(refreshVisible,60000);
+    document.addEventListener('visibilitychange',refreshVisible);
+    window.addEventListener('online',refreshVisible);
+    return ()=>{runtimeMounted=false;window.clearInterval(timer);document.removeEventListener('visibilitychange',refreshVisible);window.removeEventListener('online',refreshVisible);};
+  });
   async function runtimeCall(data:unknown):Promise<Runtime>{
     if(!functions)throw new Error('CRM workflow service unavailable.');
     return (await httpsCallable(functions,'manageWhatsAppCrmLeadWorkflow',{timeout:20000})(data)).data as Runtime;
   }
   async function loadRuntime(){
-    runtimeError='';
-    try{runtime=await runtimeCall({action:'status'});}catch{runtime=null;runtimeError='Could not read live CRM workflow status. Retry before enabling.';}
+    if(runtimeLoading)return;
+    runtimeLoading=true;runtimeError='';
+    try{
+      const status=await runtimeCall({action:'status'});
+      if(runtimeMounted){runtime=status;runtimeCheckedAt=new Date().toISOString();}
+    }catch{
+      if(runtimeMounted){runtime=null;runtimeCheckedAt='';runtimeError='Could not read live CRM workflow status. Retry before enabling.';}
+    }finally{runtimeLoading=false;}
   }
   async function changeActivation(action:'enable'|'disable'){
-    if(activating||(!activationPending&&(!runtime||(action==='enable'&&(!savedRecipe||runtime.enabled))||(action==='disable'&&!runtime.enabled))))return;
+    if(activating||runtimeLoading||(!activationPending&&(!runtime||(action==='enable'&&(!savedRecipe||runtime.enabled))||(action==='disable'&&!runtime.enabled))))return;
     const payload=activationPending??{action,expectedVersion:runtime!.version,requestId:crypto.randomUUID(),...(action==='enable'?{draftId:id,draftRevision:revision}:{})};
     activationPending=cloned(payload);activating=true;runtimeError='';
     try{
@@ -196,10 +231,10 @@
       <div class="wa-wf-flow-card"><div class="wa-wf-step-heading"><span>CRM</span><div><h3>Live CRM lead capture</h3><p>Future incoming WhatsApp messages only</p></div></div>
         {#if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">{runtimeError}</p>{/if}
         {#if activationPending}<button class="wa-wf-primary" disabled={activating} onclick={()=>void changeActivation(activationPending!.action)}>Retry exact change</button>
-        {:else if activeDraft}<button class="wa-wf-secondary" disabled={activating} onclick={()=>void changeActivation('disable')}>Disable workflow</button>
+        {:else if activeDraft}<button class="wa-wf-secondary" disabled={activating||runtimeLoading} onclick={()=>void changeActivation('disable')}>Disable workflow</button>
         {:else if !runtime}<button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Check live status</button>
         {:else if runtime.enabled}<p class="wa-wf-hint">Another CRM lead workflow is active. Disable it first.</p>
-        {:else}<button class="wa-wf-primary" disabled={!savedRecipe||activating||saving||!!pending} onclick={()=>void changeActivation('enable')}>Enable CRM lead workflow</button><small class="wa-wf-hint">Save first, then enable. New enquiries create one lead per matched sender. Existing records are not changed. No historical import or messages sent.</small>{/if}
+        {:else}<button class="wa-wf-primary" disabled={!savedRecipe||activating||runtimeLoading||saving||!!pending} onclick={()=>void changeActivation('enable')}>Enable CRM lead workflow</button><small class="wa-wf-hint">Save first, then enable. New enquiries create one lead per matched sender. Existing records are not changed. No historical import or messages sent.</small>{/if}
       </div>
     {/if}
     <div class="wa-wf-flow-card wa-wf-simulator"><div class="wa-wf-step-heading"><span>✓</span><div><h3>Test with sample event</h3><p>No real customer data or messages</p></div></div>
@@ -218,10 +253,22 @@
     <div class="wa-wf-list-heading"><div><h3>Saved workflows</h3><small>{drafts.length}{hasMore?'+':''} draft{drafts.length===1?'':'s'} · {runtime ? (runtime.enabled?'1 active':'0 active') : 'Live status unknown'}</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
     {#if drafts.length}<div class="wa-wf-draft-list">{#each drafts as draft (draft.id)}<button class="wa-wf-draft-row" onclick={()=>edit(draft)}><span><strong>{draft.definition.name}</strong><small>{label(triggers,draft.definition.trigger.kind)} · {draft.definition.steps.length} action(s)</small></span><span class="wa-wf-draft-chip">{runtime?.enabled&&runtime.draftId===draft.id?'Active ›':'Draft ›'}</span></button>{/each}</div>{:else}<p class="wa-wf-empty">No saved workflows yet. Choose a starting point below.</p>{/if}
     {#if hasMore}<p class="wa-wf-hint">Showing 100 most recently updated drafts.</p>{/if}
-    {#if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">{runtimeError} <button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Retry status</button></p>{/if}
+    <div class="wa-wf-flow-card wa-wf-runtime">
+      <div class="wa-wf-monitor-head"><div><h3>CRM lead automation</h3><small>{runtimeLoading?'Checking status…':runtimeCheckedAt?'Checked '+runTime(runtimeCheckedAt):'Status not verified'}</small></div><button class="wa-wf-secondary wa-wf-small" disabled={runtimeLoading||activating||!!activationPending} onclick={()=>void loadRuntime()} aria-label="Refresh CRM workflow status">↻ Refresh</button></div>
+      {#if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">{runtimeError}</p>{/if}
+      <div class="wa-wf-monitor-status"><span class:wa-wf-live={runtime?.enabled===true}>{runtime ? (runtime.enabled?'● Active':'○ Disabled') : '○ Unknown'}</span><small>Checks every minute while open</small></div>
+      {#if runtime}
+        <div class="wa-wf-stats" aria-label="Recent workflow results">
+          <div><b>{recentCreated}</b><small>Created</small></div><div><b>{recentExisting}</b><small>Existing</small></div><div><b>{recentReview}</b><small>Review</small></div>
+        </div>
+        <small class="wa-wf-hint">Most recent {recentRuns.length} result{recentRuns.length===1?'':'s'} (up to 20), not lifetime totals.</small>
+        {#if recentRuns.length}
+          <details class="wa-wf-run-list" open><summary>Recent activity</summary>{#each recentRuns as result (result.id)}<div class="wa-wf-run-row"><div><strong>{runLabel(result.result)}</strong>{#if result.leadNo}<small>{result.leadNo}</small>{/if}</div><time datetime={result.createdAt}>{runTime(result.createdAt)}</time></div>{/each}</details>
+        {:else}<p class="wa-wf-hint">No workflow results recorded yet.</p>{/if}
+      {/if}
+    </div>
     <h3 class="wa-wf-preset-title">Quick start</h3>
     <button class="wa-wf-preset" onclick={newCrmWorkflow}><strong>WhatsApp → CRM lead</strong><small>Automatically capture new inquiries without duplicates</small><span aria-hidden="true">›</span></button>
-    {#if runtime?.recent?.length}<div class="wa-wf-flow-card"><h3>Recent CRM workflow results</h3>{#each runtime.recent as result (result.id)}<small>{result.result.replaceAll('_',' ')} {result.leadNo}</small>{/each}</div>{/if}
     <div class="wa-wf-presets">{#each [{kind:'keyword',title:'Keyword reply',description:'Respond to a specific phrase'},{kind:'button_reply',title:'Button journey',description:'Route a template quick reply'},{kind:'order_dispatched',title:'Dispatch notification',description:'Prepare an order status message'},{kind:'follow_up_due',title:'Follow-up',description:'Plan a reminder for consented customers'}] as p}
       <button class="wa-wf-preset" onclick={()=>newDraft(p.kind)}><strong>{p.title}</strong><small>{p.description}</small><span aria-hidden="true">›</span></button>
     {/each}</div>
@@ -230,5 +277,6 @@
 
 <style>
 .wa-wf-workflows{color:#21382a;max-width:780px;margin:auto;padding:0;display:grid;gap:12px}.wa-wf-workflows *{box-sizing:border-box}.wa-wf-intro,.wa-wf-list-heading,.wa-wf-editor-heading,.wa-wf-action-header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.wa-wf-list-heading h3,.wa-wf-preset-title,.wa-wf-step-heading h3{margin:0;font-size:16px;letter-spacing:-.02em}.wa-wf-intro small{font-size:12px;color:#607266}.wa-wf-step-heading p{margin:3px 0 0;font-size:12px;color:#607266}.wa-wf-draft-chip{color:#7f5a19;background:#fff2d6;border-radius:20px;padding:5px 9px;font-weight:700;font-size:11px;white-space:nowrap}.wa-wf-safe-note,.wa-wf-message,.wa-wf-empty,.wa-wf-hint{padding:10px;background:#f1f6f0;border-radius:10px;font-size:12px;margin:0;line-height:1.5}.wa-wf-message.wa-wf-error{background:#fce9e6;color:#8b271a}.wa-wf-message.wa-wf-success{background:#e5f4e8;color:#275c35}.wa-wf-primary,.wa-wf-secondary{min-height:44px;border-radius:10px;font:inherit;font-size:13px;font-weight:650;padding:0 14px;cursor:pointer}.wa-wf-primary{background:#325a37;color:white;border:0}.wa-wf-secondary{background:#fff;color:#315a38;border:1px solid #dbe5d9}.wa-wf-small{min-height:36px;font-size:12px}.wa-wf-primary:disabled,.wa-wf-secondary:disabled{opacity:.55;cursor:not-allowed}.wa-wf-draft-list,.wa-wf-presets{display:grid;gap:8px}.wa-wf-presets{grid-template-columns:repeat(2,minmax(0,1fr))}.wa-wf-draft-row,.wa-wf-preset{display:flex;text-align:left;align-items:center;justify-content:space-between;gap:8px;padding:12px;border:1px solid #dce7d9;border-radius:12px;background:#fff;color:inherit;cursor:pointer;font:inherit;min-height:68px}.wa-wf-draft-row strong,.wa-wf-draft-row small,.wa-wf-preset strong,.wa-wf-preset small{display:block;overflow-wrap:anywhere}.wa-wf-preset{display:grid;grid-template-columns:1fr auto}.wa-wf-preset small{grid-column:1;color:#607266;font-size:12px}.wa-wf-preset span{grid-column:2;grid-row:1/3}.wa-wf-draft-row small,.wa-wf-list-heading small{font-size:12px;color:#607266}.wa-wf-flow-card{background:white;border:1px solid #dce7d9;border-radius:14px;padding:14px;display:grid;gap:10px}.wa-wf-step-heading{display:flex;gap:10px;align-items:center}.wa-wf-step-heading>span{background:#e7f0e4;color:#325a37;font-weight:700;font-size:13px;padding:10px;border-radius:10px}.wa-wf-connector{text-align:center;color:#6c8c6c;font-size:20px;line-height:1;margin:3px}.wa-wf-workflows fieldset{border:0;margin:0;padding:0;min-width:0;display:grid;gap:10px}.wa-wf-workflows label{font-size:12px;font-weight:650;display:grid;gap:5px;min-width:0}.wa-wf-workflows input:not([type=checkbox]),.wa-wf-workflows select,.wa-wf-workflows textarea{width:100%;min-width:0;min-height:44px;border:1px solid #dce5d9;border-radius:9px;background:#fbfcfa;color:#21382a;font:inherit;font-size:14px;padding:9px}.wa-wf-workflows textarea{resize:vertical}.wa-wf-workflows .wa-wf-check{display:grid;grid-template-columns:22px minmax(0,1fr);align-items:center;gap:9px;width:100%;height:auto;min-height:44px;min-width:0;padding:4px 0;border-radius:0;background:transparent;color:inherit;text-align:left;line-height:1.4;overflow-wrap:normal}.wa-wf-workflows .wa-wf-check span{min-width:0;overflow-wrap:normal;word-break:normal}.wa-wf-workflows .wa-wf-check input{width:20px;height:20px;min-height:20px;max-width:20px;margin:0;padding:0;accent-color:#325a37;flex:none;align-self:center}.wa-wf-action-row{display:grid;gap:9px;background:#f8faf7;border:1px solid #e5ebe3;border-radius:10px;padding:10px}.wa-wf-action-header strong{font-size:12px}.wa-wf-hint{padding:6px 8px;color:#5d6e60}.wa-wf-save-bar{display:flex;justify-content:flex-end}.wa-wf-result{background:#edf4ea;border-radius:10px;padding:12px;font-size:12px}.wa-wf-result p{margin:8px 0}.wa-wf-result small{color:#4f6753}.wa-wf-workflows button:focus-visible,.wa-wf-workflows input:focus-visible,.wa-wf-workflows select:focus-visible,.wa-wf-workflows textarea:focus-visible{outline:2px solid #527c52;outline-offset:2px}@media(max-width:520px){.wa-wf-presets{grid-template-columns:1fr}.wa-wf-flow-card{padding:11px}.wa-wf-editor-heading strong{font-size:14px}.wa-wf-save-bar .wa-wf-primary{width:100%}}
+.wa-wf-monitor-head,.wa-wf-monitor-status,.wa-wf-run-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}.wa-wf-monitor-head h3{margin:0;font-size:15px}.wa-wf-monitor-head small,.wa-wf-monitor-status small,.wa-wf-run-row small,.wa-wf-run-row time{font-size:11px;color:#607266}.wa-wf-monitor-status>span{background:#f2f3ef;padding:5px 9px;border-radius:999px;font-size:12px;font-weight:700;color:#5d6e60}.wa-wf-monitor-status>span.wa-wf-live{background:#e5f4e8;color:#275c35}.wa-wf-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.wa-wf-stats>div{display:grid;gap:3px;border:1px solid #e0e8de;background:#f8faf7;border-radius:10px;padding:9px;text-align:center}.wa-wf-stats b{font-size:21px;font-variant-numeric:tabular-nums}.wa-wf-stats small{font-size:11px;color:#607266}.wa-wf-run-list summary{font-size:13px;font-weight:700;cursor:pointer;padding:7px 0}.wa-wf-run-row{border-top:1px solid #e5ebe3;padding:8px 0;align-items:flex-start}.wa-wf-run-row>div{display:grid;gap:4px;min-width:0}.wa-wf-run-row strong{font-size:12px;overflow-wrap:anywhere}.wa-wf-run-row time{white-space:nowrap;flex:none}.wa-wf-run-list{max-height:300px;overflow:auto;overscroll-behavior:contain}
 </style>
 
