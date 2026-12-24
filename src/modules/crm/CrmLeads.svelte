@@ -28,6 +28,11 @@
   type CampaignOption = { id:string; campaignCode:string; name:string; platform:string; status:string };
   let campaignOptions = $state<CampaignOption[]>([]);
   let defaultLeadAssignmentUid = $state('');
+  let routingSelectionUid=$state('');
+  type RoutingState={exists:boolean;enabled:boolean;staffUid:string;staffName:string;version:{seconds:number;nanoseconds:number}|null};
+  type RoutingPayload={requestId:string;staffUid:string;expected:RoutingState};
+  let routingExpected=$state<RoutingState|null>(null);
+  let pendingRouting=$state<{uid:string;payload:RoutingPayload}|null>(null);
   let defaultLeadAssignmentName = $state('');
   let defaultLeadAssignmentEnabled = $state(false);
   let savingDefaultLeadAssignment = $state(false);
@@ -562,9 +567,12 @@
           getDocs(query(collection(db, 'users'), where('role', '==', 'telecaller'), where('status', '==', 'active'), limit(250)))
         ]);
         const assignment = assignmentSnap.exists() ? assignmentSnap.data() : {};
+        const routingStamp=assignment.updatedAt as {seconds?:number;nanoseconds?:number}|undefined;
+        routingExpected={exists:assignmentSnap.exists(),enabled:assignment.enabled===true,staffUid:String(assignment.defaultAssigneeUid??''),staffName:String(assignment.defaultAssigneeName??''),version:routingStamp&&Number.isSafeInteger(routingStamp.seconds)&&Number.isSafeInteger(routingStamp.nanoseconds)?{seconds:routingStamp.seconds!,nanoseconds:routingStamp.nanoseconds!}:null};
         defaultLeadAssignmentEnabled = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid.length > 0;
         defaultLeadAssignmentUid = defaultLeadAssignmentEnabled ? String(assignment.defaultAssigneeUid) : '';
         defaultLeadAssignmentName = defaultLeadAssignmentEnabled ? String(assignment.defaultAssigneeName ?? '') : '';
+        if(!pendingRouting)routingSelectionUid=defaultLeadAssignmentUid;
         assignableStaff = staffSnap.docs.map(d => ({uid:d.id,name:String(d.data().displayName || d.data().name || d.data().email || 'Telecaller'),email:String(d.data().email || '')})).sort((a,b)=>a.name.localeCompare(b.name));
         const campaignSnap = await getDocs(collection(db,'marketingCampaigns'));
         campaignOptions = campaignSnap.docs.map(d=>({id:d.id,campaignCode:String(d.data().campaignCode ?? d.id.slice(0,8).toUpperCase()),name:String(d.data().name ?? ''),platform:String(d.data().platform ?? 'Other'),status:String(d.data().status ?? 'draft')})).sort((a,b)=>a.name.localeCompare(b.name));
@@ -576,7 +584,7 @@
           .filter(d => String(d.data().status ?? 'active') === 'active')
           .map(d => ({ id:d.id, name:String(d.data().name ?? ''), mobile:String(d.data().mobile ?? '') }))
           .sort((a,b) => a.name.localeCompare(b.name));
-      } else { customers = []; campaignOptions = []; defaultLeadAssignmentEnabled = false; defaultLeadAssignmentUid = ''; defaultLeadAssignmentName = ''; }
+      } else { customers = []; campaignOptions = []; defaultLeadAssignmentEnabled = false; defaultLeadAssignmentUid = ''; defaultLeadAssignmentName = ''; routingExpected=null; if(!pendingRouting)routingSelectionUid=''; }
       // CRM workspace loading intentionally stops at core lead data. Attributed
       // sales, dispatch lookups and activity history are expensive N+1 reads and
       // are now fetched only when a user explicitly opens performance reporting.
@@ -589,18 +597,28 @@
     finally { loading = false; }
   }
 
-  async function saveDefaultLeadAssignment() {
+  async function saveDefaultLeadAssignment(){
     if(!functions||!uid||!canManageDefaultRouting||savingDefaultLeadAssignment)return;
-    const staff=assignableStaff.find(item=>item.uid===defaultLeadAssignmentUid);
-    if(defaultLeadAssignmentUid&&!staff){error='Select an active telecaller from the list.';return;}
+    if(!pendingRouting){
+      if(!routingExpected){error='Refresh routing settings before saving.';return;}
+      const staff=assignableStaff.find(s=>s.uid===routingSelectionUid);
+      if(routingSelectionUid&&!staff){error='Select an active telecaller from the list.';return;}
+      pendingRouting={uid,payload:{requestId:crypto.randomUUID(),staffUid:staff?.uid??'',expected:$state.snapshot(routingExpected)}};
+    }
+    if(pendingRouting.uid!==uid){error='Sign in with the account that reviewed the routing setting.';return;}
     savingDefaultLeadAssignment=true;error='';success='';
     try{
-      const result=await httpsCallable<{staffUid:string},{saved:boolean;enabled:boolean;defaultAssigneeName:string}>(functions,'saveDefaultLeadAssignment')({staffUid:staff?.uid??''});
-      if(!result.data.saved)throw new Error('Default assignment save not confirmed.');
-      defaultLeadAssignmentEnabled=result.data.enabled;defaultLeadAssignmentName=result.data.defaultAssigneeName;
-      success=result.data.enabled?'Default lead assignment enabled. New CRM and POS leads will go to '+result.data.defaultAssigneeName+'.':'Default lead assignment disabled. New leads will use the normal creator assignment.';
-    }catch(e){error=firebaseErrorMessage(e,'Unable to save the default lead assignment.');}
-    finally{savingDefaultLeadAssignment=false;}
+      const result=(await httpsCallable<RoutingPayload,{saved:boolean;enabled:boolean;defaultAssigneeName:string}>(functions,'saveDefaultLeadAssignment')($state.snapshot(pendingRouting.payload))).data;
+      if(!result?.saved)throw new Error('Default assignment save not confirmed.');
+      pendingRouting=null;routingExpected=null;
+      await load();
+      success='Routing request confirmed. Current assignment settings refreshed.';
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingRouting=null;routingExpected=null;error=firebaseErrorMessage(e,'Routing not updated. Refresh and review current settings.');
+      }else error='Routing outcome not confirmed. Retry the same reviewed setting.';
+    }finally{savingDefaultLeadAssignment=false;}
   }
 
   async function syncHistoricalPosSalesToLeads() {
@@ -1954,7 +1972,7 @@
           <div class="crm-assignment-preview-actions"><button class="secondary" onclick={toggleAutoAssignPreview} disabled={autoDistributing||pendingDistribution}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing}>{autoDistributing?'Assigning…':pendingDistribution?'Retry same distribution':'Confirm distribution'}</button></div>
         </section>
       {/if}
-      <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p>{#if !canManageDefaultRouting}<p class="muted">Only the Owner, Super Admin or Manager can change this setting.</p>{/if}</div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid} disabled={!canManageDefaultRouting||savingDefaultLeadAssignment}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment||!canManageDefaultRouting}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
+      <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p>{#if !canManageDefaultRouting}<p class="muted">Only the Owner, Super Admin or Manager can change this setting.</p>{/if}</div></div><div class="form-grid"><label>Default telecaller<select bind:value={routingSelectionUid} disabled={!canManageDefaultRouting||savingDefaultLeadAssignment||!!pendingRouting||!routingExpected}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment||!canManageDefaultRouting||(!pendingRouting&&!routingExpected)}>{savingDefaultLeadAssignment ? 'Saving…' : pendingRouting?'Retry same routing':'Save default assignment'}</button></div></div></section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Telecaller workload</h3><p class="muted">Current workload from the CRM records visible to your manager account.</p></div></div>{#if telecallerPerformance.length}<div class="crm-team-list">{#each telecallerPerformance as staff (staff.staffUid)}<article><div><strong>{staff.name}</strong><small>{staff.leads} open / assigned leads · {staff.calls} calls</small></div><b>{staff.score}/100</b></article>{/each}</div>{:else}<div class="empty">No telecaller workload is available.</div>{/if}</section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Neglected lead recovery</h3><p class="muted">Open leads with no contact for at least 7 days. Review the lead before transferring ownership; every transfer requires a reason and is written to assignment history.</p></div><span class="tab-count">{managerLeadAgeing.total}</span></div>
         {#if managerLeadAgeing.rows.length}
