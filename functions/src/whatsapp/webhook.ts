@@ -5,6 +5,7 @@ import { defineSecret } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
 import { messageContent, messagePreview } from './messageContent.js';
 import { publishTemplateStatusSignal } from './templateSync.js';
+import { captureInvoiceConsentEvidence, INVOICE_PERMISSION_TEXT } from './invoiceConsentIntake.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -27,7 +28,7 @@ function validSignature(rawBody: Buffer, supplied: string, secret: string): bool
   return safeEqual(supplied.toLowerCase(), expected);
 }
 
-async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>): Promise<{ inserted: boolean; conversationId: string; sender: string; preview: string }> {
+export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>, signedAccountId: unknown): Promise<{ inserted: boolean; conversationId: string; sender: string; preview: string }> {
   const waId = String(message.from ?? '').trim();
   const wamid = String(message.id ?? '').trim();
   if (!waId || waId.length > 64 || waId.includes('/') || !wamid || wamid.length > 512 || wamid.includes('/')) return { inserted: false, conversationId: '', sender: '', preview: '' };
@@ -47,6 +48,20 @@ async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: s
       transaction.get(conversationRef)
     ]);
     if (existingMessage.exists) return false;
+
+    // Only the explicit permission text or exact withdrawal command needs the
+    // server-only config read. Missing config is disabled. This is evidence
+    // intake only; it never grants permission or sends a message.
+    const permissionText = message.type === 'text' && typeof message.text?.body === 'string' ? message.text.body : '';
+    if (permissionText === INVOICE_PERMISSION_TEXT || ['stop','unsubscribe','stop invoices'].includes(permissionText.trim().toLowerCase())) {
+      const config = (await transaction.get(db.doc('whatsappInvoiceConfig/intake'))).data();
+      if (config?.enabled === true && config.enabledAt instanceof Timestamp) {
+        await captureInvoiceConsentEvidence(db, transaction, {
+          enabled: config.enabled, version: config.version, enabledAt: config.enabledAt,
+          accountId: config.accountId, phoneNumberId: config.phoneNumberId
+        }, { accountId: signedAccountId, phoneNumberId, message, messageId, conversationId }, Timestamp.now());
+      }
+    }
 
     transaction.create(messageRef, {
       wamid,
@@ -222,7 +237,7 @@ export const whatsappWebhook = onRequest(
           if (Array.isArray(value.messages)) {
             for (const message of value.messages) {
               const waId = String(message.from ?? '');
-              const stored = await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message);
+              const stored = await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message, entry.id);
               if (stored.inserted) {
                 try { await sendWhatsAppPushNotifications(stored.conversationId, stored.sender, stored.preview); }
                 catch (pushError) { console.error('WhatsApp push notification delivery failed', pushError); }
