@@ -34,6 +34,17 @@
   // Calling campaigns reuse existing marketingCampaigns and lead attribution; no duplicate campaign collection.
   let autoDistributing = $state(false);
   let showAutoAssignPreview = $state(false);
+  type DistributionPayload={requestId:string;targets:{id:string;leadNo:string}[]};
+  let autoAssignPreview=$state<{uid:string;payload:DistributionPayload}|null>(null);
+  let pendingDistribution=$state(false);
+  function toggleAutoAssignPreview(){
+    if(autoDistributing||pendingDistribution)return;
+    if(showAutoAssignPreview){showAutoAssignPreview=false;autoAssignPreview=null;return;}
+    if(!isManagerView||!uid||!managerUnassignedLeads.length)return;
+    if(managerUnassignedLeads.length>200){error='There are more than 200 unassigned leads. Assign some individually before distributing.';return;}
+    autoAssignPreview={uid,payload:{requestId:crypto.randomUUID(),targets:managerUnassignedLeads.map(l=>({id:l.id,leadNo:l.leadNo}))}};
+    error='';showAutoAssignPreview=true;
+  }
 
   const blank = (): LeadForm => ({
     name: '', mobile: '', alternateMobile: '', email: '', address: '', city: '', state: 'Karnataka', pincode: '', postOffice: '', customerType: 'retail', interest: '', source: 'WhatsApp',
@@ -201,6 +212,9 @@
   let reassignmentReason = $state('');
   let loadingAssignableStaff = $state(false);
   let savingReassignment = $state(false);
+  type AssignmentPayload={requestId:string;mode:'single'|'bulk';assigneeUid:string;reason:string;targets:{id:string;previousUid:string;previousName:string}[]};
+  let pendingAssignment=$state<{uid:string;payload:AssignmentPayload}|null>(null);
+  const assignmentTarget=(l:Lead)=>({id:l.id,previousUid:l.assignedToUid||'',previousName:l.assignedTo||''});
   let selectedLeadIds = $state<string[]>([]);
   let bulkAssignOpen = $state(false);
   let bulkAssignUid = $state('');
@@ -208,6 +222,10 @@
   let savingBulkAssignment = $state(false);
   // V5.31: controlled, manager-only bulk lead data correction.
   let bulkCorrectionOpen = $state(false);
+  type CorrectionField='source'|'priority'|'followUpDate'|'stage';
+  type CorrectionPayload={requestId:string;reason:string;changes:Partial<Record<CorrectionField,string>>;targets:{id:string;leadNo:string;stage:string;before:Partial<Record<CorrectionField,string>>}[]};
+  let correctionPreview=$state<{uid:string;payload:CorrectionPayload}|null>(null);
+  let pendingCorrection=$state(false);
   let bulkCorrectionPreviewed = $state(false);
   let bulkCorrectionReason = $state('');
   let bulkCorrectionSourceEnabled = $state(false);
@@ -572,20 +590,17 @@
   }
 
   async function saveDefaultLeadAssignment() {
-    if (!db || !uid || !isManagerView || savingDefaultLeadAssignment) return;
-    const staff = assignableStaff.find(item => item.uid === defaultLeadAssignmentUid);
-    if (defaultLeadAssignmentUid && !staff) { error = 'Select an active telecaller from the list.'; return; }
-    savingDefaultLeadAssignment = true; error = ''; success = '';
-    try {
-      await setDoc(doc(db, 'businessSettings', 'crmAssignment'), {
-        enabled: Boolean(staff), defaultAssigneeUid: staff?.uid ?? '', defaultAssigneeName: staff?.name ?? '',
-        updatedAt: serverTimestamp(), updatedBy: uid
-      });
-      defaultLeadAssignmentEnabled = Boolean(staff);
-      defaultLeadAssignmentName = staff?.name ?? '';
-      success = staff ? `Default lead assignment enabled. New CRM and POS leads will go to ${staff.name}.` : 'Default lead assignment disabled. New leads will use the normal creator assignment.';
-    } catch (e) { error = firebaseErrorMessage(e, 'Unable to save the default lead assignment.'); }
-    finally { savingDefaultLeadAssignment = false; }
+    if(!functions||!uid||!canManageDefaultRouting||savingDefaultLeadAssignment)return;
+    const staff=assignableStaff.find(item=>item.uid===defaultLeadAssignmentUid);
+    if(defaultLeadAssignmentUid&&!staff){error='Select an active telecaller from the list.';return;}
+    savingDefaultLeadAssignment=true;error='';success='';
+    try{
+      const result=await httpsCallable<{staffUid:string},{saved:boolean;enabled:boolean;defaultAssigneeName:string}>(functions,'saveDefaultLeadAssignment')({staffUid:staff?.uid??''});
+      if(!result.data.saved)throw new Error('Default assignment save not confirmed.');
+      defaultLeadAssignmentEnabled=result.data.enabled;defaultLeadAssignmentName=result.data.defaultAssigneeName;
+      success=result.data.enabled?'Default lead assignment enabled. New CRM and POS leads will go to '+result.data.defaultAssigneeName+'.':'Default lead assignment disabled. New leads will use the normal creator assignment.';
+    }catch(e){error=firebaseErrorMessage(e,'Unable to save the default lead assignment.');}
+    finally{savingDefaultLeadAssignment=false;}
   }
 
   async function syncHistoricalPosSalesToLeads() {
@@ -812,6 +827,8 @@
   }
   function openEdit(l: Lead) {
     editingId=l.id;
+    const timestamp=l.updatedAt as {seconds?:number;nanoseconds?:number}|undefined;
+    editLeadExpected=timestamp&&Number.isSafeInteger(timestamp.seconds)&&Number.isSafeInteger(timestamp.nanoseconds)?{leadNo:l.leadNo,version:{seconds:timestamp.seconds!,nanoseconds:timestamp.nanoseconds!}}:null;
     const { id, leadNo, createdAt, updatedAt, ...data } = l;
     void id; void leadNo; void createdAt; void updatedAt;
     form={...data}; formOpen=true; error=''; success='';
@@ -821,9 +838,49 @@
     form.pincode = input.value.replace(/\\D/g, '').slice(0, 6);
     form.postOffice = '';
   }
-  function closeForm() { formOpen=false; editingId=''; form=blank(); }
+  type CreateLeadPayload={requestId:string;form:Record<string,string|number>};
+  let pendingLeadCreation=$state<{uid:string;payload:CreateLeadPayload}|null>(null);
+  type EditLeadPayload={requestId:string;leadId:string;expected:{leadNo:string;version:{seconds:number;nanoseconds:number}};form:Record<string,string|number>};
+  let editLeadExpected=$state<EditLeadPayload['expected']|null>(null);
+  let pendingLeadEdit=$state<{uid:string;payload:EditLeadPayload}|null>(null);
+  async function submitLeadEdit(){
+    if(!pendingLeadEdit||!functions||!uid||uid!==pendingLeadEdit.uid){error='Sign in with the account that started this edit.';return;}
+    saving=true;error='';success='';
+    try{
+      const submit=httpsCallable<EditLeadPayload,{saved:boolean;leadNo:string;replayed:boolean}>(functions,'editCrmLead');
+      const r=(await submit($state.snapshot(pendingLeadEdit.payload))).data;
+      if(!r?.saved)throw new Error('Lead edit confirmation unavailable.');
+      pendingLeadEdit=null;success=`Lead ${r.leadNo} updated.`;
+      formOpen=false;editingId='';form=blank();editLeadExpected=null;await load();
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingLeadEdit=null;error=firebaseErrorMessage(e,'Lead edit not applied. Refresh and review.');
+      }else error='Lead edit outcome not confirmed. Retry the same unchanged request.';
+    }finally{saving=false;}
+  }
+  function closeForm() { if(saving||pendingLeadCreation||pendingLeadEdit)return; formOpen=false; editingId=''; form=blank(); editLeadExpected=null; }
+  async function submitNewLead(){
+    if(!pendingLeadCreation||!functions||!uid||uid!==pendingLeadCreation.uid){error='Sign in with the account that started this lead.';return;}
+    saving=true;error='';success='';
+    try{
+      const submit=httpsCallable<CreateLeadPayload,{id:string;leadNo:string;replayed:boolean}>(functions,'createCrmLead');
+      const r=(await submit($state.snapshot(pendingLeadCreation.payload))).data;
+      if(!r?.id||!r.leadNo)throw new Error('Lead confirmation unavailable.');
+      pendingLeadCreation=null;success=`Lead ${r.leadNo} created.`;
+      formOpen=false;editingId='';form=blank();await load();
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingLeadCreation=null;error=firebaseErrorMessage(e,'Lead was not created. Review and retry.');
+      }else error='Lead creation not confirmed. Retry the same unchanged request.';
+    }finally{saving=false;}
+  }
 
   async function saveLead() {
+    if(saving)return;
+    if(pendingLeadCreation){await submitNewLead();return;}
+    if(pendingLeadEdit){await submitLeadEdit();return;}
     if (!db || !uid || !authorized) return;
     const name=form.name.trim(); const mobile=normalizeIndianMobile(form.mobile); const alternateMobile=form.alternateMobile.trim()?normalizeIndianMobile(form.alternateMobile):'';
     const existingLead = editingId ? leads.find(l=>l.id===editingId) : undefined;
@@ -838,7 +895,7 @@
     if (form.stage === 'converted' && existingLead?.stage !== 'converted') { error='A lead can only be marked Converted after a successful POS invoice. Open the lead details and use Create POS / online bill.'; return; }
     if (existingLead?.stage === 'converted' && form.stage !== 'converted') { error='A converted lead cannot be reopened. Create a new lead for a new sales opportunity.'; return; }
     if (existingLead?.stage === 'converted' && normalizeIndianMobile(existingLead.mobile) !== mobile) { error='The mobile number on a converted lead is linked to its completed invoice and cannot be changed here.'; return; }
-    if (form.followUpDate && form.followUpDate < today() && form.stage !== 'converted' && form.stage !== 'lost') { error='Follow-up date cannot be in the past. Update the date or close the lead.'; return; }
+    if (!editingId && form.followUpDate && form.followUpDate < today() && form.stage !== 'converted' && form.stage !== 'lost') { error='Follow-up date cannot be in the past. Update the date or close the lead.'; return; }
     saving=true; error=''; success='';
     try {
       // Check all primary/alternate combinations in the currently loaded, role-visible
@@ -889,36 +946,19 @@
         payload.customerId = existingLead.customerId || resolvedCustomerId;
       }
       if (editingId) {
-        await updateDoc(doc(db,'leads',editingId),payload);
-        success = existingLead?.stage === 'converted' ? 'Converted lead details updated.' : 'Lead updated.';
+        if(!functions||!editLeadExpected)throw new Error('Refresh this lead before editing. A reviewed record version is required.');
+        const keys=['name','mobile','alternateMobile','email','address','city','state','pincode','postOffice','customerType','interest','notes','lostReason','campaignId','customerId','utmSource','utmMedium','utmCampaign','utmContent','utmTerm','estimatedValue'];
+        const input=Object.fromEntries(keys.map(k=>[k,payload[k]??''])) as Record<string,string|number>;
+        for(const key of ['source','stage','priority','assignedTo','assignedToUid','followUpDate'] as const)input[key]=form[key]??'';
+        pendingLeadEdit={uid,payload:{requestId:crypto.randomUUID(),leadId:editingId,expected:$state.snapshot(editLeadExpected),form:input}};
+        await submitLeadEdit();return;
       } else {
-        // Permanent, transaction-safe lead sequence. This reuses the existing
-        // invoiceSequences collection; no new collection or lead document IDs
-        // are introduced. Gaps are possible if lead creation fails after
-        // allocation, but duplicate numbers are not.
-        const sequenceId = 'crm_leads_permanent';
-        const sequenceRef = doc(db, 'invoiceSequences', sequenceId);
-        await runTransaction(db, async tx => {
-          const snap = await tx.get(sequenceRef);
-          if (!snap.exists()) {
-            tx.set(sequenceRef, { series:'crm_leads', financialYear:'PERMANENT', lastNumber:0, lastLeadId:'', createdAt:serverTimestamp(), createdBy:uid, updatedAt:serverTimestamp(), updatedBy:uid });
-          }
-        });
-        const allocatedNumber = await runTransaction(db, async tx => {
-          const snap = await tx.get(sequenceRef);
-          if (!snap.exists()) throw new Error('Lead number sequence is not initialized. Refresh and retry.');
-          const previous = Number(snap.data().lastNumber ?? 0);
-          if (!Number.isSafeInteger(previous) || previous < 0 || previous >= 999999999) throw new Error('Lead number sequence is invalid or exhausted. Contact an administrator.');
-          const next = previous + 1;
-          tx.update(sequenceRef, { lastNumber:next, updatedAt:serverTimestamp(), updatedBy:uid });
-          return next;
-        });
-        const leadNo=`LD-${String(allocatedNumber).padStart(6,'0')}`;
-        const ref=await addDoc(collection(db,'leads'),{...payload,leadNo,createdAt:serverTimestamp(),createdBy:uid});
-        leads=[mapLead(ref.id,{...payload,leadNo}),...leads];
-        success=`Lead ${leadNo} created.`;
+        if(!functions)throw new Error('Cloud Functions are unavailable.');
+        const keys=['name','mobile','alternateMobile','email','address','city','state','pincode','postOffice','customerType','interest','source','stage','priority','assignedToUid','followUpDate','notes','lostReason','campaignId','customerId','utmSource','utmMedium','utmCampaign','utmContent','utmTerm','estimatedValue'];
+        const input=Object.fromEntries(keys.map(k=>[k,payload[k]??''])) as Record<string,string|number>;
+        pendingLeadCreation={uid,payload:{requestId:crypto.randomUUID(),form:input}};
+        await submitNewLead();return;
       }
-      closeForm(); await load();
     } catch(e) { error=e instanceof Error ? e.message : 'Unable to save lead.'; }
     finally { saving=false; }
   }
@@ -1208,6 +1248,7 @@
     const seconds=timestampValue(value); if (!seconds) return 'Time unavailable';
     return new Date(seconds*1000).toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
   }
+  const canManageDefaultRouting=$derived(['super_admin','owner','manager'].includes(userRole));
   const isManagerView = $derived(['super_admin','owner','manager','marketing'].includes(userRole));
   const managerUnassignedLeads = $derived(openLeads.filter(l => !l.assignedToUid));
   const managerUpcoming7Days = $derived(openLeads.filter(l => l.followUpDate > today() && l.followUpDate <= (() => { const d=new Date(`${today()}T12:00:00`); d.setDate(d.getDate()+7); return calendarDateKey(d); })()));
@@ -1430,37 +1471,34 @@
   }
 
   async function confirmReassignment() {
-    if (!db || !uid || !reassignLeadTarget || !selectedStaffUid || reassignmentReason.trim().length < 3) return;
-    savingReassignment = true; error = '';
-    try {
-      const selectedStaff = assignableStaff.find(staff => staff.uid === selectedStaffUid);
-      if (!selectedStaff) throw new Error('Select an active telecaller from the list.');
-      const leadRef = doc(db, 'leads', reassignLeadTarget.id);
-      const historyRef = doc(collection(leadRef, 'assignmentHistory'));
-      const batch = writeBatch(db);
-      batch.update(leadRef, {
-        assignedToUid: selectedStaff.uid,
-        assignedTo: selectedStaff.name,
-        lastAssignmentHistoryId: historyRef.id,
-        updatedAt: serverTimestamp(),
-        updatedBy: uid
-      });
-      batch.set(historyRef, {
-        previousAssignedToUid: reassignLeadTarget.assignedToUid || '',
-        previousAssignedTo: reassignLeadTarget.assignedTo || '',
-        newAssignedToUid: selectedStaff.uid,
-        newAssignedTo: selectedStaff.name,
-        reason: reassignmentReason.trim(),
-        changedBy: uid,
-        changedByName: userName,
-        changedAt: serverTimestamp()
-      });
-      await batch.commit();
-      success = `Lead ${reassignLeadTarget.leadNo} reassigned. Transfer history recorded.`;
-      reassignLeadTarget = null;
+    if(savingReassignment)return;
+    if(pendingAssignment){await submitAssignment();return;}
+    if(!functions||!uid||!isManagerView||!reassignLeadTarget||!selectedStaffUid||reassignmentReason.trim().length<3)return;
+    const staff=assignableStaff.find(s=>s.uid===selectedStaffUid);
+    if(!staff||staff.uid===reassignLeadTarget.assignedToUid){error='Select a different active telecaller.';return;}
+    pendingAssignment={uid,payload:{requestId:crypto.randomUUID(),mode:'single',assigneeUid:staff.uid,reason:reassignmentReason.trim(),targets:[assignmentTarget(reassignLeadTarget)]}};
+    await submitAssignment();
+  }
+  async function submitAssignment(){
+    if(!pendingAssignment||savingReassignment||savingBulkAssignment)return;
+    if(!functions||!uid||uid!==pendingAssignment.uid||!isManagerView){error='Sign in with the account that started the transfer.';return;}
+    const payload=$state.snapshot(pendingAssignment.payload);
+    savingReassignment=payload.mode==='single';savingBulkAssignment=payload.mode==='bulk';error='';success='';
+    try{
+      const submit=httpsCallable<AssignmentPayload,{count:number;replayed:boolean}>(functions,'manageCrmAssignments');
+      const r=(await submit(payload)).data;
+      if(r?.count!==payload.targets.length)throw new Error('Transfer confirmation unavailable.');
+      if(payload.mode==='single')reassignLeadTarget=null;
+      else{selectedLeadIds=selectedLeadIds.filter(id=>!payload.targets.some(t=>t.id===id));bulkAssignOpen=false;}
+      pendingAssignment=null;
+      success=`${r.count} lead${r.count===1?'':'s'} reassigned. Transfer history recorded.`;
       await load();
-    } catch (e) { error = firebaseErrorMessage(e, 'Unable to reassign lead.'); }
-    finally { savingReassignment = false; }
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingAssignment=null;error=firebaseErrorMessage(e,'Transfer was not applied. Refresh and review.');
+      }else error='Transfer outcome not confirmed. Retry the same unchanged transfer.';
+    }finally{savingReassignment=false;savingBulkAssignment=false;}
   }
 
   function toggleLeadSelection(leadId: string, checked: boolean) {
@@ -1478,35 +1516,23 @@
 
   // Distribute the general unassigned queue to the least-loaded active telecaller.
   // Each lead and its immutable assignment-history record are committed atomically.
-  async function autoDistributeUnassignedLeads() {
-    if (!db || !uid || !isManagerView || autoDistributing) return;
-    const targets = [...managerUnassignedLeads].sort((a,b) => (a.priority === 'high' ? 0 : a.priority === 'normal' ? 1 : 2) - (b.priority === 'high' ? 0 : b.priority === 'normal' ? 1 : 2) || String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')));
-    if (!targets.length) { success = 'There are no unassigned open leads to distribute.'; return; }
-    if (targets.length > 200) { error = 'There are more than 200 unassigned leads. Distribute the queue in smaller batches by assigning some leads manually first.'; return; }
-    autoDistributing = true; error = ''; success = '';
-    try {
-      const staffSnap = await getDocs(query(collection(db, 'users'), where('role', '==', 'telecaller'), where('status', '==', 'active'), limit(250)));
-      const staff = staffSnap.docs.map(d => ({ uid:d.id, name:String(d.data().displayName || d.data().name || d.data().email || 'Telecaller') })).sort((a,b)=>a.name.localeCompare(b.name));
-      if (!staff.length) throw new Error('No active telecallers found. Check staff role and active status.');
-      const workload = new Map(staff.map(person => [person.uid, leads.filter(l => l.assignedToUid === person.uid && !['converted','lost'].includes(l.stage)).length]));
-      let completed = 0; let skipped = 0;
-      for (const lead of targets) {
-        const assignee = [...staff].sort((a,b)=>(workload.get(a.uid) ?? 0)-(workload.get(b.uid) ?? 0) || a.name.localeCompare(b.name))[0];
-        const leadRef = doc(db, 'leads', lead.id);
-        const historyRef = doc(collection(leadRef, 'assignmentHistory'));
-        const assigned = await runTransaction(db, async (tx) => {
-          const fresh = await tx.get(leadRef);
-          if (!fresh.exists() || fresh.data().assignedToUid || ['converted','lost'].includes(String(fresh.data().stage ?? 'new'))) return false;
-          tx.update(leadRef, { assignedToUid:assignee.uid, assignedTo:assignee.name, lastAssignmentHistoryId:historyRef.id, updatedAt:serverTimestamp(), updatedBy:uid });
-          tx.set(historyRef, { previousAssignedToUid:'', previousAssignedTo:'', newAssignedToUid:assignee.uid, newAssignedTo:assignee.name, reason:'Automatic workload-balanced distribution from unassigned queue', changedBy:uid, changedByName:userName, changedAt:serverTimestamp() });
-          return true;
-        });
-        if (assigned) { workload.set(assignee.uid, (workload.get(assignee.uid) ?? 0) + 1); completed++; } else skipped++;
-      }
-      success = `${completed} unassigned lead${completed===1?'':'s'} distributed across ${staff.length} active telecaller${staff.length===1?'':'s'}${skipped ? `; ${skipped} already assigned or closed leads were skipped` : ''}.`;
+  async function autoDistributeUnassignedLeads(){
+    if(!functions||!uid||!isManagerView||autoDistributing||!autoAssignPreview)return;
+    if(uid!==autoAssignPreview.uid){error='Sign in with the account that reviewed the distribution.';return;}
+    autoDistributing=true;pendingDistribution=true;error='';success='';
+    try{
+      const submit=httpsCallable<DistributionPayload,{completed:number;skipped:number;staffCount:number}>(functions,'distributeCrmLeads');
+      const r=(await submit($state.snapshot(autoAssignPreview.payload))).data;
+      if(!r||r.completed+r.skipped!==autoAssignPreview.payload.targets.length)throw new Error('Distribution confirmation unavailable.');
+      pendingDistribution=false;autoAssignPreview=null;showAutoAssignPreview=false;
+      success=`${r.completed} reviewed leads distributed across ${r.staffCount} active telecallers${r.skipped?`; ${r.skipped} already assigned, closed or missing leads skipped`:''}.`;
       await load();
-    } catch (e) { error = firebaseErrorMessage(e, 'Automatic distribution stopped. Some earlier assignments may have succeeded; refresh and verify before retrying.'); await load(); }
-    finally { autoDistributing = false; }
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated','functions/resource-exhausted'].includes(code??'')){
+        pendingDistribution=false;autoAssignPreview=null;showAutoAssignPreview=false;error=firebaseErrorMessage(e,'Distribution not applied. Refresh and preview again.');
+      }else error='Distribution outcome not confirmed. Retry the same reviewed queue.';
+    }finally{autoDistributing=false;}
   }
 
   async function openBulkAssignment() {
@@ -1521,46 +1547,17 @@
     finally { loadingAssignableStaff = false; }
   }
 
-  async function confirmBulkAssignment() {
-    if (!db || !uid || !isManagerView || !bulkAssignUid || bulkAssignReason.trim().length < 3 || !selectedLeadIds.length || savingBulkAssignment) return;
-    if (selectedLeadIds.length > 200) { error = 'Select no more than 200 leads per bulk transfer so each transfer and audit record fits safely in one Firestore batch.'; return; }
-    const staff = assignableStaff.find(s => s.uid === bulkAssignUid);
-    if (!staff) { error = 'Choose an active telecaller.'; return; }
-    const targets = leads.filter(l => selectedLeadIds.includes(l.id) && l.assignedToUid !== staff.uid);
-    if (!targets.length) { error = 'All selected leads are already assigned to this telecaller.'; return; }
-    savingBulkAssignment = true; error = ''; success = '';
-    try {
-      // Commit one lead at a time. Firestore Security Rules impose a small
-      // document-access-call budget across atomic batches; grouping many
-      // assignment-history checks into one batch can exceed that budget.
-      // Each lead + its immutable history entry remains atomic on its own.
-      const completedIds: string[] = [];
-      let failedLead = '';
-      let failureMessage = '';
-      for (const lead of targets) {
-        try {
-          const leadRef = doc(db, 'leads', lead.id);
-          const historyRef = doc(collection(leadRef, 'assignmentHistory'));
-          const batch = writeBatch(db);
-          batch.update(leadRef, { assignedToUid:staff.uid, assignedTo:staff.name, lastAssignmentHistoryId:historyRef.id, updatedAt:serverTimestamp(), updatedBy:uid });
-          batch.set(historyRef, { previousAssignedToUid:lead.assignedToUid || '', previousAssignedTo:lead.assignedTo || '', newAssignedToUid:staff.uid, newAssignedTo:staff.name, reason:`Bulk transfer: ${bulkAssignReason.trim()}`, changedBy:uid, changedByName:userName, changedAt:serverTimestamp() });
-          await batch.commit();
-          completedIds.push(lead.id);
-        } catch (e) {
-          failedLead = lead.leadNo;
-          failureMessage = firebaseErrorMessage(e, 'Firestore rejected this transfer.');
-          break;
-        }
-      }
-      selectedLeadIds = selectedLeadIds.filter(id => !completedIds.includes(id));
-      if (completedIds.length) {
-        success = `${completedIds.length} lead${completedIds.length===1?'':'s'} assigned to ${staff.name}. Individual transfer history recorded.`;
-        await load();
-      }
-      if (failedLead) error = `Stopped at ${failedLead}. ${completedIds.length} transfer(s) succeeded; remaining selections were not changed. ${failureMessage}`;
-      else bulkAssignOpen = false;
-    } catch (e) { error = firebaseErrorMessage(e, 'Bulk reassignment could not be completed.'); }
-    finally { savingBulkAssignment = false; }
+  async function confirmBulkAssignment(){
+    if(savingBulkAssignment)return;
+    if(pendingAssignment){await submitAssignment();return;}
+    if(!functions||!uid||!isManagerView||!bulkAssignUid||bulkAssignReason.trim().length<3||!selectedLeadIds.length)return;
+    if(selectedLeadIds.length>200){error='Select no more than 200 leads.';return;}
+    const staff=assignableStaff.find(s=>s.uid===bulkAssignUid);
+    if(!staff){error='Choose an active telecaller.';return;}
+    const targets=leads.filter(l=>selectedLeadIds.includes(l.id)&&l.assignedToUid!==staff.uid);
+    if(!targets.length){error='All selected leads are already assigned to this telecaller.';return;}
+    pendingAssignment={uid,payload:{requestId:crypto.randomUUID(),mode:'bulk',assigneeUid:staff.uid,reason:bulkAssignReason.trim(),targets:targets.map(assignmentTarget)}};
+    await submitAssignment();
   }
 
   function openBulkCorrection() {
@@ -1576,7 +1573,7 @@
     bulkCorrectionPriority = 'normal';
     bulkCorrectionFollowUpDate = '';
     bulkCorrectionStage = 'new';
-    bulkCorrectionPreviewed = false;
+    bulkCorrectionPreviewed = false; correctionPreview=null; pendingCorrection=false;
     bulkCorrectionOpen = true;
   }
 
@@ -1587,6 +1584,13 @@
     if (bulkCorrectionTargets.length > 200) { error = 'A maximum of 200 leads can be corrected per operation.'; return; }
     if (bulkCorrectionStageEnabled && bulkCorrectionTargets.some(lead => lead.stage === 'converted' && bulkCorrectionStage !== 'converted')) { error = 'Converted leads cannot be reopened through bulk correction. Create a new lead for a new sales opportunity.'; return; }
     if (bulkCorrectionStageEnabled && bulkCorrectionStage === 'converted' && bulkCorrectionTargets.some(lead => lead.stage !== 'converted')) { error = 'A lead can only become Converted after a successful POS invoice.'; return; }
+    const changes:CorrectionPayload['changes']={};
+    if(bulkCorrectionSourceEnabled)changes.source=bulkCorrectionSource;
+    if(bulkCorrectionPriorityEnabled)changes.priority=bulkCorrectionPriority;
+    if(bulkCorrectionFollowUpEnabled)changes.followUpDate=bulkCorrectionFollowUpDate;
+    if(bulkCorrectionStageEnabled)changes.stage=bulkCorrectionStage;
+    const keys=Object.keys(changes) as CorrectionField[];
+    correctionPreview={uid,payload:{requestId:crypto.randomUUID(),reason:bulkCorrectionReason.trim(),changes,targets:bulkCorrectionTargets.map(l=>({id:l.id,leadNo:l.leadNo,stage:l.stage,before:Object.fromEntries(keys.map(key=>[key,l[key]]))}))}};
     bulkCorrectionPreviewed = true;
     error = '';
   }
@@ -1599,53 +1603,34 @@
     return '';
   }
 
-  async function confirmBulkCorrection() {
-    if (!db || !uid || !isCorrectionManager || !bulkCorrectionPreviewed || savingBulkCorrection || !bulkCorrectionFields.length) return;
-    if (bulkCorrectionReason.trim().length < 3 || bulkCorrectionTargets.length > 200) return;
-    savingBulkCorrection = true; error = ''; success = '';
-    const completed: string[] = [];
-    let failedLead = '';
-    let failureMessage = '';
-    try {
-      for (const lead of bulkCorrectionTargets) {
-        const changes: Record<string, unknown> = {};
-        if (bulkCorrectionSourceEnabled && lead.source !== bulkCorrectionSource) changes.source = bulkCorrectionSource;
-        if (bulkCorrectionPriorityEnabled && lead.priority !== bulkCorrectionPriority) changes.priority = bulkCorrectionPriority;
-        if (bulkCorrectionFollowUpEnabled && lead.followUpDate !== bulkCorrectionFollowUpDate) changes.followUpDate = bulkCorrectionFollowUpDate;
-        if (bulkCorrectionStageEnabled && lead.stage !== bulkCorrectionStage) changes.stage = bulkCorrectionStage;
-        if (changes.stage === 'lost' && !String(lead.lostReason || '').trim()) {
-          failedLead = lead.leadNo; failureMessage = 'A lead cannot be moved to Lost without an existing lost reason. Update that lead individually first.'; break;
-        }
-        if (!Object.keys(changes).length) { completed.push(lead.id); continue; }
-        try {
-          const leadRef = doc(db, 'leads', lead.id);
-          const historyRef = doc(collection(leadRef, 'dataCorrectionHistory'));
-          const batch = writeBatch(db);
-          const after = { ...changes };
-          batch.update(leadRef, { ...changes, lastDataCorrectionHistoryId: historyRef.id, updatedAt: serverTimestamp(), updatedBy: uid });
-          batch.set(historyRef, {
-            leadId: lead.id, leadNo: lead.leadNo, reason: bulkCorrectionReason.trim(),
-            changedFields: Object.keys(changes),
-            before: Object.fromEntries(Object.keys(changes).map(key => [key, (lead as unknown as Record<string, unknown>)[key] ?? ''])),
-            after, changedBy: uid, changedByName: userName, changedAt: serverTimestamp()
-          });
-          await batch.commit();
-          completed.push(lead.id);
-        } catch (e) {
-          failedLead = lead.leadNo;
-          failureMessage = firebaseErrorMessage(e, 'Firestore rejected this correction.');
-          break;
-        }
-      }
-      selectedLeadIds = selectedLeadIds.filter(id => !completed.includes(id));
-      if (completed.length) {
-        bulkCorrectionResult = `${completed.length} lead${completed.length===1?'':'s'} processed. Changed values and individual audit records saved.`;
-        success = bulkCorrectionResult;
-        await load();
-      }
-      if (failedLead) error = `Stopped at ${failedLead}. ${completed.length} lead(s) processed; remaining leads were not changed. ${failureMessage}`;
-      else bulkCorrectionOpen = false;
-    } finally { savingBulkCorrection = false; }
+  async function confirmBulkCorrection(){
+    if(!functions||!uid||!isCorrectionManager||!bulkCorrectionPreviewed||savingBulkCorrection||!correctionPreview)return;
+    if(correctionPreview.uid!==uid){error='Sign in with the account that reviewed these corrections.';return;}
+    if(!pendingCorrection){
+      const current=bulkCorrectionTargets;
+      if(current.length!==correctionPreview.payload.targets.length||correctionPreview.payload.targets.some(t=>{
+        const l=current.find(x=>x.id===t.id);
+        return !l||l.leadNo!==t.leadNo||l.stage!==t.stage||Object.entries(t.before).some(([f,v])=>l[f as CorrectionField]!==v);
+      })){error='Selection changed. Return to edit and review again.';return;}
+    }
+    const payload=$state.snapshot(correctionPreview.payload);
+    pendingCorrection=true;savingBulkCorrection=true;error='';success='';
+    try{
+      const submit=httpsCallable<CorrectionPayload,{processed:number;changed:number}>(functions,'correctCrmLeadRecords');
+      const r=(await submit(payload)).data;
+      if(r?.processed!==payload.targets.length)throw new Error('Correction confirmation unavailable.');
+      pendingCorrection=false;correctionPreview=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;
+      selectedLeadIds=selectedLeadIds.filter(id=>!payload.targets.some(t=>t.id===id));
+      bulkCorrectionResult=`${r.processed} leads processed; ${r.changed} changed with individual audit records.`;
+      success=bulkCorrectionResult;
+      await load();
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingCorrection=false;correctionPreview=null;bulkCorrectionPreviewed=false;
+        error=firebaseErrorMessage(e,'No correction applied. Refresh and review again.');
+      }else error='Correction outcome not confirmed. Retry the same unchanged reviewed request.';
+    }finally{savingBulkCorrection=false;}
   }
 
   async function loadCorrectionAudit() {
@@ -1959,17 +1944,17 @@
 
   {#if crmWorkspaceTab==='team' && isManagerView}
     <section class="crm-section-workspace">
-      <div class="crm-section-heading"><div><p class="eyebrow">TEAM OPERATIONS</p><h2>Team & assignment</h2><p class="muted">Review capacity, resolve unassigned enquiries and transfer ownership with an audit reason.</p></div><button class="primary" onclick={()=>showAutoAssignPreview=!showAutoAssignPreview} disabled={!managerUnassignedLeads.length || autoDistributing}>{showAutoAssignPreview?'Close preview':'Preview auto-assignment'}</button></div>
+      <div class="crm-section-heading"><div><p class="eyebrow">TEAM OPERATIONS</p><h2>Team & assignment</h2><p class="muted">Review capacity, resolve unassigned enquiries and transfer ownership with an audit reason.</p></div><button class="primary" onclick={toggleAutoAssignPreview} disabled={(!showAutoAssignPreview&&!managerUnassignedLeads.length) || autoDistributing || pendingDistribution}>{showAutoAssignPreview?'Close preview':'Preview auto-assignment'}</button></div>
       <div class="crm-workspace-kpis"><div><small>Unassigned open leads</small><strong>{managerUnassignedLeads.length}</strong></div><div><small>Active telecallers</small><strong>{telecallerPerformance.length}</strong></div><div><small>Assigned open leads</small><strong>{teamAssignedTotal}</strong></div><div><small>Average workload</small><strong>{teamAverageLoad}</strong></div></div>
       <section class="panel crm-team-panel team-capacity-strip"><div><span>Lowest current load</span><strong>{telecallerPerformance.length ? teamLowestLoad : '—'}</strong></div><div><span>Highest current load</span><strong>{telecallerPerformance.length ? teamHighestLoad : '—'}</strong></div><div><span>Distribution method</span><strong>Least open leads first</strong></div></section>
-      {#if showAutoAssignPreview}
+      {#if showAutoAssignPreview && autoAssignPreview}
         <section class="panel crm-assignment-preview" aria-live="polite">
-          <div><p class="eyebrow">ASSIGNMENT PREVIEW</p><h3>Distribute {managerUnassignedLeads.length} unassigned leads?</h3><p class="muted">The system will read active telecaller profiles, then assign each still-unassigned open lead to the currently lowest workload. High-priority leads are processed first. Every successful assignment receives an assignment-history record.</p></div>
-          <div class="crm-assignment-preview-stats"><span><strong>{telecallerPerformance.length}</strong> telecallers with visible workload activity</span><span><strong>{managerUnassignedLeads.length}</strong> leads eligible for distribution</span></div>
-          <div class="crm-assignment-preview-actions"><button class="secondary" onclick={()=>showAutoAssignPreview=false} disabled={autoDistributing}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing}>{autoDistributing?'Assigning…':'Confirm distribution'}</button></div>
+          <div><p class="eyebrow">ASSIGNMENT PREVIEW</p><h3>Distribute {autoAssignPreview.payload.targets.length} reviewed unassigned leads?</h3><p class="muted">The system will read active telecaller profiles, then assign each still-unassigned open lead to the currently lowest workload. High-priority leads are processed first. Every successful assignment receives an assignment-history record.</p></div>
+          <div class="crm-assignment-preview-stats"><span><strong>{telecallerPerformance.length}</strong> telecallers with visible workload activity</span><span><strong>{autoAssignPreview.payload.targets.length}</strong> reviewed leads eligible for distribution</span></div>
+          <div class="crm-assignment-preview-actions"><button class="secondary" onclick={toggleAutoAssignPreview} disabled={autoDistributing||pendingDistribution}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing}>{autoDistributing?'Assigning…':pendingDistribution?'Retry same distribution':'Confirm distribution'}</button></div>
         </section>
       {/if}
-      <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p></div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
+      <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p>{#if !canManageDefaultRouting}<p class="muted">Only the Owner, Super Admin or Manager can change this setting.</p>{/if}</div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid} disabled={!canManageDefaultRouting||savingDefaultLeadAssignment}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment||!canManageDefaultRouting}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Telecaller workload</h3><p class="muted">Current workload from the CRM records visible to your manager account.</p></div></div>{#if telecallerPerformance.length}<div class="crm-team-list">{#each telecallerPerformance as staff (staff.staffUid)}<article><div><strong>{staff.name}</strong><small>{staff.leads} open / assigned leads · {staff.calls} calls</small></div><b>{staff.score}/100</b></article>{/each}</div>{:else}<div class="empty">No telecaller workload is available.</div>{/if}</section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Neglected lead recovery</h3><p class="muted">Open leads with no contact for at least 7 days. Review the lead before transferring ownership; every transfer requires a reason and is written to assignment history.</p></div><span class="tab-count">{managerLeadAgeing.total}</span></div>
         {#if managerLeadAgeing.rows.length}
@@ -2119,9 +2104,9 @@
 {/if}
 
 {#if bulkCorrectionOpen}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkCorrection)bulkCorrectionOpen=false;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkCorrection&&!pendingCorrection)bulkCorrectionOpen=false;}}>
     <section class="modal bulk-correction-modal" role="dialog" aria-modal="true" aria-labelledby="bulk-correction-title">
-      <div class="modal-head"><div><p class="eyebrow">MANAGER-ONLY DATA CORRECTION</p><h2 id="bulk-correction-title">Bulk correct {bulkCorrectionTargets.length} selected leads</h2><p class="form-intro">Choose only the fields that need correction. Nothing is changed until you review the preview and confirm.</p></div><button class="icon-button" onclick={()=>bulkCorrectionOpen=false} aria-label="Close" disabled={savingBulkCorrection}>×</button></div>
+      <div class="modal-head"><div><p class="eyebrow">MANAGER-ONLY DATA CORRECTION</p><h2 id="bulk-correction-title">Bulk correct {bulkCorrectionTargets.length} selected leads</h2><p class="form-intro">Choose only the fields that need correction. Nothing is changed until you review the preview and confirm.</p></div><button class="icon-button" onclick={()=>bulkCorrectionOpen=false} aria-label="Close" disabled={savingBulkCorrection||pendingCorrection}>×</button></div>
       {#if !bulkCorrectionPreviewed}
         <div class="form-grid">
           <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionSourceEnabled}/> Correct lead source</span><select bind:value={bulkCorrectionSource} disabled={!bulkCorrectionSourceEnabled}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>
@@ -2138,7 +2123,7 @@
           {#each bulkCorrectionTargets as lead (lead.id)}<tr><td><strong>{lead.leadNo}</strong><small>{lead.name}</small></td>{#each bulkCorrectionFields as field}<td>{field==='source'?`${lead.source} → ${correctionValue(lead,field)}`:field==='priority'?`${lead.priority} → ${correctionValue(lead,field)}`:field==='followUpDate'?`${lead.followUpDate||'—'} → ${correctionValue(lead,field)}`:`${stageName(lead.stage)} → ${correctionValue(lead,field)}`}</td>{/each}</tr>{/each}
         </tbody></table></div>
         <p class="kpi-note">Reason: {bulkCorrectionReason}. No automatic or silent corrections will be performed.</p>
-        <div class="modal-foot"><button class="secondary" onclick={()=>bulkCorrectionPreviewed=false} disabled={savingBulkCorrection}>Back to edit</button><button class="secondary" onclick={()=>bulkCorrectionOpen=false} disabled={savingBulkCorrection}>Cancel</button><button class="primary" onclick={confirmBulkCorrection} disabled={savingBulkCorrection}>{savingBulkCorrection?'Applying…':'Confirm and apply corrections'}</button></div>
+        <div class="modal-foot"><button class="secondary" onclick={()=>bulkCorrectionPreviewed=false} disabled={savingBulkCorrection||pendingCorrection}>Back to edit</button><button class="secondary" onclick={()=>bulkCorrectionOpen=false} disabled={savingBulkCorrection||pendingCorrection}>Cancel</button><button class="primary" onclick={confirmBulkCorrection} disabled={savingBulkCorrection}>{savingBulkCorrection?'Applying…':pendingCorrection?'Retry same corrections':'Confirm and apply corrections'}</button></div>
       {/if}
     </section>
   </div>
@@ -2158,24 +2143,24 @@
 {/if}
 
 {#if bulkAssignOpen}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkAssignment)bulkAssignOpen=false;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkAssignment && !pendingAssignment)bulkAssignOpen=false;}}>
     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-assign-title">
-      <div class="modal-head"><div><p class="eyebrow">BULK LEAD OWNERSHIP</p><h2 id="bulk-assign-title">Assign {selectedLeadIds.length} selected leads</h2><p class="form-intro">Each lead receives its own immutable assignment-history entry. Converted and lost leads are not excluded; review the selection before confirming.</p></div><button class="icon-button" onclick={()=>bulkAssignOpen=false} aria-label="Close" disabled={savingBulkAssignment}>×</button></div>
-      <div class="form-grid"><label class="wide">Assign all selected leads to<select bind:value={bulkAssignUid}><option value="" disabled>Select an active telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email?` · ${staff.email}`:''}</option>{/each}</select></label><label class="wide">Reason for bulk transfer <em>Required</em><textarea bind:value={bulkAssignReason} rows="3" maxlength="500" placeholder="Explain why these leads are being transferred…"></textarea></label></div>
+      <div class="modal-head"><div><p class="eyebrow">BULK LEAD OWNERSHIP</p><h2 id="bulk-assign-title">Assign {selectedLeadIds.length} selected leads</h2><p class="form-intro">Each lead receives its own immutable assignment-history entry. Converted and lost leads are not excluded; review the selection before confirming.</p></div><button class="icon-button" onclick={()=>bulkAssignOpen=false} aria-label="Close" disabled={savingBulkAssignment || !!pendingAssignment}>×</button></div>
+      <div class="form-grid"><label class="wide">Assign all selected leads to<select bind:value={bulkAssignUid} disabled={!!pendingAssignment || savingBulkAssignment}><option value="" disabled>Select an active telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email?` · ${staff.email}`:''}</option>{/each}</select></label><label class="wide">Reason for bulk transfer <em>Required</em><textarea bind:value={bulkAssignReason} disabled={!!pendingAssignment || savingBulkAssignment} rows="3" maxlength="485" placeholder="Explain why these leads are being transferred…"></textarea></label></div>
       <p class="kpi-note">Maximum 200 leads per operation. Leads already owned by the selected telecaller are skipped. No lead or history is deleted.</p>
-      <div class="modal-foot"><button class="secondary" onclick={()=>bulkAssignOpen=false} disabled={savingBulkAssignment}>Cancel</button><button class="primary" onclick={confirmBulkAssignment} disabled={savingBulkAssignment || !bulkAssignUid || bulkAssignReason.trim().length<3 || selectedLeadIds.length>200}>{savingBulkAssignment?'Transferring…':'Confirm bulk assignment'}</button></div>
+      <div class="modal-foot"><button class="secondary" onclick={()=>bulkAssignOpen=false} disabled={savingBulkAssignment || !!pendingAssignment}>Cancel</button><button class="primary" onclick={confirmBulkAssignment} disabled={savingBulkAssignment || !bulkAssignUid || bulkAssignReason.trim().length<3 || selectedLeadIds.length>200}>{savingBulkAssignment?'Transferring…':pendingAssignment?'Retry same transfer':'Confirm bulk assignment'}</button></div>
     </section>
   </div>
 {/if}
 
 {#if reassignLeadTarget}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingReassignment)reassignLeadTarget=null;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingReassignment && !pendingAssignment)reassignLeadTarget=null;}}>
     <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="reassign-title">
-      <div class="modal-head"><div><p class="eyebrow">LEAD OWNERSHIP</p><h2 id="reassign-title">Reassign · {reassignLeadTarget.leadNo}</h2><p class="form-intro">Choose an active telecaller. Firebase UID is handled automatically.</p></div><button class="icon-button" onclick={()=>reassignLeadTarget=null} aria-label="Close" disabled={savingReassignment}>×</button></div>
+      <div class="modal-head"><div><p class="eyebrow">LEAD OWNERSHIP</p><h2 id="reassign-title">Reassign · {reassignLeadTarget.leadNo}</h2><p class="form-intro">Choose an active telecaller. Firebase UID is handled automatically.</p></div><button class="icon-button" onclick={()=>reassignLeadTarget=null} aria-label="Close" disabled={savingReassignment || !!pendingAssignment}>×</button></div>
       {#if loadingAssignableStaff}<div class="empty">Loading active telecallers…</div>{:else if !assignableStaff.length}<div class="empty">No active telecallers available.</div>{:else}
-        <div class="form-grid"><label class="wide">Assign to<select bind:value={selectedStaffUid}><option value="" disabled>Select a telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid} disabled={staff.uid===reassignLeadTarget.assignedToUid}>{staff.name}{staff.email?` · ${staff.email}`:''}{staff.uid===reassignLeadTarget.assignedToUid?' (Current owner)':''}</option>{/each}</select></label><label class="wide">Reason for reassignment <em>Required</em><textarea bind:value={reassignmentReason} rows="3" maxlength="500" placeholder="Explain why this lead is being transferred…"></textarea></label></div>
+        <div class="form-grid"><label class="wide">Assign to<select bind:value={selectedStaffUid} disabled={!!pendingAssignment || savingReassignment}><option value="" disabled>Select a telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid} disabled={staff.uid===reassignLeadTarget.assignedToUid}>{staff.name}{staff.email?` · ${staff.email}`:''}{staff.uid===reassignLeadTarget.assignedToUid?' (Current owner)':''}</option>{/each}</select></label><label class="wide">Reason for reassignment <em>Required</em><textarea bind:value={reassignmentReason} disabled={!!pendingAssignment || savingReassignment} rows="3" maxlength="500" placeholder="Explain why this lead is being transferred…"></textarea></label></div>
       {/if}
-      <div class="modal-foot"><span class="muted">Transfer history will be recorded.</span><button class="secondary" onclick={()=>reassignLeadTarget=null} disabled={savingReassignment}>Cancel</button><button class="primary" onclick={confirmReassignment} disabled={savingReassignment || loadingAssignableStaff || !selectedStaffUid || reassignmentReason.trim().length<3}>{savingReassignment?'Saving…':'Confirm reassignment'}</button></div>
+      <div class="modal-foot"><span class="muted">Transfer history will be recorded.</span><button class="secondary" onclick={()=>reassignLeadTarget=null} disabled={savingReassignment || !!pendingAssignment}>Cancel</button><button class="primary" onclick={confirmReassignment} disabled={savingReassignment || loadingAssignableStaff || !selectedStaffUid || reassignmentReason.trim().length<3}>{savingReassignment?'Saving…':pendingAssignment?'Retry same transfer':'Confirm reassignment'}</button></div>
     </div>
   </div>
 {/if}
@@ -2251,8 +2236,8 @@
 {#if formOpen}
   <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)closeForm();}}>
     <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="lead-form-title">
-      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{editingId?'Update lead':'Add new lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} aria-label="Close">×</button></div>
-      <div class="form-sections">
+      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{editingId?'Update lead':'Add new lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} disabled={saving||!!pendingLeadCreation||!!pendingLeadEdit} aria-label="Close">×</button></div>
+      <div class="form-sections" inert={saving||!!pendingLeadCreation||!!pendingLeadEdit}>
         <section class="form-section"><div class="section-title"><span class="section-icon">01</span><div><h3>Customer details</h3><p>Who are you speaking with?</p></div></div><div class="form-grid">
           <label>Customer / lead name <em>Required</em><input bind:value={form.name} maxlength="100" placeholder="Enter full name" autocomplete="name"/></label>
           <label>Primary mobile <em>Required</em><input bind:value={form.mobile} inputmode="numeric" maxlength="15" placeholder="10-digit mobile number" autocomplete="tel"/></label>
@@ -2268,13 +2253,13 @@
           <label>Post office<input bind:value={form.postOffice} maxlength="120" placeholder="Enter post office manually"/></label>
         </div></section>
         <section class="form-section"><div class="section-title"><span class="section-icon">03</span><div><h3>Lead qualification</h3><p>Track the enquiry and next action.</p></div></div><div class="form-grid">
-          <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<select bind:value={form.source}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>{#if userRole !== 'telecaller'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
-          <label>Pipeline stage<select bind:value={form.stage} disabled={editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<option value="converted" disabled>Converted · POS invoice linked</option>{/if}<option value="lost">Lost</option></select>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<small>Conversion is locked to the completed POS invoice.</small>{/if}</label><label>Priority<select bind:value={form.priority}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
-          {#if form.stage === 'lost'}<label>Reason for lost <em>Required</em><select bind:value={form.lostReason}><option value="">Select reason</option><option value="price">Price concern</option><option value="not_interested">Not interested</option><option value="competitor">Purchased competitor product</option><option value="no_response">Unable to reach</option><option value="invalid">Invalid enquiry</option><option value="other">Other</option></select></label>{/if}<label>Follow-up date<input type="date" bind:value={form.followUpDate} min={today()}/></label><label>Estimated order value <span class="input-prefix"><b>₹</b><input type="number" min="0" step="1" bind:value={form.estimatedValue} placeholder="0"/></span></label>
-          <label>Assigned telecaller<input bind:value={form.assignedTo} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
+          <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<select bind:value={form.source} disabled={!!editingId}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>{#if userRole !== 'telecaller'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
+          {#if editingId}<p class="muted wide">Use assignment, call activity or reviewed correction for ownership, stage, source, priority and follow-up changes.</p>{/if}<label>Pipeline stage<select bind:value={form.stage} disabled={!!editingId}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<option value="converted" disabled>Converted · POS invoice linked</option>{/if}<option value="lost">Lost</option></select>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<small>Conversion is locked to the completed POS invoice.</small>{/if}</label><label>Priority<select bind:value={form.priority} disabled={!!editingId}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
+          {#if form.stage === 'lost'}<label>Reason for lost <em>Required</em><select bind:value={form.lostReason}><option value="">Select reason</option><option value="price">Price concern</option><option value="not_interested">Not interested</option><option value="competitor">Purchased competitor product</option><option value="no_response">Unable to reach</option><option value="invalid">Invalid enquiry</option><option value="other">Other</option></select></label>{/if}<label>Follow-up date<input type="date" bind:value={form.followUpDate} disabled={!!editingId} min={today()}/></label><label>Estimated order value <span class="input-prefix"><b>₹</b><input type="number" min="0" step="1" disabled={!!editingId&&form.stage==='converted'} bind:value={form.estimatedValue} placeholder="0"/></span></label>
+          <label>Assigned telecaller<input bind:value={form.assignedTo} disabled={!!editingId} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} disabled={!!editingId} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
         </div></section>
       </div>
-      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':editingId?'Save changes':'Create lead'}</button></div>
+      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving||!!pendingLeadCreation||!!pendingLeadEdit}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':pendingLeadCreation?'Retry same lead':pendingLeadEdit?'Retry same edit':editingId?'Save changes':'Create lead'}</button></div>
     </div>
   </div>
 {/if}
