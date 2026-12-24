@@ -151,10 +151,7 @@ service cloud.firestore {
         function afterDocDispatchOrders(id) {
           return getAfter(/databases/$(database)/documents/dispatchOrders/$(id)).data;
         }
-    
-        function afterDocPurchaseInvoices(id) {
-          return getAfter(/databases/$(database)/documents/purchaseInvoices/$(id)).data;
-        }
+
     
         function isOwnerAccountsLeadership() { return hasAnyRole(['accounts', 'owner', 'super_admin']); }
     
@@ -217,27 +214,9 @@ service cloud.firestore {
 
 
     match /users/{userId} {
-      function matchingUserAudit(userId, auditId, action) {
-        let auditPath = /databases/$(database)/documents/auditLogs/$(auditId is string && auditId.size() > 0 ? auditId : '__missing__');
-        let audit = getAfter(auditPath).data;
-        return auditId is string && auditId.size() > 0
-          && audit.entityType == 'user'
-          && audit.entityId == userId
-          && audit.action == action
-          && audit.actorUid == request.auth.uid;
-      }
-
-
-      // A user may read their own profile.
-      // Super Admin may read and list all profiles.
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow get: if signedIn()
-        && (
-          request.auth.uid == userId
-          || isSuperAdmin()
-        );
-
-      // Super Admin can list all staff. CRM managers can list only active
-      // telecaller profiles, and only through a query constrained by role/status.
+        && (request.auth.uid == userId || isSuperAdmin());
       allow list: if isSuperAdmin()
         || (hasAnyRole(['owner', 'manager', 'hr'])
           && validStaffRole(resource.data.role)
@@ -245,80 +224,6 @@ service cloud.firestore {
         || (hasAnyRole(['marketing'])
           && resource.data.role == 'telecaller'
           && resource.data.status == 'active');
-
-      // Link an existing Firebase Authentication UID.
-      // A matching audit record is required in the same batch.
-      allow create: if isSuperAdmin()
-
-        && request.resource.data.uid == userId
-        && request.resource.data.uid is string
-        && request.resource.data.displayName is string
-        && request.resource.data.displayName.size() > 0
-        && request.resource.data.email is string
-        && isCreatedByCaller()
-        && validStaffRole(request.resource.data.role)
-        && request.resource.data.status == 'active'
-
-        && matchingUserAudit(
-          userId,
-          request.resource.data.lastAdminAuditId,
-          'profile_created'
-        );
-
-      // Existing non-root profiles can be edited.
-      // Self-edits and root Super Admin edits are blocked.
-      allow update: if isSuperAdmin()
-
-        && userId != request.auth.uid
-        && resource.data.role != 'super_admin'
-
-        && request.resource.data.uid == resource.data.uid
-
-        && getChangedKeys()
-          .hasOnly([
-            'displayName',
-            'email',
-            'phone',
-            'department',
-            'role',
-            'status',
-            'updatedAt',
-            'updatedBy',
-            'lastAdminAuditId'
-          ])
-
-        && request.resource.data.displayName is string
-        && request.resource.data.displayName.size() > 0
-        && request.resource.data.email is string
-        && validStaffRole(request.resource.data.role)
-        && request.resource.data.status in [
-          'active',
-          'inactive'
-        ]
-        && isUpdatedByCaller()
-
-        && (
-          matchingUserAudit(
-            userId,
-            request.resource.data.lastAdminAuditId,
-            'profile_updated'
-          )
-          ||
-          matchingUserAudit(
-            userId,
-            request.resource.data.lastAdminAuditId,
-            'role_changed'
-          )
-          ||
-          matchingUserAudit(
-            userId,
-            request.resource.data.lastAdminAuditId,
-            'status_changed'
-          )
-        );
-
-      // Profiles are deactivated, never deleted.
-
     }
 
     // ==========================================
@@ -326,26 +231,8 @@ service cloud.firestore {
     // ==========================================
 
     match /auditLogs/{auditId} {
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isSuperAdmin();
-
-      function validUserAuditCreate() {
-        let user = getAfter(/databases/$(database)/documents/users/$(request.resource.data.entityId)).data;
-        return isSuperAdmin()
-          && request.resource.data.entityType == 'user'
-          && request.resource.data.entityId is string
-          && request.resource.data.entityLabel is string
-          && request.resource.data.summary is string
-          && request.resource.data.actorUid == request.auth.uid
-          && request.resource.data.actorName is string
-          && isCreatedByCaller()
-          && request.resource.data.action in ['profile_created', 'profile_updated', 'role_changed', 'status_changed']
-          && user.lastAdminAuditId == auditId
-          && ((request.resource.data.action == 'profile_created' && user.createdBy == request.auth.uid)
-            || (request.resource.data.action in ['profile_updated', 'role_changed', 'status_changed']
-              && user.updatedBy == request.auth.uid));
-      }
-
-      allow create: if validUserAuditCreate();
     }
 
     // ==========================================
@@ -353,13 +240,15 @@ service cloud.firestore {
     // ==========================================
 
     match /products/{productId} {
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isAllActiveStaff();
-      allow create, update: if isInventoryLeadership();
     }
 
     match /productCategories/{categoryId} {
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isAllActiveStaff();
-      allow create, update, delete: if isInventoryLeadership();
+      // Existing unused-category deletion remains direct until its callable cutover.
+      allow delete: if isInventoryLeadership();
     }
 
     // ==========================================
@@ -677,25 +566,8 @@ service cloud.firestore {
     // PHYSICAL INVENTORY COUNT SESSIONS
     // ==========================================
     match /inventoryCounts/{countId} {
-    
-
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryLeadership();
-      allow create: if isInventoryLeadership()
-        && request.resource.data.status in ['draft','submitted']
-        && isCreatedByCaller()
-          && validOptionalCashierHandover();
-      allow update: if (
-        isManagementTeam()
-        && resource.data.status == 'submitted'
-        && request.resource.data.status == 'approved'
-      ) || (
-        isInventoryLeadership()
-        && resource.data.status == 'draft'
-        && request.resource.data.status in ['draft','submitted']
-        && resource.data.createdBy == request.auth.uid
-      );
-
     }
 
     // Warehouse transfer records link the source deduction, destination batch
@@ -1615,74 +1487,18 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseOrders/{poId} {
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryAccountsLeadership();
-      allow create: if isInventoryLeadership()
-        && request.resource.data.poNo is string
-        && request.resource.data.supplierId is string
-        && request.resource.data.supplierName is string
-        && request.resource.data.items is list
-        && request.resource.data.items.size() > 0
-        && request.resource.data.grandTotal is number
-        && request.resource.data.grandTotal > 0
-        && request.resource.data.status in ['draft', 'issued']
-        && isCreatedByCaller()
-        && exists(/databases/$(database)/documents/suppliers/$(request.resource.data.supplierId));
-      allow update: if isInventoryLeadership() && (
-        (resource.data.status == 'draft'
-          && request.resource.data.status == 'issued'
-          && getChangedKeys().hasOnly(['status', 'issuedAt', 'issuedBy', 'updatedAt'])
-          && request.resource.data.issuedBy == request.auth.uid)
-        ||
-        (resource.data.status in ['issued', 'partially_received']
-          && request.resource.data.status in ['partially_received', 'received']
-          && getChangedKeys().hasOnly(['status', 'receivedQty', 'updatedAt', 'lastReceiptAt'])
-          && request.resource.data.receivedQty is number
-          && request.resource.data.receivedQty >= resource.data.get('receivedQty', 0))
-        ||
-        (isInventoryLeadership()
-          && resource.data.status in ['issued', 'partially_received', 'received']
-          && !('linkedPurchaseInvoiceId' in resource.data)
-          && request.resource.data.linkedPurchaseInvoiceId is string
-          && request.resource.data.purchaseNo is string
-          && getChangedKeys().hasOnly(['linkedPurchaseInvoiceId', 'purchaseNo', 'invoiceLinkedAt', 'updatedAt'])
-          && existsAfter(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.linkedPurchaseInvoiceId)))
-      );
-
     }
 
     match /purchaseOrderLineProgress/{progressId} {
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryAccountsLeadership();
-      allow create: if isInventoryLeadership()
-        && request.resource.data.purchaseOrderId is string
-        && request.resource.data.lineIndex is int
-        && request.resource.data.orderedQty is number
-        && request.resource.data.receivedQty is number
-        && request.resource.data.receivedQty > 0
-        && request.resource.data.receivedQty <= request.resource.data.orderedQty
-        && isUpdatedByCaller()
-        && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId));
-      allow update: if isInventoryLeadership()
-        && request.resource.data.purchaseOrderId == resource.data.purchaseOrderId
-        && request.resource.data.lineIndex == resource.data.lineIndex
-        && request.resource.data.orderedQty == resource.data.orderedQty
-        && request.resource.data.receivedQty is number
-        && request.resource.data.receivedQty > resource.data.receivedQty
-        && request.resource.data.receivedQty <= resource.data.orderedQty
-        && isUpdatedByCaller()
-        && getChangedKeys().hasOnly(['receivedQty', 'updatedAt', 'updatedBy']);
-
     }
 
     match /purchaseOrderReceipts/{receiptId} {
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryAccountsLeadership();
-      allow create: if isInventoryLeadership()
-        && request.resource.data.purchaseOrderId is string
-        && request.resource.data.poNo is string
-        && request.resource.data.items is list
-        && request.resource.data.items.size() > 0
-        && isCreatedByCaller()
-        && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId));
-
     }
 
     // ==========================================
@@ -1690,69 +1506,15 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseOrderGoodsReceiptProgress/{progressId} {
-    function afterDocPurchaseGoodsReceipts(id) {
-      return getAfter(/databases/$(database)/documents/purchaseGoodsReceipts/$(id)).data;
-    }
-
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryAccountsLeadership();
-      function validGoodsReceiptProgressCreate() {
-        let receipt = afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId);
-        return isInventoryLeadership()
-        && request.resource.data.purchaseOrderId is string
-        && request.resource.data.lineIndex is int
-        && request.resource.data.purchaseInvoiceId is string
-        && request.resource.data.receivedQty is number
-        && request.resource.data.receivedQty > 0
-        && request.resource.data.lastReceiptId is string
-        && request.resource.data.lastReceiptQty > 0
-        && request.resource.data.receivedQty >= request.resource.data.lastReceiptQty
-        && isUpdatedByCaller()
-        && exists(/databases/$(database)/documents/purchaseOrders/$(request.resource.data.purchaseOrderId))
-        && receipt.purchaseOrderId == request.resource.data.purchaseOrderId
-        && receipt.purchaseOrderLineIndex == request.resource.data.lineIndex
-        && receipt.quantity == request.resource.data.lastReceiptQty;
-      }
-      function validGoodsReceiptProgressUpdate() {
-        let receipt = afterDocPurchaseGoodsReceipts(request.resource.data.lastReceiptId);
-        return isInventoryLeadership()
-        && request.resource.data.purchaseOrderId == resource.data.purchaseOrderId
-        && request.resource.data.lineIndex == resource.data.lineIndex
-        && request.resource.data.purchaseInvoiceId == resource.data.purchaseInvoiceId
-        && request.resource.data.receivedQty is number
-        && request.resource.data.receivedQty == resource.data.receivedQty + request.resource.data.lastReceiptQty
-        && request.resource.data.lastReceiptQty > 0
-        && isUpdatedByCaller()
-        && getChangedKeys().hasOnly(['receivedQty', 'lastReceiptId', 'lastReceiptQty', 'updatedAt', 'updatedBy'])
-        && receipt.purchaseOrderId == request.resource.data.purchaseOrderId
-        && receipt.purchaseOrderLineIndex == request.resource.data.lineIndex
-        && receipt.quantity == request.resource.data.lastReceiptQty;
-      }
-
-      allow create: if validGoodsReceiptProgressCreate();
-      allow update: if validGoodsReceiptProgressUpdate();
-
     }
 
 
     // Server-written immutable audit trail for supplier invoice corrections/cancellations.
     match /purchaseInvoiceAudit/{auditId} {
-    
-
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isFinanceLeadership();
-      // Client-created audit entries are permitted only in the same atomic batch as the matching invoice edit.
-      allow create: if isFinanceLeadership()
-        && request.resource.data.keys().hasOnly(['purchaseInvoiceId','purchaseNo','action','before','after','reason','changedBy','changedAt'])
-        && request.resource.data.purchaseInvoiceId is string
-        && request.resource.data.action == 'metadata_edit'
-        && request.resource.data.changedBy == request.auth.uid
-        && validReason(request.resource.data.reason, 5, 500)
-        && request.resource.data.before is map
-        && request.resource.data.after is map
-        && afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId).lastEditAuditId == auditId
-        && afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId).lastEditedBy == request.auth.uid;
-
     }
 
     // ==========================================
@@ -1760,101 +1522,8 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseInvoices/{purchaseId} {
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryAccountsLeadership();
-
-      allow create: if isInventoryAccountsLeadership()
-        && request.resource.data.supplierId is string
-        && request.resource.data.supplierInvoiceNo is string
-        && request.resource.data.totalAmount is number
-        && request.resource.data.totalAmount > 0
-        && request.resource.data.paidAmount == 0
-        && request.resource.data.balanceDue
-          == request.resource.data.totalAmount
-        && request.resource.data.purchaseReturnAmount == 0
-        && request.resource.data.netBalanceDue
-          == request.resource.data.totalAmount
-        && request.resource.data.paymentStatus == 'unpaid'
-        && request.resource.data.status == 'active'
-        && isCreatedByCaller()
-        && (!('poVariance' in request.resource.data)
-          || (request.resource.data.poVariance is map
-            && request.resource.data.poVariance.status in ['none', 'accepted']
-            && request.resource.data.poVariance.lines is list
-            && (request.resource.data.poVariance.status != 'accepted'
-              || (request.resource.data.poVariance.reason is string
-                && request.resource.data.poVariance.reason.size() >= 5))))
-        && exists(
-          /databases/$(database)/documents/suppliers/$(request.resource.data.supplierId)
-        );
-
-      function validPurchaseInvoiceMetadataEdit() {
-        let auditPath = /databases/$(database)/documents/purchaseInvoiceAudit/$(request.resource.data.lastEditAuditId);
-        let audit = getAfter(auditPath);
-        return isFinanceLeadership()
-          && getChangedKeys().hasOnly([
-            'supplierInvoiceNo', 'invoiceDate', 'dueDate', 'notes',
-            'lastEditAuditId', 'lastEditReason', 'lastEditedAt', 'lastEditedBy',
-            'updatedAt', 'updatedBy'
-          ])
-          && request.resource.data.supplierInvoiceNo is string
-          && request.resource.data.supplierInvoiceNo.size() > 0
-          && request.resource.data.supplierInvoiceNo.size() <= 120
-          && request.resource.data.invoiceDate is string
-          && request.resource.data.dueDate is string
-          && request.resource.data.notes is string
-          && request.resource.data.notes.size() <= 2000
-          && request.resource.data.lastEditReason is string
-          && request.resource.data.lastEditReason.size() >= 5
-          && request.resource.data.lastEditReason.size() <= 500
-          && request.resource.data.lastEditedBy == request.auth.uid
-          && isUpdatedByCaller()
-          && request.resource.data.lastEditAuditId is string
-          && audit.data.purchaseInvoiceId == purchaseId
-          && audit.data.action == 'metadata_edit'
-          && audit.data.changedBy == request.auth.uid
-          && audit.data.before.supplierInvoiceNo == resource.data.supplierInvoiceNo
-          && audit.data.before.invoiceDate == resource.data.invoiceDate
-          && audit.data.before.dueDate == resource.data.dueDate
-          && audit.data.before.notes == resource.data.notes
-          && audit.data.after.supplierInvoiceNo == request.resource.data.supplierInvoiceNo
-          && audit.data.after.invoiceDate == request.resource.data.invoiceDate
-          && audit.data.after.dueDate == request.resource.data.dueDate
-          && audit.data.after.notes == request.resource.data.notes
-          && audit.data.reason == request.resource.data.lastEditReason;
-      }
-
-
-      function supplierDebitNoteAfter(debitNoteId) {
-        return getAfter(/databases/$(database)/documents/supplierDebitNotes/$(debitNoteId)).data;
-      }
-
-
-      function validSupplierDebitNoteUpdate() {
-        let debitNote = supplierDebitNoteAfter(request.resource.data.lastDebitNoteId);
-        return getChangedKeys().hasOnly([
-            'purchaseReturnAmount', 'netBalanceDue', 'lastDebitNoteId',
-            'lastPurchaseReturnId', 'updatedAt', 'updatedBy'
-          ])
-          && request.resource.data.purchaseReturnAmount is number
-          && request.resource.data.purchaseReturnAmount > resource.data.get('purchaseReturnAmount', 0)
-          && request.resource.data.purchaseReturnAmount <= resource.data.totalAmount
-          && request.resource.data.balanceDue == resource.data.balanceDue
-          && request.resource.data.paidAmount == resource.data.paidAmount
-          && closeTo(request.resource.data.netBalanceDue, request.resource.data.balanceDue - request.resource.data.purchaseReturnAmount)
-          && request.resource.data.lastDebitNoteId is string
-          && request.resource.data.lastPurchaseReturnId is string
-          && isUpdatedByCaller()
-          && existsAfter(/databases/$(database)/documents/supplierDebitNotes/$(request.resource.data.lastDebitNoteId))
-          && debitNote.purchaseInvoiceId == purchaseId
-          && debitNote.purchaseReturnId == request.resource.data.lastPurchaseReturnId
-          && closeTo(debitNote.totalAmount, request.resource.data.purchaseReturnAmount - resource.data.get('purchaseReturnAmount', 0));
-      }
-
-      allow update: if isInventoryAccountsLeadership()
-        && (validPurchaseInvoiceMetadataEdit()
-          || validSupplierDebitNoteUpdate());
-
     }
 
     // ==========================================
@@ -1878,24 +1547,8 @@ service cloud.firestore {
     // ==========================================
 
     match /supplierDebitNotes/{debitNoteId} {
-    
-
-
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryAccountsLeadership();
-
-      allow create: if isInventoryLeadership()
-        && request.resource.data.purchaseReturnId is string
-        && request.resource.data.purchaseInvoiceId is string
-        && request.resource.data.inventoryMovementId is string
-        && request.resource.data.supplierId is string
-        && request.resource.data.quantity is number
-        && request.resource.data.quantity > 0
-        && request.resource.data.totalAmount is number
-        && request.resource.data.totalAmount > 0
-        && isCreatedByCaller()
-          && validOptionalCashierHandover();
-
     }
 
     // ==========================================
@@ -1903,25 +1556,8 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseReturns/{returnId} {
-    
-
-
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryAccountsLeadership();
-
-      allow create: if isInventoryLeadership()
-        && request.resource.data.purchaseInvoiceId is string
-        && request.resource.data.supplierId is string
-        && request.resource.data.batchId is string
-        && request.resource.data.debitNoteId is string
-        && request.resource.data.inventoryMovementId is string
-        && request.resource.data.quantity is number
-        && request.resource.data.quantity > 0
-        && request.resource.data.totalAmount is number
-        && request.resource.data.totalAmount > 0
-        && isCreatedByCaller()
-          && validOptionalCashierHandover();
-
     }
 
     // ==========================================
@@ -1929,49 +1565,8 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseReceiptProgress/{progressId} {
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryAccountsLeadership();
-
-      allow create: if isInventoryLeadership()
-        && request.resource.data.purchaseInvoiceId is string
-        && request.resource.data.productId is string
-        && request.resource.data.orderedQty is number
-        && request.resource.data.receivedQty is number
-        && request.resource.data.lastReceiptQty is number
-        && request.resource.data.receivedQty > 0
-        && request.resource.data.lastReceiptQty
-          == request.resource.data.receivedQty
-        && request.resource.data.receivedQty
-          <= request.resource.data.orderedQty
-        && request.resource.data.lastReceiptId is string
-        && isCreatedByCaller()
-        && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        ).data.progressId == progressId;
-
-      allow update: if isInventoryLeadership()
-        && getChangedKeys()
-          .hasOnly([
-            'receivedQty',
-            'lastReceiptId',
-            'lastReceiptQty',
-            'lastReceiptDate',
-            'updatedAt',
-            'updatedBy'
-          ])
-        && request.resource.data.orderedQty == resource.data.orderedQty
-        && request.resource.data.purchaseInvoiceId == resource.data.purchaseInvoiceId
-        && request.resource.data.productId == resource.data.productId
-        && request.resource.data.receivedQty
-          == resource.data.receivedQty + request.resource.data.lastReceiptQty
-        && request.resource.data.receivedQty
-          <= resource.data.orderedQty
-        && request.resource.data.lastReceiptQty > 0
-        && isUpdatedByCaller()
-        && getAfter(
-          /databases/$(database)/documents/purchaseGoodsReceipts/$(request.resource.data.lastReceiptId)
-        ).data.progressId == progressId;
-
     }
 
     // ==========================================
@@ -1979,30 +1574,8 @@ service cloud.firestore {
     // ==========================================
 
     match /purchaseGoodsReceipts/{receiptId} {
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isInventoryAccountsLeadership();
-
-      allow create: if isInventoryLeadership()
-        && request.resource.data.quantity is number
-        && request.resource.data.quantity > 0
-        && request.resource.data.progressId is string
-        && request.resource.data.purchaseInvoiceId is string
-        && request.resource.data.productId is string
-        && request.resource.data.supplierId is string
-        && isCreatedByCaller()
-        && exists(
-          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
-        )
-        && get(
-          /databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)
-        ).data.supplierId == request.resource.data.supplierId
-        && getAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
-        ).data.lastReceiptId == receiptId
-        && getAfter(
-          /databases/$(database)/documents/purchaseReceiptProgress/$(request.resource.data.progressId)
-        ).data.lastReceiptQty == request.resource.data.quantity;
-
     }
 
     // ==========================================
@@ -2026,7 +1599,7 @@ service cloud.firestore {
           && isUpdatedByCaller()
           && (uid == '' || (user.role == 'telecaller' && user.status == 'active'));
       }
-      allow create, update: if hasAnyRole(['super_admin', 'owner'])
+      allow create, update: if (settingId != 'warehouseLocations' && hasAnyRole(['super_admin', 'owner']))
         || (settingId == 'crmAssignment' && hasAnyRole(['manager']) && validCrmAssignmentSetting());
 
     }
@@ -2156,31 +1729,8 @@ service cloud.firestore {
     // ==========================================
 
     match /journalEntries/{journalId} {
-    
-
-
-      
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isOwnerAccountsLeadership();
-
-      allow create: if isOwnerAccountsLeadership()
-        && request.resource.data.source == 'manual'
-        && request.resource.data.status == 'posted'
-        && request.resource.data.entryDate is string
-        && request.resource.data.description is string
-        && request.resource.data.lines is list
-        && request.resource.data.lines.size() >= 2
-        && request.resource.data.totalDebit is number
-        && request.resource.data.totalCredit is number
-        && request.resource.data.totalDebit > 0
-        && request.resource.data.totalCredit > 0
-        && closeTo(
-          request.resource.data.totalDebit,
-          request.resource.data.totalCredit
-        )
-        && isCreatedByCaller()
-          && validOptionalCashierHandover();
-
     }
 
     // ==========================================
@@ -3298,32 +2848,9 @@ service cloud.firestore {
     // CRM TELECALLER DAILY TARGETS
     // ==========================================
     match /crmDailyTargets/{staffUid} {
-      
-      
-
-      function validCrmTargetDocument() {
-        return request.resource.data.keys().hasOnly([
-            'calls', 'positive', 'followUps', 'onlineOrders', 'updatedAt', 'updatedBy'
-          ])
-          && request.resource.data.calls is int
-          && request.resource.data.calls >= 1
-          && request.resource.data.calls <= 10000
-          && request.resource.data.positive is int
-          && request.resource.data.positive >= 1
-          && request.resource.data.positive <= 10000
-          && request.resource.data.followUps is int
-          && request.resource.data.followUps >= 1
-          && request.resource.data.followUps <= 10000
-          && request.resource.data.onlineOrders is int
-          && request.resource.data.onlineOrders >= 1
-          && request.resource.data.onlineOrders <= 10000
-          && isUpdatedByCaller();
-      }
-
+      // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow get: if (signedIn() && request.auth.uid == staffUid) || isManagementMarketing();
       allow list: if isManagementMarketing();
-      allow create, update: if isManagementMarketing() && validCrmTargetDocument();
-
     }
 
     // ==========================================

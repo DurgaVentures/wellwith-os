@@ -72,3 +72,33 @@ After verified production rollouts for HR GPS (#328/#375), Supplier Master (#318
 Proposed retirement removes direct create/update of store GPS settings and suppliers, direct receipt/payment creates, and the corresponding legacy sales and purchase invoice payment-update validators (including reusing existing receipt IDs). Existing reads, POS/sales creation, invoice edit, sales-return credit, purchase-invoice creation and metadata edits, supplier debit-note update, stock/dispatch and other rules are unchanged. Shared purchase invoice creates remain because Purchases/Purchase Orders still use direct writes. No writes are newly allowed. No deletes or data changes. Older clients must reload the deployed callable UI.
 
 Generated artifact reduces from 125,992 to 121,646 bytes, saving 4,346 bytes of generated source; compiled executable size is separate. Full rule and focused invoice-edit tests and non-releasing syntax validation are required before requesting explicit owner approval for production rule retirement. Do not deploy this draft or weaken rules to accommodate a stale client.
+
+## Draft: consolidated callable-only purchasing, product, admin and scoped operational retirement
+
+Review-only, no production release. Verified live application at e86afce9 (#419)
+and previous callable deployments for Purchase Orders, Purchases, Purchase
+Returns, Product Master, Warehouse Master, Super Admin, inventory counts,
+manual journals and CRM daily targets. The source audit scanned 84 client files,
+of which 15 contain mutation candidates. Literal collection references and the
+remaining transaction call sites were reviewed: purchasing records, inventory
+counts, manual journals, CRM daily targets, users/audit logs and warehouse
+locations have no remaining ordinary client write path in the verified UI.
+The audit is lexical and does not establish absence of an old installed client,
+alternate deployment or dynamically selected collection.
+
+This draft narrows only the retired collection writes while preserving reads:
+purchase orders, receipt/progress records, purchase invoices and metadata audit,
+purchase returns and supplier debit notes; products; category create/update
+(not the current explicit unused-category delete); staff profiles and admin
+audit logs; inventory count sessions; manual journal entries; CRM daily targets;
+and the warehouseLocations business settings document. Other business settings,
+stock projections, POS, sales returns, legacy HR and CRM mutations and all
+existing reads are retained. The existing paired sales/RTO return rules draft
+is not included because the paired client cutover is not yet verified. No
+data is deleted, no rule is broadened and no production release is authorized.
+
+Generated artifact 121,646 → 104,959 bytes (16,687 bytes smaller) for this
+candidate. Generated size is not the Firebase compiled executable size.
+Before merge/release, verify all callable and client deployments again, rerun
+the full and focused rules suites and reviewed rule dry run, coordinate client
+refresh and obtain the owner's approval for the manual rules workflow.
