@@ -41,14 +41,15 @@ async function openExpenseDetail(entry:Entry){
 type ReviewVersion={seconds:number;nanoseconds:number};
 const versionOf=(v:any):ReviewVersion|null=>v&&Number.isSafeInteger(v.seconds)&&Number.isInteger(v.nanoseconds)&&v.nanoseconds>=0&&v.nanoseconds<1000000000?{seconds:v.seconds,nanoseconds:v.nanoseconds}:null;
 type ExpenseCreateRequest={requestId:string;mode:'create';expenseId:'';expected:null;form:{date:string;unit:Unit;categoryId:string;subcategory:string;exhibitionId:string;description:string;amount:number;supplierInvoiceNo:string;paymentReference:string}};
+type ExpenseMetadataRequest={expenseId:string;requestId:string;expectedVersion:ReviewVersion;form:ExpenseCreateRequest['form']};
 type ExpenseReviewRequest={expenseId:string;requestId:string;action:'approved'|'rejected';reason:string;expectedVersion:ReviewVersion};
-type ExpenseRecovery={kind:'create';uid:string;payload:ExpenseCreateRequest}|{kind:'review';uid:string;payload:ExpenseReviewRequest};
+type ExpenseRecovery={kind:'create';uid:string;payload:ExpenseCreateRequest}|{kind:'review';uid:string;payload:ExpenseReviewRequest}|{kind:'metadata';uid:string;payload:ExpenseMetadataRequest};
 let pendingExpense=$state<ExpenseRecovery|null>(null),expenseRecoveryBlocked=$state(false);
 const expenseKey=(uid:string)=>'wellwith-expense-recovery-v1:'+uid;
 function restoreExpense(uid:string){pendingExpense=null;expenseRecoveryBlocked=false;selectedEntry=null;showForm=false;editingId='';
  try{const raw=sessionStorage.getItem(expenseKey(uid));if(!raw)return;const p=JSON.parse(raw) as ExpenseRecovery;
   if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid recovery marker');
-  if(p.kind==='create'&&p.payload.mode==='create'&&p.payload.form&&typeof p.payload.form.amount==='number'||p.kind==='review'&&typeof p.payload.expenseId==='string'&&['approved','rejected'].includes(p.payload.action)&&!!versionOf(p.payload.expectedVersion))pendingExpense=p;else throw new Error('Invalid recovery payload');
+  if(p.kind==='create'&&p.payload.mode==='create'&&p.payload.form&&typeof p.payload.form.amount==='number'||p.kind==='review'&&typeof p.payload.expenseId==='string'&&['approved','rejected'].includes(p.payload.action)&&!!versionOf(p.payload.expectedVersion)||p.kind==='metadata'&&typeof p.payload.expenseId==='string'&&!!versionOf(p.payload.expectedVersion)&&p.payload.form&&typeof p.payload.form.amount==='number')pendingExpense=p;else throw new Error('Invalid recovery payload');
  }catch{expenseRecoveryBlocked=true;}
 }
 const mutationBlocked=()=>!!pendingExpense||expenseRecoveryBlocked||saving||reviewing;
@@ -59,9 +60,10 @@ async function beginExpense(p:ExpenseRecovery){
 }
 async function submitExpense(){
  if(!functions||!authorized||!pendingExpense||auth?.currentUser?.uid!==pendingExpense.uid||saving||reviewing||loading)return;
- const p=$state.snapshot(pendingExpense);saving=p.kind==='create';reviewing=p.kind==='review';error='';notice='';
+ const p=$state.snapshot(pendingExpense);saving=p.kind!=='review';reviewing=p.kind==='review';error='';notice='';
  try{
   if(p.kind==='create'){const r=await httpsCallable<ExpenseCreateRequest,{id:string;expenseNo:string}>(functions,'saveExpenseEntry')(p.payload);if(!r.data.id||!r.data.expenseNo)throw new Error('Expense creation not confirmed.');notice='Expense '+r.data.expenseNo+' recorded.';}
+  else if(p.kind==='metadata'){const r=await httpsCallable<ExpenseMetadataRequest,{id:string;expenseNo:string;saved:boolean}>(functions,'saveExpenseMetadata')(p.payload);if(!r.data.saved||r.data.id!==p.payload.expenseId)throw new Error('Expense metadata save not confirmed.');notice='Expense '+r.data.expenseNo+' updated.';}
   else{const r=await httpsCallable<ExpenseReviewRequest,{reviewed:boolean;status:string}>(functions,'reviewExpense')(p.payload);if(!r.data.reviewed||r.data.status!==p.payload.action)throw new Error('Expense review not confirmed.');notice='Expense '+p.payload.action+'.';}
   sessionStorage.removeItem(expenseKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingExpense=null;reset();selectedEntry=null;await load();
  }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const c=(e as {code?:string})?.code;
@@ -126,6 +128,17 @@ async function save(){
  if(!Number.isFinite(amount)||amount<=0){error='Enter an amount greater than zero.';return;}
  if(form.subcategory&&!chosen.subcategories.includes(form.subcategory)){error='Select a valid subcategory.';return;}
  if(!editingId){if(!functions)return;await beginExpense({kind:'create',uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),mode:'create',expenseId:'',expected:null,form:{...$state.snapshot(form),exhibitionId:form.unit==='exhibition'?form.exhibitionId:'',amount:Math.round(amount*100)/100}}});return;}
+ // Versioned same-total canonical metadata edits use the callable. Existing
+ // amount/tax/legacy category and reviewed-proof correction workflows remain separate.
+ const editing=entries.find(x=>x.id===editingId);
+ const sameAmount=editing&&Math.abs(amount-editing.totalAmount)<0.000001;
+ const proofUnchanged=editing&&form.supplierInvoiceNo.trim()===editing.supplierInvoiceNo.trim()&&form.paymentReference.trim()===editing.paymentReference.trim();
+ const permittedProof=editing&&(['pending_review','awaiting_document','legacy_unreviewed'].includes(editing.reviewStatus)||proofUnchanged);
+ if(editing?.reviewVersion&&sameAmount&&permittedProof&&!chosen.id.startsWith('legacy_')){
+  if(!functions)return;
+  await beginExpense({kind:'metadata',uid:auth.currentUser.uid,payload:{expenseId:editing.id,requestId:crypto.randomUUID(),expectedVersion:editing.reviewVersion,form:{...$state.snapshot(form),exhibitionId:form.unit==='exhibition'?form.exhibitionId:'',amount:Math.round(amount*100)/100}}});return;
+ }
+
  saving=true;
  try{
   if(editingId){
