@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: firebase-hosting
+  group: ${{ github.event_name == 'pull_request' && format('firebase-hosting-pr-{0}', github.event.pull_request.number) || 'firebase-hosting' }}
   cancel-in-progress: false
 
 jobs:

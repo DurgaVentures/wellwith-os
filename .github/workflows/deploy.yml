@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number) || 'pages' }}
   # Never cancel a deployment while another commit is still validating Firestore rules.
   cancel-in-progress: false
 

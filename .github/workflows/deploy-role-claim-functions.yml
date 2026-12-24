@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: wellwith-role-claim-functions
+  group: ${{ github.event_name == 'pull_request' && format('wellwith-role-claim-functions-pr-{0}', github.event.pull_request.number) || 'wellwith-role-claim-functions' }}
   cancel-in-progress: false
 
 jobs:
