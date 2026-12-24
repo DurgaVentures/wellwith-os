@@ -64,3 +64,11 @@ For synthetic HTTP verification use project demo-wa-review with Auth on 127.0.0.
     GCLOUD_PROJECT=demo-wa-review FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:19494 FIRESTORE_EMULATOR_HOST=127.0.0.1:18494 node --test test/whatsappIdentity.transport.mjs
 
 If the Functions emulator cannot create its worker socket, stop it and set WA_LOCAL_HTTP=1 to mount the same callable HTTP wrapper on loopback with the Auth and Firestore emulators.
+
+## Offline A4 rendering model
+
+functions/src/whatsapp/invoicePrintModel.ts projects a saved sale and an explicitly supplied issued seller snapshot into plain text and numbers. It is isolated from the browser printer and from every trigger, queue and sender. No seller snapshot capture or automatic PDF generation is enabled. The caller must verify and freeze the seller identity for the issued version before production use. Never substitute current company settings for a historical snapshot. The display model may include private billing fields and must never be logged or used to pick a recipient.
+
+The reference is the A4 invoice-paper element in GstInvoice.svelte, with no manual print overrides. It includes the original reference, issue date, distinct sale date, supplier and bill-to fields, place of supply, ordered lines, saved tax components, channel, payment mode, footer and signature. The model reconciles recorded inclusive GST amounts in paise. It does not reconstruct legacy GST, recalculate product prices, validate legal classification or render markup. A future renderer must escape all fields. The existing browser view remains unchanged.
+
+From functions run npm run build and node --test test/whatsappInvoicePrint.test.mjs. The fixture module provides four synthetic channels. The browser comparison mounted the actual GstInvoice component with mocked profile, sales and invoice settings. For each channel it compared the invoice reference and dates, displayed parties, all eight line cells, ordered tax labels and formatted amounts, footer and disclaimer. The comparison covers displayed content, not PDF pagination, fonts or printer output.
