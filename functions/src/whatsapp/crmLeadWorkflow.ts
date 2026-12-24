@@ -133,10 +133,40 @@ export const manageWhatsAppCrmLeadWorkflow=onCall({cors:callableCors,region:'asi
  });
 });
 
+// Shared CRM lead allocation: only callers that have already verified identity and
+// actor scope may invoke this inside their transaction. No customer/account creation.
+export async function createWhatsAppCrmLead(db:Firestore,tx:FirebaseFirestore.Transaction,input:{
+ actorUid:string;conversationId:string;mobile:string;name:string;customerId:string;
+ details?:{address:string;city:string;state:string;pincode:string;alternateMobile:string};
+ assignedSelf?:string;
+}){
+ const sequence=db.doc('invoiceSequences/crm_leads_permanent'),routing=db.doc('businessSettings/crmAssignment');
+ const [seq,route]=await Promise.all([tx.get(sequence),tx.get(routing)]),s=seq.data(),r=route.data();
+ let assignedToUid='',assignedTo='';
+ const candidate=input.assignedSelf||(r?.enabled===true&&validId(r.defaultAssigneeUid)?r.defaultAssigneeUid:'');
+ if(candidate){
+  const u=(await tx.get(db.doc('users/'+candidate))).data();
+  if(u?.status==='active'&&u.role==='telecaller'){assignedToUid=candidate;assignedTo=String(u.displayName||u.name||'Telecaller').slice(0,200);}
+ }
+ const bad=()=>{throw Error('CRM lead numbering needs review.');};
+ if(seq.exists&&(s?.series!=='crm_leads'||s?.financialYear!=='PERMANENT'||s?.renumbering===true))bad();
+ if(!seq.exists&&!(await tx.get(db.collection('leads').where('leadNo','>=','LD-').where('leadNo','<','LD-\uf8ff').limit(1))).empty)bad();
+ const previous=seq.exists?s?.lastNumber:0;
+ if(!Number.isSafeInteger(previous)||previous<0||previous>=999999999)bad();
+ const next=previous+1,leadNo='LD-'+String(next).padStart(6,'0');
+ if(!(await tx.get(db.collection('leads').where('leadNo','==',leadNo).limit(1))).empty)bad();
+ const leadRef=db.collection('leads').doc(),stamp=FieldValue.serverTimestamp();
+ if(seq.exists)tx.update(sequence,{lastNumber:next,updatedAt:stamp,updatedBy:input.actorUid});
+ else tx.create(sequence,{series:'crm_leads',financialYear:'PERMANENT',lastNumber:next,lastLeadId:'',createdAt:stamp,createdBy:input.actorUid,updatedAt:stamp,updatedBy:input.actorUid});
+ tx.create(leadRef,{leadNo,name:input.name,mobile:input.mobile,alternateMobile:'',email:'',address:'',city:'',state:'',pincode:'',postOffice:'',customerType:'retail',interest:'',source:'WhatsApp',stage:'new',priority:'normal',assignedTo,assignedToUid,followUpDate:'',estimatedValue:0,notes:input.details?'Created from WhatsApp Sales Desk.':'Created from incoming WhatsApp enquiry.',customerId:input.customerId,lostReason:'',campaignId:'',campaignCode:'',campaignName:'',utmSource:'',utmMedium:'',utmCampaign:'',utmTerm:'',whatsappConversationId:input.conversationId,createdBy:input.actorUid,...(!input.details?{createdByAutomation:'whatsapp_crm_lead'}:{}),...input.details,createdAt:stamp,updatedAt:stamp,updatedBy:input.actorUid});
+ tx.create(db.collection(links).doc(hash(input.mobile)),{leadId:leadRef.id,createdAt:stamp});
+ return {leadId:leadRef.id,leadNo,assignedToUid};
+}
+
 // Trusted Firestore event only. Never invoke from a browser or create a customer record.
 export async function processIncomingCrmLead(db:Firestore,conversationId:string,messageId:string,expectedPhone:string){
  const messageRef=db.doc('whatsappConversations/'+conversationId+'/messages/'+messageId),conversationRef=db.doc('whatsappConversations/'+conversationId);
- const runRef=db.collection(runs).doc(hash(conversationId+':'+messageId)),stateRef=db.doc(runtimePath),sequence=db.doc('invoiceSequences/crm_leads_permanent'),routing=db.doc('businessSettings/crmAssignment');
+ const runRef=db.collection(runs).doc(hash(conversationId+':'+messageId)),stateRef=db.doc(runtimePath);
  return db.runTransaction(async tx=>{
   const [stateDoc,prior,msg,conv]=await Promise.all([tx.get(stateRef),tx.get(runRef),tx.get(messageRef),tx.get(conversationRef)]);
   if(prior.exists)return {result:prior.data()?.result??'processed',replayed:true};
@@ -165,28 +195,15 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
    return writeRun('existing_lead',leadNo,leadId);
   }
   const customer=identity.customer;
-  const [seq,route]=await Promise.all([tx.get(sequence),tx.get(routing)]),s=seq.data(),r=route.data();
-  let assignedToUid='',assignedTo='';
-  if(r?.enabled===true&&validId(r.defaultAssigneeUid)){
-   const u=(await tx.get(db.doc('users/'+r.defaultAssigneeUid))).data();
-   if(u?.status==='active'&&u.role==='telecaller'){assignedToUid=r.defaultAssigneeUid;assignedTo=String(u.displayName||u.name||'Telecaller').slice(0,200);}
-  }
-  if(seq.exists&&(s?.series!=='crm_leads'||s?.financialYear!=='PERMANENT'||s?.renumbering===true))return writeRun('sequence_review_required');
-  if(!seq.exists&&!(await tx.get(db.collection('leads').where('leadNo','>=','LD-').where('leadNo','<','LD-\uf8ff').limit(1))).empty)return writeRun('sequence_review_required');
-  const previous=seq.exists?s?.lastNumber:0;
-  if(!Number.isSafeInteger(previous)||previous<0||previous>=999999999)return writeRun('sequence_review_required');
-  const next=previous+1,leadNo='LD-'+String(next).padStart(6,'0');
-  if(!(await tx.get(db.collection('leads').where('leadNo','==',leadNo).limit(1))).empty)return writeRun('sequence_review_required');
-  const leadRef=db.collection('leads').doc(),stamp=FieldValue.serverTimestamp();
   const name=String(customer?.[1]?.name||c.customerName||'WhatsApp enquiry').trim().slice(0,200)||'WhatsApp enquiry';
-  if(seq.exists)tx.update(sequence,{lastNumber:next,updatedAt:stamp,updatedBy:state.enabledBy});
-  else tx.create(sequence,{series:'crm_leads',financialYear:'PERMANENT',lastNumber:next,lastLeadId:'',createdAt:stamp,createdBy:state.enabledBy,updatedAt:stamp,updatedBy:state.enabledBy});
-  tx.create(leadRef,{leadNo,name,mobile,alternateMobile:'',email:'',address:'',city:'',state:'',pincode:'',postOffice:'',customerType:'retail',interest:'',source:'WhatsApp',stage:'new',priority:'normal',assignedTo,assignedToUid,followUpDate:'',estimatedValue:0,notes:'Created from incoming WhatsApp enquiry.',customerId:customer?.[0]??'',lostReason:'',campaignId:'',campaignCode:'',campaignName:'',utmSource:'',utmMedium:'',utmCampaign:'',utmContent:'',utmTerm:'',whatsappConversationId:conversationId,createdBy:state.enabledBy,createdByAutomation:'whatsapp_crm_lead',createdAt:stamp,updatedAt:stamp,updatedBy:state.enabledBy});
-  tx.create(linkRef,{leadId:leadRef.id,createdAt:stamp});
-  return writeRun(assignedToUid?'created_assigned':'created_unassigned',leadNo,leadRef.id);
+  try{
+   const lead=await createWhatsAppCrmLead(db,tx,{actorUid:state.enabledBy,conversationId,mobile,name,customerId:customer?.[0]??''});
+   return writeRun(lead.assignedToUid?'created_assigned':'created_unassigned',lead.leadNo,lead.leadId);
+  }catch(e){if(e instanceof Error&&e.message==='CRM lead numbering needs review.')return writeRun('sequence_review_required');throw e;}
  });
 }
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConversations/{conversationId}/messages/{messageId}',region:'asia-south1',serviceAccount:runtimeAccount,secrets:[phone],retry:true},async event=>{
  await processIncomingCrmLead(getFirestore(),event.params.conversationId,event.params.messageId,phone.value());
 });
+

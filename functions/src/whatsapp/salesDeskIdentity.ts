@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import {FieldValue,type Firestore,type Transaction,type DocumentSnapshot,type DocumentData} from 'firebase-admin/firestore';
 
+import {createWhatsAppCrmLead} from './crmLeadWorkflow.js';
+
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const actorRoles=new Set(['owner','super_admin','manager','telecaller']);
 const docId=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
@@ -40,7 +42,7 @@ async function lookup(db:Firestore,tx:Transaction,n:string) {
  results.forEach((result,i)=>result.docs.forEach(d=>(queries[i].collection==='leads'?leadMatches:customerMatches).set(d.id,d)));
  return {leads:leadMatches,customers:customerMatches};
 }
-export async function resolveSalesDeskIdentity(db:Firestore,tx:Transaction,uid:string,conversationId:string){
+async function readConversation(db:Firestore,tx:Transaction,uid:string,conversationId:string){
  if(!docId(uid)||!digest(conversationId))fail('Invalid Sales Desk request.');
  const [p,c]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.doc('whatsappConversations/'+conversationId))]);
  const profile=p.data(),conv=c.data();
@@ -48,8 +50,14 @@ export async function resolveSalesDeskIdentity(db:Firestore,tx:Transaction,uid:s
  if(!conv||typeof conv.waId!=='string'||typeof conv.phoneNumberId!=='string'||hash(conv.phoneNumberId+':'+conv.waId)!==conversationId)fail('Conversation unavailable.');
  const number=mobile(conv.waId);
  if(!number||!(conv.waId===number||conv.waId==='91'+number))fail('Verify WhatsApp identity.');
+ return {number,profile,conv};
+}
+export async function resolveSalesDeskIdentity(db:Firestore,tx:Transaction,uid:string,conversationId:string){
+ const {number,profile}=await readConversation(db,tx,uid,conversationId);
  const matches=await lookup(db,tx,number);
- if(matches.leads.size!==1||matches.customers.size>1)fail('Customer or lead identity needs review.');
+ if(matches.customers.size>1)fail('Multiple customer records match this WhatsApp number. Review CRM before continuing.');
+ if(matches.leads.size>1)fail('Multiple CRM leads match this WhatsApp number. Review CRM before continuing.');
+ if(matches.leads.size===0)fail('No CRM lead is linked to this WhatsApp number.');
  const lead=[...matches.leads.values()][0],l=lead.data()!;
  if(profile.role==='telecaller'&&l.assignedToUid!==uid)fail('Lead not in your assigned queue.');
  if(mobile(l.mobile)!==number)fail('Primary mobile identity needs review.');
@@ -64,11 +72,56 @@ export async function resolveSalesDeskIdentity(db:Firestore,tx:Transaction,uid:s
  return {lead,customer,number,role:profile.role};
 }
 
-/** Read-only, existing CRM lead scope. No customer or lead creation/linking. */
+// A missing lead is a separate, actionable state, not an identity conflict.
+async function missingLead(db:Firestore,tx:Transaction,uid:string,conversationId:string){
+ const {number,profile}=await readConversation(db,tx,uid,conversationId);
+ const matches=await lookup(db,tx,number);
+ if(matches.customers.size>1)fail('Multiple customer records match this WhatsApp number. Review CRM before continuing.');
+ if(matches.leads.size>1)fail('Multiple CRM leads match this WhatsApp number. Review CRM before continuing.');
+ if(matches.leads.size===1)fail('CRM lead now exists. Refresh before saving.');
+ const customer=[...matches.customers.values()][0],c=customer?.data();
+ if(c&&(c.status!=='active'||mobile(c.mobile)!==number||c.mobileNormalized!==number||generic(c.name)))fail('Customer identity needs review.');
+ if(customer&&!(await tx.get(db.collection('leads').where('customerId','==',customer.id).limit(1))).empty)fail('Customer lead link needs review.');
+ if((await tx.get(db.doc('whatsappWorkflowLeadLinks/'+hash(number)))).exists)fail('WhatsApp lead link needs review.');
+ return {number,role:profile.role,customer};
+}
 export async function readSalesDeskIdentity(db:Firestore,uid:string,conversationId:string){
  return db.runTransaction(async tx=>{
-  const c=await resolveSalesDeskIdentity(db,tx,uid,conversationId);
-  return {leadId:c.lead.id,primaryMobile:c.number,version:version(c.lead),details:view(c.lead.data()!),orderReady:!!c.customer};
+  try{
+   const c=await resolveSalesDeskIdentity(db,tx,uid,conversationId);
+   return {leadId:c.lead.id,primaryMobile:c.number,version:version(c.lead),details:view(c.lead.data()!),orderReady:!!c.customer};
+  }catch(e){
+   if(!(e instanceof Error)||e.message!=='No CRM lead is linked to this WhatsApp number.')throw e;
+   const m=await missingLead(db,tx,uid,conversationId);
+   // No customer details disclosed to a telecaller before an assigned lead exists.
+   return {leadId:'',primaryMobile:m.number,version:'',details:view({}),orderReady:false,missingLead:true};
+  }
+ });
+}
+/** Explicit staff action, same canonical CRM sequence/link as inbound workflow.
+ * No customer master or order creation. A lost response can replay the receipt.
+ */
+export async function createSalesDeskLead(db:Firestore,uid:string,input:unknown){
+ if(!docId(uid)||!input||typeof input!=='object'||Array.isArray(input))fail('Invalid Sales Desk request.');
+ const d=input as Record<string,unknown>;
+ if(Object.keys(d).sort().join(',')!=='conversationId,details,requestId'||!digest(d.conversationId)||!uuid(d.requestId))fail('Invalid Sales Desk request.');
+ const details=fields(d.details),conversationId=d.conversationId,requestId=d.requestId.toLowerCase();
+ const fingerprint=hash(JSON.stringify({action:'createProfile',conversationId,details}));
+ return db.runTransaction(async tx=>{
+  await readConversation(db,tx,uid,conversationId);
+  const r=db.doc('whatsappSalesDeskProfileReceipts/'+hash(uid+':'+requestId));
+  const receipt=await tx.get(r);
+  if(receipt.exists){if(receipt.data()?.fingerprint!==fingerprint)fail('Request already used with different details.');
+   const c=await resolveSalesDeskIdentity(db,tx,uid,conversationId);
+   if(receipt.data()?.leadId!==c.lead.id)fail('CRM changed. Refresh before saving.');
+   return {saved:true,replayed:true};}
+  const m=await missingLead(db,tx,uid,conversationId);
+  if(details.alternateMobile===m.number)fail('Alternate mobile must be different.');
+  if(details.alternateMobile){const a=await lookup(db,tx,details.alternateMobile);if(a.leads.size||a.customers.size)fail('Alternate mobile is already linked to another record.');}
+  const {name,...leadDetails}=details;
+  const created=await createWhatsAppCrmLead(db,tx,{actorUid:uid,conversationId,mobile:m.number,name,customerId:m.customer?.id??'',details:leadDetails,...(m.role==='telecaller'?{assignedSelf:uid}:{})});
+  tx.create(r,{fingerprint,leadId:created.leadId,createdBy:uid,createdAt:FieldValue.serverTimestamp()});
+  return {saved:true,replayed:false};
  });
 }
 /** Same assigned lead only, verified primary immutable, optimistic version and retry receipt.
@@ -96,3 +149,4 @@ export async function saveSalesDeskIdentity(db:Firestore,uid:string,input:unknow
   return {saved:true,replayed:false};
  });
 }
+
