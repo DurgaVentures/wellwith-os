@@ -41,4 +41,7 @@ test('sequence lock, canonical routing, assignment-scoped duplicate check, confl
  assert.equal((await db.doc('leads/'+selected.id).get()).data().customerId,'formatted');
  await assert.rejects(run(input({mobile:'0000000066',assignedToUid:'caller',customerId:'formatted'})),{code:'failed-precondition'});
  assert.equal((await seq.get()).data().lastNumber,4);
+ const own=await run(input({mobile:'0000000088',assignedToUid:'other'}),'other');
+ assert.equal((await db.doc('leads/'+own.id).get()).data().assignedToUid,'other');
+ assert.equal((await seq.get()).data().lastNumber,5);
 });

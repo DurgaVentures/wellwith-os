@@ -36,10 +36,11 @@ export const createCrmLead=onCall({cors:callableCors,region:'asia-south1',servic
   if(prior.exists){const p=prior.data()!;if(p.uid!==uid||p.digest!==digest)throw new HttpsError('already-exists','Lead request already used.');return {id:p.leadId,leadNo:p.leadNo,replayed:true};}
   if(form.followUpDate&&form.stage!=='lost'&&form.followUpDate<indiaToday())throw new HttpsError('invalid-argument','Follow-up date cannot be in the past.');
   const routing=config.data(),defaultUid=routing?.enabled===true?String(routing.defaultAssigneeUid??''):'';
-  if(defaultUid&&(!idOk(defaultUid)||form.assignedToUid!==defaultUid))throw new HttpsError('failed-precondition','Default CRM assignment changed. Refresh and review.');
+  const applyDefault=Boolean(defaultUid)&&(managers.has(profile!.role)||(posSources.has(form.source)&&form.assignedToUid!==uid));
+  if(applyDefault&&(!idOk(defaultUid)||form.assignedToUid!==defaultUid))throw new HttpsError('failed-precondition','Default CRM assignment changed. Refresh and review.');
   if(profile!.role==='telecaller'&&form.assignedToUid!==uid&&!(posSources.has(form.source)&&defaultUid&&form.assignedToUid===defaultUid))throw new HttpsError('permission-denied','Telecallers can create leads for their own assignment only.');
   const assignee=(await tx.get(db.collection('users').doc(form.assignedToUid))).data();
-  if(!assignee||assignee.status!=='active'||(defaultUid&&assignee.role!=='telecaller')||(form.assignedToUid!==uid&&!managers.has(profile!.role)&&assignee.role!=='telecaller'))throw new HttpsError('failed-precondition','Selected assignment is not active.');
+  if(!assignee||assignee.status!=='active'||(applyDefault&&assignee.role!=='telecaller')||(form.assignedToUid!==uid&&!managers.has(profile!.role)&&assignee.role!=='telecaller'))throw new HttpsError('failed-precondition','Selected assignment is not active.');
   const campaign=form.campaignId?(await tx.get(db.collection('marketingCampaigns').doc(form.campaignId))).data():undefined;
   if(form.campaignId&&(!campaign||typeof campaign.campaignCode!=='string'||typeof campaign.name!=='string'))throw new HttpsError('failed-precondition','Selected campaign no longer exists.');
   const numbers=[form.mobile,form.alternateMobile].filter(Boolean);
