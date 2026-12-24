@@ -2360,60 +2360,23 @@ service cloud.firestore {
       }
 
       match /dataCorrectionHistory/{historyId} {
+        // Existing authenticated callable owns appends; preserve read scope.
         allow read: if isManagementMarketing();
-        allow create: if isManagementMarketing()
-          && request.resource.data.leadId == leadId
-          && request.resource.data.leadNo is string
-          && validReason(request.resource.data.reason, 3, 500)
-          && request.resource.data.changedFields is list
-          && request.resource.data.changedFields.size() > 0
-          && request.resource.data.changedFields.hasOnly(['source', 'priority', 'followUpDate', 'stage'])
-          && request.resource.data.changedBy == request.auth.uid
-          && afterDocLeads(leadId).lastDataCorrectionHistoryId == historyId;
-
       }
 
       match /internalNotes/{noteId} {
-
+        // Existing authenticated callable owns appends; preserve read scope.
         allow read: if canReadAssignedLeadRecord(leadId);
-        allow create: if canReadAssignedLeadRecord(leadId)
-          && request.resource.data.text is string
-          && request.resource.data.text.size() >= 2
-          && request.resource.data.text.size() <= 1500
-          && isCreatedByCaller()
-          && request.resource.data.createdByName is string
-          && request.resource.data.keys().hasOnly(['text', 'createdBy', 'createdByName', 'createdAt']);
-
       }
 
       match /communications/{communicationId} {
-
+        // Existing authenticated callable owns appends; preserve read scope.
         allow read: if canReadAssignedLeadRecord(leadId);
-        // Manual WhatsApp activity only. These records are immutable and do not
-        // represent provider-confirmed delivery or read receipts.
-        allow create: if canReadAssignedLeadRecord(leadId)
-          && request.resource.data.channel == 'whatsapp'
-          && request.resource.data.eventType in ['prepared', 'sent_manual', 'customer_replied']
-          && request.resource.data.message is string
-          && request.resource.data.message.size() >= 2
-          && request.resource.data.message.size() <= 2000
-          && isCreatedByCaller()
-          && request.resource.data.createdByName is string
-          && request.resource.data.keys().hasOnly(['channel', 'eventType', 'message', 'createdBy', 'createdByName', 'createdAt']);
-
       }
 
       match /activities/{activityId} {
-
+        // Existing authenticated callable owns appends; preserve read scope.
         allow read: if canReadAssignedLeadRecord(leadId);
-        allow create: if canReadAssignedLeadRecord(leadId)
-          && request.resource.data.type == 'call'
-          && request.resource.data.outcome in ['answered', 'no_answer', 'busy', 'switched_off', 'interested', 'not_interested', 'callback']
-          && request.resource.data.notes is string
-          && request.resource.data.notes.size() >= 2
-          && isCreatedByCaller()
-          && request.resource.data.keys().hasOnly(['type', 'outcome', 'notes', 'nextFollowUpDate', 'completedFollowUpDate', 'createdBy', 'createdByName', 'createdAt']);
-
       }
     }
 
@@ -2638,16 +2601,9 @@ service cloud.firestore {
       // Telecallers may append a communication-prepared event only for their own
       // CRM-attributed online order. This is not proof that WhatsApp was delivered.
       match /communicationLog/{eventId} {
+        // Existing authenticated callable owns appends; preserve read scope.
         allow read: if isDispatchInventoryLeadership() || (canReadOwnCrmDispatch()
           && resource.data.actorUid == request.auth.uid);
-        allow create: if canReadOwnCrmDispatch()
-          && request.resource.data.eventType == 'communication'
-          && request.resource.data.channel == 'whatsapp'
-          && request.resource.data.action == 'prepared'
-          && request.resource.data.actorUid == request.auth.uid
-          && request.resource.data.invoiceNo is string
-          && request.resource.data.message is string;
-
       }
     }
 

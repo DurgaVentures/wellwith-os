@@ -51,9 +51,9 @@ async function callBatch(db, { outcome = 'interested', nextFollowUpDate = '2026-
 }
 
 describe('CRM call activity transaction permissions', () => {
-  it('allows an assigned telecaller to atomically log an interested call and schedule follow-up', async () => {
+  it('denies formerly valid direct call-and-follow-up transaction after callable migration', async () => {
     const db = testEnv.authenticatedContext('telecaller_1').firestore();
-    await assertSucceeds(callBatch(db));
+    await assertFails(callBatch(db));
   });
 
   it('rejects changing lead stage and follow-up without a matching activity in the same batch', async () => {
