@@ -1,0 +1,50 @@
+import {test,after} from 'node:test';import assert from 'node:assert/strict';import {createHash,randomUUID} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore} from 'firebase-admin/firestore';import {readSalesDeskIdentity,saveSalesDeskIdentity} from '../lib/whatsapp/salesDeskIdentity.js';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
+const db=getFirestore(initializeApp({projectId:'demo-wa-salesdesk'},'identity'));after(()=>db.terminate());
+const number='9000012345',waId='91'+number,phoneNumberId='identity-fixture',conversationId=createHash('sha256').update(phoneNumberId+':'+waId).digest('hex');
+const empty={name:'Synthetic customer',address:'',pincode:'',city:'',state:'',alternateMobile:''};
+const details={...empty,address:'Synthetic road 12',pincode:'575002',city:'Mangaluru',state:'Karnataka',alternateMobile:'9000012346'};
+const lead=db.doc('leads/identity-test'),customer=db.doc('customers/identity-test');
+test('existing assigned lead, no customer yet, save incremental details with exact replay and immutable CRM fields',async()=>{
+ await Promise.all([
+  db.doc('users/identity-caller').set({role:'telecaller',status:'active'}),
+  db.doc('users/identity-other').set({role:'telecaller',status:'active'}),
+  db.doc('users/identity-marketing').set({role:'marketing',status:'active'}),
+  db.doc('users/identity-inactive').set({role:'owner',status:'inactive'}),
+  db.doc('whatsappConversations/'+conversationId).set({waId,phoneNumberId}),
+  lead.set({...empty,mobile:number,assignedToUid:'identity-caller',stage:'converted',source:'WhatsApp',customerId:''})
+ ]);
+ const ctx=await readSalesDeskIdentity(db,'identity-caller',conversationId);
+ assert.equal(ctx.primaryMobile,number);assert.equal(ctx.orderReady,false);assert.deepEqual(ctx.details,empty);
+ for(const [uid,regex] of [['identity-other',/assigned/],['identity-marketing',/denied/],['identity-inactive',/denied/]])await assert.rejects(readSalesDeskIdentity(db,uid,conversationId),regex);
+ const req={conversationId,version:ctx.version,requestId:randomUUID(),details};
+ const saved=await Promise.all([saveSalesDeskIdentity(db,'identity-caller',req),saveSalesDeskIdentity(db,'identity-caller',req)]);
+ assert.equal(saved.filter(x=>x.replayed).length,1);
+ const d=(await lead.get()).data();for(const [k,v] of Object.entries(details))assert.equal(d[k],v);
+ assert.equal(d.mobile,number);assert.equal(d.stage,'converted');assert.equal(d.assignedToUid,'identity-caller');assert.equal(d.customerId,'');
+ assert.equal((await db.collection('whatsappSalesDeskProfileReceipts').where('leadId','==','identity-test').get()).size,1);
+ await assert.rejects(saveSalesDeskIdentity(db,'identity-caller',{...req,details:{...details,address:'Other road'}}),/already used/);
+ await assert.rejects(saveSalesDeskIdentity(db,'identity-caller',{...req,requestId:randomUUID()}),/CRM changed/);
+ await assert.rejects(saveSalesDeskIdentity(db,'identity-caller',{...req,requestId:randomUUID(),mobile:'9000000000'}),/Invalid/);
+ await assert.rejects(saveSalesDeskIdentity(db,'identity-other',req),/assigned/);
+ assert.equal((await customer.get()).exists,false);
+});
+test('verified canonical customer, ambiguous/inactive/generic identities, alternate conflicts and duplicate link are blocked',async()=>{
+ await customer.set({mobile:number,mobileNormalized:number,name:'Synthetic customer',status:'active'});
+ await lead.update({customerId:'identity-test'});
+ const ctx=await readSalesDeskIdentity(db,'identity-caller',conversationId);assert.equal(ctx.orderReady,true);
+ const req={conversationId,version:ctx.version,requestId:randomUUID(),details};
+ const alt=db.doc('customers/identity-alt');
+ await alt.set({mobile:details.alternateMobile,mobileNormalized:details.alternateMobile,name:'Other fixture',status:'active'});
+ await assert.rejects(saveSalesDeskIdentity(db,'identity-caller',req),/already linked/);await alt.delete();
+ const duplicate=db.doc('customers/identity-duplicate');
+ await duplicate.set({alternateMobile:'+91'+number,name:'Other fixture',status:'active'});await assert.rejects(readSalesDeskIdentity(db,'identity-caller',conversationId),/identity/);await duplicate.delete();
+ await customer.update({name:'Cash'});await assert.rejects(readSalesDeskIdentity(db,'identity-caller',conversationId),/identity/);
+ await customer.update({name:'Synthetic customer',status:'inactive'});await assert.rejects(readSalesDeskIdentity(db,'identity-caller',conversationId),/identity/);
+ await customer.update({status:'active'});
+ const link=db.doc('whatsappWorkflowLeadLinks/'+createHash('sha256').update(number).digest('hex'));
+ await link.set({leadId:'other-lead'});await assert.rejects(readSalesDeskIdentity(db,'identity-caller',conversationId),/link/);await link.delete();
+ const otherLead=db.doc('leads/identity-other-linked');await otherLead.set({mobile:'9000012347',customerId:'identity-test'});await assert.rejects(readSalesDeskIdentity(db,'identity-caller',conversationId),/link/);await otherLead.delete();
+ const before=(await customer.get()).data();assert.equal(before.mobile,number);assert.equal(before.name,'Synthetic customer');
+ for(const c of ['sales','customerStoreOrders','customerReorderOrders','payments','inventoryMovements'])assert.equal((await db.collection(c).where('customerId','==','identity-test').get()).size,0);
+});
