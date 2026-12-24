@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {randomUUID,createHash} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getAuth} from 'firebase-admin/auth';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+const projectId='demo-wa-invoice-transport';
+assert.equal(process.env.GCLOUD_PROJECT,projectId);
+assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');
+const app=initializeApp({projectId},'wa-invoice-transport'),db=getFirestore(app),auth=getAuth(app);const uid='cashier-'+randomUUID(),owner='owner-'+randomUUID(),other='other-'+randomUUID();
+async function token(uid,role){await auth.createUser({uid,email:uid+'@example.test',password:'synthetic-password'});await db.doc('users/'+uid).set({role,status:'active'});const custom=await auth.createCustomToken(uid);const r=await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake-api-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:custom,returnSecureToken:true})});const {idToken}=await r.json();assert.ok(r.ok&&idToken);return idToken;}
+async function call(action,input,token){const headers={'Content-Type':'application/json'};if(token)headers.Authorization='Bearer '+token;const r=await fetch('http://127.0.0.1:5001/'+projectId+'/asia-south1/manageWhatsAppInvoiceDelivery',{method:'POST',headers,body:JSON.stringify({data:{action,input}})});return{ok:r.ok,body:await r.json()};}
+function ok(r){assert.ok(r.ok,JSON.stringify(r.body));return r.body.result;}
+function deny(r,code){assert.equal(r.ok,false,JSON.stringify(r.body));assert.equal(r.body.error?.status,code);}
+try{
+ const [t,m,o]=await Promise.all([token(uid,'cashier'),token(owner,'owner'),token(other,'cashier')]);
+ assert.equal(ok(await call('configuration',null,m)).enabled,false);
+ deny(await call('configuration',null,t),'PERMISSION_DENIED');
+ deny(await call('listInvoiceTemplates',null,t),'PERMISSION_DENIED');
+ deny(await call('permissionStatus',{customerId:null}),'UNAUTHENTICATED');
+ const n='9000011234',phone='123456789',customerId='fixture',saleId='fixture';
+ await db.doc('customers/'+customerId).set({status:'active',name:'Fixture',mobile:n,mobileNormalized:n});
+ await db.doc('sales/'+saleId).set({createdBy:uid,status:'completed',channel:'store',invoiceNo:'INV-DEMO',createdAt:Timestamp.now(),customerId,customerMobile:n});
+ assert.equal(ok(await call('permissionStatus',{customerId},t)).available,false);
+ // Only intake is enabled in synthetic emulator. Never configure delivery,
+ // never access Meta or any real credentials.
+ await db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,enabledAt:Timestamp.fromMillis(Date.now()-20000),phoneNumberId:phone,accountId:'123456790'});
+ assert.equal(ok(await call('permissionStatus',{customerId},t)).state,'unrecorded');
+ const req={saleId,requestId:randomUUID(),priorRevision:0,attested:true};
+ deny(await call('recordInPersonPermission',req,o),'FAILED_PRECONDITION');
+ const [a,b]=await Promise.all([call('recordInPersonPermission',req,t),call('recordInPersonPermission',req,t)]);assert.equal([ok(a),ok(b)].filter(x=>x.replayed).length,1);
+ assert.equal(ok(await call('permissionStatus',{customerId},t)).state,'recorded');
+ await db.doc('whatsappInvoiceStops/'+createHash('sha256').update(phone+':91'+n).digest('hex')).set({kind:'withdrawal'});
+ assert.equal(ok(await call('permissionStatus',{customerId},t)).state,'opted_out');
+ assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,0);assert.equal((await db.collection('whatsappInvoicePermissions').get()).size,1);
+ assert.equal((await db.collection('whatsappInvoicePermissionReceipts').get()).size,1);
+ console.log('PASS authenticated invoice consent transport: owner config scope, current own-bill explicit yes, exact replay, STOP, disabled delivery creates no outbox');
+}finally{await db.terminate();}

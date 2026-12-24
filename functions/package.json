@@ -20,9 +20,14 @@
   },
   "dependencies": {
     "firebase-admin": "^13.6.0",
-    "firebase-functions": "^6.4.0"
+    "firebase-functions": "^6.4.0",
+    "pdfkit": "0.21.0",
+    "fontkit": "3.1.1",
+    "@fontsource/noto-sans": "5.3.1",
+    "@fontsource/noto-sans-kannada": "5.3.1"
   },
   "devDependencies": {
-    "typescript": "~5.9.3"
+    "typescript": "~5.9.3",
+    "@types/pdfkit": "0.17.7"
   }
 }
