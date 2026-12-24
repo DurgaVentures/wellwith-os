@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { canAccessModule } from '../../permissions/rbac';
-  import { observeComponentAuth } from '../../services/firebase/componentAuth';
+  import { canAccessModule } from './rbac';
+  import { observeComponentAuth } from './componentAuth';
   import { collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction, setDoc, updateDoc, where, writeBatch, serverTimestamp } from 'firebase/firestore';
-  import { auth, db, functions } from '../../services/firebase/client';
+  import { auth, db, functions } from './client';
   import { httpsCallable } from 'firebase/functions';
   import WarehouseMaster from './WarehouseMaster.svelte';
 
@@ -88,6 +88,57 @@
   type InvoiceSeries = 'store' | 'b2b' | 'online' | 'exhibition';
   type InvoiceSequenceRow = { channel: InvoiceSeries; label: string; financialYear: string; sequenceId: string; prefix: string; initialized: boolean; currentNext: number; inputNext: string; loading: boolean; saving: boolean; error: string; notice: string };
   let invoiceSequenceRows = $state<InvoiceSequenceRow[]>([]);
+  type SequenceChannel=InvoiceSeries|'lead';
+  type SequenceExpected={exists:boolean;last:number;highest:number;prefix:string;financialYear:string;renumbering:boolean};
+  type SequencePreview=SequenceExpected&{count:number;migrationStatus:string};
+  type SequencePayload={channel:SequenceChannel;requestId:string;expected:SequenceExpected;next:number};
+  let pendingSequence=$state<{uid:string;payload:SequencePayload}|null>(null);
+  let sequenceBusy=$state(false);
+  let sequenceMessage=$state('');
+  function sequenceStorageKey(uid:string){return 'wellwith:sequence-advance:'+uid;}
+  function restoreSequence(uid:string){
+    try{const raw=sessionStorage.getItem(sequenceStorageKey(uid));if(raw){const p=JSON.parse(raw);if(p.uid===uid&&p.payload?.requestId)pendingSequence=p;}}
+    catch{sequenceMessage='Unable to restore sequence request. Refresh and check current counters before any changes.';}
+  }
+  async function reviewAndAdvance(channel:SequenceChannel,next:number){
+    if(!functions||!auth?.currentUser||!isSuperAdmin||sequenceBusy||pendingSequence)return;
+    sequenceBusy=true;sequenceMessage='';
+    const uid=auth.currentUser.uid;
+    try{
+      const p=(await httpsCallable<{channel:SequenceChannel},SequencePreview>(functions,'previewBusinessSequence')({channel})).data;
+      if(auth.currentUser?.uid!==uid)throw Error('Account changed. Review again.');
+      const min=Math.max(p.last,p.highest)+1;
+      if(p.renumbering||channel==='lead'&&!p.exists)throw Error('Complete sequence initialization or renumbering first.');
+      if(!Number.isSafeInteger(next)||next<min||next>(channel==='lead'?999999999:999999))throw Error('Next number must be between '+min+' and '+(channel==='lead'?999999999:999999)+'.');
+      const label=channel==='lead'?'LD-'+String(next).padStart(6,'0'):p.prefix+p.financialYear+'/'+String(next).padStart(6,'0');
+      if(!window.confirm('Set next number to '+label+'? Current counter: '+p.last+'. Highest historical number: '+p.highest+'. Existing records are never renumbered.'))return;
+      const expected={exists:p.exists,last:p.last,highest:p.highest,prefix:p.prefix,financialYear:p.financialYear,renumbering:p.renumbering};
+      const pending={uid,payload:{channel,requestId:crypto.randomUUID(),expected,next}};
+      sessionStorage.setItem(sequenceStorageKey(uid),JSON.stringify(pending));pendingSequence=pending;
+    }catch(e){sequenceMessage=e instanceof Error?e.message:'Sequence review failed.';}
+    finally{sequenceBusy=false;}
+    if(pendingSequence)await submitSequence();
+  }
+  async function submitSequence(){
+    if(!functions||!auth?.currentUser||!pendingSequence||sequenceBusy)return;
+    const p=$state.snapshot(pendingSequence);
+    if(auth.currentUser.uid!==p.uid){sequenceMessage='Sign in with the same Super Admin account to retry.';return;}
+    sequenceBusy=true;sequenceMessage='';
+    try{
+      const r=(await httpsCallable<SequencePayload,{next:number;replayed:boolean}>(functions,'advanceBusinessSequence')(p.payload)).data;
+      if(r.next!==p.payload.next)throw Error('Unconfirmed result.');
+      sessionStorage.removeItem(sequenceStorageKey(p.uid));pendingSequence=null;
+      if(p.payload.channel==='lead')await loadLeadSequence();else await loadInvoiceSequences();
+      sequenceMessage='Next sequence number confirmed. Existing records unchanged.';
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/resource-exhausted'].includes(code??'')){
+        sessionStorage.removeItem(sequenceStorageKey(p.uid));pendingSequence=null;
+        sequenceMessage=e instanceof Error?e.message:'Sequence not applied. Refresh and review.';
+      }else sequenceMessage='Sequence outcome unconfirmed. Retry the same request; do not create another.';
+    }finally{sequenceBusy=false;}
+  }
+
 
   function toConfig(raw: Record<string, unknown>): Config {
     return {
@@ -135,6 +186,7 @@
         throw new Error('Settings require an active Owner or Super Admin profile.');
       }
       isSuperAdmin = profile.data().role === 'super_admin';
+      if(isSuperAdmin)restoreSequence(auth.currentUser.uid);
       const snapshot = await getDoc(doc(db, 'businessSettings', 'invoice'));
       const existing = snapshot.exists() ? snapshot.data() : {};
       const stamp=existing.updatedAt as {seconds?:number;nanoseconds?:number}|undefined;
@@ -184,64 +236,9 @@
     invoiceSequenceRows = invoiceSequenceRows.map(row => row.channel === channel ? { ...row, inputNext: value, error: '', notice: '' } : row);
   }
 
-  async function saveNextInvoiceNumber(channel: InvoiceSeries) {
-    if (!db || !auth?.currentUser || !isSuperAdmin) return;
-    const row = invoiceSequenceRows.find(item => item.channel === channel);
-    if (!row || row.saving) return;
-    const requested = Number(row.inputNext);
-    if (!Number.isSafeInteger(requested) || requested < 1 || requested > 999999) {
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: 'Enter a whole number between 1 and 999999.' } : item);
-      return;
-    }
-    if (requested < row.currentNext) {
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: `Cannot move backwards or reuse a number. Minimum next number: ${row.currentNext}.` } : item);
-      return;
-    }
-    invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, saving: true, error: '', notice: '' } : item);
-    const sequenceRef = doc(db, 'invoiceSequences', row.sequenceId);
-    const uid = auth.currentUser.uid;
-    try {
-      if (!row.initialized) {
-        await runTransaction(db, async tx => {
-          const snap = await tx.get(sequenceRef);
-          if (!snap.exists()) {
-            tx.set(sequenceRef, {
-              series: row.channel, financialYear: row.financialYear, lastNumber: 0,
-              lastInvoiceNo: '', lastSaleId: '',
-              createdAt: serverTimestamp(), createdBy: uid,
-              updatedAt: serverTimestamp(), updatedBy: uid
-            });
-          }
-        });
-      }
-      await runTransaction(db, async tx => {
-        const snap = await tx.get(sequenceRef);
-        if (!snap.exists()) throw new Error('Invoice sequence could not be initialized. Refresh and retry.');
-        const data = snap.data();
-        if (data.series !== row.channel || data.financialYear !== row.financialYear) throw new Error('The invoice sequence belongs to a different channel or financial year.');
-        const currentLast = Number(data.lastNumber ?? 0);
-        if (!Number.isSafeInteger(currentLast) || currentLast < 0) throw new Error('Stored invoice sequence is invalid.');
-        const minimumNext = currentLast + 1;
-        if (requested < minimumNext) throw new Error(`Another invoice was numbered while this page was open. Refresh; the next available number is ${minimumNext}.`);
-        if (requested === minimumNext) return;
-        tx.update(sequenceRef, {
-          lastNumber: requested - 1,
-          updatedAt: serverTimestamp(),
-          updatedBy: uid,
-          lastManualAdjustmentAt: serverTimestamp(),
-          lastManualAdjustmentBy: uid,
-          lastManualAdjustmentFrom: minimumNext,
-          lastManualAdjustmentTo: requested
-        });
-      });
-      await loadInvoiceSequences();
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, notice: `Next bill number set to ${item.prefix}${item.financialYear}/${String(requested).padStart(6, '0')}.` } : item);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : 'Unable to update invoice sequence.';
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: message } : item);
-    } finally {
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, saving: false } : item);
-    }
+  async function saveNextInvoiceNumber(channel:InvoiceSeries){
+    const row=invoiceSequenceRows.find(item=>item.channel===channel);
+    if(row)await reviewAndAdvance(channel,Number(row.inputNext));
   }
 
   function leadCreatedAtValue(value: unknown): number {
@@ -262,24 +259,14 @@
     leadNumberNotice = '';
     try {
       const sequenceRef = doc(db, 'invoiceSequences', 'crm_leads_permanent');
-      const numericLeadQuery = query(
-        collection(db, 'leads'),
-        where('leadNo', '>=', 'LD-'),
-        where('leadNo', '<=', 'LD-\uf8ff'),
-        orderBy('leadNo', 'desc')
-      );
-      const [sequenceSnap, latestLeadSnap, numericLeadCountSnap] = await Promise.all([
-        getDoc(sequenceRef),
-        getDocs(query(numericLeadQuery, limit(1))),
-        getCountFromServer(numericLeadQuery)
-      ]);
+      if(!functions)throw Error('Sequence history service unavailable.');
+      const [sequenceSnap,result]=await Promise.all([getDoc(sequenceRef),httpsCallable<{channel:'lead'},SequencePreview>(functions,'previewBusinessSequence')({channel:'lead'})]);
+      const p=result.data;
       const sequenceData = sequenceSnap.exists() ? sequenceSnap.data() : {};
       const lastNumber = Number(sequenceData.lastNumber ?? 0);
       if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error('The stored lead sequence is invalid. Do not change it until it is reviewed.');
-      const latestLeadNo = String(latestLeadSnap.docs[0]?.data()?.leadNo ?? '');
-      const latestMatch = latestLeadNo.match(/^LD-(\d+)$/);
-      highestExistingLeadNumber = latestMatch ? Number(latestMatch[1]) : 0;
-      numericLeadCount = numericLeadCountSnap.data().count;
+      highestExistingLeadNumber=p.highest;
+      numericLeadCount=p.count;
       currentNextLeadNumber = Math.max(lastNumber + 1, highestExistingLeadNumber + 1);
       nextLeadNumber = String(currentNextLeadNumber);
       leadNumberMigrationActive = sequenceData.renumbering === true;
@@ -298,56 +285,8 @@
     }
   }
 
-  async function saveNextLeadNumber() {
-    if (!db || !auth?.currentUser || !isSuperAdmin) {
-      leadNumberError = 'Only Super Admin can change the next lead number.';
-      return;
-    }
-    if (leadNumberMigrationActive) {
-      leadNumberError = 'Complete or resume the active lead renumbering before changing the sequence.';
-      return;
-    }
-    leadNumberError = '';
-    leadNumberNotice = '';
-    const requested = Number(nextLeadNumber);
-    if (!Number.isSafeInteger(requested) || requested < 1 || requested > 999999999) {
-      leadNumberError = 'Enter a whole lead number between 1 and 999999999.';
-      return;
-    }
-    if (requested < currentNextLeadNumber || requested <= highestExistingLeadNumber) {
-      leadNumberError = `The next number cannot go backwards or reuse an existing number. Minimum allowed: ${Math.max(currentNextLeadNumber, highestExistingLeadNumber + 1)}.`;
-      return;
-    }
-    leadSequenceSaving = true;
-    const currentUid = auth.currentUser.uid;
-    try {
-      const sequenceRef = doc(db, 'invoiceSequences', 'crm_leads_permanent');
-      await runTransaction(db, async tx => {
-        const snap = await tx.get(sequenceRef);
-        if (!snap.exists()) throw new Error('The permanent lead sequence has not been initialized. Create the first lead before changing this setting.');
-        if (snap.data().renumbering === true) throw new Error('Lead renumbering is active. Resume or complete it first.');
-        const currentLast = Number(snap.data().lastNumber ?? 0);
-        const minimumNext = currentLast + 1;
-        if (requested < minimumNext) throw new Error(`Another lead was numbered while this page was open. Refresh; the next available number is ${minimumNext}.`);
-        if (requested === minimumNext) return;
-        tx.update(sequenceRef, {
-          lastNumber: requested - 1,
-          updatedAt: serverTimestamp(),
-          updatedBy: currentUid,
-          lastManualAdjustmentAt: serverTimestamp(),
-          lastManualAdjustmentBy: currentUid,
-          lastManualAdjustmentFrom: minimumNext,
-          lastManualAdjustmentTo: requested
-        });
-      });
-      currentNextLeadNumber = requested;
-      leadNumberNotice = `Next lead number saved: LD-${String(requested).padStart(6, '0')}.`;
-      await loadLeadSequence();
-    } catch (e) {
-      leadNumberError = e instanceof Error ? e.message : 'Unable to update the next lead number.';
-    } finally {
-      leadSequenceSaving = false;
-    }
+  async function saveNextLeadNumber(){
+    await reviewAndAdvance('lead',Number(nextLeadNumber));
   }
 
   async function renumberExistingLeads() {
@@ -355,7 +294,7 @@
       leadNumberError = 'Only Super Admin can renumber existing leads.';
       return;
     }
-    if (leadRenumbering) return;
+    if (leadRenumbering || sequenceBusy || pendingSequence) return;
     leadNumberError = '';
     leadNumberNotice = '';
     const confirmed = window.confirm(
@@ -545,7 +484,7 @@
 <div class="settings-module">
 <div class="page-heading">
   <div><p class="eyebrow">ADMINISTRATION</p><h1>Settings</h1><p class="muted">Company identity, GST, invoices, printer and operating defaults.</p></div>
-  <div class="head-actions"><span class="saved-label">{dirty ? 'Unsaved changes' : loadedAt ? `Loaded ${loadedAt}` : 'Firestore settings'}</span><button class="secondary" onclick={load} disabled={loading || saving || !!pendingSettings}>↻ Refresh</button><button class="primary" onclick={save} disabled={loading || saving || !authorized || (!pendingSettings&&(!dirty||!expectedSettings))}>{saving?'Saving…':pendingSettings?'Retry same settings':'Save changes'}</button></div>
+  <div class="head-actions"><span class="saved-label">{dirty ? 'Unsaved changes' : loadedAt ? `Loaded ${loadedAt}` : 'Firestore settings'}</span><button class="secondary" onclick={load} disabled={loading || saving || !!pendingSettings || sequenceBusy || !!pendingSequence}>↻ Refresh</button><button class="primary" onclick={save} disabled={loading || saving || !authorized || sequenceBusy || !!pendingSequence || (!pendingSettings&&(!dirty||!expectedSettings))}>{saving?'Saving…':pendingSettings?'Retry same settings':'Save changes'}</button></div>
 </div>
 
 {#if error}<div class="message error">{error}</div>{/if}
@@ -555,7 +494,9 @@
 {:else if !authorized}
   <section class="panel"><h2>Access required</h2><p class="muted">Sign in with an active Owner or Super Admin profile to manage business settings.</p></section>
 {:else}
-  <div class="settings-layout" inert={saving||!!pendingSettings}>
+  {#if sequenceMessage}<div class="message" role="status">{sequenceMessage}</div>{/if}
+  {#if pendingSequence}<div class="message">Sequence request awaiting confirmation. <button class="primary" onclick={submitSequence} disabled={sequenceBusy}>Retry same sequence</button></div>{/if}
+  <div class="settings-layout" inert={saving||!!pendingSettings||sequenceBusy||!!pendingSequence}>
     <nav class="settings-nav" aria-label="Settings sections">
       <button class:active={activeTab==='company'} onclick={()=>activeTab='company'}><span>01</span><b>Company & GST</b><small>Legal identity and registration</small></button>
       <button class:active={activeTab==='billing'} onclick={()=>activeTab='billing'}><span>02</span><b>Billing & invoices</b><small>Prefixes and invoice footer</small></button>
