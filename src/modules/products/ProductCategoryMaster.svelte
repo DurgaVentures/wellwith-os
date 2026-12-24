@@ -1,11 +1,11 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
+  import { collection, deleteDoc, doc, getDoc, getDocs } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
 
-  type Category = { id: string; name: string; productCount: number };
+  type Category = { id: string; name: string; productCount: number; productIds:string[]; stored:boolean };
   let categories = $state<Category[]>([]);
   let loading = $state(true);
   let saving = $state(false);
@@ -15,6 +15,9 @@
   let name = $state('');
   let editingId = $state<string | null>(null);
   let search = $state('');
+  type RenamePayload={requestId:string;categoryId:string;stored:boolean;expectedName:string;expectedProductIds:string[];name:string};
+  let editSnapshot=$state<Category|null>(null);
+  let pendingRename=$state<{uid:string;payload:RenamePayload}|null>(null);
 
   async function load() {
     loading = true; error = '';
@@ -24,39 +27,31 @@
       authorized = profile.exists() && profile.data().status === 'active' && canAccessModule(profile.data().role, 'productCategories');
       if (!authorized) throw new Error('Your role does not have permission to manage product categories.');
       const [catSnap, productSnap] = await Promise.all([getDocs(collection(db, 'productCategories')), getDocs(collection(db, 'products'))]);
-      const counts = new Map<string, {name:string,count:number}>();
-      productSnap.docs.forEach(d => { const n = String(d.data().category ?? '').trim(); if (n) { const key=n.toLowerCase(); const item=counts.get(key) ?? {name:n,count:0}; item.count++; counts.set(key,item); } });
-      const stored = catSnap.docs.map(d => ({ id:d.id, name:String(d.data().name ?? ''), productCount:counts.get(String(d.data().name ?? '').toLowerCase())?.count ?? 0 }));
-      const known = new Set(stored.map(c => c.name.toLowerCase()));
-      const legacy = [...counts.entries()].filter(([key]) => !known.has(key)).map(([key,v]) => ({id:key.replace(/[^a-z0-9]+/g,'-'),name:v.name,productCount:v.count}));
+      const counts = new Map<string, {name:string,count:number,ids:string[]}>();
+      productSnap.docs.forEach(d => { const n = String(d.data().category ?? '').trim(); if (n) { const key=n.toLowerCase(); const item=counts.get(key) ?? {name:n,count:0,ids:[]}; item.count++;item.ids.push(d.id); counts.set(key,item); } });
+      const stored = catSnap.docs.map(d => ({ id:d.id, name:String(d.data().name ?? ''), productCount:counts.get(String(d.data().name ?? '').trim().toLowerCase())?.count ?? 0,productIds:counts.get(String(d.data().name??'').trim().toLowerCase())?.ids??[],stored:true }));
+      const known = new Set(stored.map(c => c.name.trim().toLowerCase()));
+      const legacy = [...counts.entries()].filter(([key]) => !known.has(key)).map(([key,v]) => ({id:key.replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''),name:v.name,productCount:v.count,productIds:v.ids,stored:false}));
       categories = [...stored,...legacy].sort((a,b)=>a.name.localeCompare(b.name));
     } catch(e) { error = e instanceof Error ? e.message : 'Unable to load categories.'; }
     finally { loading = false; }
   }
-  function reset() { name=''; editingId=null; error=''; }
-  function edit(c:Category) { editingId=c.id; name=c.name; error=''; notice=''; }
+  function reset() { if(pendingRename)return; name=''; editingId=null;editSnapshot=null; error=''; }
+  function edit(c:Category) { if(saving||pendingRename)return;editSnapshot=$state.snapshot(c); editingId=c.id; name=c.name; error=''; notice=''; }
   async function save() {
     if (!db || !functions || !auth?.currentUser || !authorized || saving) return;
+    if(pendingRename){await submitRename();return;}
     const clean=name.trim();
     if (!clean) { error='Enter a category name.'; return; }
     if (categories.some(c=>c.name.toLowerCase()===clean.toLowerCase()&&c.id!==editingId)) { error='A category with this name already exists.'; return; }
     saving=true; error=''; notice='';
     const actorUid = auth.currentUser.uid;
     try {
-      const newId=clean.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
-      if (editingId) {
-        const old=categories.find(c=>c.id===editingId);
-        if (!old) throw new Error('Category not found. Refresh and try again.');
-        const snap=await getDocs(collection(db,'products'));
-        const matches=snap.docs.filter(d=>String(d.data().category??'').toLowerCase()===old.name.toLowerCase());
-        for(let i=0;i<matches.length;i+=400) {
-          const batch=writeBatch(db);
-          matches.slice(i,i+400).forEach(d=>batch.update(d.ref,{category:clean,updatedAt:serverTimestamp(),updatedBy:actorUid}));
-          await batch.commit();
-        }
-        await setDoc(doc(db,'productCategories',newId),{name:clean,normalizedName:clean.toLowerCase(),updatedAt:serverTimestamp(),updatedBy:actorUid},{merge:true});
-        if (editingId!==newId) { const oldRef=doc(db,'productCategories',editingId); const oldSnap=await getDoc(oldRef); if(oldSnap.exists()) await deleteDoc(oldRef); }
-        notice=`Category renamed to ${clean}. ${matches.length} product(s) updated.`;
+      if(editingId){
+        const old=editSnapshot;
+        if(!old||old.id!==editingId||!old.id||old.productIds.length>400)throw new Error('Refresh and review a category with at most 400 products.');
+        pendingRename={uid:actorUid,payload:{requestId:crypto.randomUUID(),categoryId:old.id,stored:old.stored,expectedName:old.name,expectedProductIds:[...old.productIds],name:clean}};
+        await submitRename();return;
       } else {
         const result=await httpsCallable<{name:string},{id:string;created:boolean}>(functions,'createProductCategory')({name:clean});
         if(!result.data.id)throw new Error('Category creation could not be confirmed.');
@@ -66,8 +61,21 @@
     } catch(e) { error=e instanceof Error?e.message:'Could not save category.'; }
     finally { saving=false; }
   }
+  async function submitRename(){
+    if(!functions||!pendingRename||pendingRename.uid!==auth?.currentUser?.uid){error='Sign in with the account that reviewed this rename.';return;}
+    saving=true;error='';notice='';
+    try{
+      const r=(await httpsCallable<RenamePayload,{id:string;count:number}>(functions,'renameProductCategory')($state.snapshot(pendingRename.payload))).data;
+      if(!r?.id||r.count!==pendingRename.payload.expectedProductIds.length)throw new Error('Category rename confirmation unavailable.');
+      const label=pendingRename.payload.name,stored=pendingRename.payload.stored;pendingRename=null;reset();await load();notice=`Category renamed to ${label}. ${r.count} products updated; ${stored?'existing category ID preserved':'legacy category master created'}.`;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated','functions/resource-exhausted'].includes(code??'')){pendingRename=null;error=e instanceof Error?e.message:'Rename not applied. Refresh and review.';}
+      else error='Rename outcome not confirmed. Retry the same unchanged request.';
+    }finally{saving=false;}
+  }
   async function remove(c:Category) {
-    if (!db || !authorized) return;
+    if (!db || !authorized || saving || pendingRename) return;
     if (c.productCount>0) { error=`Cannot delete “${c.name}”: it is assigned to ${c.productCount} product(s). Reassign those products first.`; return; }
     if (!confirm(`Delete category “${c.name}”? This cannot be undone.`)) return;
     error=''; notice='';
@@ -85,15 +93,15 @@
   <div class="category-layout">
     <section class="panel category-editor">
       <div class="section-heading"><span class="section-icon">◇</span><div><h2>{editingId?'Edit category':'Add category'}</h2><p>{editingId?'Renaming updates products assigned to this category.':'Create a reusable product category.'}</p></div></div>
-      <label for="category-name">Category name</label><input id="category-name" bind:value={name} maxlength="60" placeholder="e.g. Hair Care" onkeydown={e=>{if(e.key==='Enter')save();}} />
-      <div class="editor-actions">{#if editingId}<button class="secondary-action" onclick={reset}>Cancel</button>{/if}<button class="primary-action" onclick={save} disabled={saving||!authorized}>{saving?'Saving…':editingId?'Save changes':'＋ Add category'}</button></div>
+      <label for="category-name">Category name</label><input id="category-name" bind:value={name} disabled={saving||!!pendingRename} maxlength="60" placeholder="e.g. Hair Care" onkeydown={e=>{if(e.key==='Enter')save();}} />
+      <div class="editor-actions">{#if editingId}<button class="secondary-action" onclick={reset} disabled={saving||!!pendingRename}>Cancel</button>{/if}<button class="primary-action" onclick={save} disabled={saving||!authorized}>{saving?'Saving…':pendingRename?'Retry same rename':editingId?'Save changes':'＋ Add category'}</button></div>
       <div class="editor-note"><strong>Safe category deletion</strong><span>A category assigned to products cannot be deleted. Reassign products first to protect your catalogue and reports.</span></div>
     </section>
     <section class="panel category-list">
-      <div class="list-heading"><div><h2>Categories</h2><p>{categories.length} categories in your catalogue</p></div><button class="secondary-action" onclick={load}>Refresh</button></div>
+      <div class="list-heading"><div><h2>Categories</h2><p>{categories.length} categories in your catalogue</p></div><button class="secondary-action" onclick={load} disabled={saving||!!pendingRename}>Refresh</button></div>
       <input class="category-search" bind:value={search} placeholder="Search categories…" />
       {#if loading}<div class="empty-state">Loading categories…</div>{:else if filtered.length===0}<div class="empty-state">No categories found.</div>{:else}
-        <div class="category-items">{#each filtered as c (c.id)}<article class="category-item"><div class="category-symbol">◇</div><div class="category-info"><strong>{c.name}</strong><span>{c.productCount} product{c.productCount===1?'':'s'} assigned</span></div><div class="category-actions"><button onclick={()=>edit(c)}>Edit</button><button class="delete-action" onclick={()=>remove(c)} disabled={c.productCount>0} title={c.productCount>0?'Reassign products before deleting':'Delete category'}>Delete</button></div></article>{/each}</div>
+        <div class="category-items">{#each filtered as c (c.stored?'stored:'+c.id:'legacy:'+c.name.toLowerCase())}<article class="category-item"><div class="category-symbol">◇</div><div class="category-info"><strong>{c.name}</strong><span>{c.productCount} product{c.productCount===1?'':'s'} assigned</span></div><div class="category-actions"><button onclick={()=>edit(c)} disabled={saving||!!pendingRename}>Edit</button><button class="delete-action" onclick={()=>remove(c)} disabled={c.productCount>0||saving||!!pendingRename} title={c.productCount>0?'Reassign products before deleting':'Delete category'}>Delete</button></div></article>{/each}</div>
       {/if}
     </section>
   </div>
