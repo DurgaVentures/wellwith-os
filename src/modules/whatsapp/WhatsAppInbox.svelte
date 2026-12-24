@@ -12,7 +12,7 @@
   type Conversation = { id: string; waId: string; customerName: string; lastMessagePreview: string; lastMessageAt: string; lastInboundAt?: string; lastMessageDirection?: string; unreadCount: number; assignedToName: string; assignedToUid?: string; archived?: boolean; status?: string; tags?: string[] };
   type InternalNote = { id: string; text: string; authorUid: string; authorName: string; createdAt: string; editedAt?: string };
   type StaffMember = { uid: string; name: string; role: string };
-  type CustomerContext = { customer: {id:string;name:string;mobile:string}|null; orders: {id:string;invoiceNo:string;total:number;status:string;paymentStatus:string;createdAt:string}[]; ledger: {outstanding:number;customerCredit:number} };
+  type CustomerContext = { identityStatus: 'verified'|'unmatched'|'review'; customer: {id:string;name:string;mobile:string}|null; orders: {id:string;invoiceNo:string;total:number;status:string;paymentStatus:string;createdAt:string}[]; ledger: {outstanding:number;customerCredit:number} };
   type Message = { id: string; direction: string; type: string; content: Record<string, unknown>; status: string; messageAt: string; senderName: string };
   let conversations: Conversation[] = $state([]);
   let messages: Message[] = $state([]);
@@ -350,16 +350,22 @@
       staffMembers = ((result.data as any).staff ?? []) as StaffMember[];
     } catch (e) { console.warn('WhatsApp staff list unavailable:', e); }
   }
-  async function loadCustomerContext(waId: string) {
-    if (!functions || selected?.waId!==waId) return;
-    const request=++contextRequest; contextLoading=true; contextError='';
+  async function loadCustomerContext(conversationId: string, waId: string) {
+    if (!functions || selected?.id!==conversationId || selected?.waId!==waId) return;
+    const request=++contextRequest; contextLoading=true; contextError=''; customerContext=null;
+    const current=()=>selected?.id===conversationId && selected?.waId===waId && request===contextRequest;
     try {
-      const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'getCustomerContext', waId });
-      if (selected?.waId===waId && request===contextRequest) customerContext = result.data as CustomerContext;
+      const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'getCustomerContext', conversationId, waId });
+      if (current()) {
+        const context=result.data as CustomerContext;
+        if (!['verified','unmatched','review'].includes(context.identityStatus)) {
+          contextError='Customer identity could not be verified. Retry customer details.';
+        } else customerContext=context;
+      }
     } catch {
-      if (selected?.waId===waId && request===contextRequest) { customerContext=null; contextError='Could not load customer details.'; }
+      if (current()) { customerContext=null; contextError='Could not load customer details.'; }
     } finally {
-      if (request===contextRequest) contextLoading=false;
+      if (current()) contextLoading=false;
     }
   }
   function insertQuickReply(text: string) { draft = text; }
@@ -525,7 +531,7 @@
     if (changed) { contextOpen=false; contextRequest++; contextError=''; noteDraft=''; messages = []; customerContext = null; draft = ''; }
     followingLatest = true; threadLoading = !messages.length;
     const requestedRevision = messageRevision;
-    watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.waId);
+    watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.id,item.waId);
     try {
       const call = httpsCallable(functions, 'manageWhatsAppInbox');
       const result = await call({ action: 'messages', conversationId: item.id, limit: 100 });
@@ -745,7 +751,7 @@
         </section>
       </div>
     {/if}
-    {#if selected}<aside class="context-pane" id="wa-customer-context" aria-label="Customer details"><header class="context-header"><button type="button" class="context-back" bind:this={contextBack} onclick={()=>void closeContext()} aria-label="Back to chat">←</button><div><strong>Customer context</strong><small>{selected.customerName || selected.waId}</small></div></header><section><strong>Conversation status</strong><select value={selected.status ?? 'open'} onchange={(event) => void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option></select></section><section><strong>Tags</strong><div class="context-tags">{#each ['Reorder Due','VIP','Support'] as tag}<label class="tag-option"><input type="checkbox" checked={selectedTags.includes(tag)} onchange={(event) => { selectedTags = event.currentTarget.checked ? [...selectedTags, tag] : selectedTags.filter(value => value !== tag); void saveTags(); }}/><span>{tag}</span></label>{/each}</div></section><section><strong>Orders & ledger</strong>{#if contextLoading}<small role="status">Loading customer details…</small>{:else if contextError}<small role="alert">{contextError}</small><button type="button" onclick={()=>void loadCustomerContext(selected!.waId)}>Retry customer details</button>{:else if customerContext?.customer}<b>{customerContext.customer.name}</b>{#if selected.customerName.trim()&&customerContext.customer.name.trim()&&selected.customerName.trim().toLocaleLowerCase('en-IN')!==customerContext.customer.name.trim().toLocaleLowerCase('en-IN')}<small class="context-identity-hint">WhatsApp display name differs from the saved customer name. Verify the CRM match before creating an order.</small>{/if}<small>{customerContext.orders.length} recent App Orders</small>{#each customerContext.orders.slice(0,4) as order}<div class="context-order"><b>{order.invoiceNo || order.id.slice(0,8)}</b><small>₹{order.total.toLocaleString('en-IN')} · {order.paymentStatus || order.status}</small></div>{/each}<small>Outstanding: ₹{customerContext.ledger.outstanding.toLocaleString('en-IN')}<br/>Customer credit: ₹{customerContext.ledger.customerCredit.toLocaleString('en-IN')}</small>{:else}<small>No matching customer record found.</small>{/if}<button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}}))}>Open App Orders ↗</button><button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'customerLedger'}}))}>Customer Ledger ↗</button></section><section class="team-notes"><header><strong>Internal team notes</strong><small>Visible to authorized WhatsApp staff · private from customers</small></header><div class="note-list">{#each notes as note (note.id)}<article class="internal-note"><p>{note.text}</p><small>{note.authorName} · {relativeTime(note.createdAt)}{note.editedAt ? ' · edited' : ''}</small></article>{/each}</div><form class="note-composer" onsubmit={(event) => { event.preventDefault(); void saveNote(); }}><input bind:value={noteDraft} maxlength="4000" placeholder="Leave handoff context for the team…"/><button type="submit" class="icon-action" disabled={!noteDraft.trim()} title="Add note" aria-label="Add note">＋</button></form></section></aside>{/if}
+    {#if selected}<aside class="context-pane" id="wa-customer-context" aria-label="Customer details"><header class="context-header"><button type="button" class="context-back" bind:this={contextBack} onclick={()=>void closeContext()} aria-label="Back to chat">←</button><div><strong>Customer context</strong><small>WhatsApp: {selected.customerName || selected.waId}</small></div></header><section><strong>Conversation status</strong><select value={selected.status ?? 'open'} onchange={(event) => void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option></select></section><section><strong>Tags</strong><div class="context-tags">{#each ['Reorder Due','VIP','Support'] as tag}<label class="tag-option"><input type="checkbox" checked={selectedTags.includes(tag)} onchange={(event) => { selectedTags = event.currentTarget.checked ? [...selectedTags, tag] : selectedTags.filter(value => value !== tag); void saveTags(); }}/><span>{tag}</span></label>{/each}</div></section><section><strong>Orders & ledger</strong>{#if contextLoading}<small role="status">Loading customer details…</small>{:else if contextError}<small role="alert">{contextError}</small><button type="button" onclick={()=>void loadCustomerContext(selected!.id,selected!.waId)}>Retry customer details</button>{:else if customerContext?.identityStatus==='review'}<small class="context-identity-hint" role="status">Customer identity needs review. Orders and ledger are hidden until the CRM match is verified.</small>{:else if customerContext?.identityStatus==='verified'&&customerContext.customer}<small>CRM customer · mobile verified</small><b>{customerContext.customer.name}</b><small>{customerContext.orders.length} recent App Orders</small>{#each customerContext.orders.slice(0,4) as order}<div class="context-order"><b>{order.invoiceNo || order.id.slice(0,8)}</b><small>₹{order.total.toLocaleString('en-IN')} · {order.paymentStatus || order.status}</small></div>{/each}<small>Outstanding: ₹{customerContext.ledger.outstanding.toLocaleString('en-IN')}<br/>Customer credit: ₹{customerContext.ledger.customerCredit.toLocaleString('en-IN')}</small>{:else}<small>No matching customer record found.</small>{/if}<button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}}))}>Open App Orders ↗</button><button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'customerLedger'}}))}>Customer Ledger ↗</button></section><section class="team-notes"><header><strong>Internal team notes</strong><small>Visible to authorized WhatsApp staff · private from customers</small></header><div class="note-list">{#each notes as note (note.id)}<article class="internal-note"><p>{note.text}</p><small>{note.authorName} · {relativeTime(note.createdAt)}{note.editedAt ? ' · edited' : ''}</small></article>{/each}</div><form class="note-composer" onsubmit={(event) => { event.preventDefault(); void saveNote(); }}><input bind:value={noteDraft} maxlength="4000" placeholder="Leave handoff context for the team…"/><button type="submit" class="icon-action" disabled={!noteDraft.trim()} title="Add note" aria-label="Add note">＋</button></form></section></aside>{/if}
   </div>
 
 </section>
