@@ -34,6 +34,17 @@
   // Calling campaigns reuse existing marketingCampaigns and lead attribution; no duplicate campaign collection.
   let autoDistributing = $state(false);
   let showAutoAssignPreview = $state(false);
+  type DistributionPayload={requestId:string;targets:{id:string;leadNo:string}[]};
+  let autoAssignPreview=$state<{uid:string;payload:DistributionPayload}|null>(null);
+  let pendingDistribution=$state(false);
+  function toggleAutoAssignPreview(){
+    if(autoDistributing||pendingDistribution)return;
+    if(showAutoAssignPreview){showAutoAssignPreview=false;autoAssignPreview=null;return;}
+    if(!isManagerView||!uid||!managerUnassignedLeads.length)return;
+    if(managerUnassignedLeads.length>200){error='There are more than 200 unassigned leads. Assign some individually before distributing.';return;}
+    autoAssignPreview={uid,payload:{requestId:crypto.randomUUID(),targets:managerUnassignedLeads.map(l=>({id:l.id,leadNo:l.leadNo}))}};
+    error='';showAutoAssignPreview=true;
+  }
 
   const blank = (): LeadForm => ({
     name: '', mobile: '', alternateMobile: '', email: '', address: '', city: '', state: 'Karnataka', pincode: '', postOffice: '', customerType: 'retail', interest: '', source: 'WhatsApp',
@@ -1478,35 +1489,23 @@
 
   // Distribute the general unassigned queue to the least-loaded active telecaller.
   // Each lead and its immutable assignment-history record are committed atomically.
-  async function autoDistributeUnassignedLeads() {
-    if (!db || !uid || !isManagerView || autoDistributing) return;
-    const targets = [...managerUnassignedLeads].sort((a,b) => (a.priority === 'high' ? 0 : a.priority === 'normal' ? 1 : 2) - (b.priority === 'high' ? 0 : b.priority === 'normal' ? 1 : 2) || String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')));
-    if (!targets.length) { success = 'There are no unassigned open leads to distribute.'; return; }
-    if (targets.length > 200) { error = 'There are more than 200 unassigned leads. Distribute the queue in smaller batches by assigning some leads manually first.'; return; }
-    autoDistributing = true; error = ''; success = '';
-    try {
-      const staffSnap = await getDocs(query(collection(db, 'users'), where('role', '==', 'telecaller'), where('status', '==', 'active'), limit(250)));
-      const staff = staffSnap.docs.map(d => ({ uid:d.id, name:String(d.data().displayName || d.data().name || d.data().email || 'Telecaller') })).sort((a,b)=>a.name.localeCompare(b.name));
-      if (!staff.length) throw new Error('No active telecallers found. Check staff role and active status.');
-      const workload = new Map(staff.map(person => [person.uid, leads.filter(l => l.assignedToUid === person.uid && !['converted','lost'].includes(l.stage)).length]));
-      let completed = 0; let skipped = 0;
-      for (const lead of targets) {
-        const assignee = [...staff].sort((a,b)=>(workload.get(a.uid) ?? 0)-(workload.get(b.uid) ?? 0) || a.name.localeCompare(b.name))[0];
-        const leadRef = doc(db, 'leads', lead.id);
-        const historyRef = doc(collection(leadRef, 'assignmentHistory'));
-        const assigned = await runTransaction(db, async (tx) => {
-          const fresh = await tx.get(leadRef);
-          if (!fresh.exists() || fresh.data().assignedToUid || ['converted','lost'].includes(String(fresh.data().stage ?? 'new'))) return false;
-          tx.update(leadRef, { assignedToUid:assignee.uid, assignedTo:assignee.name, lastAssignmentHistoryId:historyRef.id, updatedAt:serverTimestamp(), updatedBy:uid });
-          tx.set(historyRef, { previousAssignedToUid:'', previousAssignedTo:'', newAssignedToUid:assignee.uid, newAssignedTo:assignee.name, reason:'Automatic workload-balanced distribution from unassigned queue', changedBy:uid, changedByName:userName, changedAt:serverTimestamp() });
-          return true;
-        });
-        if (assigned) { workload.set(assignee.uid, (workload.get(assignee.uid) ?? 0) + 1); completed++; } else skipped++;
-      }
-      success = `${completed} unassigned lead${completed===1?'':'s'} distributed across ${staff.length} active telecaller${staff.length===1?'':'s'}${skipped ? `; ${skipped} already assigned or closed leads were skipped` : ''}.`;
+  async function autoDistributeUnassignedLeads(){
+    if(!functions||!uid||!isManagerView||autoDistributing||!autoAssignPreview)return;
+    if(uid!==autoAssignPreview.uid){error='Sign in with the account that reviewed the distribution.';return;}
+    autoDistributing=true;pendingDistribution=true;error='';success='';
+    try{
+      const submit=httpsCallable<DistributionPayload,{completed:number;skipped:number;staffCount:number}>(functions,'distributeCrmLeads');
+      const r=(await submit($state.snapshot(autoAssignPreview.payload))).data;
+      if(!r||r.completed+r.skipped!==autoAssignPreview.payload.targets.length)throw new Error('Distribution confirmation unavailable.');
+      pendingDistribution=false;autoAssignPreview=null;showAutoAssignPreview=false;
+      success=`${r.completed} reviewed leads distributed across ${r.staffCount} active telecallers${r.skipped?`; ${r.skipped} already assigned, closed or missing leads skipped`:''}.`;
       await load();
-    } catch (e) { error = firebaseErrorMessage(e, 'Automatic distribution stopped. Some earlier assignments may have succeeded; refresh and verify before retrying.'); await load(); }
-    finally { autoDistributing = false; }
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated','functions/resource-exhausted'].includes(code??'')){
+        pendingDistribution=false;autoAssignPreview=null;showAutoAssignPreview=false;error=firebaseErrorMessage(e,'Distribution not applied. Refresh and preview again.');
+      }else error='Distribution outcome not confirmed. Retry the same reviewed queue.';
+    }finally{autoDistributing=false;}
   }
 
   async function openBulkAssignment() {
@@ -1930,14 +1929,14 @@
 
   {#if crmWorkspaceTab==='team' && isManagerView}
     <section class="crm-section-workspace">
-      <div class="crm-section-heading"><div><p class="eyebrow">TEAM OPERATIONS</p><h2>Team & assignment</h2><p class="muted">Review capacity, resolve unassigned enquiries and transfer ownership with an audit reason.</p></div><button class="primary" onclick={()=>showAutoAssignPreview=!showAutoAssignPreview} disabled={!managerUnassignedLeads.length || autoDistributing}>{showAutoAssignPreview?'Close preview':'Preview auto-assignment'}</button></div>
+      <div class="crm-section-heading"><div><p class="eyebrow">TEAM OPERATIONS</p><h2>Team & assignment</h2><p class="muted">Review capacity, resolve unassigned enquiries and transfer ownership with an audit reason.</p></div><button class="primary" onclick={toggleAutoAssignPreview} disabled={(!showAutoAssignPreview&&!managerUnassignedLeads.length) || autoDistributing || pendingDistribution}>{showAutoAssignPreview?'Close preview':'Preview auto-assignment'}</button></div>
       <div class="crm-workspace-kpis"><div><small>Unassigned open leads</small><strong>{managerUnassignedLeads.length}</strong></div><div><small>Active telecallers</small><strong>{telecallerPerformance.length}</strong></div><div><small>Assigned open leads</small><strong>{teamAssignedTotal}</strong></div><div><small>Average workload</small><strong>{teamAverageLoad}</strong></div></div>
       <section class="panel crm-team-panel team-capacity-strip"><div><span>Lowest current load</span><strong>{telecallerPerformance.length ? teamLowestLoad : '—'}</strong></div><div><span>Highest current load</span><strong>{telecallerPerformance.length ? teamHighestLoad : '—'}</strong></div><div><span>Distribution method</span><strong>Least open leads first</strong></div></section>
-      {#if showAutoAssignPreview}
+      {#if showAutoAssignPreview && autoAssignPreview}
         <section class="panel crm-assignment-preview" aria-live="polite">
-          <div><p class="eyebrow">ASSIGNMENT PREVIEW</p><h3>Distribute {managerUnassignedLeads.length} unassigned leads?</h3><p class="muted">The system will read active telecaller profiles, then assign each still-unassigned open lead to the currently lowest workload. High-priority leads are processed first. Every successful assignment receives an assignment-history record.</p></div>
-          <div class="crm-assignment-preview-stats"><span><strong>{telecallerPerformance.length}</strong> telecallers with visible workload activity</span><span><strong>{managerUnassignedLeads.length}</strong> leads eligible for distribution</span></div>
-          <div class="crm-assignment-preview-actions"><button class="secondary" onclick={()=>showAutoAssignPreview=false} disabled={autoDistributing}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing}>{autoDistributing?'Assigning…':'Confirm distribution'}</button></div>
+          <div><p class="eyebrow">ASSIGNMENT PREVIEW</p><h3>Distribute {autoAssignPreview.payload.targets.length} reviewed unassigned leads?</h3><p class="muted">The system will read active telecaller profiles, then assign each still-unassigned open lead to the currently lowest workload. High-priority leads are processed first. Every successful assignment receives an assignment-history record.</p></div>
+          <div class="crm-assignment-preview-stats"><span><strong>{telecallerPerformance.length}</strong> telecallers with visible workload activity</span><span><strong>{autoAssignPreview.payload.targets.length}</strong> reviewed leads eligible for distribution</span></div>
+          <div class="crm-assignment-preview-actions"><button class="secondary" onclick={toggleAutoAssignPreview} disabled={autoDistributing||pendingDistribution}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing}>{autoDistributing?'Assigning…':pendingDistribution?'Retry same distribution':'Confirm distribution'}</button></div>
         </section>
       {/if}
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p></div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
@@ -2120,7 +2119,7 @@
     <section class="modal panel" role="dialog" aria-modal="true" aria-labelledby="duplicate-decision-title">
       <div class="modal-head"><div><p class="eyebrow">CRM DATA GOVERNANCE</p><h2 id="duplicate-decision-title">Record duplicate review</h2><p class="form-intro">This records a manager decision in each lead's existing internal notes. It does not merge, delete, relink or alter customer records.</p></div><button class="icon-button" onclick={()=>duplicateDecisionGroup=null} aria-label="Close" disabled={savingDuplicateDecision||!!pendingDuplicateReview}>×</button></div>
       <div class="call-form-grid"><div class="wide"><strong>Match signal · {duplicateDecisionGroup.matchType==='mobile'?'Mobile':duplicateDecisionGroup.matchType==='email'?'Email':'Name + PIN'} · {duplicateDecisionGroup.signal}</strong><div class="history-list">{#each duplicateDecisionGroup.leads as lead (lead.id)}<article class="history-item"><strong>{lead.leadNo} · {lead.name}</strong><p>{lead.mobile}{lead.alternateMobile?` / ${lead.alternateMobile}`:''} · {stageName(lead.stage)} · {lead.assignedTo || 'Unassigned'}</p></article>{/each}</div></div>
-        <label class="wide">Review decision<select bind:value={duplicateDecision}><option value="separate">Separate customers — keep records independent</option><option value="same_customer">Same customer — retain separate lead records</option><option value="needs_review">Possible match — more evidence required</option></select></label>
+        <label class="wide">Review decision<select bind:value={duplicateDecision} disabled={!!pendingDuplicateReview||savingDuplicateDecision}><option value="separate">Separate customers — keep records independent</option><option value="same_customer">Same customer — retain separate lead records</option><option value="needs_review">Possible match — more evidence required</option></select></label>
         <label class="wide">Reason / evidence <em>Required</em><textarea bind:value={duplicateDecisionReason} disabled={!!pendingDuplicateReview||savingDuplicateDecision} rows="4" maxlength="1000" placeholder="Explain what was compared (name, address, order history, consent, etc.) and why this decision was reached…"></textarea></label>
       </div>
       <div class="modal-foot"><span class="muted">Atomic write · {duplicateDecisionGroup.leads.length} existing lead records</span><button class="secondary" onclick={()=>duplicateDecisionGroup=null} disabled={savingDuplicateDecision||!!pendingDuplicateReview}>Cancel</button><button class="primary" onclick={saveDuplicateDecision} disabled={savingDuplicateDecision || (!pendingDuplicateReview&&duplicateDecisionReason.trim().length<5)}>{savingDuplicateDecision?'Recording…':pendingDuplicateReview?'Retry same decision':'Record decision'}</button></div>
