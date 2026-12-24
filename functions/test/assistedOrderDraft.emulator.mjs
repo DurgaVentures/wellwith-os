@@ -27,7 +27,7 @@ test('same order intent deduplicates concurrent retry; same customer genuine reo
 });
 test('ambiguous identity, stale CRM address, wrong quote and inactive roles fail closed',async()=>{
  await db.doc('customers/duplicate').set({mobile:'+91'+number,status:'active'});
- await assert.rejects(stageAssistedOrderDraft(db,'caller',{...request(),quoteHash:'0'.repeat(64)},quote),/identity/);
+ await assert.rejects(stageAssistedOrderDraft(db,'caller',{...request(),quoteHash:'0'.repeat(64)},quote),/Multiple customer records/);
  await db.doc('customers/duplicate').delete();
  await assert.rejects(stageAssistedOrderDraft(db,'caller',{...request(),quoteHash:'0'.repeat(64),details:{...details,address:'Different address line'}},quote),/Save the current/);
  await db.doc('users/inactive').set({role:'owner',status:'inactive'});
@@ -47,3 +47,4 @@ test('quote preview makes no order; changed price cannot silently confirm',async
  const out=await stageAssistedOrderDraft(db,'caller',{...n,quoteHash:newPreview.quoteHash},changed);
  assert.equal(out.total,191);assert.equal((await db.collection('customerReorderOrders').get()).size,3);
 });
+
