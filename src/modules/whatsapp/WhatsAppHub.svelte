@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import WhatsAppWorkflows from './WhatsAppWorkflows.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { watchTemplateSignal } from './templateSignal';
   import { db, functions } from '../../services/firebase/client';
 
   type Template = { id: string; name: string; status: string; category: string; language: string; body: string; rejectedReason: string };
-  let section = $state<'home' | 'config' | 'templates'>('home');
+  let section = $state<'home' | 'config' | 'templates' | 'workflows'>('home');
   let templates = $state<Template[]>([]);
   let loading = $state(false);
   let saving = $state(false);
@@ -130,7 +131,7 @@
 <section class="wa-hub">
   <header class="hub-header">
     <button type="button" class="icon-button back" onclick={back} aria-label={section === 'home' ? 'Back to main dashboard' : 'Back to WhatsApp Hub'} title="Back">←</button>
-    <div class="title-block"><h1>{section === 'home' ? 'WhatsApp Hub' : 'WhatsApp settings'}</h1><p>{section === 'home' ? 'Customer communication' : 'Cloud API management'}</p></div>
+    <div class="title-block"><h1>{section === 'home' ? 'WhatsApp Hub' : section === 'workflows' ? 'WhatsApp Workflows' : 'WhatsApp settings'}</h1><p>{section === 'home' ? 'Customer communication' : section === 'workflows' ? 'Design and test automations' : 'Cloud API management'}</p></div>
     <span class="header-tag">WhatsApp</span>
   </header>
   {#if section === 'home'}
@@ -141,7 +142,10 @@
       <button type="button" class="hub-card" onclick={() => section = 'config'}><span class="hub-icon" aria-hidden="true">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1"/><circle cx="12" cy="12" r="7"/></svg>
       </span><span class="hub-copy"><strong>Configuration &amp; templates</strong><span>Account references and message templates</span></span><b aria-hidden="true">›</b></button>
+      <button type="button" class="hub-card" onclick={() => section = 'workflows'}><span class="hub-icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="6" rx="1.5"/><rect x="2" y="16" width="6" height="6" rx="1.5"/><rect x="16" y="16" width="6" height="6" rx="1.5"/><path d="M12 8v4m-7 4v-4h14v4"/></svg></span><span class="hub-copy"><strong>Workflows</strong><span>Automation drafts and safe testing</span></span><b aria-hidden="true">›</b></button>
     </div>
+  {:else if section === 'workflows'}
+    <WhatsAppWorkflows />
   {:else}
     <div class="hub-toolbar">
       <div class="hub-tabs" aria-label="WhatsApp settings sections">
