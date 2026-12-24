@@ -1,0 +1,40 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+assert.match(process.env.FIRESTORE_EMULATOR_HOST??'',/^(127\.0\.0\.1|localhost):\d+$/);
+const {previewCrmHistoricalReconciliation,planCrmHistoricalReconciliation}=await import('../lib/crm/previewCrmHistoricalReconciliation.js');
+initializeApp({projectId:'demo-crm-history-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+const row=(id,data)=>({id,data});
+const sale=(id,extra={})=>row(id,{status:'completed',customerName:'Synthetic',customerMobile:'0000000011',customerId:'c1',channel:'exhibition',invoiceNo:'EX-'+id,exhibitionId:'Event1',createdAt:Timestamp.fromMillis(10000),total:100,...extra});
+const c=[row('c1',{mobile:'0000000011'}),row('c2',{mobile:'0000000022'})];
+test('POS preview preserves existing arbitrary ID and alternate mobile, detects duplicate/conflicting invoices and proposes only distinct valid groups',()=>{
+ const sales=[sale('a'),sale('b',{customerId:'c2',customerMobile:'0000000022',channel:'store'}),sale('c',{customerId:'',customerMobile:'0000000033',channel:'online'}),sale('d',{customerId:'',customerMobile:'0000000033',channel:'online',invoiceNo:'EX-c',total:200})];
+ const leads=[row('arbitrary',{mobile:'0000000099',alternateMobile:'0000000011',stage:'new'})];
+ const r=planCrmHistoricalReconciliation('pos_followup',sales,c,leads);
+ assert.deepEqual(r.counts,{create:1,prepare:0,reconcile:0,skip:1,review:1});
+ assert.equal(r.rows.find(x=>x.leadId==='pos_mobile_0000000011').action,'skip');
+ assert.match(r.rows.find(x=>x.leadId==='pos_mobile_0000000033').reason,/conflicting duplicate/);
+ assert.equal(r.readOnly,true);
+});
+test('exhibition preview counts each invoice once and detects already-reconciled or missing evidence',()=>{
+ const sales=[sale('a'),sale('duplicate',{invoiceNo:'EX-a'}),sale('b',{createdAt:Timestamp.fromMillis(20000),total:20})],lead=row('exh_event1_c1',{source:'Exhibition',customerId:'c1',stage:'converted',estimatedValue:100,convertedInvoiceNos:['EX-a'],latestInvoiceNo:'EX-a'});
+ let r=planCrmHistoricalReconciliation('exhibition_conversion',sales,c,[lead]);
+ assert.equal(r.counts.reconcile,1);assert.equal(r.rows[0].proposedValue,120);assert.equal(r.rows[0].latestInvoice,'EX-b');
+ r=planCrmHistoricalReconciliation('exhibition_conversion',sales,c,[row(lead.id,{...lead.data,convertedInvoiceNos:['unknown']})]);assert.equal(r.counts.review,1);
+ r=planCrmHistoricalReconciliation('exhibition_conversion',sales,c,[row(lead.id,{...lead.data,estimatedValue:120,convertedInvoiceNos:['EX-a','EX-b'],latestInvoiceNo:'EX-b'})]);assert.equal(r.counts.skip,1);
+});
+test('callable role scope and read-only guarantee; no production data or writes',async()=>{
+ for(const [uid,role] of [['manager','manager'],['marketing','marketing'],['admin','super_admin'],['caller','telecaller']])await db.doc('users/'+uid).set({role,status:'active'});
+ await db.doc('customers/c1').set(c[0].data);await db.doc('sales/a').set(sale('a').data);
+ const run=(mode,uid)=>previewCrmHistoricalReconciliation.run({data:{mode},auth:uid?{uid}:undefined});
+ await assert.rejects(run('pos_followup',''),{code:'unauthenticated'});
+ for(const uid of ['marketing','caller'])await assert.rejects(run('pos_followup',uid),{code:'permission-denied'});
+ await assert.rejects(run('exhibition_conversion','manager'),{code:'permission-denied'});
+ const r=await run('pos_followup','manager');assert.equal(r.counts.create,1);
+ assert.equal((await db.collection('leads').get()).size,0);
+ assert.deepEqual((await db.doc('sales/a').get()).data(),sale('a').data);
+ const ev=await run('exhibition_conversion','admin');assert.equal(ev.counts.skip,1);
+});
