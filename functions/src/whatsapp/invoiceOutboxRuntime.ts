@@ -65,7 +65,7 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
   const lock=db.doc('whatsappInvoiceOriginals/'+hash(sale.invoiceNo));
   if((await tx.get(lock)).exists)return no('original-reserved');
   tx.create(lock,{saleId,kind:'original',createdAt:FieldValue.serverTimestamp()});
-  tx.create(existing.ref,{kind:'original',state:'ready_for_delivery',saleId,saleVersion:saleSnap.updateTime,modelDigest,
+  tx.create(existing.ref,{kind:'original',state:'ready_for_delivery',saleId,invoiceNo:sale.invoiceNo,saleVersion:saleSnap.updateTime,modelDigest,
     sellerSnapshot,sellerVersion:settings.updateTime,permissionVersion:permission.permissionVersion,permissionRevision:permission.revision,
     customerId:permission.customerId,deliveryConfigVersion:gate.version,templateId:gate.templateId,templateName:gate.templateName,
     templateLanguage:gate.templateLanguage,templateBody:gate.templateBody,createdAt:FieldValue.serverTimestamp()});

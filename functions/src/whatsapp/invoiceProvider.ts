@@ -86,6 +86,6 @@ export async function deliverQueuedInvoice(db:Firestore,saleId:string,provider:I
  let result:Awaited<ReturnType<InvoiceProvider['send']>>;
  try{result=await provider.send(invoiceDocumentPayload(go.template,go.waId,mediaId,go.invoiceNo,claim.attemptId));}
  catch{result={status:'uncertain'};}
- await recordInvoiceSendOutcome(db,saleId,claim.attemptId,result);
+ await recordInvoiceSendOutcome(db,saleId,claim.attemptId,result.status==='sent'?{...result,recipientId:go.waId}:result);
  return {outcome:result.status} as const;
 }

@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {permissionForInvoiceSale} from './invoicePermissionForSale.js';
 import {invoicePrintModel} from './invoicePrintModel.js';
+import {prepareInvoiceChatLog} from './invoiceChatLog.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -63,19 +64,21 @@ export async function recordInvoicePreSendHold(db:Firestore,saleId:string,attemp
   tx.update(ref,{state:'held',needsReview:true,holdReason:reason,heldAt:FieldValue.serverTimestamp()});return true;
  });
 }
-export async function recordInvoiceSendOutcome(db:Firestore,saleId:string,attemptId:string,result:{status:'sent';providerMessageId:string}|{status:'uncertain'|'rejected'}){
+export async function recordInvoiceSendOutcome(db:Firestore,saleId:string,attemptId:string,result:{status:'sent';providerMessageId:string;recipientId:string}|{status:'uncertain'|'rejected'}){
  if(!id(saleId)||!hex(attemptId)||!['sent','uncertain','rejected'].includes(result.status)||
-   (result.status==='sent'&&!/^wamid\.[^\s/]{1,506}$/.test(result.providerMessageId)))throw Error('Invalid delivery result.');
+   (result.status==='sent'&&(!/^wamid\.[^\s/]{1,506}$/.test(result.providerMessageId)||!/^91[6-9]\d{9}$/.test(result.recipientId))))throw Error('Invalid delivery result.');
  const ref=db.doc('whatsappInvoiceOutbox/'+saleId);
  return db.runTransaction(async tx=>{
   const j=(await tx.get(ref)).data();
   if(!j||j.attemptId!==attemptId||j.state!=='sending')return false;
   if(result.status==='sent'){
    const attempt=(await tx.get(db.doc('whatsappInvoiceSendAttempts/'+attemptId))).data();
-   if(!attempt||attempt.saleId!==saleId||typeof attempt.phoneNumberId!=='string')return false;
+   if(!attempt||attempt.saleId!==saleId||typeof attempt.phoneNumberId!=='string'||attempt.recipientHash!==hash(result.recipientId))return false;
    const link=db.doc('whatsappInvoiceProviderMessages/'+hash(attempt.phoneNumberId+':'+result.providerMessageId));
    const existing=await tx.get(link);if(existing.exists&&existing.data()?.attemptId!==attemptId)throw Error('Provider message identity conflict.');
+   const chat=await prepareInvoiceChatLog(db,tx,j,attempt.phoneNumberId,result.recipientId,result.providerMessageId,'sent',Timestamp.now());
    if(!existing.exists)tx.create(link,{attemptId,createdAt:FieldValue.serverTimestamp()});
+   chat();
   }
   tx.update(ref,{state:result.status,completedAttemptAt:FieldValue.serverTimestamp(),...(result.status==='sent'?{providerMessageId:result.providerMessageId}:{}),needsReview:result.status!=='sent'});
   return true;

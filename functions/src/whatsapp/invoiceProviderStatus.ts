@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
+import {prepareInvoiceChatLog} from './invoiceChatLog.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
@@ -29,7 +30,9 @@ export async function captureInvoiceProviderStatus(db:Firestore,tx:Transaction,a
  if(!job||job.attemptId!==attemptId||job.kind!=='original'||(job.providerMessageId&&job.providerMessageId!==wamid)||
    !['sending','sent','uncertain','rejected','delivered','read','failed'].includes(job.state))return false;
  if(job.state==='read'||(job.state==='delivered'&&state!=='read')||(job.state==='failed'&&!['delivered','read'].includes(String(state)))||job.state===state)return false;
+ const chat=await prepareInvoiceChatLog(db,tx,job,phoneNumberId,recipient,wamid,String(state),at);
  if(!mapped.exists)tx.create(link,{attemptId,createdAt:FieldValue.serverTimestamp()});
+ chat();
  tx.update(ref,{state,providerMessageId:wamid,providerStatusAt:at,providerStatusUpdatedAt:FieldValue.serverTimestamp(),needsReview:state==='failed'});
  return true;
 }
