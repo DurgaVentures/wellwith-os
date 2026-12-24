@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { canAccessModule } from './rbac';
-  import { observeComponentAuth } from './componentAuth';
+  import { canAccessModule } from '../../permissions/rbac';
+  import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction, setDoc, updateDoc, where, writeBatch, serverTimestamp } from 'firebase/firestore';
-  import { auth, db, functions } from './client';
+  import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import WarehouseMaster from './WarehouseMaster.svelte';
 
