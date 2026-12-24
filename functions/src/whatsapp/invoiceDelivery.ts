@@ -3,9 +3,9 @@ import type { App } from 'firebase-admin/app';
 
 // Deliberately absent from index.ts. There is no trigger, worker or send switch.
 const channels = new Set(['store', 'online', 'b2b', 'exhibition']);
-const safeId = (id: unknown): id is string =>
+export const safeId = (id: unknown): id is string =>
   typeof id === 'string' && /^[A-Za-z0-9_-]{1,150}$/.test(id) && !/^__.*__$/.test(id);
-function mobile(value: unknown) {
+export function mobile(value: unknown) {
   if (typeof value !== 'string') return '';
   return /^(?:0|\+?91[ -]?)?([6-9]\d{9})$/.exec(value.trim())?.[1] ?? '';
 }
