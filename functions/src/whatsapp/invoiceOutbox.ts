@@ -70,6 +70,7 @@ export async function recordPermission(app:App, uid:string, command:Command) {
     } else {
       const waId = await recipient(db,tx,customerId);
       if (!waId) throw Error('Identity review');
+      if ((await tx.get(stopRef(db,waId))).exists) throw Error('Opt-out recorded');
       const proof = await evidence(db,tx,waId,command.messageId);
       if (!proof || Date.now()-proof.at.toMillis() > day ||
           (prev && (!(prev.recordedAt instanceof Timestamp) || proof.at <= prev.recordedAt)))
@@ -171,6 +172,7 @@ export async function stageOriginal(app:App,uid:string,id:string) {
     if (!safeId(cid)) return block('recipient');
     const waId = await recipient(db,tx,cid);
     if (!waId || waId !== '91'+mobile(s.customerMobile)) return block('recipient');
+    if ((await tx.get(stopRef(db,waId))).exists) return block('opt-out');
     const permission = await tx.get(db.collection('whatsappInvoicePermissions').doc(cid));
     const g = permission.data();
     if (!g || g.scope !== scope || g.state !== 'granted' || g.customerId !== cid || g.waId !== waId ||
@@ -191,4 +193,108 @@ export async function stageOriginal(app:App,uid:string,id:string) {
       actor:uid,createdAt:stamp()});
     return 'held';
   }
+}
+
+// Synthetic-only. A stop follows the line and number across customer changes.
+// No automatic reactivation. A stop takes precedence over any historic grant.
+const stopRef = (db:Firestore,waId:string) =>
+  db.collection('whatsappInvoiceStops').doc(hash(business+':'+waId));
+
+export async function reviewOriginal(app:App,uid:string,id:string) {
+  const db = isolated(app);
+  if (!safeId(id)) throw Error('Invalid ID');
+  return db.runTransaction(async tx => {
+    await authorize(db,tx,uid);
+    const ref = db.collection('whatsappInvoiceOutbox').doc(id);
+    const sale = await tx.get(db.collection('sales').doc(id));
+    const s = sale.data();
+    const blocked = {status:'Review required',permission:'Unverified',preview:null};
+    if (!s || !safeId(s.customerId)) return blocked;
+    const waId = await recipient(db,tx,s.customerId);
+    if (!waId || waId !== '91'+mobile(s.customerMobile)) return blocked;
+    if ((await tx.get(stopRef(db,waId))).exists) return {...blocked,permission:'Opted out'};
+    const grant = await tx.get(db.collection('whatsappInvoicePermissions').doc(s.customerId));
+    const g = grant.data();
+    if (g?.state === 'revoked') return {...blocked,permission:'Revoked'};
+    if (!g || g.scope !== scope || g.waId !== waId || g.state !== 'granted' ||
+        !(g.expiresAt instanceof Timestamp) || g.expiresAt <= sale.readTime) return blocked;
+    const job = (await tx.get(ref)).data();
+    if (!job || job.state !== 'held' || (await tx.get(ref.collection('holds').doc('original'))).exists ||
+        !sale.updateTime!.isEqual(job.saleVersion) || !grant.updateTime!.isEqual(job.permissionVersion) ||
+        !await accepted(db,tx,id,s)) return blocked;
+    const proof = await evidence(db,tx,waId,g.messageId);
+    const seller = await tx.get(db.doc('businessSettings/invoice'));
+    if (!proof || !proof.version.isEqual(g.evidenceVersion) || !seller.updateTime?.isEqual(job.sellerVersion))
+      return blocked;
+    const model = invoicePrintModel(s,seller.data());
+    if (hash(JSON.stringify(model)) !== job.digest) return blocked;
+    return {status:'Held',permission:'Invoice PDFs only',preview:{
+      channel:model.channel,date:model.invoiceDate,total:model.grandTotal,lines:model.rows.length,
+      revision:job.revision,expires:g.expiresAt.toDate().toISOString().slice(0,10)
+    }};
+  },{readOnly:true});
+}
+
+// Server-pinned subset of workflowDrafts triggers, plus the exact language,
+// template revision and quick-reply position required for button attribution.
+type Route = {kind:'keyword', match:string} | {
+  kind:'button_reply', template:string, language:string, templateId:string, index:number, match:string
+};
+const helpKeyword:Route = {kind:'keyword',match:'invoice help'};
+const helpButton:Route = {kind:'button_reply',template:'demo_invoice_help',language:'en_IN',
+  templateId:'demo-v1',index:0,match:'invoice_help_v1'};
+
+function matches(route:Route,m:DocumentData,o?:DocumentData) {
+  if (route.kind === 'keyword') return m.type === 'text' && typeof m.content.text === 'string' &&
+    m.content.text.trim().toLocaleLowerCase('en-IN') === route.match.toLocaleLowerCase('en-IN');
+  const snapshot = o?.content?.templateSnapshot;
+  return m.type === 'button' && !!m.contextWamid && o?.wamid === m.contextWamid &&
+    o?.direction === 'outbound' && o.type === 'template' &&
+    ['sent','delivered','read'].includes(o.status) && o.phoneNumberId === business && o.waId === m.waId &&
+    o.messageAt instanceof Timestamp && o.messageAt <= m.messageAt && o.content?.type === 'template' &&
+    o.content.name === route.template && o.content.language === route.language &&
+    snapshot?.templateId === route.templateId && Array.isArray(snapshot.buttonPayloads) &&
+    snapshot.buttonPayloads[route.index] === route.match && m.content.payload === route.match;
+}
+
+// Trusted simulation entry. Only message coordinates are accepted, never a
+// recipient, template, consent flag, team, or operator-supplied reply content.
+export async function simulateReply(app:App,uid:string,conversationId:string,messageId:string) {
+  const db = isolated(app);
+  if (![conversationId,messageId].every(id=>/^[a-f0-9]{64}$/.test(id))) throw Error('Invalid ID');
+  const thread = db.collection('whatsappConversations').doc(conversationId).collection('messages');
+  return db.runTransaction(async tx=>{
+    await authorize(db,tx,uid);
+    const snap = await tx.get(thread.doc(messageId));
+    const m = snap.data();
+    if (!m || m.direction !== 'inbound' || m.status !== 'received' || m.phoneNumberId !== business ||
+        !/^91[6-9]\d{9}$/.test(m.waId) || !m.wamid || hash(business+':'+m.waId) !== conversationId ||
+        hash(business+':'+m.wamid) !== messageId || !snap.createTime?.isEqual(snap.updateTime!) ||
+        !(m.messageAt instanceof Timestamp) || m.messageAt > snap.readTime || m.type !== m.content?.type)
+      return 'unmatched';
+    const receipt = db.collection('whatsappReplySimulations').doc(messageId);
+    if ((await tx.get(receipt)).exists) return 'duplicate';
+    const stop = stopRef(db,m.waId);
+    const stopped = (await tx.get(stop)).exists;
+    const word = m.type === 'text' && typeof m.content.text === 'string'
+      ? m.content.text.trim().toLocaleLowerCase('en-IN') : '';
+    let result:string;
+    if (['stop','unsubscribe','stop invoices'].includes(word)) {
+      if (!stopped) tx.create(stop,{messageId,recordedAt:stamp()});
+      result='suppressed';
+    } else if (stopped) return 'suppressed';
+    else if (matches(helpKeyword,m)) result='support';
+    else if (m.type === 'text' && m.content.text === optIn) result='permission-review';
+    else if (m.type === 'button' && typeof m.contextWamid === 'string' && m.contextWamid) {
+      // Current webhook omits context.id. Never infer it from the newest message.
+      const origin = await tx.get(thread.doc(hash(business+':'+m.contextWamid)));
+      if (!matches(helpButton,m,origin.data())) return 'unmatched';
+      const once = db.collection('whatsappReplyOrigins').doc(origin.id);
+      if ((await tx.get(once)).exists) return 'duplicate';
+      tx.create(once,{messageId});
+      result='support';
+    } else return 'unmatched';
+    tx.create(receipt,{result,createdAt:stamp(),mode:'simulation'});
+    return result;
+  });
 }

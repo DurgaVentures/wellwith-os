@@ -142,3 +142,78 @@ test('expired grant, number collision and changed seller settings require review
   await doc('businessSettings/invoice').update({address:'New address'});
   assert.equal(await stage(fresh),'review');
 });
+
+import {reviewOriginal,simulateReply} from '../lib/whatsapp/invoiceOutbox.js';
+async function threadFixture(c) {
+  const thread=c.message.parent;
+  const base=(await c.message.get()).data();
+  const send=async(wamid,content,extra={})=>{
+    const id=hash(wamid);
+    await thread.doc(id).create({...base,wamid,type:content.type,content,createdAt:stamp(),...extra});
+    return (uid='owner')=>simulateReply(app,uid,thread.parent.id,id);
+  };
+  return send;
+}
+test('bounded owner review renders saved total, no permission edits, STOP overrides held original',async()=>{
+  const c=await customer(),send=await threadFixture(c);
+  const request=()=>simulateReply(app,'owner',c.message.parent.parent.id,c.message.id);
+  assert.equal(await request(),'permission-review');
+  assert.equal(await request(),'duplicate');
+  assert.equal((await doc('whatsappInvoicePermissions/'+c.customerId).get()).exists,false);
+  await c.grant();
+  const id=await sale(c);
+  assert.equal(await stage(id),'held');
+  const review=await reviewOriginal(app,'admin',id);
+  assert.equal(review.preview.total,105.21);
+  assert.equal(JSON.stringify(review).includes(c.mobile),false);
+  for(const uid of ['caller','off','']) await assert.rejects(reviewOriginal(app,uid,id),/Denied/);
+  const {compile}=await import('svelte/compiler');
+  const {readFile,writeFile,mkdtemp,unlink,rmdir}=await import('node:fs/promises');
+  const {render}=await import('svelte/server');
+  const source=await readFile('../src/modules/whatsapp/InvoiceReviewSimulation.svelte','utf8');
+  const {js}=compile(source,{generate:'server',filename:'InvoiceReviewSimulation.svelte'});
+  const dir=await mkdtemp('./test/.review-');
+  const file=dir+'/component.mjs';
+  await writeFile(file,js.code);
+  try {
+    const component=(await import('../'+file)).default;
+    const html=review=>render(component,{props:{review}}).body;
+    assert.doesNotMatch(html(null),/Invoice delivery/);
+    assert.match(html(review),/₹105.21/);
+    assert.doesNotMatch(html(review),/input|<button|PRIVATE|900000/);
+    const stop=await send('stop',{type:'text',text:' STOP '});
+    await assert.rejects(stop('caller'),/Denied/);
+    assert.equal(await stop(),'suppressed');
+    const blocked=await reviewOriginal(app,'owner',id);
+    assert.match(html(blocked),/Opted out/);
+    assert.doesNotMatch(html(blocked),/105.21/);
+    assert.equal(await stage(id),'review');
+    await assert.rejects(c.grant('owner',1),/Opt-out/);
+  } finally {await unlink(file);await rmdir(dir)}
+});
+test('exact keyword, verified origin and payload, one simulated handoff per message and origin',async()=>{
+  const c=await customer(),send=await threadFixture(c);
+  const text=async(value)=>send(value,{type:'text',text:value});
+  for(const v of ['yes','help','invoice help please']) assert.equal(await (await text(v))(),'unmatched');
+  const help=await text(' Invoice HELP ');
+  assert.equal(await help(),'support');
+  assert.equal(await help(),'duplicate');
+  const template={type:'template',name:'demo_invoice_help',language:'en_IN',
+    templateSnapshot:{templateId:'demo-v1',buttonPayloads:['invoice_help_v1']}};
+  const button={type:'button',text:'Help',payload:'invoice_help_v1'};
+  let i=0;
+  const reply=async(contextWamid,payload=button.payload)=>send('reply'+ ++i,{...button,payload},{contextWamid});
+  for(const patch of [{name:'wrong'},{language:'fr'},{templateSnapshot:{templateId:'demo-v1'}},{}]){
+    const key='origin'+i;
+    await send(key,{...template,...patch},{direction:'outbound',status:'sent'});
+    if(Object.keys(patch).length) assert.equal(await (await reply(key))(),'unmatched');
+    else {
+      assert.equal(await (await send('missing',button))(),'unmatched');
+      assert.equal(await (await reply(key,'invoice_help_v1 '))(),'unmatched');
+      const valid=await reply(key);
+      assert.equal(await valid(),'support');
+      assert.equal(await valid(),'duplicate');
+      assert.equal(await (await reply(key))(),'duplicate');
+    }
+  }
+});
