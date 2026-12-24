@@ -1,0 +1,37 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore} from 'firebase-admin/firestore';
+import {saveInvoiceCustomerName} from '../lib/sales/saveInvoiceCustomerName.js';
+assert.match(process.env.FIRESTORE_EMULATOR_HOST??'',/^(127\.0\.0\.1|localhost):\d+$/);
+const db=getFirestore(initializeApp({projectId:'demo-sales-customer-name-'+randomUUID().slice(0,8)}));after(()=>db.terminate());
+const phone='9000012345',saleId='synthetic-sale',invoiceNo='INV-SYNTHETIC',customerId='mobile_'+phone;
+const customer=db.doc('customers/'+customerId),sale=db.doc('sales/'+saleId);
+const run=(uid,data)=>saveInvoiceCustomerName.run({auth:uid?{uid}:undefined,data});
+const preview=(uid)=>run(uid,{action:'preview',saleId,invoiceNo});
+const input=p=>({action:'save',saleId,invoiceNo,version:p.version,requestId:randomUUID(),name:'Corrected synthetic name'});
+const fixture={customerId,customerMobile:phone,customerName:'Old invoice snapshot',invoiceNo,status:'completed',total:200,paymentStatus:'paid'};
+for(const [uid,role,status] of [['owner','owner','active'],['manager','manager','active'],['admin','super_admin','active'],['cashier','cashier','active'],['inactive','manager','inactive']])await db.doc('users/'+uid).set({role,status});
+await customer.set({name:'Current CRM name',mobile:'+91'+phone,mobileNormalized:phone,status:'active',totalOrders:3,pinEnabled:true});
+await sale.set(fixture);
+test('existing management only, current name and verified mobile returned without editing invoice',async()=>{
+ for(const uid of [undefined,'cashier','inactive'])await assert.rejects(preview(uid),/Sign in|Management access/);
+ const p=await preview('owner');assert.equal(p.name,'Current CRM name');assert.equal(p.mobile,phone);assert.equal(p.customerId,customerId);
+ const req=input(p);await assert.rejects(run('owner',{...req,mobile:'9000012346'}),/valid name/);
+ const r=await Promise.all([run('owner',req),run('owner',req)]);assert.equal(r.filter(x=>x.replayed).length,1);
+ const data=(await customer.get()).data();assert.equal(data.name,req.name);assert.equal(data.mobile,'+91'+phone);assert.equal(data.mobileNormalized,phone);assert.equal(data.totalOrders,3);assert.equal(data.pinEnabled,true);
+ assert.deepEqual((await sale.get()).data(),fixture);
+ const audits=await db.collection('customerProfileEditHistory').get();assert.equal(audits.size,1);assert.equal(audits.docs[0].data().before.name,'Current CRM name');assert.equal(audits.docs[0].data().after.mobile,'+91'+phone);
+ await assert.rejects(run('owner',{...req,name:'Different'}),/already used/);
+});
+test('stale version, inactive or ambiguous identity, and invoice changed fail closed',async()=>{
+ const p=await preview('manager'),req=input(p);
+ await customer.update({name:'Another staff correction'});await assert.rejects(run('manager',req),/changed/);
+ const duplicate=db.doc('customers/duplicate');await duplicate.set({alternateMobile:phone,status:'active',name:'Other'});
+ await assert.rejects(preview('manager'),/ambiguous/);await duplicate.delete();
+ await customer.update({status:'inactive'});await assert.rejects(preview('manager'),/inactive/);await customer.update({status:'active'});
+ await sale.update({status:'cancelled'});await assert.rejects(preview('admin'),/Invoice changed/);await sale.update({status:'completed'});
+ for(const c of ['customerStoreCredentials','payments','inventoryMovements'])assert.equal((await db.collection(c).get()).size,0);
+ assert.equal((await db.collection('customerProfileEditHistory').get()).size,1);
+});
