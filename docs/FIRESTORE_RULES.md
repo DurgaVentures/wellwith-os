@@ -162,3 +162,16 @@ eight new cases for expense creation and cashier opening; generated artifact
 check passed. Generated rule artifact is **90,309 bytes**, 31,337 bytes smaller
 than the verified live source artifact of 121,646 bytes (25.76% prospective).
 Review-only, no rules release or merge.
+
+Verified existing exhibition setup and daily target callables permit removal
+of direct exhibition document creation and the dailySalesTarget field from
+the direct update allowlist. Existing event status/closing reconciliation
+rules and reads are preserved. The existing post-sale call/activity
+callable also replaces direct updates to an already-created crmFollowUp
+map; initial delivery-linked follow-up creation from dispatch, and
+Exhibition POS-created follow-ups and assigned-staff reads remain intact.
+The formerly valid direct assigned telecaller completion test now denies;
+existing dispatch-delivery and exhibition close regression tests pass.
+Full emulator regression **226/226** and generated artifact check passed.
+Generated review artifact **89,557 bytes** (32,089 bytes smaller than live
+121,646 bytes, 26.38% prospective source reduction). No release or merge.

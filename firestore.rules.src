@@ -709,17 +709,10 @@ service cloud.firestore {
     // Exhibition events are configured before the event by management. Staff can only read active/history records.
     match /exhibitionEvents/{eventId} {
       allow read: if isAllActiveStaff();
-      allow create: if isManagementTeam()
-        && request.resource.data.eventName is string && request.resource.data.eventName.size() > 0
-        && request.resource.data.venue is string && request.resource.data.venue.size() > 0
-        && request.resource.data.city is string && request.resource.data.city.size() > 0
-        && request.resource.data.startDate is string && request.resource.data.endDate is string
-        && request.resource.data.status == 'active'
-        && isCreatedByCaller()
-        && isUpdatedByCaller();
+      // Canonical exhibition setup and daily target writes are callable-only.
       allow update: if isManagementTeam()
         && isUpdatedByCaller()
-        && getChangedKeys().hasOnly(['status', 'dailySalesTarget', 'updatedAt', 'updatedBy', 'stockReconciliation', 'closedAt', 'closedBy'])
+        && getChangedKeys().hasOnly(['status', 'updatedAt', 'updatedBy', 'stockReconciliation', 'closedAt', 'closedBy'])
         && request.resource.data.get('dailySalesTarget', 0) is number
         && request.resource.data.get('dailySalesTarget', 0) >= 0
         && request.resource.data.get('dailySalesTarget', 0) <= 100000000
@@ -1162,19 +1155,14 @@ service cloud.firestore {
         return newData.diff(oldData).affectedKeys().hasOnly(['crmFollowUp','updatedAt','updatedBy'])
           && newData.updatedBy == request.auth.uid
           && next is map
-          && ((previous == null
-              && hasAnyRole(['dispatch','inventory_manager'])
-              && oldData.channel == 'online'
-              && getAfter(dispatchPath).data.status == 'delivered'
-              && next.sourceChannel == 'online' && next.status == 'pending'
-              && next.assignedToUid == postSaleTaskAssigneeUid()
-              && next.createdBy == request.auth.uid)
-            || (previous is map
-              && (hasAnyRole(['super_admin','owner','manager','marketing'])
-                || (isTelecaller() && previous.get('assignedToUid', '') == request.auth.uid))
-              && next.sourceChannel == previous.sourceChannel
-              && next.assignedToUid == previous.assignedToUid
-              && next.status in ['pending','in_progress','completed']));
+          // Keep initial delivery-linked task creation; subsequent call activity is callable-only.
+          && previous == null
+          && hasAnyRole(['dispatch','inventory_manager'])
+          && oldData.channel == 'online'
+          && getAfter(dispatchPath).data.status == 'delivered'
+          && next.sourceChannel == 'online' && next.status == 'pending'
+          && next.assignedToUid == postSaleTaskAssigneeUid()
+          && next.createdBy == request.auth.uid;
       }
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || canReadPostSaleTaskSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
       allow create: if validInvoiceSequence()
