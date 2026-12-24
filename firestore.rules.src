@@ -572,42 +572,8 @@ service cloud.firestore {
     // Warehouse transfer records link the source deduction, destination batch
     // and both immutable movement records in one atomic transaction.
     match /warehouseTransfers/{transferId} {
-      function validWarehouseTransferProjection() {
-        let sourceBefore = get(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data;
-        let sourceAfter = getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId)).data;
-        let destinationAfter = getAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId)).data;
-        let sourceMovement = getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.sourceMovementId)).data;
-        let destinationMovement = getAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.destinationMovementId)).data;
-        let posSourceAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.sourceBatchId)).data;
-        let posDestinationAfter = getAfter(/databases/$(database)/documents/posStockBatches/$(request.resource.data.destinationBatchId)).data;
-        return destinationAfter.sourceTransferId == transferId
-          && destinationAfter.remainingQty == request.resource.data.quantity
-          && sourceMovement.type == 'warehouse_transfer_out'
-          && sourceMovement.batchId == request.resource.data.sourceBatchId
-          && destinationMovement.type == 'warehouse_transfer_in'
-          && destinationMovement.batchId == request.resource.data.destinationBatchId
-          && sourceMovement.quantity == request.resource.data.quantity
-          && destinationMovement.quantity == request.resource.data.quantity
-          && sourceAfter.remainingQty == sourceBefore.remainingQty - request.resource.data.quantity
-          && posSourceAfter.remainingQty == sourceAfter.remainingQty
-          && posDestinationAfter.remainingQty == request.resource.data.quantity
-          && posDestinationAfter.warehouseType == request.resource.data.toWarehouse;
-      }
+      // Warehouse transfer transactions are written only by manageInventoryTransactions.
       allow read: if isInventoryLeadership();
-      allow create: if isInventoryLeadership()
-        && request.resource.data.status == 'completed'
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.quantity is number
-        && request.resource.data.quantity > 0
-        && request.resource.data.sourceBatchId is string
-        && request.resource.data.destinationBatchId is string
-        && request.resource.data.fromWarehouse in ['store','exhibition','online']
-        && request.resource.data.toWarehouse in ['store','exhibition','online']
-        && request.resource.data.fromWarehouse != request.resource.data.toWarehouse
-        && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.sourceBatchId))
-        && existsAfter(/databases/$(database)/documents/inventoryBatches/$(request.resource.data.destinationBatchId))
-        && validWarehouseTransferProjection();
-      allow update, delete: if false;
     }
 
     // ==========================================
@@ -1892,14 +1858,9 @@ service cloud.firestore {
     // ==========================================
     match /announcements/{announcementId} {
       allow read: if isOwnerOrHr() || (isAllActiveStaff() && resource.data.status == 'published');
-      allow create, delete: if isOwnerOrHr();
-      allow update: if isOwnerOrHr() || (isAllActiveStaff() && resource.data.status == 'published'
-        && resource.data.readBy is list && request.resource.data.readBy is list
-        && getChangedKeys().hasOnly(['readBy'])
-        && request.resource.data.readBy.hasAll(resource.data.readBy)
-        && request.resource.data.readBy.size() == resource.data.readBy.size() + 1
-        && !resource.data.readBy.hasAny([request.auth.uid])
-        && request.resource.data.readBy.hasAny([request.auth.uid]));
+      // Publish, edit and acknowledgement are handled by manageAnnouncements.
+      // Preserve the pre-existing direct delete pending the separate archive review.
+      allow delete: if isOwnerOrHr();
     }
 
     // ==========================================

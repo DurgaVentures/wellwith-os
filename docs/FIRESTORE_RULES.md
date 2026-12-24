@@ -175,3 +175,18 @@ existing dispatch-delivery and exhibition close regression tests pass.
 Full emulator regression **226/226** and generated artifact check passed.
 Generated review artifact **89,557 bytes** (32,089 bytes smaller than live
 121,646 bytes, 26.38% prospective source reduction). No release or merge.
+
+The verified announcement client uses manageAnnouncements for publish,
+edit and acknowledgement. Retire only those three direct write permissions;
+preserve the existing HR/owner delete permission pending the separate
+non-destructive archive review. Existing published-only staff reads and
+management reads remain unchanged. The verified Inventory client creates
+warehouse transfer records exclusively through manageInventoryTransactions;
+its generation of a document ID is not a Firestore write. Retire direct
+warehouseTransfers create and its unused local validation helper; other
+stock movement and projection rules, including legacy manual operations,
+are untouched. The full emulator regression passed **235/235**, including
+new exact read/denial cases and unchanged legacy announcement deletion.
+Generated artifact **86,655 bytes**, 34,991 bytes below the last verified
+production artifact of 121,646 bytes (28.76% prospective source reduction).
+The draft is held solely for owner review; no production release.
