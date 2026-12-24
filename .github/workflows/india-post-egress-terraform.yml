@@ -1,0 +1,28 @@
+name: India Post egress Terraform validation
+
+on:
+  pull_request:
+    paths:
+      - "infra/india-post-egress/**"
+      - ".github/workflows/india-post-egress-terraform.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/india-post-egress
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: Terraform format
+        run: terraform fmt -check -recursive
+      - name: Terraform initialize
+        run: terraform init -backend=false
+      - name: Terraform validate
+        run: terraform validate
