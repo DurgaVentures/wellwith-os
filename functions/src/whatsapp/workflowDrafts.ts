@@ -6,7 +6,7 @@ import { callableCors } from '../config/cors.js';
 const ROLES = new Set(['super_admin', 'owner']);
 const COLLECTION = 'whatsappWorkflowDrafts';
 const EVENTS = ['message_received','keyword','button_reply','order_accepted','order_dispatched','payment_verified','follow_up_due'] as const;
-const ACTIONS = ['reply_text','send_template','add_tag','assign_team'] as const;
+const ACTIONS = ['reply_text','send_template','add_tag','assign_team','create_crm_lead'] as const;
 type Trigger = { kind: typeof EVENTS[number]; match: string; template: string };
 type Step = { kind: typeof ACTIONS[number]; value: string; language: string };
 type Draft = { name: string; trigger: Trigger; requireConsent: boolean; steps: Step[] };
@@ -49,20 +49,23 @@ function normalize(input: unknown): Draft {
       templateName(v);
       if (!/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language)) reject('Enter a valid template language.');
     } else if (language) reject('Language is only used for templates.');
+    if (k==='create_crm_lead' && v!=='default') reject('Choose default CRM routing.');
     if (k==='assign_team' && !['sales','support','dispatch'].includes(v)) reject('Select a supported team.');
     if (k==='add_tag' && !/^[\p{L}\p{N} _-]{1,50}$/u.test(v)) reject('Enter a short tag.');
     return {kind:k,value:v,language};
   });
+  if (steps.some(s=>s.kind==='create_crm_lead') && (kind!=='message_received'||steps.length!==1||row.requireConsent!==false)) reject('CRM lead capture uses a single incoming-message trigger and does not grant marketing consent.');
   if (steps.filter(s=>['reply_text','send_template'].includes(s.kind)).length > 1) reject('Use at most one message action per workflow.');
   if (steps.some(s=>s.kind==='send_template') && row.requireConsent!==true) reject('Template action requires recorded WhatsApp consent.');
   return {name:str(row.name,80),trigger:{kind,match,template},requireConsent:row.requireConsent as boolean,steps};
 }
 function simulate(draft: Draft, input: unknown) {
-  const event = obj(input,['kind','value','template','windowOpen','consent']);
+  const event = obj(input,['kind','value','template','windowOpen','consent','existingLead']);
   const kind = enumValue(event.kind,EVENTS);
   const value = str(event.value,256,false);
   const template = str(event.template,100,false);
   if (typeof event.windowOpen!=='boolean' || typeof event.consent!=='boolean') reject('Set both sample conditions.');
+  if (event.existingLead!==undefined && typeof event.existingLead!=='boolean') reject('Set the sample CRM lead condition.');
   const t = draft.trigger;
   const matched = (t.kind === kind || (t.kind === 'message_received' && ['keyword','button_reply'].includes(kind)))
     && (t.kind !== 'keyword' || value.toLocaleLowerCase('en-IN') === t.match.toLocaleLowerCase('en-IN'))
@@ -72,6 +75,7 @@ function simulate(draft: Draft, input: unknown) {
     let reason = '';
     if (!matched) reason='Trigger did not match.';
     else if (!conditionMet) reason='Recorded consent is required.';
+    else if (step.kind==='create_crm_lead' && event.existingLead===true) reason='Existing lead found; no duplicate created.';
     else if (step.kind==='reply_text' && event.windowOpen!==true) reason='Free-form replies require an open 24-hour conversation.';
     else if (step.kind==='send_template' && event.consent!==true) reason='Recorded consent is required.';
     return {...step, result:reason?'skipped':'preview',reason};
@@ -108,8 +112,9 @@ export const manageWhatsAppWorkflowDrafts = onCall(
     if (!Number.isSafeInteger(revision) || Number(revision)<0) reject('Invalid draft revision.');
     const fingerprint=createHash('sha256').update(JSON.stringify(definition)).digest('hex');
     return db.runTransaction(async tx=>{
-      const ref=collection.doc(id), [p,old]=await Promise.all([tx.get(profile),tx.get(ref)]);
+      const ref=collection.doc(id), [p,old,runtime]=await Promise.all([tx.get(profile),tx.get(ref),tx.get(db.doc('whatsappWorkflowRuntime/crmLead'))]);
       authorized(p.data());
+      if (runtime.data()?.enabled===true && runtime.data()?.draftId===id) throw new HttpsError('failed-precondition','Disable the active CRM workflow before editing.');
       const existing=old.data();
       if (old.exists) {
         if (existing?.status!=='draft') throw new HttpsError('failed-precondition','This draft is not editable.');
@@ -125,3 +130,4 @@ export const manageWhatsAppWorkflowDrafts = onCall(
     });
   }
 );
+
