@@ -375,43 +375,52 @@
 
   const legacyExhibitionCandidates = $derived(batches.filter(b => b.remainingQty > 0 && b.status !== 'depleted' && b.warehouseType !== 'exhibition' && !b.warehouseId && !b.warehouseType));
   const legacyExhibitionUnits = $derived(legacyExhibitionCandidates.reduce((n,b)=>n+b.remainingQty,0));
-  async function transferLegacyStockToExhibition() {
-    error=''; notice=''; warehouseTransferResult='';
-    if(!db||!auth?.currentUser||!canReconcileRto||warehouseTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
-    const candidates=[...legacyExhibitionCandidates];
+  type InventoryMutation={uid:string;name:'assignLegacyExhibitionStock'|'receiveManualInventoryBatch'|'issueManualInventoryStock'|'manageInventoryTransactions';payload:Record<string,unknown>;action:'legacy'|'receive'|'issue'|'transfer';message:string};
+  let pendingInventoryMutation=$state<InventoryMutation|null>(null);
+  async function startInventoryMutation(name:InventoryMutation['name'],payload:Record<string,unknown>,action:InventoryMutation['action'],message:string){
+    if(pendingInventoryMutation||pendingRto||!functions||!auth?.currentUser||!canReconcileRto)return;
+    pendingInventoryMutation={uid:auth.currentUser.uid,name,payload,action,message};
+    await submitInventoryMutation();
+  }
+  async function submitInventoryMutation(){
+    if(!pendingInventoryMutation||warehouseTransferSaving||stockTransferSaving||saving||issuing)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingInventoryMutation.uid||!canReconcileRto){error='Sign in using the account that started this stock operation.';return;}
+    const p=pendingInventoryMutation;error='';notice='';
+    if(p.action==='legacy')warehouseTransferSaving=true;
+    else if(p.action==='transfer')stockTransferSaving=true;
+    else if(p.action==='receive')saving=true;
+    else issuing=true;
+    try{
+      const submit=httpsCallable<Record<string,unknown>,{saved?:boolean;status?:string;batches?:number;units?:number}>(functions,p.name);
+      const result=(await submit($state.snapshot(p.payload))).data;
+      if(!result?.saved&&!(p.name==='manageInventoryTransactions'&&result?.status==='completed'))throw new Error('Stock operation confirmation unavailable.');
+      pendingInventoryMutation=null;
+      if(p.action==='legacy'){warehouseTransferResult=`Transferred ${result.units} remaining units across ${result.batches} batches to Exhibition Warehouse.`;}
+      if(p.action==='receive'||p.action==='issue')setInventoryPanel('');
+      if(p.action==='transfer')showStockTransfer=false;
+      await loadData();notice=p.action==='legacy'?warehouseTransferResult:p.message;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated','functions/resource-exhausted'].includes(code??'')){
+        pendingInventoryMutation=null;error=e instanceof Error?e.message:'Stock operation was not confirmed. Review inventory.';
+      }else error='Stock operation outcome not confirmed. Retry the exact same request without leaving this page.';
+    }finally{warehouseTransferSaving=false;stockTransferSaving=false;saving=false;issuing=false;}
+  }
+  async function transferLegacyStockToExhibition(){
+    if(pendingInventoryMutation||pendingRto||warehouseTransferSaving)return;
+    const candidates=legacyExhibitionCandidates.map(b=>({batchId:b.id,quantity:b.remainingQty}));
     if(!candidates.length){notice='No unassigned legacy stock with remaining quantity was found.';return;}
-    warehouseTransferSaving=true; let moved=0, units=0;
-    try {
-      const uid=auth.currentUser.uid;
-      for(const batch of candidates) {
-        const movementRef=doc(collection(db,'inventoryMovements'));
-        const batchRef=doc(db,'inventoryBatches',batch.id); const posRef=doc(db,'posStockBatches',batch.id);
-        await runTransaction(db,async tx=>{
-          const [batchSnap,posSnap]=await Promise.all([tx.get(batchRef),tx.get(posRef)]);
-          if(!batchSnap.exists()||!posSnap.exists())throw new Error('Batch '+(batch.batchNo||batch.id)+' is missing its paired POS stock record.');
-          const current=batchSnap.data(), projection=posSnap.data(); const qty=Number(current.remainingQty??0);
-          if(qty<=0||Number(projection.remainingQty??-1)!==qty)throw new Error('Batch '+(batch.batchNo||batch.id)+' has zero or mismatched stock.');
-          if(String(current.warehouseId??'')||String(current.warehouseType??''))throw new Error('Batch '+(batch.batchNo||batch.id)+' is already warehouse-assigned.');
-          if(String(projection.warehouseId??'')||String(projection.warehouseType??''))throw new Error('POS projection for '+(batch.batchNo||batch.id)+' is already assigned.');
-          const movement={type:'warehouse_assignment',batchId:batch.id,productId:String(current.productId??''),productName:String(current.productName??''),sku:String(current.sku??''),batchNo:String(current.batchNo??''),quantity:0,movementDate:today,referenceNo:String(current.supplierInvoiceNo??current.referenceNo??current.purchaseNo??''),sourceType:'legacy_stock_allocation',sourceId:batch.id,sourceDocumentNo:String(current.receiptNo??current.goodsReceiptId??current.purchaseNo??''),note:'Assigned existing received stock to shared Exhibition Warehouse. Remaining quantity unchanged.',warehouseFrom:'Unassigned legacy stock',warehouseTo:'Exhibition Warehouse',createdBy:uid,createdAt:serverTimestamp()};
-          tx.set(movementRef,movement);
-          const assignment={warehouseId:'exhibition',warehouseType:'exhibition',warehouseName:'Exhibition Warehouse',exhibitionId:'',exhibitionName:'Shared Exhibition Warehouse',warehouseAssignedAt:serverTimestamp(),warehouseAssignedBy:uid,lastMovementId:movementRef.id,updatedAt:serverTimestamp()};
-          tx.update(batchRef,{...assignment,updatedBy:uid}); tx.update(posRef,{...assignment});
-        });
-        moved++; units+=batch.remainingQty;
-      }
-      warehouseTransferResult='Transferred '+units+' remaining units across '+moved+' batches to Exhibition Warehouse.'; notice=warehouseTransferResult; await loadData();
-    } catch(e) { error=e instanceof Error?e.message:'Legacy stock transfer failed. Check the inventory audit before retrying.'; }
-    finally { warehouseTransferSaving=false; }
+    await startInventoryMutation('assignLegacyExhibitionStock',{requestId:crypto.randomUUID(),candidates},'legacy','');
   }
   function openWarehouseTransfer(batch:Batch) {
+    if(pendingInventoryMutation||pendingRto)return;
     error='';notice='';
     stockTransferForm={batchId:batch.id,destination:warehouseKey(batch)==='store'?'exhibition':'store',quantity:String(batch.remainingQty),movementDate:today,note:''};
     showStockTransfer=true;
   }
   async function transferWarehouseStock() {
     error='';notice='';
-    if(!db||!functions||!auth?.currentUser||!canReconcileRto||stockTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
+    if(pendingInventoryMutation||pendingRto||!db||!functions||!auth?.currentUser||!canReconcileRto||stockTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
     const selected=batches.find(b=>b.id===stockTransferForm.batchId);
     const destination=stockTransferForm.destination;
     const quantity=Number(stockTransferForm.quantity);
@@ -421,18 +430,10 @@
     if(warehouseKey(selected)===destination){error='Source and destination warehouses must be different.';return;}
     if(!Number.isFinite(quantity)||quantity<=0||quantity>selected.remainingQty||!Number.isInteger(quantity)){error='Enter a whole quantity greater than zero and no more than '+selected.remainingQty+'.';return;}
     if(!stockTransferForm.movementDate){error='Transfer date is required.';return;}
-    stockTransferSaving=true;
-    try {
-      const transferId=doc(collection(db,'warehouseTransfers')).id;
-      const manageInventory=httpsCallable(functions,'manageInventoryTransactions');
-      await manageInventory({action:'warehouse_transfer',transferId,sourceBatchId:selected.id,destination,quantity,movementDate:stockTransferForm.movementDate,note:stockTransferForm.note.trim()});
-      notice='Transferred '+quantity+' '+(products.find(p=>p.id===selected.productId)?.unit??'units')+' of '+selected.productName+' from '+(selected.warehouseName||warehouseKey(selected))+' to '+names[destination]+'.';
-      showStockTransfer=false;await loadData();
-    }catch(e){error=e instanceof Error?e.message:'Warehouse transfer failed. No transfer should be assumed until the ledger is refreshed.';}
-    finally{stockTransferSaving=false;}
+    await startInventoryMutation('manageInventoryTransactions',{action:'warehouse_transfer',transferId:crypto.randomUUID(),sourceBatchId:selected.id,destination,quantity,movementDate:stockTransferForm.movementDate,note:stockTransferForm.note.trim()},'transfer','Transferred '+quantity+' '+(products.find(p=>p.id===selected.productId)?.unit??'units')+' of '+selected.productName+' from '+(selected.warehouseName||warehouseKey(selected))+' to '+names[destination]+'.');
   }
-
   async function openRtoReconciliation(order:RtoOrder) {
+    if(pendingRto||pendingInventoryMutation||rtoSaving)return;
     error=''; notice=''; selectedRto=order; selectedRtoAllocations=[];
     try {
       const sourceMovements=movements.filter(m=>m.type==='sales_out' && m.referenceNo===order.invoiceNo);
@@ -450,57 +451,36 @@
     } catch(e) { selectedRto=null; error=e instanceof Error?e.message:'Unable to load original sale stock allocations.'; }
   }
 
-  async function reconcileRtoStock() {
-    error=''; notice='';
-    if(!db||!auth?.currentUser||!selectedRto||!canReconcileRto||rtoSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
-    const rto=selectedRto;
-    const allocation=selectedRtoAllocations.find(a=>a.movement.id===rtoDraft.movementId);
-    if(!allocation||!allocation.batch){error='The original inventory batch could not be matched. No stock was changed.';return;}
-    const allocationBatch=allocation.batch;
-    const qty=Number(rtoDraft.quantity);
-    if(!Number.isInteger(qty)||qty<=0||qty>allocation.remaining){error=`Enter a whole quantity from 1 to ${allocation.remaining}.`;return;}
-    if(!rtoDraft.receivedDate){error='Receipt date is required.';return;}
-    if(rtoDraft.disposition==='saleable' && rto.rtoStockDisposition!=='restock_after_check'){error='Dispatch must record “Restock after quality check” before inventory can approve saleable stock. Use quarantine otherwise.';return;}
-    if(rtoDraft.disposition==='saleable' && !['sealed_intact','opened_intact'].includes(rto.rtoReceivedCondition)){error='Only intact products can be considered for saleable stock. Use quarantine.';return;}
-    if(rtoDraft.disposition==='saleable' && allocationBatch.expiryDate && allocationBatch.expiryDate<today){error='The original batch is expired. It cannot be returned to saleable stock.';return;}
-    rtoSaving=true;
-    try {
-      const uid=auth!.currentUser!.uid;
-      const receiptRef=doc(collection(db!,'rtoStockReceipts'));
-      const movementRef=doc(collection(db!,'inventoryMovements'));
-      const progressRef=doc(db!,'rtoStockReceiptProgress',allocation.movement.id);
-      const dispatchRef=doc(db!,'dispatchOrders',rto.id);
-      const sourceRef=doc(db!,'inventoryMovements',allocation.movement.id);
-      const batchRef=doc(db!,'inventoryBatches',allocationBatch.id);
-      const posRef=doc(db!,'posStockBatches',allocationBatch.id);
-      await runTransaction(db!,async tx=>{
-        const [dispatchSnap,sourceSnap,batchSnap,posSnap,progressSnap]=await Promise.all([tx.get(dispatchRef),tx.get(sourceRef),tx.get(batchRef),tx.get(posRef),tx.get(progressRef)]);
-        if(!dispatchSnap.exists()||!sourceSnap.exists()||!batchSnap.exists()||!posSnap.exists())throw new Error('The RTO order, original sale movement or stock batch is missing. Refresh and retry.');
-        const dispatch=dispatchSnap.data(), source=sourceSnap.data(), batch=batchSnap.data();
-        if(String(dispatch.status??'')!=='returned'||!['received','inspected','closed'].includes(String(dispatch.rtoStatus??'')))throw new Error('RTO must be marked Returned and Received at store or later before inventory reconciliation.');
-        if(String(dispatch.rtoReceivedCondition??'')!==rto.rtoReceivedCondition)throw new Error('RTO inspection details changed. Refresh the RTO record.');
-        if(String(source.type??'')!=='sales_out'||String(source.referenceNo??'')!==rto.invoiceNo||String(source.batchId??'')!==allocationBatch.id)throw new Error('Original stock-out allocation could not be verified.');
-        const already=progressSnap.exists()?Number(progressSnap.data().receivedQty??0):0;
-        const sourceQty=Number(source.quantity??0);
-        if(already+qty>sourceQty)throw new Error(`Only ${Math.max(0,sourceQty-already)} units remain for RTO reconciliation.`);
-        if(String(batch.productId??'')!==String(source.productId??''))throw new Error('Original batch and sale movement product do not match.');
-        if(rtoDraft.disposition==='saleable' && batch.expiryDate && String(batch.expiryDate)<today)throw new Error('Expired stock cannot be returned to saleable inventory.');
-        const currentQty=Number(batch.remainingQty??0), nextQty=currentQty+(rtoDraft.disposition==='saleable'?qty:0);
-        tx.set(movementRef,{type:rtoDraft.disposition==='saleable'?'customer_return_in':'customer_return_quarantine',batchId:allocationBatch.id,batchNo:String(batch.batchNo??''),productId:String(source.productId??''),productName:String(source.productName??''),sku:String(source.sku??''),quantity:qty,availableStockEffect:rtoDraft.disposition==='saleable',referenceNo:rto.invoiceNo,sourceType:'rto_stock_receipt',sourceId:receiptRef.id,sourceDocumentNo:rto.invoiceNo,originalInvoiceNo:rto.invoiceNo,rtoReceiptId:receiptRef.id,sourceMovementId:allocation.movement.id,movementDate:rtoDraft.receivedDate,note:`RTO reconciliation · ${rtoDraft.disposition}${rtoDraft.remarks.trim()?` · ${rtoDraft.remarks.trim()}`:''}`,createdAt:serverTimestamp(),createdBy:uid});
-        tx.set(receiptRef,{saleId:rto.saleId,invoiceNo:rto.invoiceNo,dispatchId:rto.id,sourceMovementId:allocation.movement.id,batchId:allocationBatch.id,batchNo:String(batch.batchNo??''),productId:String(source.productId??''),productName:String(source.productName??''),sku:String(source.sku??''),quantity:qty,receivedDate:rtoDraft.receivedDate,condition:String(dispatch.rtoReceivedCondition??''),disposition:rtoDraft.disposition,stockEffect:rtoDraft.disposition==='saleable'?'increased':'quarantine',inventoryMovementId:movementRef.id,remarks:rtoDraft.remarks.trim(),createdAt:serverTimestamp(),createdBy:uid});
-        if(progressSnap.exists())tx.update(progressRef,{receivedQty:already+qty,lastReceiptId:receiptRef.id,lastReceiptQty:qty,updatedAt:serverTimestamp(),updatedBy:uid});
-        else tx.set(progressRef,{saleId:rto.saleId,invoiceNo:rto.invoiceNo,sourceMovementId:allocation.movement.id,sourceQuantity:sourceQty,batchId:allocationBatch.id,productId:String(source.productId??''),receivedQty:qty,lastReceiptId:receiptRef.id,lastReceiptQty:qty,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
-        if(rtoDraft.disposition==='saleable'){
-          tx.update(batchRef,{remainingQty:nextQty,status:'active',lastRtoReceiptId:receiptRef.id,lastMovementId:movementRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
-          tx.set(posRef,{productId:String(batch.productId??''),productName:String(batch.productName??''),sku:String(batch.sku??''),batchNo:String(batch.batchNo??''),expiryDate:String(batch.expiryDate??''),receivedDate:String(batch.receivedDate??''),remainingQty:nextQty,status:'active',lastMovementId:movementRef.id,updatedAt:serverTimestamp()},{merge:true});
-        }
-      });
-      notice=`RTO reconciliation saved: ${qty} units ${rtoDraft.disposition==='saleable'?'returned to saleable stock':'placed in quarantine'}.`;
-      selectedRto=null; await loadData();
-    } catch(e){error=e instanceof Error?e.message:'Unable to reconcile RTO stock.';}
-    finally{rtoSaving=false;}
+  type RtoRequest={requestId:string;dispatchId:string;sourceMovementId:string;quantity:number;condition:string;disposition:string;receivedDate:string;remarks:string};
+  let pendingRto=$state<{uid:string;payload:RtoRequest}|null>(null);
+  async function reconcileRtoStock(){
+    if(rtoSaving||pendingInventoryMutation)return;
+    if(pendingRto){await submitRtoStockReceipt();return;}
+    error='';notice='';
+    if(!functions||!auth?.currentUser||!selectedRto||!canReconcileRto){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
+    const rto=selectedRto,allocation=selectedRtoAllocations.find(a=>a.movement.id===rtoDraft.movementId),qty=Number(rtoDraft.quantity);
+    if(!allocation?.batch||!Number.isSafeInteger(qty)||qty<=0||qty>allocation.remaining||!rtoDraft.receivedDate){error='Select the original batch, receipt date and quantity within the remaining allocation.';return;}
+    if(rtoDraft.disposition==='saleable'&&(rto.rtoStockDisposition!=='restock_after_check'||!['sealed_intact','opened_intact'].includes(rto.rtoReceivedCondition)||(allocation.batch.expiryDate&&allocation.batch.expiryDate<today))){error='Dispatch quality check and expiry must permit saleable stock; use quarantine otherwise.';return;}
+    pendingRto={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),dispatchId:rto.id,sourceMovementId:allocation.movement.id,quantity:qty,condition:rto.rtoReceivedCondition,disposition:rtoDraft.disposition,receivedDate:rtoDraft.receivedDate,remarks:rtoDraft.remarks.trim()}};
+    await submitRtoStockReceipt();
   }
-
+  async function submitRtoStockReceipt(){
+    if(rtoSaving||!pendingRto)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingRto.uid||!canReconcileRto){error='Sign in using the account that started this stock receipt.';return;}
+    rtoSaving=true;error='';notice='';
+    try{
+      const submit=httpsCallable<RtoRequest,{saved:boolean;quantity:number;disposition:string}>(functions,'recordRtoStockReceipt');
+      const r=(await submit($state.snapshot(pendingRto.payload))).data;
+      if(!r?.saved)throw new Error('Stock receipt confirmation unavailable.');
+      pendingRto=null;selectedRto=null;await loadData();
+      notice=`RTO reconciliation saved: ${r.quantity} units ${r.disposition==='saleable'?'returned to saleable stock':'placed in quarantine'}.`;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingRto=null;error=e instanceof Error?e.message:'RTO receipt not recorded. Review the source allocation.';
+      }else error='RTO stock receipt outcome not confirmed. Retry the same request without leaving this page.';
+    }finally{rtoSaving=false;}
+  }
 
   async function loadStockIntelligence(force=false) {
     setInventoryPanel('intelligence');
@@ -535,6 +515,7 @@
   function toggleInventoryPanel(panel: string) { setInventoryPanel(activeInventoryPanel === panel ? '' : panel); }
 
   function openReceive() {
+    if(pendingInventoryMutation||pendingRto)return;
     setInventoryPanel('receive');
     error = ''; notice = '';
     const p = products.find(p => p.id === form.productId) ?? products[0];
@@ -546,116 +527,28 @@
     showReceive = true;
   }
 
-  async function receiveStock() {
-    error = ''; notice = '';
-    if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS profile with access to this module is required.'; return; }
-    const p = products.find(p => p.id === form.productId);
-    if (!p) { error = 'Select a product.'; return; }
-    if (!form.batchNo.trim()) { error = 'Batch number is required.'; return; }
-    if (!Number.isInteger(Number(form.quantity)) || Number(form.quantity) <= 0) { error = 'Quantity must be a whole number greater than zero.'; return; }
-    if (!Number.isFinite(Number(form.unitCost)) || Number(form.unitCost) < 0) { error = 'Enter a valid purchase cost.'; return; }
-    if (p.expiryTracking && !form.expiryDate) { error = 'Expiry date is required for this product.'; return; }
-    if (form.mfgDate && form.expiryDate && form.expiryDate < form.mfgDate) { error = 'Expiry date cannot be earlier than manufacturing date.'; return; }
-    if (form.expiryDate && form.expiryDate < today) { error = 'This batch is already expired. Record it through a separate stock adjustment workflow, not as saleable inward stock.'; return; }
-    if (batches.some(b => b.productId === p.id && b.batchNo.toLowerCase() === form.batchNo.trim().toLowerCase())) {
-      error = 'This batch number already exists for this product. Use the existing batch for additional inward stock; batch merging will be added through stock movements.';
-      return;
-    }
-    saving = true;
-    try {
-      const batchRef = doc(collection(db!, 'inventoryBatches'));
-      const movementRef = doc(collection(db!, 'inventoryMovements'));
-      const writes = writeBatch(db);
-      const payload = {
-        productId: p.id, productName: p.name, sku: p.sku,
-        initialMovementId: movementRef.id, batchNo: form.batchNo.trim(), mfgDate: form.mfgDate,
-        expiryDate: form.expiryDate, receivedDate: form.receivedDate,
-        supplier: form.supplier.trim(), supplierId: form.supplierId, referenceNo: form.referenceNo.trim(),
-        quantityReceived: Number(form.quantity), remainingQty: Number(form.quantity),
-        unitCost: Number(form.unitCost), status: 'active',
-        createdAt: serverTimestamp(), createdBy: auth.currentUser.uid,
-        updatedAt: serverTimestamp(), updatedBy: auth.currentUser.uid
-      };
-      writes.set(batchRef, payload);
-      writes.set(doc(db!, 'posStockBatches', batchRef.id), { productId:p.id, productName:p.name, sku:p.sku, batchNo:form.batchNo.trim(), expiryDate:form.expiryDate, receivedDate:form.receivedDate, remainingQty:Number(form.quantity), status:'active', lastMovementId:movementRef.id, createdAt:serverTimestamp(), updatedAt:serverTimestamp() });
-      writes.set(movementRef, {
-        type: 'purchase_inward', batchId: batchRef.id, productId: p.id,
-        productName: p.name, sku: p.sku, batchNo: form.batchNo.trim(),
-        quantity: Number(form.quantity), unitCost: Number(form.unitCost),
-        supplier: form.supplier.trim(), supplierId: form.supplierId, referenceNo: form.referenceNo.trim(),
-        sourceType: 'manual_goods_receipt', sourceId: batchRef.id, sourceDocumentNo: form.referenceNo.trim(),
-        movementDate: form.receivedDate, note: 'Initial batch receipt',
-        createdAt: serverTimestamp(), createdBy: auth.currentUser.uid
-      });
-      await writes.commit();
-      setInventoryPanel('');
-      notice = `Received ${form.quantity} ${p.unit} of ${p.name} into batch ${form.batchNo.trim()}.`;
-      await loadData();
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Could not receive stock.';
-    } finally { saving = false; }
+  async function receiveStock(){
+    if(saving||pendingInventoryMutation||pendingRto)return;
+    error='';notice='';
+    const p=products.find(x=>x.id===form.productId);
+    if(!p||!form.batchNo.trim()||!Number.isSafeInteger(Number(form.quantity))||Number(form.quantity)<=0||!Number.isFinite(Number(form.unitCost))||Number(form.unitCost)<0||!form.receivedDate||(p.expiryTracking&&!form.expiryDate)){error='Select product, batch, valid dates, whole quantity and cost.';return;}
+    await startInventoryMutation('receiveManualInventoryBatch',{requestId:crypto.randomUUID(),productId:p.id,batchNo:form.batchNo.trim(),mfgDate:form.mfgDate,expiryDate:form.expiryDate,receivedDate:form.receivedDate,supplier:form.supplier.trim(),supplierId:form.supplierId,referenceNo:form.referenceNo.trim(),quantity:Number(form.quantity),unitCost:Number(form.unitCost)},'receive',`Received ${form.quantity} ${p.unit} of ${p.name} into batch ${form.batchNo.trim()}.`);
   }
 
   function openIssue() {
+    if(pendingInventoryMutation||pendingRto)return;
     setInventoryPanel('issue');
     error = ''; notice = '';
     issueForm = { productId: products[0]?.id ?? '', quantity: 1, movementDate: today, channel: 'store', referenceNo: '', note: '' };
     showIssue = true;
   }
 
-  async function issueStock() {
-    error = ''; notice = '';
-    if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS profile with access to this module is required.'; return; }
-    const product = products.find(p => p.id === issueForm.productId);
-    const qty = Number(issueForm.quantity);
-    if (!product) { error = 'Select a product.'; return; }
-    if (!Number.isInteger(qty) || qty <= 0) { error = 'Quantity must be a whole number greater than zero.'; return; }
-    if (!issueForm.movementDate) { error = 'Movement date is required.'; return; }
-    const candidates = batches.filter(b => b.productId === product.id && b.remainingQty > 0 && b.status === 'active' && (!b.expiryDate || b.expiryDate >= issueForm.movementDate))
-      .sort((a,b) => (a.expiryDate || '9999-12-31').localeCompare(b.expiryDate || '9999-12-31') || a.receivedDate.localeCompare(b.receivedDate));
-    const available = candidates.reduce((sum,b) => sum + b.remainingQty, 0);
-    if (available < qty) { error = `Insufficient saleable stock. Available: ${available} ${product.unit}. Expired batches are excluded.`; return; }
-    issuing = true;
-    try {
-      const refs = candidates.map(b => ({ batch: b, ref: doc(db!, 'inventoryBatches', b.id) }));
-      const movementRefs = candidates.map(() => doc(collection(db!, 'inventoryMovements')));
-      await runTransaction(db!, async (tx) => {
-        const snapshots = [];
-        for (const item of refs) snapshots.push(await tx.get(item.ref));
-        let remaining = qty;
-        const updates: { index: number; take: number; current: number }[] = [];
-        for (let i = 0; i < refs.length && remaining > 0; i++) {
-          const snap = snapshots[i];
-          if (!snap.exists()) continue;
-          const data = snap.data();
-          const current = Number(data.remainingQty ?? 0);
-          const expiry = String(data.expiryDate ?? '');
-          if (current <= 0 || (expiry && expiry < issueForm.movementDate)) continue;
-          const take = Math.min(current, remaining);
-          updates.push({ index: i, take, current });
-          remaining -= take;
-        }
-        if (remaining > 0) throw new Error('Stock changed during this operation. Refresh Inventory and try again.');
-        for (const update of updates) {
-          const item = refs[update.index];
-          const snap = snapshots[update.index];
-          const nextQty = update.current - update.take;
-          tx.update(item.ref, { remainingQty: nextQty, status: nextQty <= 0 ? 'depleted' : 'active', lastMovementId: movementRefs[update.index].id, updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid });
-          tx.set(doc(db!, 'posStockBatches', item.batch.id), { productId:product.id, productName:product.name, sku:product.sku, batchNo:item.batch.batchNo, expiryDate:item.batch.expiryDate, receivedDate:item.batch.receivedDate, remainingQty:nextQty, status:nextQty<=0?'depleted':'active', lastMovementId:movementRefs[update.index].id, updatedAt:serverTimestamp() }, { merge:true });
-          tx.set(movementRefs[update.index], {
-            type: 'manual_issue', channel: issueForm.channel, batchId: item.batch.id, productId: product.id,
-            productName: product.name, sku: product.sku, batchNo: String(snap.data()?.batchNo ?? item.batch.batchNo),
-            quantity: update.take, movementDate: issueForm.movementDate, referenceNo: issueForm.referenceNo.trim(), sourceType:'manual_stock_issue', sourceId:movementRefs[update.index].id, sourceDocumentNo:issueForm.referenceNo.trim(),
-            note: issueForm.note.trim() || `Stock issued through ${issueForm.channel.toUpperCase()}`,
-            createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
-          });
-        }
-      });
-      setInventoryPanel('');
-      notice = `Issued ${qty} ${product.unit} of ${product.name} using FEFO batch allocation.`;
-      await loadData();
-    } catch (e) { error = e instanceof Error ? e.message : 'Could not issue stock.'; }
-    finally { issuing = false; }
+  async function issueStock(){
+    if(issuing||pendingInventoryMutation||pendingRto)return;
+    error='';notice='';
+    const product=products.find(p=>p.id===issueForm.productId),qty=Number(issueForm.quantity);
+    if(!product||!Number.isSafeInteger(qty)||qty<=0||!issueForm.movementDate){error='Select product, whole positive quantity and movement date.';return;}
+    await startInventoryMutation('issueManualInventoryStock',{requestId:crypto.randomUUID(),productId:product.id,quantity:qty,movementDate:issueForm.movementDate,channel:issueForm.channel,referenceNo:issueForm.referenceNo.trim(),note:issueForm.note.trim()},'issue',`Issued ${qty} ${product.unit} of ${product.name} using FEFO batch allocation.`);
   }
 
 
@@ -769,7 +662,7 @@
     <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product</th><th>Batch</th><th>GRN / reference</th><th>Remaining units</th></tr></thead><tbody>
       {#each legacyExhibitionCandidates as b (b.id)}<tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td>{b.receiptNo||b.goodsReceiptId||b.referenceNo||b.purchaseNo||'Legacy GRN'}</td><td>{b.remainingQty}</td></tr>{/each}
     </tbody></table></div>
-    <button class="primary-action" onclick={transferLegacyStockToExhibition} disabled={warehouseTransferSaving}>{warehouseTransferSaving?'Transferring…':('Transfer all '+legacyExhibitionUnits+' remaining units to Exhibition Warehouse')}</button>
+    <button class="primary-action" onclick={transferLegacyStockToExhibition} disabled={warehouseTransferSaving||!!pendingInventoryMutation||!!pendingRto}>{warehouseTransferSaving?'Transferring…':('Transfer all '+legacyExhibitionUnits+' remaining units to Exhibition Warehouse')}</button>
   {:else}<p class="muted">No eligible unassigned legacy stock was found.</p>{/if}
   {#if warehouseTransferResult}<p class="success-message">{warehouseTransferResult}</p>{/if}
 </section>
@@ -784,7 +677,7 @@
     {:else}<div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Recipient</th><th>RTO reason</th><th>Condition</th><th>RTO stage</th><th></th></tr></thead><tbody>
       {#each rtoOrders as r (r.id)}<tr><td><strong>{r.invoiceNo}</strong></td><td>{r.recipientName||'—'}</td><td>{r.rtoReason.replaceAll('_',' ')||'—'}</td><td>{r.rtoReceivedCondition.replaceAll('_',' ')||'Not inspected'}</td><td>{r.rtoStatus.replaceAll('_',' ')}</td><td><button class="secondary-action" onclick={()=>openRtoReconciliation(r)}>Reconcile stock</button></td></tr>{/each}
     </tbody></table></div>{/if}
-    {#if selectedRto}<div class="rto-reconcile-form"><div class="section-head"><div><h3>{selectedRto.invoiceNo} · Returned stock</h3><p class="muted">Uses original sale batch allocations and prevents over-receipt.</p></div><button class="secondary-action" onclick={()=>selectedRto=null}>Close</button></div>
+    {#if selectedRto}<div class="rto-reconcile-form"><div class="section-head"><div><h3>{selectedRto.invoiceNo} · Returned stock</h3><p class="muted">Uses original sale batch allocations and prevents over-receipt.</p></div><button class="secondary-action" onclick={()=>{if(!pendingRto&&!rtoSaving)selectedRto=null;}}>Close</button></div>
       {#if selectedRtoAllocations.length===0}<p class="hint">No remaining original stock allocation is available, or its movement is missing.</p>
       {:else}<div class="form-grid">
         <label class="wide">Original product / batch<select bind:value={rtoDraft.movementId}>{#each selectedRtoAllocations as a (a.movement.id)}<option value={a.movement.id}>{a.movement.productName} · {a.movement.sku} · Batch {a.movement.batchNo} · Remaining {a.remaining}</option>{/each}</select></label>
@@ -794,7 +687,7 @@
         <label class="wide">Inspection remarks<textarea rows="2" bind:value={rtoDraft.remarks} placeholder="Physical count and inspection notes…"></textarea></label>
       </div>
       <p class="hint">Recorded parcel condition: {selectedRto.rtoReceivedCondition.replaceAll('_',' ')}. Damaged/missing parcels cannot be marked saleable. Saleable receipts update inventory and POS stock together.</p>
-      <div class="actions"><button class="primary-action" onclick={reconcileRtoStock} disabled={rtoSaving}>{rtoSaving?'Recording…':'Confirm RTO stock receipt'}</button></div>{/if}
+      <div class="actions"><button class="primary-action" onclick={reconcileRtoStock} disabled={rtoSaving}>{rtoSaving?'Recording…':pendingRto?'Retry same RTO receipt':'Confirm RTO stock receipt'}</button></div>{/if}
     </div>{/if}
   </section>
 {/if}
@@ -837,7 +730,7 @@
         <label><span>Reason / note</span><input bind:value={stockTransferForm.note} placeholder="Optional transfer note" /></label>
       </div>
       <p class="form-hint">The source batch will decrease and a linked batch will be created in the destination warehouse. Total company stock remains unchanged. This action is recorded in stock history.</p>
-      <div class="actions"><button class="primary-action" onclick={transferWarehouseStock} disabled={stockTransferSaving}>{stockTransferSaving?'Transferring…':'Confirm stock transfer'}</button><button class="secondary-action" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving}>Cancel</button></div>
+      <div class="actions"><button class="primary-action" onclick={transferWarehouseStock} disabled={stockTransferSaving||!!pendingInventoryMutation||!!pendingRto}>{stockTransferSaving?'Transferring…':'Confirm stock transfer'}</button><button class="secondary-action" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving}>Cancel</button></div>
     </div>
   {/if}
   <div class="intelligence-section"><div class="intelligence-section-head"><div><h3>Product-wise warehouse comparison</h3><p>Available, non-expired quantities across all warehouse assignments.</p></div></div>
@@ -999,6 +892,8 @@
 
 {#if error}<div class="message error-message">{error}</div>{/if}
 {#if notice}<div class="message success-message">{notice}</div>{/if}
+{#if pendingRto}<div class="message error-message">RTO receipt awaiting confirmation. <button class="primary-action" onclick={submitRtoStockReceipt} disabled={rtoSaving}>Retry same RTO request</button></div>{/if}
+{#if pendingInventoryMutation}<div class="message error-message">Stock operation awaiting confirmation. <button class="primary-action" onclick={submitInventoryMutation} disabled={warehouseTransferSaving||stockTransferSaving||saving||issuing}>Retry same stock operation</button></div>{/if}
 
 {#if showIssue}
   <section class="panel receive-panel">
@@ -1012,7 +907,7 @@
       <label><span>Note</span><input bind:value={issueForm.note} placeholder="Optional reason / note" /></label>
     </div>
     <p class="form-hint">Expired stock is excluded. If the requested quantity spans multiple batches, each deduction is recorded separately in movement history. This is a manual issue workflow and is not yet connected to POS invoices.</p>
-    <div class="form-actions"><button class="secondary-action" onclick={()=>setInventoryPanel('')}>Cancel</button><button class="primary-action" onclick={issueStock} disabled={issuing}>{issuing ? 'Issuing…' : 'Confirm stock issue'}</button></div>
+    <div class="form-actions"><button class="secondary-action" onclick={()=>setInventoryPanel('')}>Cancel</button><button class="primary-action" onclick={issueStock} disabled={issuing||!!pendingInventoryMutation||!!pendingRto}>{issuing ? 'Issuing…' : 'Confirm stock issue'}</button></div>
   </section>
 {/if}
 
@@ -1031,7 +926,7 @@
       <label><span>Invoice / reference number</span><input bind:value={form.referenceNo} placeholder="Supplier invoice number" /></label>
     </div>
     {#if selectedProduct}<p class="form-hint">Unit: {selectedProduct.unit} · Product reorder level: {selectedProduct.reorderLevel} · Batch tracking: {selectedProduct.batchTracking ? 'On' : 'Off'} · Expiry tracking: {selectedProduct.expiryTracking ? 'On' : 'Off'}</p>{/if}
-    <div class="form-actions"><button class="secondary-action" onclick={()=>setInventoryPanel('')}>Cancel</button><button class="primary-action" onclick={receiveStock} disabled={saving}>{saving ? 'Recording…' : 'Save inward stock'}</button></div>
+    <div class="form-actions"><button class="secondary-action" onclick={()=>setInventoryPanel('')}>Cancel</button><button class="primary-action" onclick={receiveStock} disabled={saving||!!pendingInventoryMutation||!!pendingRto}>{saving ? 'Recording…' : 'Save inward stock'}</button></div>
   </section>
 {/if}
 
