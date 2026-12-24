@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { onAuthStateChanged } from 'firebase/auth';
   import {
-    addDoc, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, orderBy, limit, startAfter, writeBatch, increment, runTransaction,
+    addDoc, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query, serverTimestamp, setDoc, updateDoc, where, orderBy, limit, startAfter, writeBatch, increment, runTransaction,
     type DocumentData, type QueryDocumentSnapshot
   } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
@@ -55,6 +55,7 @@
   let leadTimelineLoading = $state(false);
   let leadTimelineError = $state('');
   let updatingLeadStage = $state(false);
+  let pendingExhibitionFollowUp=$state<Record<string,{uid:string;requestId:string}>>({});
   async function loadLeadTimeline(lead: Lead) {
     if (!db) return;
     leadTimelineLoading = true;
@@ -948,30 +949,57 @@
     return deterministic.exists() ? deterministic.id : '';
   }
 
+  async function saveExhibitionFollowUp(l:Lead) {
+    if(!functions||!db||!uid||!isManagerView||updatingLeadStage)return;
+    const prior=pendingExhibitionFollowUp[l.id];
+    if(prior&&prior.uid!==uid){error='Sign in with the account that started this follow-up.';return;}
+    if(!prior&&(l.source!=='POS Exhibition'||l.stage!=='new')){error='This quick action is only available for new POS Exhibition leads.';return;}
+    const requestId=prior?.requestId??crypto.randomUUID();
+    pendingExhibitionFollowUp[l.id]={uid,requestId};
+    error='';success='';updatingLeadStage=true;
+    try{
+      const response=await httpsCallable<{leadId:string;requestId:string},{saved:boolean;replayed:boolean}>(functions,'prepareCrmExhibitionFollowUp')({leadId:l.id,requestId});
+      if(response.data?.saved!==true)throw new Error('Follow-up confirmation unavailable.');
+      delete pendingExhibitionFollowUp[l.id];
+      try{
+        const snap=await getDocFromServer(doc(db,'leads',l.id));
+        if(!snap.exists())throw new Error('Lead unavailable after save.');
+        const updated=mapLead(snap.id,snap.data());
+        leads=leads.map(x=>x.id===l.id?updated:x);
+        if(selectedLead?.id===l.id){selectedLead=updated;await loadLeadTimeline(updated);}
+        success=`${l.name} follow-up saved and verified.`;
+      }catch{success='Follow-up saved. Refresh the lead to see the latest status.';}
+    }catch(e){
+      const code=String((e as {code?:string})?.code??'');
+      if(['functions/invalid-argument','functions/failed-precondition','functions/permission-denied','functions/unauthenticated','functions/already-exists','functions/not-found'].includes(code)){
+        delete pendingExhibitionFollowUp[l.id];error=firebaseErrorMessage(e,'Follow-up not applied. Refresh the lead.');
+      }else{error='Follow-up outcome not confirmed. Retry the same request; do not submit a different stage change.';}
+    }finally{updatingLeadStage=false;}
+  }
+
   async function quickStage(l: Lead, stage: Stage) {
     if (!db || !uid || updatingLeadStage) return;
+    if (pendingExhibitionFollowUp[l.id]) { error='Resolve the pending follow-up before another stage change.'; return; }
     if (l.stage === 'converted' && stage !== 'converted') { error='A converted lead cannot be reopened. Create a new lead for a new sales opportunity.'; return; }
+    if (stage === l.stage) return;
     if (stage === 'lost') { openEdit(l); form.stage='lost'; error='Add a lost reason before saving this lead as lost.'; return; }
     if (stage === 'converted' && l.stage !== 'converted') {
       createImmediateBill(l);
       success=`Opening POS for ${l.leadNo}. The lead will be marked Converted only after the invoice is saved.`;
       return;
     }
-    if (stage === l.stage) return;
-    error=''; success=''; updatingLeadStage=true;
-    try {
-      await updateDoc(doc(db,'leads',l.id),{stage,updatedAt:serverTimestamp(),updatedBy:uid});
-      const updatedLead = {...l,stage} as Lead;
-      leads=leads.map(x=>x.id===l.id?updatedLead:x);
-      if (selectedLead?.id === l.id) selectedLead=updatedLead;
-      success=`${l.name} moved to ${stageName(stage)}.`;
-      if (selectedLead?.id === l.id) await loadLeadTimeline(selectedLead);
-    } catch(e) { error=e instanceof Error?e.message:'Unable to update lead stage.'; }
-    finally { updatingLeadStage=false; }
+    if(l.source==='POS Exhibition'&&l.stage==='new'&&stage==='follow_up'&&isManagerView){await saveExhibitionFollowUp(l);return;}
+    // General stage updates require existing correction or call-activity evidence.
+    // Never bypass Firestore rules or invent a call just to change a stage.
+    if(isCorrectionManager){
+      selectedLeadIds=[l.id];selectedLead=null;openBulkCorrection();
+      bulkCorrectionStageEnabled=true;bulkCorrectionStage=stage;
+      return;
+    }
+    error='Record a call outcome or ask a CRM manager to review a manual stage correction.';
   }
 
-  
-  type LeadCallPayload={leadId:string;requestId:string;expectedStage:Stage;expectedFollowUpDate:string;nextFollowUpDate:string;outcome:CallOutcome;notes:string};
+    type LeadCallPayload={leadId:string;requestId:string;expectedStage:Stage;expectedFollowUpDate:string;nextFollowUpDate:string;outcome:CallOutcome;notes:string};
   const pendingLeadCalls=new Map<string,{uid:string;payload:LeadCallPayload}>();
   let callRetryPending=$state(false);
   function openCallLog(l:Lead) {
@@ -1766,7 +1794,7 @@
           {#if leadTimelineLoading}<p class="muted">Loading recorded activity…</p>{:else if leadTimelineError}<p class="message error">{leadTimelineError}</p>{:else if !leadTimeline.length}<p class="muted">No recorded calls, notes or assignment changes are available for this lead yet.</p>{:else}<ol class="crm-timeline-list">{#each leadTimeline as item (item.id + item.kind)}<li class={`crm-timeline-item ${item.kind}`}><span class="crm-timeline-marker"></span><div><div class="crm-timeline-row"><strong>{item.title}</strong><time>{formatTimestamp(item.createdAt)}</time></div>{#if item.detail}<p>{item.detail}</p>{/if}<small>{item.actor ? `By ${item.actor}` : 'Recorded activity'}</small></div></li>{/each}</ol>{/if}
         </section>
       </div>
-      <aside class="panel crm-detail-followup-panel"><p class="eyebrow">PIPELINE CONTROL</p><h3>Follow-up & status</h3><div class="crm-detail-followup"><strong>{selectedLead.followUpDate || 'No follow-up scheduled'}</strong><span class:overdue={selectedLead.followUpDate && selectedLead.followUpDate < today() && !['converted','lost'].includes(selectedLead.stage)}>{selectedLead.followUpDate && selectedLead.followUpDate < today() && !['converted','lost'].includes(selectedLead.stage) ? 'Overdue' : selectedLead.followUpDate===today() ? 'Due today' : 'Next follow-up'}</span></div><label class="crm-detail-stage">Lead stage<select value={selectedLead.stage} disabled={updatingLeadStage || selectedLead.stage === 'converted'} aria-label="Update lead stage" onchange={(e)=>quickStage(selectedLead!, (e.currentTarget as HTMLSelectElement).value as Stage)}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted · complete POS invoice</option><option value="lost">Lost</option></select>{#if updatingLeadStage}<small class="crm-stage-saving" role="status">Saving stage…</small>{/if}</label><button class="primary crm-followup-cta" onclick={()=>openCallLog(selectedLead!)}>Schedule / update follow-up</button><div class="crm-followup-divider"></div><div class="crm-followup-fact"><span>Current stage</span><strong>{stageName(selectedLead.stage)}</strong></div><div class="crm-followup-fact"><span>Assigned to</span><strong>{selectedLead.assignedTo || 'Unassigned'}</strong></div><div class="crm-followup-fact"><span>Last call outcome</span><strong>{selectedLead.lastCallOutcome ? selectedLead.lastCallOutcome.replaceAll('_',' ') : 'Not recorded'}</strong></div><div class="crm-followup-fact"><span>Call attempts</span><strong>{selectedLead.callCount || 0}</strong></div></aside>
+      <aside class="panel crm-detail-followup-panel"><p class="eyebrow">PIPELINE CONTROL</p><h3>Follow-up & status</h3><div class="crm-detail-followup"><strong>{selectedLead.followUpDate || 'No follow-up scheduled'}</strong><span class:overdue={selectedLead.followUpDate && selectedLead.followUpDate < today() && !['converted','lost'].includes(selectedLead.stage)}>{selectedLead.followUpDate && selectedLead.followUpDate < today() && !['converted','lost'].includes(selectedLead.stage) ? 'Overdue' : selectedLead.followUpDate===today() ? 'Due today' : 'Next follow-up'}</span></div><label class="crm-detail-stage">Lead stage<select value={selectedLead.stage} disabled={updatingLeadStage || selectedLead.stage === 'converted' || !!pendingExhibitionFollowUp[selectedLead.id]} aria-label="Update lead stage" onchange={(e)=>{const lead=selectedLead!;const next=e.currentTarget.value as Stage;e.currentTarget.value=lead.stage;void quickStage(lead,next);}}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted · complete POS invoice</option><option value="lost">Lost</option></select>{#if updatingLeadStage}<small class="crm-stage-saving" role="status">Saving stage…</small>{/if}</label>{#if pendingExhibitionFollowUp[selectedLead.id]}<button class="secondary" onclick={()=>saveExhibitionFollowUp(selectedLead!)} disabled={updatingLeadStage}>Retry pending follow-up</button>{/if}<button class="primary crm-followup-cta" onclick={()=>openCallLog(selectedLead!)}>Schedule / update follow-up</button><div class="crm-followup-divider"></div><div class="crm-followup-fact"><span>Current stage</span><strong>{stageName(selectedLead.stage)}</strong></div><div class="crm-followup-fact"><span>Assigned to</span><strong>{selectedLead.assignedTo || 'Unassigned'}</strong></div><div class="crm-followup-fact"><span>Last call outcome</span><strong>{selectedLead.lastCallOutcome ? selectedLead.lastCallOutcome.replaceAll('_',' ') : 'Not recorded'}</strong></div><div class="crm-followup-fact"><span>Call attempts</span><strong>{selectedLead.callCount || 0}</strong></div></aside>
     </div>
   </section>
 {/if}
