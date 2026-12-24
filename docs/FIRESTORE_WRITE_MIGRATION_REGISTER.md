@@ -295,3 +295,23 @@ Main `dc07264590b6`. Two further scoped migrations have completed backend and UI
 Original audited 34 source files: **14 callable-only (41.2%), 10 mixed (29.4%), 10 direct-only (29.4%)**. Customer Ledger and Purchase Orders advance to callable-only. This is a source-file classification, not total project completion. Production tests used no actual customer payments, stock or invoices.
 
 #382 narrow rule retirement specifically approved at 19:17 IST; the release is still pending at the time of this entry. It retires only obsolete store GPS, supplier master and customer/supplier receipt browser writes and linked payment-update permissions, preserving all reads and shared purchase-invoice creation, invoice edit, credit/debit and stock workflows. The proposed generated artifact is 121,646 bytes, down 4,346 from 125,992; compiled size and live release must be verified separately. The rules change does not increase the callable-only count. Warehouse and paired returns remain held for separate review.
+
+## 24 Dec 2026 21:06 IST — verified release checkpoint
+
+The original 34-file source review at the exact Product Master release commit `678dff742d8b5300d7dc2c1dcb8a12b4648e5b40` records **17 callable-only (50.0%), 10 mixed, and 7 direct-only**. Callable-only means the audited Svelte file no longer directly calls the standard Firestore mutation APIs; it is not proof of full rule retirement, shared-helper audit coverage, or overall project completion. Production writes were not used for testing.
+
+| Recently verified scope | Backend / UI PR | Evidence |
+|---|---|---|
+| Warehouse Master | #378 / #386 | [Functions](https://github.com/DurgaVentures/wellwith-os/actions/runs/51601732804), [Hosting](https://github.com/DurgaVentures/wellwith-os/actions/runs/51603168953), [Pages](https://github.com/DurgaVentures/wellwith-os/actions/runs/51603168959) successful |
+| Purchase Returns | #385 / #388 | [Functions](https://github.com/DurgaVentures/wellwith-os/actions/runs/51604771651), [Hosting](https://github.com/DurgaVentures/wellwith-os/actions/runs/51608441110), [Pages](https://github.com/DurgaVentures/wellwith-os/actions/runs/51608441147) successful |
+| Books manual journal (partial) | #387 / #391 | [Functions](https://github.com/DurgaVentures/wellwith-os/actions/runs/51609844445), [Hosting](https://github.com/DurgaVentures/wellwith-os/actions/runs/51612506242), [Pages](https://github.com/DurgaVentures/wellwith-os/actions/runs/51612506263) successful; cashier reconciliation remains |
+| Product Master | #389 / #394 | [Functions](https://github.com/DurgaVentures/wellwith-os/actions/runs/51614051035), [Hosting](https://github.com/DurgaVentures/wellwith-os/actions/runs/51615769700), [Pages](https://github.com/DurgaVentures/wellwith-os/actions/runs/51615769662) successful; configured price fields, visibility and stock preserved |
+| Verified rules cleanup | #382 | [Manual Rules deployment](https://github.com/DurgaVentures/wellwith-os/actions/runs/51599033159) successful; generated source size 121,646 bytes, not compiled rules size |
+
+| Remaining original file | Classification |
+|---|---|
+| HrPayroll, Announcements, Inventory, PosHome, Books | Mixed |
+| CrmLeads, CustomerMaster, ExhibitionDesk, Fulfilment, ProductCategoryMaster | Mixed |
+| Purchases, SalesReturns, CashierShiftPanel, SalesRegister, GstInvoice, Expenses, Settings | Direct-only |
+
+Pending reviewed drafts are tracked separately: Purchases #390 (backend initial integration green, latest rebase still testing at this checkpoint), Category rename #392 (validation green, deployment check cancelled; fresh checks required), GST invoice settings #393 (timestamp fixture correction and retest required). Paired Sales Returns/RTO requires reviewed coordinated release; no independent activation against the legacy bypass. No automatic Firestore Rules release, destructive changes, production test data, or real payment/stock adjustments.
