@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getAuth} from 'firebase-admin/auth';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+const projectId='demo-expense-create-review';
+assert.equal(process.env.GCLOUD_PROJECT,projectId);
+assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');
+const app=initializeApp({projectId},'expense-create-review'),db=getFirestore(app),auth=getAuth(app);
+const uid='inventory-'+randomUUID(),cashier='cashier-'+randomUUID();
+async function token(uid,role){await auth.createUser({uid,email:uid+'@example.test',password:'synthetic-password'});await db.doc('users/'+uid).set({role,status:'active'});const custom=await auth.createCustomToken(uid);const r=await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake-api-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:custom,returnSecureToken:true})});const {idToken}=await r.json();assert.ok(r.ok&&idToken);return idToken;}
+async function call(name,data,token){const headers={'Content-Type':'application/json'};if(token)headers.Authorization='Bearer '+token;const r=await fetch('http://127.0.0.1:5001/'+projectId+'/asia-south1/'+name,{method:'POST',headers,body:JSON.stringify({data})});return{ok:r.ok,body:await r.json()};}
+function deny(r,code){assert.equal(r.ok,false);assert.equal(r.body.error?.status,code);}
+try{
+ const t=await token(uid,'accounts'),c=await token(cashier,'cashier');
+ await db.doc('expenseCategories/syn').set({businessUnit:'store',category:'Utilities',subcategories:['Power']});
+ const d={mode:'create',expenseId:'',expected:null,requestId:randomUUID(),form:{date:'2026-12-24',unit:'store',categoryId:'syn',subcategory:'Power',exhibitionId:'',description:'Synthetic expense',amount:75.25,supplierInvoiceNo:'SYN-INVOICE',paymentReference:''}};
+ deny(await call('saveExpenseEntry',d),'UNAUTHENTICATED');deny(await call('saveExpenseEntry',d,c),'PERMISSION_DENIED');
+ const [a,b]=await Promise.all([call('saveExpenseEntry',d,t),call('saveExpenseEntry',d,t)]);assert.ok(a.ok&&b.ok,JSON.stringify([a.body,b.body]));assert.equal(a.body.result.id,b.body.result.id);
+ const expenseId=a.body.result.id,ref=db.doc('expenses/'+expenseId),old=(await ref.get()).data();assert.equal(old.totalAmount,75.25);assert.equal(old.reviewStatus,'pending_review');assert.equal(old.paymentMode,'UPI');
+ const v=old.createdAt,rev={expenseId,requestId:randomUUID(),action:'approved',reason:'',expectedVersion:{seconds:v.seconds,nanoseconds:v.nanoseconds}};
+ deny(await call('reviewExpense',rev,c),'PERMISSION_DENIED');
+ const [x,y]=await Promise.all([call('reviewExpense',rev,t),call('reviewExpense',rev,t)]);assert.ok(x.ok&&y.ok,JSON.stringify([x.body,y.body]));assert.equal([x,y].filter(r=>!r.body.result.replayed).length,1);
+ const record=(await ref.get()).data();assert.equal(record.reviewStatus,'approved');assert.equal(record.totalAmount,75.25);assert.equal(record.paidAmount,75.25);assert.equal((await db.collection('expenseReviewHistory').get()).size,1);assert.equal((await db.collection('expenses').get()).size,1);assert.equal((await db.collection('journalEntries').get()).size,0);
+ deny(await call('saveExpenseEntry',{...d,mode:'edit',expenseId,expected:{},requestId:randomUUID()},t),'INVALID_ARGUMENT');
+ console.log('PASS registered expense create and review: roles, canonical sequence and exact retry, unchanged monetary values');
+}finally{await db.terminate();}
