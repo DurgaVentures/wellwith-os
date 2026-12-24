@@ -2,10 +2,11 @@
   import { onMount } from 'svelte';
   import { onAuthStateChanged, type User } from 'firebase/auth';
   import {
-    collection, doc, getDoc, getDocs, writeBatch, serverTimestamp,
+    collection, doc, getDoc, getDocs,
     type DocumentData, query, limit
   } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { getRoleModules } from '../../permissions/rbac';
 
   type Role = 'owner' | 'manager' | 'cashier' | 'inventory_manager' | 'accounts' | 'dispatch' | 'hr' | 'marketing' | 'telecaller';
@@ -26,6 +27,7 @@
     updatedAt?: unknown;
     createdBy?: string;
     updatedBy?: string;
+    lastAdminAuditId: string;
   };
 
   type AuditRecord = {
@@ -78,7 +80,6 @@
   let error = $state('');
   let notice = $state('');
   let actorUid = $state('');
-  let actorName = $state('');
   let searchText = $state('');
   let roleFilter = $state('all');
   let statusFilter = $state('all');
@@ -159,7 +160,7 @@
       department: String(data.department ?? ''), role: String(data.role ?? 'cashier'),
       status: String(data.status ?? 'inactive'), createdAt: data.createdAt,
       updatedAt: data.updatedAt, createdBy: String(data.createdBy ?? ''),
-      updatedBy: String(data.updatedBy ?? '')
+      updatedBy: String(data.updatedBy ?? ''), lastAdminAuditId: String(data.lastAdminAuditId ?? '')
     };
   }
 
@@ -203,7 +204,6 @@
       users = [];
       audit = [];
       actorUid = '';
-      actorName = '';
       viewState = 'checking_profile';
     } else {
       viewState = 'ready';
@@ -239,7 +239,6 @@
       }
 
       actorUid = currentUser.uid;
-      actorName = String(me.data().displayName ?? me.data().name ?? currentUser.email ?? 'Super Admin');
 
       // The screen uses a single finite state for initial profile loading.
       if (!sameAuthorizedAccount) viewState = 'loading_users';
@@ -323,17 +322,31 @@
   const inactiveCount = $derived(users.filter(user => user.status !== 'active').length);
   const superAdminCount = $derived(users.filter(user => user.role === 'super_admin' && user.status === 'active').length);
 
-  function auditPayload(action: string, entityId: string, entityLabel: string, summary: string) {
-    return {
-      action, entityType: 'user', entityId, entityLabel, summary,
-      actorUid, actorName, createdBy: actorUid, createdAt: serverTimestamp()
-    };
+  type StaffDetails = { displayName:string; email:string; phone:string; department:string; role:string; status:string };
+  type ProfileRequest = { operation:'link'|'edit'; targetUid:string; details:StaffDetails; expected:(StaffDetails & {lastAdminAuditId:string})|null };
+  let pendingProfile = $state<{uid:string; request:ProfileRequest; requestId:string}|null>(null);
+  async function submitProfile(request:ProfileRequest) {
+    if (!functions || !auth?.currentUser || auth.currentUser.uid !== actorUid) throw new Error('Sign in again to continue.');
+    if (pendingProfile && (pendingProfile.uid !== actorUid || JSON.stringify(pendingProfile.request) !== JSON.stringify(request))) {
+      throw new Error('An earlier save has an uncertain result. Retry the original details unchanged or reload the page to verify the profile and audit log first.');
+    }
+    if (!pendingProfile) pendingProfile={uid:actorUid,request,requestId:crypto.randomUUID()};
+    try {
+      const result=await httpsCallable<ProfileRequest & {requestId:string},{saved:boolean;replayed:boolean;unchanged?:boolean}>(functions,'manageStaffProfiles')({...pendingProfile.request,requestId:pendingProfile.requestId});
+      if(result.data?.saved!==true)throw new Error('The server did not confirm the save.');
+      pendingProfile=null;
+      return result.data;
+    } catch(e) {
+      const code=String((e as {code?:unknown})?.code??'');
+      if(['functions/invalid-argument','functions/permission-denied','functions/unauthenticated','functions/failed-precondition','functions/already-exists'].includes(code))pendingProfile=null;
+      throw e;
+    }
   }
 
   async function createProfile() {
     error = '';
     notice = '';
-    if (!db || !auth?.currentUser || !authorized) return;
+    if (!functions || !auth?.currentUser || !authorized || saving) return;
     const uid = newUser.uid.trim();
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) { error = 'Enter a valid Firebase Authentication UID (letters, numbers, underscore or hyphen).'; return; }
     if (!newUser.displayName.trim()) { error = 'Enter the employee or user display name.'; return; }
@@ -341,26 +354,13 @@
     if (!validRole(newUser.role)) { error = 'Select a valid role.'; return; }
     saving = true;
     try {
-      const userRef = doc(db, 'users', uid);
-      const existing = await getDoc(userRef);
-      if (existing.exists()) throw new Error('A WELLWITH OS profile already exists for this UID.');
-      const auditRef = doc(collection(db, 'auditLogs'));
-      const batch = writeBatch(db);
-      batch.set(userRef, {
-        uid, displayName: newUser.displayName.trim(), email: newUser.email.trim().toLowerCase(),
-        phone: newUser.phone.trim(), department: newUser.department.trim(),
-        role: newUser.role, status: 'active', createdBy: actorUid,
-        createdAt: serverTimestamp(), lastAdminAuditId: auditRef.id
-      });
-      batch.set(auditRef, auditPayload('profile_created', uid, newUser.displayName.trim(), `Created ${roleLabel(newUser.role)} profile for ${newUser.displayName.trim()}.`));
-      await batch.commit();
+      await submitProfile({operation:'link',targetUid:uid,expected:null,details:{displayName:newUser.displayName.trim(),email:newUser.email.trim().toLowerCase(),phone:newUser.phone.trim(),department:newUser.department.trim(),role:newUser.role,status:'active'}});
       newUser = emptyNew();
-      notice = 'WELLWITH OS profile created and audit entry recorded. The matching Firebase Authentication account must already exist.';
       activeTab = 'users';
       await load();
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Unable to create the user profile.';
-    } finally { saving = false; }
+      notice = 'WELLWITH OS profile linked and audit entry recorded. Role claims synchronize separately.';
+    } catch(e) { error=e instanceof Error?e.message:'Unable to link the user profile.'; if(pendingProfile) error+=' Retry the original details unchanged to confirm the outcome.'; }
+    finally { saving=false; }
   }
 
   function startEdit(user: UserProfile) {
@@ -379,33 +379,19 @@
   async function saveEdit() {
     error = '';
     notice = '';
-    if (!db || !auth?.currentUser || !authorized || !editing) return;
+    if (!functions || !auth?.currentUser || !authorized || !editing || saving) return;
     if (editing.uid === actorUid || editing.role === 'super_admin') { error = 'The active Super Admin profile is protected.'; return; }
     if (!editName.trim()) { error = 'Display name is required.'; return; }
     if (!editEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editEmail.trim())) { error = 'Enter a valid email address.'; return; }
     saving = true;
     try {
-      const userRef = doc(db, 'users', editing.uid);
-      const auditRef = doc(collection(db, 'auditLogs'));
-      const roleChanged = editing.role !== editRole;
-      const statusChanged = editing.status !== editStatus;
-      const action = roleChanged ? 'role_changed' : statusChanged ? 'status_changed' : 'profile_updated';
-      const batch = writeBatch(db);
-      batch.update(userRef, {
-        displayName: editName.trim(), email: editEmail.trim().toLowerCase(),
-        phone: editPhone.trim(), department: editDepartment.trim(),
-        role: editRole, status: editStatus,
-        updatedAt: serverTimestamp(), updatedBy: actorUid, lastAdminAuditId: auditRef.id
-      });
-      const changes = [roleChanged ? `role ${roleLabel(editing.role)} → ${roleLabel(editRole)}` : '', statusChanged ? `status ${editing.status} → ${editStatus}` : ''].filter(Boolean);
-      batch.set(auditRef, auditPayload(action, editing.uid, editName.trim(), `Updated ${editName.trim()}: ${changes.length ? changes.join('; ') : 'profile details changed'}.`));
-      await batch.commit();
-      editing = null;
-      notice = 'User profile updated. The change has been added to the audit log.';
+      const original=editing;
+      const result=await submitProfile({operation:'edit',targetUid:original.uid,expected:{displayName:original.displayName,email:original.email,phone:original.phone,department:original.department,role:original.role,status:original.status,lastAdminAuditId:original.lastAdminAuditId},details:{displayName:editName.trim(),email:editEmail.trim().toLowerCase(),phone:editPhone.trim(),department:editDepartment.trim(),role:editRole,status:editStatus}});
+      editing=null;
       await load();
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Unable to update user profile.';
-    } finally { saving = false; }
+      notice=result.unchanged?'No changes to save.':'User profile updated and audit recorded. Role claims synchronize separately.';
+    } catch(e) { error=e instanceof Error?e.message:'Unable to update the user profile.'; if(pendingProfile)error+=' Retry the original details unchanged to confirm the outcome.'; }
+    finally { saving=false; }
   }
 
   function cancelEdit() { editing = null; }
