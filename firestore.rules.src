@@ -2154,32 +2154,8 @@ service cloud.firestore {
     // User-managed expense categories are scoped to a business activity.
     // Documents are append/update only; historical expense entries are untouched.
     match /expenseCategories/{categoryId} {
-      function validExpenseCategoryDocument() {
-        return request.resource.data.keys().hasOnly(['businessUnit','category','subcategories','createdAt','createdBy','updatedAt','updatedBy'])
-          && request.resource.data.businessUnit in ['store','online','exhibition','administration','general']
-          && request.resource.data.category is string
-          && request.resource.data.category.size() >= 2
-          && request.resource.data.category.size() <= 60
-          && request.resource.data.subcategories is list
-          && request.resource.data.subcategories.size() <= 100
-          && isUpdatedByCaller()
-          && request.resource.data.updatedAt == request.time
-          && request.resource.data.createdBy is string;
-      }
+      // Retired direct writes: manageExpenseCategories is the deployed typed writer.
       allow read: if isFinanceLeadership();
-      allow create: if isFinanceLeadership()
-        && validExpenseCategoryDocument()
-        && request.resource.data.createdAt == request.time
-        && isCreatedByCaller();
-      allow update: if isFinanceLeadership()
-        && validExpenseCategoryDocument()
-        && request.resource.data.businessUnit == resource.data.businessUnit
-        && request.resource.data.category == resource.data.category
-        && request.resource.data.createdBy == resource.data.createdBy
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.subcategories.size() >= resource.data.subcategories.size()
-        && request.resource.data.subcategories.hasAll(resource.data.subcategories);
-
     }
 
     match /expenseSequences/{dateKey} {
@@ -3112,7 +3088,7 @@ service cloud.firestore {
     match /marketingCampaigns/{campaignId} {
       
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'accounts']);
-      allow create, update: if isManagementMarketing();
+      // Retired direct writes: manageMarketingCampaigns is the deployed typed writer.
 
     }
 

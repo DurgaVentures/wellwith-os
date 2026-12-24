@@ -33,17 +33,18 @@ beforeEach(async () => {
 });
 
 describe('Expense category security', () => {
-  it('allows finance leadership to create a reusable category', async () => {
+  it('denies the former direct finance category creation after callable migration', async () => {
     const db=testEnv.authenticatedContext('manager_test').firestore();
-    await assertSucceeds(setDoc(doc(db,'expenseCategories','exhibition__venue'),{
+    await assertFails(setDoc(doc(db,'expenseCategories','exhibition__venue'),{
       businessUnit:'exhibition',category:'Venue',subcategories:[],
       createdAt:serverTimestamp(),createdBy:'manager_test',updatedAt:serverTimestamp(),updatedBy:'manager_test'
     }));
   });
 
-  it('allows another finance manager to append a subcategory without changing category ownership', async () => {
+  it('denies direct subcategory append after callable migration and preserves finance reads', async () => {
     const db=testEnv.authenticatedContext('manager_test').firestore();
-    await assertSucceeds(updateDoc(doc(db,'expenseCategories','exhibition__travel'),{
+    await assertSucceeds(getDoc(doc(db,'expenseCategories','exhibition__travel')));
+    await assertFails(updateDoc(doc(db,'expenseCategories','exhibition__travel'),{
       subcategories:['Petrol','Parking'],updatedAt:serverTimestamp(),updatedBy:'manager_test'
     }));
   });
