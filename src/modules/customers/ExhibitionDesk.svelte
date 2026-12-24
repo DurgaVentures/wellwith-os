@@ -6,7 +6,7 @@
   import { canAccessModule } from '../../permissions/rbac';
 
   type Product = { id: string; name: string; sku: string; unit: string; status: string };
-  type ExhibitionEvent = { id: string; eventName: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string; status: string; isPosConfig?: boolean; stockReconciliation?: Record<string, unknown> };
+  type ExhibitionEvent = { id: string; eventName: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string; status: string; isPosConfig?: boolean; updatedAt?:{seconds:number;nanoseconds:number}; closedAt?:unknown; closedBy?:string; stockReconciliation?: Record<string, unknown> };
   type SaleLine = { productId?: string; sku?: string; productName?: string; quantity?: number };
   type SaleRecord = { id:string; exhibitionId?:string; exhibitionName?:string; channel?:string; status?:string; saleDate?:string; createdAt?:any; items?:SaleLine[] };
   type PurchaseReceipt = { id:string; exhibitionId?:string; exhibitionName?:string; productId?:string; quantity?:number; receivedDate?:string; createdAt?:any };
@@ -29,7 +29,13 @@
   type EventDetails={eventName:string;venue:string;city:string;state:string;pincode:string;startDate:string;endDate:string};
   type EventRequest={action:'create'|'import';event:EventDetails;requestId:string};
   let pendingEvent=$state<{uid:string;request:EventRequest}|null>(null);
-  let eventLocked=$derived(Boolean(pendingEvent));
+  type ActivateRequest={eventId:string;requestId:string;expected:{eventName:string;startDate:string;endDate:string;status:'closed';version:{seconds:number;nanoseconds:number}|null}};
+  let pendingActivation=$state<{uid:string;request:ActivateRequest}|null>(null);
+  let eventLocked=$derived(Boolean(pendingEvent||pendingActivation));
+  const activationKey=(uid:string)=>'wellwith:event-activation:'+uid;
+  function restoreActivation(uid:string){
+    try{const raw=sessionStorage.getItem(activationKey(uid));if(raw){const p=JSON.parse(raw);if(p.uid===uid&&p.request?.requestId)pendingActivation=p;}}catch{error='Could not restore a pending event request. Refresh and review.';}
+  }
   let authorized = $state(false);
   let error = $state('');
   let notice = $state('');
@@ -71,6 +77,7 @@
       const profile = await getDoc(doc(db!, 'users', auth!.currentUser!.uid));
       if (!profile.exists() || profile.data().status !== 'active' || !canAccessModule(profile.data().role, 'exhibition')) throw new Error('Your role does not have access to Exhibition Desk.');
       profileRole = String(profile.data().role ?? ''); authorized = true;
+      if(canManageExhibitions)restoreActivation(auth.currentUser.uid);
       // Load core desk data independently from the recent-activity query. The latter
       // requires a composite index and must not block staff from using the capture form
       // while Firebase is still building that index.
@@ -156,7 +163,7 @@
   }
 
   async function openExhibitionClose(event: ExhibitionEvent) {
-    if (!canManageExhibitions || event.isPosConfig || (event.status !== 'active' && event.status !== 'closed') || event.stockReconciliation?.status === 'completed') return;
+    if (eventSaving||eventLocked||!canManageExhibitions || event.isPosConfig || (event.status !== 'active' && event.status !== 'closed') || event.stockReconciliation?.status === 'completed') return;
     error = ''; notice = '';
     closingEvent = event;
     closingRows = products.map(p => ({ productId: p.id, productName: p.name, sku: p.sku, unit: p.unit, openingQty: '', purchasedQty: 0, soldQty: 0, remainingQty: '' }));
@@ -198,7 +205,7 @@
 
   async function completeExhibitionClose() {
     error = ''; notice = '';
-    if (!db || !auth?.currentUser || !canManageExhibitions || !closingEvent || closingSaving) return;
+    if (!db || !auth?.currentUser || !canManageExhibitions || !closingEvent || closingSaving || eventLocked || eventSaving) return;
     if (!closingRows.length) { error = 'No active products were found. Load the product master before closing this exhibition.'; return; }
     const incomplete = closingRows.filter(row => row.openingQty.trim() === '' || row.remainingQty.trim() === '');
     if (incomplete.length) { error = `Enter opening stock sent to the exhibition and closing stock left for all ${incomplete.length} product(s). Enter 0 where applicable.`; return; }
@@ -243,13 +250,33 @@
   }
 
   async function setExhibitionStatus(event: ExhibitionEvent, status: 'active' | 'closed') {
-    if (!db || !auth?.currentUser || !canManageExhibitions || event.isPosConfig) return;
-    if (status === 'closed') { openExhibitionClose(event); return; }
-    try {
-      await updateDoc(doc(db!, 'exhibitionEvents', event.id), { status, updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid });
-      await load();
-      notice = 'Exhibition activated.';
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to update exhibition.'; }
+    if (!functions||!auth?.currentUser||!canManageExhibitions||event.isPosConfig||eventSaving||eventLocked||closingSaving)return;
+    if(status==='closed'){openExhibitionClose(event);return;}
+    error='';notice='';
+    if(event.status!=='closed'||event.stockReconciliation!=null||event.closedAt!=null||event.closedBy!=null){error='A formally closed or reconciled exhibition cannot be reactivated.';return;}
+    if(!window.confirm('Enable '+event.eventName+' for '+event.startDate+' to '+event.endDate+'? No stock is moved and POS settings are unchanged.'))return;
+    const v=event.updatedAt;
+    if(v&&(!Number.isSafeInteger(v.seconds)||!Number.isSafeInteger(v.nanoseconds))){error='Event version unavailable. Refresh and review.';return;}
+    const p={uid:auth.currentUser.uid,request:{eventId:event.id,requestId:crypto.randomUUID(),expected:{eventName:event.eventName,startDate:event.startDate,endDate:event.endDate,status:'closed' as const,version:v?{seconds:v.seconds,nanoseconds:v.nanoseconds}:null}}};
+    try{sessionStorage.setItem(activationKey(p.uid),JSON.stringify(p));pendingActivation=p;}catch{error='Unable to retain a safe retry. Activation was not sent.';return;}
+    await submitActivation();
+  }
+
+  async function submitActivation(){
+    if(!functions||!auth?.currentUser||!canManageExhibitions||!pendingActivation||eventSaving)return;
+    const p=$state.snapshot(pendingActivation);
+    if(p.uid!==auth.currentUser.uid){error='Sign in with the account that reviewed this event.';return;}
+    eventSaving=true;error='';notice='';
+    try{
+      const r=(await httpsCallable<ActivateRequest,{activated:boolean}>(functions,'activateExhibitionEvent')(p.request)).data;
+      if(!r.activated)throw Error('Unconfirmed activation.');
+      sessionStorage.removeItem(activationKey(p.uid));pendingActivation=null;
+      await load();notice='Exhibition activated. Stock and POS settings unchanged.';
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists'].includes(code??'')){sessionStorage.removeItem(activationKey(p.uid));pendingActivation=null;error=e instanceof Error?e.message:'Activation not applied. Refresh and review.';}
+      else error='Activation outcome unconfirmed. Retry the same request.';
+    }finally{eventSaving=false;}
   }
 
   function toggleProduct(id: string) { form.interestedProducts = form.interestedProducts.includes(id) ? form.interestedProducts.filter(x => x !== id) : [...form.interestedProducts, id]; }
@@ -320,9 +347,10 @@
   {#if canManageExhibitions}
     <section class="panel setup-panel"><div class="section-head"><div><p class="eyebrow">MANAGER / SUPER ADMIN</p><h2>Exhibition Setup</h2><p class="muted">Configure event details before the exhibition begins.</p></div></div>
       <div class="form-grid setup-grid"><label class="wide">Exhibition name *<input bind:value={eventForm.eventName} disabled={eventSaving||eventLocked} placeholder="e.g. Bengaluru Cake Show 2026"/></label><label>Venue *<input bind:value={eventForm.venue} disabled={eventSaving||eventLocked} placeholder="e.g. Palace Grounds"/></label><label>City *<input bind:value={eventForm.city} disabled={eventSaving||eventLocked} placeholder="Bengaluru"/></label><label>State<input bind:value={eventForm.state} disabled={eventSaving||eventLocked} placeholder="Karnataka"/></label><label>Venue PIN code<input bind:value={eventForm.pincode} disabled={eventSaving||eventLocked} maxlength="6" inputmode="numeric" placeholder="6-digit PIN"/></label><label>Start date *<input type="date" bind:value={eventForm.startDate} disabled={eventSaving||eventLocked}/></label><label>End date *<input type="date" bind:value={eventForm.endDate} disabled={eventSaving||eventLocked}/></label></div>
+      {#if pendingActivation}<div class="actions setup-actions"><button class="secondary" onclick={submitActivation} disabled={eventSaving}>Retry same activation</button></div>{/if}
       {#if pendingEvent}<div class="actions setup-actions"><button class="secondary" onclick={retryEvent} disabled={eventSaving}>Retry previous exhibition request</button></div>{/if}
       <div class="actions setup-actions"><button class="primary" onclick={createExhibition} disabled={eventSaving||eventLocked}>{eventSaving ? 'Saving…' : 'Create & activate exhibition'}</button></div>
-      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={eventDisplayStatus(event) === 'Active'} class:closed-status={eventDisplayStatus(event) === 'Closed' || eventDisplayStatus(event) === 'Completed'}>{event.isPosConfig ? 'Active in POS settings' : eventDisplayStatus(event)}</span>{#if event.isPosConfig}<button class="secondary compact" onclick={importCurrentPosExhibition} disabled={eventSaving||eventLocked}>{eventSaving ? 'Adding…' : 'Add to management'}</button>{:else if eventDisplayStatus(event) === 'Upcoming' && event.status !== 'active'}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Enable for start date</button>{:else if event.status === 'closed' && event.stockReconciliation?.status !== 'completed'}<button class="secondary compact" onclick={() => openExhibitionClose(event)}>Enter closing stock</button>{:else if event.status === 'active' && event.startDate <= localDateKey()}<button class="secondary compact" onclick={() => openExhibitionClose(event)}>Close exhibition</button>{:else if eventDisplayStatus(event) === 'Closed' && eventIsInDateRange(event)}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')}>Activate</button>{/if}</div>{/each}{/if}</div>
+      <div class="event-list"><strong>Configured exhibitions</strong>{#if exhibitions.length === 0}<p class="muted">No exhibitions configured yet.</p>{:else}{#each exhibitions as event (event.id)}<div class="event-row"><div><b>{event.eventName}</b><small>{event.venue}, {event.city} · {event.startDate} to {event.endDate}</small></div><span class:active-status={eventDisplayStatus(event) === 'Active'} class:closed-status={eventDisplayStatus(event) === 'Closed' || eventDisplayStatus(event) === 'Completed'}>{event.isPosConfig ? 'Active in POS settings' : eventDisplayStatus(event)}</span>{#if event.isPosConfig}<button class="secondary compact" onclick={importCurrentPosExhibition} disabled={eventSaving||eventLocked}>{eventSaving ? 'Adding…' : 'Add to management'}</button>{:else if eventDisplayStatus(event) === 'Upcoming' && event.status === 'closed' && event.stockReconciliation==null && event.closedAt==null && event.closedBy==null}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')} disabled={eventSaving||eventLocked||closingSaving}>Enable for start date</button>{:else if event.status === 'closed' && event.stockReconciliation?.status !== 'completed'}<button class="secondary compact" onclick={() => openExhibitionClose(event)} disabled={eventSaving||eventLocked||closingSaving}>Enter closing stock</button>{:else if event.status === 'active' && event.startDate <= localDateKey()}<button class="secondary compact" onclick={() => openExhibitionClose(event)} disabled={eventSaving||eventLocked||closingSaving}>Close exhibition</button>{:else if eventDisplayStatus(event) === 'Closed' && eventIsInDateRange(event)}<button class="secondary compact" onclick={() => setExhibitionStatus(event, 'active')} disabled={eventSaving||eventLocked||closingSaving}>Activate</button>{/if}</div>{/each}{/if}</div>
     </section>
   {/if}
   {#if closingEvent}
