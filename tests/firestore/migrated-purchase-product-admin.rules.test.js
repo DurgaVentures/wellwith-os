@@ -43,6 +43,8 @@ describe('retire only proven callable-backed purchase, product and admin writes'
     await assertFails(updateDoc(doc(db,c,'existing'),{updatedBy:role,name:'Changed'}));
     await assertFails(deleteDoc(doc(db,c,'existing')));
    }
+   await (role!=='inactive'?assertSucceeds:assertFails)(getDoc(doc(db,'productCategories','unused')));
+   await assertFails(deleteDoc(doc(db,'productCategories','unused')));
    await assertFails(setDoc(doc(db,'productCategories','new_'+role),{name:'New category'}));
    await assertFails(updateDoc(doc(db,'productCategories','unused'),{name:'Updated category'}));
    await assertFails(updateDoc(doc(db,'users','cashier'),{displayName:'Changed',updatedBy:role}));
@@ -63,9 +65,9 @@ describe('retire only proven callable-backed purchase, product and admin writes'
   batch.set(doc(db,'auditLogs','new-audit'),{entityType:'user',entityId:'new-staff',entityLabel:'Synthetic staff',summary:'Created',actorUid:'super_admin',actorName:'Synthetic admin',action:'profile_created',createdBy:'super_admin'});
   await assertFails(batch.commit());
  });
- it('legacy unused-category delete and unrelated owner settings are deliberately unchanged',async()=>{
+ it('formerly valid unused-category delete is denied; unrelated owner settings remain unchanged',async()=>{
   const db=env.authenticatedContext('inventory_manager').firestore();
-  await assertSucceeds(deleteDoc(doc(db,'productCategories','unused')));
+  await assertFails(deleteDoc(doc(db,'productCategories','unused')));
   const owner=env.authenticatedContext('owner').firestore();
   await assertSucceeds(setDoc(doc(owner,'businessSettings','unrelatedFixture'),{name:'Synthetic'}));
   await env.withSecurityRulesDisabled(async ctx=>deleteDoc(doc(ctx.firestore(),'businessSettings','invoice')));

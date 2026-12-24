@@ -247,8 +247,7 @@ service cloud.firestore {
     match /productCategories/{categoryId} {
       // Retired client writes: deployed authenticated Cloud Functions are the typed writers.
       allow read: if isAllActiveStaff();
-      // Existing unused-category deletion remains direct until its callable cutover.
-      allow delete: if isInventoryLeadership();
+      // All category mutations are now handled through deployed typed callables.
     }
 
     // ==========================================
@@ -1617,57 +1616,12 @@ service cloud.firestore {
     }
 
     match /expenseSequences/{dateKey} {
-      // Finance leadership may initialize a daily counter at one and increment it by exactly one.
+      // Expense creation and sequence allocation are callable-only.
       allow read: if isFinanceLeadership();
-      allow create: if isFinanceLeadership()
-        && request.resource.data.lastSequence == 1;
-      allow update: if isFinanceLeadership()
-        && request.resource.data.lastSequence == resource.data.lastSequence + 1;
 
     }
 
     match /expenses/{expenseId} {
-      
-      function cashierPettyCashForOwnOpenShift() {
-        let newData = request.resource.data;
-        let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
-        let control = get(controlPath).data;
-        let shiftPath = /databases/$(database)/documents/cashierShifts/$(newData.cashierShiftId is string ? newData.cashierShiftId : '__missing__');
-        let shift = get(shiftPath).data;
-        return isCashier()
-          && newData.keys().hasOnly([
-            'expenseNo', 'expenseDate', 'category', 'description', 'vendorName', 'vendorGstin', 'vendorStateCode',
-            'supplierInvoiceNo', 'amountEntered', 'amountIncludesGst', 'taxableAmount', 'gstRate', 'gstAmount',
-            'cgstAmount', 'sgstAmount', 'igstAmount', 'itcEligible', 'itcAmount', 'totalAmount', 'paymentMode',
-            'paymentReference', 'attachmentUrl', 'attachments', 'reviewStatus', 'reviewNote', 'notes', 'status', 'recordedFrom', 'cashierShiftId',
-            'createdAt', 'createdBy', 'createdByName'
-          ])
-          && newData.recordedFrom == 'cashier_shift'
-          && newData.paymentMode == 'Cash'
-          && newData.status == 'paid'
-          && newData.reviewStatus == 'awaiting_document'
-          && newData.attachments is list
-          && newData.attachments.size() == 0
-          && newData.gstRate == 0
-          && newData.gstAmount == 0
-          && newData.itcEligible == false
-          && newData.cashierShiftId is string
-          && newData.expenseDate is string
-          && newData.description is string
-          && newData.description.size() > 0
-          && newData.totalAmount is number
-          && newData.totalAmount > 0
-          && newData.totalAmount <= 100000
-          && newData.amountEntered == newData.totalAmount
-          && newData.taxableAmount == newData.totalAmount
-          && newData.category in ['Travel & conveyance', 'Fuel', 'Office supplies', 'Repairs & maintenance', 'Courier & delivery', 'Food & staff welfare', 'Other']
-          && newData.createdBy == request.auth.uid
-          && newData.createdAt == request.time
-          && control.status == 'open'
-          && control.activeShiftId == newData.cashierShiftId
-          && shift.status == 'open'
-          && shift.cashierUid == request.auth.uid;
-      }
       
       function validExpenseEditUpdate() {
         return isFinanceLeadership()
@@ -1705,7 +1659,7 @@ service cloud.firestore {
           && (request.resource.data.reviewStatus != 'rejected' || (request.resource.data.reviewNote is string && request.resource.data.reviewNote.size() > 0));
       }
       allow read: if isFinanceLeadership();
-      allow create: if isFinanceLeadership() || cashierPettyCashForOwnOpenShift();
+      // New expenses, including own-shift petty cash, are created only by deployed callables.
       allow update: if validExpenseReviewUpdate() || validExpenseEditUpdate();
       allow delete: if isFinanceLeadership();
     }
@@ -2629,46 +2583,14 @@ service cloud.firestore {
 
       
       
-      function validShiftDocument() {
-        return request.resource.data.keys().hasOnly([
-            'cashierUid', 'cashierName', 'status', 'openingCash', 'openedAt', 'openedAtClient',
-            'createdAt', 'createdBy', 'closingCash', 'closedAt', 'closedAtClient', 'closingNote',
-            'closedBy', 'closedByName', 'expectedCash', 'cashIn', 'cashOut', 'variance',
-            'unmatchedCashEntries', 'matchedCashEntries', 'reviewedAt', 'reviewedBy',
-            'handoverFromShiftId', 'handoverConfirmed', 'handoverConfirmedBy'
-          ])
-          && request.resource.data.cashierUid is string
-          && request.resource.data.cashierName is string
-          && request.resource.data.openingCash is number
-          && request.resource.data.openingCash >= 0
-          && request.resource.data.openingCash <= 10000000
-          && request.resource.data.status in ['open', 'pending_review', 'reviewed']
-          && request.resource.data.handoverConfirmed is bool
-          && (request.resource.data.handoverFromShiftId == null
-            ? (!request.resource.data.handoverConfirmed && request.resource.data.handoverConfirmedBy == null)
-            : (request.resource.data.handoverFromShiftId is string
-              && request.resource.data.handoverConfirmed
-              && request.resource.data.handoverConfirmedBy == request.auth.uid));
-      }
       function validShiftControl() {
-        let activeShift = request.resource.data.status == 'open'
-          ? afterDocCashierShifts(request.resource.data.activeShiftId) : {};
         let previousShift = request.resource.data.status == 'closed' && resource.data.activeShiftId is string
           ? afterDocCashierShifts(resource.data.activeShiftId) : {};
         return request.resource.data.keys().hasOnly(['status', 'activeShiftId', 'lastClosedShiftId', 'updatedAt', 'updatedBy'])
-          && request.resource.data.status in ['open', 'closed']
+          && request.resource.data.status == 'closed'
           && isUpdatedByCaller()
           && (request.resource.data.lastClosedShiftId == null || request.resource.data.lastClosedShiftId is string)
-          && ((request.resource.data.status == 'open'
-              && request.resource.data.activeShiftId is string
-              && activeShift.status == 'open'
-              && activeShift.cashierUid == request.auth.uid
-              && (exists(/databases/$(database)/documents/cashierShifts/active-control)
-                ? (('lastClosedShiftId' in resource.data)
-                    ? request.resource.data.lastClosedShiftId == resource.data.lastClosedShiftId
-                    : request.resource.data.lastClosedShiftId == null)
-                : request.resource.data.lastClosedShiftId == null))
-            || (request.resource.data.status == 'closed'
+          && ((request.resource.data.status == 'closed'
               && request.resource.data.activeShiftId == null
               && resource.data.activeShiftId is string
               && previousShift.status == 'pending_review'
@@ -2688,13 +2610,7 @@ service cloud.firestore {
           || (isAllActiveStaff() && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == shiftId)));
       allow list: if isFinanceLeadership()
         || (isAllActiveStaff() && resource.data.cashierUid == request.auth.uid);
-      allow create: if shiftId == 'active-control'
-        ? isAllActiveStaff() && validShiftControl() && request.resource.data.status == 'open'
-        : isAllActiveStaff() && validShiftDocument()
-          && request.resource.data.status == 'open'
-          && request.resource.data.cashierUid == request.auth.uid
-          && isCreatedByCaller()
-          && validOptionalCashierHandover();
+      // New own-drawer opening and control activation are callable-only.
       function validShiftClose() {
         return resource.data.status == 'open'
           && request.resource.data.status == 'pending_review'

@@ -146,3 +146,19 @@ anonymous staff. The complete local emulator suite passed 217/217 and the
 generated artifact check passed. Generated size: 94,298 bytes (27,348
 bytes below the last verified production artifact of 121,646 bytes).
 This is an unreleased review candidate, not a measured compiled size.
+
+After #424 backend and #425 UI both deployed, the final direct category
+delete permission is removed. Category reads remain unchanged. The verified
+Expense UI #404 and Cashier #401 no longer create expenses or daily expense
+sequence records directly; those mutations now belong to their deployed typed
+callables. Only direct expense creation and sequence allocation are retired;
+the existing legacy expense edit, review/history and delete permissions remain
+unchanged. The verified Cashier UI also creates new drawers exclusively through
+its own-opening callable. Direct shift creation and closed-to-open control
+activation are retired, preserving existing shift reads, finance baseline
+updates, closure and review paths. No direct close or review permission is
+removed in this stage. The full emulator regression passed **225/225**, including
+eight new cases for expense creation and cashier opening; generated artifact
+check passed. Generated rule artifact is **90,309 bytes**, 31,337 bytes smaller
+than the verified live source artifact of 121,646 bytes (25.76% prospective).
+Review-only, no rules release or merge.
