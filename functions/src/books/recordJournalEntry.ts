@@ -1,44 +1,12 @@
 import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
+import {accounts} from './accountingEntries.js';
 import {callableCors} from '../config/cors.js';
 const roles=new Set(['accounts','owner','super_admin']);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 // Exact Books chart of accounts. Client only submits account codes, never names/types.
-export const chartOfAccounts = new Map<string,{name:string;type:string}>([
-  ["1000",{name:"Cash in Hand",type:"Asset"}],
-  ["1010",{name:"Bank – UPI",type:"Asset"}],
-  ["1020",{name:"Bank – Transfers / Cheques",type:"Asset"}],
-  ["1030",{name:"Card Settlement Clearing",type:"Asset"}],
-  ["1100",{name:"Accounts Receivable",type:"Asset"}],
-  ["1200",{name:"Inventory / Goods in Transit",type:"Asset"}],
-  ["1300",{name:"Input GST Recoverable",type:"Asset"}],
-  ["1500",{name:"Fixed Assets",type:"Asset"}],
-  ["2000",{name:"Accounts Payable",type:"Liability"}],
-  ["2100",{name:"Output GST Payable",type:"Liability"}],
-  ["2200",{name:"Customer Credits / Advances",type:"Liability"}],
-  ["3000",{name:"Owner's Capital",type:"Equity"}],
-  ["3100",{name:"Retained Earnings",type:"Equity"}],
-  ["4000",{name:"Sales Revenue",type:"Income"}],
-  ["4050",{name:"Sales Returns",type:"Income"}],
-  ["5000",{name:"Cost of Goods Sold",type:"Expense"}],
-  ["6000",{name:"Rent Expense",type:"Expense"}],
-  ["6010",{name:"Salaries & Wages",type:"Expense"}],
-  ["6020",{name:"Electricity Expense",type:"Expense"}],
-  ["6030",{name:"Internet & Telephone",type:"Expense"}],
-  ["6040",{name:"Marketing & Advertising",type:"Expense"}],
-  ["6050",{name:"Travel & Conveyance",type:"Expense"}],
-  ["6060",{name:"Fuel Expense",type:"Expense"}],
-  ["6070",{name:"Repairs & Maintenance",type:"Expense"}],
-  ["6080",{name:"Office Supplies",type:"Expense"}],
-  ["6090",{name:"Professional Fees",type:"Expense"}],
-  ["6100",{name:"Bank Charges",type:"Expense"}],
-  ["6110",{name:"Courier & Delivery",type:"Expense"}],
-  ["6120",{name:"Software & Subscriptions",type:"Expense"}],
-  ["6130",{name:"Staff Welfare",type:"Expense"}],
-  ["6140",{name:"Insurance Expense",type:"Expense"}],
-  ["6190",{name:"Other Operating Expenses",type:"Expense"}]
-]);
+export const chartOfAccounts = new Map(accounts.map(a=>[a.code,{name:a.name,type:a.type}]));
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 const date=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(new Date(v+'T00:00:00Z').valueOf())&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
 const str=(v:unknown,n:number)=>typeof v==='string'&&v.trim().length<=n;

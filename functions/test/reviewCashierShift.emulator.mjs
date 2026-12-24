@@ -1,0 +1,43 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8787');
+const {reviewCashierShift}=await import('../lib/books/reviewCashierShift.js');
+initializeApp({projectId:'demo-shift-reconcile-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+for(const [uid,role,status] of [['accounts','accounts','active'],['owner','owner','active'],['manager','manager','active'],['cashier','cashier','active'],['inactive','accounts','inactive']])await db.doc('users/'+uid).set({role,status});
+const ts=x=>Timestamp.fromDate(new Date(x)),createdAt=ts('2026-12-23T10:00:00Z'),date='2026-12-23';
+const shift=db.doc('cashierShifts/s1'),control=db.doc('cashierShifts/active-control');
+await shift.set({status:'pending_review',openingCash:100,closingCash:148,openedAt:ts('2026-12-23T09:00:00Z'),closedAt:ts('2026-12-23T11:00:00Z')});
+await control.set({status:'closed',activeShiftId:null,lastClosedShiftId:'old'});
+await db.doc('sales/cash-sale').set({status:'completed',total:50,paymentMode:'Cash',saleDate:date,createdAt});
+await db.doc('sales/credit-sale').set({status:'completed',total:70,paymentMode:'Credit',saleDate:date,createdAt});
+await db.doc('customerReceipts/r1').set({saleId:'credit-sale',amount:12,paymentMode:'Cash',receiptDate:date,createdAt});
+await db.doc('supplierPayments/p1').set({amount:10,paymentMode:'Cash',paymentDate:date,createdAt});
+await db.doc('expenses/e1').set({totalAmount:5,paidAmount:5,category:'Other',paymentMode:'Cash',expenseDate:date,createdAt});
+await db.doc('journalEntries/j1').set({status:'posted',entryDate:date,totalDebit:3,totalCredit:3,lines:[{accountCode:'1000',debit:3,credit:0},{accountCode:'3000',debit:0,credit:3}],createdAt});
+const run=(data,uid='accounts')=>reviewCashierShift.run({data,auth:uid?{uid}:undefined});
+const preview={cashIn:65,cashOut:15,expectedCash:150,variance:-2,unmatched:0,matched:5};
+const input=(extra={})=>({requestId:randomUUID(),shiftId:'s1',preview,...extra});
+test('role and stale or forged preview rejected, no shift closure',async()=>{
+ await assert.rejects(run(input(),''),{code:'unauthenticated'});
+ for(const uid of ['manager','cashier','inactive','missing'])await assert.rejects(run(input(),uid),{code:'permission-denied'});
+ await assert.rejects(run(input({preview:{...preview,cashIn:100}})),{code:'failed-precondition'});
+ await assert.rejects(run(input({preview:{...preview,unmatched:1}})),{code:'invalid-argument'});
+ assert.equal((await shift.get()).data().status,'pending_review');
+});
+test('missing cash timestamp prevents reconciliation until corrected',async()=>{
+ const bad=db.doc('supplierPayments/bad');await bad.set({amount:1,paymentMode:'Cash',paymentDate:date});
+ await assert.rejects(run(input()),{code:'failed-precondition'});
+ await bad.update({createdAt:ts('2026-12-23T08:00:00Z')});
+});
+test('canonical transaction recomputes five cash movements, review idempotent and handover accurate',async()=>{
+ const d=input(),rs=await Promise.all([run(d),run(d)]);
+ assert.equal(rs.filter(x=>!x.replayed).length,1);assert.equal(rs[0].variance,-2);
+ const s=(await shift.get()).data();assert.equal(s.status,'reviewed');assert.equal(s.expectedCash,150);assert.equal(s.cashIn,65);assert.equal(s.cashOut,15);assert.equal(s.variance,-2);assert.equal(s.matchedCashEntries,5);
+ assert.equal((await control.get()).data().lastClosedShiftId,'s1');assert.equal((await db.collection('journalEntries').get()).size,1);
+ await assert.rejects(run({...d,preview:{...preview,variance:0}}),{code:'already-exists'});
+ await assert.rejects(run(input()),{code:'failed-precondition'});
+});
