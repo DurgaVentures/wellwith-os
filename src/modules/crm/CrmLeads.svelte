@@ -220,6 +220,11 @@
   let bulkCorrectionStage = $state<Stage>('new');
   let savingBulkCorrection = $state(false);
   let bulkCorrectionResult = $state('');
+  type CorrectionField = 'source'|'priority'|'followUpDate'|'stage';
+  type CorrectionPayload = {requestId:string;reason:string;changes:Partial<Record<CorrectionField,string>>;targets:Array<{id:string;leadNo:string;stage:Stage;before:Partial<Record<CorrectionField,string>>}>};
+  type CorrectionPlan = {uid:string;tasks:Array<{id:string;leadNo:string;payload:CorrectionPayload|null}>;next:number;changed:number;ambiguous:boolean};
+  let correctionPlan=$state<CorrectionPlan|null>(null);
+  const correctionRetryLocked=$derived(correctionPlan?.ambiguous===true);
   const isCorrectionManager = $derived(['super_admin','owner','manager'].includes(userRole));
   const bulkCorrectionTargets = $derived(leads.filter(l => selectedLeadIds.includes(l.id)));
   const bulkCorrectionFields = $derived([
@@ -1587,6 +1592,16 @@
     if (bulkCorrectionTargets.length > 200) { error = 'A maximum of 200 leads can be corrected per operation.'; return; }
     if (bulkCorrectionStageEnabled && bulkCorrectionTargets.some(lead => lead.stage === 'converted' && bulkCorrectionStage !== 'converted')) { error = 'Converted leads cannot be reopened through bulk correction. Create a new lead for a new sales opportunity.'; return; }
     if (bulkCorrectionStageEnabled && bulkCorrectionStage === 'converted' && bulkCorrectionTargets.some(lead => lead.stage !== 'converted')) { error = 'A lead can only become Converted after a successful POS invoice.'; return; }
+    const reason=bulkCorrectionReason.trim();
+    correctionPlan={uid,tasks:bulkCorrectionTargets.map(lead=>{
+      const changes:CorrectionPayload['changes']={};
+      if(bulkCorrectionSourceEnabled&&lead.source!==bulkCorrectionSource)changes.source=bulkCorrectionSource;
+      if(bulkCorrectionPriorityEnabled&&lead.priority!==bulkCorrectionPriority)changes.priority=bulkCorrectionPriority;
+      if(bulkCorrectionFollowUpEnabled&&lead.followUpDate!==bulkCorrectionFollowUpDate)changes.followUpDate=bulkCorrectionFollowUpDate;
+      if(bulkCorrectionStageEnabled&&lead.stage!==bulkCorrectionStage)changes.stage=bulkCorrectionStage;
+      const keys=Object.keys(changes) as CorrectionField[];
+      return {id:lead.id,leadNo:lead.leadNo,payload:keys.length?{requestId:crypto.randomUUID(),reason,changes,targets:[{id:lead.id,leadNo:lead.leadNo,stage:lead.stage,before:Object.fromEntries(keys.map(f=>[f,lead[f]]))}]}:null};
+    }),next:0,changed:0,ambiguous:false};
     bulkCorrectionPreviewed = true;
     error = '';
   }
@@ -1600,52 +1615,43 @@
   }
 
   async function confirmBulkCorrection() {
-    if (!db || !uid || !isCorrectionManager || !bulkCorrectionPreviewed || savingBulkCorrection || !bulkCorrectionFields.length) return;
-    if (bulkCorrectionReason.trim().length < 3 || bulkCorrectionTargets.length > 200) return;
-    savingBulkCorrection = true; error = ''; success = '';
-    const completed: string[] = [];
-    let failedLead = '';
-    let failureMessage = '';
-    try {
-      for (const lead of bulkCorrectionTargets) {
-        const changes: Record<string, unknown> = {};
-        if (bulkCorrectionSourceEnabled && lead.source !== bulkCorrectionSource) changes.source = bulkCorrectionSource;
-        if (bulkCorrectionPriorityEnabled && lead.priority !== bulkCorrectionPriority) changes.priority = bulkCorrectionPriority;
-        if (bulkCorrectionFollowUpEnabled && lead.followUpDate !== bulkCorrectionFollowUpDate) changes.followUpDate = bulkCorrectionFollowUpDate;
-        if (bulkCorrectionStageEnabled && lead.stage !== bulkCorrectionStage) changes.stage = bulkCorrectionStage;
-        if (changes.stage === 'lost' && !String(lead.lostReason || '').trim()) {
-          failedLead = lead.leadNo; failureMessage = 'A lead cannot be moved to Lost without an existing lost reason. Update that lead individually first.'; break;
+    if(!functions||!uid||!isCorrectionManager||!bulkCorrectionPreviewed||savingBulkCorrection||!correctionPlan)return;
+    if(correctionPlan.uid!==uid){error='Sign in with the account that reviewed these corrections.';return;}
+    const plan=correctionPlan;
+    savingBulkCorrection=true;error='';success='';
+    const submit=httpsCallable<CorrectionPayload,{processed:number;changed:number;replayed:boolean}>(functions,'correctCrmLeadRecords');
+    try{
+      while(plan.next<plan.tasks.length){
+        const task=plan.tasks[plan.next];
+        if(task.payload){
+          const result=(await submit($state.snapshot(task.payload))).data;
+          if(result?.processed!==1||!Number.isInteger(result.changed)||result.changed<0||result.changed>1)throw new Error('Correction confirmation unavailable.');
+          plan.changed+=result.changed;
         }
-        if (!Object.keys(changes).length) { completed.push(lead.id); continue; }
-        try {
-          const leadRef = doc(db, 'leads', lead.id);
-          const historyRef = doc(collection(leadRef, 'dataCorrectionHistory'));
-          const batch = writeBatch(db);
-          const after = { ...changes };
-          batch.update(leadRef, { ...changes, lastDataCorrectionHistoryId: historyRef.id, updatedAt: serverTimestamp(), updatedBy: uid });
-          batch.set(historyRef, {
-            leadId: lead.id, leadNo: lead.leadNo, reason: bulkCorrectionReason.trim(),
-            changedFields: Object.keys(changes),
-            before: Object.fromEntries(Object.keys(changes).map(key => [key, (lead as unknown as Record<string, unknown>)[key] ?? ''])),
-            after, changedBy: uid, changedByName: userName, changedAt: serverTimestamp()
-          });
-          await batch.commit();
-          completed.push(lead.id);
-        } catch (e) {
-          failedLead = lead.leadNo;
-          failureMessage = firebaseErrorMessage(e, 'Firestore rejected this correction.');
-          break;
-        }
+        plan.next+=1;
+        plan.ambiguous=false;
       }
-      selectedLeadIds = selectedLeadIds.filter(id => !completed.includes(id));
-      if (completed.length) {
-        bulkCorrectionResult = `${completed.length} lead${completed.length===1?'':'s'} processed. Changed values and individual audit records saved.`;
-        success = bulkCorrectionResult;
+      const done=plan.tasks.map(t=>t.id),count=plan.next,changed=plan.changed;
+      selectedLeadIds=selectedLeadIds.filter(id=>!done.includes(id));
+      correctionPlan=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;
+      await load();
+      bulkCorrectionResult=`${count} leads processed; ${changed} changed with individual audit records.`;
+      success=bulkCorrectionResult;
+    }catch(e){
+      const code=String((e as {code?:string})?.code??'');
+      const definitive=['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code);
+      const failNo=plan.tasks[plan.next]?.leadNo??'selected lead';
+      if(definitive){
+        selectedLeadIds=selectedLeadIds.filter(id=>!plan.tasks.slice(0,plan.next).some(t=>t.id===id));
+        const completed=plan.next;
+        correctionPlan=null;bulkCorrectionPreviewed=false;
         await load();
+        error=`Stopped at ${failNo}. ${completed} lead(s) processed; remaining leads were not changed. ${firebaseErrorMessage(e,'Review the record again.')}`;
+      }else{
+        plan.ambiguous=true;
+        error=`Stopped at ${failNo}; ${plan.next} lead(s) confirmed. The current save outcome is unknown. Retry this exact reviewed request; earlier confirmed leads will not be repeated.`;
       }
-      if (failedLead) error = `Stopped at ${failedLead}. ${completed.length} lead(s) processed; remaining leads were not changed. ${failureMessage}`;
-      else bulkCorrectionOpen = false;
-    } finally { savingBulkCorrection = false; }
+    }finally{savingBulkCorrection=false;}
   }
 
   async function loadCorrectionAudit() {
@@ -2119,9 +2125,9 @@
 {/if}
 
 {#if bulkCorrectionOpen}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkCorrection)bulkCorrectionOpen=false;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkCorrection && !correctionRetryLocked)bulkCorrectionOpen=false;}}>
     <section class="modal bulk-correction-modal" role="dialog" aria-modal="true" aria-labelledby="bulk-correction-title">
-      <div class="modal-head"><div><p class="eyebrow">MANAGER-ONLY DATA CORRECTION</p><h2 id="bulk-correction-title">Bulk correct {bulkCorrectionTargets.length} selected leads</h2><p class="form-intro">Choose only the fields that need correction. Nothing is changed until you review the preview and confirm.</p></div><button class="icon-button" onclick={()=>bulkCorrectionOpen=false} aria-label="Close" disabled={savingBulkCorrection}>×</button></div>
+      <div class="modal-head"><div><p class="eyebrow">MANAGER-ONLY DATA CORRECTION</p><h2 id="bulk-correction-title">Bulk correct {bulkCorrectionTargets.length} selected leads</h2><p class="form-intro">Choose only the fields that need correction. Nothing is changed until you review the preview and confirm.</p></div><button class="icon-button" onclick={()=>bulkCorrectionOpen=false} aria-label="Close" disabled={savingBulkCorrection||correctionRetryLocked}>×</button></div>
       {#if !bulkCorrectionPreviewed}
         <div class="form-grid">
           <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionSourceEnabled}/> Correct lead source</span><select bind:value={bulkCorrectionSource} disabled={!bulkCorrectionSourceEnabled}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>
@@ -2138,7 +2144,7 @@
           {#each bulkCorrectionTargets as lead (lead.id)}<tr><td><strong>{lead.leadNo}</strong><small>{lead.name}</small></td>{#each bulkCorrectionFields as field}<td>{field==='source'?`${lead.source} → ${correctionValue(lead,field)}`:field==='priority'?`${lead.priority} → ${correctionValue(lead,field)}`:field==='followUpDate'?`${lead.followUpDate||'—'} → ${correctionValue(lead,field)}`:`${stageName(lead.stage)} → ${correctionValue(lead,field)}`}</td>{/each}</tr>{/each}
         </tbody></table></div>
         <p class="kpi-note">Reason: {bulkCorrectionReason}. No automatic or silent corrections will be performed.</p>
-        <div class="modal-foot"><button class="secondary" onclick={()=>bulkCorrectionPreviewed=false} disabled={savingBulkCorrection}>Back to edit</button><button class="secondary" onclick={()=>bulkCorrectionOpen=false} disabled={savingBulkCorrection}>Cancel</button><button class="primary" onclick={confirmBulkCorrection} disabled={savingBulkCorrection}>{savingBulkCorrection?'Applying…':'Confirm and apply corrections'}</button></div>
+        <div class="modal-foot"><button class="secondary" onclick={()=>{bulkCorrectionPreviewed=false;correctionPlan=null;}} disabled={savingBulkCorrection||correctionRetryLocked}>Back to edit</button><button class="secondary" onclick={()=>bulkCorrectionOpen=false} disabled={savingBulkCorrection||correctionRetryLocked}>Cancel</button><button class="primary" onclick={confirmBulkCorrection} disabled={savingBulkCorrection}>{savingBulkCorrection?'Applying…':correctionRetryLocked?'Retry unchanged correction':'Confirm and apply corrections'}</button></div>
       {/if}
     </section>
   </div>
