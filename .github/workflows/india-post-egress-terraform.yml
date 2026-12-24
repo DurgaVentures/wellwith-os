@@ -34,7 +34,7 @@ jobs:
       - name: Terraform validate
         run: terraform validate
 
-  plan-read-only:
+  plan-preflight:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -51,12 +51,14 @@ jobs:
           workload_identity_provider: projects/368553456605/locations/global/workloadIdentityPools/github-actions/providers/github
           service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@v2
+      - name: Enable only the approved Compute Engine API (no resources)
+        run: gcloud services enable compute.googleapis.com --project=wellwithosnew --quiet
       - name: Verify target project and reserved resource names are unused
         run: |
           set -euo pipefail
           project=wellwithosnew
           region=asia-south1
-          # Fail closed if a listing or permission check fails. Do not modify IAM or APIs.
+          # Fail closed if a listing or permission check fails. No IAM changes or resource creation.
           network="$(gcloud compute networks list --project="$project" --filter='name=ww-india-post-vpc' --format='value(name)')"
           subnet="$(gcloud compute networks subnets list --project="$project" --regions="$region" --filter='name=ww-india-post-direct OR name=ww-india-post-connector' --format='value(name)')"
           address="$(gcloud compute addresses list --project="$project" --regions="$region" --filter='name=ww-india-post-egress-ip' --format='value(name)')"
