@@ -2750,12 +2750,7 @@ service cloud.firestore {
 
     match /posHeldBills/{heldBillId} {
       allow read: if isAllActiveStaff();
-      allow create: if isAllActiveStaff()
-        && request.resource.data.status == 'held'
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.channel in ['store', 'b2b', 'online', 'exhibition']
-        && request.resource.data.cart is list
-        && request.resource.data.cart.size() > 0;
+      // New held drafts are created by saveHeldPosBill; legacy resume/discard remains direct.
       allow delete: if isAllActiveStaff();
     }
 

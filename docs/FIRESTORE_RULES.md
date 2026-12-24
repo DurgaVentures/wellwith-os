@@ -136,3 +136,13 @@ artifact check. The held generated artifact is now 94,566 bytes, compared to
 121,646 bytes in the last verified production release. **Still review-only:
 do not release or merge without the owner's separately approved rules workflow
 and validation against the latest deployed UI.**
+
+Following verified #422 backend creation and #423 hosting/Pages cutover,
+the direct `posHeldBills` create rule is retired in this draft. The exact
+deployed PosHome source calls `saveHeldPosBill`; the existing read/query
+and resume/discard delete rights are preserved. No direct update has been
+introduced. Eleven focused cases cover all active roles, inactive and
+anonymous staff. The complete local emulator suite passed 217/217 and the
+generated artifact check passed. Generated size: 94,298 bytes (27,348
+bytes below the last verified production artifact of 121,646 bytes).
+This is an unreleased review candidate, not a measured compiled size.
