@@ -1156,35 +1156,35 @@
     error = '';
   }
 
-  async function saveDuplicateDecision() {
-    const group = duplicateDecisionGroup;
-    if (!db || !uid || !isManagerView || !group || savingDuplicateDecision) return;
-    const reason = duplicateDecisionReason.trim();
-    if (reason.length < 5) { error = 'Enter a review reason of at least 5 characters.'; return; }
-    if (reason.length > 1000) { error = 'Review reason is limited to 1,000 characters.'; return; }
-    if (group.leads.length < 2 || group.leads.length > 20) { error = 'This duplicate group cannot be recorded safely. Review the records individually.'; return; }
-    savingDuplicateDecision = true; error = '';
-    const labels = { separate:'Reviewed: separate customers', same_customer:'Reviewed: same customer; retain separate lead records', needs_review:'Reviewed: possible match; more evidence required' };
-    const recordText = `[CRM DUPLICATE REVIEW]
-Decision: ${labels[duplicateDecision]}
-Matched signal (${group.matchType}): ${group.signal}
-Records reviewed: ${group.leads.map(l => `${l.leadNo} (${l.name})`).join('; ')}
-Reason: ${reason}`;
-    try {
-      const batch = writeBatch(db);
-      for (const lead of group.leads) {
-        const noteRef = doc(collection(db, 'leads', lead.id, 'internalNotes'));
-        batch.set(noteRef, { text:recordText, createdBy:uid, createdByName:userName, createdAt:serverTimestamp() });
-      }
-      await batch.commit();
-      success = `Duplicate review decision recorded on all ${group.leads.length} lead records.`;
-      duplicateDecisionGroup = null;
-      duplicateDecisionReason = '';
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Unable to record the duplicate review decision. No records were changed.';
-    } finally { savingDuplicateDecision = false; }
+  type DuplicateReviewPayload={requestId:string;key:string;matchType:'mobile'|'email'|'name_pin';signal:string;decision:'separate'|'same_customer'|'needs_review';reason:string;leads:{id:string;leadNo:string;name:string}[]};
+  let pendingDuplicateReview=$state<{uid:string;payload:DuplicateReviewPayload}|null>(null);
+  async function saveDuplicateDecision(){
+    if(savingDuplicateDecision)return;
+    if(pendingDuplicateReview){await submitDuplicateReview();return;}
+    const group=duplicateDecisionGroup;
+    if(!functions||!uid||!isManagerView||!group)return;
+    const reason=duplicateDecisionReason.trim();
+    if(reason.length<5||reason.length>1000||group.leads.length<2||group.leads.length>20){error='Review 2–20 leads and enter a reason of 5–1,000 characters.';return;}
+    pendingDuplicateReview={uid,payload:{requestId:crypto.randomUUID(),key:group.key,matchType:group.matchType,signal:group.signal,decision:duplicateDecision,reason,leads:group.leads.map(l=>({id:l.id,leadNo:l.leadNo,name:l.name}))}};
+    await submitDuplicateReview();
   }
-
+  async function submitDuplicateReview(){
+    if(savingDuplicateDecision||!pendingDuplicateReview)return;
+    if(!functions||!uid||uid!==pendingDuplicateReview.uid||!isManagerView){error='Sign in with the account that started this review.';return;}
+    savingDuplicateDecision=true;error='';
+    try{
+      const submit=httpsCallable<DuplicateReviewPayload,{saved:boolean;count:number}>(functions,'recordCrmDuplicateReview');
+      const r=(await submit($state.snapshot(pendingDuplicateReview.payload))).data;
+      if(!r?.saved)throw new Error('Duplicate review confirmation unavailable.');
+      pendingDuplicateReview=null;duplicateDecisionGroup=null;duplicateDecisionReason='';
+      success=`Duplicate review decision recorded on all ${r.count} lead records.`;
+      if(duplicateReviewAuditLoaded)await loadDuplicateReviewAudit();
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){pendingDuplicateReview=null;error=e instanceof Error?e.message:'Review not recorded. Refresh the leads.';}
+      else error='Review outcome not confirmed. Retry the same decision without leaving this dialog.';
+    }finally{savingDuplicateDecision=false;}
+  }
   async function saveInternalNote() {
     if(!functions||!notesLead||!uid||savingInternalNote)return;
     const leadId=notesLead.id,operator=uid,text=internalNoteText.trim(),key=leadRecordKey('note',leadId);
@@ -2145,14 +2145,14 @@ Reason: ${reason}`;
 {/if}
 
 {#if duplicateDecisionGroup}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingDuplicateDecision)duplicateDecisionGroup=null;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingDuplicateDecision&&!pendingDuplicateReview)duplicateDecisionGroup=null;}}>
     <section class="modal panel" role="dialog" aria-modal="true" aria-labelledby="duplicate-decision-title">
-      <div class="modal-head"><div><p class="eyebrow">CRM DATA GOVERNANCE</p><h2 id="duplicate-decision-title">Record duplicate review</h2><p class="form-intro">This records a manager decision in each lead's existing internal notes. It does not merge, delete, relink or alter customer records.</p></div><button class="icon-button" onclick={()=>duplicateDecisionGroup=null} aria-label="Close" disabled={savingDuplicateDecision}>×</button></div>
+      <div class="modal-head"><div><p class="eyebrow">CRM DATA GOVERNANCE</p><h2 id="duplicate-decision-title">Record duplicate review</h2><p class="form-intro">This records a manager decision in each lead's existing internal notes. It does not merge, delete, relink or alter customer records.</p></div><button class="icon-button" onclick={()=>duplicateDecisionGroup=null} aria-label="Close" disabled={savingDuplicateDecision||!!pendingDuplicateReview}>×</button></div>
       <div class="call-form-grid"><div class="wide"><strong>Match signal · {duplicateDecisionGroup.matchType==='mobile'?'Mobile':duplicateDecisionGroup.matchType==='email'?'Email':'Name + PIN'} · {duplicateDecisionGroup.signal}</strong><div class="history-list">{#each duplicateDecisionGroup.leads as lead (lead.id)}<article class="history-item"><strong>{lead.leadNo} · {lead.name}</strong><p>{lead.mobile}{lead.alternateMobile?` / ${lead.alternateMobile}`:''} · {stageName(lead.stage)} · {lead.assignedTo || 'Unassigned'}</p></article>{/each}</div></div>
-        <label class="wide">Review decision<select bind:value={duplicateDecision}><option value="separate">Separate customers — keep records independent</option><option value="same_customer">Same customer — retain separate lead records</option><option value="needs_review">Possible match — more evidence required</option></select></label>
-        <label class="wide">Reason / evidence <em>Required</em><textarea bind:value={duplicateDecisionReason} rows="4" maxlength="1000" placeholder="Explain what was compared (name, address, order history, consent, etc.) and why this decision was reached…"></textarea></label>
+        <label class="wide">Review decision<select bind:value={duplicateDecision} disabled={!!pendingDuplicateReview||savingDuplicateDecision}><option value="separate">Separate customers — keep records independent</option><option value="same_customer">Same customer — retain separate lead records</option><option value="needs_review">Possible match — more evidence required</option></select></label>
+        <label class="wide">Reason / evidence <em>Required</em><textarea bind:value={duplicateDecisionReason} disabled={!!pendingDuplicateReview||savingDuplicateDecision} rows="4" maxlength="1000" placeholder="Explain what was compared (name, address, order history, consent, etc.) and why this decision was reached…"></textarea></label>
       </div>
-      <div class="modal-foot"><span class="muted">Atomic write · {duplicateDecisionGroup.leads.length} existing lead records</span><button class="secondary" onclick={()=>duplicateDecisionGroup=null} disabled={savingDuplicateDecision}>Cancel</button><button class="primary" onclick={saveDuplicateDecision} disabled={savingDuplicateDecision || duplicateDecisionReason.trim().length<5}>{savingDuplicateDecision?'Recording…':'Record decision'}</button></div>
+      <div class="modal-foot"><span class="muted">Atomic write · {duplicateDecisionGroup.leads.length} existing lead records</span><button class="secondary" onclick={()=>duplicateDecisionGroup=null} disabled={savingDuplicateDecision||!!pendingDuplicateReview}>Cancel</button><button class="primary" onclick={saveDuplicateDecision} disabled={savingDuplicateDecision || (!pendingDuplicateReview&&duplicateDecisionReason.trim().length<5)}>{savingDuplicateDecision?'Recording…':pendingDuplicateReview?'Retry same decision':'Record decision'}</button></div>
     </section>
   </div>
 {/if}
