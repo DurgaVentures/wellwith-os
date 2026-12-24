@@ -1,0 +1,40 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore} from 'firebase-admin/firestore';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8787');
+const {saveDefaultCrmAssignment}=await import('../lib/crm/saveDefaultCrmAssignment.js');
+initializeApp({projectId:'demo-crm-assignment-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+for(const [uid,role,status] of [['owner','owner','active'],['manager','manager','active'],['root','super_admin','active'],['caller','telecaller','active'],['other','telecaller','active'],['marketing','marketing','active'],['inactive','telecaller','inactive']])await db.doc('users/'+uid).set({role,status,displayName:'Synthetic '+uid});
+const setting=db.doc('businessSettings/crmAssignment'),lead=db.doc('leads/synthetic');
+await lead.set({assignedToUid:'other'});
+const input=(more={})=>({assigneeUid:'caller',expectedVersion:'missing',requestId:randomUUID(),...more});
+const run=(d,uid='manager')=>saveDefaultCrmAssignment.run({data:d,auth:uid?{uid}:undefined});
+const version=async()=>{const stamp=(await setting.get()).data().updatedAt;return stamp.seconds+':'+stamp.nanoseconds};
+test('deny non-management, inactive/noncaller target, malformed and stale without writing',async()=>{
+ await assert.rejects(run(input(),''),{code:'unauthenticated'});
+ for(const uid of ['caller','marketing','inactive','missing'])await assert.rejects(run(input(),uid),{code:'permission-denied'});
+ for(const assigneeUid of ['owner','inactive','missing'])await assert.rejects(run(input({assigneeUid})),{code:'failed-precondition'});
+ for(const d of [input({assigneeUid:'a/b'}),input({expectedVersion:'invalid'}),input({assigneeName:'client supplied'})])await assert.rejects(run(d),{code:'invalid-argument'});
+ await assert.rejects(run(input({expectedVersion:'legacy'})),{code:'failed-precondition'});
+ assert.equal((await setting.get()).exists,false);
+});
+test('versioned enable, disable and replay only modify future routing configuration',async()=>{
+ const d=input(),rs=await Promise.all([run(d),run(d)]);assert.equal(rs.filter(x=>x.replayed).length,1);
+ const saved=(await setting.get()).data();assert.equal(saved.defaultAssigneeUid,'caller');assert.equal(saved.defaultAssigneeName,'Synthetic caller');assert.equal(saved.updatedBy,'manager');
+ await assert.rejects(run({...d,assigneeUid:'other'}),{code:'already-exists'});
+ await assert.rejects(run(input()),{code:'failed-precondition'});
+ const v=await version();const off=input({assigneeUid:'',expectedVersion:v});
+ await run(off,'owner');assert.equal((await setting.get()).data().enabled,false);assert.equal((await setting.get()).data().defaultAssigneeName,'');
+ assert.equal((await run(d)).replayed,true);assert.equal((await setting.get()).data().enabled,false);
+ assert.deepEqual((await lead.get()).data(),{assignedToUid:'other'});
+ assert.equal((await db.collection('crmAssignmentRequests').get()).size,2);
+});
+test('legacy config initialization preserves unrelated data and denies competing stale requests',async()=>{
+ await setting.set({enabled:false,defaultAssigneeUid:'',defaultAssigneeName:'',unrelated:'preserve'});
+ const r=await Promise.allSettled([run(input({expectedVersion:'legacy'}),'owner'),run(input({expectedVersion:'legacy',assigneeUid:'other'}),'root')]);
+ assert.equal(r.filter(a=>a.status==='fulfilled').length,1);assert.equal(r.filter(a=>a.status==='rejected'&&a.reason.code==='failed-precondition').length,1);
+ assert.equal((await setting.get()).data().unrelated,'preserve');
+});
