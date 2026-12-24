@@ -2,16 +2,20 @@
 import { canAccessModule } from '../../permissions/rbac';
 import { observeComponentAuth } from '../../services/firebase/componentAuth';
 import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, runTransaction, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
-import { auth, db } from '../../services/firebase/client';
+import { auth, db, functions } from '../../services/firebase/client';
+import { httpsCallable } from 'firebase/functions';
 type Unit='store'|'online'|'exhibition'|'administration'|'general';
 type Cat={id:string;businessUnit:Unit;category:string;subcategories:string[]};
 type EventOption={id:string;eventName:string;venue:string;city:string;startDate:string;endDate:string;status:string};
-type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string};
+type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string;version:{seconds:number;nanoseconds:number}|null};
 type ReviewEvent={id:string;action:string;reason:string;previousStatus:string;newStatus:string;createdByName:string;createdAt:any};
 const units:{value:Unit;label:string}[]=[{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
 const money=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n||0);
 let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),canManage=$state(false),saving=$state(false),showForm=$state(false),editingId=$state(''),error=$state(''),notice=$state(''),search=$state(''),dateFrom=$state(''),dateTo=$state(''),filterUnit=$state(''),filterCategory=$state(''),filterExhibition=$state(''),selectedEntry=$state<Entry|null>(null),reviewHistory=$state<ReviewEvent[]>([]),reviewNote=$state(''),reviewing=$state(false),canReview=$state(false);
+type ExpensePayload={requestId:string;mode:'create'|'edit';expenseId:string;expected:{expenseNo:string;version:{seconds:number;nanoseconds:number}}|null;form:{date:string;unit:Unit;categoryId:string;subcategory:string;exhibitionId:string;description:string;amount:number;supplierInvoiceNo:string;paymentReference:string}};
+let editExpected=$state<ExpensePayload['expected']>(null);
+let pendingExpenseSave=$state<{uid:string;payload:ExpensePayload}|null>(null);
 let form=$state({date:today(),unit:'general' as Unit,categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''});
 const options=$derived(cats.filter(c=>c.businessUnit===form.unit).sort((a,b)=>a.category.localeCompare(b.category)));
 const chosen=$derived(cats.find(c=>c.id===form.categoryId));
@@ -28,8 +32,12 @@ const filtered=$derived(entries.filter(e=>{
 function clearRegisterFilters(){search='';dateFrom='';dateTo='';filterUnit='';filterCategory='';filterExhibition='';}
 const pendingReviews=$derived(entries.filter(e=>['pending_review','awaiting_document','legacy_unreviewed'].includes(e.reviewStatus)));
 const pendingReviewTotal=$derived(pendingReviews.reduce((sum,e)=>sum+e.totalAmount,0));
+type ReviewPayload={expenseId:string;requestId:string;action:'approved'|'rejected';reason:string;expectedVersion:{seconds:number;nanoseconds:number}};
+const pendingReviewsByExpense=new Map<string,{uid:string;payload:ReviewPayload}>();
+let retryReviewAction=$state<ReviewPayload['action']|null>(null);
 async function openExpenseDetail(entry:Entry){
- selectedEntry=entry;reviewNote='';reviewHistory=[];error='';
+ selectedEntry=entry;reviewNote='';reviewHistory=[];error='';retryReviewAction=null;
+ const old=pendingReviewsByExpense.get(entry.id);if(old&&old.uid===auth?.currentUser?.uid){retryReviewAction=old.payload.action;reviewNote=old.payload.reason;}else if(old)pendingReviewsByExpense.delete(entry.id);
  if(!db||!canReview)return;
  try{
   const history=await getDocs(query(collection(db,'expenseReviewHistory'),where('expenseId','==',entry.id),limit(30)));
@@ -38,28 +46,32 @@ async function openExpenseDetail(entry:Entry){
 }
 async function reviewExpense(action:'approved'|'rejected'){
  const entry=selectedEntry;
- if(!entry||!db||!auth?.currentUser||!canReview||reviewing)return;
- const reason=reviewNote.trim();
+ if(pendingExpenseSave){error='Confirm the previous expense save before reviewing another record.';return;}
+ if(!entry||!functions||!auth?.currentUser||!canReview||reviewing)return;
+ const reason=reviewNote.trim(),operator=auth.currentUser.uid;
+ const old=pendingReviewsByExpense.get(entry.id);
+ if(old&&old.uid!==operator){pendingReviewsByExpense.delete(entry.id);retryReviewAction=null;return;}
+ if(old&&(old.payload.action!==action||old.payload.reason!==reason)){error='Retry the previous review unchanged before deciding another outcome.';return;}
  if(action==='rejected'&&reason.length<5){error='Enter a rejection reason (at least 5 characters).';return;}
- if(action==='approved'&&!([entry.attachmentUrl,entry.supplierInvoiceNo,entry.paymentReference].some(v=>String(v??'').trim()))){error='Approval requires an attachment, supplier invoice number, or payment reference. Add supporting proof before approval.';return;}
- if(!['pending_review','awaiting_document','legacy_unreviewed'].includes(entry.reviewStatus)){error='This expense has already been reviewed. Refresh the register.';return;}
- reviewing=true;error='';notice='';
+ if(!old&&action==='approved'&&!([entry.attachmentUrl,entry.supplierInvoiceNo,entry.paymentReference].some(v=>String(v??'').trim()))){error='Approval requires an attachment, supplier invoice number, or payment reference. Add supporting proof before approval.';return;}
+ if(!old&&!['pending_review','awaiting_document','legacy_unreviewed'].includes(entry.reviewStatus)){error='This expense has already been reviewed. Refresh the register.';return;}
+ if(!old&&!entry.version){error='Refresh the expense before reviewing it.';return;}
+ const payload=old?.payload??{expenseId:entry.id,requestId:crypto.randomUUID(),action,reason,expectedVersion:entry.version!};
+ pendingReviewsByExpense.set(entry.id,{uid:operator,payload});retryReviewAction=action;reviewing=true;error='';notice='';
  try{
-  const batch=writeBatch(db),historyRef=doc(collection(db,'expenseReviewHistory')),expenseRef=doc(db,'expenses',entry.id);
-  const nextStatus=action;
-  batch.update(expenseRef,{reviewStatus:nextStatus,reviewNote:action==='rejected'?reason:'',reviewedAt:serverTimestamp(),reviewedBy:auth.currentUser.uid,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
-  batch.set(historyRef,{expenseId:entry.id,action,reason:action==='rejected'?reason:'Approved',createdAt:serverTimestamp(),createdBy:auth.currentUser.uid,createdByName:auth.currentUser.displayName??''});
-  await batch.commit();
-  notice=`Expense ${entry.expenseNo} ${action}.`;
-  selectedEntry=null;await load();
- }catch(e){error=e instanceof Error?e.message:'Unable to update expense review.';}finally{reviewing=false;}
+  const result=await httpsCallable<ReviewPayload,{reviewed:boolean;status:string}>(functions,'reviewExpense')(payload);
+  if(!result.data.reviewed||result.data.status!==action)throw new Error('Review outcome not confirmed.');
+  pendingReviewsByExpense.delete(entry.id);retryReviewAction=null;
+  if(auth?.currentUser?.uid!==operator)return;
+  notice='Expense '+entry.expenseNo+' '+action+'.';selectedEntry=null;await load();
+ }catch(e){const code=String((e as {code?:string})?.code??'');if(/permission-denied|unauthenticated|invalid-argument|failed-precondition|already-exists|not-found/.test(code)){pendingReviewsByExpense.delete(entry.id);retryReviewAction=null;}error=e instanceof Error?e.message:'Unable to update expense review.';if(retryReviewAction)error+=' Retry unchanged to prevent duplicate history.';}finally{reviewing=false;}
 }
 
 const monthTotal=$derived(entries.filter(e=>e.expenseDate.slice(0,7)===today().slice(0,7)).reduce((s,e)=>s+e.totalAmount,0));
 const allTotal=$derived(entries.reduce((s,e)=>s+e.totalAmount,0));
-function reset(){form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''};showForm=false;editingId='';}
-function editEntry(entry:Entry){if(!canManage)return;let category=cats.find(c=>c.businessUnit===entry.businessUnit&&c.category===entry.category);if(!category){category={id:`legacy_${entry.id}`,businessUnit:(entry.businessUnit as Unit)||'general',category:entry.category,subcategories:entry.subcategory?[entry.subcategory]:[]};cats=[...cats,category];}form={date:entry.expenseDate||today(),unit:(entry.businessUnit as Unit)||'general',categoryId:category.id,subcategory:entry.subcategory||'',exhibitionId:entry.exhibitionId||'',description:entry.description||'',amount:String(entry.totalAmount??''),supplierInvoiceNo:entry.supplierInvoiceNo||'',paymentReference:entry.paymentReference||''};editingId=entry.id;showForm=true;error='';notice='';}
-async function deleteEntry(entry:Entry){if(!canManage||!db||!auth?.currentUser)return;const confirmed=window.confirm(`Delete ${entry.expenseNo} — ${entry.description} (${money(entry.totalAmount)})? This cannot be undone.`);if(!confirmed)return;error='';notice='';try{await deleteDoc(doc(db,'expenses',entry.id));entries=entries.filter(x=>x.id!==entry.id);notice=`Expense ${entry.expenseNo} deleted.`;}catch(e){error=e instanceof Error?e.message:'Unable to delete expense.';}}
+function reset(){if(pendingExpenseSave)return;editExpected=null;form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''};showForm=false;editingId='';}
+function editEntry(entry:Entry){if(!canManage||saving||pendingExpenseSave||pendingReviewsByExpense.has(entry.id))return;if(!entry.version){error='Refresh the expense; a reviewed record version is required.';return;}editExpected={expenseNo:entry.expenseNo,version:entry.version};let category=cats.find(c=>c.businessUnit===entry.businessUnit&&c.category===entry.category);if(!category){category={id:`legacy_${entry.id}`,businessUnit:(entry.businessUnit as Unit)||'general',category:entry.category,subcategories:entry.subcategory?[entry.subcategory]:[]};cats=[...cats,category];}form={date:entry.expenseDate||today(),unit:(entry.businessUnit as Unit)||'general',categoryId:category.id,subcategory:entry.subcategory||'',exhibitionId:entry.exhibitionId||'',description:entry.description||'',amount:String(entry.totalAmount??''),supplierInvoiceNo:entry.supplierInvoiceNo||'',paymentReference:entry.paymentReference||''};editingId=entry.id;showForm=true;error='';notice='';}
+async function deleteEntry(entry:Entry){if(!canManage||!db||!auth?.currentUser||saving||pendingExpenseSave||pendingReviewsByExpense.has(entry.id))return;const confirmed=window.confirm(`Delete ${entry.expenseNo} — ${entry.description} (${money(entry.totalAmount)})? This cannot be undone.`);if(!confirmed)return;error='';notice='';try{await deleteDoc(doc(db,'expenses',entry.id));entries=entries.filter(x=>x.id!==entry.id);notice=`Expense ${entry.expenseNo} deleted.`;}catch(e){error=e instanceof Error?e.message:'Unable to delete expense.';}}
 async function load(){
  loading=true;error='';
  if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account.';return;}
@@ -76,50 +88,45 @@ async function load(){
   }
   events=events.sort((a,b)=>b.startDate.localeCompare(a.startDate));
   cats=cs.docs.map(d=>({id:d.id,businessUnit:String(d.data().businessUnit??'general') as Unit,category:String(d.data().category??''),subcategories:Array.isArray(d.data().subcategories)?d.data().subcategories.map(String):[]})).filter(c=>c.category);
-  entries=es.docs.map(d=>{const v=d.data();return{id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??'')};});
+  entries=es.docs.map(d=>{const v=d.data(),stamp=v.updatedAt??v.createdAt;return{version:stamp&&Number.isSafeInteger(stamp.seconds)&&Number.isSafeInteger(stamp.nanoseconds)?{seconds:stamp.seconds,nanoseconds:stamp.nanoseconds}:null,id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??'')};});
  }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load expenses.';}finally{loading=false;}
 }
 async function save(){
+ if(saving)return;
+ if(pendingExpenseSave){await submitExpenseSave();return;}
  error='';notice='';
- if(!db||!auth?.currentUser||!authorized)return;
+ if(!functions||!auth?.currentUser||!authorized)return;
  const amount=Number(form.amount);
  if(!form.date){error='Select the expense date.';return;}
- if(!chosen){error='Select a category. Add categories in Expense Master first.';return;}
- const selectedExhibition=events.find(v=>v.id===form.exhibitionId);
- if(form.unit==='exhibition'&&!selectedExhibition){error='Select the exhibition this expense belongs to.';return;}
+ if(!chosen||chosen.businessUnit!==form.unit){error='Select a category for this business activity.';return;}
+ if(form.unit==='exhibition'&&!events.some(v=>v.id===form.exhibitionId)){error='Select the exhibition this expense belongs to.';return;}
  if(!form.description.trim()){error='Enter an expense description.';return;}
  if(!Number.isFinite(amount)||amount<=0){error='Enter an amount greater than zero.';return;}
  if(form.subcategory&&!chosen.subcategories.includes(form.subcategory)){error='Select a valid subcategory.';return;}
- saving=true;
- try{
-  if(editingId){
-   const current=entries.find(x=>x.id===editingId);if(!current)throw new Error('This expense could not be found. Refresh and try again.');
-   const existing=await getDoc(doc(db,'expenses',editingId));if(!existing.exists())throw new Error('This expense no longer exists. Refresh the register.');
-   const old=existing.data();const paid=String(old.paymentStatus??'paid')==='paid';const paidAmount=Number(old.paidAmount??(paid?old.totalAmount:0));if(amount<paidAmount)throw new Error('Amount cannot be lower than the amount already paid.');
-   await updateDoc(doc(db,'expenses',editingId),{expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,taxableAmount:amount,totalAmount:amount,paidAmount:paidAmount,outstandingAmount:Math.max(0,amount-paidAmount),supplierInvoiceNo:form.supplierInvoiceNo.trim(),paymentReference:form.paymentReference.trim(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
-   notice=`Expense ${current.expenseNo} updated.`;
-  }else{
-   const userId=auth.currentUser.uid;
-   const dateKey=form.date.replace(/-/g,'');
-   const sequenceRef=doc(db,'expenseSequences',dateKey);
-   const expenseRef=doc(collection(db,'expenses'));
-   const expenseNo=await runTransaction(db,async tx=>{
-    const sequenceSnap=await tx.get(sequenceRef);
-    const nextSequence=Number(sequenceSnap.exists()?sequenceSnap.data().lastSequence??0:0)+1;
-    const formattedNo=`EXP-${dateKey}-${String(nextSequence).padStart(4,'0')}`;
-    tx.set(sequenceRef,{lastSequence:nextSequence,updatedAt:serverTimestamp(),updatedBy:userId},{merge:true});
-    tx.set(expenseRef,{expenseNo:formattedNo,expenseDate:form.date,businessUnit:form.unit,exhibitionId:form.unit==='exhibition'?selectedExhibition!.id:'',exhibitionName:form.unit==='exhibition'?selectedExhibition!.eventName:'',category:chosen.category,categoryId:chosen.id,subcategory:form.subcategory,allocationType:form.unit==='general'?'shared':'direct',description:form.description.trim(),amountEntered:amount,amountIncludesGst:true,taxableAmount:amount,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:amount,paymentMode:'UPI',paymentReference:form.paymentReference.trim(),vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:form.supplierInvoiceNo.trim(),attachmentUrl:'',attachments:[],paymentStatus:'paid',paidAmount:amount,outstandingAmount:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:'paid',createdAt:serverTimestamp(),createdBy:userId});
-    return formattedNo;
-   });
-   notice=`Expense ${expenseNo} recorded.`;
-  }
-  reset();await load();
- }catch(e){error=e instanceof Error?e.message:'Unable to save expense.';}finally{saving=false;}
+ if(editingId&&(!canManage||!editExpected||pendingReviewsByExpense.has(editingId))){error='Refresh and review the expense before changing it.';return;}
+ pendingExpenseSave={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),mode:editingId?'edit':'create',expenseId:editingId,expected:editExpected?$state.snapshot(editExpected):null,form:{date:form.date,unit:form.unit,categoryId:chosen.id,subcategory:form.subcategory,exhibitionId:form.unit==='exhibition'?form.exhibitionId:'',description:form.description.trim(),amount,supplierInvoiceNo:form.supplierInvoiceNo.trim(),paymentReference:form.paymentReference.trim()}}};
+ await submitExpenseSave();
 }
+async function submitExpenseSave(){
+ if(!functions||!auth?.currentUser||!pendingExpenseSave||saving)return;
+ if(auth.currentUser.uid!==pendingExpenseSave.uid){error='Sign in with the account that reviewed this expense.';return;}
+ saving=true;error='';notice='';
+ try{
+  const mode=pendingExpenseSave.payload.mode;
+  const r=(await httpsCallable<ExpensePayload,{id:string;expenseNo:string}>(functions,'saveExpenseEntry')($state.snapshot(pendingExpenseSave.payload))).data;
+  if(!r?.id||!r.expenseNo)throw new Error('Expense confirmation unavailable.');
+  pendingExpenseSave=null;reset();await load();notice=`Expense ${r.expenseNo} ${mode==='edit'?'updated':'recorded'}.`;
+ }catch(e){
+  const code=(e as {code?:string})?.code;
+  if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){pendingExpenseSave=null;error=e instanceof Error?e.message:'Expense not saved. Refresh and review.';}
+  else error='Expense outcome not confirmed. Retry the exact unchanged expense request.';
+ }finally{saving=false;}
+}
+
 if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 <svelte:head><title>Expenses · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Expenses</h1><p class="muted">Quick expense recording. Categories are maintained separately in Expense Master.</p></div><button class="primary" onclick={()=>{error='';notice='';showForm=true;}}>＋ Record expense</button></div>
+<div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Expenses</h1><p class="muted">Quick expense recording. Categories are maintained separately in Expense Master.</p></div><button class="primary" onclick={()=>{error='';notice='';showForm=true;}} disabled={saving||!!pendingExpenseSave}>＋ Record expense</button></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading expenses…</div>{:else if !authorized}<div class="panel empty">Expense access unavailable.</div>{:else}
 <div class="stats"><div class="stat"><span>Pending review</span><strong>{pendingReviews.length} · {money(pendingReviewTotal)}</strong></div><div class="stat"><span>This month</span><strong>{money(monthTotal)}</strong></div><div class="stat"><span>Total recorded</span><strong>{money(allTotal)}</strong></div><div class="stat"><span>Entries</span><strong>{entries.length}</strong></div></div>
@@ -128,9 +135,9 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
   <div class="expense-form-header">
     <div class="expense-form-icon" aria-hidden="true">₹</div>
     <div class="expense-form-heading"><p class="expense-step">EXPENSE ENTRY</p><h2>{editingId?'Edit expense':'Record an expense'}</h2><p>{editingId?'Review and update the existing record.':'Add the expense details to your finance register.'}</p></div>
-    <button type="button" class="expense-close" onclick={reset} aria-label="Close expense form">×</button>
+    <button type="button" class="expense-close" onclick={reset} disabled={saving||!!pendingExpenseSave} aria-label="Close expense form">×</button>
   </div>
-  <div class="expense-form-body">
+  <div class="expense-form-body" inert={saving||!!pendingExpenseSave}>
     <div class="expense-section-title"><span class="expense-section-number">01</span><div><h3>Expense details</h3><p>When and where the cost was incurred</p></div></div>
     <div class="form-grid">
       <label>Date <span class="required">*</span><input type="date" bind:value={form.date}/></label>
@@ -149,11 +156,11 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
     </div>
     <p class="expense-form-hint">Required fields are marked *. The expense will be saved using the existing accounting workflow.</p>
   </div>
-  <div class="expense-form-footer"><button type="button" class="secondary" onclick={reset}>Cancel</button><button type="button" class="primary" onclick={save} disabled={saving}>{saving?'Saving…':editingId?'Update expense':'Save expense'}</button></div>
+  <div class="expense-form-footer"><button type="button" class="secondary" onclick={reset} disabled={saving||!!pendingExpenseSave}>Cancel</button><button type="button" class="primary" onclick={save} disabled={saving}>{saving?'Saving…':pendingExpenseSave?'Retry same expense':editingId?'Update expense':'Save expense'}</button></div>
 </section>
 {/if}
 <section class="panel register"><div class="panel-title"><div><h2>Expense register</h2><p>Recent expense entries.</p></div><span class="muted">{filtered.length} of {entries.length} records</span></div><div class="expense-register-filters"><label class="expense-search-label">Search<input class="search" bind:value={search} placeholder="Expense no., category, description…"/></label><label>From date<input type="date" bind:value={dateFrom}/></label><label>To date<input type="date" bind:value={dateTo}/></label><label>Business activity<select bind:value={filterUnit}><option value="">All activities</option>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label><label>Category<select bind:value={filterCategory}><option value="">All categories</option>{#each registerCategories as category}<option value={category}>{category}</option>{/each}</select></label><label>Exhibition<select bind:value={filterExhibition}><option value="">All exhibitions</option>{#each registerExhibitions as event}<option value={event.id}>{event.name}</option>{/each}</select></label>{#if activeFilters}<button type="button" class="clear-filters" onclick={clearRegisterFilters}>Clear filters ×</button>{/if}</div>
-<div class="table-wrap"><table><thead><tr><th>Date</th><th>Activity</th><th>Exhibition</th><th>Category</th><th>Subcategory</th><th>Description</th><th class="right">Amount</th><th>Actions</th></tr></thead><tbody>{#each filtered as e (e.id)}<tr><td>{e.expenseDate}</td><td>{units.find(u=>u.value===e.businessUnit)?.label??e.businessUnit}</td><td>{e.exhibitionName||'—'}</td><td>{e.category}</td><td>{e.subcategory||'—'}</td><td>{e.description}<small>{e.expenseNo}</small></td><td class="right amount">{money(e.totalAmount)}</td><td class="row-actions"><button class="view-button" onclick={()=>void openExpenseDetail(e)}>View</button>{#if canManage}<button class="edit-button" onclick={()=>editEntry(e)}>Edit</button><button class="delete-button" onclick={()=>void deleteEntry(e)}>Delete</button>{/if}</td></tr>{:else}<tr><td colspan={8} class="empty">No expense records found.</td></tr>{/each}</tbody></table></div></section>
+<div class="table-wrap"><table><thead><tr><th>Date</th><th>Activity</th><th>Exhibition</th><th>Category</th><th>Subcategory</th><th>Description</th><th class="right">Amount</th><th>Actions</th></tr></thead><tbody>{#each filtered as e (e.id)}<tr><td>{e.expenseDate}</td><td>{units.find(u=>u.value===e.businessUnit)?.label??e.businessUnit}</td><td>{e.exhibitionName||'—'}</td><td>{e.category}</td><td>{e.subcategory||'—'}</td><td>{e.description}<small>{e.expenseNo}</small></td><td class="right amount">{money(e.totalAmount)}</td><td class="row-actions"><button class="view-button" onclick={()=>void openExpenseDetail(e)}>View</button>{#if canManage}<button class="edit-button" onclick={()=>editEntry(e)} disabled={saving||!!pendingExpenseSave}>Edit</button><button class="delete-button" onclick={()=>void deleteEntry(e)} disabled={saving||!!pendingExpenseSave}>Delete</button>{/if}</td></tr>{:else}<tr><td colspan={8} class="empty">No expense records found.</td></tr>{/each}</tbody></table></div></section>
 {/if}
 
 {#if selectedEntry}
@@ -179,8 +186,8 @@ if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Fir
    <section class="expense-review-panel">
     <div class="review-panel-heading"><div><h3>Review & approval</h3><p>Approval is available only when supporting proof is recorded.</p></div><span class="review-proof">{[detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim())?'Proof available':'Proof required'}</span></div>
     {#if ['pending_review','awaiting_document','legacy_unreviewed'].includes(detail.reviewStatus)}
-     <label class="review-note-label">Review note / rejection reason<textarea bind:value={reviewNote} rows="2" maxlength="500" placeholder="Required when rejecting this expense"></textarea></label>
-     <div class="review-actions"><button type="button" class="secondary reject-action" onclick={()=>void reviewExpense('rejected')} disabled={reviewing||reviewNote.trim().length<5}>{reviewing?'Saving…':'Reject expense'}</button><button type="button" class="primary approve-action" onclick={()=>void reviewExpense('approved')} disabled={reviewing||![detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim())}>{reviewing?'Saving…':'Approve expense'}</button></div>
+     <label class="review-note-label">Review note / rejection reason<textarea bind:value={reviewNote} disabled={reviewing||!!retryReviewAction} rows="2" maxlength="500" placeholder="Required when rejecting this expense"></textarea></label>
+     <div class="review-actions"><button type="button" class="secondary reject-action" onclick={()=>void reviewExpense('rejected')} disabled={reviewing||reviewNote.trim().length<5||(!!retryReviewAction&&retryReviewAction!=='rejected')}>{reviewing?'Saving…':retryReviewAction==='rejected'?'Retry rejection':'Reject expense'}</button><button type="button" class="primary approve-action" onclick={()=>void reviewExpense('approved')} disabled={reviewing||(!!retryReviewAction&&retryReviewAction!=='approved')||(!retryReviewAction&&![detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim()))}>{reviewing?'Saving…':retryReviewAction==='approved'?'Retry approval':'Approve expense'}</button></div>
     {:else}<p class="review-complete">This expense has already been reviewed.</p>{/if}
     <div class="review-history"><h4>Review history</h4>{#each reviewHistory as item (item.id)}<div class="review-history-item"><div><strong>{item.action}</strong><span>{item.createdByName||'Authorised reviewer'}</span></div><small>{item.reason}</small></div>{:else}<p>No review history yet.</p>{/each}</div>
    </section>
