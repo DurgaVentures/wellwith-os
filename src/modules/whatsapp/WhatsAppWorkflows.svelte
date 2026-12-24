@@ -62,7 +62,7 @@
       const result=await check({action:'reviewIdentity',runId:id});
       if(runtimeMounted && runtime?.canReviewIdentity)review=result.data;
     }catch{
-      reviewError='Could not verify this run. Refresh the dashboard and check owner access.';
+      reviewError='Could not verify this run. Refresh the dashboard and check owner or super administrator access.';
     }finally{inspecting='';}
   }
   function runLabel(result:string){

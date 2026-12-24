@@ -49,7 +49,7 @@ For UI acceptance mount AppShell with mocked Firebase and no external network. U
 
 An active automation can block a particular event. The recent activity counters cover up to 20 events, not distinct senders. An identity review is neither a successful lead match nor proof that two people are duplicates. It is separate from numbering, configuration and unsupported-mobile errors.
 
-Only an active owner can request Review details on a blocked run. Super administrators retain existing workflow controls but receive no new identity details. The browser supplies only the existing run ID. The read-only action checks the run digest, stored conversation and inbound message, then uses the same matching queries as ingestion. No owner-supplied mobile lookup is supported. Responses include a short conversation fingerprint for correlation and up to three current LD references, never a full number, name, message, customer ID or provider ID. Candidate numbers can be absent for legacy records.
+Only active owners and super administrators can request Review details on a blocked run, matching existing workflow access. The browser supplies only the existing run ID. The read-only action checks the run digest, stored conversation and inbound message, then uses the same matching queries as ingestion. No owner-supplied mobile lookup is supported. Responses include a short conversation fingerprint for correlation and up to three current LD references, never a full number, name, message, customer ID or provider ID. Candidate numbers can be absent for legacy records.
 
 Future review runs retain a reason code. Older events have no precise recorded cause. The on-demand check describes current records only and may differ after later edits. It makes no repair, replay, merge, creation or messaging attempt.
 
@@ -58,3 +58,9 @@ Future review runs retain a reason code. Older events have no precise recorded c
 - Multiple customers, multiple customer-linked leads or mismatched linked mobile — check Customers and CRM ownership through existing authorized screens. Require independent verification before any separately authorized correction.
 
 Before rollout, review the captureWhatsAppCrmLead trigger and manageWhatsAppCrmLeadWorkflow callable together. An older callable will not expose the new control. A newer callable cannot reconstruct a historical cause the old trigger never recorded. No production workflow was enabled, disabled or tested.
+
+For synthetic HTTP verification use project demo-wa-review with Auth on 127.0.0.1:19494, Firestore on 127.0.0.1:18494 and the callable on 127.0.0.1:15494. From functions after building, run
+
+    GCLOUD_PROJECT=demo-wa-review FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:19494 FIRESTORE_EMULATOR_HOST=127.0.0.1:18494 node --test test/whatsappIdentity.transport.mjs
+
+If the Functions emulator cannot create its worker socket, stop it and set WA_LOCAL_HTTP=1 to mount the same callable HTTP wrapper on loopback with the Auth and Firestore emulators.

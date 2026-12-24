@@ -11,7 +11,7 @@ const roles=new Set(['owner','super_admin']);
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(v);
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
-const activeOwner=(p:FirebaseFirestore.DocumentData|undefined)=>p?.status==='active'&&roles.has(String(p.role));
+const activeOwner=(p:FirebaseFirestore.DocumentData|undefined)=>p?.status==='active'&&typeof p.role==='string'&&roles.has(p.role);
 const validRecipe=(d:FirebaseFirestore.DocumentData|undefined)=>d?.status==='draft'&&d?.definition?.trigger?.kind==='message_received'&&d.definition.trigger.match===''&&d.definition.trigger.template===''&&d.definition.requireConsent===false&&Array.isArray(d.definition.steps)&&d.definition.steps.length===1&&d.definition.steps[0]?.kind==='create_crm_lead'&&d.definition.steps[0]?.value==='default'&&d.definition.steps[0]?.language==='';
 function norm(value:unknown):string{
  if(typeof value!=='string')return '';
@@ -77,7 +77,7 @@ const digestId=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.te
 async function reviewIdentity(db:Firestore,uid:string,runId:string){
  return db.runTransaction(async tx=>{
   const actor=(await tx.get(db.doc('users/'+uid))).data();
-  if(actor?.role!=='owner'||actor.status!=='active')throw new HttpsError('permission-denied','Only active owners can inspect identity conflicts.');
+  if(!activeOwner(actor))throw new HttpsError('permission-denied','Only active owners or super administrators can inspect identity conflicts.');
   const record=(await tx.get(db.collection(runs).doc(runId))).data();
   if(record?.result!=='identity_review_required'||!digestId(record.conversationId)||!digestId(record.messageId)||
      hash(record.conversationId+':'+record.messageId)!==runId)throw new HttpsError('not-found','Review unavailable.');
@@ -109,7 +109,7 @@ export const manageWhatsAppCrmLeadWorkflow=onCall({cors:callableCors,region:'asi
  }
  if(input.action==='status'){
   const [state,recent]=await Promise.all([ref.get(),db.collection(runs).orderBy('createdAt','desc').limit(20).get()]);
-  return {...publicState(state.data()),canReviewIdentity:actor?.role==='owner',recent:recent.docs.map(s=>({id:s.id,result:String(s.data().result??''),leadNo:String(s.data().leadNo??''),createdAt:s.data().createdAt?.toDate?.()?.toISOString?.()??''}))};
+  return {...publicState(state.data()),canReviewIdentity:activeOwner(actor),recent:recent.docs.map(s=>({id:s.id,result:String(s.data().result??''),leadNo:String(s.data().leadNo??''),createdAt:s.data().createdAt?.toDate?.()?.toISOString?.()??''}))};
  }
  const enabling=input.action==='enable';
  if((!enabling&&input.action!=='disable')||Object.keys(input).some(k=>!['action','draftId','draftRevision','expectedVersion','requestId'].includes(k))||!uuid(input.requestId)||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<0||(enabling&&(!uuid(input.draftId)||!Number.isSafeInteger(input.draftRevision)||input.draftRevision<1)))throw new HttpsError('invalid-argument','Invalid activation request.');

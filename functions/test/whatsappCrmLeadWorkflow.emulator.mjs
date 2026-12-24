@@ -66,7 +66,10 @@ test('outbound, reaction, pre-activation or another phone ignored; no default me
  const result=await processLead(await incoming('9000000009'));assert.equal(result.result,'created_unassigned');assert.equal(result.leadNo,'LD-000002');
  const l=(await db.collection('leads').where('mobile','==','9000000009').get()).docs[0].data();assert.equal(l.assignedToUid,'');
 });
-test('owner-only identity recheck reproduces seven conflicts without side effects or private details',async()=>{
+test('owner and super administrator identity recheck reproduces seven conflicts without side effects or private details',async()=>{
+ await db.doc('users/inactiveAdmin').set({role:'super_admin',status:'inactive'});
+ await db.doc('users/manager').set({role:'manager',status:'active'});
+ await db.doc('users/badRole').set({role:['owner'],status:'active'});
  const cases=['invalid_link','missing_lead','link_mismatch','multiple_leads','multiple_customers','customer_leads','customer_mismatch'];
  for(const [index,reason] of cases.entries()){
   const mobile='900000003'+index, event=await incoming(mobile);
@@ -88,6 +91,7 @@ test('owner-only identity recheck reproduces seven conflicts without side effect
   const snapshot=await ref.get();
   assert.equal(snapshot.get('reviewReason'),reason);
   const result=await run('owner',request);
+  assert.deepEqual(await run('admin',request),result);
   assert.equal(result.current,reason);
   assert.equal(result.recorded,reason);
   assert.equal(result.conversation,event.conversationId.slice(0,12));
@@ -98,7 +102,7 @@ test('owner-only identity recheck reproduces seven conflicts without side effect
   assert.equal((await ref.get()).updateTime.isEqual(snapshot.updateTime),true);
   assert.equal((await db.doc('invoiceSequences/crm_leads_permanent').get()).get('lastNumber'),2);
   if(index===0){
-   for(const uid of ['admin','caller','inactive',null])await assert.rejects(run(uid,request),{code:uid?'permission-denied':'unauthenticated'});
+   for(const uid of ['caller','inactive','inactiveAdmin','manager','badRole',null])await assert.rejects(run(uid,request),{code:uid?'permission-denied':'unauthenticated'});
    await assert.rejects(run('owner',{...request,mobile}),{code:'invalid-argument'});
    await assert.rejects(run('owner',{action:'reviewIdentity',runId:hash('missing')}),{code:'not-found'});
    // Simulate an older generic run and subsequently changed synthetic data.
@@ -113,7 +117,7 @@ test('owner-only identity recheck reproduces seven conflicts without side effect
  }
  const status=await run('owner',{action:'status'});
  assert.equal(status.canReviewIdentity,true);
- assert.equal((await run('admin',{action:'status'})).canReviewIdentity,false);
+ assert.equal((await run('admin',{action:'status'})).canReviewIdentity,true);
  assert.doesNotMatch(JSON.stringify(status),/private|candidates|reviewReason|conversationId/);
 });
 test('sequence lock and disable fail closed; old activation retry does not reenable',async()=>{
