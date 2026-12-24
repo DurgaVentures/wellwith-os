@@ -6,16 +6,19 @@ import {getFirestore,FieldValue} from 'firebase-admin/firestore';
 
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18494');
 assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:19494');
-const db=getFirestore(initializeApp({projectId:'demo-wa-review'}));
+assert.equal(process.env.GCLOUD_PROJECT,'demo-wa-review');
+// Use the registered callable, without starting any Firestore background triggers.
+const registered=process.env.WA_LOCAL_HTTP==='1' ? await import('../lib/index.js') : null;
+const db=registered ? getFirestore() : getFirestore(initializeApp({projectId:'demo-wa-review'}));
 after(()=>db.terminate());
 const hash=value=>createHash('sha256').update(value).digest('hex');
 
 test('authenticated HTTP review checks current roles, preserves history and redacts identities',async t=>{
  // Some containers block the Functions emulator worker socket. Still exercise
  // the real Firebase callable HTTP wrapper, including ID-token verification.
- if(process.env.WA_LOCAL_HTTP==='1'){
+ if(registered){
   const {default:express}=await import('express');
-  const {manageWhatsAppCrmLeadWorkflow}=await import('../lib/whatsapp/crmLeadWorkflow.js');
+  const {manageWhatsAppCrmLeadWorkflow}=registered;
   const api=express();
   api.use(express.json());
   api.post('/demo-wa-review/asia-south1/manageWhatsAppCrmLeadWorkflow',manageWhatsAppCrmLeadWorkflow);
