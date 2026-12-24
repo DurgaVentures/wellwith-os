@@ -69,6 +69,9 @@
   let showStockCount = $state(false);
   let stockCountRows = $state<{batchId:string;productId:string;productName:string;sku:string;batchNo:string;expectedQty:number;countedQty:string}[]>([]);
   let stockCountSessionId = $state('');
+  let stockCountUpdatedAt=$state<number|null>(null);
+  let stockCountLastSaveRequestId=$state('');
+  let stockCountDate=$state(new Date().toISOString().slice(0,10));
   let stockCountSessionStatus = $state('');
   let stockCountRemarks = $state('');
   let stockCountSaving = $state(false);
@@ -284,6 +287,7 @@
       isDispatch = profile.data().role === 'dispatch';
       currentRole = String(profile.data().role ?? '');
       authorized = true;
+      restorePendingCount(auth.currentUser.uid);
       if (['super_admin','owner','manager'].includes(currentRole)) {
         const countSnap = await getDocs(query(collection(db!, 'inventoryCounts'), where('status', '==', 'submitted')));
         pendingStockCounts = countSnap.docs.map(d => ({id:d.id,countDate:String(d.data().countDate??''),createdBy:String(d.data().createdBy??''),remarks:String(d.data().remarks??''),lines:Array.isArray(d.data().lines)?d.data().lines:[]}));
@@ -660,6 +664,8 @@
 
 
   function startPhysicalCount() {
+    if(pendingCountAction||stockCountSaving||countRecoveryUnavailable)return;
+    stockCountUpdatedAt=null;stockCountLastSaveRequestId='';stockCountDate=today;
     error=''; notice=''; stockCountSessionId=''; stockCountSessionStatus='draft'; stockCountRemarks='';
     stockCountRows=batches.filter(b=>b.remainingQty>0).map(b=>({batchId:b.id,productId:b.productId,productName:b.productName,sku:b.sku,batchNo:b.batchNo,expectedQty:b.remainingQty,countedQty:''}));
     setInventoryPanel('count');
@@ -667,75 +673,84 @@
     if(!stockCountRows.length) error='There are no positive-quantity batches to count.';
   }
 
-  async function saveStockCount(submitForReview:boolean) {
-    if(!db||!auth?.currentUser||!authorized||stockCountSaving)return;
+  type CountRequest={uid:string;name:'saveInventoryCount'|'approveInventoryCount';payload:Record<string,unknown>;status:'draft'|'submitted'|'approved'};
+  let pendingCountAction=$state<CountRequest|null>(null);
+  let countRecoveryUnavailable=$state(false);
+  let priorCountUnknown=$state(false);
+  const countKey=(uid:string)=>'wellwith:stock-count-action:'+uid;
+  function restorePendingCount(uid:string){
+    if(pendingCountAction?.uid===uid)return;
+    pendingCountAction=null;
+    try{
+      const raw=sessionStorage.getItem(countKey(uid));if(!raw){countRecoveryUnavailable=false;return;}
+      const p=JSON.parse(raw) as CountRequest;
+      if(p.uid!==uid||!p.payload||!['saveInventoryCount','approveInventoryCount'].includes(p.name)||!['draft','submitted','approved'].includes(p.status))throw Error('Invalid recovery state');
+      pendingCountAction=p;priorCountUnknown=true;countRecoveryUnavailable=false;
+    }catch{countRecoveryUnavailable=true;error='Count recovery unavailable. New count actions are blocked until storage is restored.';}
+  }
+  function retainCountAction(p:CountRequest){
+    try{
+      if(sessionStorage.getItem(countKey(p.uid))!==null){restorePendingCount(p.uid);error='Resolve the previous count request first.';return false;}
+      sessionStorage.setItem(countKey(p.uid),JSON.stringify(p));pendingCountAction=p;priorCountUnknown=false;return true;
+    }catch{countRecoveryUnavailable=true;error='Unable to retain safe retry data. Count was not sent.';return false;}
+  }
+  function clearCountAction(uid:string){sessionStorage.removeItem(countKey(uid));pendingCountAction=null;priorCountUnknown=false;}
+
+  async function saveStockCount(submitForReview:boolean){
+    if(stockCountSaving||pendingCountAction||countRecoveryUnavailable||!functions||!auth?.currentUser||!canReconcileRto)return;
     if(!stockCountRows.length){error='No stock lines are available for this count.';return;}
     const incomplete=stockCountRows.filter(r=>r.countedQty.trim()==='');
     if(incomplete.length){error=`Enter counted quantity for all ${incomplete.length} remaining batch line(s).`;return;}
-    if(stockCountRows.some(r=>!Number.isInteger(Number(r.countedQty))||Number(r.countedQty)<0)){error='Counted quantities must be whole numbers and cannot be negative.';return;}
+    if(stockCountRows.some(r=>!Number.isSafeInteger(Number(r.countedQty))||Number(r.countedQty)<0)){error='Counted quantities must be whole numbers and cannot be negative.';return;}
     if(submitForReview&&!stockCountRemarks.trim()){error='Add count remarks before submitting for review.';return;}
-    stockCountSaving=true;error='';notice='';
-    try{
-      const payload={status:submitForReview?'submitted':'draft',countDate:today,lines:stockCountRows.map(r=>({...r,countedQty:Number(r.countedQty),variance:Number(r.countedQty)-r.expectedQty})),remarks:stockCountRemarks.trim(),updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid};
-      if(stockCountSessionId) await updateDoc(doc(db!,'inventoryCounts',stockCountSessionId),payload);
-      else {const ref=await addDoc(collection(db!,'inventoryCounts'),{...payload,createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});stockCountSessionId=ref.id;}
-      stockCountSessionStatus=payload.status;
-      notice=submitForReview?'Physical count submitted for manager approval. No stock has changed.':'Physical count draft saved. No stock has changed.';
-    }catch(e){error=e instanceof Error?e.message:'Unable to save physical count.';}
-    finally{stockCountSaving=false;}
+    const status=submitForReview?'submitted':'draft',requestId=crypto.randomUUID();
+    const payload:Record<string,unknown>={status,requestId,countDate:stockCountDate,lines:stockCountRows.map(r=>({batchId:r.batchId,expectedQty:r.expectedQty,countedQty:Number(r.countedQty)})),remarks:stockCountRemarks.trim()};
+    if(stockCountSessionId){if(stockCountUpdatedAt===null||!stockCountLastSaveRequestId){error='Draft version unavailable. Refresh and review the count.';return;}payload.countId=stockCountSessionId;payload.expectedUpdatedAt=stockCountUpdatedAt;payload.expectedLastSaveRequestId=stockCountLastSaveRequestId;}
+    if(retainCountAction({uid:auth.currentUser.uid,name:'saveInventoryCount',payload,status}))await submitCountAction();
   }
-
   function reviewPendingStockCount(session:{id:string;countDate:string;createdBy:string;remarks:string;lines:any[]}) {
+    if(stockCountSaving||pendingCountAction)return;
+    stockCountUpdatedAt=null;stockCountLastSaveRequestId='';stockCountDate=session.countDate;
     stockCountSessionId=session.id;stockCountSessionStatus='submitted';stockCountRemarks=session.remarks;stockCountRows=session.lines.map(l=>({batchId:String(l.batchId),productId:String(l.productId),productName:String(l.productName),sku:String(l.sku),batchNo:String(l.batchNo),expectedQty:Number(l.expectedQty),countedQty:String(l.countedQty)}));showStockCount=true;error='';notice='';
   }
 
   async function approveStockCount(){
-    if(!db||!auth?.currentUser||!canApproveStockCount||!stockCountSessionId||stockCountSessionStatus!=='submitted'||stockCountSaving)return;
+    if(stockCountSaving||pendingCountAction||countRecoveryUnavailable||!functions||!auth?.currentUser||!canApproveStockCount||!stockCountSessionId||stockCountSessionStatus!=='submitted')return;
+    if(retainCountAction({uid:auth.currentUser.uid,name:'approveInventoryCount',payload:{countId:stockCountSessionId},status:'approved'}))await submitCountAction();
+  }
+  async function submitCountAction(){
+    if(stockCountSaving||!pendingCountAction)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingCountAction.uid||!authorized){error='Sign in using the account that started this count.';return;}
+    const p=$state.snapshot(pendingCountAction) as CountRequest,hadUnknown=priorCountUnknown;
     stockCountSaving=true;error='';notice='';
     try{
-      const countRef=doc(db!,'inventoryCounts',stockCountSessionId);
-      const movementRefs=stockCountRows.map(()=>doc(collection(db!,'inventoryMovements')));
-      const batchRefs=stockCountRows.map(r=>doc(db!,'inventoryBatches',r.batchId));
-      const posRefs=stockCountRows.map(r=>doc(db!,'posStockBatches',r.batchId));
-      await runTransaction(db!,async tx=>{
-        const countSnap=await tx.get(countRef);
-        if(!countSnap.exists()||countSnap.data().status!=='submitted')throw new Error('Count session is no longer awaiting approval. Refresh and review again.');
-        const snapshots=[];
-        for(let i=0;i<batchRefs.length;i++){const b=await tx.get(batchRefs[i]);const p=await tx.get(posRefs[i]);snapshots.push({b,p});}
-        const savedLines=Array.isArray(countSnap.data().lines)?countSnap.data().lines:[];
-        if(savedLines.length!==stockCountRows.length)throw new Error('Count lines changed. Reload the session before approval.');
-        const seenBatchIds=new Set<string>();
-        for(let i=0;i<savedLines.length;i++){
-          const line=savedLines[i],{b,p}=snapshots[i];
-          const batchId=String(line.batchId??'');
-          if(!batchId||seenBatchIds.has(batchId))throw new Error('This count contains a missing or duplicate batch line. Recreate the count before approval.');
-          seenBatchIds.add(batchId);
-          if(batchId!==stockCountRows[i].batchId||String(line.productId??'')!==stockCountRows[i].productId)throw new Error('Count line identities changed. Reload the session before approval.');
-          if(!b.exists()||!p.exists())throw new Error(`Batch ${line.batchNo} is missing from inventory or POS stock.`);
-          const batchData=b.data(),posData=p.data();
-          if(String(batchData.productId??'')!==String(line.productId??'')||String(posData.productId??'')!==String(line.productId??''))throw new Error(`Product linkage mismatch for batch ${line.batchNo}. No stock was changed.`);
-          if(String(batchData.batchNo??'')!==String(line.batchNo??''))throw new Error(`Batch number mismatch for ${line.batchNo}. No stock was changed.`);
-          const current=Number(batchData.remainingQty??0), expected=Number(line.expectedQty), counted=Number(line.countedQty);
-          if(!Number.isInteger(expected)||expected<0||current!==expected)throw new Error(`Stock for batch ${line.batchNo} changed after the count began. Recount this batch before approval.`);
-          if(!Number.isInteger(counted)||counted<0)throw new Error(`Invalid counted quantity for batch ${line.batchNo}.`);
-          if(Number(line.variance)!==counted-expected)throw new Error(`Variance calculation is inconsistent for batch ${line.batchNo}. Reopen and resubmit the count.`);
-        }
-        for(let i=0;i<savedLines.length;i++){
-          const line=savedLines[i],{b}=snapshots[i],counted=Number(line.countedQty),expected=Number(line.expectedQty),variance=counted-expected;
-          if(variance===0)continue;
-          const batch=b.data()!;
-          tx.update(batchRefs[i],{remainingQty:counted,status:counted<=0?'depleted':'active',lastMovementId:movementRefs[i].id,updatedAt:serverTimestamp(),updatedBy:auth!.currentUser!.uid});
-          tx.set(posRefs[i],{productId:line.productId,productName:line.productName,sku:line.sku,batchNo:line.batchNo,expiryDate:String(batch.expiryDate??''),receivedDate:String(batch.receivedDate??''),remainingQty:counted,status:counted<=0?'depleted':'active',lastMovementId:movementRefs[i].id,updatedAt:serverTimestamp()},{merge:true});
-          tx.set(movementRefs[i],{type:'physical_count_adjustment',batchId:line.batchId,batchNo:line.batchNo,productId:line.productId,productName:line.productName,sku:line.sku,quantity:Math.abs(variance),movementDate:today,referenceNo:stockCountSessionId,sourceType:'physical_stock_count',sourceId:stockCountSessionId,sourceDocumentNo:stockCountSessionId,note:`Physical count ${variance>0?'surplus':'shortage'} · expected ${expected}, counted ${counted} · ${String(countSnap.data().remarks??'')}`,createdAt:serverTimestamp(),createdBy:auth!.currentUser!.uid});
-        }
-        tx.update(countRef,{status:'approved',approvedAt:serverTimestamp(),approvedBy:auth!.currentUser!.uid,approvedVarianceLines:savedLines.filter((l:any)=>Number(l.variance)!==0).length});
-      });
-      notice='Physical stock count approved. Variances have been posted to inventory and stock history.';showStockCount=false;pendingStockCounts=pendingStockCounts.filter(x=>x.id!==stockCountSessionId);await loadData();
-    }catch(e){error=e instanceof Error?e.message:'Unable to approve physical stock count.';}
-    finally{stockCountSaving=false;}
+      const submit=httpsCallable<Record<string,unknown>,{id:string;status:string;updatedAt?:number}>(functions,p.name);
+      const r=(await submit($state.snapshot(p.payload))).data;
+      if(!r?.id||r.status!==p.status)throw new Error('Count confirmation unavailable.');
+      if(auth?.currentUser?.uid!==p.uid)return;
+      clearCountAction(p.uid);
+      if(p.status==='approved'){
+        stockCountSessionStatus='approved';showStockCount=false;pendingStockCounts=pendingStockCounts.filter(x=>x.id!==r.id);await loadData();
+        notice='Physical stock count approved. Variances have been posted to inventory and stock history.';
+      }else{
+        stockCountSessionId=r.id;stockCountSessionStatus=p.status;stockCountUpdatedAt=r.updatedAt??null;stockCountLastSaveRequestId=String(p.payload.requestId??'');
+        stockCountDate=String(p.payload.countDate??today);stockCountRemarks=String(p.payload.remarks??'');
+        const savedLines:unknown=p.payload.lines;
+        if(Array.isArray(savedLines))stockCountRows=savedLines.map((l:any)=>{const b=batches.find(x=>x.id===l.batchId);return {batchId:String(l.batchId),productId:b?.productId??'',productName:b?.productName??'Review current batch',sku:b?.sku??'',batchNo:b?.batchNo??String(l.batchId),expectedQty:Number(l.expectedQty),countedQty:String(l.countedQty)};});
+        setInventoryPanel('count');
+
+        notice=p.status==='submitted'?'Physical count submitted for manager approval. No stock has changed.':'Physical count draft saved. No stock has changed.';
+      }
+    }catch(e){
+      if(auth?.currentUser?.uid!==p.uid)return;
+      const code=(e as {code?:string})?.code;
+      if(!hadUnknown&&['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/permission-denied','functions/unauthenticated','functions/resource-exhausted'].includes(code??'')){
+        try{clearCountAction(p.uid);error=e instanceof Error?e.message:'Count action not confirmed. Review current stock.';}catch{priorCountUnknown=true;error='Unable to clear recovery state.';}
+      }else{priorCountUnknown=true;error='Count action outcome not confirmed. Retry the same request.';}
+    }finally{stockCountSaving=false;}
   }
 
-  if (auth) observeComponentAuth(auth, () => { void loadData(); });
+  if (auth) observeComponentAuth(auth, () => { if(pendingCountAction&&pendingCountAction.uid!==auth?.currentUser?.uid)pendingCountAction=null; void loadData(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   import './Inventory.css';
 </script>
@@ -987,18 +1002,19 @@
 
 {#if showStockCount}
 <section class="panel stock-count-panel">
-  <div class="panel-title"><div><h2>Physical stock count</h2><p>Count each batch physically. Expected stock is a snapshot; no inventory changes occur until an authorized manager approves the submitted count.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close</button></div>
+  <div class="panel-title"><div><h2>Physical stock count</h2><p>Count each batch physically. Expected stock is a snapshot; no inventory changes occur until an authorized manager approves the submitted count.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')} disabled={!!pendingCountAction||stockCountSaving}>Close</button></div>
   <div class="stock-count-progress" aria-label={`Count progress ${stockCountProgress}%`}><div class="stock-count-progress-label"><strong>{stockCountedLines} of {stockCountRows.length} batches counted</strong><span>{stockCountProgress}% complete</span></div><div class="stock-count-progress-track"><span style={`width:${stockCountProgress}%`}></span></div></div>
   <div class="stock-health-summary stock-count-kpis"><div><span>Batch lines</span><strong>{stockCountRows.length}</strong></div><div><span>Counted</span><strong>{stockCountedLines}</strong></div><div><span>Still to count</span><strong>{stockCountIncompleteLines}</strong></div><div><span>Variance lines</span><strong>{stockCountRows.filter(r=>r.countedQty.trim()!==''&&Number(r.countedQty)!==r.expectedQty).length}</strong></div><div><span>Net unit variance</span><strong class:count-positive={stockCountNetVariance>0} class:count-negative={stockCountNetVariance<0}>{stockCountNetVariance>0?'+':''}{stockCountNetVariance}</strong><small>{stockCountAbsoluteVariance} total units difference</small></div></div>
   {#if stockCountIncompleteLines>0 && stockCountSessionStatus==='draft'}<p class="count-guidance">Enter a physical quantity for every batch before submitting. Blank values are not treated as zero.</p>{/if}
-  {#if stockCountRows.length}<div class="table-wrap stock-count-table-wrap"><table class="stock-count-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>System qty</th><th>Physical count</th><th>Variance</th></tr></thead><tbody>{#each stockCountRows as line,i (line.batchId)}<tr><td><strong>{line.productName}</strong><small>{line.sku}</small></td><td>{line.batchNo}</td><td>{line.expectedQty}</td><td><input aria-label={`Physical counted quantity for ${line.productName}, batch ${line.batchNo}`} type="number" min="0" step="1" inputmode="numeric" value={line.countedQty} disabled={stockCountSessionStatus==='submitted'} oninput={e=>{stockCountRows[i].countedQty=e.currentTarget.value;stockCountRows=[...stockCountRows];}} /></td><td>{line.countedQty.trim()===''?'—':Number(line.countedQty)-line.expectedQty}</td></tr>{/each}</tbody></table></div>{/if}
-  <label class="count-remarks">Count remarks *<textarea rows="3" bind:value={stockCountRemarks} disabled={stockCountSessionStatus==='submitted'} placeholder="Who counted, area/shelf, recount notes…"></textarea></label>
-  {#if stockCountSessionStatus==='draft'}<div class="actions"><button class="secondary-action" onclick={()=>saveStockCount(false)} disabled={stockCountSaving}>Save draft</button><button class="primary-action" onclick={()=>saveStockCount(true)} disabled={stockCountSaving}>Submit for approval</button></div>{:else if stockCountSessionStatus==='submitted'}<p class="hint">Submitted and locked for counting. Review variances before approval. Approval will update batch stock, POS stock and stock history together.</p>{#if canApproveStockCount}<div class="actions"><button class="primary-action" onclick={approveStockCount} disabled={stockCountSaving}>Approve & post variances</button></div>{/if}{/if}
+  {#if stockCountRows.length}<div class="table-wrap stock-count-table-wrap"><table class="stock-count-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>System qty</th><th>Physical count</th><th>Variance</th></tr></thead><tbody>{#each stockCountRows as line,i (line.batchId)}<tr><td><strong>{line.productName}</strong><small>{line.sku}</small></td><td>{line.batchNo}</td><td>{line.expectedQty}</td><td><input aria-label={`Physical counted quantity for ${line.productName}, batch ${line.batchNo}`} type="number" min="0" step="1" inputmode="numeric" value={line.countedQty} disabled={stockCountSessionStatus==='submitted'||!!pendingCountAction||stockCountSaving} oninput={e=>{stockCountRows[i].countedQty=e.currentTarget.value;stockCountRows=[...stockCountRows];}} /></td><td>{line.countedQty.trim()===''?'—':Number(line.countedQty)-line.expectedQty}</td></tr>{/each}</tbody></table></div>{/if}
+  <label class="count-remarks">Count remarks *<textarea rows="3" bind:value={stockCountRemarks} disabled={stockCountSessionStatus==='submitted'||!!pendingCountAction||stockCountSaving} placeholder="Who counted, area/shelf, recount notes…"></textarea></label>
+  {#if stockCountSessionStatus==='draft'}<div class="actions"><button class="secondary-action" onclick={()=>saveStockCount(false)} disabled={stockCountSaving||!!pendingCountAction||countRecoveryUnavailable}>Save draft</button><button class="primary-action" onclick={()=>saveStockCount(true)} disabled={stockCountSaving||!!pendingCountAction||countRecoveryUnavailable}>Submit for approval</button></div>{:else if stockCountSessionStatus==='submitted'}<p class="hint">Submitted and locked for counting. Review variances before approval. Approval will update batch stock, POS stock and stock history together.</p>{#if canApproveStockCount}<div class="actions"><button class="primary-action" onclick={approveStockCount} disabled={stockCountSaving||!!pendingCountAction||countRecoveryUnavailable}>Approve & post variances</button></div>{/if}{/if}
 </section>
 {/if}
 
 {#if error}<div class="message error-message">{error}</div>{/if}
 {#if notice}<div class="message success-message">{notice}</div>{/if}
+{#if pendingCountAction}<div class="message error-message">Count action awaiting confirmation. <button class="primary-action" onclick={submitCountAction} disabled={stockCountSaving}>Retry same count action</button></div>{/if}
 
 {#if showIssue}
   <section class="panel receive-panel">
@@ -1108,3 +1124,4 @@
 </section>{/if}
 {#if !isReadOnlyStockViewer}<section class="panel inventory-note"><strong>Stock integrity</strong><p>Inventory batches are the stock ledger; POS batches are a restricted saleable-stock projection. Reconciliation is read-only and never repairs missing or mismatched records automatically. Stock corrections must be supported by an approved source transaction.</p></section>{/if}
 </div>
+
