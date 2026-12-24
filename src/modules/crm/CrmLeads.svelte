@@ -201,6 +201,9 @@
   let reassignmentReason = $state('');
   let loadingAssignableStaff = $state(false);
   let savingReassignment = $state(false);
+  type AssignmentPayload={requestId:string;mode:'single'|'bulk';assigneeUid:string;reason:string;targets:{id:string;previousUid:string;previousName:string}[]};
+  let pendingAssignment=$state<{uid:string;payload:AssignmentPayload}|null>(null);
+  const assignmentTarget=(l:Lead)=>({id:l.id,previousUid:l.assignedToUid||'',previousName:l.assignedTo||''});
   let selectedLeadIds = $state<string[]>([]);
   let bulkAssignOpen = $state(false);
   let bulkAssignUid = $state('');
@@ -1430,37 +1433,34 @@
   }
 
   async function confirmReassignment() {
-    if (!db || !uid || !reassignLeadTarget || !selectedStaffUid || reassignmentReason.trim().length < 3) return;
-    savingReassignment = true; error = '';
-    try {
-      const selectedStaff = assignableStaff.find(staff => staff.uid === selectedStaffUid);
-      if (!selectedStaff) throw new Error('Select an active telecaller from the list.');
-      const leadRef = doc(db, 'leads', reassignLeadTarget.id);
-      const historyRef = doc(collection(leadRef, 'assignmentHistory'));
-      const batch = writeBatch(db);
-      batch.update(leadRef, {
-        assignedToUid: selectedStaff.uid,
-        assignedTo: selectedStaff.name,
-        lastAssignmentHistoryId: historyRef.id,
-        updatedAt: serverTimestamp(),
-        updatedBy: uid
-      });
-      batch.set(historyRef, {
-        previousAssignedToUid: reassignLeadTarget.assignedToUid || '',
-        previousAssignedTo: reassignLeadTarget.assignedTo || '',
-        newAssignedToUid: selectedStaff.uid,
-        newAssignedTo: selectedStaff.name,
-        reason: reassignmentReason.trim(),
-        changedBy: uid,
-        changedByName: userName,
-        changedAt: serverTimestamp()
-      });
-      await batch.commit();
-      success = `Lead ${reassignLeadTarget.leadNo} reassigned. Transfer history recorded.`;
-      reassignLeadTarget = null;
+    if(savingReassignment)return;
+    if(pendingAssignment){await submitAssignment();return;}
+    if(!functions||!uid||!isManagerView||!reassignLeadTarget||!selectedStaffUid||reassignmentReason.trim().length<3)return;
+    const staff=assignableStaff.find(s=>s.uid===selectedStaffUid);
+    if(!staff||staff.uid===reassignLeadTarget.assignedToUid){error='Select a different active telecaller.';return;}
+    pendingAssignment={uid,payload:{requestId:crypto.randomUUID(),mode:'single',assigneeUid:staff.uid,reason:reassignmentReason.trim(),targets:[assignmentTarget(reassignLeadTarget)]}};
+    await submitAssignment();
+  }
+  async function submitAssignment(){
+    if(!pendingAssignment||savingReassignment||savingBulkAssignment)return;
+    if(!functions||!uid||uid!==pendingAssignment.uid||!isManagerView){error='Sign in with the account that started the transfer.';return;}
+    const payload=$state.snapshot(pendingAssignment.payload);
+    savingReassignment=payload.mode==='single';savingBulkAssignment=payload.mode==='bulk';error='';success='';
+    try{
+      const submit=httpsCallable<AssignmentPayload,{count:number;replayed:boolean}>(functions,'manageCrmAssignments');
+      const r=(await submit(payload)).data;
+      if(r?.count!==payload.targets.length)throw new Error('Transfer confirmation unavailable.');
+      if(payload.mode==='single')reassignLeadTarget=null;
+      else{selectedLeadIds=selectedLeadIds.filter(id=>!payload.targets.some(t=>t.id===id));bulkAssignOpen=false;}
+      pendingAssignment=null;
+      success=`${r.count} lead${r.count===1?'':'s'} reassigned. Transfer history recorded.`;
       await load();
-    } catch (e) { error = firebaseErrorMessage(e, 'Unable to reassign lead.'); }
-    finally { savingReassignment = false; }
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingAssignment=null;error=firebaseErrorMessage(e,'Transfer was not applied. Refresh and review.');
+      }else error='Transfer outcome not confirmed. Retry the same unchanged transfer.';
+    }finally{savingReassignment=false;savingBulkAssignment=false;}
   }
 
   function toggleLeadSelection(leadId: string, checked: boolean) {
@@ -1521,46 +1521,17 @@
     finally { loadingAssignableStaff = false; }
   }
 
-  async function confirmBulkAssignment() {
-    if (!db || !uid || !isManagerView || !bulkAssignUid || bulkAssignReason.trim().length < 3 || !selectedLeadIds.length || savingBulkAssignment) return;
-    if (selectedLeadIds.length > 200) { error = 'Select no more than 200 leads per bulk transfer so each transfer and audit record fits safely in one Firestore batch.'; return; }
-    const staff = assignableStaff.find(s => s.uid === bulkAssignUid);
-    if (!staff) { error = 'Choose an active telecaller.'; return; }
-    const targets = leads.filter(l => selectedLeadIds.includes(l.id) && l.assignedToUid !== staff.uid);
-    if (!targets.length) { error = 'All selected leads are already assigned to this telecaller.'; return; }
-    savingBulkAssignment = true; error = ''; success = '';
-    try {
-      // Commit one lead at a time. Firestore Security Rules impose a small
-      // document-access-call budget across atomic batches; grouping many
-      // assignment-history checks into one batch can exceed that budget.
-      // Each lead + its immutable history entry remains atomic on its own.
-      const completedIds: string[] = [];
-      let failedLead = '';
-      let failureMessage = '';
-      for (const lead of targets) {
-        try {
-          const leadRef = doc(db, 'leads', lead.id);
-          const historyRef = doc(collection(leadRef, 'assignmentHistory'));
-          const batch = writeBatch(db);
-          batch.update(leadRef, { assignedToUid:staff.uid, assignedTo:staff.name, lastAssignmentHistoryId:historyRef.id, updatedAt:serverTimestamp(), updatedBy:uid });
-          batch.set(historyRef, { previousAssignedToUid:lead.assignedToUid || '', previousAssignedTo:lead.assignedTo || '', newAssignedToUid:staff.uid, newAssignedTo:staff.name, reason:`Bulk transfer: ${bulkAssignReason.trim()}`, changedBy:uid, changedByName:userName, changedAt:serverTimestamp() });
-          await batch.commit();
-          completedIds.push(lead.id);
-        } catch (e) {
-          failedLead = lead.leadNo;
-          failureMessage = firebaseErrorMessage(e, 'Firestore rejected this transfer.');
-          break;
-        }
-      }
-      selectedLeadIds = selectedLeadIds.filter(id => !completedIds.includes(id));
-      if (completedIds.length) {
-        success = `${completedIds.length} lead${completedIds.length===1?'':'s'} assigned to ${staff.name}. Individual transfer history recorded.`;
-        await load();
-      }
-      if (failedLead) error = `Stopped at ${failedLead}. ${completedIds.length} transfer(s) succeeded; remaining selections were not changed. ${failureMessage}`;
-      else bulkAssignOpen = false;
-    } catch (e) { error = firebaseErrorMessage(e, 'Bulk reassignment could not be completed.'); }
-    finally { savingBulkAssignment = false; }
+  async function confirmBulkAssignment(){
+    if(savingBulkAssignment)return;
+    if(pendingAssignment){await submitAssignment();return;}
+    if(!functions||!uid||!isManagerView||!bulkAssignUid||bulkAssignReason.trim().length<3||!selectedLeadIds.length)return;
+    if(selectedLeadIds.length>200){error='Select no more than 200 leads.';return;}
+    const staff=assignableStaff.find(s=>s.uid===bulkAssignUid);
+    if(!staff){error='Choose an active telecaller.';return;}
+    const targets=leads.filter(l=>selectedLeadIds.includes(l.id)&&l.assignedToUid!==staff.uid);
+    if(!targets.length){error='All selected leads are already assigned to this telecaller.';return;}
+    pendingAssignment={uid,payload:{requestId:crypto.randomUUID(),mode:'bulk',assigneeUid:staff.uid,reason:bulkAssignReason.trim(),targets:targets.map(assignmentTarget)}};
+    await submitAssignment();
   }
 
   function openBulkCorrection() {
@@ -2158,24 +2129,24 @@
 {/if}
 
 {#if bulkAssignOpen}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkAssignment)bulkAssignOpen=false;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkAssignment && !pendingAssignment)bulkAssignOpen=false;}}>
     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-assign-title">
-      <div class="modal-head"><div><p class="eyebrow">BULK LEAD OWNERSHIP</p><h2 id="bulk-assign-title">Assign {selectedLeadIds.length} selected leads</h2><p class="form-intro">Each lead receives its own immutable assignment-history entry. Converted and lost leads are not excluded; review the selection before confirming.</p></div><button class="icon-button" onclick={()=>bulkAssignOpen=false} aria-label="Close" disabled={savingBulkAssignment}>×</button></div>
-      <div class="form-grid"><label class="wide">Assign all selected leads to<select bind:value={bulkAssignUid}><option value="" disabled>Select an active telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email?` · ${staff.email}`:''}</option>{/each}</select></label><label class="wide">Reason for bulk transfer <em>Required</em><textarea bind:value={bulkAssignReason} rows="3" maxlength="500" placeholder="Explain why these leads are being transferred…"></textarea></label></div>
+      <div class="modal-head"><div><p class="eyebrow">BULK LEAD OWNERSHIP</p><h2 id="bulk-assign-title">Assign {selectedLeadIds.length} selected leads</h2><p class="form-intro">Each lead receives its own immutable assignment-history entry. Converted and lost leads are not excluded; review the selection before confirming.</p></div><button class="icon-button" onclick={()=>bulkAssignOpen=false} aria-label="Close" disabled={savingBulkAssignment || !!pendingAssignment}>×</button></div>
+      <div class="form-grid"><label class="wide">Assign all selected leads to<select bind:value={bulkAssignUid} disabled={!!pendingAssignment || savingBulkAssignment}><option value="" disabled>Select an active telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email?` · ${staff.email}`:''}</option>{/each}</select></label><label class="wide">Reason for bulk transfer <em>Required</em><textarea bind:value={bulkAssignReason} disabled={!!pendingAssignment || savingBulkAssignment} rows="3" maxlength="485" placeholder="Explain why these leads are being transferred…"></textarea></label></div>
       <p class="kpi-note">Maximum 200 leads per operation. Leads already owned by the selected telecaller are skipped. No lead or history is deleted.</p>
-      <div class="modal-foot"><button class="secondary" onclick={()=>bulkAssignOpen=false} disabled={savingBulkAssignment}>Cancel</button><button class="primary" onclick={confirmBulkAssignment} disabled={savingBulkAssignment || !bulkAssignUid || bulkAssignReason.trim().length<3 || selectedLeadIds.length>200}>{savingBulkAssignment?'Transferring…':'Confirm bulk assignment'}</button></div>
+      <div class="modal-foot"><button class="secondary" onclick={()=>bulkAssignOpen=false} disabled={savingBulkAssignment || !!pendingAssignment}>Cancel</button><button class="primary" onclick={confirmBulkAssignment} disabled={savingBulkAssignment || !bulkAssignUid || bulkAssignReason.trim().length<3 || selectedLeadIds.length>200}>{savingBulkAssignment?'Transferring…':pendingAssignment?'Retry same transfer':'Confirm bulk assignment'}</button></div>
     </section>
   </div>
 {/if}
 
 {#if reassignLeadTarget}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingReassignment)reassignLeadTarget=null;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingReassignment && !pendingAssignment)reassignLeadTarget=null;}}>
     <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="reassign-title">
-      <div class="modal-head"><div><p class="eyebrow">LEAD OWNERSHIP</p><h2 id="reassign-title">Reassign · {reassignLeadTarget.leadNo}</h2><p class="form-intro">Choose an active telecaller. Firebase UID is handled automatically.</p></div><button class="icon-button" onclick={()=>reassignLeadTarget=null} aria-label="Close" disabled={savingReassignment}>×</button></div>
+      <div class="modal-head"><div><p class="eyebrow">LEAD OWNERSHIP</p><h2 id="reassign-title">Reassign · {reassignLeadTarget.leadNo}</h2><p class="form-intro">Choose an active telecaller. Firebase UID is handled automatically.</p></div><button class="icon-button" onclick={()=>reassignLeadTarget=null} aria-label="Close" disabled={savingReassignment || !!pendingAssignment}>×</button></div>
       {#if loadingAssignableStaff}<div class="empty">Loading active telecallers…</div>{:else if !assignableStaff.length}<div class="empty">No active telecallers available.</div>{:else}
-        <div class="form-grid"><label class="wide">Assign to<select bind:value={selectedStaffUid}><option value="" disabled>Select a telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid} disabled={staff.uid===reassignLeadTarget.assignedToUid}>{staff.name}{staff.email?` · ${staff.email}`:''}{staff.uid===reassignLeadTarget.assignedToUid?' (Current owner)':''}</option>{/each}</select></label><label class="wide">Reason for reassignment <em>Required</em><textarea bind:value={reassignmentReason} rows="3" maxlength="500" placeholder="Explain why this lead is being transferred…"></textarea></label></div>
+        <div class="form-grid"><label class="wide">Assign to<select bind:value={selectedStaffUid} disabled={!!pendingAssignment || savingReassignment}><option value="" disabled>Select a telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid} disabled={staff.uid===reassignLeadTarget.assignedToUid}>{staff.name}{staff.email?` · ${staff.email}`:''}{staff.uid===reassignLeadTarget.assignedToUid?' (Current owner)':''}</option>{/each}</select></label><label class="wide">Reason for reassignment <em>Required</em><textarea bind:value={reassignmentReason} disabled={!!pendingAssignment || savingReassignment} rows="3" maxlength="500" placeholder="Explain why this lead is being transferred…"></textarea></label></div>
       {/if}
-      <div class="modal-foot"><span class="muted">Transfer history will be recorded.</span><button class="secondary" onclick={()=>reassignLeadTarget=null} disabled={savingReassignment}>Cancel</button><button class="primary" onclick={confirmReassignment} disabled={savingReassignment || loadingAssignableStaff || !selectedStaffUid || reassignmentReason.trim().length<3}>{savingReassignment?'Saving…':'Confirm reassignment'}</button></div>
+      <div class="modal-foot"><span class="muted">Transfer history will be recorded.</span><button class="secondary" onclick={()=>reassignLeadTarget=null} disabled={savingReassignment || !!pendingAssignment}>Cancel</button><button class="primary" onclick={confirmReassignment} disabled={savingReassignment || loadingAssignableStaff || !selectedStaffUid || reassignmentReason.trim().length<3}>{savingReassignment?'Saving…':pendingAssignment?'Retry same transfer':'Confirm reassignment'}</button></div>
     </div>
   </div>
 {/if}
