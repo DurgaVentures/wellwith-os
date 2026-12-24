@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, setDoc, runTransaction } from 'firebase/firestore';
+import { doc, setDoc, updateDoc, getDoc, runTransaction } from 'firebase/firestore';
 
 const projectId = 'wellwith-os-rules-test';
 const rulesPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../firestore.rules');
@@ -54,9 +54,9 @@ async function recordReceipt(db, receiptId, amount) {
 }
 
 describe('Customer receipt and sales payment integrity', () => {
-  it('allows a valid receipt and matching invoice balance update atomically', async () => {
+  it('denies a formerly valid direct receipt transaction after callable cutover', async () => {
     const db = testEnv.authenticatedContext('accounts_test').firestore();
-    await assertSucceeds(recordReceipt(db, 'receipt_valid', 40));
+    await assertFails(recordReceipt(db, 'receipt_valid', 40));
   });
 
   it('rejects an overpayment against the invoice total', async () => {
@@ -70,5 +70,15 @@ describe('Customer receipt and sales payment integrity', () => {
       receiptNo: 'CR-ORPHAN', customerId: 'customer_test',
       saleId: 'sale_payment_test', amount: 40, createdBy: 'accounts_test'
     }));
+  });
+
+  it('denies reusing an existing immutable receipt to alter a sale balance directly', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'customerReceipts', 'existing'), {receiptNo:'CR-EXISTING', customerId:'customer_test', saleId:'sale_payment_test', amount:40, createdBy:'accounts_test'});
+    });
+    const db = testEnv.authenticatedContext('accounts_test').firestore();
+    await assertSucceeds(getDoc(doc(db,'customerReceipts','existing')));
+    await assertFails(updateDoc(doc(db,'sales','sale_payment_test'), {paidAmount:40,balanceDue:60,netBalanceDue:60,paymentStatus:'partial',lastReceiptId:'existing',updatedBy:'accounts_test'}));
+    assert.equal((await getDoc(doc(db,'sales','sale_payment_test'))).data().paidAmount,0);
   });
 });
