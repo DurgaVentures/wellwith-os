@@ -232,3 +232,19 @@ These branches contain source-only backend and/or client review candidates, **no
 Remaining CRM direct paths include historical POS sync and exhibition conversion reconciliation, restricted quick stage transitions, and existing deletion path (never automate destructive deletion without direct authorization). Remaining critical areas include invoice editing and other POS channels, warehouse/location settings, audit/admin sequence and Auth profile management, expense creation/editing, exhibition close/stock reconciliation, category reference changes, broader HR/payroll workflows and fulfilment wallet accounting.
 
 **Release order:** approve sensitive scope individually, rebase and test, deploy functions before client switch, verify actual deployments, then separately review obsolete permission retirement. Do not claim production business acceptance from synthetic tests. No real production customer, stock or payment records or external WhatsApp messages were used in the migration validation.
+
+
+## December 24 midday verified checkpoint
+
+The owner explicitly approved the physical stock-count workflow release, not other stock or financial mutations or rules retirement. The limited draft/save/submit and management approval paths were deployed in sequence, followed by the existing inventory screen cutover. No production count, movement, payment, or inventory adjustment was performed for testing.
+
+| PR | Scope | Verified main rollout |
+|---|---|---|
+| #325 | Register `saveInventoryCount`: canonical positive batches, active inventory leadership, creator-only optimistic draft edit, exact request retry | `fe8542875b1c` Functions 51521961112 (successful create in asia-south1), Hosting 51521961106, Pages 51521961185 |
+| #331 | Register `approveInventoryCount`: management-only atomic approval; canonical batch and POS mirror, warehouse/status/expiry consistency, deterministic movements | `25dc9aa6d793` Functions 51523290961 (successful create in asia-south1), Hosting 51523290866, Pages 51523290833 |
+| #348 | Cut physical count UI over to those callables; exact same-account session retry across reload, no direct fallback | `472dec5a65f1` Hosting 51525405439, Pages 51525405475 |
+| #349 | Role-aware command centre, compact mobile navigation, grouped Settings interface; existing settings write/role logic unchanged | `da517501588b` Hosting 51526593498, Pages 51526593504 |
+
+The count workflow is live but Inventory remains **mixed**. Counts are bounded at 500 positive batch lines and 160 variance adjustments per atomic approval; larger cases fail closed and require separately reviewed partitioning. Existing direct permissions remain untouched pending a separate rules retirement review. Remaining stock-related direct writes and financial/identity/authentication changes are not implicitly approved by the count release.
+
+The audited denominator remains 34 source files: **9 callable-only (26.5%), 10 mixed (29.4%), 15 direct-only (44.1%)**. There are 44 merged PRs in the #302–349 window, including UI/docs and sequential backend/UI PRs; four earlier drafts remain held (#318 supplier master, #328 HR geofence, #329 purchase-order issue, #330 broader POS). Do not equate PR count with fully migrated module count. No new Firestore rules revision was deployed in this batch.
