@@ -1,0 +1,44 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore} from 'firebase-admin/firestore';
+assert.match(process.env.FIRESTORE_EMULATOR_HOST??'',/^(127\.0\.0\.1|localhost):\d+$/);
+const {createCrmLead}=await import('../lib/crm/createCrmLead.js');
+initializeApp({projectId:'demo-crm-create-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+for(const [uid,role,status] of [['manager','manager','active'],['caller','telecaller','active'],['other','telecaller','active'],['inactive','telecaller','inactive'],['cashier','cashier','active']])await db.doc('users/'+uid).set({role,status,displayName:'Synthetic '+uid});
+const seq=db.doc('invoiceSequences/crm_leads_permanent'), route=db.doc('businessSettings/crmAssignment');
+const form={name:'Synthetic lead',mobile:'0000000011',alternateMobile:'',email:'',address:'',city:'',state:'Karnataka',pincode:'',postOffice:'',customerType:'retail',interest:'',source:'WhatsApp',stage:'new',priority:'normal',assignedToUid:'manager',followUpDate:'',notes:'',lostReason:'',campaignId:'',customerId:'',utmSource:'',utmMedium:'',utmCampaign:'',utmContent:'',utmTerm:'',estimatedValue:0};
+const input=(extra={})=>({requestId:randomUUID(),form:{...form,...extra}});
+const run=(d,uid='manager')=>createCrmLead.run({data:d,auth:uid?{uid}:undefined});
+test('reject unauthenticated, wrong role, fake conversion, cross-owner and inactive assignee without sequence allocation',async()=>{
+ await assert.rejects(run(input(),''),{code:'unauthenticated'});
+ await assert.rejects(run(input(),'cashier'),{code:'permission-denied'});
+ await assert.rejects(run(input({stage:'converted'})),{code:'invalid-argument'});
+ await assert.rejects(run(input({assignedToUid:'other'}),'caller'),{code:'permission-denied'});
+ await assert.rejects(run(input({assignedToUid:'inactive'})),{code:'failed-precondition'});
+ assert.equal((await seq.get()).exists,false);
+});
+test('concurrent exact replay allocates one number, links canonical customer, then unique new lead',async()=>{
+ await db.doc('customers/c').set({mobileNormalized:form.mobile,mobile:form.mobile,name:'Synthetic customer'});
+ const d=input(),r=await Promise.all([run(d),run(d)]);assert.equal(r.filter(x=>!x.replayed).length,1);assert.equal(r[0].id,r[1].id);assert.equal(r[0].leadNo,'LD-000001');
+ const l=(await db.doc('leads/'+r[0].id).get()).data();assert.equal(l.customerId,'c');assert.equal(l.assignedTo,'Synthetic manager');assert.equal((await seq.get()).data().lastNumber,1);
+ await assert.rejects(run({...d,form:{...d.form,name:'Changed'}}),{code:'already-exists'});
+ await assert.rejects(run(input({mobile:'0000000022',alternateMobile:form.mobile})),{code:'already-exists'});
+ const n=await run(input({mobile:'0000000022'}));assert.equal(n.leadNo,'LD-000002');
+});
+test('sequence lock, canonical routing, assignment-scoped duplicate check, conflicting identities',async()=>{
+ await seq.update({renumbering:true});await assert.rejects(run(input({mobile:'0000000033'})),{code:'failed-precondition'});
+ await seq.update({renumbering:false});await route.set({enabled:true,defaultAssigneeUid:'caller'});
+ await assert.rejects(run(input({mobile:'0000000033'})),{code:'failed-precondition'});
+ const d=input({mobile:form.mobile,assignedToUid:'caller'});const r=await run(d,'caller');assert.equal(r.leadNo,'LD-000003');assert.equal((await db.doc('leads/'+r.id).get()).data().assignedToUid,'caller');
+ await db.doc('customers/dup').set({mobileNormalized:'0000000044'});await db.doc('customers/dup2').set({mobile:'0000000044'});
+ await assert.rejects(run(input({mobile:'0000000044',assignedToUid:'caller'})),{code:'failed-precondition'});
+ assert.equal((await seq.get()).data().lastNumber,3);
+ await db.doc('customers/formatted').set({mobile:'+91 0000000055'});
+ const selected=await run(input({mobile:'0000000055',assignedToUid:'caller',customerId:'formatted'}));
+ assert.equal((await db.doc('leads/'+selected.id).get()).data().customerId,'formatted');
+ await assert.rejects(run(input({mobile:'0000000066',assignedToUid:'caller',customerId:'formatted'})),{code:'failed-precondition'});
+ assert.equal((await seq.get()).data().lastNumber,4);
+});
