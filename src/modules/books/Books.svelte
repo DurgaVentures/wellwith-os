@@ -1,231 +1,16 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { accounts, accountByCode, today, round, num, money, dateValue, makeLine, roundLines, buildOperationalEntries, buildManualEntries, calculateCashShift, type JournalLine, type Journal, type Raw, type CashShiftCalc } from '../../../functions/src/books/accountingEntries';
 
-  type AccountType = 'Asset' | 'Liability' | 'Equity' | 'Income' | 'Expense';
-  type Account = { code:string; name:string; type:AccountType; normal:'debit'|'credit'; description:string };
-  type JournalLine = { accountCode:string; accountName:string; accountType:AccountType; debit:number; credit:number; memo:string };
-  type Journal = { id:string; entryNo:string; date:string; reference:string; description:string; source:string; lines:JournalLine[]; debitTotal:number; creditTotal:number; createdAt?:unknown; manual:boolean };
-  type Raw = { id:string; data:Record<string, any> };
   type DraftLine = { accountCode:string; debit:string; credit:string; memo:string };
   type Tab = 'overview'|'reconcile'|'payments'|'daybook'|'outstanding'|'journal'|'cashbank'|'cashcontrol'|'shiftaudit'|'cashdaily'|'trial'|'pl'|'balance'|'accounts'|'ledger';
   type ReconciliationIssue = { id:string; severity:'error'|'warning'|'info'; area:string; reference:string; detail:string };
   type PaymentIssue = { id:string; severity:'error'|'warning'|'info'; reference:string; customer:string; mode:string; detail:string; amount:number };
   type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; openingCash:number; closingCash?:number; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string };
-  type CashShiftCalc = { cashIn:number; cashOut:number; expectedCash:number; variance:number|null; unmatched:number; matched:number };
-
-  const accounts:Account[] = [
-    {code:'1000',name:'Cash in Hand',type:'Asset',normal:'debit',description:'Physical cash held at the store'},
-    {code:'1010',name:'Bank – UPI',type:'Asset',normal:'debit',description:'UPI collections and settlements'},
-    {code:'1020',name:'Bank – Transfers / Cheques',type:'Asset',normal:'debit',description:'Bank transfer and cheque movements'},
-    {code:'1030',name:'Card Settlement Clearing',type:'Asset',normal:'debit',description:'Card receipts pending bank settlement'},
-    {code:'1100',name:'Accounts Receivable',type:'Asset',normal:'debit',description:'Customer invoice balances'},
-    {code:'1200',name:'Inventory / Goods in Transit',type:'Asset',normal:'debit',description:'Stock and invoiced goods not yet received'},
-    {code:'1300',name:'Input GST Recoverable',type:'Asset',normal:'debit',description:'Input GST marked recoverable in the source transaction'},
-    {code:'1500',name:'Fixed Assets',type:'Asset',normal:'debit',description:'Capital expenditure pending depreciation and disposal accounting'},
-    {code:'2000',name:'Accounts Payable',type:'Liability',normal:'credit',description:'Supplier invoice balances'},
-    {code:'2100',name:'Output GST Payable',type:'Liability',normal:'credit',description:'GST collected on sales, net of sales returns'},
-    {code:'2200',name:'Customer Credits / Advances',type:'Liability',normal:'credit',description:'Credit notes due to customers or unapplied customer balances'},
-    {code:'3000',name:"Owner's Capital",type:'Equity',normal:'credit',description:'Owner or partner capital introduced'},
-    {code:'3100',name:'Retained Earnings',type:'Equity',normal:'credit',description:'Accumulated prior-period profits or losses'},
-    {code:'4000',name:'Sales Revenue',type:'Income',normal:'credit',description:'Sales excluding GST'},
-    {code:'4050',name:'Sales Returns',type:'Income',normal:'debit',description:'Taxable value of customer returns'},
-    {code:'5000',name:'Cost of Goods Sold',type:'Expense',normal:'debit',description:'Cost of stock sold, based on batch cost'},
-    {code:'6000',name:'Rent Expense',type:'Expense',normal:'debit',description:'Rent and premises cost'},
-    {code:'6010',name:'Salaries & Wages',type:'Expense',normal:'debit',description:'Employee salaries and wages'},
-    {code:'6020',name:'Electricity Expense',type:'Expense',normal:'debit',description:'Electricity and utilities'},
-    {code:'6030',name:'Internet & Telephone',type:'Expense',normal:'debit',description:'Internet and telephone charges'},
-    {code:'6040',name:'Marketing & Advertising',type:'Expense',normal:'debit',description:'Marketing and advertising expenses'},
-    {code:'6050',name:'Travel & Conveyance',type:'Expense',normal:'debit',description:'Travel and conveyance'},
-    {code:'6060',name:'Fuel Expense',type:'Expense',normal:'debit',description:'Fuel and vehicle running costs'},
-    {code:'6070',name:'Repairs & Maintenance',type:'Expense',normal:'debit',description:'Repairs and maintenance'},
-    {code:'6080',name:'Office Supplies',type:'Expense',normal:'debit',description:'Office and shop supplies'},
-    {code:'6090',name:'Professional Fees',type:'Expense',normal:'debit',description:'Professional and consultancy fees'},
-    {code:'6100',name:'Bank Charges',type:'Expense',normal:'debit',description:'Bank and payment charges'},
-    {code:'6110',name:'Courier & Delivery',type:'Expense',normal:'debit',description:'Courier and delivery expenses'},
-    {code:'6120',name:'Software & Subscriptions',type:'Expense',normal:'debit',description:'Software and recurring subscriptions'},
-    {code:'6130',name:'Staff Welfare',type:'Expense',normal:'debit',description:'Staff welfare and food expenses'},
-    {code:'6140',name:'Insurance Expense',type:'Expense',normal:'debit',description:'Insurance expenses'},
-    {code:'6190',name:'Other Operating Expenses',type:'Expense',normal:'debit',description:'Other operating expenses'}
-  ];
-  const expenseAccount:Record<string,string> = {
-    'Rent':'6000','Salaries & wages':'6010','Electricity':'6020','Internet & telephone':'6030',
-    'Marketing & advertising':'6040','Travel & conveyance':'6050','Fuel':'6060',
-    'Repairs & maintenance':'6070','Office supplies':'6080','Professional fees':'6090',
-    'Bank charges':'6100','Courier & delivery':'6110','Software & subscriptions':'6120',
-    'Food & staff welfare':'6130','Insurance':'6140','Other':'6190'
-  };
-  const accountByCode = new Map(accounts.map(a=>[a.code,a]));
-  const today = () => { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
-  const round = (n:number) => Math.round((Number(n)||0)*100)/100;
-  const num = (v:unknown) => Number(v ?? 0) || 0;
-  const money = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2,maximumFractionDigits:2}).format(Number.isFinite(n)?n:0);
-  const dateValue = (v:unknown, fallback='') => {
-    if(typeof v==='string' && /^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0,10);
-    if(v && typeof (v as {toDate?:()=>Date}).toDate==='function') return (v as {toDate:()=>Date}).toDate().toISOString().slice(0,10);
-    if(v instanceof Date) return v.toISOString().slice(0,10);
-    return fallback || today();
-  };
-  const modeAccount = (mode:string) => {
-    const m=mode.toLowerCase();
-    if(m==='cash') return '1000';
-    if(m==='card') return '1030';
-    if(m==='upi') return '1010';
-    return '1020';
-  };
-  const bankLine = (mode:string, amount:number, side:'debit'|'credit', memo:string):JournalLine => makeLine(modeAccount(mode),side==='debit'?amount:0,side==='credit'?amount:0,memo);
-  function makeLine(code:string,debit:number,credit:number,memo=''):JournalLine {
-    const a=accountByCode.get(code) ?? accounts[accounts.length-1];
-    return {accountCode:a.code,accountName:a.name,accountType:a.type,debit:round(debit),credit:round(credit),memo};
-  }
-  function roundLines(lines:JournalLine[]) { return lines.filter(l=>l.debit>0.001||l.credit>0.001); }
-  function pushEntry(out:Journal[],warnings:string[],entry:Omit<Journal,'debitTotal'|'creditTotal'>) {
-    const lines=roundLines(entry.lines);
-    const debitTotal=round(lines.reduce((s,l)=>s+l.debit,0));
-    const creditTotal=round(lines.reduce((s,l)=>s+l.credit,0));
-    if(!lines.length) return;
-    if(Math.abs(debitTotal-creditTotal)>0.03){warnings.push(`${entry.entryNo}: unbalanced source entry (${money(debitTotal)} Dr / ${money(creditTotal)} Cr)`);return;}
-    out.push({...entry,lines,debitTotal,creditTotal});
-  }
-  function saleSplit(items:Record<string,any>[],fallbackTotal:number) {
-    let taxable=0,tax=0;
-    for(const item of items){
-      const gross=num(item.lineTotal ?? (num(item.quantity)*num(item.unitPrice)));
-      const rate=num(item.gstRate);
-      const base=rate>0?round(gross/(1+rate/100)):round(gross);
-      taxable+=base; tax+=gross-base;
-    }
-    if(!items.length) return {taxable:round(fallbackTotal),tax:0,total:round(fallbackTotal)};
-    return {taxable:round(taxable),tax:round(tax),total:round(taxable+tax)};
-  }
-  function buildOperationalEntries(data:{sales:Raw[];receipts:Raw[];creditNotes:Raw[];purchases:Raw[];supplierPayments:Raw[];debitNotes:Raw[];expenses:Raw[];movements:Raw[];batches:Raw[]}) {
-    const out:Journal[]=[]; const warnings:string[]=[];
-    const saleById=new Map(data.sales.map(s=>[s.id,s.data]));
-    const batchById=new Map(data.batches.map(b=>[b.id,b.data]));
-    const receiptBySale=new Map<string,number>();
-    for(const r of data.receipts){const v=r.data;const id=String(v.saleId??'');receiptBySale.set(id,round((receiptBySale.get(id)??0)+num(v.amount)));}
-
-    // POS SALES: direct collections debit cash/bank; credit sales debit receivables.
-    for(const row of data.sales){
-      const v=row.data; if(String(v.status??'completed')!=='completed') continue;
-      const total=num(v.total??v.subtotal); if(total<=0) continue;
-      const items=Array.isArray(v.items)?v.items as Record<string,any>[]:[];
-      const split=saleSplit(items,total);
-      const mode=String(v.paymentMode??'UPI');
-      const lines:JournalLine[]=[];
-      if(mode.toLowerCase()==='credit') lines.push(makeLine('1100',total,0,'Customer invoice'));
-      else lines.push(bankLine(mode,total,'debit','POS collection'));
-      lines.push(makeLine('4000',0,split.taxable,'Taxable sales'));
-      if(split.tax>0) lines.push(makeLine('2100',0,split.tax,'Output GST'));
-      const date=dateValue(v.saleDate,v.createdAt?dateValue(v.createdAt):today());
-      pushEntry(out,warnings,{id:`sale-${row.id}`,entryNo:String(v.invoiceNo??row.id),date,reference:String(v.invoiceNo??row.id),description:`POS sale · ${String(v.channel??'store').toUpperCase()} · ${String(v.customerName??'Walk-in customer')}`,source:'POS sale',lines,createdAt:v.createdAt,manual:false});
-    }
-
-    // CUSTOMER RECEIPTS against credit invoices.
-    for(const row of data.receipts){
-      const v=row.data; const amount=num(v.amount); if(amount<=0) continue;
-      const sale=saleById.get(String(v.saleId??''));
-      if(sale && String(sale.paymentMode??'').toLowerCase()!=='credit') continue;
-      const mode=String(v.paymentMode??'Bank transfer');
-      const lines=[bankLine(mode,amount,'debit','Customer receipt'),makeLine('1100',0,amount,'Settle accounts receivable')];
-      const date=dateValue(v.receiptDate,v.createdAt?dateValue(v.createdAt):today());
-      pushEntry(out,warnings,{id:`receipt-${row.id}`,entryNo:String(v.receiptNo??row.id),date,reference:String(v.receiptNo??row.id),description:`Customer receipt · ${String(v.customerName??'Customer')} · ${String(v.invoiceNo??'')}`,source:'Customer receipt',lines,createdAt:v.createdAt,manual:false});
-    }
-
-    // SALES CREDIT NOTES. Credit notes first reduce AR; any excess becomes customer credit liability.
-    const notesBySale=new Map<string,Raw[]>();
-    for(const r of data.creditNotes){const saleId=String(r.data.saleId??'');const arr=notesBySale.get(saleId)??[];arr.push(r);notesBySale.set(saleId,arr);}
-    for(const [saleId,notes] of notesBySale){
-      const sale=saleById.get(saleId)??{};
-      const total=num(sale.total);
-      const mode=String(sale.paymentMode??'Credit').toLowerCase();
-      const initialAr=mode==='credit'?total:0;
-      const receiptTotal=mode==='credit'?(receiptBySale.get(saleId)??0):0;
-      const salePaid=num(sale.paidAmount);
-      const extraPaid=mode==='credit'?Math.max(0,round(salePaid-receiptTotal)):0;
-      let arRemaining=Math.max(0,round(initialAr-receiptTotal-extraPaid));
-      notes.sort((a,b)=>dateValue(a.data.returnDate).localeCompare(dateValue(b.data.returnDate)));
-      for(const r of notes){
-        const v=r.data; const amount=num(v.totalAmount); if(amount<=0) continue;
-        const taxable=num(v.taxableAmount)||amount; const gst=num(v.taxAmount);
-        const arPart=Math.min(arRemaining,amount); const creditPart=round(amount-arPart); arRemaining=round(arRemaining-arPart);
-        const lines=[makeLine('4050',taxable,0,'Sales return / credit note')];
-        if(gst>0) lines.push(makeLine('2100',gst,0,'Reverse output GST'));
-        if(arPart>0) lines.push(makeLine('1100',0,arPart,'Reduce customer receivable'));
-        if(creditPart>0) lines.push(makeLine('2200',0,creditPart,'Customer credit balance'));
-        const date=dateValue(v.returnDate,v.createdAt?dateValue(v.createdAt):today());
-        pushEntry(out,warnings,{id:`credit-note-${r.id}`,entryNo:String(v.creditNoteNo??r.id),date,reference:String(v.creditNoteNo??r.id),description:`Sales return · ${String(v.invoiceNo??'')} · ${String(v.productName??'')}`,source:'Sales credit note',lines,createdAt:v.createdAt,manual:false});
-      }
-    }
-
-    // SUPPLIER PURCHASE INVOICES: inventory / goods-in-transit and input GST against payables.
-    for(const row of data.purchases){
-      const v=row.data; const total=num(v.totalAmount); if(total<=0||v.status==='void') continue;
-      const taxable=num(v.taxableTotal)||Math.max(0,round(total-num(v.cgstTotal)-num(v.sgstTotal)-num(v.igstTotal)));
-      const tax=round(num(v.cgstTotal)+num(v.sgstTotal)+num(v.igstTotal)) || round(total-taxable);
-      const lines=[makeLine('1200',taxable,0,'Supplier purchase / goods in transit')];
-      if(tax>0) lines.push(makeLine('1300',tax,0,'Input GST – assumed recoverable'));
-      lines.push(makeLine('2000',0,total,'Supplier payable'));
-      const date=dateValue(v.invoiceDate,v.createdAt?dateValue(v.createdAt):today());
-      pushEntry(out,warnings,{id:`purchase-${row.id}`,entryNo:String(v.purchaseNo??row.id),date,reference:String(v.supplierInvoiceNo??v.purchaseNo??row.id),description:`Supplier purchase · ${String(v.supplierName??'Supplier')}`,source:'Purchase invoice',lines,createdAt:v.createdAt,manual:false});
-    }
-
-    // SUPPLIER PAYMENTS.
-    for(const row of data.supplierPayments){
-      const v=row.data; const amount=num(v.amount); if(amount<=0) continue;
-      const mode=String(v.paymentMode??'Bank transfer');
-      const lines=[makeLine('2000',amount,0,'Settle supplier payable'),bankLine(mode,amount,'credit','Supplier payment')];
-      const date=dateValue(v.paymentDate,v.createdAt?dateValue(v.createdAt):today());
-      pushEntry(out,warnings,{id:`supplier-payment-${row.id}`,entryNo:String(v.paymentNo??row.id),date,reference:String(v.paymentNo??row.id),description:`Supplier payment · ${String(v.supplierName??'Supplier')} · ${String(v.purchaseNo??'')}`,source:'Supplier payment',lines,createdAt:v.createdAt,manual:false});
-    }
-
-    // SUPPLIER DEBIT NOTES / PURCHASE RETURNS.
-    for(const row of data.debitNotes){
-      const v=row.data; const total=num(v.totalAmount); if(total<=0) continue;
-      const taxable=num(v.taxableAmount)||total; const tax=num(v.taxAmount);
-      const lines=[makeLine('2000',total,0,'Reduce supplier payable'),makeLine('1200',0,taxable,'Reverse returned inventory')];
-      if(tax>0) lines.push(makeLine('1300',0,tax,'Reverse input GST'));
-      const date=dateValue(v.returnDate,v.createdAt?dateValue(v.createdAt):today());
-      pushEntry(out,warnings,{id:`supplier-debit-${row.id}`,entryNo:String(v.debitNoteNo??row.id),date,reference:String(v.debitNoteNo??row.id),description:`Purchase return · ${String(v.supplierName??'Supplier')} · ${String(v.productName??'')}`,source:'Supplier debit note',lines,createdAt:v.createdAt,manual:false});
-    }
-
-    // OPERATING EXPENSES.
-    for(const row of data.expenses){
-      const v=row.data; const total=num(v.totalAmount); if(total<=0) continue;
-      const taxable=num(v.taxableAmount); const gst=num(v.gstAmount); const itc=v.itcEligible?Math.min(gst,num(v.itcAmount)||gst):0;
-      const expenseCode=String(v.expenseNature??'operating')==='capital'?'1500':(String(v.ledgerAccountCode??'') && accountByCode.get(String(v.ledgerAccountCode))?.type==='Expense' ? String(v.ledgerAccountCode) : expenseAccount[String(v.category??'Other')]??'6190');
-      const expenseValue=round(total-itc);
-      const allocation=String(v.allocationType??'shared')==='direct'?'Direct':'Indirect / shared';
-      const nature=String(v.expenseNature??'operating');
-      const lines=[makeLine(expenseCode,expenseValue,0,`${nature==='capital'?'Capital asset':'Operating expense'} · ${allocation} · ${String(v.description??v.category??'Expense')}`)];
-      if(itc>0) lines.push(makeLine('1300',itc,0,'Potentially recoverable input GST; verify eligibility'));
-      const paid = v.paidAmount===undefined ? total : Math.max(0,Math.min(total,num(v.paidAmount)));
-      const outstanding = round(total-paid);
-      if(paid>0) lines.push(bankLine(String(v.paymentMode??'Bank transfer'),paid,'credit','Expense payment made'));
-      if(outstanding>0) lines.push(makeLine('2000',0,outstanding,'Unpaid expense payable'));
-      const date=dateValue(v.expenseDate,v.createdAt?dateValue(v.createdAt):today());
-      pushEntry(out,warnings,{id:`expense-${row.id}`,entryNo:String(v.expenseNo??row.id),date,reference:String(v.expenseNo??row.id),description:`${String(v.category??'Expense')} · ${String(v.description??'')}`,source:'Expense',lines,createdAt:v.createdAt,manual:false});
-    }
-
-    // COST OF GOODS SOLD from batch-level sale-out movements. Goods receipts are not reposted here.
-    for(const row of data.movements){
-      const v=row.data; const type=String(v.type??'');
-      if(type!=='sales_out'&&type!=='customer_return_in') continue;
-      const batch=batchById.get(String(v.batchId??''))??{};
-      const quantity=num(v.quantity); const cost=num(v.unitCost)||num(batch.unitCost);
-      if(quantity<=0||cost<=0) continue;
-      const value=round(quantity*cost); const isReturn=type==='customer_return_in';
-      const lines=isReturn
-        ? [makeLine('1200',value,0,'Resalable customer return to inventory'),makeLine('5000',0,value,'Reverse cost of goods sold')]
-        : [makeLine('5000',value,0,'Cost of goods sold – batch cost'),makeLine('1200',0,value,'Reduce inventory asset')];
-      const date=dateValue(v.movementDate,v.createdAt?dateValue(v.createdAt):today());
-      pushEntry(out,warnings,{id:`movement-${row.id}`,entryNo:String(v.referenceNo??row.id),date,reference:String(v.referenceNo??row.id),description:`${isReturn?'Returned stock cost':'COGS'} · ${String(v.productName??'Product')} · Batch ${String(v.batchNo??'')}`,source:isReturn?'Sales return stock':'COGS',lines,createdAt:v.createdAt,manual:false});
-    }
-    return {entries:out,warnings};
-  }
-
   function buildReconciliationIssues(data:{sales:Raw[];receipts:Raw[];creditNotes:Raw[];movements:Raw[]}) {
     const issues:ReconciliationIssue[]=[];
     const completed=data.sales.filter(r=>String(r.data.status??'completed')==='completed');
@@ -430,92 +215,55 @@
   const cashControlExpected=$derived(round(cashControlOpening+cashControlIn-cashControlOut));
   const cashCountedValid=$derived(cashCountedClosing.trim()!==''&&Number.isFinite(Number(cashCountedClosing))&&Number(cashCountedClosing)>=0);
   const cashControlVariance=$derived(cashCountedValid?round(Number(cashCountedClosing)-cashControlExpected):null);
-  function calculateShiftCash(shift:CashierShift):CashShiftCalc {
-    const opened=shift.openedAt?.toDate?shift.openedAt.toDate():shift.openedAtClient?new Date(shift.openedAtClient):null;
-    const closed=shift.closedAt?.toDate?shift.closedAt.toDate():shift.closedAtClient?new Date(shift.closedAtClient):null;
-    let cashIn=0,cashOut=0,unmatched=0,matched=0;
-    if(!opened||!closed||!Number.isFinite(opened.getTime())||!Number.isFinite(closed.getTime())) return {cashIn,cashOut,expectedCash:round(num(shift.openingCash)),variance:null,unmatched:0,matched:0};
-    for(const entry of allEntries){
-      const hasCash=entry.lines.some(line=>line.accountCode==='1000'&&(line.debit>0||line.credit>0)); if(!hasCash)continue;
-      const rawCreated=entry.createdAt as {toDate?:()=>Date}|Date|string|undefined;const created=rawCreated&&typeof rawCreated==='object'&&'toDate' in rawCreated&&typeof rawCreated.toDate==='function'?rawCreated.toDate():rawCreated instanceof Date?rawCreated:typeof rawCreated==='string'?new Date(rawCreated):null;
-      if(!created){if(entry.date>=opened.toISOString().slice(0,10)&&entry.date<=closed.toISOString().slice(0,10))unmatched++;continue;}
-      if(created>=opened&&created<=closed){for(const line of entry.lines)if(line.accountCode==='1000'){cashIn+=line.debit;cashOut+=line.credit;}matched++;}
-    }
-    cashIn=round(cashIn);cashOut=round(cashOut);const expectedCash=round(num(shift.openingCash)+cashIn-cashOut);
-    return {cashIn,cashOut,expectedCash,variance:shift.closingCash===undefined?null:round(num(shift.closingCash)-expectedCash),unmatched,matched};
-  }
+  function calculateShiftCash(shift:CashierShift):CashShiftCalc {return calculateCashShift(allEntries,shift);}
+  type CashierAction={uid:string;name:'manageCashierReview'|'reviewCashierShift';payload:Record<string,unknown>;success:string};
+  let pendingCashierAction=$state<CashierAction|null>(null);
   async function managerEmergencyClose(shift:CashierShift){
-    if(!db||!auth?.currentUser||!canManageCashShifts||shift.status!=='open')return;
-    const amount=Number(managerCashAmount);
-    const reason=managerReason.trim();
-    if(managerCashAmount.trim()===''||!Number.isFinite(amount)||amount<0){error='Enter the physical drawer count. A zero balance is valid.';return;}
+    if(saving||pendingCashierAction||pendingJournal||!functions||!auth?.currentUser||!canManageCashShifts||shift.status!=='open')return;
+    const amount=Number(managerCashAmount),reason=managerReason.trim();
+    if(String(managerCashAmount).trim()===''||!Number.isFinite(amount)||amount<0||Math.abs(amount*100-Math.round(amount*100))>0.00001){error='Enter the physical drawer count in whole paise.';return;}
     if(reason.length<12){error='Enter a detailed reason of at least 12 characters for emergency closure.';return;}
-    saving=true;error='';notice='';
-    try{
-      const shiftRef=doc(db,'cashierShifts',shift.id);const controlRef=doc(db,'cashierShifts','active-control');const eventRef=doc(collection(db,'cashierShifts',shift.id,'managerEvents'));const uid=auth.currentUser.uid;
-      await runTransaction(db,async tx=>{
-        const [shiftSnap,controlSnap]=await Promise.all([tx.get(shiftRef),tx.get(controlRef)]);
-        if(!shiftSnap.exists()||shiftSnap.data().status!=='open')throw new Error('This shift is no longer open. Refresh and review it.');
-        if(!controlSnap.exists()||controlSnap.data().status!=='open'||controlSnap.data().activeShiftId!==shift.id)throw new Error('The shared drawer control does not point to this shift.');
-        tx.update(shiftRef,{status:'pending_review',closingCash:round(amount),closedAt:serverTimestamp(),closedAtClient:new Date().toISOString(),closingNote:`MANAGER EMERGENCY CLOSE: ${reason}`,closedBy:uid,closedByName:'Manager emergency closure',lastManagerEventId:eventRef.id});
-        tx.set(controlRef,{status:'closed',activeShiftId:null,lastClosedShiftId:shift.id,updatedAt:serverTimestamp(),updatedBy:uid});
-        tx.set(eventRef,{eventType:'emergency_close',reason,physicalCash:round(amount),previousStatus:'open',newStatus:'pending_review',actorUid:uid,createdAt:serverTimestamp()});
-      });
-      managerCashAmount='';managerReason='';managerShiftId='';notice=`Emergency closure recorded for ${shift.cashierName}. The shift remains pending reconciliation.`;await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to perform manager emergency closure.';}finally{saving=false;}
+    pendingCashierAction={uid:auth.currentUser.uid,name:'manageCashierReview',payload:{action:'emergency_close',requestId:crypto.randomUUID(),shiftId:shift.id,amount,reason},success:`Emergency closure recorded for ${shift.cashierName}. The shift remains pending reconciliation.`};
+    await submitCashierAction();
   }
-
   async function managerCorrectPendingCount(shift:CashierShift){
-    if(!db||!auth?.currentUser||!canManageCashShifts||shift.status!=='pending_review')return;
-    const amount=Number(managerCashAmount);const reason=managerReason.trim();
-    if(managerCashAmount.trim()===''||!Number.isFinite(amount)||amount<0){error='Enter the corrected physical cash count.';return;}
+    if(saving||pendingCashierAction||pendingJournal||!functions||!auth?.currentUser||!canManageCashShifts||shift.status!=='pending_review')return;
+    const amount=Number(managerCashAmount),reason=managerReason.trim();
+    if(String(managerCashAmount).trim()===''||!Number.isFinite(amount)||amount<0||Math.abs(amount*100-Math.round(amount*100))>0.00001||typeof shift.closingCash!=='number'){error='Enter the corrected physical cash count in whole paise.';return;}
     if(reason.length<12){error='Enter a detailed correction reason of at least 12 characters.';return;}
-    saving=true;error='';notice='';
-    try{
-      const shiftRef=doc(db,'cashierShifts',shift.id);const eventRef=doc(collection(db,'cashierShifts',shift.id,'managerEvents'));const uid=auth.currentUser.uid;
-      await runTransaction(db,async tx=>{
-        const snap=await tx.get(shiftRef);if(!snap.exists()||snap.data().status!=='pending_review')throw new Error('Only a shift awaiting reconciliation can have its cash count corrected.');
-        const oldAmount=Number(snap.data().closingCash);if(!Number.isFinite(oldAmount))throw new Error('The original physical count is invalid; investigate the record instead of overwriting it.');
-        tx.update(shiftRef,{closingCash:round(amount),closingNote:`${String(snap.data().closingNote??'')}\nMANAGER COUNT CORRECTION: ${reason}`.trim(),managerCorrectionReason:reason,managerCorrectionOldCash:round(oldAmount),managerCorrectionNewCash:round(amount),managerCorrectionBy:uid,lastManagerEventId:eventRef.id});
-        tx.set(eventRef,{eventType:'cash_count_correction',reason,previousClosingCash:round(oldAmount),correctedClosingCash:round(amount),actorUid:uid,createdAt:serverTimestamp()});
-      });
-      managerCashAmount='';managerReason='';managerShiftId='';notice=`Cash count correction saved for ${shift.cashierName}. The original value and correction reason are retained in the manager event history.`;await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to correct the pending cash count.';}finally{saving=false;}
+    pendingCashierAction={uid:auth.currentUser.uid,name:'manageCashierReview',payload:{action:'cash_count_correction',requestId:crypto.randomUUID(),shiftId:shift.id,amount,previousAmount:shift.closingCash,reason},success:`Cash count correction saved for ${shift.cashierName}. The original value and correction reason are retained in the manager event history.`};
+    await submitCashierAction();
   }
-
   async function initializeCashHandoverBaseline(){
-    if(!db||!auth?.currentUser||!authorized)return;
+    if(saving||pendingCashierAction||pendingJournal||!functions||!auth?.currentUser||!authorized)return;
     const latestClosed=cashierShifts.find(item=>item.status!=='open');
-    if(!latestClosed){error='No previous closed shift exists to initialize.';return;}
-    if(cashierShifts.some(item=>item.status==='pending_review')){error='Reconcile every pending closed shift before initializing the handover baseline.';return;}
-    if(latestClosed.status!=='reviewed'){error='Reconcile the latest closed shift before initializing the handover baseline.';return;}
-    saving=true;error='';notice='';
-    try{
-      const controlRef=doc(db,'cashierShifts','active-control');const controlSnap=await getDoc(controlRef);
-      if(!controlSnap.exists()||controlSnap.data().status!=='closed'||controlSnap.data().activeShiftId){throw new Error('The drawer control is not in a closed state. Refresh and check for an active cashier shift.');}
-      if(controlSnap.data().lastClosedShiftId){notice='A handover baseline is already recorded. No changes were made.';return;}
-      await updateDoc(controlRef,{lastClosedShiftId:latestClosed.id,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
-      notice=`Handover baseline initialized from ${latestClosed.cashierName}'s latest reconciled shift. The next opening float must match ${money(num(latestClosed.closingCash))}.`;
-    }catch(e){error=e instanceof Error?e.message:'Unable to initialize handover baseline.';}finally{saving=false;}
+    if(!latestClosed||cashierShifts.some(item=>item.status==='pending_review')||latestClosed.status!=='reviewed'){error='Reconcile the latest and all pending closed shifts before initializing the baseline.';return;}
+    pendingCashierAction={uid:auth.currentUser.uid,name:'manageCashierReview',payload:{action:'initialize_baseline',requestId:crypto.randomUUID(),shiftId:latestClosed.id},success:`Handover baseline initialized from ${latestClosed.cashierName}'s latest reconciled shift. The next opening float must match ${money(num(latestClosed.closingCash))}.`};
+    await submitCashierAction();
   }
-
   async function reviewCashierShift(shift:CashierShift){
-    if(!db||!auth?.currentUser||!authorized||shift.status!=='pending_review')return;
-    const reviewerUid=auth.currentUser.uid;const calc=calculateShiftCash(shift);if(calc.variance===null){error='This shift has no valid closing count or timestamp window.';return;}if(calc.unmatched>0){error=`Cannot finalize this shift: ${calc.unmatched} cash movement(s) on the shift date have no usable timestamp. Correct or investigate those source records first.`;return;}
+    if(saving||pendingCashierAction||pendingJournal||!functions||!auth?.currentUser||!authorized||shift.status!=='pending_review')return;
+    const calc=calculateShiftCash(shift);
+    if(calc.variance===null||calc.unmatched>0){error='Cannot finalize this shift until every cash movement and count is valid.';return;}
+    pendingCashierAction={uid:auth.currentUser.uid,name:'reviewCashierShift',payload:{requestId:crypto.randomUUID(),shiftId:shift.id,preview:calc},success:`Shift for ${shift.cashierName} reconciled. Variance: ${money(calc.variance)}.`};
+    await submitCashierAction();
+  }
+  async function submitCashierAction(){
+    if(saving||!pendingCashierAction)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingCashierAction.uid||!authorized){error='Sign in using the account that started this cashier action.';return;}
     saving=true;error='';notice='';
     try{
-      const shiftRef=doc(db,'cashierShifts',shift.id);const controlRef=doc(db,'cashierShifts','active-control');
-      const latestClosed=cashierShifts.find(item=>item.status!=='open');
-      await runTransaction(db,async tx=>{
-        const [shiftSnap,controlSnap]=await Promise.all([tx.get(shiftRef),tx.get(controlRef)]);
-        if(!shiftSnap.exists()||shiftSnap.data().status!=='pending_review')throw new Error('This shift has already been reviewed or changed. Refresh the page.');
-        tx.update(shiftRef,{status:'reviewed',expectedCash:calc.expectedCash,cashIn:calc.cashIn,cashOut:calc.cashOut,variance:calc.variance,unmatchedCashEntries:calc.unmatched,matchedCashEntries:calc.matched,reviewedAt:serverTimestamp(),reviewedBy:reviewerUid});
-        if(latestClosed?.id===shift.id&&controlSnap.exists()&&controlSnap.data().status==='closed'&&!controlSnap.data().activeShiftId){
-          tx.update(controlRef,{lastClosedShiftId:shift.id,updatedAt:serverTimestamp(),updatedBy:reviewerUid});
-        }
-      });
-      cashierShifts=cashierShifts.map(item=>item.id===shift.id?{...item,...calc,variance:calc.variance as number,status:'reviewed',reviewedBy:reviewerUid}:item);notice=`Shift for ${shift.cashierName} reconciled. Variance: ${money(calc.variance)}.`;
-    }catch(e){error=e instanceof Error?e.message:'Unable to save shift reconciliation.';}finally{saving=false;}
+      const submit=httpsCallable<Record<string,unknown>,{saved:boolean}>(functions,pendingCashierAction.name);
+      const result=(await submit($state.snapshot(pendingCashierAction.payload))).data;
+      if(!result?.saved)throw new Error('Cashier action confirmation unavailable.');
+      const message=pendingCashierAction.success;pendingCashierAction=null;managerCashAmount='';managerReason='';managerShiftId='';
+      await load();notice=message;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated','functions/resource-exhausted'].includes(code??'')){
+        pendingCashierAction=null;error=e instanceof Error?e.message:'Cashier action not saved. Refresh and review.';
+      }else{error='Cashier action outcome not confirmed. Retry the same request without leaving this page.';}
+    }finally{saving=false;}
   }
   const manualDebit=$derived(round(draftLines.reduce((s,l)=>s+num(l.debit),0)));
   const manualCredit=$derived(round(draftLines.reduce((s,l)=>s+num(l.credit),0)));
@@ -528,27 +276,40 @@
   function exportTrial(){downloadCsv(`wellwith-trial-balance-${today()}.csv`,[['Code','Account','Type','Debit balance','Credit balance'],...asOfAccountTotals.map(a=>[a.code,a.name,a.type,a.debitBalance,a.creditBalance]),['TOTAL','','',tbDebit,tbCredit]]);}
   function exportLedger(){const a=accountByCode.get(selectedAccount);downloadCsv(`wellwith-ledger-${selectedAccount}-${today()}.csv`,[['Date','Entry No','Reference','Description','Debit','Credit'],...selectedAccountEntries.map(({entry,line})=>[entry.date,entry.entryNo,entry.reference,entry.description,line.debit,line.credit])]);}
   function exportCashBank(){downloadCsv(`wellwith-cash-bank-book-${today()}.csv`,[['Date','Entry No','Account','Description','Debit','Credit','Running balance'],...cashBankRows.map(r=>[r.entry.date,r.entry.entryNo,r.line.accountName,r.entry.description,r.line.debit,r.line.credit,r.balance])]);}
-  function openJournal(){journalDate=today();journalReference='';journalDescription='';draftLines=[{accountCode:'1000',debit:'',credit:'',memo:''},{accountCode:'3000',debit:'',credit:'',memo:''}];error='';notice='';showJournalForm=true;}
+  function openJournal(){if(pendingJournal||pendingCashierAction||saving)return;journalDate=today();journalReference='';journalDescription='';draftLines=[{accountCode:'1000',debit:'',credit:'',memo:''},{accountCode:'3000',debit:'',credit:'',memo:''}];error='';notice='';showJournalForm=true;}
   function addJournalLine(){draftLines=[...draftLines,{accountCode:'1000',debit:'',credit:'',memo:''}];}
   function removeJournalLine(i:number){if(draftLines.length>2)draftLines=draftLines.filter((_,idx)=>idx!==i);}
+  type JournalRequest={requestId:string;entryDate:string;reference:string;description:string;lines:{accountCode:string;debit:number;credit:number;memo:string}[]};
+  let pendingJournal=$state<{uid:string;payload:JournalRequest}|null>(null);
   async function saveJournal(){
+    if(saving||pendingCashierAction)return;
+    if(pendingJournal){await submitPendingJournal();return;}
     error='';notice='';
-    if(!db||!auth?.currentUser||!authorized){error='An active account with Accounts, Owner or Super Admin access is required.';return;}
+    if(!functions||!auth?.currentUser||!authorized){error='An active account with Accounts, Owner or Super Admin access is required.';return;}
     if(!journalDescription.trim()){error='Enter a journal narration.';return;}
-    const lines:JournalLine[]=draftLines.map(l=>makeLine(l.accountCode,num(l.debit),num(l.credit),l.memo.trim()));
-    const clean=roundLines(lines); const debit=round(clean.reduce((s,l)=>s+l.debit,0)); const credit=round(clean.reduce((s,l)=>s+l.credit,0));
-    if(clean.length<2){error='A journal requires at least two non-zero lines.';return;}
-    if(clean.some(l=>l.debit>0&&l.credit>0)){error='A journal line cannot contain both debit and credit.';return;}
-    if(Math.abs(debit-credit)>0.009){error=`Journal is not balanced. Debit ${money(debit)}; credit ${money(credit)}.`;return;}
-    if(draftLines.some(l=>!accountByCode.has(l.accountCode))){error='Select a valid account for every line.';return;}
-    saving=true;
+    const lines=draftLines.map(l=>({accountCode:l.accountCode,debit:Number(l.debit||0),credit:Number(l.credit||0),memo:l.memo.trim()}));
+    if(lines.some(l=>!accountByCode.has(l.accountCode)||[l.debit,l.credit].some(n=>!Number.isFinite(n)||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)||l.debit>0&&l.credit>0)){error='Select a valid account and nonnegative whole-paise debit or credit on each line.';return;}
+    const clean=lines.filter(l=>l.debit>0||l.credit>0),dr=clean.reduce((n,l)=>n+Math.round(l.debit*100),0),cr=clean.reduce((n,l)=>n+Math.round(l.credit*100),0);
+    if(clean.length<2||dr<=0||dr!==cr){error='Journal must contain at least two non-zero lines with equal positive debits and credits.';return;}
+    pendingJournal={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),entryDate:journalDate,reference:journalReference.trim(),description:journalDescription.trim(),lines:clean}};
+    await submitPendingJournal();
+  }
+  async function submitPendingJournal(){
+    if(saving||!pendingJournal)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingJournal.uid||!authorized){error='Sign in using the account that started this journal.';return;}
+    saving=true;error='';notice='';
     try{
-      const ref=doc(collection(db,'journalEntries'));
-      const entryNo=`JV-${journalDate.replace(/-/g,'')}-${ref.id.slice(0,5).toUpperCase()}`;
-      await setDoc(ref,{entryNo,entryDate:journalDate,reference:journalReference.trim(),description:journalDescription.trim(),source:'manual',lines:clean,totalDebit:debit,totalCredit:credit,status:'posted',createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
-      showJournalForm=false;notice=`Journal ${entryNo} posted.`;await load();tab='journal';
-    }catch(e){error=e instanceof Error?e.message:'Unable to post journal.';}
-    finally{saving=false;}
+      const submit=httpsCallable<JournalRequest,{saved:boolean;entryNo:string}>(functions,'recordJournalEntry');
+      const result=(await submit($state.snapshot(pendingJournal.payload))).data;
+      if(!result?.saved)throw new Error('Journal confirmation unavailable.');
+      pendingJournal=null;showJournalForm=false;await load();tab='journal';
+      notice=`Journal ${result.entryNo} posted.`;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingJournal=null;error=e instanceof Error?e.message:'Journal was not posted. Review the register before retrying.';
+      }else{error='Journal outcome not confirmed. Do not post a second journal. Retry the same request without leaving this page.';}
+    }finally{saving=false;}
   }
   async function load(){
     loading=true;error='';canManageCashShifts=false;
@@ -568,17 +329,18 @@
       reconciliationIssues=buildReconciliationIssues({sales:raw(0),receipts:raw(1),creditNotes:raw(2),movements:raw(7)});
       const paymentAudit=buildPaymentAudit({sales:raw(0),receipts:raw(1)});
       paymentIssues=paymentAudit.issues; paymentAuditTotals=paymentAudit.totals;
-      manualEntries=raw(9).map(r=>{const v=r.data;const lines=Array.isArray(v.lines)?v.lines as JournalLine[]:[];return{id:r.id,entryNo:String(v.entryNo??r.id),date:String(v.entryDate??''),reference:String(v.reference??''),description:String(v.description??''),source:'Manual journal',lines,debitTotal:num(v.totalDebit),creditTotal:num(v.totalCredit),createdAt:v.createdAt,manual:true};}).filter(e=>e.lines.length>0);
+      manualEntries=buildManualEntries(raw(9));
     }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load accounting books.';}
     finally{loading=false;}
   }
-  if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+  if(auth)observeComponentAuth(auth,()=>{if(pendingJournal&&auth?.currentUser?.uid!==pendingJournal.uid){pendingJournal=null;showJournalForm=false;}if(pendingCashierAction&&auth?.currentUser?.uid!==pendingCashierAction.uid)pendingCashierAction=null;void load();});else{loading=false;error='Firebase Authentication is not configured.';}
   import './Books.css';
 </script>
 <svelte:head><title>Books & Accounts · WELLWITH OS</title></svelte:head>
 <div class="books-module">
-<div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Books & Accounts</h1><p class="muted">Double-entry journal, trial balance, profit & loss and balance sheet.</p></div><div class="heading-actions"><button class="secondary" onclick={load} disabled={loading}>↻ Refresh</button><button class="primary" onclick={openJournal} disabled={!authorized}>＋ Journal entry</button></div></div>
+<div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Books & Accounts</h1><p class="muted">Double-entry journal, trial balance, profit & loss and balance sheet.</p></div><div class="heading-actions"><button class="secondary" onclick={load} disabled={loading||saving||!!pendingCashierAction||!!pendingJournal}>↻ Refresh</button><button class="primary" onclick={openJournal} disabled={!authorized||saving||!!pendingCashierAction||!!pendingJournal}>＋ Journal entry</button></div></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
+{#if pendingCashierAction}<div class="message error">Cashier action awaiting confirmation. Retry the same request without leaving this page. <button class="primary" onclick={submitCashierAction} disabled={saving}>{saving?'Saving…':'Retry same cashier action'}</button></div>{/if}
 {#if loading}<section class="panel empty">Loading sales, purchases, expenses and accounting entries…</section>{:else if !authorized}<section class="panel empty">Books access unavailable. Check your assigned role and Firestore rules.</section>{:else}
 <div class="source-note"><b>Live subledger compilation</b><span>Operational transactions are mapped into balanced journal lines for reporting. Manual journals are stored in Firestore. No operational invoices or source transactions are modified.</span></div>
 <div class="metric-grid metrics"><div class="metric-card"><span>Revenue after returns</span><strong>{money(netRevenue)}</strong><small>GST excluded</small></div><div class="metric-card"><span>Operating expenses + COGS</span><strong>{money(cogs+operatingExpenses)}</strong><small>Based on loaded transaction records</small></div><div class="metric-card"><span>Net profit / (loss)</span><strong class:negative={netProfit<0}>{money(netProfit)}</strong><small>Current filtered period</small></div><div class="metric-card"><span>Trial balance</span><strong>{money(tbDebit)}</strong><small>Debit total · Credit {money(tbCredit)}</small></div></div>
@@ -659,13 +421,13 @@
         {#each cashierShifts.filter(s=>s.status==='open'||s.status==='pending_review') as managedShift (managedShift.id)}
           <div class="manager-cash-row">
             <div><b>{managedShift.cashierName||'Cashier'} · {managedShift.status.replaceAll('_',' ')}</b><small>Shift {managedShift.id} · Opened {managedShift.openedAt?.toDate?managedShift.openedAt.toDate().toLocaleString('en-IN'):managedShift.openedAtClient||'—'}</small></div>
-            <button class="secondary" onclick={()=>{managerShiftId=managerShiftId===managedShift.id?'':managedShift.id;managerCashAmount=managedShift.status==='pending_review'?String(managedShift.closingCash??''):'';managerReason='';}} disabled={saving}>{managerShiftId===managedShift.id?'Cancel':'Manager action'}</button>
+            <button class="secondary" onclick={()=>{managerShiftId=managerShiftId===managedShift.id?'':managedShift.id;managerCashAmount=managedShift.status==='pending_review'?String(managedShift.closingCash??''):'';managerReason='';}} disabled={saving||!!pendingCashierAction||!!pendingJournal}>{managerShiftId===managedShift.id?'Cancel':'Manager action'}</button>
             {#if managerShiftId===managedShift.id}
               <div class="manager-cash-form">
                 <label>Physical cash count (₹)<input type="number" min="0" step="0.01" bind:value={managerCashAmount} placeholder="Count the actual drawer cash" /></label>
                 <label>Mandatory reason<textarea bind:value={managerReason} rows="2" maxlength="500" placeholder="Explain why the manager is intervening or correcting the count" /></label>
-                {#if managedShift.status==='open'}<button class="primary" onclick={()=>managerEmergencyClose(managedShift)} disabled={saving}>{saving?'Saving…':'Emergency close & submit for review'}</button>
-                {:else}<button class="primary" onclick={()=>managerCorrectPendingCount(managedShift)} disabled={saving}>{saving?'Saving…':'Save audited cash-count correction'}</button>{/if}
+                {#if managedShift.status==='open'}<button class="primary" onclick={()=>managerEmergencyClose(managedShift)} disabled={saving||!!pendingCashierAction||!!pendingJournal}>{saving?'Saving…':'Emergency close & submit for review'}</button>
+                {:else}<button class="primary" onclick={()=>managerCorrectPendingCount(managedShift)} disabled={saving||!!pendingCashierAction||!!pendingJournal}>{saving?'Saving…':'Save audited cash-count correction'}</button>{/if}
               </div>
             {/if}
           </div>
@@ -673,13 +435,13 @@
       </section>
     {/if}
     <section class="panel shift-review-panel">
-      <div class="panel-title"><div><h2>Cashier shift history & manager review</h2><p>Closed drawer sessions are reconciled against timestamped cash-account entries.</p></div><div class="shift-review-actions"><span>{cashierShifts.filter(s=>s.status==='pending_review').length} awaiting review</span>{#if cashierShifts.find(s=>s.status!=='open')?.status==='reviewed'}<button class="secondary" onclick={initializeCashHandoverBaseline} disabled={saving}>Initialize handover baseline</button>{/if}</div></div>
+      <div class="panel-title"><div><h2>Cashier shift history & manager review</h2><p>Closed drawer sessions are reconciled against timestamped cash-account entries.</p></div><div class="shift-review-actions"><span>{cashierShifts.filter(s=>s.status==='pending_review').length} awaiting review</span>{#if cashierShifts.find(s=>s.status!=='open')?.status==='reviewed'}<button class="secondary" onclick={initializeCashHandoverBaseline} disabled={saving||!!pendingCashierAction||!!pendingJournal}>Initialize handover baseline</button>{/if}</div></div>
       {#each cashierShifts.filter(s=>s.status!=='open') as shift (shift.id)}
           {@const calc=calculateShiftCash(shift)}
           <div class="shift-review-row">
             <div class="shift-review-main"><b>{shift.cashierName||'Cashier'}</b><small>{shift.openedAt?.toDate?shift.openedAt.toDate().toLocaleString('en-IN'):shift.openedAtClient||'—'} → {shift.closedAt?.toDate?shift.closedAt.toDate().toLocaleString('en-IN'):shift.closedAtClient||'—'}</small><small>Opening {money(shift.openingCash)} · Counted {shift.closingCash===undefined?'—':money(shift.closingCash)}</small>{#if shift.closingNote}<small>Note: {shift.closingNote}</small>{/if}{#if shift.managerCorrectionReason}<small class="manager-correction-note">Manager correction: {money(num(shift.managerCorrectionOldCash))} → {money(num(shift.managerCorrectionNewCash))} · {shift.managerCorrectionReason}</small>{/if}</div>
             <div class="shift-review-result">{#if shift.status==='reviewed'}<b class:variance-positive={num(shift.variance)>0.009} class:variance-negative={num(shift.variance)<-0.009}>{money(num(shift.variance))}</b><small>Reviewed variance</small>{:else}<b>{calc.variance===null?'—':money(calc.variance)}</b><small>Calculated variance</small>{/if}</div>
-            {#if shift.status==='pending_review'}<button class="secondary" onclick={()=>reviewCashierShift(shift)} disabled={saving||calc.unmatched>0}>Review & save</button>{:else}<span class="shift-reviewed-tag">Reviewed</span>{/if}
+            {#if shift.status==='pending_review'}<button class="secondary" onclick={()=>reviewCashierShift(shift)} disabled={saving||!!pendingCashierAction||!!pendingJournal||calc.unmatched>0}>Review & save</button>{:else}<span class="shift-reviewed-tag">Reviewed</span>{/if}
           </div>
           {#if shift.status==='pending_review'&&calc.unmatched>0}<p class="hint shift-warning">Review blocked: {calc.unmatched} cash movement(s) on the shift date have no usable timestamp. They are excluded from the calculation. Correct or investigate the source records before finalizing.</p>{/if}
       {:else}<p class="empty">No closed cashier shifts have been recorded yet.</p>{/each}
@@ -753,15 +515,17 @@
 {/if}
 
 {#if showJournalForm}
-<div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)showJournalForm=false;}}>
+<div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget&&!pendingJournal&&!saving)showJournalForm=false;}}>
   <dialog class="journal-modal" open aria-label="Create manual journal">
-    <div class="panel-title"><div><p class="eyebrow">MANUAL VOUCHER</p><h2>New Journal Entry</h2><p>Enter at least two lines. Total debits must equal total credits.</p></div><button class="text-button" onclick={()=>showJournalForm=false}>Close</button></div>
+    <div class="panel-title"><div><p class="eyebrow">MANUAL VOUCHER</p><h2>New Journal Entry</h2><p>Enter at least two lines. Total debits must equal total credits.</p></div><button class="text-button" disabled={!!pendingJournal||saving} onclick={()=>showJournalForm=false}>Close</button></div>
+    {#if pendingJournal}<p>Journal awaiting confirmation. Retry the same request without leaving this page.</p><button class="primary" onclick={submitPendingJournal} disabled={saving}>{saving?'Posting…':'Retry same journal'}</button>{:else}
     {#if error}<div class="message error">{error}</div>{/if}
     <div class="journal-meta"><label>Date<input type="date" bind:value={journalDate}/></label><label>Reference<input bind:value={journalReference} placeholder="Optional ref / voucher no."/></label><label class="wide">Narration *<input bind:value={journalDescription} placeholder="Reason for this journal entry"/></label></div>
     <div class="manual-lines"><div class="manual-head"><span>Account</span><span>Debit (₹)</span><span>Credit (₹)</span><span>Memo</span><span></span></div>{#each draftLines as line,i}<div class="manual-row"><select bind:value={line.accountCode}>{#each accounts as a}<option value={a.code}>{a.code} · {a.name}</option>{/each}</select><input type="number" min="0" step="0.01" bind:value={line.debit} placeholder="0.00"/><input type="number" min="0" step="0.01" bind:value={line.credit} placeholder="0.00"/><input bind:value={line.memo} placeholder="Optional"/><button class="remove" onclick={()=>removeJournalLine(i)} disabled={draftLines.length<=2}>×</button></div>{/each}</div>
     <button class="text-button" onclick={addJournalLine}>＋ Add line</button>
     <div class="manual-totals"><span>Debits <b>{money(manualDebit)}</b></span><span>Credits <b>{money(manualCredit)}</b></span><strong class:balanced={Math.abs(manualDebit-manualCredit)<0.01} class:unbalanced={Math.abs(manualDebit-manualCredit)>=0.01}>{Math.abs(manualDebit-manualCredit)<0.01?'Balanced':'Difference '+money(Math.abs(manualDebit-manualCredit))}</strong></div>
     <div class="modal-actions"><button class="secondary" onclick={()=>showJournalForm=false}>Cancel</button><button class="primary" onclick={saveJournal} disabled={saving||Math.abs(manualDebit-manualCredit)>=0.01||manualDebit<=0}>{saving?'Posting…':'Post journal'}</button></div>
+    {/if}
   </dialog>
 </div>
 {/if}
