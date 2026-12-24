@@ -1,0 +1,32 @@
+import {test,after} from 'node:test';import assert from 'node:assert/strict';import {randomUUID,createHash} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore,FieldValue,Timestamp} from 'firebase-admin/firestore';import {recordInPersonInvoicePermission} from '../lib/whatsapp/invoiceInPersonPermission.js';import {enqueueOriginalInvoice} from '../lib/whatsapp/invoiceOutboxRuntime.js';import {claimInvoiceDispatch,markInvoiceSending,recordInvoiceSendOutcome} from '../lib/whatsapp/invoiceDispatchGuard.js';import {validateInvoiceTemplate,invoiceDocumentPayload} from '../lib/whatsapp/invoiceTemplateTransport.js';import {company,fixture} from './whatsappInvoicePrint.fixture.mjs';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
+const db=getFirestore(initializeApp({projectId:'demo-wa-dispatch-guard'}));after(()=>db.terminate());
+const phone='123456789012345',account='123456789012346',templateId='123456789012347',body='Your WELLWITH invoice {{1}} is attached.',stamp=FieldValue.serverTimestamp;
+async function prepare(number){const saleId='sale-'+number,customerId='customer-'+number,mobile=String(9000022000+number);
+ await db.doc('customers/'+customerId).set({status:'active',name:'Fixture customer',mobile,mobileNormalized:mobile});
+ await db.doc('sales/'+saleId).set({...fixture('store'),invoiceNo:'INV-2026-27/'+String(number).padStart(6,'0'),invoiceSequenceId:'store_2026_27',invoiceSequenceNumber:number,transactionChannel:'store',customerId,customerMobile:mobile,createdBy:'cashier',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp()});
+ await recordInPersonInvoicePermission(db,'cashier',{saleId,requestId:randomUUID(),priorRevision:0,attested:true});assert.equal((await enqueueOriginalInvoice(db,saleId)).queued,true);return {saleId,mobile};}
+test('only one active claim, exact fresh STOP recheck, stale pre-send lease can be superseded but sending/uncertain never retried',async()=>{
+ const enabledAt=Timestamp.fromMillis(Date.now()-20000);
+ await Promise.all([db.doc('businessSettings/invoice').set(company),db.doc('users/cashier').set({role:'cashier',status:'active'}),db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt}),db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt,templateId,templateName:'invoice_pdf',templateLanguage:'en',templateBody:body})]);
+ const s=await prepare(1);const claims=await Promise.all([claimInvoiceDispatch(db,s.saleId),claimInvoiceDispatch(db,s.saleId)]);assert.equal(claims.filter(x=>x.ok).length,1);const claim=claims.find(x=>x.ok);
+ const stop=db.doc('whatsappInvoiceStops/'+createHash('sha256').update(phone+':91'+s.mobile).digest('hex'));await stop.set({kind:'withdrawal'});
+ assert.equal((await markInvoiceSending(db,s.saleId,claim.attemptId)).reason,'stop');
+ const second=await prepare(2),now=Timestamp.now(),old=await claimInvoiceDispatch(db,second.saleId,now);assert.equal(old.ok,true);
+ const later=Timestamp.fromMillis(now.toMillis()+121000),next=await claimInvoiceDispatch(db,second.saleId,later);assert.equal(next.ok,true);assert.notEqual(old.attemptId,next.attemptId);
+ assert.equal((await markInvoiceSending(db,second.saleId,old.attemptId,later)).ok,false);
+ const send=await markInvoiceSending(db,second.saleId,next.attemptId,later);assert.equal(send.ok,true);
+ const reviewed=validateInvoiceTemplate(send.template,{accountId:account,complete:true,templates:[{id:templateId,name:'invoice_pdf',language:'en',status:'APPROVED',category:'UTILITY',components:[{type:'HEADER',format:'DOCUMENT'},{type:'BODY',text:body}]}]});
+ const payload=invoiceDocumentPayload(reviewed,send.waId,'12345',send.invoiceNo,next.attemptId);
+ assert.equal(payload.template.components[0].parameters[0].document.id,'12345');assert.equal(payload.to,'91'+second.mobile);
+ assert.throws(()=>validateInvoiceTemplate(send.template,{accountId:account,complete:true,templates:[{id:templateId,name:'invoice_pdf',language:'en',status:'REJECTED',category:'UTILITY',components:[]}]}),/unavailable/);
+ assert.equal((await claimInvoiceDispatch(db,second.saleId,Timestamp.fromMillis(later.toMillis()+300000))).ok,false);
+ assert.equal(await recordInvoiceSendOutcome(db,second.saleId,next.attemptId,{status:'uncertain'}),true);
+ assert.equal((await claimInvoiceDispatch(db,second.saleId,Timestamp.fromMillis(later.toMillis()+600000))).ok,false);
+ assert.equal(await recordInvoiceSendOutcome(db,second.saleId,next.attemptId,{status:'sent',providerMessageId:'wamid.late'}),false);
+ const third=await prepare(3),thirdClaim=await claimInvoiceDispatch(db,third.saleId);assert.equal(thirdClaim.ok,true);
+ assert.equal((await markInvoiceSending(db,third.saleId,thirdClaim.attemptId)).ok,true);
+ assert.equal(await recordInvoiceSendOutcome(db,third.saleId,thirdClaim.attemptId,{status:'sent',providerMessageId:'wamid.synthetic'}),true);
+ assert.equal((await db.doc('whatsappInvoiceOutbox/'+third.saleId).get()).data().providerMessageId,'wamid.synthetic');
+ assert.equal((await claimInvoiceDispatch(db,third.saleId)).ok,false);
+});

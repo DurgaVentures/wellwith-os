@@ -8,7 +8,7 @@ test('new sale event disabled by default; same-sale permission event stages firs
  await Promise.all([db.doc('businessSettings/invoice').set(company),db.doc('users/cashier').set({role:'cashier',status:'active'}),db.doc('customers/fixture').set({name:'Fixture customer',status:'active',mobile:n,mobileNormalized:n}),db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt})]);
  const first=await sale('first',1);
  await captureEligibleInvoice.run({params:{saleId:'first'},data:first});assert.equal((await outbox.get()).size,0);
- await db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt,templateId:'fixture-template',templateName:'invoice_pdf',templateLanguage:'en'});
+ await db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt,templateId:'fixture-template',templateName:'invoice_pdf',templateLanguage:'en',templateBody:'Your WELLWITH invoice {{1}} is attached.'});
  await captureEligibleInvoice.run({params:{saleId:'first'},data:first});assert.equal((await outbox.get()).size,0);
  await recordInPersonInvoicePermission(db,'cashier',{saleId:'first',requestId:randomUUID(),priorRevision:0,attested:true});
  const receipt=(await db.collection('whatsappInvoicePermissionReceipts').get()).docs[0];

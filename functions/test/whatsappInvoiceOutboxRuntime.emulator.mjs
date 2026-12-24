@@ -12,7 +12,7 @@ async function sale(id,number,more={}){await db.doc('sales/'+id).set({...fixture
 test('disabled by default; first invoice after actual permission and repeat invoice queued once; duplicate number, STOP, and unsettled bills not staged',async()=>{
  await Promise.all([db.doc('businessSettings/invoice').set(company),db.doc('users/cashier').set({role:'cashier',status:'active'}),db.doc('customers/fixture').set({name:'Synthetic customer',mobile:n,mobileNormalized:n,status:'active'}),line.set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt})]);
  await sale('first',1);assert.equal((await enqueueOriginalInvoice(db,'first')).reason,'delivery-disabled');
- await delivery.set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt,templateId:'fixture-template',templateName:'invoice_pdf',templateLanguage:'en'});
+ await delivery.set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt,templateId:'fixture-template',templateName:'invoice_pdf',templateLanguage:'en',templateBody:'Your WELLWITH invoice {{1}} is attached.'});
  assert.equal((await enqueueOriginalInvoice(db,'first')).reason,'permission');
  await recordInPersonInvoicePermission(db,'cashier',{saleId:'first',requestId:randomUUID(),priorRevision:0,attested:true});
  const [a,b]=await Promise.all([enqueueOriginalInvoice(db,'first'),enqueueOriginalInvoice(db,'first')]);assert.equal([a,b].filter(x=>x.queued).length,1);

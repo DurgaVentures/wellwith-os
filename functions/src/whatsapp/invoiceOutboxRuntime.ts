@@ -44,7 +44,8 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
   if(gate?.enabled!==true||!Number.isSafeInteger(gate.version)||gate.version<1||!(gate.enabledAt instanceof Timestamp)||
    !id(gate.phoneNumberId)||!id(gate.accountId)||gate.phoneNumberId!==account?.phoneNumberId||gate.accountId!==account?.accountId||
    !id(gate.templateId)||typeof gate.templateName!=='string'||!/^[a-z0-9_]{1,150}$/.test(gate.templateName)||
-   typeof gate.templateLanguage!=='string'||!/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(gate.templateLanguage))return no('delivery-disabled');
+   typeof gate.templateLanguage!=='string'||!/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(gate.templateLanguage)||
+   typeof gate.templateBody!=='string'||!/^[^{}]+\{\{1\}\}[^{}]+$/.test(gate.templateBody))return no('delivery-disabled');
   if(existing.exists)return {queued:false,reason:'already-recorded'} as const;
   if(!sale||!seller||sale.status!=='completed'||sale.stockFulfilmentStatus==='shortage_pending'||sale.lastEditHistoryId||sale.cancelledAt||
    !saleSnap.createTime?.isEqual(saleSnap.updateTime!)||!(sale.invoiceIssuedAt instanceof Timestamp)||!(sale.createdAt instanceof Timestamp)||
@@ -67,7 +68,7 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
   tx.create(existing.ref,{kind:'original',state:'ready_for_delivery',saleId,saleVersion:saleSnap.updateTime,modelDigest,
     sellerSnapshot,sellerVersion:settings.updateTime,permissionVersion:permission.permissionVersion,permissionRevision:permission.revision,
     customerId:permission.customerId,deliveryConfigVersion:gate.version,templateId:gate.templateId,templateName:gate.templateName,
-    templateLanguage:gate.templateLanguage,createdAt:FieldValue.serverTimestamp()});
+    templateLanguage:gate.templateLanguage,templateBody:gate.templateBody,createdAt:FieldValue.serverTimestamp()});
   return {queued:true,reason:'staged'} as const;
  });
 }

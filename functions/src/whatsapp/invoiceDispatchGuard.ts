@@ -1,0 +1,65 @@
+import {createHash,randomUUID} from 'node:crypto';
+import {FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
+import {permissionForInvoiceSale} from './invoicePermissionForSale.js';
+import {invoicePrintModel} from './invoicePrintModel.js';
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
+const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const blocked=(reason:string)=>({ok:false,reason} as const);
+/** Re-read actual bill version, template config, original reservation, permission
+ * proof and STOP. Caller must not call provider from inside a transaction. */
+async function guard(db:Firestore,tx:Transaction,saleId:string,now:Timestamp){
+ const ref=db.doc('whatsappInvoiceOutbox/'+saleId);
+ const [jobSnap,saleSnap,gateSnap,lineSnap]=await Promise.all([tx.get(ref),tx.get(db.doc('sales/'+saleId)),tx.get(db.doc('whatsappInvoiceConfig/delivery')),tx.get(db.doc('whatsappInvoiceConfig/intake'))]);
+ const job=jobSnap.data(),sale=saleSnap.data(),gate=gateSnap.data(),line=lineSnap.data();
+ if(!job||job.kind!=='original'||job.saleId!==saleId||!sale||sale.status!=='completed'||sale.cancelledAt||sale.lastEditHistoryId||
+   !(job.saleVersion instanceof Timestamp)||!job.saleVersion.isEqual(saleSnap.updateTime!))return blocked('sale-version');
+ if(gate?.enabled!==true||gate.version!==job.deliveryConfigVersion||gate.phoneNumberId!==line?.phoneNumberId||gate.accountId!==line?.accountId||
+   gate.templateId!==job.templateId||gate.templateName!==job.templateName||gate.templateLanguage!==job.templateLanguage||gate.templateBody!==job.templateBody||
+   !/^\d+$/.test(String(gate.accountId??''))||!/^\d+$/.test(String(gate.phoneNumberId??''))||!/^\d+$/.test(String(gate.templateId??'')))return blocked('delivery-config');
+ const reservation=(await tx.get(db.doc('whatsappInvoiceOriginals/'+hash(String(sale.invoiceNo))))).data();
+ if(reservation?.saleId!==saleId||reservation.kind!=='original')return blocked('reservation');
+ const permission=await permissionForInvoiceSale(db,tx,saleId,now);
+ if(!permission.eligible)return blocked(permission.reason);
+ if(permission.customerId!==job.customerId||permission.revision!==job.permissionRevision||
+   !(job.permissionVersion instanceof Timestamp)||!permission.permissionVersion.isEqual(job.permissionVersion))return blocked('permission-version');
+ let model:ReturnType<typeof invoicePrintModel>;
+ try{model=invoicePrintModel(sale,job.sellerSnapshot);if(hash(JSON.stringify(model))!==job.modelDigest)return blocked('model-digest');}catch{return blocked('model');}
+ const template={accountId:String(gate.accountId),templateId:String(gate.templateId),name:String(gate.templateName),language:String(gate.templateLanguage),body:String(gate.templateBody)};
+ return {ok:true,ref,job,model,template,phoneNumberId:String(gate.phoneNumberId),waId:permission.waId} as const;
+}
+/** A lease covers PDF generation and media upload only, never the send POST.
+ * Stale workers cannot transition an expired or superseded lease to sending.
+ */
+export async function claimInvoiceDispatch(db:Firestore,saleId:string,now=Timestamp.now()){
+ if(!id(saleId))return blocked('sale');
+ const attemptId=hash(saleId+':'+randomUUID());
+ return db.runTransaction(async tx=>{
+  const g=await guard(db,tx,saleId,now);if(!g.ok)return g;
+  if(g.job.state!=='ready_for_delivery'&&!(g.job.state==='claimed'&&g.job.leaseExpiresAt instanceof Timestamp&&g.job.leaseExpiresAt.toMillis()<=now.toMillis()))return blocked('already-claimed-or-terminal');
+  tx.update(g.ref,{state:'claimed',attemptId,claimedAt:FieldValue.serverTimestamp(),leaseExpiresAt:Timestamp.fromMillis(now.toMillis()+120000)});
+  return {ok:true,attemptId,model:g.model,template:g.template,phoneNumberId:g.phoneNumberId} as const;
+ });
+}
+/** Call immediately before provider message POST; once 'sending', never reclaim
+ * automatically. This prevents blind duplicate messages after a crash or timeout. */
+export async function markInvoiceSending(db:Firestore,saleId:string,attemptId:string,now=Timestamp.now()){
+ if(!id(saleId)||!hex(attemptId))return blocked('invalid');
+ return db.runTransaction(async tx=>{
+  const g=await guard(db,tx,saleId,now);if(!g.ok)return g;
+  if(g.job.state!=='claimed'||g.job.attemptId!==attemptId||!(g.job.leaseExpiresAt instanceof Timestamp)||g.job.leaseExpiresAt.toMillis()<=now.toMillis())return blocked('lease');
+  tx.update(g.ref,{state:'sending',sendingAt:FieldValue.serverTimestamp()});
+  return {ok:true,waId:g.waId,template:g.template,phoneNumberId:g.phoneNumberId,invoiceNo:g.model.invoiceNo} as const;
+ });
+}
+export async function recordInvoiceSendOutcome(db:Firestore,saleId:string,attemptId:string,result:{status:'sent';providerMessageId:string}|{status:'uncertain'|'rejected'}){
+ if(!id(saleId)||!hex(attemptId)||!['sent','uncertain','rejected'].includes(result.status)||
+   (result.status==='sent'&&!/^wamid\.[^\s/]{1,506}$/.test(result.providerMessageId)))throw Error('Invalid delivery result.');
+ const ref=db.doc('whatsappInvoiceOutbox/'+saleId);
+ return db.runTransaction(async tx=>{
+  const j=(await tx.get(ref)).data();
+  if(!j||j.attemptId!==attemptId||j.state!=='sending')return false;
+  tx.update(ref,{state:result.status,completedAttemptAt:FieldValue.serverTimestamp(),...(result.status==='sent'?{providerMessageId:result.providerMessageId}:{}),needsReview:result.status!=='sent'});
+  return true;
+ });
+}
