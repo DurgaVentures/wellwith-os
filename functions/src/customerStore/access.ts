@@ -710,8 +710,17 @@ export const manageCustomerReorderQueue = onCall(
     }
     const action = request.data?.action;
     if (action === 'list') {
-      const reorderSnap = await db.collection('customerReorderOrders').where('channel', '==', 'customer_reorder_store').limit(100).get();
-      const orders = reorderSnap.docs.map(doc => {
+      const collection = db.collection('customerReorderOrders');
+      const rawCursor = request.data?.cursor;
+      let query = collection.where('channel', '==', 'customer_reorder_store').orderBy('createdAt', 'desc').orderBy(FieldPath.documentId(), 'desc').limit(101);
+      if (rawCursor !== undefined && rawCursor !== null) {
+        if (typeof rawCursor !== 'string' || !rawCursor || rawCursor.length > 150 || rawCursor.includes('/')) throw new HttpsError('invalid-argument', 'Invalid reorder queue cursor.');
+        const start = await collection.doc(rawCursor).get();
+        if (!start.exists || start.data()?.channel !== 'customer_reorder_store' || !start.data()?.createdAt?.toDate) throw new HttpsError('failed-precondition', 'Refresh the reorder queue before loading more.');
+        query = query.startAfter(start);
+      }
+      const reorderSnap = await query.get();
+      const orders = reorderSnap.docs.slice(0,100).map(doc => {
         const o = doc.data();
         return {
           id: doc.id, customerId: String(o.customerId ?? ''), customerName: String(o.customerName ?? ''),
@@ -724,10 +733,15 @@ export const manageCustomerReorderQueue = onCall(
           total: Number(o.total ?? 0), deliveryAddress: String(o.deliveryAddress ?? ''),
           status: String(o.status ?? 'pending_review'), paymentStatus: 'not_applicable',
           createdAt: o.createdAt?.toDate?.()?.toISOString?.() ?? '', staffNote: String(o.staffNote ?? ''),
-          orderType: 'reorder_request'
+          orderType: 'reorder_request',
+          source: o.source === 'whatsapp_staff' ? 'whatsapp_staff' : 'customer_store',
+          ...(o.source === 'whatsapp_staff' ? {
+            deliveryName: String(o.deliveryName ?? ''),
+            paymentPreference: ['prepaid','cod'].includes(String(o.paymentPreference)) ? String(o.paymentPreference) : 'review_required'
+          } : {})
         };
-      }).sort((x,y) => y.createdAt.localeCompare(x.createdAt));
-      return { orders };
+      });
+      return { orders, nextCursor: reorderSnap.docs.length > 100 ? reorderSnap.docs[99].id : null };
     }
     if (action === 'updateStatus') {
       const orderId = typeof request.data?.orderId === 'string' ? request.data.orderId.trim() : '';

@@ -42,6 +42,11 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@15.38.1
 
+      - name: Test paged customer reorder queue using isolated Firestore emulator
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/reorder-queue.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/reorder-queue.json" --project demo-wa-queue --only firestore "node --test functions/test/customerReorderQueuePaged.emulator.mjs"
+
       - name: Test registered WhatsApp identity review over authenticated loopback HTTP
         run: |
           printf '%s\n' '{"emulators":{"auth":{"host":"127.0.0.1","port":19494},"firestore":{"host":"127.0.0.1","port":18494},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/wa-review.json"
