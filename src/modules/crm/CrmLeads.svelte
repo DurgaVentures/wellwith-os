@@ -821,9 +821,29 @@
     form.pincode = input.value.replace(/\\D/g, '').slice(0, 6);
     form.postOffice = '';
   }
-  function closeForm() { formOpen=false; editingId=''; form=blank(); }
+  type CreateLeadPayload={requestId:string;form:Record<string,string|number>};
+  let pendingLeadCreation=$state<{uid:string;payload:CreateLeadPayload}|null>(null);
+  function closeForm() { if(saving||pendingLeadCreation)return; formOpen=false; editingId=''; form=blank(); }
+  async function submitNewLead(){
+    if(!pendingLeadCreation||!functions||!uid||uid!==pendingLeadCreation.uid){error='Sign in with the account that started this lead.';return;}
+    saving=true;error='';success='';
+    try{
+      const submit=httpsCallable<CreateLeadPayload,{id:string;leadNo:string;replayed:boolean}>(functions,'createCrmLead');
+      const r=(await submit($state.snapshot(pendingLeadCreation.payload))).data;
+      if(!r?.id||!r.leadNo)throw new Error('Lead confirmation unavailable.');
+      pendingLeadCreation=null;success=`Lead ${r.leadNo} created.`;
+      formOpen=false;editingId='';form=blank();await load();
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingLeadCreation=null;error=firebaseErrorMessage(e,'Lead was not created. Review and retry.');
+      }else error='Lead creation not confirmed. Retry the same unchanged request.';
+    }finally{saving=false;}
+  }
 
   async function saveLead() {
+    if(saving)return;
+    if(pendingLeadCreation){await submitNewLead();return;}
     if (!db || !uid || !authorized) return;
     const name=form.name.trim(); const mobile=normalizeIndianMobile(form.mobile); const alternateMobile=form.alternateMobile.trim()?normalizeIndianMobile(form.alternateMobile):'';
     const existingLead = editingId ? leads.find(l=>l.id===editingId) : undefined;
@@ -892,33 +912,13 @@
         await updateDoc(doc(db,'leads',editingId),payload);
         success = existingLead?.stage === 'converted' ? 'Converted lead details updated.' : 'Lead updated.';
       } else {
-        // Permanent, transaction-safe lead sequence. This reuses the existing
-        // invoiceSequences collection; no new collection or lead document IDs
-        // are introduced. Gaps are possible if lead creation fails after
-        // allocation, but duplicate numbers are not.
-        const sequenceId = 'crm_leads_permanent';
-        const sequenceRef = doc(db, 'invoiceSequences', sequenceId);
-        await runTransaction(db, async tx => {
-          const snap = await tx.get(sequenceRef);
-          if (!snap.exists()) {
-            tx.set(sequenceRef, { series:'crm_leads', financialYear:'PERMANENT', lastNumber:0, lastLeadId:'', createdAt:serverTimestamp(), createdBy:uid, updatedAt:serverTimestamp(), updatedBy:uid });
-          }
-        });
-        const allocatedNumber = await runTransaction(db, async tx => {
-          const snap = await tx.get(sequenceRef);
-          if (!snap.exists()) throw new Error('Lead number sequence is not initialized. Refresh and retry.');
-          const previous = Number(snap.data().lastNumber ?? 0);
-          if (!Number.isSafeInteger(previous) || previous < 0 || previous >= 999999999) throw new Error('Lead number sequence is invalid or exhausted. Contact an administrator.');
-          const next = previous + 1;
-          tx.update(sequenceRef, { lastNumber:next, updatedAt:serverTimestamp(), updatedBy:uid });
-          return next;
-        });
-        const leadNo=`LD-${String(allocatedNumber).padStart(6,'0')}`;
-        const ref=await addDoc(collection(db,'leads'),{...payload,leadNo,createdAt:serverTimestamp(),createdBy:uid});
-        leads=[mapLead(ref.id,{...payload,leadNo}),...leads];
-        success=`Lead ${leadNo} created.`;
+        if(!functions)throw new Error('Cloud Functions are unavailable.');
+        const keys=['name','mobile','alternateMobile','email','address','city','state','pincode','postOffice','customerType','interest','source','stage','priority','assignedToUid','followUpDate','notes','lostReason','campaignId','customerId','utmSource','utmMedium','utmCampaign','utmContent','utmTerm','estimatedValue'];
+        const input=Object.fromEntries(keys.map(k=>[k,payload[k]??''])) as Record<string,string|number>;
+        pendingLeadCreation={uid,payload:{requestId:crypto.randomUUID(),form:input}};
+        await submitNewLead();return;
       }
-      closeForm(); await load();
+      saving=false; closeForm(); await load();
     } catch(e) { error=e instanceof Error ? e.message : 'Unable to save lead.'; }
     finally { saving=false; }
   }
@@ -2251,8 +2251,8 @@
 {#if formOpen}
   <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)closeForm();}}>
     <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="lead-form-title">
-      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{editingId?'Update lead':'Add new lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} aria-label="Close">×</button></div>
-      <div class="form-sections">
+      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{editingId?'Update lead':'Add new lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} disabled={saving||!!pendingLeadCreation} aria-label="Close">×</button></div>
+      <div class="form-sections" inert={saving||!!pendingLeadCreation}>
         <section class="form-section"><div class="section-title"><span class="section-icon">01</span><div><h3>Customer details</h3><p>Who are you speaking with?</p></div></div><div class="form-grid">
           <label>Customer / lead name <em>Required</em><input bind:value={form.name} maxlength="100" placeholder="Enter full name" autocomplete="name"/></label>
           <label>Primary mobile <em>Required</em><input bind:value={form.mobile} inputmode="numeric" maxlength="15" placeholder="10-digit mobile number" autocomplete="tel"/></label>
@@ -2274,7 +2274,7 @@
           <label>Assigned telecaller<input bind:value={form.assignedTo} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
         </div></section>
       </div>
-      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':editingId?'Save changes':'Create lead'}</button></div>
+      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving||!!pendingLeadCreation}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':pendingLeadCreation?'Retry same lead':editingId?'Save changes':'Create lead'}</button></div>
     </div>
   </div>
 {/if}
