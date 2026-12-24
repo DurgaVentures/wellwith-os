@@ -1,0 +1,74 @@
+import {createHash} from 'node:crypto';
+import {FieldValue,Timestamp,type Firestore,type Transaction,type DocumentData} from 'firebase-admin/firestore';
+import {permissionForInvoiceSale} from './invoicePermissionForSale.js';
+import {invoicePrintModel} from './invoicePrintModel.js';
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
+const day=86400000;
+const prefixes:Record<string,string>={store:'INV-',online:'ONL-',exhibition:'EX-',b2b:'B2B-'};
+function numbered(s:DocumentData,seller:DocumentData){
+ if(!Object.hasOwn(prefixes,s.channel)||s.channel!==s.transactionChannel||(s.channel==='exhibition'&&!id(s.exhibitionId))||
+    !Number.isSafeInteger(s.invoiceSequenceNumber)||s.invoiceSequenceNumber<1||typeof s.invoiceIssueDate!=='string')return false;
+ const [year,month]=s.invoiceIssueDate.split('-').map(Number),start=month>=4?year:year-1,fy=start+'-'+String(start+1).slice(-2);
+ const configured=seller[s.channel+'InvoicePrefix']??prefixes[s.channel];
+ const prefix=s.channel==='b2b'&&typeof configured==='string'&&configured.toLowerCase()==='b2b-'?'B2B-':configured;
+ return typeof prefix==='string'&&/^[a-zA-Z0-9_-]{1,12}$/.test(prefix)&&s.invoiceSequenceId===s.channel+'_'+fy.replace('-','_')&&
+  s.invoiceNo===prefix+fy+'/'+String(s.invoiceSequenceNumber).padStart(6,'0');
+}
+const methods=['Cash','UPI','Card','Bank transfer'];
+function settled(s:DocumentData){
+ if(s.paymentStatus!=='paid'||s.paidAmount!==s.total||s.balanceDue!==0||s.subtotal!==s.total||!(s.total>0)||s.dueDate!=='')return false;
+ if(s.paymentMode!=='Split')return s.paymentBreakdown==null&&(s.source==='customer_store_order'||methods.includes(s.paymentMode));
+ const parts=s.paymentBreakdown;
+ return Array.isArray(parts)&&parts.length>=2&&parts.every(p=>methods.includes(p?.method)&&Number.isFinite(p.amount)&&p.amount>0&&Math.abs(p.amount*100-Math.round(p.amount*100))<0.00001)&&parts.reduce((sum,p)=>sum+Math.round(p.amount*100),0)===Math.round(s.total*100);
+}
+async function onlineAccepted(db:Firestore,tx:Transaction,saleId:string,s:DocumentData){
+ if(s.source!=='customer_store_order')return !saleId.startsWith('online_')&&s.sourceOrderId==null&&s.sourcePaymentId==null;
+ if(s.channel!=='online'||!id(s.sourceOrderId)||saleId!=='online_'+s.sourceOrderId||!id(s.sourcePaymentId))return false;
+ const o=(await tx.get(db.doc('customerStoreOrders/'+s.sourceOrderId))).data(),p=o?.payment;
+ return o?.status==='accepted'&&o.saleId===saleId&&o.invoiceNo===s.invoiceNo&&o.customerId===s.customerId&&o.total===s.total&&o.acceptedAt instanceof Timestamp&&o.acceptedAt.isEqual(s.invoiceIssuedAt)&&p?.status==='captured'&&p.provider==='razorpay'&&id(p.orderId)&&p.paymentId===s.sourcePaymentId&&p.verifiedAt instanceof Timestamp&&p.verifiedAt.toMillis()<=o.acceptedAt.toMillis()&&String(p.method??'UPI').toUpperCase()===s.paymentMode;
+}
+const no=(reason:string)=>({queued:false,reason} as const);
+/** Unregistered, disabled-by-default automatic invoice staging. No external
+ * requests, sender, payment action, historical scan, or production writes in tests.
+ * Called only by verified sale-created event or staff evidence for that exact sale.
+ */
+export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Timestamp.now()){
+ if(!id(saleId))return no('sale');
+ return db.runTransaction(async tx=>{
+  const [delivery,line,saleSnap,settings,existing]=await Promise.all([
+   tx.get(db.doc('whatsappInvoiceConfig/delivery')),tx.get(db.doc('whatsappInvoiceConfig/intake')),
+   tx.get(db.doc('sales/'+saleId)),tx.get(db.doc('businessSettings/invoice')),tx.get(db.doc('whatsappInvoiceOutbox/'+saleId))
+  ]);
+  const gate=delivery.data(),account=line.data(),sale=saleSnap.data(),seller=settings.data();
+  if(gate?.enabled!==true||!Number.isSafeInteger(gate.version)||gate.version<1||!(gate.enabledAt instanceof Timestamp)||
+   !id(gate.phoneNumberId)||!id(gate.accountId)||gate.phoneNumberId!==account?.phoneNumberId||gate.accountId!==account?.accountId||
+   !id(gate.templateId)||typeof gate.templateName!=='string'||!/^[a-z0-9_]{1,150}$/.test(gate.templateName)||
+   typeof gate.templateLanguage!=='string'||!/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(gate.templateLanguage)||
+   typeof gate.templateBody!=='string'||!/^[^{}]+\{\{1\}\}[^{}]+$/.test(gate.templateBody))return no('delivery-disabled');
+  if(existing.exists)return {queued:false,reason:'already-recorded'} as const;
+  if(!sale||!seller||sale.status!=='completed'||sale.stockFulfilmentStatus==='shortage_pending'||sale.lastEditHistoryId||sale.cancelledAt||
+   !saleSnap.createTime?.isEqual(saleSnap.updateTime!)||!(sale.invoiceIssuedAt instanceof Timestamp)||!(sale.createdAt instanceof Timestamp)||
+   !sale.invoiceIssuedAt.isEqual(sale.createdAt)||sale.invoiceIssuedAt.toMillis()>now.toMillis()||
+   sale.invoiceIssuedAt.toMillis()<gate.enabledAt.toMillis()||now.toMillis()-sale.invoiceIssuedAt.toMillis()>day)return no('sale-review');
+  // Seller as at issue must be knowable: refuse if current config changed after the issue.
+  if(!settings.updateTime||settings.updateTime.toMillis()>sale.invoiceIssuedAt.toMillis()||!numbered(sale,seller))return no('issue-review');
+  if(!settled(sale)||!await onlineAccepted(db,tx,saleId,sale))return no('settlement-review');
+  const same=await tx.get(db.collection('sales').where('invoiceNo','==',sale.invoiceNo).limit(2));
+  if(same.size!==1||same.docs[0].id!==saleId)return no('duplicate-invoice-number');
+  const permission=await permissionForInvoiceSale(db,tx,saleId,now);
+  if(!permission.eligible)return no(permission.reason);
+  // Freeze only seller fields needed for PDF reconstruction, never a live settings pointer.
+  const sellerSnapshot=Object.fromEntries(['legalName','gstin','address','phone','stateCode','invoiceFooter'].map(k=>[k,seller[k]??'']));
+  let modelDigest:string;
+  try {modelDigest=hash(JSON.stringify(invoicePrintModel(sale,sellerSnapshot)));}catch{return no('projection-review');}
+  const lock=db.doc('whatsappInvoiceOriginals/'+hash(sale.invoiceNo));
+  if((await tx.get(lock)).exists)return no('original-reserved');
+  tx.create(lock,{saleId,kind:'original',createdAt:FieldValue.serverTimestamp()});
+  tx.create(existing.ref,{kind:'original',state:'ready_for_delivery',saleId,invoiceNo:sale.invoiceNo,saleVersion:saleSnap.updateTime,modelDigest,
+    sellerSnapshot,sellerVersion:settings.updateTime,permissionVersion:permission.permissionVersion,permissionRevision:permission.revision,
+    customerId:permission.customerId,deliveryConfigVersion:gate.version,templateId:gate.templateId,templateName:gate.templateName,
+    templateLanguage:gate.templateLanguage,templateBody:gate.templateBody,createdAt:FieldValue.serverTimestamp()});
+  return {queued:true,reason:'staged'} as const;
+ });
+}

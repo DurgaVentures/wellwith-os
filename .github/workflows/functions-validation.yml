@@ -55,6 +55,22 @@ jobs:
       - name: Test registered Sales Desk over authenticated Functions transport
         run: firebase emulators:exec --config firebase.json --project demo-wa-salesdesk-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-salesdesk-transport node functions/test/salesDesk.transport.mjs"
 
+      - name: Verify automatic invoice PDF and template selection
+        run: |
+          if ! command -v pdftotext >/dev/null || ! command -v pdfinfo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y poppler-utils
+          fi
+          node --test functions/test/whatsappInvoiceCloudPdf.test.mjs functions/test/whatsappInvoiceTemplateList.test.mjs
+
+      - name: Test invoice consent, outbox, STOP, provider mocks and configuration in isolated emulator
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false},"singleProjectMode":false}}' > "$RUNNER_TEMP/invoice-auto.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/invoice-auto.json" --project demo-wa-invoice-all --only firestore "cd functions && node --test --test-concurrency=1 test/whatsappInvoiceConsentIntake.emulator.mjs test/whatsappInvoiceIntakeWebhook.emulator.mjs test/whatsappInvoiceInPersonPermission.emulator.mjs test/whatsappInvoicePermissionForSale.emulator.mjs test/whatsappInvoiceOutboxRuntime.emulator.mjs test/whatsappInvoiceAutoQueue.emulator.mjs test/whatsappInvoiceDispatchGuard.emulator.mjs test/whatsappInvoiceProvider.emulator.mjs test/whatsappInvoiceDeliveryConfig.emulator.mjs test/whatsappInvoiceConsentCallable.emulator.mjs"
+
+      - name: Test invoice consent registered authenticated transport with delivery disabled
+        run: firebase emulators:exec --config firebase.json --project demo-wa-invoice-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-invoice-transport node functions/test/whatsappInvoiceConsent.transport.mjs"
+
       - name: Test registered WhatsApp identity review over authenticated loopback HTTP
         run: |
           printf '%s\n' '{"emulators":{"auth":{"host":"127.0.0.1","port":19494},"firestore":{"host":"127.0.0.1","port":18494},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/wa-review.json"

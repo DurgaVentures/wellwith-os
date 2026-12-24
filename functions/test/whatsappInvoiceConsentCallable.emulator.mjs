@@ -1,0 +1,20 @@
+import {test,after} from 'node:test';import assert from 'node:assert/strict';import {randomUUID,createHash} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore,Timestamp} from 'firebase-admin/firestore';import {manageWhatsAppInvoiceDelivery} from '../lib/whatsapp/invoiceConsentCallable.js';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
+const db=getFirestore(initializeApp({projectId:'demo-wa-consent-callable'}));after(()=>db.terminate());
+const run=(uid,action,input)=>manageWhatsAppInvoiceDelivery.run({auth:uid?{uid,token:{}}:undefined,data:{action,input}});
+test('existing POS staff can read selected canonical permission summary and record actual current sale agreement; Owner-only config',async()=>{
+ const n='9000012345',phone='123456789';
+ await Promise.all([db.doc('users/caller').set({role:'cashier',status:'active'}),db.doc('users/owner').set({role:'owner',status:'active'}),db.doc('users/marketing').set({role:'marketing',status:'active'}),db.doc('customers/fixture').set({status:'active',mobile:n,mobileNormalized:n,name:'Fixture'}),db.doc('sales/fixture').set({status:'completed',createdBy:'caller',channel:'store',invoiceNo:'INV-DEMO',createdAt:Timestamp.fromMillis(Date.now()-1000),customerId:'fixture',customerMobile:n})]);
+ await assert.rejects(run(undefined,'permissionStatus',{customerId:'fixture'}),/Sign in/);
+ await assert.rejects(run('marketing','permissionStatus',{customerId:'fixture'}),/denied/);
+ await assert.rejects(run('caller','configuration',null),/Only active/);
+ await assert.rejects(run('caller','configure',{}),/Only active/);
+ assert.deepEqual(await run('caller','permissionStatus',{customerId:'fixture'}),{available:false,state:'disabled',revision:0});
+ await db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,accountId:'123456790',phoneNumberId:phone,enabledAt:Timestamp.fromMillis(Date.now()-20000)});
+ assert.deepEqual(await run('caller','permissionStatus',{customerId:null}),{available:true,state:'unrecorded',revision:0});
+ const req={saleId:'fixture',requestId:randomUUID(),priorRevision:0,attested:true};assert.equal((await run('caller','recordInPersonPermission',req)).recorded,true);
+ const s=await run('caller','permissionStatus',{customerId:'fixture'});assert.equal(s.state,'recorded');assert.equal(s.revision,1);assert.ok(s.expiresAt);assert.equal(s.waId,undefined);
+ await db.doc('whatsappInvoiceStops/'+createHash('sha256').update(phone+':91'+n).digest('hex')).set({kind:'withdrawal'});
+ assert.equal((await run('caller','permissionStatus',{customerId:'fixture'})).state,'opted_out');
+ assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,0);
+});
