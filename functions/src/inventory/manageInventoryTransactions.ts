@@ -65,10 +65,12 @@ export const manageInventoryTransactions = onCall(
     const destinationMovementRef = db.collection('inventoryMovements').doc();
 
     return db.runTransaction(async tx => {
-      const existingTransfer = await tx.get(transferRef);
+      const [profile,existingTransfer] = await Promise.all([tx.get(db.collection('users').doc(uid)),tx.get(transferRef)]);
+      const currentUser=profile.data();
+      if(!currentUser||currentUser.status!=='active'||!INVENTORY_ROLES.has(String(currentUser.role??'')))throw new HttpsError('permission-denied','Inventory leadership access required.');
       if (existingTransfer.exists) {
-        if (existingTransfer.data()?.createdBy === uid && existingTransfer.data()?.sourceBatchId === sourceBatchId) {
-          return { transferId, status: 'completed', alreadyProcessed: true };
+        if (existingTransfer.data()?.createdBy === uid && existingTransfer.data()?.sourceBatchId === sourceBatchId && existingTransfer.data()?.toWarehouse===destination && existingTransfer.data()?.quantity===quantity && existingTransfer.data()?.movementDate===movementDate && String(existingTransfer.data()?.note??'')===note) {
+          return { transferId,destinationBatchId:existingTransfer.data()?.destinationBatchId,quantity,status:'completed',alreadyProcessed:true };
         }
         throw new HttpsError('already-exists', 'This transfer request ID has already been used.');
       }
@@ -78,14 +80,14 @@ export const manageInventoryTransactions = onCall(
       const sourcePos = sourcePosSnap.data()!;
       const currentQty = Number(source.remainingQty ?? 0);
       const projectionQty = Number(sourcePos.remainingQty ?? -1);
-      if (!Number.isFinite(currentQty) || currentQty !== projectionQty) {
+      if (!Number.isSafeInteger(currentQty) || currentQty < 0 || currentQty !== projectionQty || source.status!=='active' || sourcePos.status!=='active' || source.productId!==sourcePos.productId || String(source.batchNo??'')!==String(sourcePos.batchNo??'') || String(source.expiryDate??'')!==String(sourcePos.expiryDate??'')) {
         throw new HttpsError('failed-precondition', 'Inventory and POS stock quantities do not match. Reconcile the batch before transferring.');
       }
       if (quantity > currentQty) throw new HttpsError('failed-precondition', 'Available stock changed. Refresh inventory and retry.');
       const sourceWarehouse = String(source.warehouseType ?? source.warehouseId ?? '').toLowerCase();
       if (!WAREHOUSES.has(sourceWarehouse)) throw new HttpsError('failed-precondition', 'Assign this legacy batch to a warehouse before transferring it.');
       if (sourceWarehouse === destination) throw new HttpsError('invalid-argument', 'Source and destination warehouses must be different.');
-      if (String(sourcePos.warehouseType ?? sourcePos.warehouseId ?? sourceWarehouse).toLowerCase() !== sourceWarehouse) {
+      if (String(sourcePos.warehouseType ?? sourcePos.warehouseId ?? '').toLowerCase() !== sourceWarehouse) {
         throw new HttpsError('failed-precondition', 'The POS stock projection has a different warehouse assignment.');
       }
       const productId = requiredText(source.productId, 'Product ID');
