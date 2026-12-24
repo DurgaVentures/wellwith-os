@@ -1,8 +1,9 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, setDoc, where } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
   import { allocateSupplierPayment } from './supplierPaymentAllocation.mjs';
 
   type Supplier={id:string;name:string;supplierCode:string;mobile:string;gstin:string;type:string;state:string;stateCode:string;paymentTermsDays:number;openingBalance:number;openingBalanceDate:string;status:string};
@@ -91,7 +92,7 @@
   const statementOpeningBalance=$derived(dateFrom?allStatementRows.filter(r=>r.date<dateFrom).reduce((n,r)=>n+r.credit-r.debit,0):0);
   const statementPeriodMovement=$derived(statementRows.reduce((n,r)=>n+r.credit-r.debit,0));
   const statementClosingBalance=$derived(statementOpeningBalance+statementPeriodMovement);
-  function chooseSupplier(id:string){selectedSupplierId=id;selectedInvoiceId='';paymentAmount='';paymentDate=today;allocationAmounts={};paymentPlanBudget='';paymentPlanStrategy='dueFirst';paymentReference='';dateFrom='';dateTo='';showInvoice=false;}
+  function chooseSupplier(id:string){if(pendingPayment||pendingInvoice||saving)return;selectedSupplierId=id;selectedInvoiceId='';paymentAmount='';paymentDate=today;allocationAmounts={};paymentPlanBudget='';paymentPlanStrategy='dueFirst';paymentReference='';dateFrom='';dateTo='';showInvoice=false;}
   function chooseInvoice(id:string){selectedInvoiceId=id;const inv=openInvoices.find(i=>i.id===id);paymentAmount=inv?inv.netBalanceDue.toFixed(2):'';}
   function setAllocation(invoiceId:string,value:string){allocationAmounts={...allocationAmounts,[invoiceId]:value};}
   function applySupplierPaymentPlan(){
@@ -111,7 +112,7 @@
   function addLine(){lines=[...lines,emptyLine()];}
   function removeLine(index:number){if(lines.length>1)lines=lines.filter((_,i)=>i!==index);}
   function updateProduct(index:number,id:string){const p=products.find(x=>x.id===id);lines=lines.map((l,i)=>i===index?{...l,productId:id,productName:p?.name??'',sku:p?.sku??'',hsn:p?.hsn??'',unit:p?.unit??'pcs',unitCost:p?.purchaseCost??0,gstRate:p?.gstRate??0}:l);}
-  function startInvoice(){activeLedgerSection='invoices';ledgerMenuOpen=false;if(!selectedSupplier){error='Select a supplier first.';return;}error='';notice='';invoiceNo='';invoiceDate=today;dueDate=selectedSupplier.paymentTermsDays?new Date(Date.now()+selectedSupplier.paymentTermsDays*86400000).toISOString().slice(0,10):today;taxType=selectedSupplier.stateCode==='29'?'same':'inter';notes='';lines=[emptyLine()];showInvoice=true;}
+  function startInvoice(){if(pendingInvoice||pendingPayment||saving)return;activeLedgerSection='invoices';ledgerMenuOpen=false;if(!selectedSupplier){error='Select a supplier first.';return;}error='';notice='';invoiceNo='';invoiceDate=today;dueDate=selectedSupplier.paymentTermsDays?new Date(Date.now()+selectedSupplier.paymentTermsDays*86400000).toISOString().slice(0,10):today;taxType=selectedSupplier.stateCode==='29'?'same':'inter';notes='';lines=[emptyLine()];showInvoice=true;}
   async function load(){loading=true;error='';if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
     try{const profile=await getDoc(doc(db!,'users',auth!.currentUser!.uid));if(!profile.exists()||!canAccessModule(profile.data().role, 'supplierLedger')||profile.data().status!=='active')throw new Error('Your assigned role does not have access to this module.');authorized=true;
       const [ss,ps,is,rs,ds]=await Promise.all([getDocs(collection(db!,'suppliers')),getDocs(collection(db!,'products')),getDocs(collection(db!,'purchaseInvoices')),getDocs(collection(db!,'supplierPayments')),getDocs(collection(db!,'supplierDebitNotes'))]);
@@ -122,13 +123,41 @@
       debitNotes=ds.docs.map(d=>{const v=d.data();return{id:d.id,debitNoteNo:String(v.debitNoteNo??d.id),purchaseReturnId:String(v.purchaseReturnId??''),purchaseInvoiceId:String(v.purchaseInvoiceId??''),supplierId:String(v.supplierId??''),supplierName:String(v.supplierName??''),purchaseNo:String(v.purchaseNo??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),totalAmount:Number(v.totalAmount??0),returnDate:String(v.returnDate??''),productName:String(v.productName??''),quantity:Number(v.quantity??0)};}).sort((a,b)=>b.returnDate.localeCompare(a.returnDate));
       if(selectedSupplierId&&!suppliers.some(s=>s.id===selectedSupplierId))selectedSupplierId='';if(!selectedSupplierId&&suppliers.length)selectedSupplierId=suppliers[0].id;
     }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load supplier ledger.';}finally{loading=false;}}
-  async function createPurchaseInvoice(){error='';notice='';if(!db||!auth?.currentUser||!authorized||!selectedSupplier){error='Select a supplier and sign in with an active Accounts, Owner or Super Admin profile.';return;}if(!invoiceNo.trim()){error='Enter the supplier invoice number.';return;}if(!invoiceDate){error='Invoice date is required.';return;}if(!lines.some(l=>l.productName.trim()&&Number(l.quantity)>0)){error='Add at least one valid invoice line.';return;}if(lines.some(l=>!l.productName.trim()||!Number.isInteger(Number(l.quantity))||Number(l.quantity)<=0||Number(l.unitCost)<0||Number(l.gstRate)<0)){error='Complete each item line and use whole-number quantities, valid cost and GST rate.';return;}if(invoiceTotal<=0){error='Invoice total must be greater than zero.';return;}
-    saving=true;try{const duplicate=await getDocs(query(collection(db!,'purchaseInvoices'),where('supplierId','==',selectedSupplier.id)));if(duplicate.docs.some(d=>String(d.data().supplierInvoiceNo??'').trim().toLowerCase()===invoiceNo.trim().toLowerCase()))throw new Error('This supplier invoice number is already recorded for this supplier.');
-      const ref=doc(collection(db!,'purchaseInvoices'));const purchaseNo=`PUR-${today.replace(/-/g,'')}-${ref.id.slice(0,5).toUpperCase()}`;const cleanLines=lines.map(l=>{const q=Number(l.quantity),cost=Number(l.unitCost),rate=Number(l.gstRate),taxable=q*cost,tax=taxable*rate/100;return{...l,quantity:q,unitCost:cost,gstRate:rate,taxableValue:Math.round(taxable*100)/100,taxAmount:Math.round(tax*100)/100,lineTotal:Math.round((taxable+tax)*100)/100};});
-      const uid=auth!.currentUser!.uid;const payload={purchaseNo,supplierInvoiceNo:invoiceNo.trim(),supplierId:selectedSupplier.id,supplierName:selectedSupplier.name,supplierGstin:selectedSupplier.gstin,invoiceDate,dueDate:dueDate||invoiceDate,status:'active',paymentStatus:'unpaid',totalAmount:invoiceTotal,taxableTotal,taxType,cgstTotal,sgstTotal,igstTotal,items:cleanLines,paidAmount:0,balanceDue:invoiceTotal,purchaseReturnAmount:0,netBalanceDue:invoiceTotal,notes:notes.trim(),createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid};
-      await setDoc(ref,payload);showInvoice=false;notice=`Purchase invoice ${purchaseNo} recorded. Payable created: ${fmt(invoiceTotal)}. Record physical stock separately in Inventory.`;await load();selectedSupplierId=selectedSupplier?.id??selectedSupplierId;
-    }catch(e){error=e instanceof Error?e.message:'Unable to record purchase invoice.';}finally{saving=false;}}
+  type InvoiceRequest={requestId:string;supplierId:string;supplierInvoiceNo:string;invoiceDate:string;dueDate:string;taxType:string;notes:string;items:{productId:string;productName:string;hsn:string;quantity:number;unitCost:number;gstRate:number}[]};
+  let pendingInvoice=$state<{uid:string;payload:InvoiceRequest}|null>(null);
+  async function createPurchaseInvoice(){
+    if(saving||pendingPayment)return;
+    if(pendingInvoice){await submitPendingInvoice();return;}
+    error='';notice='';
+    if(!functions||!auth?.currentUser||!authorized||!selectedSupplier){error='Select a supplier and sign in with an active Accounts, Owner or Super Admin profile.';return;}
+    if(!invoiceNo.trim()||!invoiceDate){error='Enter the supplier invoice number and date.';return;}
+    if(!lines.length||lines.some(l=>!l.productName.trim()||!Number.isSafeInteger(Number(l.quantity))||Number(l.quantity)<=0||!Number.isFinite(Number(l.unitCost))||Number(l.unitCost)<0||Math.abs(Number(l.unitCost)*100-Math.round(Number(l.unitCost)*100))>0.00001||!Number.isFinite(Number(l.gstRate))||Number(l.gstRate)<0||Number(l.gstRate)>100)){error='Complete each item line with valid quantity, cost in whole paise and GST rate.';return;}
+    if(invoiceTotal<=0){error='Invoice total must be greater than zero.';return;}
+    pendingInvoice={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),supplierId:selectedSupplier.id,supplierInvoiceNo:invoiceNo.trim(),invoiceDate,dueDate:dueDate||invoiceDate,taxType,notes:notes.trim(),items:lines.map(l=>({productId:l.productId,productName:l.productName,hsn:l.hsn,quantity:Number(l.quantity),unitCost:Number(l.unitCost),gstRate:Number(l.gstRate)}))}};
+    await submitPendingInvoice();
+  }
+  async function submitPendingInvoice(){
+    if(saving||!pendingInvoice)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingInvoice.uid||!authorized){error='Sign in using the account that started this invoice.';return;}
+    saving=true;error='';notice='';
+    try{
+      const submit=httpsCallable<InvoiceRequest,{saved:boolean;id:string;purchaseNo:string;total:number}>(functions,'recordSupplierInvoice');
+      const result=(await submit($state.snapshot(pendingInvoice.payload))).data;
+      if(!result?.saved)throw new Error('Invoice confirmation unavailable.');
+      pendingInvoice=null;showInvoice=false;await load();
+      notice=`Purchase invoice ${result.purchaseNo} recorded. Payable created: ${fmt(result.total)}. Record physical stock separately in Inventory.`;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingInvoice=null;error=e instanceof Error?e.message:'Invoice was not recorded. Review the ledger before retrying.';
+      }else{error='Invoice outcome not confirmed. Retry the same invoice below without leaving this page.';}
+    }finally{saving=false;}
+  }
+  type PaymentRequest={requestId:string;supplierId:string;paymentDate:string;paymentMode:string;referenceNo:string;allocations:{invoiceId:string;amount:number}[]};
+  let pendingPayment=$state<{uid:string;payload:PaymentRequest}|null>(null);
   async function recordPayment(){
+    if(saving||pendingInvoice)return;
+    if(pendingPayment){await submitPendingPayment();return;}
     error='';notice='';
     if(!db||!auth?.currentUser||!authorized||!selectedSupplier){error='Select a supplier and sign in with an active Accounts, Owner or Super Admin profile.';return;}
     const allocations=paymentAllocations;
@@ -146,39 +175,30 @@
     if(normalizedReference.length>100){error='Payment reference must be 100 characters or fewer.';return;}
     const duplicateLoaded=normalizedReference&&payments.some(p=>p.paymentMode===paymentMode&&p.referenceNo.trim().toUpperCase().replace(/\s+/g,'')===normalizedReference);
     if(duplicateLoaded){error='This payment reference is already recorded. Check the supplier payment history before retrying.';return;}
-    saving=true;
+    if(!functions){error='Cloud Functions is unavailable.';return;}
+    if(Math.abs(Number(paymentAmount)*100-Math.round(Number(paymentAmount)*100))>0.00001||Math.round(Number(paymentAmount)*100)!==Math.round(total*100)){error='Enter a payment amount in whole paise and check allocations.';return;}
+    pendingPayment={uid:auth!.currentUser!.uid,payload:{requestId:crypto.randomUUID(),supplierId:selectedSupplier.id,paymentDate,paymentMode,referenceNo:paymentReference.trim(),allocations:allocations.map(x=>({invoiceId:x.invoice.id,amount:x.amount}))}};
+    await submitPendingPayment();
+  }
+  async function submitPendingPayment(){
+    if(saving||!pendingPayment)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingPayment.uid||!authorized){error='Sign in using the account that started this payment.';return;}
+    saving=true;error='';notice='';
     try{
-      const uid=auth!.currentUser!.uid;
-      const batchId=doc(collection(db!,'supplierPayments')).id;
-      const paymentNo=`SP-${paymentDate.replace(/-/g,'')}-${batchId.slice(0,5).toUpperCase()}`;
-      const referenceKey=normalizedReference?`${paymentMode.toUpperCase()}:${normalizedReference}`:'';
-      const referenceDocId=referenceKey?'supplier-payment-ref-'+Array.from(new TextEncoder().encode(referenceKey)).map(b=>b.toString(16).padStart(2,'0')).join(''):'';
-      const refs=allocations.map((x,index)=>({invoice:x.invoice,invoiceRef:doc(db!,'purchaseInvoices',x.invoice.id),paymentRef:index===0&&referenceDocId?doc(db!,'supplierPayments',referenceDocId):doc(collection(db!,'supplierPayments')),amount:x.amount}));
-      await runTransaction(db!,async tx=>{
-        if(referenceDocId){const existingReference=await tx.get(doc(db!,'supplierPayments',referenceDocId));if(existingReference.exists())throw new Error('This payment reference has already been recorded. Refresh the supplier ledger and verify the earlier voucher.');}
-        const snapshots=[];
-        for(const item of refs){snapshots.push(await tx.get(item.invoiceRef));}
-        for(let idx=0;idx<refs.length;idx++){
-          const item=refs[idx],snap=snapshots[idx];
-          if(!snap.exists())throw new Error(`Invoice ${item.invoice.supplierInvoiceNo} no longer exists. Refresh and retry.`);
-          const v=snap.data();
-          if(String(v.supplierId??'')!==selectedSupplier.id)throw new Error('All allocated invoices must belong to the selected supplier.');
-          if(String(v.status??'')!=='active')throw new Error('Only active purchase invoices can receive payments.');
-          const totalAmount=Number(v.totalAmount??0),priorPaid=Number(v.paidAmount??0);
-          const balance=Number(v.balanceDue??Math.max(0,totalAmount-priorPaid));
-          const returned=Number(v.purchaseReturnAmount??0);
-          const netBalance=Number(v.netBalanceDue??(balance-returned));
-          if(netBalance<=0.009||item.amount>netBalance+0.009)throw new Error(`Outstanding balance changed for ${item.invoice.supplierInvoiceNo}. Refresh and retry.`);
-          const paid=Math.round((priorPaid+item.amount)*100)/100;
-          const due=Math.max(0,Math.round((totalAmount-paid)*100)/100);
-          const netDue=Math.round((due-returned)*100)/100;
-          tx.update(item.invoiceRef,{paidAmount:paid,balanceDue:due,netBalanceDue:netDue,paymentStatus:due<=0.009?'paid':'partial',lastPaymentId:item.paymentRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
-          tx.set(item.paymentRef,{paymentNo,batchId,supplierId:selectedSupplier.id,supplierName:selectedSupplier.name,purchaseInvoiceId:item.invoice.id,purchaseNo:String(v.purchaseNo??item.invoice.purchaseNo),supplierInvoiceNo:String(v.supplierInvoiceNo??item.invoice.supplierInvoiceNo),amount:item.amount,voucherTotal:total,paymentMode,referenceNo:paymentReference.trim(),referenceKey,paymentDate,createdAt:serverTimestamp(),createdBy:uid});
-        }
-      });
-      notice=`Payment voucher ${paymentNo} recorded for ${fmt(total)} across ${allocations.length} invoice(s).`;
-      selectedInvoiceId='';paymentAmount='';paymentDate=today;allocationAmounts={};paymentPlanBudget='';paymentReference='';await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to record supplier payment.';}finally{saving=false;}
+      const submit=httpsCallable<PaymentRequest,{saved:boolean;paymentNo:string;total:number;allocationCount:number}>(functions,'recordSupplierPayment');
+      const result=(await submit($state.snapshot(pendingPayment.payload))).data;
+      if(!result?.saved)throw new Error('Payment confirmation unavailable.');
+      pendingPayment=null;selectedInvoiceId='';paymentAmount='';paymentDate=today;allocationAmounts={};paymentPlanBudget='';paymentReference='';
+      await load();
+      notice=`Payment voucher ${result.paymentNo} recorded for ${fmt(result.total)} across ${result.allocationCount} invoice(s).`;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingPayment=null;error=e instanceof Error?e.message:'Payment was not recorded. Review the ledger before retrying.';
+      }else{
+        error='Payment outcome not confirmed. Do not create a second payment. Retry the same voucher below, without leaving this page.';
+      }
+    }finally{saving=false;}
   }
   function printPaymentVoucher(payment:SupplierPayment){
     if(typeof window==='undefined')return;
@@ -288,7 +308,7 @@
     const html=`<!doctype html><html><head><meta charset="utf-8"><title>Supplier Statement - ${esc(selectedSupplier.name)}</title><style>body{font-family:Arial,sans-serif;color:#243329;margin:28px;font-size:11px}h1{font-size:20px;margin:0 0 5px}.muted{color:#68776d}.meta{display:flex;justify-content:space-between;margin:18px 0}.summary{display:flex;gap:10px;margin:14px 0}.summary div{border:1px solid #dce5dc;padding:10px;flex:1}.summary b{display:block;margin-top:5px;font-size:14px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #dce5dc;padding:7px;text-align:left}th{background:#f1f5f0}.num{text-align:right}.foot{margin-top:20px;text-align:right;font-weight:bold}@media print{body{margin:12mm}}</style></head><body><h1>WELLWITH OS</h1><div class="muted">Supplier Account Statement</div><div class="meta"><div><b>${esc(selectedSupplier.name)}</b><br>${esc(selectedSupplier.supplierCode)} · ${esc(selectedSupplier.gstin||'GSTIN not provided')}</div><div>Period: ${esc(period)}<br>Generated: ${esc(today)}</div></div><div class="summary"><div>Opening balance<b>${esc(fmt(statementOpeningBalance))}</b></div><div>Period movement<b>${esc(fmt(statementPeriodMovement))}</b></div><div>Closing balance<b>${esc(fmt(statementClosingBalance))}</b></div></div><table><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Description</th><th>Payments</th><th>Purchases</th><th>Balance</th></tr></thead><tbody>${rows||'<tr><td colspan="7">No transactions in this period.</td></tr>'}</tbody></table><div class="foot">Closing payable balance: ${esc(fmt(statementClosingBalance))}</div><p class="muted">This statement is generated from transactions recorded in WELLWITH OS and should be reconciled with supplier statements and bank records.</p></body></html>`;
     const win=window.open('','_blank','width=1100,height=800');if(!win){error='Allow pop-ups to print the supplier statement.';return;}win.onload=()=>win.print();win.document.open();win.document.write(html);win.document.close();
   }
-  if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+  if(auth)observeComponentAuth(auth,()=>{if(pendingPayment&&auth?.currentUser?.uid!==pendingPayment.uid)pendingPayment=null;if(pendingInvoice&&auth?.currentUser?.uid!==pendingInvoice.uid)pendingInvoice=null;void load();});else{loading=false;error='Firebase Authentication is not configured.';}
   import './SupplierLedger.css';
 </script>
 <div class="supplier-ledger-module">
@@ -313,7 +333,7 @@
       <div class="section-head"><div><h2>Select supplier</h2><p class="muted">Choose the supplier whose account you want to update.</p></div><span>{suppliers.length} active</span></div>
       <div class="supplier-picker-fields">
         <input class="search" bind:value={searchText} placeholder="Search supplier name, mobile or GSTIN"/>
-        <select value={selectedSupplierId} onchange={e=>chooseSupplier(e.currentTarget.value)}>
+        <select value={selectedSupplierId} disabled={!!pendingPayment||!!pendingInvoice||saving} onchange={e=>chooseSupplier(e.currentTarget.value)}>
           <option value="">Select a supplier</option>
           {#each filteredSuppliers as s (s.id)}<option value={s.id}>{s.name} · {s.supplierCode}</option>{/each}
         </select>
@@ -334,7 +354,7 @@
         </div>
       </section>
       <div class="supplier-ledger-nav">
-        <button class="supplier-ledger-menu-trigger" type="button" aria-expanded={ledgerMenuOpen} onclick={()=>ledgerMenuOpen=!ledgerMenuOpen}>
+        <button class="supplier-ledger-menu-trigger" type="button" aria-expanded={ledgerMenuOpen} disabled={!!pendingPayment||!!pendingInvoice||saving} onclick={()=>ledgerMenuOpen=!ledgerMenuOpen}>
           <span class="menu-trigger-icon">☰</span> Ledger menu <span class="menu-current">{activeLedgerSection==='payments'?'Payments':activeLedgerSection==='invoices'?'Purchase invoices':activeLedgerSection==='statement'?'Account statement':'Reports & reconciliation'}</span><span class="menu-chevron">{ledgerMenuOpen?'▴':'▾'}</span>
         </button>
         {#if ledgerMenuOpen}
@@ -349,7 +369,10 @@
       {#if activeLedgerSection==='payments'}
       <section class="panel payment-box supplier-payment-clean">
         <div class="section-head"><div><h2>Record payment sent</h2><p class="muted">Enter the amount you transferred. WELLWITH OS allocates it to the earliest-due outstanding invoices first.</p></div><span class="payment-icon">₹</span></div>
-        {#if openInvoices.length===0}
+        {#if pendingPayment}
+          <p class="hint">A payment voucher is awaiting confirmation. Retry the same request; do not record a new payment or leave this page.</p>
+          <button class="primary" onclick={submitPendingPayment} disabled={saving}>{saving?'Recording…':'Retry same payment'}</button>
+        {:else if openInvoices.length===0}
           <p class="hint">There are no outstanding purchase invoices to allocate a payment against. Check the opening balance or purchase invoice register.</p>
         {:else}
           <div class="payment-fields supplier-payment-fields">
@@ -403,12 +426,14 @@
         <summary>Purchase invoices <span>Record supplier bills and review invoice balances</span></summary>
         <div class="section-head"><div><h3>Purchase invoices</h3><p class="muted">Recording a purchase invoice creates a payable; physical stock is received separately in Inventory.</p></div><button class="primary" onclick={startInvoice}>＋ Record invoice</button></div>
         {#if showInvoice}
-<section class="panel invoice-form"><div class="section-head"><div><h2>Record supplier purchase invoice</h2><p>Creates a supplier payable. Physical stock must be received separately in Inventory.</p></div><button class="text-button" onclick={()=>showInvoice=false}>Close</button></div>
+<section class="panel invoice-form"><div class="section-head"><div><h2>Record supplier purchase invoice</h2><p>Creates a supplier payable. Physical stock must be received separately in Inventory.</p></div><button class="text-button" disabled={!!pendingInvoice||saving} onclick={()=>showInvoice=false}>Close</button></div>
+{#if pendingInvoice}<p class="hint">An invoice is awaiting confirmation. Retry the same request; do not create a second invoice.</p><button class="primary" onclick={submitPendingInvoice} disabled={saving}>{saving?'Saving…':'Retry same invoice'}</button>{:else}
 <div class="form-grid"><label>Supplier *<select bind:value={selectedSupplierId}><option value="">Select supplier</option>{#each suppliers as s}<option value={s.id}>{s.name} · {s.supplierCode}</option>{/each}</select></label><label>Supplier invoice number *<input bind:value={invoiceNo} placeholder="Supplier's invoice no."/></label><label>Invoice date *<input type="date" bind:value={invoiceDate}/></label><label>Payment due date<input type="date" bind:value={dueDate}/></label><label>Tax treatment<select bind:value={taxType}><option value="same">Intra-state · CGST + SGST</option><option value="inter">Inter-state · IGST</option></select></label><label>Notes<input bind:value={notes} placeholder="Optional reference / remarks"/></label></div>
 <div class="line-header"><h3>Invoice items</h3><button class="secondary" onclick={addLine}>＋ Add item</button></div>
 {#each lines as line,i (i)}<div class="item-line"><label>Product<select value={line.productId} onchange={e=>updateProduct(i,e.currentTarget.value)}><option value="">Select / manual description</option>{#each products as p}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label><label>Description<input bind:value={line.productName} placeholder="Item description"/></label><label>HSN<input bind:value={line.hsn}/></label><label>Qty<input type="number" min="1" step="1" bind:value={line.quantity}/></label><label>Unit cost before GST (₹)<input type="number" min="0" step="0.01" bind:value={line.unitCost}/></label><label>GST %<input type="number" min="0" step="0.01" bind:value={line.gstRate}/></label><button class="remove-line" onclick={()=>removeLine(i)} disabled={lines.length===1}>Remove</button></div>{/each}
 <div class="totals"><div><span>Taxable value</span><b>{fmt(taxableTotal)}</b></div>{#if taxType==='same'}<div><span>CGST</span><b>{fmt(cgstTotal)}</b></div><div><span>SGST</span><b>{fmt(sgstTotal)}</b></div>{:else}<div><span>IGST</span><b>{fmt(igstTotal)}</b></div>{/if}<div class="grand"><span>Invoice total</span><b>{fmt(invoiceTotal)}</b></div></div>
 <div class="form-actions"><button class="secondary" onclick={()=>showInvoice=false}>Cancel</button><button class="primary" onclick={createPurchaseInvoice} disabled={saving}>{saving?'Saving…':'Save purchase invoice & payable'}</button></div>
+{/if}
 </section>
 {/if}
         <div class="invoice-register"><div class="section-head"><div><h3>Purchase invoice register</h3><p class="muted">Invoices and their remaining balances.</p></div><span>{supplierInvoices.length} invoices</span></div><div class="table-wrap"><table><thead><tr><th>Supplier invoice</th><th>Date</th><th>Due date</th><th class="num">Invoice total</th><th class="num">Paid</th><th class="num">Outstanding</th><th>Status</th></tr></thead><tbody>{#each supplierInvoices as i (i.id)}<tr><td><b>{i.supplierInvoiceNo||i.purchaseNo}</b><small>{i.purchaseNo}</small></td><td>{i.invoiceDate||'—'}</td><td>{i.dueDate||'—'}</td><td class="num">{fmt(i.totalAmount)}</td><td class="num">{fmt(i.paidAmount)}</td><td class="num">{fmt(i.netBalanceDue)}</td><td>{i.netBalanceDue< -0.009?'Supplier credit':i.paymentStatus}</td></tr>{/each}{#if supplierInvoices.length===0}<tr><td colspan="7" class="empty-cell">No purchase invoices recorded.</td></tr>{/if}</tbody></table></div></div>
