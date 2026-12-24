@@ -1,0 +1,32 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore,FieldValue} from 'firebase-admin/firestore';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8787');
+const {archiveAnnouncement}=await import('../lib/hr/archiveAnnouncement.js');
+initializeApp({projectId:'demo-announcement-archive-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+for(const [uid,role,status] of [['owner','owner','active'],['hr','hr','active'],['root','super_admin','active'],['manager','manager','active'],['cashier','cashier','active'],['inactive','hr','inactive']])await db.doc('users/'+uid).set({role,status});
+const ref=db.doc('announcements/notice'),initial={recordType:'announcement',status:'published',title:'Synthetic notice',body:'Synthetic body',readBy:['cashier'],expiryDate:'2099-01-01'};
+await ref.set(initial);
+const run=(d,uid='hr')=>archiveAnnouncement.run({data:d,auth:uid?{uid}:undefined});
+const peek=(uid='hr')=>run({noticeId:'notice',action:'preview'},uid);
+const archive=(version,more={})=>({noticeId:'notice',action:'archive',expectedVersion:version,requestId:randomUUID(),...more});
+test('role and preview validation, concurrent acknowledgement invalidates archive confirmation',async()=>{
+ await assert.rejects(peek(''),{code:'unauthenticated'});
+ for(const uid of ['manager','cashier','inactive','missing'])await assert.rejects(peek(uid),{code:'permission-denied'});
+ const p=await peek();assert.equal(p.title,initial.title);assert.equal(p.acknowledgements,1);assert.equal(p.body,undefined);
+ await ref.update({readBy:FieldValue.arrayUnion('manager')});
+ await assert.rejects(run(archive(p.version)),{code:'failed-precondition'});
+ assert.equal((await ref.get()).data().status,'published');assert.equal((await db.collection('announcementArchiveRequests').get()).size,0);
+});
+test('explicit current confirmation archives rather than deleting, replay cannot affect a recreated record',async()=>{
+ const p=await peek(),d=archive(p.version);
+ const rs=await Promise.all([run(d),run(d)]);assert.equal(rs.filter(r=>r.replayed).length,1);
+ const snap=await ref.get(),v=snap.data();assert.ok(snap.exists);assert.equal(v.status,'archived');assert.equal(v.body,initial.body);assert.deepEqual(v.readBy,['cashier','manager']);assert.equal(v.archivedBy,'hr');
+ await assert.rejects(run(archive(p.version)),{code:'failed-precondition'});await assert.rejects(run({...d,expectedVersion:'1:0'}),{code:'already-exists'});
+ await ref.set({...initial,title:'New synthetic notice'});
+ assert.ok((await run(d)).replayed);assert.equal((await ref.get()).data().status,'published');assert.equal((await ref.get()).data().title,'New synthetic notice');
+ assert.equal((await db.collection('announcementArchiveRequests').get()).size,1);
+});

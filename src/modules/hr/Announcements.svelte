@@ -3,12 +3,12 @@
   import { auth, db, functions } from '../../services/firebase/client';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
-  import { collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query, where } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocFromServer, getDocs, query, where } from 'firebase/firestore';
 
   import { httpsCallable } from 'firebase/functions';
 
   type Category = 'General' | 'Important' | 'Policy Update' | 'Event' | 'Urgent';
-  type Notice = { id: string; recordType: 'announcement'; title: string; body: string; category: Category; priority: 'normal' | 'high'; status: 'published'; expiryDate: string; readBy?: string[]; createdAt?: any; createdBy?: string; updatedAt?: any };
+  type Notice = { id: string; recordType: 'announcement'; title: string; body: string; category: Category; priority: 'normal' | 'high'; status: 'published'|'archived'; expiryDate: string; readBy?: string[]; createdAt?: any; createdBy?: string; updatedAt?: any };
   type Receipt = { staffUid: string; staffName: string; announcementId: string; readAt?: any };
   const categories: Category[] = ['General', 'Important', 'Policy Update', 'Event', 'Urgent'];
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
@@ -18,9 +18,10 @@
   let showForm = $state(false), editingId = $state(''), selectedId = $state('');
   let editingVersion:number|null = null, publishRequestId='', pendingPublishPayload='';
   let publishUnknown=$state(false);
+  let pendingArchive:{uid:string;noticeId:string;expectedVersion:string;requestId:string}|null=null;
   let title = $state(''), body = $state(''), category = $state<Category>('General'), priority = $state<'normal'|'high'>('normal'), expiryDate = $state('');
   const canManage = $derived(role === 'super_admin' || role === 'owner' || role === 'hr');
-  const visibleNotices = $derived(notices.filter(n => n.expiryDate >= today()).sort((a,b) => (a.priority === 'high' ? 0 : 1) - (b.priority === 'high' ? 0 : 1) || (Number(b.createdAt?.seconds ?? 0) - Number(a.createdAt?.seconds ?? 0))));
+  const visibleNotices = $derived(notices.filter(n => n.status === 'published' && n.expiryDate >= today()).sort((a,b) => (a.priority === 'high' ? 0 : 1) - (b.priority === 'high' ? 0 : 1) || (Number(b.createdAt?.seconds ?? 0) - Number(a.createdAt?.seconds ?? 0))));
   function clearMessages(){ error=''; notice=''; }
   function resetForm(){ if(publishUnknown){error='Check or retry the unconfirmed publication before closing.';return;} showForm=false; editingId=''; editingVersion=null;publishRequestId='';pendingPublishPayload=''; title=''; body=''; category='General'; priority='normal'; expiryDate=''; }
   function openNew(){ if(saving||publishUnknown)return; clearMessages(); editingId=''; editingVersion=null;publishRequestId=crypto.randomUUID();pendingPublishPayload=''; title=''; body=''; category='General'; priority='normal'; expiryDate=today(); showForm=true; }
@@ -38,6 +39,7 @@
       const q=canManage ? query(base,where('recordType','==','announcement')) : query(base,where('recordType','==','announcement'),where('status','==','published'));
       const snap=await getDocs(q);
       notices=snap.docs.map(d=>({id:d.id,...d.data()} as Notice)).sort((a,b)=>b.expiryDate.localeCompare(a.expiryDate));
+      if(pendingArchive&&(pendingArchive.uid!==auth?.currentUser?.uid||notices.some(n=>n.id===pendingArchive?.noticeId&&n.status==='archived')))pendingArchive=null;
       const names: Record<string,string> = {};
       if(canManage){
         const users=await getDocs(query(collection(firestore,'users'),where('status','==','active'),where('role','in',['owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller'])));
@@ -99,12 +101,33 @@
     finally{saving=false;}
   }
   async function removeNotice(n: Notice){
-    if(!db || !canManage || saving || !window.confirm(`Delete “${n.title}” from announcements?`)) return;
+    if(!functions||!auth?.currentUser||!canManage||saving||publishUnknown)return;
+    const uid=auth.currentUser.uid;
+    if(pendingArchive&&pendingArchive.uid!==uid)pendingArchive=null;
+    if(pendingArchive&&pendingArchive.noticeId!==n.id){error='Resolve or refresh the previous archive request before selecting another notice.';return;}
     saving=true;clearMessages();
-    try{await deleteDoc(doc(db,'announcements',n.id));notice='Announcement deleted.';await load();}
-    catch(e){error=e instanceof Error?e.message:'Unable to delete announcement.';}
-    finally{saving=false;}
+    try{
+      const call=httpsCallable<Record<string,unknown>,{noticeId:string;title?:string;acknowledgements?:number;version?:string;archived?:boolean}>(functions,'archiveAnnouncement');
+      if(!pendingArchive){
+        const preview=await call({action:'preview',noticeId:n.id});
+        if(auth?.currentUser?.uid!==uid)return;
+        if(preview.data.noticeId!==n.id||typeof preview.data.version!=='string')throw new Error('Unable to review the current announcement.');
+        if(!window.confirm(`Archive “${preview.data.title}”? It will be hidden from staff; the notice and ${preview.data.acknowledgements??0} acknowledgements are retained.`))return;
+        pendingArchive={uid,noticeId:n.id,expectedVersion:preview.data.version,requestId:crypto.randomUUID()};
+      }
+      const p=pendingArchive;
+      const result=await call({action:'archive',noticeId:p.noticeId,expectedVersion:p.expectedVersion,requestId:p.requestId});
+      if(auth?.currentUser?.uid!==uid)return;
+      if(!result.data.archived)throw new Error('Archive outcome not confirmed.');
+      pendingArchive=null;notice='Announcement archived. Acknowledgements retained.';await load();
+    }catch(e){
+      if(auth?.currentUser?.uid!==uid)return;
+      if(/invalid-argument|permission-denied|unauthenticated|failed-precondition|already-exists/.test(String((e as {code?:string})?.code??'')))pendingArchive=null;
+      error=e instanceof Error?e.message:'Unable to archive announcement.';
+      if(pendingArchive)error+=' Retry the same notice to confirm the archive.';
+    }finally{saving=false;}
   }
+
   onMount(()=>{ if(auth) observeComponentAuth(auth,()=>{void load();}); else {loading=false;error='Firebase Authentication is not configured.';} });
 </script>
 
@@ -151,7 +174,7 @@
           {#if canManage && (receipts[n.id]?.length??0)>0}
             <details class="read-details"><summary>View acknowledgement list ({receipts[n.id].length})</summary><div class="read-list">{#each receipts[n.id] as receipt}<span>{receipt.staffName||receipt.staffUid}</span>{/each}</div></details>
           {/if}
-          {#if canManage}<div class="admin-actions"><button onclick={()=>openEdit(n)} disabled={saving||publishUnknown}>Edit</button><button class="delete" onclick={()=>void removeNotice(n)} disabled={saving}>Delete</button></div>{/if}
+          {#if canManage}<div class="admin-actions"><button onclick={()=>openEdit(n)} disabled={saving||publishUnknown}>Edit</button><button class="delete" onclick={()=>void removeNotice(n)} disabled={saving||publishUnknown}>Archive</button></div>{/if}
         </article>
       {/each}
     </div>
