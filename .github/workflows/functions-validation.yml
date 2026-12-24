@@ -42,6 +42,11 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@15.38.1
 
+      - name: Test registered WhatsApp identity review over authenticated loopback HTTP
+        run: |
+          printf '%s\n' '{"emulators":{"auth":{"host":"127.0.0.1","port":19494},"firestore":{"host":"127.0.0.1","port":18494},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/wa-review.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/wa-review.json" --project demo-wa-review --only auth,firestore "GCLOUD_PROJECT=demo-wa-review WA_LOCAL_HTTP=1 node --test functions/test/whatsappIdentity.transport.mjs"
+
       - name: Test callable role synchronization in Firebase emulators
         run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:claims:emulator"
 
