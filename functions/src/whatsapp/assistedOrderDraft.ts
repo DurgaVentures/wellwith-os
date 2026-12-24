@@ -1,15 +1,12 @@
 import {createHash} from 'node:crypto';
-import {FieldValue,type Firestore,type Transaction,type DocumentData} from 'firebase-admin/firestore';
+import {FieldValue,type Firestore,type Transaction} from 'firebase-admin/firestore';
+import {resolveSalesDeskIdentity} from './salesDeskIdentity.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 const uuid=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(s);
 const digest=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const managers=new Set(['owner','super_admin','manager']);
 function fail(message:string):never{throw Error(message);}
-function mobile(v:unknown){
- if(typeof v!=='string')return '';
- const m=/^(?:0|\+?91[ -]?)?([6-9]\d{9})$/.exec(v.trim());return m?.[1]??'';
-}
 function field(v:unknown,min:number,max:number){
  if(typeof v!=='string')fail('Invalid customer details.');
  const s=v.trim();if(s.length<min||s.length>max)fail('Invalid customer details.');return s;
@@ -40,25 +37,6 @@ function normalize(input:unknown):Intent{
  const items=[...units].sort(([a],[b])=>a.localeCompare(b)).map(([productId,quantity])=>({productId,quantity}));
  return {conversationId:d.conversationId,requestId:d.requestId.toLowerCase(),payment:d.payment as Intent['payment'],details,items};
 }
-async function linkedIdentity(db:Firestore,tx:Transaction,uid:string,conversationId:string){
- const [profile,conv]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.doc('whatsappConversations/'+conversationId))]);
- const role=profile.data()?.role,c=conv.data();
- if(profile.data()?.status!=='active'||!(managers.has(role)||role==='telecaller'))fail('Sales Desk access denied.');
- if(!c||typeof c.waId!=='string'||typeof c.phoneNumberId!=='string'||hash(c.phoneNumberId+':'+c.waId)!==conversationId)fail('Conversation unavailable.');
- const number=mobile(c.waId);if(!number||!(c.waId===number||c.waId==='91'+number))fail('Verify customer identity.');
- const variants=[number,'91'+number,'+91'+number,'0'+number,'+91 '+number,'+91-'+number,'91 '+number,'91-'+number];
- const leads=new Map<string,DocumentData>(),customers=new Map<string,DocumentData>();
- for(const field of ['mobile','alternateMobile','mobileNormalized']){
-   const [l,c]=await Promise.all([tx.get(db.collection('leads').where(field,'in',variants).limit(2)),tx.get(db.collection('customers').where(field,'in',variants).limit(2))]);
-   l.docs.forEach(x=>leads.set(x.id,x.data()));c.docs.forEach(x=>customers.set(x.id,x.data()));
- }
- if(leads.size!==1||customers.size!==1)fail('Customer or lead identity needs review.');
- const [leadId,lead]=[...leads][0],[customerId,customer]=[...customers][0];
- if(role==='telecaller'&&lead.assignedToUid!==uid)fail('Lead not in your assigned queue.');
- if(mobile(lead.mobile)!==number||mobile(customer.mobile)!==number||customer.mobileNormalized!==number||customer.status!=='active'||(lead.customerId&&lead.customerId!==customerId))fail('Customer or lead identity needs review.');
- if(typeof customer.name!=='string'||!customer.name.trim()||/^(cash|walk.?in( customer)?)$/i.test(customer.name.trim()))fail('Verify the customer name in CRM.');
- return {leadId,lead,customerId,customer,role};
-}
 /** Pending fulfillment request, NOT a payment or sale. Customer identity and order
  * identity are independent. A new intent has a new UUID; a retry reuses it.
  * This helper is deliberately not exposed as a callable until quote integration is verified.
@@ -78,7 +56,9 @@ export async function stageAssistedOrderDraft(db:Firestore,uid:string,input:unkn
    if(old.source!=='whatsapp_staff'||old.createdBy!==uid||old.intentFingerprint!==fingerprint)fail('Order request already used with different details.');
    return {orderId,status:String(old.status),total:Number(old.total),replayed:true};
   }
-  const identity=await linkedIdentity(db,tx,uid,d.conversationId);
+  const linked=await resolveSalesDeskIdentity(db,tx,uid,d.conversationId);
+  if(!linked.customer)fail('Customer identity needs review.');
+  const identity={leadId:linked.lead.id,lead:linked.lead.data()!,customerId:linked.customer.id,customer:linked.customer.data()!};
   // Customer contact details must first be saved/verified in the assigned CRM lead.
   for(const key of ['name','address','pincode','city','state','alternateMobile'] as const){
    if(String(identity.lead[key]??'').trim()!==d.details[key])fail('Save the current customer details in CRM before creating an order.');

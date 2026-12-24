@@ -1,0 +1,98 @@
+import {createHash} from 'node:crypto';
+import {FieldValue,type Firestore,type Transaction,type DocumentSnapshot,type DocumentData} from 'firebase-admin/firestore';
+
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const actorRoles=new Set(['owner','super_admin','manager','telecaller']);
+const docId=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
+const digest=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+const uuid=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(s);
+function fail(m:string):never{throw Error(m);}
+function mobile(v:unknown):string {
+ if(typeof v!=='string')return '';
+ return /^(?:0|\+?91[ -]?)?([6-9]\d{9})$/.exec(v.trim())?.[1]??'';
+}
+const variants=(n:string)=>[n,'91'+n,'+91'+n,'0'+n,'+91 '+n,'+91-'+n,'91 '+n,'91-'+n];
+const generic=(v:unknown)=>typeof v!=='string'||!v.trim()||/^(cash|walk[ -]?in( customer)?)$/i.test(v.trim());
+type Details={name:string;address:string;pincode:string;city:string;state:string;alternateMobile:string};
+const keys=['address','alternateMobile','city','name','pincode','state'] as const;
+function fields(v:unknown):Details{
+ if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!==keys.join(','))fail('Invalid customer details.');
+ const d=v as Record<string,unknown>;
+ const out:Record<string,string>={};
+ const max={name:100,address:400,pincode:6,city:70,state:70,alternateMobile:10};
+ for(const k of keys){const raw=d[k];if(typeof raw!=='string'||raw.trim().length>max[k]||/[\u0000-\u001f\u007f]/.test(raw))fail('Invalid customer details.');out[k]=raw.trim();}
+ if(generic(out.name)||out.name.length<2)fail('Enter a verified customer name.');
+ if(out.pincode&&!/^[1-9]\d{5}$/.test(out.pincode))fail('Invalid PIN code.');
+ if(out.alternateMobile&&!/^[6-9]\d{9}$/.test(out.alternateMobile))fail('Invalid alternate mobile.');
+ return out as Details;
+}
+function view(d:DocumentData):Details {
+ return Object.fromEntries(keys.map(k=>[k,typeof d[k]==='string'?d[k].trim():''])) as Details;
+}
+function version(d:DocumentSnapshot):string{
+ const t=d.updateTime;if(!t)fail('Lead version unavailable.');
+ return hash(d.id+':'+t.seconds+':'+t.nanoseconds);
+}
+async function lookup(db:Firestore,tx:Transaction,n:string) {
+ const queries=['leads','customers'].flatMap(collection=>['mobile','mobileNormalized','alternateMobile'].map(field=>({collection,q:db.collection(collection).where(field,'in',variants(n)).limit(2)})));
+ const results=await Promise.all(queries.map(x=>tx.get(x.q)));
+ const leadMatches=new Map<string,DocumentSnapshot>(),customerMatches=new Map<string,DocumentSnapshot>();
+ results.forEach((result,i)=>result.docs.forEach(d=>(queries[i].collection==='leads'?leadMatches:customerMatches).set(d.id,d)));
+ return {leads:leadMatches,customers:customerMatches};
+}
+export async function resolveSalesDeskIdentity(db:Firestore,tx:Transaction,uid:string,conversationId:string){
+ if(!docId(uid)||!digest(conversationId))fail('Invalid Sales Desk request.');
+ const [p,c]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.doc('whatsappConversations/'+conversationId))]);
+ const profile=p.data(),conv=c.data();
+ if(profile?.status!=='active'||!actorRoles.has(profile.role))fail('Sales Desk access denied.');
+ if(!conv||typeof conv.waId!=='string'||typeof conv.phoneNumberId!=='string'||hash(conv.phoneNumberId+':'+conv.waId)!==conversationId)fail('Conversation unavailable.');
+ const number=mobile(conv.waId);
+ if(!number||!(conv.waId===number||conv.waId==='91'+number))fail('Verify WhatsApp identity.');
+ const matches=await lookup(db,tx,number);
+ if(matches.leads.size!==1||matches.customers.size>1)fail('Customer or lead identity needs review.');
+ const lead=[...matches.leads.values()][0],l=lead.data()!;
+ if(profile.role==='telecaller'&&l.assignedToUid!==uid)fail('Lead not in your assigned queue.');
+ if(mobile(l.mobile)!==number)fail('Primary mobile identity needs review.');
+ const customer=[...matches.customers.values()][0],customerData=customer?.data();
+ if(l.customerId&&l.customerId!==customer?.id)fail('Customer link needs review.');
+ if(customerData&&(customerData.status!=='active'||mobile(customerData.mobile)!==number||customerData.mobileNormalized!==number||generic(customerData.name)))fail('Customer identity needs review.');
+ // A historical linkage to another lead blocks both editing and creating orders.
+ if(customer){const byCustomer=await tx.get(db.collection('leads').where('customerId','==',customer.id).limit(2));
+  if(byCustomer.docs.some(d=>d.id!==lead.id))fail('Customer lead link needs review.');}
+ const workflowLink=await tx.get(db.doc('whatsappWorkflowLeadLinks/'+hash(number)));
+ if(workflowLink.exists&&workflowLink.data()?.leadId!==lead.id)fail('WhatsApp lead link needs review.');
+ return {lead,customer,number,role:profile.role};
+}
+
+/** Read-only, existing CRM lead scope. No customer or lead creation/linking. */
+export async function readSalesDeskIdentity(db:Firestore,uid:string,conversationId:string){
+ return db.runTransaction(async tx=>{
+  const c=await resolveSalesDeskIdentity(db,tx,uid,conversationId);
+  return {leadId:c.lead.id,primaryMobile:c.number,version:version(c.lead),details:view(c.lead.data()!),orderReady:!!c.customer};
+ });
+}
+/** Same assigned lead only, verified primary immutable, optimistic version and retry receipt.
+ * Never change customer master/store credentials, lead stage, assignment or payment state.
+ * Unregistered until native call and security tests are reviewed.
+ */
+export async function saveSalesDeskIdentity(db:Firestore,uid:string,input:unknown){
+ if(!input||typeof input!=='object'||Array.isArray(input))fail('Invalid Sales Desk request.');
+ const d=input as Record<string,unknown>;
+ if(Object.keys(d).sort().join(',')!=='conversationId,details,requestId,version'||!digest(d.conversationId)||!digest(d.version)||!uuid(d.requestId))fail('Invalid Sales Desk request.');
+ const details=fields(d.details),requestId=d.requestId.toLowerCase(),conversationId=d.conversationId,priorVersion=d.version;
+ const fingerprint=hash(JSON.stringify({conversationId,priorVersion,details}));
+ return db.runTransaction(async tx=>{
+  const c=await resolveSalesDeskIdentity(db,tx,uid,conversationId);
+  const r=db.doc('whatsappSalesDeskProfileReceipts/'+hash(uid+':'+requestId));
+  const receipt=await tx.get(r);
+  if(receipt.exists){if(receipt.data()?.fingerprint!==fingerprint||receipt.data()?.leadId!==c.lead.id)fail('Request already used with different details.');
+   return {saved:true,replayed:true};}
+  if(version(c.lead)!==priorVersion)fail('CRM changed. Refresh before saving.');
+  if(details.alternateMobile===c.number)fail('Alternate mobile must be different.');
+  if(details.alternateMobile){const a=await lookup(db,tx,details.alternateMobile);
+   if([...a.leads.keys()].some(k=>k!==c.lead.id)||[...a.customers.keys()].some(k=>k!==c.customer?.id))fail('Alternate mobile is already linked to another record.');}
+  tx.update(c.lead.ref,{...details,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+  tx.create(r,{fingerprint,leadId:c.lead.id,createdBy:uid,createdAt:FieldValue.serverTimestamp()});
+  return {saved:true,replayed:false};
+ });
+}
