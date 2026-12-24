@@ -21,7 +21,7 @@
       {/if}
     </dl>
     <details><summary>Review guidance</summary>
-      <p>Check the exact invoice request and customer match. Respect any withdrawal. Escalate mismatches for identity review. This preview cannot grant permission or send a PDF.</p>
+      <p>Only future invoice PDFs for 90 days. No marketing. Customers can revoke at any time by replying STOP. Check the exact request and customer match. Respect any withdrawal. Escalate mismatches for identity review. This preview cannot grant permission or send a PDF.</p>
     </details>
   </section>
 {/if}

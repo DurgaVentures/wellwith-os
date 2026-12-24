@@ -5,12 +5,12 @@ import { FieldValue, Timestamp, getFirestore, type Transaction, type Firestore, 
 import { mobile, safeId } from './invoiceDelivery.js';
 import { invoicePrintModel } from './invoicePrintModel.js';
 
-const business = 'demo-invoice-line';
-const scope = 'whatsapp_invoice_pdf_v1';
+import { business,scope,optIn,withdrawal } from './invoiceConsent.js';
+export { optIn };
 const day = 86400000;
 const hash = (s:string) => createHash('sha256').update(s).digest('hex');
 const stamp = FieldValue.serverTimestamp;
-export const optIn = 'I agree to receive my future WELLWITH invoice PDFs on this WhatsApp number for 90 days.';
+
 
 function isolated(app:App) {
   if (process.env.FIRESTORE_EMULATOR_HOST !== '127.0.0.1:18495' || app.options.projectId !== 'demo-wa-outbox')
@@ -38,10 +38,15 @@ async function recipient(db:Firestore, tx:Transaction, id:string) {
   return '91'+n;
 }
 
-async function evidence(db:Firestore, tx:Transaction, waId:string, id:string) {
+async function evidence(db:Firestore, tx:Transaction, waId:string, id:string, customerId:string) {
   if (!/^[a-f0-9]{64}$/.test(id)) return;
   const conversation = db.collection('whatsappConversations').doc(hash(business+':'+waId));
   const snap = await tx.get(conversation.collection('messages').doc(id));
+  const intake = await tx.get(db.collection('whatsappInvoiceIntake').doc(id));
+  const receipt = intake.data();
+  if (!receipt || receipt.scope !== scope || receipt.kind !== 'request' || receipt.customerId !== customerId ||
+      receipt.messageId !== id || receipt.conversationId !== conversation.id || receipt.source !== 'signed-webhook' ||
+      !intake.createTime?.isEqual(intake.updateTime!) || !intake.createTime.isEqual(snap.createTime!)) return;
   const m = snap.data();
   if (!m || m.waId !== waId || m.phoneNumberId !== business || !m.wamid || hash(business+':'+m.wamid) !== id ||
       m.direction !== 'inbound' || m.status !== 'received' || m.type !== 'text' ||
@@ -71,12 +76,12 @@ export async function recordPermission(app:App, uid:string, command:Command) {
       const waId = await recipient(db,tx,customerId);
       if (!waId) throw Error('Identity review');
       if ((await tx.get(stopRef(db,waId))).exists) throw Error('Opt-out recorded');
-      const proof = await evidence(db,tx,waId,command.messageId);
+      const proof = await evidence(db,tx,waId,command.messageId,customerId);
       if (!proof || Date.now()-proof.at.toMillis() > day ||
           (prev && (!(prev.recordedAt instanceof Timestamp) || proof.at <= prev.recordedAt)))
         throw Error('Fresh explicit permission required');
       tx.create(db.collection('whatsappInvoiceEvidence').doc(command.messageId),{customerId,revision:revision+1});
-      next = {...base,state:'granted',waId,messageId:command.messageId,verifiedAt:proof.at,
+      next = {...base,state:'granted',source:'signed-webhook',waId,messageId:command.messageId,verifiedAt:proof.at,
         evidenceVersion:proof.version,expiresAt:Timestamp.fromMillis(proof.at.toMillis()+90*day)};
     }
     tx.create(ref.collection('history').doc(String(revision+1)),next);
@@ -175,11 +180,11 @@ export async function stageOriginal(app:App,uid:string,id:string) {
     if ((await tx.get(stopRef(db,waId))).exists) return block('opt-out');
     const permission = await tx.get(db.collection('whatsappInvoicePermissions').doc(cid));
     const g = permission.data();
-    if (!g || g.scope !== scope || g.state !== 'granted' || g.customerId !== cid || g.waId !== waId ||
+    if (!g || g.source !== 'signed-webhook' || g.scope !== scope || g.state !== 'granted' || g.customerId !== cid || g.waId !== waId ||
         !(g.recordedAt instanceof Timestamp) || g.recordedAt > s.invoiceIssuedAt ||
         permission.updateTime! > s.invoiceIssuedAt || !(g.expiresAt instanceof Timestamp) ||
         g.expiresAt <= snap.readTime || g.revokedAt != null) return block('permission');
-    const proof = await evidence(db,tx,waId,g.messageId);
+    const proof = await evidence(db,tx,waId,g.messageId,s.customerId);
     if (!proof || !proof.version.isEqual(g.evidenceVersion) || !proof.at.isEqual(g.verifiedAt) ||
         proof.at > g.recordedAt || g.expiresAt.toMillis() !== proof.at.toMillis()+90*day) return block('evidence');
     const old = (await tx.get(ref)).data();
@@ -216,13 +221,13 @@ export async function reviewOriginal(app:App,uid:string,id:string) {
     const grant = await tx.get(db.collection('whatsappInvoicePermissions').doc(s.customerId));
     const g = grant.data();
     if (g?.state === 'revoked') return {...blocked,permission:'Revoked'};
-    if (!g || g.scope !== scope || g.waId !== waId || g.state !== 'granted' ||
+    if (!g || g.source !== 'signed-webhook' || g.scope !== scope || g.waId !== waId || g.state !== 'granted' ||
         !(g.expiresAt instanceof Timestamp) || g.expiresAt <= sale.readTime) return blocked;
     const job = (await tx.get(ref)).data();
     if (!job || job.state !== 'held' || (await tx.get(ref.collection('holds').doc('original'))).exists ||
         !sale.updateTime!.isEqual(job.saleVersion) || !grant.updateTime!.isEqual(job.permissionVersion) ||
         !await accepted(db,tx,id,s)) return blocked;
-    const proof = await evidence(db,tx,waId,g.messageId);
+    const proof = await evidence(db,tx,waId,g.messageId,s.customerId);
     const seller = await tx.get(db.doc('businessSettings/invoice'));
     if (!proof || !proof.version.isEqual(g.evidenceVersion) || !seller.updateTime?.isEqual(job.sellerVersion))
       return blocked;
@@ -235,28 +240,8 @@ export async function reviewOriginal(app:App,uid:string,id:string) {
   },{readOnly:true});
 }
 
-// Server-pinned subset of workflowDrafts triggers, plus the exact language,
-// template revision and quick-reply position required for button attribution.
-type Route = {kind:'keyword', match:string} | {
-  kind:'button_reply', template:string, language:string, templateId:string, index:number, match:string
-};
-const helpKeyword:Route = {kind:'keyword',match:'invoice help'};
-const helpButton:Route = {kind:'button_reply',template:'demo_invoice_help',language:'en_IN',
-  templateId:'demo-v1',index:0,match:'invoice_help_v1'};
-
-function matches(route:Route,m:DocumentData,o?:DocumentData) {
-  if (route.kind === 'keyword') return m.type === 'text' && typeof m.content.text === 'string' &&
-    m.content.text.trim().toLocaleLowerCase('en-IN') === route.match.toLocaleLowerCase('en-IN');
-  const snapshot = o?.content?.templateSnapshot;
-  return m.type === 'button' && !!m.contextWamid && o?.wamid === m.contextWamid &&
-    o?.direction === 'outbound' && o.type === 'template' &&
-    ['sent','delivered','read'].includes(o.status) && o.phoneNumberId === business && o.waId === m.waId &&
-    o.messageAt instanceof Timestamp && o.messageAt <= m.messageAt && o.content?.type === 'template' &&
-    o.content.name === route.template && o.content.language === route.language &&
-    snapshot?.templateId === route.templateId && Array.isArray(snapshot.buttonPayloads) &&
-    snapshot.buttonPayloads[route.index] === route.match && m.content.payload === route.match;
-}
-
+// Template quick replies are now validated in templateReply.ts, before
+// persistence. Never reconstruct an origin from historical message fields.
 // Trusted simulation entry. Only message coordinates are accepted, never a
 // recipient, template, consent flag, team, or operator-supplied reply content.
 export async function simulateReply(app:App,uid:string,conversationId:string,messageId:string) {
@@ -279,20 +264,16 @@ export async function simulateReply(app:App,uid:string,conversationId:string,mes
     const word = m.type === 'text' && typeof m.content.text === 'string'
       ? m.content.text.trim().toLocaleLowerCase('en-IN') : '';
     let result:string;
-    if (['stop','unsubscribe','stop invoices'].includes(word)) {
-      if (!stopped) tx.create(stop,{messageId,recordedAt:stamp()});
+    if (withdrawal(word)) {
+      if (!stopped) return 'unmatched';
       result='suppressed';
     } else if (stopped) return 'suppressed';
-    else if (matches(helpKeyword,m)) result='support';
-    else if (m.type === 'text' && m.content.text === optIn) result='permission-review';
-    else if (m.type === 'button' && typeof m.contextWamid === 'string' && m.contextWamid) {
-      // Current webhook omits context.id. Never infer it from the newest message.
-      const origin = await tx.get(thread.doc(hash(business+':'+m.contextWamid)));
-      if (!matches(helpButton,m,origin.data())) return 'unmatched';
-      const once = db.collection('whatsappReplyOrigins').doc(origin.id);
-      if ((await tx.get(once)).exists) return 'duplicate';
-      tx.create(once,{messageId});
-      result='support';
+    else if (word === 'invoice help') result='support';
+    else if (m.type === 'text' && m.content.text === optIn) {
+      const intake = (await tx.get(db.collection('whatsappInvoiceIntake').doc(messageId))).data();
+      if (intake?.scope !== scope || intake.kind !== 'request' || intake.conversationId !== conversationId)
+        return 'unmatched';
+      result='permission-review';
     } else return 'unmatched';
     tx.create(receipt,{result,createdAt:stamp(),mode:'simulation'});
     return result;

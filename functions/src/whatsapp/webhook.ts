@@ -1,3 +1,4 @@
+import { captureInvoiceEvent } from './invoiceConsent.js';
 import { correlate, replyContext } from './templateReply.js';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { FieldValue, Timestamp, getFirestore, type DocumentReference } from 'firebase-admin/firestore';
@@ -54,6 +55,7 @@ async function storeIncomingMessage(account: unknown, phoneNumberId: string, dis
     const context = replyContext(account,message);
     const origin = context ? conversationRef.collection('messages').doc(digest(phoneNumberId+':'+context)) : null;
     const preview = origin ? correlate(account,phoneNumberId,message,(await transaction.get(origin)).data()) : null;
+    await captureInvoiceEvent(db,transaction,account,phoneNumberId,message,messageId,conversationId);
     if (origin && preview) transaction.update(origin,{replyClaim:messageId});
     transaction.create(messageRef, {
       ...(preview ? {replyPreview:preview} : {}),
