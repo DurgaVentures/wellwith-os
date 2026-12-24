@@ -1,8 +1,9 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { collection, doc, getDoc, getDocs, limit, orderBy, query } from 'firebase/firestore';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
 
   type Line = { productName?: string; sku?: string; quantity?: number; unit?: string; unitPrice?: number; lineTotal?: number; gstRate?: number; hsn?: string; gstSnapshot?: { calculation?: string; placeOfSupplyStateCode?: string; taxType?: string; taxableValue?: number; cgst?: number; sgst?: number; igst?: number; totalTax?: number; grossValue?: number } };
   type Sale = { id:string; invoiceNo:string; channel:string; status:string; paymentMode:string; customerName:string; customerMobile:string; customerGstin?:string; customerAddress?:string; customerState?:string; customerStateCode?:string; items:Line[]; total:number; createdAt?:unknown; saleDate?:string; invoiceIssueDate?:string };
@@ -47,9 +48,20 @@
   const taxTotal = $derived(gstRows.reduce((a,r)=>a+r.tax,0));
   const grandTotal = $derived(gstRows.reduce((a,r)=>a+r.gross,0));
 
+  type CompanyRequest={requestId:string;expectedVersion:string;legalName:string;gstin:string;address:string;phone:string;stateCode:string;stateName:string};
+  let expectedVersion=$state('invalid');
+  let pendingCompany=$state<{uid:string;payload:CompanyRequest}|null>(null);
+  let companyRecoveryBlocked=$state(false);
+  const companyKey=(uid:string)=>'wellwith-invoice-company-v1:'+uid;
+  const versionOf=(exists:boolean,v:any):string=>!exists?'missing':v===undefined||v===null?'legacy':Number.isSafeInteger(v.seconds)&&Number.isInteger(v.nanoseconds)&&v.nanoseconds>=0&&v.nanoseconds<1000000000?String(v.seconds)+':'+String(v.nanoseconds):'invalid';
+  function restoreCompany(uid:string){
+    pendingCompany=null;companyRecoveryBlocked=false;expectedVersion='invalid';
+    try{const raw=sessionStorage.getItem(companyKey(uid));if(!raw)return;const p=JSON.parse(raw) as {uid:string;payload:CompanyRequest};const d=p?.payload;if(p?.uid!==uid||!d||['requestId','expectedVersion','legalName','gstin','address','phone','stateCode','stateName'].some(k=>typeof d[k as keyof CompanyRequest]!=='string')||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId))throw new Error('Invalid recovery marker');pendingCompany=p;}
+    catch{companyRecoveryBlocked=true;}
+  }
   async function load() {
-    if(!db || !auth?.currentUser){loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
-    loading=true;error='';
+    if(!db || !auth?.currentUser){canManageSettings=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
+    loading=true;error='';expectedVersion='invalid';canManageSettings=false;
     try {
       const profile=await getDoc(doc(db,'users',auth.currentUser.uid));
       if(!profile.exists()||!canAccessModule(profile.data().role, 'gstInvoice')||profile.data().status!=='active') throw new Error('Your assigned role does not have access to GST Invoice & Printer.');
@@ -59,17 +71,36 @@
         getDoc(doc(db,'businessSettings','invoice'))
       ]);
       sales=ss.docs.map(d=>{const v=d.data();return {id:d.id,invoiceNo:String(v.invoiceNo??d.id),channel:String(v.channel??'store'),status:String(v.status??'unknown'),paymentMode:String(v.paymentMode??'—'),customerName:String(v.customerName??''),customerMobile:String(v.customerMobile??''),customerGstin:String(v.customerGstin??''),customerAddress:String(v.customerAddress??''),customerState:String(v.customerState??''),customerStateCode:String(v.customerStateCode??''),items:Array.isArray(v.items)?v.items as Line[]:[],total:Number(v.total??0),createdAt:v.createdAt,saleDate:String(v.saleDate??''),invoiceIssueDate:String(v.invoiceIssueDate??v.saleDate??'')};});
+      expectedVersion=versionOf(cfg.exists(),cfg.data()?.updatedAt);
       if(cfg.exists()) settings={...settings,...cfg.data()} as Settings;
       if(sales.length&&!selectedId) selectedId=sales[0].id;
       if(selected){customerGstin=selected.customerGstin||'';customerAddress=selected.customerAddress||'';placeStateCode=selected.customerStateCode||'29';placeStateName=selected.customerState || (placeStateCode==='29'?'Karnataka':'');}
     }catch(e){error=e instanceof Error?e.message:'Unable to load invoice data.';}finally{loading=false;}
   }
   async function saveSettings(){
-    if(!db||!auth?.currentUser)return;
+    if(!functions||!auth?.currentUser||saving||loading||companyRecoveryBlocked)return;
     if(!canManageSettings){error='Only Owner or Super Admin can change company invoice settings.';return;}
+    if(!pendingCompany){
+      if(expectedVersion==='invalid'){error='Refresh the company settings before saving.';return;}
+      const {legalName,gstin,address,phone,stateCode,stateName}=settings;
+      const p={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),expectedVersion,legalName,gstin,address,phone,stateCode,stateName}};
+      try{sessionStorage.setItem(companyKey(p.uid),JSON.stringify(p));}catch{companyRecoveryBlocked=true;error='Settings were not sent: browser recovery storage unavailable.';return;}
+      pendingCompany=p;
+    }
+    const p=$state.snapshot(pendingCompany);if(!p||p.uid!==auth.currentUser.uid)return;
     saving=true;error='';notice='';
-    try{await setDoc(doc(db,'businessSettings','invoice'),{...settings,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});notice='Company invoice settings saved to Firestore.';}
-    catch(e){error=e instanceof Error?e.message:'Unable to save settings.';}finally{saving=false;}
+    try{
+      const result=await httpsCallable<CompanyRequest,{saved:boolean;replayed:boolean}>(functions,'saveInvoiceCompanyDetails')(p.payload);
+      if(!result.data.saved)throw new Error('Company invoice settings save not confirmed.');
+      sessionStorage.removeItem(companyKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingCompany=null;
+      await load();notice='Company invoice settings saved.';
+    }catch(e){
+      if(auth?.currentUser?.uid!==p.uid)return;
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/already-exists'].includes(code??'')){
+        try{sessionStorage.removeItem(companyKey(p.uid));pendingCompany=null;error=e instanceof Error?e.message:'Settings not saved. Refresh and review.';if(code==='functions/failed-precondition')expectedVersion='invalid';}catch{error='Unable to clear the saved request. Retry the same settings.';}
+      }else error='Settings outcome not confirmed. Retry the same saved request.';
+    }finally{saving=false;}
   }
   function printA4(){window.print();}
   function esc(s:string){return s.normalize('NFKD').replace(/[^\x20-\x7E]/g,' ');}
@@ -104,7 +135,7 @@
     catch(e){error=e instanceof Error?e.message:'Thermal print failed.';}finally{writer.releaseLock();}
   }
   $effect(()=>{if(selected){customerGstin=selected.customerGstin||'';customerAddress=selected.customerAddress||'';placeStateCode=selected.customerStateCode||'29';placeStateName=selected.customerState || (placeStateCode==='29'?'Karnataka':'');}});
-  if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+  if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreCompany(uid);else{pendingCompany=null;companyRecoveryBlocked=false;expectedVersion='invalid';}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 
 <svelte:head><title>GST Invoice & Printer · WELLWITH OS</title></svelte:head>
@@ -115,12 +146,14 @@
  <section class="panel">
   <h2>Company & GST settings</h2>
   {#if !canManageSettings}<p class="hint">Read-only for your role. Only Owner or Super Admin can change company settings.</p>{/if}
-  <label>Legal business name<input bind:value={settings.legalName} disabled={!canManageSettings}/></label>
-  <label>GSTIN<input bind:value={settings.gstin} disabled={!canManageSettings}/></label>
-  <label>Registered address<textarea bind:value={settings.address} disabled={!canManageSettings}></textarea></label>
-  <div class="two"><label>Phone<input bind:value={settings.phone} disabled={!canManageSettings}/></label><label>State code<input bind:value={settings.stateCode} disabled={!canManageSettings}/></label></div>
-  <label>State name<input bind:value={settings.stateName} disabled={!canManageSettings}/></label>
-  {#if canManageSettings}<button class="action primary" onclick={saveSettings} disabled={saving}>{saving?'Saving…':'Save company settings'}</button>{/if}
+  <label>Legal business name<input bind:value={settings.legalName} disabled={!canManageSettings||saving||!!pendingCompany||companyRecoveryBlocked||loading}/></label>
+  <label>GSTIN<input bind:value={settings.gstin} disabled={!canManageSettings||saving||!!pendingCompany||companyRecoveryBlocked||loading}/></label>
+  <label>Registered address<textarea bind:value={settings.address} disabled={!canManageSettings||saving||!!pendingCompany||companyRecoveryBlocked||loading}></textarea></label>
+  <div class="two"><label>Phone<input bind:value={settings.phone} disabled={!canManageSettings||saving||!!pendingCompany||companyRecoveryBlocked||loading}/></label><label>State code<input bind:value={settings.stateCode} disabled={!canManageSettings||saving||!!pendingCompany||companyRecoveryBlocked||loading}/></label></div>
+  <label>State name<input bind:value={settings.stateName} disabled={!canManageSettings||saving||!!pendingCompany||companyRecoveryBlocked||loading}/></label>
+  {#if canManageSettings}<button class="action primary" onclick={saveSettings} disabled={saving||loading||companyRecoveryBlocked||(!pendingCompany&&expectedVersion==='invalid')}>{saving?'Saving…':pendingCompany?'Retry same settings':'Save company settings'}</button>{/if}
+  {#if pendingCompany}<p class="hint" role="status">Company settings request awaiting confirmation. Retry the same saved request.</p>{/if}
+  {#if companyRecoveryBlocked}<p class="hint" role="alert">Recovery storage unavailable. No changes can be sent from this tab.</p>{/if}
   <p class="hint">Seller details are stored in Firestore at businessSettings/invoice.</p>
  </section>
  <section class="panel">
