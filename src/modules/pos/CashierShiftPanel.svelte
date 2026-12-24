@@ -2,7 +2,8 @@
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { canAccessModule } from '../../permissions/rbac';
 
   let { onShiftAccessChange = () => {} }: { onShiftAccessChange?: (ready: boolean, shiftId?: string) => void } = $props();
@@ -98,6 +99,7 @@
       );
 
       canManage = ['super_admin', 'owner', 'manager', 'accounts'].includes(role);
+      canRecordPettyCash=role==='cashier'||canManage;
       allowed = true;
 
       const control = await getDoc(controlRef());
@@ -135,8 +137,8 @@
       }
 
       onShiftAccessChange(
-        Boolean(active && active.cashierUid === currentUid && active.status === 'open'),
-        active && active.cashierUid === currentUid && active.status === 'open'
+        Boolean(!pendingDrawer&&!drawerRecoveryBlocked&&active && active.cashierUid === currentUid && active.status === 'open'),
+        !pendingDrawer&&!drawerRecoveryBlocked&&active && active.cashierUid === currentUid && active.status === 'open'
           ? active.id
           : undefined
       );
@@ -154,250 +156,61 @@
     }
   }
 
-  async function openShift() {
-    error = '';
-    notice = '';
-
-    if (!db || !currentUid) return;
-
-    const amount = Number(openingCash);
-
-    if (
-      inputText(openingCash) === '' ||
-      !Number.isFinite(amount) ||
-      amount < 0
-    ) {
-      error = 'Enter a valid non-negative opening cash float.';
-      return;
-    }
-
-    saving = true;
-
-    try {
-      const control = controlRef();
-      const shift = doc(collection(db!, 'cashierShifts'));
-
-      await runTransaction(db!, async tx => {
-        const current = await tx.get(control);
-
-        if (
-          current.exists() &&
-          current.data().status === 'open' &&
-          current.data().activeShiftId
-        ) {
-          throw new Error(
-            'A cashier shift is already open. Close or resolve it before opening another shift.'
-          );
-        }
-
-        const previousId = current.exists()
-          ? String(current.data().lastClosedShiftId ?? '')
-          : '';
-
-        let previous: any = null;
-
-        if (previousId) {
-          const previousSnap = await tx.get(
-            doc(db!, 'cashierShifts', previousId)
-          );
-
-          if (!previousSnap.exists()) {
-            throw new Error(
-              'The previous cashier shift record is missing. Ask a manager to investigate before opening the drawer.'
-            );
-          }
-
-          previous = previousSnap.data();
-
-          if (previous.status !== 'reviewed') {
-            throw new Error(
-              'The previous cashier shift must be reconciled by Accounts or a manager before the next cashier can take the drawer.'
-            );
-          }
-
-          const expectedFloat = Number(previous.closingCash);
-
-          if (
-            !Number.isFinite(expectedFloat) ||
-            Math.round(amount * 100) !== Math.round(expectedFloat * 100)
-          ) {
-            throw new Error(
-              `Opening float must match the previous verified closing cash of ${money(expectedFloat)}. Count the drawer again or ask a manager to correct the prior shift record.`
-            );
-          }
-        }
-
-        const normalizedAmount = Math.round(amount * 100) / 100;
-
-        tx.set(shift, {
-          cashierUid: currentUid,
-          cashierName: currentName,
-          status: 'open',
-          openingCash: normalizedAmount,
-          openedAt: serverTimestamp(),
-          openedAtClient: new Date().toISOString(),
-          createdAt: serverTimestamp(),
-          createdBy: currentUid,
-          handoverFromShiftId: previousId || null,
-          handoverConfirmed: Boolean(previousId),
-          handoverConfirmedBy: previousId ? currentUid : null
-        });
-
-        tx.set(control, {
-          status: 'open',
-          activeShiftId: shift.id,
-          lastClosedShiftId: previousId || null,
-          updatedAt: serverTimestamp(),
-          updatedBy: currentUid
-        });
-      });
-
-      openingCash = '';
-
-      notice = previousShift
-        ? `Drawer accepted from ${previousShift.cashierName}. Opening float matches the reconciled closing cash.`
-        : 'First cashier shift opened. Record all cash activity against this single store drawer.';
-
-      await refresh();
-
-    } catch (e) {
-      error = e instanceof Error
-        ? e.message
-        : 'Unable to open cashier shift.';
-
-    } finally {
-      saving = false;
-    }
+  type OpenRequest={requestId:string;openingCash:number};
+  type CloseRequest={requestId:string;shiftId:string;closingCash:number;reason:string};
+  type PettyRequest={requestId:string;shiftId:string;amount:number;category:string;description:string};
+  type DrawerRecovery={kind:'open';uid:string;payload:OpenRequest}|{kind:'close';uid:string;payload:CloseRequest}|{kind:'petty';uid:string;payload:PettyRequest};
+  let pendingDrawer=$state<DrawerRecovery|null>(null);
+  let drawerRecoveryBlocked=$state(false);
+  let canRecordPettyCash=$state(false);
+  const drawerKey=(uid:string)=>'wellwith-cashier-drawer-v1:'+uid;
+  function restoreDrawer(uid:string){
+    pendingDrawer=null;drawerRecoveryBlocked=false;
+    try{const raw=sessionStorage.getItem(drawerKey(uid));if(!raw)return;const p=JSON.parse(raw) as DrawerRecovery;
+      if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid drawer marker');
+      if(p.kind==='open'&&typeof p.payload.openingCash==='number'||p.kind==='close'&&typeof p.payload.shiftId==='string'&&typeof p.payload.closingCash==='number'&&typeof p.payload.reason==='string'||p.kind==='petty'&&typeof p.payload.shiftId==='string'&&typeof p.payload.amount==='number'&&typeof p.payload.category==='string'&&typeof p.payload.description==='string'){pendingDrawer=p;expanded=true;}else throw new Error('Invalid drawer recovery type');
+    }catch{drawerRecoveryBlocked=true;expanded=true;}
   }
-
-  async function recordPettyCash() {
-    error = '';
-    notice = '';
-
-    if (
-      !db ||
-      !active ||
-      active.cashierUid !== currentUid ||
-      active.status !== 'open'
-    ) {
-      error = 'Only the assigned cashier can record petty cash against an open shift.';
-      return;
-    }
-
-    const shift = active;
-    const amount = Number(pettyAmount);
-
-    if (
-      inputText(pettyAmount) === '' ||
-      !Number.isFinite(amount) ||
-      amount <= 0 ||
-      amount > 100000
-    ) {
-      error = 'Enter a petty cash amount greater than zero and not above ₹1,00,000.';
-      return;
-    }
-
-    if (!inputText(pettyDescription)) {
-      error = 'Enter what the cash was used for.';
-      return;
-    }
-
-    saving = true;
-
-    try {
-      const control = controlRef();
-      const shiftRef = doc(db!, 'cashierShifts', shift.id);
-      const expenseRef = doc(collection(db!, 'expenses'));
-
-      const date = new Date();
-
-      const expenseDate =
-        `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-
-      const expenseNo =
-        `PC-${expenseDate.replace(/-/g, '')}-${expenseRef.id.slice(0, 6).toUpperCase()}`;
-
-      await runTransaction(db!, async tx => {
-        const [controlSnap, shiftSnap] = await Promise.all([
-          tx.get(control),
-          tx.get(shiftRef)
-        ]);
-
-        if (
-          !controlSnap.exists() ||
-          controlSnap.data().status !== 'open' ||
-          controlSnap.data().activeShiftId !== shift.id
-        ) {
-          throw new Error(
-            'The store drawer is no longer open. Refresh before recording petty cash.'
-          );
-        }
-
-        if (
-          !shiftSnap.exists() ||
-          shiftSnap.data().status !== 'open' ||
-          shiftSnap.data().cashierUid !== currentUid
-        ) {
-          throw new Error('This shift is not open for your account.');
-        }
-
-        tx.set(expenseRef, {
-          expenseNo,
-          expenseDate,
-          category: pettyCategory,
-          description: inputText(pettyDescription),
-          vendorName: '',
-          vendorGstin: '',
-          vendorStateCode: '',
-          supplierInvoiceNo: '',
-          amountEntered: Number(amount.toFixed(2)),
-          amountIncludesGst: true,
-          taxableAmount: Number(amount.toFixed(2)),
-          gstRate: 0,
-          gstAmount: 0,
-          cgstAmount: 0,
-          sgstAmount: 0,
-          igstAmount: 0,
-          itcEligible: false,
-          itcAmount: 0,
-          totalAmount: Number(amount.toFixed(2)),
-          paymentMode: 'Cash',
-          paymentReference: '',
-          attachmentUrl: '',
-          attachments: [],
-          reviewStatus: 'awaiting_document',
-          reviewNote: '',
-          notes: 'Petty cash withdrawal recorded against cashier shift.',
-          status: 'paid',
-          recordedFrom: 'cashier_shift',
-          cashierShiftId: shift.id,
-          createdAt: serverTimestamp(),
-          createdBy: currentUid,
-          createdByName: currentName
-        });
-      });
-
-      pettyAmount = '';
-      pettyDescription = '';
-
-      notice =
-        `Petty cash of ${money(amount)} recorded. It will be included in shift cash-out reconciliation.`;
-
-    } catch (e) {
-      error = e instanceof Error
-        ? e.message
-        : 'Unable to record petty cash.';
-
-    } finally {
-      saving = false;
-    }
+  async function beginDrawer(p:DrawerRecovery){
+    try{sessionStorage.setItem(drawerKey(p.uid),JSON.stringify(p));}
+    catch{drawerRecoveryBlocked=true;onShiftAccessChange(false);error='Drawer action not sent: browser recovery storage unavailable.';return;}
+    pendingDrawer=p;onShiftAccessChange(false);await submitDrawer();
   }
-
-  async function closeShift() {
+  async function submitDrawer(){
+    if(!functions||!allowed||saving||loading||!pendingDrawer||auth?.currentUser?.uid!==pendingDrawer.uid)return;
+    const p=$state.snapshot(pendingDrawer);saving=true;error='';notice='';
+    try{
+      if(p.kind==='open'){const r=await httpsCallable<OpenRequest,{opened:boolean;shiftId:string;handover:boolean}>(functions,'openCashierShift')(p.payload);if(!r.data.opened||!r.data.shiftId)throw new Error('Drawer opening not confirmed.');notice=r.data.handover?'Drawer accepted. Opening float matches the reconciled closing cash.':'Cashier drawer opened.';openingCash='';}
+      else if(p.kind==='close'){const r=await httpsCallable<CloseRequest,{closed:boolean;status:string}>(functions,'closeCashierShift')(p.payload);if(!r.data.closed)throw new Error('Drawer closure not confirmed.');notice='Physical count saved. The shift is awaiting Accounts / Manager reconciliation.';closingCash='';closingNote='';}
+      else {const r=await httpsCallable<PettyRequest,{recorded:boolean;id:string;expenseNo:string}>(functions,'recordCashierPettyCash')(p.payload);if(!r.data.recorded||!r.data.id)throw new Error('Petty cash not confirmed.');notice='Petty cash of '+money(p.payload.amount)+' recorded. It will be included in shift cash-out reconciliation.';pettyAmount='';pettyDescription='';}
+      sessionStorage.removeItem(drawerKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingDrawer=null;await refresh();
+    }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/already-exists'].includes(code??'')){try{sessionStorage.removeItem(drawerKey(p.uid));pendingDrawer=null;await refresh();error=e instanceof Error?e.message:'Drawer action not applied.';}catch{error='Unable to clear saved request. Retry the same drawer action.';}}
+      else error='Drawer action outcome not confirmed. Retry the same saved request.';
+    }finally{saving=false;}
+  }
+  async function openShift(){
+    if(!functions||!allowed||!currentUid||pendingDrawer||drawerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+    const amount=Number(openingCash);if(inputText(openingCash)===''||!Number.isFinite(amount)||amount<0||amount>10000000){error='Enter a valid non-negative opening cash float.';return;}
+    await beginDrawer({kind:'open',uid:currentUid,payload:{requestId:crypto.randomUUID(),openingCash:Math.round(amount*100)/100}});
+  }
+  async function recordPettyCash(){
+    if(!functions||!allowed||!currentUid||!active||active.cashierUid!==currentUid||active.status!=='open'||!canRecordPettyCash||pendingDrawer||drawerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+    const amount=Number(pettyAmount),description=inputText(pettyDescription);
+    if(inputText(pettyAmount)===''||!Number.isFinite(amount)||amount<=0||amount>100000||Math.round(amount*100)<=0||!description){error='Enter a valid petty cash amount and purpose.';return;}
+    await beginDrawer({kind:'petty',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,amount:Math.round(amount*100)/100,category:pettyCategory,description}});
+  }
+  async function closeShift(){
+    if(!functions||!allowed||!currentUid||!active||pendingDrawer||drawerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+    if(active.cashierUid!==currentUid){await legacyManagerClose();return;}
+    const amount=Number(closingCash);if(inputText(closingCash)===''||!Number.isFinite(amount)||amount<0||amount>10000000){error='Enter a valid physical closing cash count.';return;}
+    await beginDrawer({kind:'close',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,closingCash:Math.round(amount*100)/100,reason:closingNote.trim()}});
+  }
+  async function legacyManagerClose() {
     error = '';
     notice = '';
 
-    if (!db || !active) return;
+    if (!db || !active || active.cashierUid===currentUid || pendingDrawer || drawerRecoveryBlocked || saving) return;
 
     const amount = Number(closingCash);
 
@@ -518,7 +331,7 @@
   }
 
   if (auth) {
-    observeComponentAuth(auth, () => void refresh());
+    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid)restoreDrawer(uid);else{pendingDrawer=null;drawerRecoveryBlocked=false;}void refresh();});
   } else {
     loading = false;
   }
@@ -560,6 +373,8 @@
         <p class="shift-notice">{notice}</p>
       {/if}
 
+      {#if pendingDrawer}<p class="shift-error">Drawer action awaiting confirmation.</p><button class="shift-secondary" onclick={submitDrawer} disabled={saving||loading}>Retry same drawer action</button>{/if}
+      {#if drawerRecoveryBlocked}<p class="shift-error">Drawer recovery storage unavailable. No drawer action can be sent from this tab.</p>{/if}
       {#if loading}
         <p class="shift-muted">Loading current shift…</p>
 
@@ -592,7 +407,7 @@
           {/if}
         </div>
 
-        {#if active.cashierUid === currentUid}
+        {#if active.cashierUid === currentUid && canRecordPettyCash}
           <div class="petty-cash-box">
             <div class="shift-section-heading">
               <span class="shift-section-icon">−₹</span>
@@ -639,7 +454,7 @@
             <button
               class="shift-secondary"
               onclick={recordPettyCash}
-              disabled={saving}
+              disabled={saving||!!pendingDrawer||drawerRecoveryBlocked}
             >
               {saving ? 'Saving…' : 'Record cash expense'}
             </button>
@@ -686,7 +501,7 @@
             <button
               class="shift-primary"
               onclick={closeShift}
-              disabled={saving}
+              disabled={saving||!!pendingDrawer||drawerRecoveryBlocked}
             >
               {saving ? 'Saving…' : 'Submit cash count & close shift'}
             </button>
@@ -751,7 +566,7 @@
         <button
           class="shift-primary"
           onclick={openShift}
-          disabled={saving || (!!previousShift && previousShift.status !== 'reviewed')}
+          disabled={saving || !!pendingDrawer || drawerRecoveryBlocked || (!!previousShift && previousShift.status !== 'reviewed')}
         >
           {saving
             ? 'Opening…'
