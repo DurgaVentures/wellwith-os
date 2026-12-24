@@ -248,3 +248,21 @@ The owner explicitly approved the physical stock-count workflow release, not oth
 The count workflow is live but Inventory remains **mixed**. Counts are bounded at 500 positive batch lines and 160 variance adjustments per atomic approval; larger cases fail closed and require separately reviewed partitioning. Existing direct permissions remain untouched pending a separate rules retirement review. Remaining stock-related direct writes and financial/identity/authentication changes are not implicitly approved by the count release.
 
 The audited denominator remains 34 source files: **9 callable-only (26.5%), 10 mixed (29.4%), 15 direct-only (44.1%)**. There are 44 merged PRs in the #302–349 window, including UI/docs and sequential backend/UI PRs; four earlier drafts remain held (#318 supplier master, #328 HR geofence, #329 purchase-order issue, #330 broader POS). Do not equate PR count with fully migrated module count. No new Firestore rules revision was deployed in this batch.
+
+
+## December 24 16:22 IST — verified checkpoint
+
+Main `807c430ab0ba`. This checkpoint supersedes the source classification above. The approved Super Admin migration is the first additional fully callable-only source file since the prior original-register checkpoint. Both backend and UI production workflows succeeded; no live staff change was made to test the release.
+
+| Scope | Backend / approval | Client | Verified production release |
+|---|---|---|---|
+| Narrow retirement of obsolete marketing campaign and expense category direct write permissions | #365, specifically approved, 170 rules tests and 15 invoice edit regression tests passed | Existing callable clients unchanged | Main `4582d1b132da`, manual workflow 51561341082 / job 159358333722, Firestore rules released 10:05 UTC |
+| CRM manager stage correction | #367 `correctCrmLeadRecords` | #368 | Function create job 159367414228; UI Hosting 51565334133, Pages 51565334098 |
+| POS exhibition quick follow-up transition | #369 | #370 | Function create job 159373528447; UI Hosting 51567044188, Pages 51567044065 |
+| Super Admin existing staff profile and Auth UID linking | #363, specifically approved; `manageStaffProfiles` | #371 | Function create job 159378775105; UI Hosting 51568678896, Pages 51568678892 |
+
+Original 34-file source register: **10 callable-only (29.4%), 10 mixed (29.4%), 14 direct-only (41.2%)**. SuperAdmin moves from direct-only to callable-only. This does not establish retirement of its rules, completeness of the repository-wide audit, or production user acceptance of any business workflow.
+
+Generated Firestore rules source after #365: **125,992 bytes**, vs 127,243 bytes before. This is not compiled rules size. The #365 release removed only the approved obsolete direct write permissions; preserve all unrelated permissions.
+
+#318 Supplier Master revised draft: exact head `86171add6a21`, five PR checks successful, isolated emulator and mobile synthetic tests passed. Reviewed prior-form compare-and-set, deterministic caller-bound receipts, legacy-format duplicate detection, exact retry, active authorized role checks. Supplier contact/identity and signed opening balances are within the proposed scope; payments, purchases, ledger history, rules and production backfill remain excluded. No backend or UI release until specific approval and fresh integration checks. Other sensitive drafts remain held. Keep the original source-file denominator stable and verify actual deployment before marking any additional source fully migrated.
