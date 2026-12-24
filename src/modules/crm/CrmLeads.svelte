@@ -123,6 +123,12 @@
   let posSalesSyncBusy = $state(false);
   let posSalesSyncNotice = $state('');
   let posSalesSyncError = $state('');
+  type HistoricalMode='pos_followup'|'exhibition_conversion';
+  type HistoricalRow={leadId:string;action:'create'|'prepare'|'reconcile'|'skip'|'review';reason:string;invoiceCount:number;firstInvoice?:string;latestInvoice?:string;proposedValue?:number;currentValue?:number};
+  type HistoricalPreview={mode:HistoricalMode;counts:Record<HistoricalRow['action'],number>;invalidSales:number;total:number;digest:string;rows:HistoricalRow[];truncated:boolean;readOnly:boolean};
+  let historicalPreview=$state<HistoricalPreview|null>(null);
+  let historicalPreviewOwner=$state('');
+  const canPreviewPosHistory=$derived(['super_admin','owner','manager'].includes(userRole));
   let activityHistory = $state<Record<string, {id:string; outcome:string; notes:string; createdByName:string; createdBy:string; createdAt:unknown; nextFollowUpDate:string; completedFollowUpDate:string}[]>>({});
   let historyLead = $state<Lead | null>(null);
   let historyLoading = $state(false);
@@ -588,170 +594,22 @@
     finally { savingDefaultLeadAssignment = false; }
   }
 
-  async function syncHistoricalPosSalesToLeads() {
-    if (!db || !auth?.currentUser || !isManagerView || posSalesSyncBusy) return;
-    const confirmed = window.confirm('Create one CRM follow-up lead for each existing POS customer with a valid mobile number? Existing leads with the same mobile will be preserved. This does not change invoices, customers or stock.');
-    if (!confirmed) return;
-    posSalesSyncBusy = true; posSalesSyncError = ''; posSalesSyncNotice = '';
-    try {
-      const [salesSnap, customerSnap] = await Promise.all([
-        getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'asc'))),
-        getDocs(collection(db, 'customers'))
-      ]);
-      const customerByMobile = new Map<string, string>();
-      for (const customerDoc of customerSnap.docs) {
-        const customer = customerDoc.data();
-        const mobile = normalizeIndianMobile(customer.mobileNormalized ?? customer.mobile);
-        if (mobile.length === 10 && !customerByMobile.has(mobile)) customerByMobile.set(mobile, customerDoc.id);
-      }
-      const grouped = new Map<string, { name:string; mobile:string; alternateMobile:string; customerId:string; channel:string; firstChannel:string; firstInvoice:string; firstAt:unknown; latestInvoice:string; latestAt:number; total:number; products:Set<string>; invoices:Set<string> }>();
-      for (const saleDoc of salesSnap.docs) {
-        const sale = saleDoc.data();
-        if (String(sale.status ?? '').toLowerCase() !== 'completed') continue;
-        const mobile = normalizeIndianMobile(sale.customerMobile);
-        const name = String(sale.customerName ?? '').trim();
-        if (mobile.length !== 10 || !name) continue;
-        const invoiceNo = String(sale.invoiceNo ?? saleDoc.id);
-        const at = sale.createdAt && typeof sale.createdAt === 'object' && 'seconds' in sale.createdAt ? Number((sale.createdAt as {seconds:number}).seconds) : 0;
-        const existing = grouped.get(mobile) ?? {
-          name, mobile, alternateMobile:String(sale.customerAlternateMobile ?? ''),
-          customerId:String(sale.customerId ?? '') || customerByMobile.get(mobile) || '',
-          channel:String(sale.channel ?? 'store'), firstChannel:String(sale.channel ?? 'store'), firstInvoice:invoiceNo, firstAt:sale.createdAt ?? null,
-          latestInvoice:invoiceNo, latestAt:at, total:0, products:new Set<string>(), invoices:new Set<string>()
-        };
-        if (!existing.invoices.has(invoiceNo)) {
-          existing.invoices.add(invoiceNo);
-          existing.total += Math.max(0, Number(sale.total ?? sale.subtotal ?? 0));
-        }
-        if (at >= existing.latestAt) {
-          existing.latestAt = at; existing.latestInvoice = invoiceNo;
-          existing.name = name; existing.channel = String(sale.channel ?? existing.channel);
-          existing.customerId = String(sale.customerId ?? '') || existing.customerId;
-        }
-        for (const item of Array.isArray(sale.items) ? sale.items : []) {
-          const productName = String((item as Record<string,unknown>).productName ?? '').trim();
-          if (productName) existing.products.add(productName);
-        }
-        grouped.set(mobile, existing);
-      }
-      const existingMobileLeads = new Set(leads.map(lead => normalizeIndianMobile(lead.mobile)).filter(mobile => mobile.length === 10));
-      let created = 0, prepared = 0, skipped = 0;
-      for (const [mobile, data] of grouped) {
-        const leadRef = doc(db, 'leads', `pos_mobile_${mobile}`);
-        const alreadyExists = await getDoc(leadRef);
-        if (alreadyExists.exists()) {
-          const current = alreadyExists.data();
-          if (data.firstChannel === 'exhibition' && String(current.source ?? '') === 'POS Exhibition' && String(current.stage ?? '') === 'new' && String(current.customerId ?? '') === data.customerId) {
-            await runTransaction(db, async tx => {
-              const latest = await tx.get(leadRef);
-              if (!latest.exists()) return;
-              const lead = latest.data();
-              if (String(lead.source ?? '') !== 'POS Exhibition' || String(lead.stage ?? '') !== 'new' || String(lead.customerId ?? '') !== data.customerId) return;
-              tx.update(leadRef, { stage:'follow_up', notes:`${String(lead.notes ?? '').trim()} Exhibition purchase already completed (${data.firstInvoice}). Telecaller task: thank the customer, check product experience and work toward a repeat order.`, updatedAt:serverTimestamp(), updatedBy:auth!.currentUser!.uid });
-            });
-            prepared++;
-          } else skipped++;
-          existingMobileLeads.add(mobile);
-          continue;
-        }
-        const assignmentRef = doc(db, 'businessSettings', 'crmAssignment');
-        await runTransaction(db, async tx => {
-          const current = await tx.get(leadRef);
-          if (current.exists()) return;
-          const uid = auth!.currentUser!.uid;
-          const source = data.channel === 'exhibition' ? 'POS Exhibition' : data.channel === 'online' ? 'POS Online' : data.channel === 'b2b' ? 'POS B2B' : 'POS Store';
-          const assignmentSnap = await tx.get(assignmentRef);
-          const assignment = assignmentSnap.exists() ? assignmentSnap.data() : {};
-          const assignedUid = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid ? assignment.defaultAssigneeUid : uid;
-          const assignedName = assignedUid !== uid ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (userName || 'CRM Manager');
-          tx.set(leadRef, {
-            leadNo: `POS-${data.firstInvoice}`, name:data.name, mobile, alternateMobile:data.alternateMobile,
-            email:'', address:'', city:'', state:'', pincode:'', postOffice:'',
-            customerType:data.channel === 'b2b' ? 'b2b' : data.channel === 'online' ? 'online' : 'retail',
-            interest:[...data.products].join(', ').slice(0,500), source, stage:data.firstChannel === 'exhibition' ? 'follow_up' : 'new', priority:'normal',
-            assignedTo:assignedName, assignedToUid:assignedUid, followUpDate:'',
-            estimatedValue:Math.round(data.total*100)/100,
-            notes:data.firstChannel === 'exhibition' ? `Exhibition purchase already completed (${data.firstInvoice}). Imported ${data.invoices.size} invoice(s); latest: ${data.latestInvoice}. Telecaller task: thank the customer, check product experience and work toward a repeat order.` : `Imported from historical POS sales. ${data.invoices.size} invoice(s); first: ${data.firstInvoice}; latest: ${data.latestInvoice}. Assign to a telecaller for repeat-purchase follow-up.`,
-            customerId:data.customerId, lostReason:'', campaignId:'', campaignCode:'', campaignName:'',
-            createdAt:serverTimestamp(), createdBy:uid, updatedAt:serverTimestamp(), updatedBy:uid
-          });
-        });
-        existingMobileLeads.add(mobile); created++;
-      }
-      posSalesSyncNotice = `Historical POS sync complete: ${created} follow-up lead(s) created; ${prepared} existing exhibition follow-up lead(s) corrected; ${skipped} customer(s) already had a CRM lead or needed no change.`;
-      await load();
-    } catch (e) {
-      posSalesSyncError = e instanceof Error ? e.message : 'Unable to sync historical POS sales into CRM leads.';
-    } finally { posSalesSyncBusy = false; }
-  }
-
-  async function syncExhibitionConversions() {
-    if (!db || !auth?.currentUser || userRole !== 'super_admin' || exhibitionSyncBusy) {
-      exhibitionSyncError = 'Only Super Admin can run exhibition conversion reconciliation.';
-      return;
-    }
-    const confirmed = window.confirm('Reconcile existing Exhibition CRM leads against completed Exhibition POS sales? This updates matching leads to Converted and recalculates Lead Value from unique invoice totals. No sales or customer records will be changed.');
-    if (!confirmed) return;
-    exhibitionSyncBusy = true;
-    exhibitionSyncError = '';
-    exhibitionSyncNotice = '';
-    try {
-      const salesSnap = await getDocs(query(collection(db, 'sales'), where('channel', '==', 'exhibition')));
-      const grouped = new Map<string, { customerId: string; invoiceTotals: Map<string, number>; latestInvoiceNo: string; convertedAt: unknown }>();
-      for (const saleDoc of salesSnap.docs) {
-        const sale = saleDoc.data();
-        if (String(sale.status ?? '').toLowerCase() !== 'completed') continue;
-        const customerId = String(sale.customerId ?? '');
-        if (!customerId) continue;
-        const eventName = String(sale.exhibitionName ?? '');
-        const startDate = String(sale.exhibitionStartDate ?? '');
-        const rawEventId = String(sale.exhibitionId ?? '') || `${eventName}_${startDate}`;
-        const eventKey = rawEventId.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
-        if (!eventKey) continue;
-        const leadId = `exh_${eventKey}_${customerId}`.slice(0, 1400);
-        const invoiceNo = String(sale.invoiceNo ?? saleDoc.id);
-        const entry = grouped.get(leadId) ?? { customerId, invoiceTotals: new Map<string, number>(), latestInvoiceNo: invoiceNo, convertedAt: sale.createdAt ?? sale.saleDate ?? null };
-        if (!entry.invoiceTotals.has(invoiceNo)) entry.invoiceTotals.set(invoiceNo, Math.max(0, Number(sale.total ?? sale.subtotal ?? 0)));
-        grouped.set(leadId, entry);
-      }
-      let matched = 0;
-      let skipped = 0;
-      let batch = writeBatch(db);
-      let writes = 0;
-      for (const [leadId, data] of grouped) {
-        const leadRef = doc(db, 'leads', leadId);
-        const leadSnap = await getDoc(leadRef);
-        if (!leadSnap.exists()) { skipped++; continue; }
-        const lead = leadSnap.data();
-        if (String(lead.source ?? '').toLowerCase() !== 'exhibition' || String(lead.customerId ?? '') !== data.customerId) { skipped++; continue; }
-        const invoices = [...data.invoiceTotals.entries()];
-        const value = invoices.reduce((sum, [, total]) => sum + total, 0);
-        batch.update(leadRef, {
-          stage: 'converted',
-          estimatedValue: value,
-          convertedInvoiceNos: invoices.map(([invoiceNo]) => invoiceNo),
-          latestInvoiceNo: invoices[invoices.length - 1]?.[0] ?? data.latestInvoiceNo,
-          convertedAt: lead.convertedAt ?? data.convertedAt ?? serverTimestamp(),
-          convertedBy: lead.convertedBy ?? auth.currentUser.uid,
-          updatedAt: serverTimestamp(),
-          updatedBy: auth.currentUser.uid
-        });
-        writes++;
-        matched++;
-        if (writes >= 450) {
-          await batch.commit();
-          batch = writeBatch(db);
-          writes = 0;
-        }
-      }
-      if (writes) await batch.commit();
-      exhibitionSyncNotice = `Reconciliation complete: ${matched} exhibition leads updated; ${skipped} sales groups had no matching exhibition lead or customer link.`;
-      await load();
-    } catch (e) {
-      exhibitionSyncError = e instanceof Error ? e.message : 'Unable to reconcile exhibition conversions. Check Firestore permissions and try again.';
-    } finally {
-      exhibitionSyncBusy = false;
-    }
+  async function previewHistoricalReconciliation(mode:HistoricalMode){
+    if(!functions||!uid||!authorized||posSalesSyncBusy||exhibitionSyncBusy)return;
+    if(mode==='pos_followup'&&!canPreviewPosHistory||mode==='exhibition_conversion'&&userRole!=='super_admin')return;
+    const operator=uid;historicalPreview=null;historicalPreviewOwner='';posSalesSyncError='';exhibitionSyncError='';
+    posSalesSyncBusy=mode==='pos_followup';exhibitionSyncBusy=mode==='exhibition_conversion';
+    try{
+      const preview=httpsCallable<{mode:HistoricalMode},HistoricalPreview>(functions,'previewCrmHistoricalReconciliation');
+      const r=(await preview({mode})).data;
+      if(uid!==operator||!authorized)return;
+      if(r?.readOnly!==true||r.mode!==mode||!Array.isArray(r.rows)||r.rows.length>200)throw new Error('Preview confirmation unavailable.');
+      historicalPreview=r;historicalPreviewOwner=operator;
+    }catch(e){
+      if(uid!==operator)return;
+      const msg=firebaseErrorMessage(e,'Unable to prepare read-only historical preview.');
+      if(mode==='pos_followup')posSalesSyncError=msg;else exhibitionSyncError=msg;
+    }finally{posSalesSyncBusy=false;exhibitionSyncBusy=false;}
   }
 
   async function loadCrmPerformanceData(force = false) {
@@ -1719,7 +1577,7 @@
       {/if}
     </div>
     {#if crmWorkspaceTab === 'leads'}
-      <div class="actions">{#if isManagerView}<button class="secondary" onclick={syncHistoricalPosSalesToLeads} disabled={posSalesSyncBusy || loading}>{posSalesSyncBusy ? 'Syncing POS customers…' : 'Sync past POS customers'}</button>{/if}{#if userRole === 'super_admin'}<button class="secondary" onclick={syncExhibitionConversions} disabled={exhibitionSyncBusy}>{exhibitionSyncBusy ? 'Syncing exhibition sales…' : 'Sync exhibition conversions'}</button>{/if}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button><button class="primary" onclick={openNew} disabled={!authorized}>＋ Add lead</button></div>
+      <div class="actions">{#if canPreviewPosHistory}<button class="secondary" onclick={()=>previewHistoricalReconciliation('pos_followup')} disabled={posSalesSyncBusy||exhibitionSyncBusy||loading}>{posSalesSyncBusy?'Preparing preview…':'Preview past POS customers'}</button>{/if}{#if userRole==='super_admin'}<button class="secondary" onclick={()=>previewHistoricalReconciliation('exhibition_conversion')} disabled={posSalesSyncBusy||exhibitionSyncBusy||loading}>{exhibitionSyncBusy?'Preparing preview…':'Preview exhibition reconciliation'}</button>{/if}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button><button class="primary" onclick={openNew} disabled={!authorized}>＋ Add lead</button></div>
     {/if}
   </div>
   {#if exhibitionSyncError}<div class="message error">{exhibitionSyncError}</div>{/if}
@@ -2245,6 +2103,19 @@
       {#if whatsappLoading}<div class="empty">Loading communication history…</div>{:else if !whatsappLogs.length}<div class="empty">No WhatsApp events recorded for this lead.</div>{:else}<div class="history-list">{#each whatsappLogs as item (item.id)}<article class="history-item"><div class="history-top"><strong>{item.eventType.replaceAll('_',' ').toUpperCase()}</strong><time>{formatTimestamp(item.createdAt)}</time></div><p>{item.message}</p><footer>Recorded by {item.createdByName || item.createdBy || 'Staff member'}</footer></article>{/each}</div>{/if}
       <div class="modal-foot"><button class="secondary" onclick={()=>whatsappLead=null}>Close</button></div>
     </div>
+  </div>
+{/if}
+
+{#if historicalPreview && historicalPreviewOwner===uid && authorized}
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)historicalPreview=null;}}>
+    <section class="modal panel" role="dialog" aria-modal="true" aria-labelledby="history-preview-title">
+      <div class="modal-head"><div><p class="eyebrow">READ-ONLY HISTORY REVIEW</p><h2 id="history-preview-title">{historicalPreview.mode==='pos_followup'?'Historical POS lead preview':'Exhibition reconciliation preview'}</h2><p class="form-intro">No records have been changed. This is a review only; applying historical changes requires a separate approved release.</p></div><button class="icon-button" onclick={()=>historicalPreview=null} aria-label="Close">×</button></div>
+      <div class="crm-workspace-kpis"><div><small>Proposed new leads</small><strong>{historicalPreview.counts.create}</strong></div><div><small>Prepare follow-up</small><strong>{historicalPreview.counts.prepare}</strong></div><div><small>Reconcile conversions</small><strong>{historicalPreview.counts.reconcile}</strong></div><div><small>Already preserved</small><strong>{historicalPreview.counts.skip}</strong></div><div><small>Needs review</small><strong>{historicalPreview.counts.review}</strong></div><div><small>Invalid sales evidence</small><strong>{historicalPreview.invalidSales}</strong></div></div>
+      {#if historicalPreview.truncated}<p class="message">Showing the first 200 of {historicalPreview.total} reviewed groups. This result cannot be used to apply a partial backfill.</p>{/if}
+      <div class="source-table-wrap"><table class="performance-table"><thead><tr><th>Lead reference</th><th>Proposal</th><th>Invoices</th><th>Review reason</th></tr></thead><tbody>{#each historicalPreview.rows as row (row.leadId)}<tr><td><strong>{row.leadId}</strong></td><td>{row.action}</td><td>{row.invoiceCount}</td><td>{row.reason}</td></tr>{/each}</tbody></table></div>
+      {#if !historicalPreview.rows.length}<p class="empty">No groups to review.</p>{/if}
+      <div class="modal-foot"><span class="muted">Read-only · no apply or backfill action</span><button class="secondary" onclick={()=>historicalPreview=null}>Close preview</button></div>
+    </section>
   </div>
 {/if}
 
