@@ -40,18 +40,33 @@
     inboxFailure || (selected && threadFailure) ? 'Sync retrying' :
     (inboxLive || inboxSynced) && (!selected || threadLive || threadSynced) ? 'Auto-sync · 10s' : 'Connecting…');
   let messageList: HTMLDivElement | undefined = $state();
+  let contextOpen = $state(false), contextLoading = $state(false), contextError = $state('');
+  let contextTrigger: HTMLButtonElement | undefined = $state(), contextBack: HTMLButtonElement | undefined = $state();
+  let contextScrollTop = 0, contextRequest = 0;
+  async function openContext(){
+    if(!selected||contextOpen)return;
+    trackMessageScroll(); contextScrollTop=messageList?.scrollTop??0;
+    contextOpen=true; await tick(); contextBack?.focus();
+  }
+  async function closeContext(){
+    if(!contextOpen)return;
+    const id=selected?.id; contextOpen=false; await tick();
+    if(selected?.id!==id||!messageList)return;
+    if(followingLatest) await jumpToLatest(); else messageList.scrollTop=contextScrollTop;
+    if(window.matchMedia('(max-width:1050px)').matches)contextTrigger?.focus();
+  }
   let followingLatest = $state(true);
   let threadLoading = $state(false);
   let messageRevision = 0;
   let conversationGeneration = 0;
 
   function trackMessageScroll() {
-    if (messageList) followingLatest = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight <= 64;
+    if (messageList && !contextOpen) followingLatest = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight <= 64;
   }
   async function jumpToLatest() {
     followingLatest = true;
     await tick();
-    if (followingLatest && messageList) messageList.scrollTop = messageList.scrollHeight;
+    if (followingLatest && messageList && !contextOpen) messageList.scrollTop = messageList.scrollHeight;
   }
   function applyMessages(conversationId: string, generation: number, next: Message[]) {
     if (selected?.id !== conversationId || generation !== conversationGeneration) return;
@@ -63,6 +78,7 @@
     clearNotice();
     conversationGeneration++;
     unsubscribeThread?.(); unsubscribeThread = null;
+    contextOpen=false; contextRequest++; contextLoading=false; contextError=''; noteDraft='';
     selected = null; messages = []; notes = []; customerContext = null;
     threadLive = false; threadSynced = false; threadFailure = ''; threadRetryAt = 0;
     threadLoading = false; followingLatest = true;
@@ -335,9 +351,16 @@
     } catch (e) { console.warn('WhatsApp staff list unavailable:', e); }
   }
   async function loadCustomerContext(waId: string) {
-    if (!functions) return;
-    try { const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'getCustomerContext', waId }); if (selected?.waId === waId) customerContext = result.data as CustomerContext; }
-    catch (e) { console.warn('WhatsApp customer context unavailable:', e); if (selected?.waId === waId) customerContext = null; }
+    if (!functions || selected?.waId!==waId) return;
+    const request=++contextRequest; contextLoading=true; contextError='';
+    try {
+      const result = await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'getCustomerContext', waId });
+      if (selected?.waId===waId && request===contextRequest) customerContext = result.data as CustomerContext;
+    } catch {
+      if (selected?.waId===waId && request===contextRequest) { customerContext=null; contextError='Could not load customer details.'; }
+    } finally {
+      if (request===contextRequest) contextLoading=false;
+    }
   }
   function insertQuickReply(text: string) { draft = text; }
   async function loadWhatsAppTemplates() {
@@ -422,10 +445,11 @@
   }
   async function saveNote() {
     if (!functions || !selected || !noteDraft.trim()) return;
+    const conversationId=selected.id, text=noteDraft.trim();
     try {
-      await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'saveInternalNote', conversationId: selected.id, text: noteDraft.trim() });
-      noteDraft = ''; await loadNotes(selected.id);
-    } catch (e) { error = readableError(e, 'Unable to save internal note.'); }
+      await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'saveInternalNote', conversationId, text });
+      if(selected?.id===conversationId){if(noteDraft.trim()===text)noteDraft=''; await loadNotes(conversationId);}
+    } catch (e) { if(selected?.id===conversationId)error = readableError(e, 'Unable to save internal note.'); }
   }
   async function assignConversation(uid: string) {
     if (!functions || !selected) return;
@@ -498,7 +522,7 @@
     const generation = ++conversationGeneration;
     selected = item; clearNotice(); error = ''; notes = []; selectedTags = item.tags ?? [];
     threadSynced = false; threadFailure = ''; threadRetryAt = 0;
-    if (changed) { messages = []; customerContext = null; draft = ''; }
+    if (changed) { contextOpen=false; contextRequest++; contextError=''; noteDraft=''; messages = []; customerContext = null; draft = ''; }
     followingLatest = true; threadLoading = !messages.length;
     const requestedRevision = messageRevision;
     watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.waId);
@@ -582,6 +606,9 @@
   }
   onMount(() => {
     mounted = true; online = navigator.onLine;
+    const contextViewport=window.matchMedia('(max-width:1050px)');
+    const contextResize=()=>{if(!contextViewport.matches&&contextOpen)void closeContext();};
+    contextViewport.addEventListener('change',contextResize);
     function reconnect() {
       online = navigator.onLine;
       if (online && !document.hidden) { void syncNow(); refreshTemplatesIfOpen(); }
@@ -610,6 +637,7 @@
       }
     });
     return () => {
+      contextViewport.removeEventListener('change',contextResize);
       mounted = false; clearNotice(); stopTemplateSignal?.(); stopTemplateSignal = null; conversationGeneration++; inboxRequest++;
       unsubscribeInbox?.(); unsubscribeThread?.(); unsubscribeInbox = null; unsubscribeThread = null;
       window.clearInterval(clock); window.clearInterval(syncTimer); window.clearInterval(templateTimer);
@@ -640,7 +668,7 @@
   </header>
   {#if error}<div class="alert error" role="alert">{error}</div>{/if}
   {#if notice}<div class="wa-send-toast" role="status"><span aria-hidden="true">✓</span>{notice}<button type="button" aria-label="Dismiss confirmation" onclick={clearNotice}>×</button></div>{/if}
-  <div class="workspace" class:mobile-thread-open={!!selected}>
+  <div class="workspace" class:mobile-thread-open={!!selected} class:context-open={contextOpen}>
     <aside class="conversation-list">
       <div class="list-title"><strong>Conversations</strong><span>{filteredConversations.length} / {conversations.length}</span></div>
       <div class="list-tools">
@@ -678,7 +706,7 @@
       {#if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head"><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div>{@render syncBadge()}</div><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
+        <div class="thread-head"><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div>{@render syncBadge()}</div><button type="button" class="context-trigger" bind:this={contextTrigger} onclick={()=>void openContext()} aria-label="Customer details" title="Customer details" aria-expanded={contextOpen} aria-controls="wa-customer-context"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></button><select aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
         <div class="message-viewport">
         <div class="messages" bind:this={messageList} onscroll={trackMessageScroll}>
           {#each messages as message, index (message.id)}
@@ -717,7 +745,7 @@
         </section>
       </div>
     {/if}
-    {#if selected}<aside class="context-pane"><header><strong>Customer context</strong></header><section><strong>Conversation status</strong><select value={selected.status ?? 'open'} onchange={(event) => void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option></select></section><section><strong>Tags</strong>{#each ['Reorder Due','VIP','Support'] as tag}<label class="tag-option"><input type="checkbox" checked={selectedTags.includes(tag)} onchange={(event) => { selectedTags = event.currentTarget.checked ? [...selectedTags, tag] : selectedTags.filter(value => value !== tag); void saveTags(); }}/>{tag}</label>{/each}</section><section><strong>Orders & ledger</strong>{#if customerContext?.customer}<b>{customerContext.customer.name}</b><small>{customerContext.orders.length} recent App Orders</small>{#each customerContext.orders.slice(0,4) as order}<div class="context-order"><b>{order.invoiceNo || order.id.slice(0,8)}</b><small>₹{order.total.toLocaleString('en-IN')} · {order.paymentStatus || order.status}</small></div>{/each}<small>Outstanding: ₹{customerContext.ledger.outstanding.toLocaleString('en-IN')}<br/>Customer credit: ₹{customerContext.ledger.customerCredit.toLocaleString('en-IN')}</small>{:else}<small>No matching customer record found.</small>{/if}<button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}}))}>Open App Orders ↗</button><button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'customerLedger'}}))}>Customer Ledger ↗</button></section><section class="team-notes"><header><strong>Internal team notes</strong><small>Visible to authorized WhatsApp staff · private from customers</small></header><div class="note-list">{#each notes as note (note.id)}<article class="internal-note"><p>{note.text}</p><small>{note.authorName} · {relativeTime(note.createdAt)}{note.editedAt ? ' · edited' : ''}</small></article>{/each}</div><form class="note-composer" onsubmit={(event) => { event.preventDefault(); void saveNote(); }}><input bind:value={noteDraft} maxlength="4000" placeholder="Leave handoff context for the team…"/><button type="submit" class="icon-action" disabled={!noteDraft.trim()} title="Add note" aria-label="Add note">＋</button></form></section></aside>{/if}
+    {#if selected}<aside class="context-pane" id="wa-customer-context" aria-label="Customer details"><header class="context-header"><button type="button" class="context-back" bind:this={contextBack} onclick={()=>void closeContext()} aria-label="Back to chat">←</button><div><strong>Customer context</strong><small>{selected.customerName || selected.waId}</small></div></header><section><strong>Conversation status</strong><select value={selected.status ?? 'open'} onchange={(event) => void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option></select></section><section><strong>Tags</strong>{#each ['Reorder Due','VIP','Support'] as tag}<label class="tag-option"><input type="checkbox" checked={selectedTags.includes(tag)} onchange={(event) => { selectedTags = event.currentTarget.checked ? [...selectedTags, tag] : selectedTags.filter(value => value !== tag); void saveTags(); }}/>{tag}</label>{/each}</section><section><strong>Orders & ledger</strong>{#if contextLoading}<small role="status">Loading customer details…</small>{:else if contextError}<small role="alert">{contextError}</small><button type="button" onclick={()=>void loadCustomerContext(selected!.waId)}>Retry customer details</button>{:else if customerContext?.customer}<b>{customerContext.customer.name}</b><small>{customerContext.orders.length} recent App Orders</small>{#each customerContext.orders.slice(0,4) as order}<div class="context-order"><b>{order.invoiceNo || order.id.slice(0,8)}</b><small>₹{order.total.toLocaleString('en-IN')} · {order.paymentStatus || order.status}</small></div>{/each}<small>Outstanding: ₹{customerContext.ledger.outstanding.toLocaleString('en-IN')}<br/>Customer credit: ₹{customerContext.ledger.customerCredit.toLocaleString('en-IN')}</small>{:else}<small>No matching customer record found.</small>{/if}<button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}}))}>Open App Orders ↗</button><button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'customerLedger'}}))}>Customer Ledger ↗</button></section><section class="team-notes"><header><strong>Internal team notes</strong><small>Visible to authorized WhatsApp staff · private from customers</small></header><div class="note-list">{#each notes as note (note.id)}<article class="internal-note"><p>{note.text}</p><small>{note.authorName} · {relativeTime(note.createdAt)}{note.editedAt ? ' · edited' : ''}</small></article>{/each}</div><form class="note-composer" onsubmit={(event) => { event.preventDefault(); void saveNote(); }}><input bind:value={noteDraft} maxlength="4000" placeholder="Leave handoff context for the team…"/><button type="submit" class="icon-action" disabled={!noteDraft.trim()} title="Add note" aria-label="Add note">＋</button></form></section></aside>{/if}
   </div>
 
 </section>
@@ -916,4 +944,21 @@
   }
   .bubble.wa-unavailable{border-style:dashed;max-width:min(88%,420px)}
   .wa-unavailable-detail{display:block;color:#526457;font-size:11px;line-height:1.45;margin:4px 0;white-space:normal;overflow-wrap:break-word}
+  .context-trigger,.context-back{display:none}
+  .context-header>div{display:grid;gap:3px;min-width:0}.context-header>div strong,.context-header>div small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  @media(max-width:1050px){
+    .thread-head>.context-trigger,.context-header>.context-back{display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;min-width:44px;border:1px solid #d9e5d8;border-radius:10px;background:#f5f8f3;color:#315238;cursor:pointer;padding:0;font-size:20px}
+    .workspace.context-open .thread{display:none}
+    .workspace.context-open .context-pane{display:grid;align-content:start;min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px;background:#fbfcfa;border:0}
+    .context-header{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:3;background:#fbfcfa;padding:4px 0 8px;border-bottom:1px solid #e1e8dd}
+    .context-header>div{flex:1}.context-pane section{background:white;border:1px solid #dce5da;border-radius:12px;padding:12px}
+    .context-pane section strong{font-size:14px}.context-pane section small{font-size:12px}.context-pane .tag-option{font-size:13px;min-height:32px}.context-pane section button{min-height:40px;font-size:12px}.context-pane section input,.context-pane section select{font-size:16px}
+    .context-pane .team-notes{max-height:none}
+  }
+  @media(max-width:760px){
+    .thread-head>.thread-identity{grid-column:2;grid-row:1}
+    .thread-head>.context-trigger{grid-column:3;grid-row:1;justify-self:end}
+    .workspace.context-open.mobile-thread-open .context-pane{display:grid;flex:1 1 auto;min-height:0;width:100%;box-sizing:border-box}
+    .workspace.context-open.mobile-thread-open .thread{display:none}
+  }
 </style>
