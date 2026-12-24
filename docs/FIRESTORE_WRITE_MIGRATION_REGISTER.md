@@ -200,3 +200,35 @@ Original register measurement: 34 unique source files, 9 callable-only (26.5%), 
 Main generated firestore.rules at #337 is 127243 bytes (124.26 KiB); readable firestore.rules.src is 175943 bytes. These are source artifact sizes, not the compiled Firebase rules size. The actual rules release through #315 succeeded; no new rule cleanup was performed here. Do not weaken rules, remove active write paths, delete data or release security-sensitive changes without specific authorization and verification.
 
 Held financial/stock/security-sensitive drafts: #318, #325, #328, #329, #330, #331. Verify exact current head and integration before any explicitly authorized release. No real customer messages, payments, production data edits or backfill were used for testing. Additional tested, unregistered source/client drafts are held for specific approval: expense review, invoice company identity, default CRM lead routing, cashier drawer open/close/petty cash, manual purchase invoice, metadata correction, and atomic whole-GRN goods receipt. These are **not** production releases or counted toward the migration result. Whole-GRN all-or-nothing behavior is an intentional proposal requiring review because the legacy UI can partially commit lines.
+
+## 24 Dec 2026 ~07:43 IST — verified overnight checkpoint
+
+Main at `73fda3f97126`. The previous classification was re-audited against all 34 unique source files on this commit. The same **9 callable-only (26.5%), 10 mixed (29.4%), 15 direct-only (44.1%)** classification remains valid. This is a static source-file measure, not a percentage of the entire project or removal of all relevant client permissions. The two callable-only workflows outside the denominator (ExhibitionPerformance and PostSaleTasks) remain separate.
+
+| Additional verified release | Backend | Client | Deployment evidence |
+|---|---|---|---|
+| CRM duplicate review records | #345 `recordCrmDuplicateReview` | #346 | Function create 51482843567 / job 159099425323; UI Pages 51484567848 and Hosting 51484567858 successful. Atomic private notes only; no merge, relink, deletion, ownership, stage or message mutation. |
+
+PRs #302–346 inclusive: 45 observed PRs, 39 merged, 6 still-draft. Checked the actual push workflow runs for all 39 merge commits: both hosting sites and applicable function/index workflows completed successfully. #344 was a documentation-only release. During the overnight quiet interval after 03:44 IST, the 15 PRs #332–346 merged. Never count these PRs as 39 entirely migrated modules. The scoped POS and payroll release limitations above still apply.
+
+Current original file classification:
+
+| Fully callable-only | Mixed | Direct-only |
+|---|---|---|
+| ShiftSchedules, StaffAttendance, HolidayCalendar, LeaveManagement, AttendanceCorrections, AttendancePeriodReview, LunchAdministration, ExpenseMaster, Marketing | HrPayroll, Announcements, Inventory, PosHome, CrmLeads, CustomerMaster, ExhibitionDesk, Fulfilment, ProductMaster, ProductCategoryMaster | Purchases, PurchaseOrders, PurchaseReturns, SalesReturns, SupplierLedger, SupplierMaster, WarehouseMaster, CashierShiftPanel, Books, SalesRegister, GstInvoice, Expenses, CustomerLedger, Settings, SuperAdmin |
+
+Generated rules source remains 127243 bytes; readable source 175943 bytes. The deployed rules release was previously verified; these are source-artifact measurements, not an updated compiled-size measurement. No new rules cleanup was performed.
+
+### Held candidates — not on main
+
+These branches contain source-only backend and/or client review candidates, **not registered production functions or activated UI**. Many preserve current behavior but require specific approval because of stock/financial effects, customer identity, role assignment, authorization or sequence integrity. Rebase from latest main and re-run the matching checks after approval; do not count locally tested candidates as migrated.
+
+- #318 supplier master, #325/#331 physical count submission/approval, #328 attendance geofence, #329 purchase order issue, #330 existing-customer atomic POS checkout remain draft. #318/#325/#331 have 5/5 checks green; #328/#330 have 3/5 green and 2 cancelled each; #329 has 4/5 green and 1 cancelled. These are cancellations, not recorded test failures. Full inventory and PO candidates supersede the narrow draft scopes for review.
+- Inventory count, manual inward/issue, warehouse transfer, RTO and legacy assignment: source/client candidate, 18 functional emulator tests and actual mobile synthetic fixture passed. Review procurement-only inward, legacy assignment and warehouse/FEFO routing.
+- Purchase invoice and atomic whole-GRN receipt; purchase order lifecycle; purchase/sales returns, supplier and customer ledgers, Books, cashier shift and expense review; GST and product master; customer identity and historical sales preview. Tested in isolated synthetic fixtures. Approval and current integrated CI required before release. Transactions that change stock or money must not be tested with production records.
+- Consolidated CRM core: `adiyogi/crm-core-migration-staged` (8a2c24263654) and `adiyogi/crm-core-migration-ui-staged` (ff564bab4913). Create/edit, single/bulk assignment, reviewed automatic distribution, data correction and routing. 18 combined isolated emulator tests and 8 actual mobile synthetic scenarios passed; 6 revised creation/routing cases and routing exact-retry fixture subsequently passed. Source and UI are held for identity/sequence/role review; no function registration. Existing stage/ownership/identity protections retained.
+- Read-only historical CRM reconciliation prototype: `adiyogi/crm-historical-preview-staged` (44e572002239) and `adiyogi/crm-historical-preview-ui-staged` (5bf411ac05f2). Bounded preview of POS follow-up groups and exhibition invoice evidence, role restrictions, duplicate/identity conflicts, read-only transaction, 3 local tests and actual mobile preview passed. No production invocation, apply implementation or historical backfill is authorized by this prototype. Do not replace the existing production workflow with the preview until the apply/review policy is resolved.
+
+Remaining CRM direct paths include historical POS sync and exhibition conversion reconciliation, restricted quick stage transitions, and existing deletion path (never automate destructive deletion without direct authorization). Remaining critical areas include invoice editing and other POS channels, warehouse/location settings, audit/admin sequence and Auth profile management, expense creation/editing, exhibition close/stock reconciliation, category reference changes, broader HR/payroll workflows and fulfilment wallet accounting.
+
+**Release order:** approve sensitive scope individually, rebase and test, deploy functions before client switch, verify actual deployments, then separately review obsolete permission retirement. Do not claim production business acceptance from synthetic tests. No real production customer, stock or payment records or external WhatsApp messages were used in the migration validation.
