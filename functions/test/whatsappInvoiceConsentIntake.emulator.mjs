@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {initializeApp} from 'firebase-admin/app';
 import {getFirestore,Timestamp} from 'firebase-admin/firestore';
 import {classifyInvoiceConsent,captureInvoiceConsentEvidence,INVOICE_PERMISSION_TEXT,INVOICE_PERMISSION_SCOPE} from '../lib/whatsapp/invoiceConsentIntake.js';
-assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18507');
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
 const app=initializeApp({projectId:'demo-invoice-intake'}),db=getFirestore(app);
 after(()=>db.terminate());
 const hash=x=>createHash('sha256').update(x).digest('hex');
@@ -46,3 +46,4 @@ test('canonical customer, exact evidence replay, duplicate ambiguity and STOP su
  assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,0);
  assert.equal((await db.collection('leads').get()).size,0);
 });
+
