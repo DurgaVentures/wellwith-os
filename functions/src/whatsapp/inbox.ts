@@ -5,6 +5,7 @@ import { defineSecret } from 'firebase-functions/params';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import { WHATSAPP_BUSINESS_ACCOUNT_ID } from './templateSync.js';
+import { lookupInboxCustomer } from './customerContextIdentity.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -80,11 +81,11 @@ export const manageWhatsAppInbox = onCall(
       };
     }
     if (action === 'getCustomerContext') {
-      const rawPhone = clean(request.data?.waId, 'a customer mobile number', 40).replace(/[^0-9]/g, '');
-      const normalized = rawPhone.startsWith('91') && rawPhone.length === 12 ? rawPhone.slice(2) : rawPhone;
-      const customerSnap = await db.collection('customers').where('mobileNormalized', '==', normalized).limit(1).get();
-      const customer = customerSnap.docs[0];
-      if (!customer) return { customer: null, orders: [], ledger: { outstanding: 0, customerCredit: 0 } };
+      const rawPhone = clean(request.data?.waId, 'a customer mobile number', 40);
+      const identity = await lookupInboxCustomer(db, rawPhone, request.data?.conversationId);
+      if (!identity.customer) return { identityStatus: identity.status, customer: null, orders: [], ledger: { outstanding: 0, customerCredit: 0 } };
+      const customer = identity.customer;
+      const matchedCustomer = customer.data()!;
       const customerId = customer.id;
       const [ordersSnap, salesSnap] = await Promise.all([
         db.collection('customerStoreOrders').where('customerId', '==', customerId).limit(10).get(),
@@ -97,7 +98,7 @@ export const manageWhatsAppInbox = onCall(
           createdAt: iso(data.createdAt) };
       }).sort((a,b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 8);
       const sales = salesSnap.docs.map(doc => doc.data()).filter(data => String(data.status ?? '').toLowerCase() === 'completed');
-      return { customer: { id: customerId, name: String(customer.data().name ?? ''), mobile: String(customer.data().mobile ?? rawPhone) },
+      return { identityStatus: identity.status, customer: { id: customerId, name: String(matchedCustomer.name ?? ''), mobile: String(matchedCustomer.mobile ?? rawPhone) },
         orders, ledger: {
           outstanding: sales.reduce((sum, sale) => sum + Math.max(0, Number(sale.balanceDue ?? 0)), 0),
           customerCredit: sales.reduce((sum, sale) => sum + Math.max(0, Number(sale.customerCreditBalance ?? 0)), 0)
@@ -499,3 +500,4 @@ export const sendWhatsAppMessage = onCall(
     return { sent: true, wamid };
   }
 );
+
