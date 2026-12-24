@@ -1,7 +1,7 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, where, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+  import { addDoc, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, limit, orderBy, query, where, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
 
@@ -78,6 +78,12 @@
   let attendanceCorrectionCounts = $state<Record<string,number>>({});
   let lunchSessions = $state<LunchSession[]>([]);
   let geoLatitude = $state(''); let geoLongitude = $state(''); let geoRadius = $state('150'); let savingGeofence = $state(false);
+  type GeoVersion = {latitude:number;longitude:number;radiusMeters:number;seconds:number;nanoseconds:number};
+  type GeoRequest = {action:'saveAttendanceGeofence';requestId:string;expected:GeoVersion|null;latitude:number;longitude:number;radiusMeters:number};
+  let geoSnapshot = $state<GeoVersion|null|undefined>(undefined);
+  let geoAttempt = $state<GeoRequest|null>(null);
+  let geoOwner = $state('');
+  let geoLoading = $state(false);
   let locatingStore = $state(false); let geoLocationMessage = $state(''); let geoLocationAccuracy = $state<number|null>(null);
   let payrollRuns = $state<PayrollRun[]>([]);
   let payrollEntries = $state<PayrollEntry[]>([]);
@@ -180,6 +186,7 @@
 
   async function load() {
     loading=true; error='';
+    if(geoOwner!==auth?.currentUser?.uid) {geoSnapshot=undefined;geoAttempt=null;geoOwner=auth?.currentUser?.uid??'';}
     if(!db || !auth?.currentUser) { authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return; }
     try {
       const profile=await getDoc(doc(db,'users',auth.currentUser.uid));
@@ -204,7 +211,7 @@
       const manualAttendance=rows.filter(r=>r.recordType==='attendance').map(r=>({id:r.id,recordType:'attendance',employeeId:String(r.employeeId??''),employeeCode:String(r.employeeCode??''),employeeName:String(r.employeeName??''),date:String(r.date??''),status:(r.status??'Present') as AttendanceStatus,checkIn:String(r.checkIn??''),checkOut:String(r.checkOut??''),remarks:String(r.remarks??''),createdAt:r.createdAt} satisfies Attendance));
       const manualKeys=new Set(manualAttendance.map(a=>`${a.employeeId}_${a.date}`));
       attendance=[...manualAttendance,...shiftAttendance.filter(a=>!manualKeys.has(`${a.employeeId}_${a.date}`))].sort((a,b)=>b.date.localeCompare(a.date));
-      const geoSnap=await getDoc(doc(db,'attendanceSettings','store')); if(geoSnap.exists()){geoLatitude=String(geoSnap.data().latitude??'');geoLongitude=String(geoSnap.data().longitude??'');geoRadius=String(geoSnap.data().radiusMeters??150);}
+      await reloadAttendanceGeofence();
       const lunchSnap=await getDocs(query(collection(db,'staffLunchSessions'),orderBy('date','desc'),limit(500)));
       lunchSessions=lunchSnap.docs.map(d=>({id:d.id,...d.data()} as LunchSession));
       payrollRuns=rows.filter(r=>r.recordType==='payrollRun').map(r=>({id:r.id,recordType:'payrollRun',runNo:String(r.runNo??r.id),month:String(r.month??''),monthDays:num(r.monthDays),employeeCount:num(r.employeeCount),totalGross:num(r.totalGross),totalDeductions:num(r.totalDeductions),totalNet:num(r.totalNet),status:String(r.status??'processed'),paidAmount:num(r.paidAmount),balanceDue:r.balanceDue===undefined?num(r.totalNet)-num(r.paidAmount):num(r.balanceDue),paymentStatus:String(r.paymentStatus??'unpaid'),lastSalaryPaymentId:String(r.lastSalaryPaymentId??''),approvalStatus:String(r.approvalStatus??(r.status==='processed_unpaid'?'approved':'pending_review')),attendanceExceptionCount:num(r.attendanceExceptionCount),attendanceReviewNote:String(r.attendanceReviewNote??''),attendanceReviewedBy:String(r.attendanceReviewedBy??''),approvedBy:String(r.approvedBy??''),approvalNote:String(r.approvalNote??''),approvedAt:r.approvedAt,createdBy:String(r.createdBy??''),createdAt:r.createdAt} satisfies PayrollRun)).sort((a,b)=>b.month.localeCompare(a.month)||timestamp(b.createdAt)-timestamp(a.createdAt));
@@ -285,7 +292,32 @@
     finally { savingEmployeeLink=''; }
   }
 
+  async function reloadAttendanceGeofence() {
+    const uid=auth?.currentUser?.uid;
+    if(!db||!uid||geoLoading||geoAttempt) return;
+    geoSnapshot=undefined;geoOwner=uid;geoLoading=true;
+    try {
+      const snap=await getDocFromServer(doc(db,'attendanceSettings','store'));
+      if(auth?.currentUser?.uid!==uid)return;
+      if(!snap.exists()) {geoLatitude='';geoLongitude='';geoRadius='150';geoSnapshot=null;return;}
+      const row=snap.data(),stamp=row.updatedAt;
+      const {latitude,longitude,radiusMeters}=row;
+      geoLatitude=String(latitude??'');geoLongitude=String(longitude??'');geoRadius=String(radiusMeters??'');
+      if(typeof latitude!=='number'||!Number.isFinite(latitude)||Math.abs(latitude)>90||
+        typeof longitude!=='number'||!Number.isFinite(longitude)||Math.abs(longitude)>180||
+        typeof radiusMeters!=='number'||!Number.isFinite(radiusMeters)||radiusMeters<25||radiusMeters>2000||
+        !Number.isInteger(stamp?.seconds)||stamp.seconds<0||stamp.seconds>253402300799||
+        !Number.isInteger(stamp?.nanoseconds)||stamp.nanoseconds<0||stamp.nanoseconds>999999999) {
+        geoLocationMessage='Existing GPS settings require review before they can be changed.';return;
+      }
+      geoSnapshot={latitude,longitude,radiusMeters,seconds:stamp.seconds,nanoseconds:stamp.nanoseconds};
+      geoLocationMessage='';
+    } catch {geoLocationMessage='Could not load the current GPS settings. Reload before saving.';}
+    finally {geoLoading=false;}
+  }
+
   async function fetchCurrentStoreLocation() {
+    if(geoAttempt||savingGeofence||geoLoading)return;
     geoLocationMessage=''; geoLocationAccuracy=null;
     if(!globalThis.navigator?.geolocation) { geoLocationMessage='Location is not available in this browser. Enable location services or enter coordinates manually.';return; }
     locatingStore=true;
@@ -303,13 +335,34 @@
 
   async function saveAttendanceGeofence() {
     clearMessages();
-    const latitude=Number(geoLatitude),longitude=Number(geoLongitude),radiusMeters=Number(geoRadius);
-    if(!db||!auth?.currentUser||!authorized||!['super_admin','owner','hr'].includes(currentRole)){error='Only HR, Owner or Super Admin can configure the attendance location.';return;}
-    if(!Number.isFinite(latitude)||latitude < -90||latitude > 90||!Number.isFinite(longitude)||longitude < -180||longitude > 180||!Number.isFinite(radiusMeters)||radiusMeters<25||radiusMeters>2000){error='Enter valid coordinates and a radius between 25 and 2,000 metres.';return;}
+    const uid=auth?.currentUser?.uid;
+    if(!functions||!db||!uid||geoOwner!==uid||!authorized||!['super_admin','owner','hr'].includes(currentRole)){error='Only HR, Owner or Super Admin can configure the attendance location.';return;}
+    if(savingGeofence||locatingStore||geoLoading)return;
+    if(!geoAttempt) {
+      if(geoSnapshot===undefined){error='Reload the current GPS area before saving.';return;}
+      if([geoLatitude,geoLongitude,geoRadius].some(v=>v===null||v===undefined||String(v).trim()==='')){error='Enter all three GPS settings.';return;}
+      const latitude=Number(geoLatitude),longitude=Number(geoLongitude),radiusMeters=Number(geoRadius);
+      if(!Number.isFinite(latitude)||latitude < -90||latitude > 90||!Number.isFinite(longitude)||longitude < -180||longitude > 180||!Number.isFinite(radiusMeters)||radiusMeters<25||radiusMeters>2000){error='Enter valid coordinates and a radius between 25 and 2,000 metres.';return;}
+      geoAttempt={action:'saveAttendanceGeofence',requestId:crypto.randomUUID(),expected:geoSnapshot?{...geoSnapshot}:null,latitude,longitude,radiusMeters};
+    }
+    const attempt=$state.snapshot(geoAttempt);
     savingGeofence=true;
-    try{await setDoc(doc(db,'attendanceSettings','store'),{latitude,longitude,radiusMeters,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});notice='Store attendance location saved.';}
-    catch(e){error=e instanceof Error?e.message:'Unable to save attendance location.';}
-    finally{savingGeofence=false;}
+    try {
+      await httpsCallable<GeoRequest,{requestId:string;replayed:boolean}>(functions,'manageHrRecords')(attempt);
+      if(auth?.currentUser?.uid!==uid)return;
+      geoAttempt=null;geoSnapshot=undefined;
+      await reloadAttendanceGeofence();
+      notice='Store attendance location saved.';
+    } catch(e) {
+      if(auth?.currentUser?.uid!==uid)return;
+      const code=(e as {code?:string})?.code;
+      if(['functions/failed-precondition','functions/already-exists','functions/invalid-argument','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        geoAttempt=null;geoSnapshot=undefined;
+        error='GPS settings were not saved. Reload the current area and review before trying again.';
+      } else {
+        error='Save result is unconfirmed. Retry the same change to verify the result.';
+      }
+    } finally{savingGeofence=false;}
   }
 
   async function saveAttendance() {
@@ -781,10 +834,10 @@ Enter the reason for this correction (minimum 8 characters):`,'Verified attendan
   </section>
   <section class="panel form-panel attendance-config-panel">
     <div class="panel-title"><div><h2>Store GPS attendance area</h2><p>Configure the store coordinates and permitted radius for employees whose profiles require GPS.</p></div><span class="attendance-config-badge">GPS SETTINGS</span></div>
-    <div class="form-actions"><button class="secondary" onclick={fetchCurrentStoreLocation} disabled={locatingStore}>{locatingStore?'Fetching location…':'◎ Fetch current GPS coordinates'}</button></div>
-    <div class="form-grid"><label>Latitude<input type="number" step="any" bind:value={geoLatitude} placeholder="e.g. 12.87"/></label><label>Longitude<input type="number" step="any" bind:value={geoLongitude} placeholder="e.g. 74.84"/></label><label>Allowed radius (metres)<input type="number" min="25" max="2000" bind:value={geoRadius}/></label></div>
+    <div class="form-actions"><button class="secondary" onclick={fetchCurrentStoreLocation} disabled={locatingStore||savingGeofence||geoLoading||!!geoAttempt}>{locatingStore?'Fetching location…':'◎ Fetch current GPS coordinates'}</button></div>
+    <div class="form-grid"><label>Latitude<input type="number" step="any" bind:value={geoLatitude} disabled={savingGeofence||geoLoading||!!geoAttempt} placeholder="e.g. 12.87"/></label><label>Longitude<input type="number" step="any" bind:value={geoLongitude} disabled={savingGeofence||geoLoading||!!geoAttempt} placeholder="e.g. 74.84"/></label><label>Allowed radius (metres)<input type="number" min="25" max="2000" bind:value={geoRadius} disabled={savingGeofence||geoLoading||!!geoAttempt}/></label></div>
     {#if geoLocationMessage}<p class="footnote" role="status">{geoLocationMessage}{#if geoLocationAccuracy!==null} GPS accuracy: approximately {geoLocationAccuracy} metres.{/if}</p>{/if}
-    <div class="form-actions"><button class="primary" onclick={saveAttendanceGeofence} disabled={savingGeofence}>{savingGeofence?'Saving…':'Save GPS area'}</button></div>
+    <div class="form-actions"><button class="primary" onclick={saveAttendanceGeofence} disabled={savingGeofence||locatingStore||geoLoading||(!geoAttempt&&geoSnapshot===undefined)}>{savingGeofence?'Saving…':geoAttempt?'Retry same GPS change':'Save GPS area'}</button><button class="secondary" onclick={reloadAttendanceGeofence} disabled={savingGeofence||geoLoading||!!geoAttempt||locatingStore}>{geoLoading?'Loading…':'Reload GPS settings'}</button></div>
     <p class="footnote">GPS is checked at punch time. Device-side distance checks can be spoofed; this is not tamper-proof location verification.</p>
   </section>
   <section class="panel form-panel">
