@@ -2,7 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction, setDoc, updateDoc, where, writeBatch, serverTimestamp } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import WarehouseMaster from './WarehouseMaster.svelte';
 
   type Tab = 'company' | 'billing' | 'exhibition' | 'printer' | 'operations' | 'lead-numbering' | 'warehouses';
@@ -68,6 +69,10 @@
   let notice = $state('');
   let loadedAt = $state('');
   let dirty = $state(false);
+  type SettingsVersion={exists:boolean;version:{seconds:number;nanoseconds:number}|null};
+  type SettingsPayload={requestId:string;expected:SettingsVersion;config:Config};
+  let expectedSettings=$state<SettingsVersion|null>(null);
+  let pendingSettings=$state<{uid:string;payload:SettingsPayload}|null>(null);
   let isSuperAdmin = $state(false);
   let leadSequenceLoading = $state(false);
   let leadSequenceSaving = $state(false);
@@ -132,6 +137,8 @@
       isSuperAdmin = profile.data().role === 'super_admin';
       const snapshot = await getDoc(doc(db, 'businessSettings', 'invoice'));
       const existing = snapshot.exists() ? snapshot.data() : {};
+      const stamp=existing.updatedAt as {seconds?:number;nanoseconds?:number}|undefined;
+      expectedSettings=!snapshot.exists()?{exists:false,version:null}:stamp&&Number.isSafeInteger(stamp.seconds)&&Number.isSafeInteger(stamp.nanoseconds)?{exists:true,version:{seconds:stamp.seconds!,nanoseconds:stamp.nanoseconds!}}:null;
       form = snapshot.exists() ? toConfig(existing) : { ...defaults };
       authorized = true;
       if (isSuperAdmin) { await Promise.all([loadLeadSequence(), loadInvoiceSequences()]); }
@@ -481,51 +488,36 @@
     return '';
   }
 
-  async function save() {
-    error = '';
-    notice = '';
-    if (!db || !auth?.currentUser || !authorized) {
-      error = 'An active WELLWITH OS profile with access to this module is required.';
-      return;
-    }
-    const validation = validate();
-    if (validation) {
-      error = validation;
-      return;
-    }
-    saving = true;
-    try {
-      const clean: Config = {
-        ...form,
-        legalName: form.legalName.trim(),
-        gstin: form.gstin.trim().toUpperCase(),
-        address: form.address.trim(),
-        phone: form.phone.trim(),
-        email: form.email.trim(),
-        stateCode: form.stateCode.trim(),
-        stateName: form.stateName.trim(),
-        storeInvoicePrefix: form.storeInvoicePrefix.trim(),
-        b2bInvoicePrefix: form.b2bInvoicePrefix.trim(),
-        onlineInvoicePrefix: form.onlineInvoicePrefix.trim(),
-        exhibitionInvoicePrefix: form.exhibitionInvoicePrefix.trim(),
-        activeExhibition: { ...form.activeExhibition, name: form.activeExhibition.name.trim(), venue: form.activeExhibition.venue.trim(), city: form.activeExhibition.city.trim(), state: form.activeExhibition.state.trim(), pincode: form.activeExhibition.pincode.trim() },
-        printerPortLabel: form.printerPortLabel.trim(),
-        paymentMethods: [...form.paymentMethods]
-      };
-      await setDoc(doc(db, 'businessSettings', 'invoice'), {
-        ...clean,
-        updatedAt: serverTimestamp(),
-        updatedBy: auth.currentUser.uid
-      }, { merge: true });
-      form = clean;
-      dirty = false;
-      notice = 'Business settings saved. POS invoice prefixes, active exhibition and printer settings are updated; reload POS to apply them.';
-      loadedAt = new Date().toLocaleString('en-IN');
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Unable to save business settings.';
-    } finally {
-      saving = false;
-    }
+  async function save(){
+    if(saving)return;
+    if(pendingSettings){await submitSettings();return;}
+    error='';notice='';
+    if(!functions||!auth?.currentUser||!authorized)return;
+    if(!expectedSettings){error='Refresh and review the current business settings version before saving.';return;}
+    const validation=validate();if(validation){error=validation;return;}
+    const clean:Config={
+      legalName:form.legalName.trim(),gstin:form.gstin.trim().toUpperCase(),registrationType:form.registrationType,address:form.address.trim(),phone:form.phone.trim(),email:form.email.trim(),stateCode:form.stateCode.trim(),stateName:form.stateName.trim(),
+      storeInvoicePrefix:form.storeInvoicePrefix.trim(),b2bInvoicePrefix:form.b2bInvoicePrefix.trim(),onlineInvoicePrefix:form.onlineInvoicePrefix.trim(),exhibitionInvoicePrefix:form.exhibitionInvoicePrefix.trim(),
+      activeExhibition:{enabled:form.activeExhibition.enabled,name:form.activeExhibition.name.trim(),venue:form.activeExhibition.venue.trim(),city:form.activeExhibition.city.trim(),state:form.activeExhibition.state.trim(),pincode:form.activeExhibition.pincode.trim(),startDate:form.activeExhibition.startDate,endDate:form.activeExhibition.endDate},
+      invoiceFooter:form.invoiceFooter.trim(),printerConnection:form.printerConnection,printerPortLabel:form.printerPortLabel.trim(),printerBaudRate:Number(form.printerBaudRate),printerPaperWidthMm:Number(form.printerPaperWidthMm),defaultPaymentMode:form.defaultPaymentMode,paymentMethods:[...form.paymentMethods],currency:'INR',timeZone:form.timeZone,financialYearStart:form.financialYearStart
+    };
+    pendingSettings={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),expected:$state.snapshot(expectedSettings),config:clean}};
+    await submitSettings();
+  }
+  async function submitSettings(){
+    if(!functions||!auth?.currentUser||!pendingSettings||saving)return;
+    if(auth.currentUser.uid!==pendingSettings.uid){error='Sign in with the account that reviewed these settings.';return;}
+    saving=true;error='';notice='';
+    try{
+      const r=(await httpsCallable<SettingsPayload,{saved:boolean}>(functions,'saveBusinessInvoiceSettings')($state.snapshot(pendingSettings.payload))).data;
+      if(!r?.saved)throw new Error('Settings save confirmation unavailable.');
+      pendingSettings=null;expectedSettings=null;await load();
+      notice='Business settings save confirmed. Refresh POS to apply current saved settings.';
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated','functions/resource-exhausted'].includes(code??'')){pendingSettings=null;expectedSettings=null;error=e instanceof Error?e.message:'Settings not applied. Refresh and review.';}
+      else error='Settings save outcome not confirmed. Retry the same reviewed settings.';
+    }finally{saving=false;}
   }
 
   function togglePayment(method: string) {
@@ -553,7 +545,7 @@
 <div class="settings-module">
 <div class="page-heading">
   <div><p class="eyebrow">ADMINISTRATION</p><h1>Settings</h1><p class="muted">Company identity, GST, invoices, printer and operating defaults.</p></div>
-  <div class="head-actions"><span class="saved-label">{dirty ? 'Unsaved changes' : loadedAt ? `Loaded ${loadedAt}` : 'Firestore settings'}</span><button class="secondary" onclick={load} disabled={loading || saving}>↻ Refresh</button><button class="primary" onclick={save} disabled={loading || saving || !authorized || !dirty}>{saving ? 'Saving…' : 'Save changes'}</button></div>
+  <div class="head-actions"><span class="saved-label">{dirty ? 'Unsaved changes' : loadedAt ? `Loaded ${loadedAt}` : 'Firestore settings'}</span><button class="secondary" onclick={load} disabled={loading || saving || !!pendingSettings}>↻ Refresh</button><button class="primary" onclick={save} disabled={loading || saving || !authorized || (!pendingSettings&&(!dirty||!expectedSettings))}>{saving?'Saving…':pendingSettings?'Retry same settings':'Save changes'}</button></div>
 </div>
 
 {#if error}<div class="message error">{error}</div>{/if}
@@ -563,7 +555,7 @@
 {:else if !authorized}
   <section class="panel"><h2>Access required</h2><p class="muted">Sign in with an active Owner or Super Admin profile to manage business settings.</p></section>
 {:else}
-  <div class="settings-layout">
+  <div class="settings-layout" inert={saving||!!pendingSettings}>
     <nav class="settings-nav" aria-label="Settings sections">
       <button class:active={activeTab==='company'} onclick={()=>activeTab='company'}><span>01</span><b>Company & GST</b><small>Legal identity and registration</small></button>
       <button class:active={activeTab==='billing'} onclick={()=>activeTab='billing'}><span>02</span><b>Billing & invoices</b><small>Prefixes and invoice footer</small></button>
