@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import WhatsAppWorkflows from './WhatsAppWorkflows.svelte';
+  import WhatsAppInvoiceDeliveryConfig from './WhatsAppInvoiceDeliveryConfig.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { watchTemplateSignal } from './templateSignal';
   import { db, functions } from '../../services/firebase/client';
@@ -180,6 +181,7 @@
         <div class="security-note"><strong>Credentials stay on the server</strong><p>Checking the connection does not create a payment link, send a message or charge a customer. Collection will be enabled only when order matching and payment verification are ready.</p></div>
         <button type="button" class="primary-button full-width" disabled={checkingPayment} onclick={() => void checkPaymentConfiguration()}>{checkingPayment ? 'Checking…' : 'Check payment connection'}</button>
       </div>
+      <WhatsAppInvoiceDeliveryConfig call={async (action,input)=>{if(!functions)throw Error('Invoice settings unavailable.');const result=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action,input});return result.data;}}/>
     {:else}
       <div class="template-layout">
         <div class="panel template-library">
