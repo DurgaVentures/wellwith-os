@@ -812,6 +812,8 @@
   }
   function openEdit(l: Lead) {
     editingId=l.id;
+    const timestamp=l.updatedAt as {seconds?:number;nanoseconds?:number}|undefined;
+    editLeadExpected=timestamp&&Number.isSafeInteger(timestamp.seconds)&&Number.isSafeInteger(timestamp.nanoseconds)?{leadNo:l.leadNo,version:{seconds:timestamp.seconds!,nanoseconds:timestamp.nanoseconds!}}:null;
     const { id, leadNo, createdAt, updatedAt, ...data } = l;
     void id; void leadNo; void createdAt; void updatedAt;
     form={...data}; formOpen=true; error=''; success='';
@@ -823,7 +825,26 @@
   }
   type CreateLeadPayload={requestId:string;form:Record<string,string|number>};
   let pendingLeadCreation=$state<{uid:string;payload:CreateLeadPayload}|null>(null);
-  function closeForm() { if(saving||pendingLeadCreation)return; formOpen=false; editingId=''; form=blank(); }
+  type EditLeadPayload={requestId:string;leadId:string;expected:{leadNo:string;version:{seconds:number;nanoseconds:number}};form:Record<string,string|number>};
+  let editLeadExpected=$state<EditLeadPayload['expected']|null>(null);
+  let pendingLeadEdit=$state<{uid:string;payload:EditLeadPayload}|null>(null);
+  async function submitLeadEdit(){
+    if(!pendingLeadEdit||!functions||!uid||uid!==pendingLeadEdit.uid){error='Sign in with the account that started this edit.';return;}
+    saving=true;error='';success='';
+    try{
+      const submit=httpsCallable<EditLeadPayload,{saved:boolean;leadNo:string;replayed:boolean}>(functions,'editCrmLead');
+      const r=(await submit($state.snapshot(pendingLeadEdit.payload))).data;
+      if(!r?.saved)throw new Error('Lead edit confirmation unavailable.');
+      pendingLeadEdit=null;success=`Lead ${r.leadNo} updated.`;
+      formOpen=false;editingId='';form=blank();editLeadExpected=null;await load();
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        pendingLeadEdit=null;error=firebaseErrorMessage(e,'Lead edit not applied. Refresh and review.');
+      }else error='Lead edit outcome not confirmed. Retry the same unchanged request.';
+    }finally{saving=false;}
+  }
+  function closeForm() { if(saving||pendingLeadCreation||pendingLeadEdit)return; formOpen=false; editingId=''; form=blank(); editLeadExpected=null; }
   async function submitNewLead(){
     if(!pendingLeadCreation||!functions||!uid||uid!==pendingLeadCreation.uid){error='Sign in with the account that started this lead.';return;}
     saving=true;error='';success='';
@@ -844,6 +865,7 @@
   async function saveLead() {
     if(saving)return;
     if(pendingLeadCreation){await submitNewLead();return;}
+    if(pendingLeadEdit){await submitLeadEdit();return;}
     if (!db || !uid || !authorized) return;
     const name=form.name.trim(); const mobile=normalizeIndianMobile(form.mobile); const alternateMobile=form.alternateMobile.trim()?normalizeIndianMobile(form.alternateMobile):'';
     const existingLead = editingId ? leads.find(l=>l.id===editingId) : undefined;
@@ -858,7 +880,7 @@
     if (form.stage === 'converted' && existingLead?.stage !== 'converted') { error='A lead can only be marked Converted after a successful POS invoice. Open the lead details and use Create POS / online bill.'; return; }
     if (existingLead?.stage === 'converted' && form.stage !== 'converted') { error='A converted lead cannot be reopened. Create a new lead for a new sales opportunity.'; return; }
     if (existingLead?.stage === 'converted' && normalizeIndianMobile(existingLead.mobile) !== mobile) { error='The mobile number on a converted lead is linked to its completed invoice and cannot be changed here.'; return; }
-    if (form.followUpDate && form.followUpDate < today() && form.stage !== 'converted' && form.stage !== 'lost') { error='Follow-up date cannot be in the past. Update the date or close the lead.'; return; }
+    if (!editingId && form.followUpDate && form.followUpDate < today() && form.stage !== 'converted' && form.stage !== 'lost') { error='Follow-up date cannot be in the past. Update the date or close the lead.'; return; }
     saving=true; error=''; success='';
     try {
       // Check all primary/alternate combinations in the currently loaded, role-visible
@@ -909,8 +931,12 @@
         payload.customerId = existingLead.customerId || resolvedCustomerId;
       }
       if (editingId) {
-        await updateDoc(doc(db,'leads',editingId),payload);
-        success = existingLead?.stage === 'converted' ? 'Converted lead details updated.' : 'Lead updated.';
+        if(!functions||!editLeadExpected)throw new Error('Refresh this lead before editing. A reviewed record version is required.');
+        const keys=['name','mobile','alternateMobile','email','address','city','state','pincode','postOffice','customerType','interest','notes','lostReason','campaignId','customerId','utmSource','utmMedium','utmCampaign','utmContent','utmTerm','estimatedValue'];
+        const input=Object.fromEntries(keys.map(k=>[k,payload[k]??''])) as Record<string,string|number>;
+        for(const key of ['source','stage','priority','assignedTo','assignedToUid','followUpDate'] as const)input[key]=form[key]??'';
+        pendingLeadEdit={uid,payload:{requestId:crypto.randomUUID(),leadId:editingId,expected:$state.snapshot(editLeadExpected),form:input}};
+        await submitLeadEdit();return;
       } else {
         if(!functions)throw new Error('Cloud Functions are unavailable.');
         const keys=['name','mobile','alternateMobile','email','address','city','state','pincode','postOffice','customerType','interest','source','stage','priority','assignedToUid','followUpDate','notes','lostReason','campaignId','customerId','utmSource','utmMedium','utmCampaign','utmContent','utmTerm','estimatedValue'];
@@ -918,7 +944,6 @@
         pendingLeadCreation={uid,payload:{requestId:crypto.randomUUID(),form:input}};
         await submitNewLead();return;
       }
-      saving=false; closeForm(); await load();
     } catch(e) { error=e instanceof Error ? e.message : 'Unable to save lead.'; }
     finally { saving=false; }
   }
@@ -2251,8 +2276,8 @@
 {#if formOpen}
   <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)closeForm();}}>
     <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="lead-form-title">
-      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{editingId?'Update lead':'Add new lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} disabled={saving||!!pendingLeadCreation} aria-label="Close">×</button></div>
-      <div class="form-sections" inert={saving||!!pendingLeadCreation}>
+      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{editingId?'Update lead':'Add new lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} disabled={saving||!!pendingLeadCreation||!!pendingLeadEdit} aria-label="Close">×</button></div>
+      <div class="form-sections" inert={saving||!!pendingLeadCreation||!!pendingLeadEdit}>
         <section class="form-section"><div class="section-title"><span class="section-icon">01</span><div><h3>Customer details</h3><p>Who are you speaking with?</p></div></div><div class="form-grid">
           <label>Customer / lead name <em>Required</em><input bind:value={form.name} maxlength="100" placeholder="Enter full name" autocomplete="name"/></label>
           <label>Primary mobile <em>Required</em><input bind:value={form.mobile} inputmode="numeric" maxlength="15" placeholder="10-digit mobile number" autocomplete="tel"/></label>
@@ -2268,13 +2293,13 @@
           <label>Post office<input bind:value={form.postOffice} maxlength="120" placeholder="Enter post office manually"/></label>
         </div></section>
         <section class="form-section"><div class="section-title"><span class="section-icon">03</span><div><h3>Lead qualification</h3><p>Track the enquiry and next action.</p></div></div><div class="form-grid">
-          <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<select bind:value={form.source}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>{#if userRole !== 'telecaller'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
-          <label>Pipeline stage<select bind:value={form.stage} disabled={editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<option value="converted" disabled>Converted · POS invoice linked</option>{/if}<option value="lost">Lost</option></select>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<small>Conversion is locked to the completed POS invoice.</small>{/if}</label><label>Priority<select bind:value={form.priority}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
-          {#if form.stage === 'lost'}<label>Reason for lost <em>Required</em><select bind:value={form.lostReason}><option value="">Select reason</option><option value="price">Price concern</option><option value="not_interested">Not interested</option><option value="competitor">Purchased competitor product</option><option value="no_response">Unable to reach</option><option value="invalid">Invalid enquiry</option><option value="other">Other</option></select></label>{/if}<label>Follow-up date<input type="date" bind:value={form.followUpDate} min={today()}/></label><label>Estimated order value <span class="input-prefix"><b>₹</b><input type="number" min="0" step="1" bind:value={form.estimatedValue} placeholder="0"/></span></label>
-          <label>Assigned telecaller<input bind:value={form.assignedTo} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
+          <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<select bind:value={form.source} disabled={!!editingId}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>{#if userRole !== 'telecaller'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
+          {#if editingId}<p class="muted wide">Use assignment, call activity or reviewed correction for ownership, stage, source, priority and follow-up changes.</p>{/if}<label>Pipeline stage<select bind:value={form.stage} disabled={!!editingId}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<option value="converted" disabled>Converted · POS invoice linked</option>{/if}<option value="lost">Lost</option></select>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<small>Conversion is locked to the completed POS invoice.</small>{/if}</label><label>Priority<select bind:value={form.priority} disabled={!!editingId}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
+          {#if form.stage === 'lost'}<label>Reason for lost <em>Required</em><select bind:value={form.lostReason}><option value="">Select reason</option><option value="price">Price concern</option><option value="not_interested">Not interested</option><option value="competitor">Purchased competitor product</option><option value="no_response">Unable to reach</option><option value="invalid">Invalid enquiry</option><option value="other">Other</option></select></label>{/if}<label>Follow-up date<input type="date" bind:value={form.followUpDate} disabled={!!editingId} min={today()}/></label><label>Estimated order value <span class="input-prefix"><b>₹</b><input type="number" min="0" step="1" disabled={!!editingId&&form.stage==='converted'} bind:value={form.estimatedValue} placeholder="0"/></span></label>
+          <label>Assigned telecaller<input bind:value={form.assignedTo} disabled={!!editingId} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} disabled={!!editingId} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
         </div></section>
       </div>
-      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving||!!pendingLeadCreation}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':pendingLeadCreation?'Retry same lead':editingId?'Save changes':'Create lead'}</button></div>
+      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving||!!pendingLeadCreation||!!pendingLeadEdit}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':pendingLeadCreation?'Retry same lead':pendingLeadEdit?'Retry same edit':editingId?'Save changes':'Create lead'}</button></div>
     </div>
   </div>
 {/if}
