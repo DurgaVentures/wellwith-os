@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { doc, getDocFromServer } from 'firebase/firestore';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
 
   type Warehouse = { id:string; name:string; type:string; status:string; location:string };
   const masterRef=()=>doc(db!,'businessSettings','warehouseLocations');
@@ -9,53 +10,74 @@
   let syncing = $state(false);
   let error = $state('');
   let notice = $state('');
+  type MasterVersion={exists:boolean;version:{seconds:number;nanoseconds:number}|null};
+  type MasterPayload={requestId:string;expected:MasterVersion;action:'initialize'|'status';id?:string;status?:string};
+  let expected=$state<MasterVersion|null>(null);
+  type Pending={uid:string;payload:MasterPayload;label:string};
+  let pending=$state<Pending|null>(null);
+  let recoveryBlocked=$state(false);
+  const key=(uid:string)=>'wellwith.warehouseMaster.pending.v1.'+uid;
+  function restore(uid:string){
+    if(pending?.uid===uid)return;
+    pending=null;recoveryBlocked=false;
+    try{const raw=sessionStorage.getItem(key(uid));if(!raw)return;
+      const p=JSON.parse(raw);
+      if(p?.uid!==uid||typeof p.label!=='string'||!p.payload||!['initialize','status'].includes(p.payload.action)||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(p.payload.requestId??'')||
+        typeof p.payload.expected?.exists!=='boolean')throw Error('Invalid saved warehouse request');
+      pending=p;error='Unconfirmed warehouse action recovered. Retry the same request.';
+    }catch{recoveryBlocked=true;error='Unable to verify pending warehouse recovery. Refresh and review.';}
+  }
+  function preserve(p:Pending){
+    try{const v=JSON.stringify(p),old=sessionStorage.getItem(key(p.uid));if(old&&old!==v)throw Error('Another action awaits confirmation.');
+      sessionStorage.setItem(key(p.uid),v);if(sessionStorage.getItem(key(p.uid))!==v)throw Error('Recovery unavailable.');
+      return true;
+    }catch{recoveryBlocked=true;error='Could not preserve this warehouse change for safe retry. Nothing was sent.';return false;}
+  }
+  function clear(p:Pending){
+    try{const raw=sessionStorage.getItem(key(p.uid));if(raw&&JSON.parse(raw)?.payload?.requestId===p.payload.requestId)sessionStorage.removeItem(key(p.uid));}
+    catch{recoveryBlocked=true;}
+  }
 
   async function load() {
     if (!db || !auth?.currentUser) { error='Sign in to manage warehouse locations.'; loading=false; return; }
     loading=true; error=''; notice='';
     try {
-      const snap=await getDoc(masterRef());
+      const uid=auth.currentUser.uid;const snap=await getDocFromServer(masterRef());if(auth?.currentUser?.uid!==uid)return;
+      const stamp=snap.data()?.updatedAt;
+      expected=!snap.exists()?{exists:false,version:null}:stamp&&Number.isSafeInteger(stamp.seconds)&&Number.isSafeInteger(stamp.nanoseconds)?{exists:true,version:{seconds:stamp.seconds,nanoseconds:stamp.nanoseconds}}:null;
       const locations=snap.exists()&&snap.data().locations&&typeof snap.data().locations==='object'?snap.data().locations as Record<string,Record<string,unknown>>:{};
-      rows=Object.entries(locations).map(([id,v])=>({id,name:String(v.name??''),type:String(v.type??''),status:String(v.status??'inactive'),location:String(v.location??'')})).sort((a,b)=>a.type.localeCompare(b.type)||a.name.localeCompare(b.name));
+      rows=Object.entries(locations).map(([id,v])=>({id,name:String(v.name??''),type:String(v.type??''),status:String(v.status??'inactive'),location:String(v.location??'')})).sort((a,b)=>a.type.localeCompare(b.type)||a.name.localeCompare(b.name));restore(uid);
     } catch(e) { error=e instanceof Error?e.message:'Unable to load warehouse locations.'; }
     finally { loading=false; }
   }
 
-  async function initializeWarehouses() {
-    if(!db||!auth?.currentUser)return;
-    syncing=true;error='';notice='';
-    try {
-      const snap=await getDoc(masterRef());
-      const locations=snap.exists()&&snap.data().locations&&typeof snap.data().locations==='object'?{...snap.data().locations as Record<string,Record<string,unknown>>}:{};
-      const legacyExhibitionIds=Object.keys(locations).filter(id=>id.startsWith('exhibition_')&&id!=='exhibition');
-      const existingExhibition=locations.exhibition??{};
-      locations.store={...locations.store,id:'store',type:'store',name:'Store Warehouse',status:String(locations.store?.status??'active'),eventId:'',location:''};
-      locations.online={...locations.online,id:'online',type:'online',name:'Online Orders Warehouse',status:String(locations.online?.status??'active'),eventId:'',location:''};
-      locations.exhibition={...existingExhibition,id:'exhibition',type:'exhibition',name:'Exhibition Warehouse',status:String(existingExhibition.status??'active'),eventId:'',location:'Shared stock pool for all exhibition events'};
-      for(const id of legacyExhibitionIds) delete locations[id];
-      // Replace the dedicated warehouse master document so deleted event keys are actually removed.
-      // merge:true recursively retained omitted nested map keys, which is why old event warehouses remained visible.
-      await setDoc(masterRef(),{locations,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
-      await load();
-      notice=legacyExhibitionIds.length
-        ? `Shared Exhibition Warehouse created. Consolidated ${legacyExhibitionIds.length} old event-specific location record(s). No stock quantities were moved or changed.`
-        : 'Store, Exhibition and Online Orders warehouses are ready.';
-    } catch(e){error=e instanceof Error?e.message:'Unable to initialize standard warehouses.';}
-    finally{syncing=false;}
+  async function initializeWarehouses(){
+    if(!auth?.currentUser||!functions||syncing||pending||recoveryBlocked)return;
+    if(!expected){error='Refresh and review current warehouse metadata first.';return;}
+    const p:Pending={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),action:'initialize',expected:$state.snapshot(expected)},label:'Warehouse master initialized or updated.'};if(!preserve(p))return;pending=p;
+    await submit();
   }
-
-  async function setStatus(row:Warehouse,status:string) {
-    if(!db||!auth?.currentUser||!['active','inactive'].includes(status))return;
-    syncing=true;error='';notice='';
-    try {
-      const snap=await getDoc(masterRef());
-      if(!snap.exists())throw new Error('Initialize the warehouse master first.');
-      const current=snap.data().locations as Record<string,Record<string,unknown>>;
-      const locations={...current,[row.id]:{...current[row.id],status}};
-      await setDoc(masterRef(),{locations,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid},{merge:true});
-      await load();notice=`${row.name} marked ${status}.`;
-    } catch(e){error=e instanceof Error?e.message:'Unable to update warehouse status.';}
-    finally{syncing=false;}
+  async function setStatus(row:Warehouse,status:string){
+    if(!auth?.currentUser||!functions||syncing||pending||recoveryBlocked||!expected||!['active','inactive'].includes(status))return;
+    const p:Pending={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),action:'status',expected:$state.snapshot(expected),id:row.id,status},label:`${row.name} marked ${status}.`};if(!preserve(p))return;pending=p;
+    await submit();
+  }
+  async function submit(){
+    if(!pending||syncing||!functions||pending.uid!==auth?.currentUser?.uid){error='Sign in with the account that reviewed the warehouse change.';return;}
+    const p=$state.snapshot(pending);syncing=true;error='';notice='';
+    try{
+      const r=(await httpsCallable<MasterPayload,{saved:boolean;preservedLegacy:number}>(functions,'manageWarehouseLocations')(p.payload)).data;
+      if(!r?.saved)throw new Error('Warehouse change confirmation unavailable.');
+      clear(p);if(auth?.currentUser?.uid!==p.uid||pending?.payload.requestId!==p.payload.requestId)return;const label=p.label;pending=null;expected=null;await load();
+      notice=label+(r.preservedLegacy?` ${r.preservedLegacy} historical location records preserved for review. No stock moved.`:' No stock moved.');
+    }catch(e){
+      if(auth?.currentUser?.uid!==p.uid||pending?.payload.requestId!==p.payload.requestId)return;
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/resource-exhausted'].includes(code??'')){
+        clear(p);pending=null;expected=null;error=e instanceof Error?e.message:'Warehouse change not applied. Refresh and review.';
+      }else error='Warehouse change outcome not confirmed. Retry the same request; this tab retains it after refresh.';
+    }finally{syncing=false;}
   }
 
   load();
@@ -69,8 +91,9 @@
   {#if error}<div class="message error">{error}</div>{/if}
   {#if notice}<div class="message success">{notice}</div>{/if}
   <div class="head-actions" style="margin-bottom:14px">
-    <button class="secondary" onclick={load} disabled={loading||syncing}>Refresh</button>
-    <button class="primary" onclick={initializeWarehouses} disabled={loading||syncing}>Initialize / Update Warehouses</button>
+    <button class="secondary" onclick={load} disabled={loading||syncing||!!pending}>Refresh</button>
+    <button class="primary" onclick={initializeWarehouses} disabled={loading||syncing||!!pending||recoveryBlocked||!expected}>Initialize / Update Warehouses</button>
+    {#if pending}<button class="primary" onclick={submit} disabled={syncing}>Retry same warehouse change</button>{/if}
   </div>
   {#if loading}
     <p class="muted">Loading warehouse master…</p>
@@ -87,13 +110,13 @@
           <div class="warehouse-meta"><span class="warehouse-label">Type</span><span>{row.type.replaceAll('_',' ')}</span></div>
           <div class="warehouse-meta"><span class="warehouse-label">Purpose</span><span>{row.id==='exhibition'?'Shared stock pool for Bangalore Exhibition, Swadeshi Mela and all future events':row.id==='store'?'Physical store stock':'Stock reserved for online orders'}</span></div>
           {#if row.id!=='store'&&row.id!=='online'}
-            <div class="warehouse-actions"><button class="secondary" onclick={()=>setStatus(row,row.status==='active'?'inactive':'active')} disabled={syncing}>{row.status==='active'?'Deactivate':'Activate'}</button></div>
+            <div class="warehouse-actions"><button class="secondary" onclick={()=>setStatus(row,row.status==='active'?'inactive':'active')} disabled={syncing||!!pending||recoveryBlocked||!expected}>{row.status==='active'?'Deactivate':'Activate'}</button></div>
           {/if}
         </article>
       {/each}
     </div>
   {/if}
-  <div class="info-note"><b>Stock handling:</b> this setup only defines warehouse identities. It does not create, move, duplicate or reclassify stock. Event-wise quantities and sales remain attached to their exhibition event for performance reporting. Unsold exhibition stock can remain in the shared Exhibition Warehouse and carry forward to the next event.</div>
+  <div class="info-note"><b>Stock handling:</b> this setup only defines warehouse identities. It does not create, move, duplicate or reclassify stock. Historical event-specific location records are preserved for review. Event-wise quantities and sales remain attached to their exhibition event for performance reporting. Unsold exhibition stock can remain in the shared Exhibition Warehouse and carry forward to the next event.</div>
 </section>
 
 <style>
