@@ -1,0 +1,41 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore} from 'firebase-admin/firestore';
+assert.match(process.env.FIRESTORE_EMULATOR_HOST??'',/^(127\.0\.0\.1|localhost):\d+$/);
+const {captureExhibitionVisitor}=await import('../lib/exhibition/captureExhibitionVisitor.js');
+initializeApp({projectId:'demo-exhibition-capture-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+for(const [uid,role] of [['manager','manager'],['owner','owner'],['cashier','cashier'],['marketing','marketing']])await db.doc('users/'+uid).set({role,status:'active',displayName:'Synthetic '+uid});
+const day=new Date(Date.now()+330*60000).toISOString().slice(0,10),event={id:'event1',name:'Synthetic Exhibition',venue:'Synthetic Hall',city:'Synthetic City',startDate:day,endDate:day};
+await db.doc('exhibitionEvents/event1').set({eventName:event.name,venue:event.venue,city:event.city,startDate:day,endDate:day,status:'active'});
+await db.doc('products/p1').set({name:'Synthetic product',status:'active'});
+await db.doc('products/p2').set({name:'Inactive',status:'inactive'});
+const input=(extra={})=>({requestId:randomUUID(),event,name:'Synthetic visitor',mobile:'0000000011',notes:'Synthetic notes',productIds:['p1'],whatsappConsent:false,...extra});
+const run=(d,uid='manager')=>captureExhibitionVisitor.run({data:d,auth:uid?{uid}:undefined});
+test('role, stale event, invalid product and consent denial before any writes',async()=>{
+ await assert.rejects(run(input(),''),{code:'unauthenticated'});for(const uid of ['cashier','marketing'])await assert.rejects(run(input(),uid),{code:'permission-denied'});
+ await assert.rejects(run(input({event:{...event,name:'Changed'}})),{code:'failed-precondition'});
+ await assert.rejects(run(input({productIds:['p2']})),{code:'failed-precondition'});
+ await assert.rejects(run(input({whatsappConsent:'yes'})),{code:'invalid-argument'});
+ for(const coll of ['customers','leads','exhibitionCaptures'])assert.equal((await db.collection(coll).get()).size,0);
+});
+test('first capture creates customer+lead+capture once; exact replay; returning customer reuse without another lead',async()=>{
+ const d=input(),rs=await Promise.all([run(d),run(d)]);assert.equal(rs.filter(x=>!x.replayed).length,1);assert.equal(rs[0].customerId,'mobile_0000000011');assert.equal(rs[0].leadId,'exhibition_event1_0000000011');
+ for(const coll of ['customers','leads','exhibitionCaptures'])assert.equal((await db.collection(coll).get()).size,1);
+ const cap=(await db.doc('exhibitionCaptures/'+rs[0].captureId).get()).data();assert.equal(cap.whatsappConsent,false);assert.equal(cap.whatsappConsentCapturedAt,null);
+ await assert.rejects(run({...d,whatsappConsent:true}),{code:'already-exists'});
+ const returned=await run(input({name:'Synthetic returning visitor',whatsappConsent:true}),'owner');assert.equal(returned.isNewCustomer,false);assert.equal(returned.leadId,'');assert.equal(returned.customerName,'Synthetic visitor');
+ assert.equal((await db.collection('customers').get()).size,1);assert.equal((await db.collection('leads').get()).size,1);assert.equal((await db.collection('exhibitionCaptures').get()).size,2);
+ assert.equal((await db.doc('exhibitionCaptures/'+returned.captureId).get()).data().whatsappConsent,true);
+ assert.equal((await db.collection('sales').get()).size,0);
+});
+test('duplicate customer or orphan lead fails atomically; no overwrite',async()=>{
+ await db.doc('customers/legacy1').set({mobile:'+91 0000000022',name:'Synthetic A'});
+ await db.doc('customers/legacy2').set({mobileNormalized:'0000000022',mobile:'0000000022',name:'Synthetic B'});
+ await assert.rejects(run(input({mobile:'0000000022'})),{code:'failed-precondition'});
+ await db.doc('leads/exhibition_event1_0000000033').set({customerId:'mobile_0000000033',mobile:'0000000033'});
+ await assert.rejects(run(input({mobile:'0000000033'})),{code:'failed-precondition'});
+ assert.equal((await db.doc('customers/mobile_0000000033').get()).exists,false);assert.equal((await db.collection('exhibitionCaptures').get()).size,2);
+});
