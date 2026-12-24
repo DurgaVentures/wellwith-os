@@ -721,7 +721,7 @@
   async function submitCountAction(){
     if(stockCountSaving||!pendingCountAction)return;
     if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingCountAction.uid||!authorized){error='Sign in using the account that started this count.';return;}
-    const p=$state.snapshot(pendingCountAction),hadUnknown=priorCountUnknown;
+    const p=$state.snapshot(pendingCountAction) as CountRequest,hadUnknown=priorCountUnknown;
     stockCountSaving=true;error='';notice='';
     try{
       const submit=httpsCallable<Record<string,unknown>,{id:string;status:string;updatedAt?:number}>(functions,p.name);
@@ -735,7 +735,8 @@
       }else{
         stockCountSessionId=r.id;stockCountSessionStatus=p.status;stockCountUpdatedAt=r.updatedAt??null;stockCountLastSaveRequestId=String(p.payload.requestId??'');
         stockCountDate=String(p.payload.countDate??today);stockCountRemarks=String(p.payload.remarks??'');
-        if(Array.isArray(p.payload.lines))stockCountRows=p.payload.lines.map((l:any)=>{const b=batches.find(x=>x.id===l.batchId);return {batchId:String(l.batchId),productId:b?.productId??'',productName:b?.productName??'Review current batch',sku:b?.sku??'',batchNo:b?.batchNo??String(l.batchId),expectedQty:Number(l.expectedQty),countedQty:String(l.countedQty)};});
+        const savedLines:unknown=p.payload.lines;
+        if(Array.isArray(savedLines))stockCountRows=savedLines.map((l:any)=>{const b=batches.find(x=>x.id===l.batchId);return {batchId:String(l.batchId),productId:b?.productId??'',productName:b?.productName??'Review current batch',sku:b?.sku??'',batchNo:b?.batchNo??String(l.batchId),expectedQty:Number(l.expectedQty),countedQty:String(l.countedQty)};});
         setInventoryPanel('count');
 
         notice=p.status==='submitted'?'Physical count submitted for manager approval. No stock has changed.':'Physical count draft saved. No stock has changed.';
