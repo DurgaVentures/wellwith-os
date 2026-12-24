@@ -1,0 +1,37 @@
+import {test,after} from 'node:test';import assert from 'node:assert/strict';import {randomUUID,createHash} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore,Timestamp,FieldValue} from 'firebase-admin/firestore';
+import {recordInPersonInvoicePermission} from '../lib/whatsapp/invoiceInPersonPermission.js';
+import {permissionForInvoiceSale} from '../lib/whatsapp/invoicePermissionForSale.js';
+import {storeIncomingMessage} from '../lib/whatsapp/webhook.js';
+import {INVOICE_PERMISSION_SCOPE,INVOICE_PERMISSION_TEXT} from '../lib/whatsapp/invoiceConsentIntake.js';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
+const db=getFirestore(initializeApp({projectId:'demo-wa-permission-decision'}));after(()=>db.terminate());
+const hash=s=>createHash('sha256').update(s).digest('hex'),day=86400000,phone='fixture-line',account='fixture-account',n='9000041234',waId='91'+n;
+const gate=db.doc('whatsappInvoiceConfig/intake'),c=db.doc('customers/fixture'),g=db.doc('whatsappInvoicePermissions/fixture');
+const read=(saleId,now=Timestamp.now())=>db.runTransaction(tx=>permissionForInvoiceSale(db,tx,saleId,now));
+const saleDoc=(id,n,at)=>db.doc('sales/'+id).set({createdBy:'caller',createdAt:at,invoiceIssuedAt:at,status:'completed',channel:'store',invoiceNo:'INV-'+id,customerId:'fixture',customerMobile:n,total:600});
+test('first in-person invoice and later bills eligible only with immutable evidence and unexpired permission, no past sweep, STOP wins',async()=>{
+ const at=Timestamp.fromMillis(Date.now()-3000);
+ await Promise.all([gate.set({enabled:true,version:1,accountId:account,phoneNumberId:phone,enabledAt:Timestamp.fromMillis(Date.now()-20000)}),c.set({status:'active',name:'Fixture customer',mobile:n,mobileNormalized:n}),db.doc('users/caller').set({role:'cashier',status:'active'}),saleDoc('same-sale',n,at),saleDoc('older-sale',n,Timestamp.fromMillis(at.toMillis()-1000))]);
+ assert.equal((await read('same-sale')).eligible,false);
+ await recordInPersonInvoicePermission(db,'caller',{saleId:'same-sale',requestId:randomUUID(),priorRevision:0,attested:true},Timestamp.now());
+ const first=await read('same-sale');assert.equal(first.eligible,true);
+ assert.equal((await read('older-sale')).reason,'not-prospective');
+ await saleDoc('new-sale',n,Timestamp.now());assert.equal((await read('new-sale')).eligible,true);
+ const archived=await g.get(),grant=archived.data();
+ assert.equal((await read('new-sale',Timestamp.fromMillis(grant.expiresAt.toMillis()+1))).reason,'permission');
+ const stop=db.doc('whatsappInvoiceStops/'+hash(phone+':'+waId));await stop.set({reason:'customer stop'});assert.equal((await read('new-sale')).reason,'stop');await stop.delete();
+ await db.doc('whatsappInvoicePermissionReceipts/'+grant.evidenceId).update({attested:false});assert.equal((await read('new-sale')).reason,'proof');
+ assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,0);
+});
+test('signed-webhook permission can still authorize later invoice only with exact immutable signed-path proof',async()=>{
+ const second='9000041235',secondWa='91'+second,lineId=hash(phone+':'+secondWa),messageId='wamid.fixture-signed',id=hash(phone+':'+messageId);
+ await db.doc('customers/second').set({status:'active',name:'Synthetic second',mobile:second,mobileNormalized:second});
+ await storeIncomingMessage(phone,'fixture','Synthetic',{from:secondWa,id:messageId,type:'text',timestamp:String(Math.floor(Date.now()/1000)),text:{body:INVOICE_PERMISSION_TEXT}},account);
+ const m=(await db.doc('whatsappConversations/'+lineId+'/messages/'+id).get()),at=m.data().messageAt;
+ const permission=db.doc('whatsappInvoicePermissions/second');
+ const model={scope:INVOICE_PERMISSION_SCOPE,customerId:'second',revision:1,state:'granted',source:'signed-webhook',waId:secondWa,messageId:id,evidenceVersion:m.updateTime,verifiedAt:at,expiresAt:Timestamp.fromMillis(at.toMillis()+90*day),recordedAt:FieldValue.serverTimestamp()};
+ const batch=db.batch();batch.set(permission,model);batch.set(permission.collection('history').doc('1'),model);await batch.commit();
+ await db.doc('sales/signed-sale').set({createdAt:Timestamp.now(),status:'completed',channel:'online',invoiceNo:'ONL-DEMO',customerId:'second',customerMobile:second,total:700});
+ assert.equal((await read('signed-sale')).eligible,true);
+ await db.doc('whatsappInvoiceIntake/'+id).update({kind:'review'});assert.equal((await read('signed-sale')).reason,'proof');
+});
