@@ -1,394 +1,136 @@
-
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
-  import { db } from '../../services/firebase/client';
-  import CashierShiftPanel from '../pos/CashierShiftPanel.svelte';
-
-  type RecentSale = {
-    id: string;
-    invoiceNo: string;
-    customerName: string;
-    channel: string;
-    status: string;
-    total: number;
-    saleDate: string;
-    createdAt?: unknown;
-  };
-
-  type HomeAction = 'menu' | 'dashboard' | 'whatsappInbox' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
-
-  let { canViewSales = false, canViewCrm = false, canViewInventory = false, canViewCustomerLedger = false, canViewReports = false, canViewDispatch = false, canViewPurchases = false, canViewHr = false, canViewInventoryAudit = false, canViewBooks = false, canViewWhatsApp = false, onNavigate, showLegacyDashboard = true }: {
-    canViewSales?: boolean;
-    canViewCrm?: boolean;
-    canViewInventory?: boolean;
-    canViewCustomerLedger?: boolean;
-    canViewReports?: boolean;
-    canViewDispatch?: boolean;
-    canViewPurchases?: boolean;
-    canViewHr?: boolean;
-    canViewInventoryAudit?: boolean;
-    canViewBooks?: boolean;
-    canViewWhatsApp?: boolean;
-    onNavigate?: (key: HomeAction) => void;
-    showLegacyDashboard?: boolean;
-  } = $props();
-
-  let recentSales = $state<RecentSale[]>([]);
-  let salesLoading = $state(false);
-  let salesError = $state('');
-  let homeTab = $state<'transactions' | 'customers'>('transactions');
-  type ActionAlert = { id:string; severity:'critical'|'warning'|'info'; title:string; detail:string; action:HomeAction; actionLabel:string };
-  type SalesTrendPoint = { date:string; label:string; count:number; value:number };
-  type SalesChannelPoint = { channel:string; count:number; value:number };
-  type ProductInsight = { id:string; name:string; sku:string; soldQty:number; salesValue:number; currentStock:number; reorderLevel:number; status:'reorder'|'monitor'|'no-sales' };
-  type PurchasePlanItem = { id:string; name:string; sku:string; currentStock:number; soldQty30d:number; targetStock:number; orderedQty:number; suggestedQty:number; unitCost:number; estimatedCost:number; supplierName:string };
-  type OpenPurchaseLine = { productId:string; productName:string; supplierName:string; poNo:string; orderedQty:number; receivedQty:number; pendingQty:number; expectedDate:string };
-  type SupplierPerformance = { supplierId:string; supplierName:string; spend90d:number; invoiceCount90d:number; openPOs:number; overduePOs:number; pendingUnits:number; outstandingPayable:number };
-  type SupplierPriceComparison = { productId:string; productName:string; suppliers:{name:string;unitCost:number;date:string}[]; lowest:number; highest:number };
-  type ExpiryRiskBatch = { id:string; productId:string; productName:string; sku:string; batchNo:string; expiryDate:string; daysToExpiry:number; remainingQty:number; unitCost:number; stockValue:number; supplier:string; dailyVelocity:number; estimatedSellThroughDays:number|null; rotationAction:string };
-  type StockAgeBucket = { label:string; batchCount:number; units:number; value:number };
-  type OpsSnapshot = { stockAgeBuckets:StockAgeBucket[]; stockAgeSampled:boolean; expiryRiskBatches:ExpiryRiskBatch[]; expiredBatchCount:number; expiryRiskValue:number; expiryRiskQty:number; supplierPerformance:SupplierPerformance[]; supplierPriceComparisons:SupplierPriceComparison[]; supplierAnalysisSampled:boolean; openPurchaseLines:OpenPurchaseLine[]; openPurchaseOrderCount:number; purchasePlan:PurchasePlanItem[]; purchasePlanSampled:boolean; productInsights:ProductInsight[]; productInsightsSampled:boolean; salesTrend:SalesTrendPoint[]; salesChannels:SalesChannelPoint[]; salesSampled:boolean; salesCount:number; salesValue:number; openDispatch:number; dispatchSampled:boolean; lowStock:number; lowStockSampled:boolean; supplierDue:number; supplierInvoices:number; supplierSampled:boolean; attendanceMarked:number; attendanceSampled:boolean; pendingShiftReview:number; missingExpenseReceipts:number; pendingExpenseReview:number; financeSampled:boolean; alerts:ActionAlert[]; loadedAt:string };
-  let opsSnapshot = $state<OpsSnapshot | null>(null);
-  let opsLoading = $state(false);
-  let opsError = $state('');
-  let inventoryControlExpanded = $state(true);
-  let expiryRiskFilter = $state<'all'|'expired'|'urgent'|'30'|'90'>('all');
-
-  const money = (value: number) => new Intl.NumberFormat('en-IN', {
-    style: 'currency', currency: 'INR', maximumFractionDigits: 2
-  }).format(value || 0);
-
-  function saleDate(sale: RecentSale): string {
-    const value = sale.createdAt as { toDate?: () => Date } | undefined;
-    if (value && typeof value.toDate === 'function') {
-      return value.toDate().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' });
-    }
-    return sale.saleDate || 'Date unavailable';
-  }
-
-  async function loadRecentSales() {
-    if (!canViewSales || !db) return;
-    salesLoading = true;
-    salesError = '';
-    try {
-      const snapshot = await getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'desc'), limit(5)));
-      recentSales = snapshot.docs.map((record) => {
-        const value = record.data();
-        return {
-          id: record.id,
-          invoiceNo: String(value.invoiceNo ?? record.id),
-          customerName: String(value.customerName ?? 'Walk-in customer'),
-          channel: String(value.channel ?? 'store'),
-          status: String(value.status ?? 'unknown'),
-          total: Number(value.total ?? value.subtotal ?? 0),
-          saleDate: String(value.saleDate ?? ''),
-          createdAt: value.createdAt
-        };
-      });
-    } catch (error) {
-      salesError = error instanceof Error ? error.message : 'Unable to load recent transactions.';
-    } finally {
-      salesLoading = false;
-    }
-  }
-
-  onMount(() => { void loadRecentSales(); });
-
-  function localDateKey() { const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
-
-  async function loadOperationsSnapshot() {
-    if (!db || opsLoading) return;
-    opsLoading=true; opsError='';
-    try {
-      const jobs: Promise<any>[] = [];
-      const keys: string[] = [];
-      if (canViewSales) { keys.push('sales'); jobs.push(getDocs(query(collection(db,'sales'),orderBy('createdAt','desc'),limit(200)))); }
-      if (canViewDispatch) { keys.push('dispatch'); jobs.push(getDocs(query(collection(db,'dispatchOrders'),limit(200)))); }
-      if (canViewInventoryAudit) { keys.push('products'); jobs.push(getDocs(query(collection(db,'products'),limit(500)))); keys.push('batches'); jobs.push(getDocs(query(collection(db,'inventoryBatches'),limit(500)))); }
-      if (canViewPurchases) { keys.push('purchases'); jobs.push(getDocs(query(collection(db,'purchaseInvoices'),orderBy('invoiceDate','desc'),limit(200)))); keys.push('purchaseOrders'); jobs.push(getDocs(query(collection(db,'purchaseOrders'),limit(200)))); keys.push('poProgress'); jobs.push(getDocs(query(collection(db,'purchaseOrderLineProgress'),limit(1000)))); }
-      if (canViewHr) { keys.push('attendance'); jobs.push(getDocs(query(collection(db,'hrRecords'),where('recordType','==','attendance'),limit(500)))); }
-      if (canViewBooks) { keys.push('shifts'); jobs.push(getDocs(query(collection(db,'cashierShifts'),limit(100)))); keys.push('expenses'); jobs.push(getDocs(query(collection(db,'expenses'),limit(100)))); }
-      const snapshots=await Promise.all(jobs); const data:Record<string,any>=Object.fromEntries(keys.map((key,index)=>[key,snapshots[index]]));
-      const today=localDateKey();
-      const sales=(data.sales?.docs??[]).map((d:any)=>d.data());
-      const completedSales=sales.filter((v:any)=>String(v.status??'').toLowerCase()==='completed');
-      const dateKeyForSale=(v:any) => {
-        const raw=String(v.saleDate??'').slice(0,10);
-        if (/^\\d{4}-\\d{2}-\\d{2}$/.test(raw)) return raw;
-        const stamp=v.createdAt as {toDate?:()=>Date}|undefined;
-        if (stamp && typeof stamp.toDate==='function') {
-          const d=stamp.toDate();
-          return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-        }
-        return '';
-      };
-      const todaySales=completedSales.filter((v:any)=>dateKeyForSale(v)===today);
-      const trendDates=Array.from({length:7},(_,index)=>{const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-(6-index));return d;});
-      const salesTrend:SalesTrendPoint[]=trendDates.map((d)=>{const key=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;const day=completedSales.filter((v:any)=>dateKeyForSale(v)===key);return {date:key,label:d.toLocaleDateString('en-IN',{weekday:'short'}),count:day.length,value:day.reduce((sum:number,v:any)=>sum+Number(v.total??v.subtotal??0),0)};});
-      const channelTotals=new Map<string,{count:number;value:number}>();
-      completedSales.forEach((v:any)=>{const channel=String(v.channel??'unspecified').trim().toLowerCase()||'unspecified';const current=channelTotals.get(channel)??{count:0,value:0};current.count+=1;current.value+=Number(v.total??v.subtotal??0);channelTotals.set(channel,current);});
-      const salesChannels:SalesChannelPoint[]=Array.from(channelTotals.entries()).map(([channel,totals])=>({channel,count:totals.count,value:totals.value})).sort((a,b)=>b.value-a.value);
-      const dispatch=(data.dispatch?.docs??[]).map((d:any)=>d.data());
-      const openDispatch=dispatch.filter((v:any)=>!['delivered','completed','cancelled','returned'].includes(String(v.status??'pending').toLowerCase())).length;
-      const products=(data.products?.docs??[]).map((d:any)=>({id:d.id,...d.data()}));
-      const batches: Array<Record<string, any>>=(data.batches?.docs??[]).map((d:any)=>({id:d.id,...d.data()}));
-      const todayDate=new Date(`${today}T00:00:00`);
-      const thirtyDaysAgo=new Date(); thirtyDaysAgo.setHours(0,0,0,0); thirtyDaysAgo.setDate(thirtyDaysAgo.getDate()-29);
-      const thirtyDayKey=`${thirtyDaysAgo.getFullYear()}-${String(thirtyDaysAgo.getMonth()+1).padStart(2,'0')}-${String(thirtyDaysAgo.getDate()).padStart(2,'0')}`;
-      const soldByProduct=new Map<string,{qty:number;value:number}>();
-      completedSales.filter((v:any)=>{const key=dateKeyForSale(v);return key>=thirtyDayKey&&key<=today;}).forEach((sale:any)=>{
-        (Array.isArray(sale.items)?sale.items:[]).forEach((item:any)=>{
-          const productId=String(item.productId??''); if(!productId) return;
-          const current=soldByProduct.get(productId)??{qty:0,value:0};
-          current.qty+=Math.max(0,Number(item.quantity??item.qty??0));
-          current.value+=Math.max(0,Number(item.lineTotal??(Number(item.quantity??item.qty??0)*Number(item.unitPrice??0))));
-          soldByProduct.set(productId,current);
-        });
-      });
-      const expiryRiskBatches:ExpiryRiskBatch[]=batches.filter((batch:Record<string,any>)=>String(batch.expiryDate??'').match(/^\\d{4}-\\d{2}-\\d{2}$/)&&Math.max(0,Number(batch.remainingQty??0))>0).map((batch:Record<string,any>)=>{
-        const expiry=new Date(`${String(batch.expiryDate).slice(0,10)}T00:00:00`);
-        const daysToExpiry=Math.floor((expiry.getTime()-todayDate.getTime())/86400000);
-        const remainingQty=Math.max(0,Number(batch.remainingQty??0));
-        const dailyVelocity=(soldByProduct.get(String(batch.productId??''))?.qty??0)/30;
-        const estimatedSellThroughDays=dailyVelocity>0?Math.ceil(remainingQty/dailyVelocity):null;
-        const rotationAction=daysToExpiry<0?'Expired — remove from sale and review':daysToExpiry<=30&&(estimatedSellThroughDays===null||estimatedSellThroughDays>daysToExpiry)?'Urgent — review transfer or markdown': 'FEFO — use oldest eligible batch first';
-        return {id:String(batch.id),productId:String(batch.productId??''),productName:String(batch.productName??'Unnamed product'),sku:String(batch.sku??''),batchNo:String(batch.batchNo??''),expiryDate:String(batch.expiryDate),daysToExpiry,remainingQty,unitCost:Math.max(0,Number(batch.unitCost??0)),stockValue:remainingQty*Math.max(0,Number(batch.unitCost??0)),supplier:String(batch.supplier??''),dailyVelocity,estimatedSellThroughDays,rotationAction};
-      }).filter((batch:ExpiryRiskBatch)=>batch.daysToExpiry<=90).sort((a:ExpiryRiskBatch,b:ExpiryRiskBatch)=>a.daysToExpiry-b.daysToExpiry);
-      const expiredBatchCount=expiryRiskBatches.filter((batch)=>batch.daysToExpiry<0).length;
-      const ageRanges=[{label:'0–30 days',min:0,max:30},{label:'31–90 days',min:31,max:90},{label:'91–180 days',min:91,max:180},{label:'Over 180 days',min:181,max:Number.MAX_SAFE_INTEGER}];
-      const stockAgeBuckets:StockAgeBucket[]=ageRanges.map((range)=>{
-        const matching=batches.filter((batch:any)=>{
-          const received=String(batch.receivedDate??'').slice(0,10);
-          if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(received)||Math.max(0,Number(batch.remainingQty??0))<=0) return false;
-          const age=Math.floor((todayDate.getTime()-new Date(`${received}T00:00:00`).getTime())/86400000);
-          return age>=range.min&&age<=range.max;
-        });
-        return {label:range.label,batchCount:matching.length,units:matching.reduce((sum:number,b:any)=>sum+Math.max(0,Number(b.remainingQty??0)),0),value:matching.reduce((sum:number,b:any)=>sum+Math.max(0,Number(b.remainingQty??0))*Math.max(0,Number(b.unitCost??0)),0)};
-      });
-      const stockAgeSampled=batches.length>=500;
-      const expiryRiskValue=expiryRiskBatches.reduce((sum,batch)=>sum+batch.stockValue,0);
-      const expiryRiskQty=expiryRiskBatches.reduce((sum,batch)=>sum+batch.remainingQty,0);
-      const lowStock=products.filter((p:any)=>p.status==='active'&&Number(p.reorderLevel??0)>0&&batches.filter((b:any)=>b.productId===p.id&&b.status!=='expired'&&(!b.expiryDate||String(b.expiryDate)>=today)).reduce((sum:number,b:any)=>sum+Math.max(0,Number(b.remainingQty??0)),0)<=Number(p.reorderLevel)).length;
-      const allProductInsights:ProductInsight[]=products.filter((product:any)=>product.status==='active').map((product:any)=>{
-        const sold=soldByProduct.get(product.id)??{qty:0,value:0};
-        const currentStock=batches.filter((batch:any)=>batch.productId===product.id&&batch.status!=='expired'&&(!batch.expiryDate||String(batch.expiryDate)>=today)).reduce((sum:number,batch:any)=>sum+Math.max(0,Number(batch.remainingQty??0)),0);
-        const reorderLevel=Math.max(0,Number(product.reorderLevel??0));
-        const status:ProductInsight['status']=reorderLevel>0&&currentStock<=reorderLevel?'reorder':sold.qty===0?'no-sales':'monitor';
-        return {id:product.id,name:String(product.name??'Unnamed product'),sku:String(product.sku??''),soldQty:sold.qty,salesValue:sold.value,currentStock,reorderLevel,status};
-      });
-      const productInsights=allProductInsights.slice().sort((a,b)=>(a.status==='reorder'?0:1)-(b.status==='reorder'?0:1)||b.soldQty-a.soldQty||b.salesValue-a.salesValue).slice(0,12);
-      const productInsightsSampled=(data.sales?.size??0)>=200||products.length>=500||batches.length>=500;
-      const purchases=(data.purchases?.docs??[]).map((d:any)=>d.data());
-      const supplierByProduct=new Map<string,string>();
-      purchases.forEach((invoice:any)=>{
-        const supplierName=String(invoice.supplierName??'').trim();
-        if(!supplierName) return;
-        (Array.isArray(invoice.items)?invoice.items:[]).forEach((line:any)=>{
-          const productId=String(line.productId??'');
-          if(productId&&!supplierByProduct.has(productId)) supplierByProduct.set(productId,supplierName);
-        });
-      });
-      const purchaseOrders=(data.purchaseOrders?.docs??[]).map((d:any)=>({id:d.id,...d.data()}));
-      const poProgress=new Map<string,number>((data.poProgress?.docs??[]).map((d:any)=>[d.id,Math.max(0,Number(d.data().receivedQty??0))]));
-      const openPurchaseLines:OpenPurchaseLine[]=[];
-      purchaseOrders.filter((po:any)=>['issued','partially_received'].includes(String(po.status??'').toLowerCase())).forEach((po:any)=>{
-        (Array.isArray(po.items)?po.items:[]).forEach((line:any,index:number)=>{
-          const productId=String(line.productId??'');
-          if(!productId) return;
-          const orderedQty=Math.max(0,Number(line.quantity??0));
-          const receivedQty=Math.max(0,Number(poProgress.get(`${po.id}_${index}`)??line.receivedQty??0));
-          const pendingQty=Math.max(0,orderedQty-receivedQty);
-          if(pendingQty>0) openPurchaseLines.push({productId,productName:String(line.productName??''),supplierName:String(po.supplierName??''),poNo:String(po.poNo??po.id),orderedQty,receivedQty,pendingQty,expectedDate:String(po.expectedDate??'')});
-        });
-      });
-      const orderedByProduct=new Map<string,number>();
-      openPurchaseLines.forEach((line)=>orderedByProduct.set(line.productId,(orderedByProduct.get(line.productId)??0)+line.pendingQty));
-      const purchasePlan:PurchasePlanItem[]=allProductInsights.map((product)=>{
-        const dailyVelocity=product.soldQty/30;
-        const targetStock=Math.max(product.reorderLevel,Math.ceil(dailyVelocity*30));
-        const orderedQty=orderedByProduct.get(product.id)??0;
-        const suggestedQty=Math.max(0,Math.ceil(targetStock-product.currentStock-orderedQty));
-        const productRecord=products.find((item:any)=>item.id===product.id);
-        const unitCost=Math.max(0,Number(productRecord?.purchaseCost??0));
-        return {id:product.id,name:product.name,sku:product.sku,currentStock:product.currentStock,soldQty30d:product.soldQty,targetStock,orderedQty,suggestedQty,unitCost,estimatedCost:suggestedQty*unitCost,supplierName:supplierByProduct.get(product.id)??'Supplier not linked in loaded invoices'};
-      }).filter((item)=>item.suggestedQty>0).sort((a,b)=>b.estimatedCost-a.estimatedCost||b.suggestedQty-a.suggestedQty);
-      const purchasePlanSampled=productInsightsSampled||purchases.length>=200||purchaseOrders.length>=200||(data.poProgress?.size??0)>=1000;
-      const supplierDue=purchases.reduce((sum:number,v:any)=>sum+Math.max(0,Number(v.netBalanceDue??v.balanceDue??0)),0);
-      const supplierMap=new Map<string,SupplierPerformance>();
-      const ninetyDaysAgo=new Date(); ninetyDaysAgo.setHours(0,0,0,0); ninetyDaysAgo.setDate(ninetyDaysAgo.getDate()-89);
-      const ninetyDayKey=`${ninetyDaysAgo.getFullYear()}-${String(ninetyDaysAgo.getMonth()+1).padStart(2,'0')}-${String(ninetyDaysAgo.getDate()).padStart(2,'0')}`;
-      purchases.forEach((invoice:any)=>{
-        const supplierId=String(invoice.supplierId??invoice.supplierName??'unknown');
-        const supplierName=String(invoice.supplierName??'Unnamed supplier');
-        const row=supplierMap.get(supplierId)??{supplierId,supplierName,spend90d:0,invoiceCount90d:0,openPOs:0,overduePOs:0,pendingUnits:0,outstandingPayable:0};
-        const date=String(invoice.invoiceDate??'').slice(0,10);
-        if(date>=ninetyDayKey&&date<=today){row.spend90d+=Math.max(0,Number(invoice.totalAmount??0));row.invoiceCount90d+=1;}
-        row.outstandingPayable+=Math.max(0,Number(invoice.netBalanceDue??invoice.balanceDue??0));
-        supplierMap.set(supplierId,row);
-      });
-      purchaseOrders.forEach((po:any)=>{
-        const status=String(po.status??'').toLowerCase();
-        if(!['issued','partially_received'].includes(status)) return;
-        const supplierId=String(po.supplierId??po.supplierName??'unknown');
-        const supplierName=String(po.supplierName??'Unnamed supplier');
-        const row=supplierMap.get(supplierId)??{supplierId,supplierName,spend90d:0,invoiceCount90d:0,openPOs:0,overduePOs:0,pendingUnits:0,outstandingPayable:0};
-        row.openPOs+=1;
-        if(String(po.expectedDate??'')&&String(po.expectedDate)<today) row.overduePOs+=1;
-        (Array.isArray(po.items)?po.items:[]).forEach((line:any,index:number)=>{
-          const ordered=Math.max(0,Number(line.quantity??0));
-          const received=Math.max(0,Number(poProgress.get(`${po.id}_${index}`)??line.receivedQty??0));
-          row.pendingUnits+=Math.max(0,ordered-received);
-        });
-        supplierMap.set(supplierId,row);
-      });
-      const supplierPerformance=[...supplierMap.values()].sort((a,b)=>b.overduePOs-a.overduePOs||b.pendingUnits-a.pendingUnits||b.spend90d-a.spend90d);
-      const priceMap=new Map<string,Map<string,{name:string;unitCost:number;date:string}>>();
-      purchases.forEach((invoice:any)=>{
-        const date=String(invoice.invoiceDate??'').slice(0,10);
-        (Array.isArray(invoice.items)?invoice.items:[]).forEach((line:any)=>{
-          const productId=String(line.productId??''); const unitCost=Number(line.unitCost??0);
-          if(!productId||!Number.isFinite(unitCost)||unitCost<=0) return;
-          const supplierId=String(invoice.supplierId??invoice.supplierName??'unknown');
-          const current=priceMap.get(productId)??new Map();
-          const prior=current.get(supplierId);
-          if(!prior||date>prior.date) current.set(supplierId,{name:String(invoice.supplierName??'Unnamed supplier'),unitCost,date});
-          priceMap.set(productId,current);
-        });
-      });
-      const supplierPriceComparisons:SupplierPriceComparison[]=[];
-      priceMap.forEach((supplierPrices,productId)=>{
-        const values=[...supplierPrices.values()];
-        if(values.length<2) return;
-        const product=products.find((item:any)=>item.id===productId);
-        const costs=values.map(v=>v.unitCost);
-        supplierPriceComparisons.push({productId,productName:String(product?.name??values[0].name),suppliers:values.sort((a,b)=>a.unitCost-b.unitCost),lowest:Math.min(...costs),highest:Math.max(...costs)});
-      });
-      supplierPriceComparisons.sort((a,b)=>(b.highest-b.lowest)-(a.highest-a.lowest));
-      const supplierAnalysisSampled=purchases.length>=200||purchaseOrders.length>=200;
-      const attendance=(data.attendance?.docs??[]).map((d:any)=>d.data()).filter((v:any)=>v.recordType==='attendance'&&String(v.date??'')===today);
-      const shifts=(data.shifts?.docs??[]).filter((d:any)=>d.id!=='active-control').map((d:any)=>d.data());
-      const expenses=(data.expenses?.docs??[]).map((d:any)=>d.data());
-      const pendingShiftReview=shifts.filter((v:any)=>v.status==='pending_review').length;
-      const missingExpenseReceipts=expenses.filter((v:any)=>['awaiting_document','legacy_unreviewed'].includes(String(v.reviewStatus??'legacy_unreviewed'))).length;
-      const pendingExpenseReview=expenses.filter((v:any)=>v.reviewStatus==='pending_review').length;
-      const financeSampled=shifts.length>=100||expenses.length>=100;
-      const dispatchSampled=dispatch.length>=200;
-      const lowStockSampled=products.length>=500||batches.length>=500;
-      const supplierSampled=purchases.length>=200;
-      const alerts:ActionAlert[]=[];
-      if(lowStock>0) alerts.push({id:'low-stock',severity:'critical',title:`${lowStock} low-stock product${lowStock===1?'':'s'}`,detail:lowStockSampled?'Review inventory; the loaded sample may be incomplete.':'Products are at or below configured reorder levels.',action:'inventory',actionLabel:'Review stock'});
-      if(openDispatch>0) alerts.push({id:'dispatch',severity:'warning',title:`${openDispatch} open dispatch record${openDispatch===1?'':'s'}`,detail:dispatchSampled?'Latest 200 records only; check the full dispatch queue.':'Orders remain outside delivered, completed, cancelled or returned status.',action:'fulfilment',actionLabel:'Open dispatch'});
-      if(supplierDue>0) alerts.push({id:'supplier-due',severity:'warning',title:`${money(supplierDue)} supplier balance`,detail:supplierSampled?'Outstanding balance from latest 200 purchase invoices only.':'Purchase invoices with a positive recorded balance.',action:'purchases',actionLabel:'Review suppliers'});
-      if(canViewBooks&&pendingShiftReview>0) alerts.push({id:'cash-shifts',severity:'critical',title:`${pendingShiftReview} cashier shift${pendingShiftReview===1?'':'s'} awaiting review`,detail:'Closed cash drawers need manager or Accounts reconciliation before handover.',action:'books',actionLabel:'Review cash shifts'});
-      if(canViewBooks&&missingExpenseReceipts>0) alerts.push({id:'expense-receipts',severity:'warning',title:`${missingExpenseReceipts} expense${missingExpenseReceipts===1?'':'s'} missing receipts`,detail:'Supporting documents are missing or the expense is marked as legacy-unreviewed.',action:'expenses',actionLabel:'Review expenses'});
-      if(canViewBooks&&pendingExpenseReview>0) alerts.push({id:'expense-review',severity:'info',title:`${pendingExpenseReview} expense${pendingExpenseReview===1?'':'s'} pending approval`,detail:'Supporting documents are attached and the expenses await reviewer action.',action:'expenses',actionLabel:'Review expenses'});
-      opsSnapshot={stockAgeBuckets,stockAgeSampled,expiryRiskBatches,expiredBatchCount,expiryRiskValue,expiryRiskQty,supplierPerformance,supplierPriceComparisons,supplierAnalysisSampled,openPurchaseLines,openPurchaseOrderCount:purchaseOrders.filter((po:any)=>['issued','partially_received'].includes(String(po.status??'').toLowerCase())).length,purchasePlan,purchasePlanSampled,productInsights,productInsightsSampled,salesTrend,salesChannels,salesSampled:(data.sales?.size??0)>=200,salesCount:todaySales.length,salesValue:todaySales.reduce((sum:number,v:any)=>sum+Number(v.total??v.subtotal??0),0),openDispatch,dispatchSampled,lowStock,lowStockSampled,supplierDue,supplierInvoices:purchases.filter((v:any)=>Number(v.netBalanceDue??v.balanceDue??0)>0).length,supplierSampled,attendanceMarked:attendance.length,attendanceSampled:(data.attendance?.size??0)>=500,pendingShiftReview,missingExpenseReceipts,pendingExpenseReview,financeSampled,alerts,loadedAt:new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})};
-    } catch(error) { opsError=error instanceof Error?error.message:'Unable to load the operational snapshot. Check module permissions and Firestore access.'; }
-    finally { opsLoading=false; }
-  }
-
-  function go(key: HomeAction) { onNavigate?.(key); }
+ import { onMount } from 'svelte';
+ import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
+ import { db } from '../../services/firebase/client';
+ import CashierShiftPanel from '../pos/CashierShiftPanel.svelte';
+ type HomeAction='menu'|'dashboard'|'whatsapp'|'whatsappInbox'|'pos'|'sales'|'customers'|'crm'|'inventory'|'products'|'customerLedger'|'reports'|'fulfilment'|'purchases'|'supplierLedger'|'hr'|'books'|'expenses'|'appOrders'|'settings';
+ let {canViewSales=false,canViewCrm=false,canViewInventory=false,canViewCustomerLedger=false,canViewReports=false,canViewDispatch=false,canViewPurchases=false,canViewHr=false,canViewInventoryAudit=false,canViewBooks=false,canViewWhatsApp=false,canViewPos=false,canViewCustomers=false,canViewProducts=false,canViewSupplierLedger=false,canViewExpenses=false,canViewAppOrders=false,canViewSettings=false,currentName='',roleLabel='',onNavigate,showLegacyDashboard=true}:{
+  canViewSales?:boolean;canViewCrm?:boolean;canViewInventory?:boolean;canViewCustomerLedger?:boolean;canViewReports?:boolean;canViewDispatch?:boolean;canViewPurchases?:boolean;canViewHr?:boolean;canViewInventoryAudit?:boolean;canViewBooks?:boolean;canViewWhatsApp?:boolean;canViewPos?:boolean;canViewCustomers?:boolean;canViewProducts?:boolean;canViewSupplierLedger?:boolean;canViewExpenses?:boolean;canViewAppOrders?:boolean;canViewSettings?:boolean;currentName?:string;roleLabel?:string;onNavigate?:(key:HomeAction)=>void;showLegacyDashboard?:boolean
+ }=$props();
+ type Card={label:string;value:string;note:string;action:HomeAction;icon:string;count?:number;partial?:boolean};
+ type Quick={label:string;icon:string;action:HomeAction};
+ const fmt=(v:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(v);
+ const dateLabel=()=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',weekday:'short',day:'numeric',month:'short'}).format(new Date());
+ const dateKey=()=>{const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(p=>[p.type,p.value]));return parts.year+'-'+parts.month+'-'+parts.day;};
+ const nonnegative=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,v):0;
+ const go=(key:HomeAction)=>onNavigate?.(key);
+ let online=$state(typeof navigator!=='undefined'?navigator.onLine:true);
+ let refreshing=$state(false),loadedAt=$state(''),cards=$state<Card[]>([]),generation=0;
+ let date=$state(dateLabel());
+ const quick=$derived.by(()=>{
+  const all:Quick[]=[];
+  if(canViewPos)all.push({label:'New sale',icon:'＋',action:'pos'});
+  if(canViewWhatsApp)all.push({label:'WhatsApp',icon:'◉',action:'whatsappInbox'});
+  if(canViewAppOrders)all.push({label:'Orders',icon:'▤',action:'appOrders'});
+  else if(canViewDispatch)all.push({label:'Dispatch',icon:'⇢',action:'fulfilment'});
+  if(canViewInventory)all.push({label:'Stock',icon:'◇',action:'inventory'});
+  if(canViewSales)all.push({label:'Sales',icon:'▤',action:'sales'});
+  if(canViewCrm)all.push({label:'CRM',icon:'◎',action:'crm'});
+  if(canViewCustomers)all.push({label:'Customers',icon:'♙',action:'customers'});
+  if(canViewHr)all.push({label:'HR',icon:'◷',action:'hr'});
+  if(canViewBooks)all.push({label:'Accounts',icon:'₹',action:'books'});
+  return all.slice(0,4);
+ });
+ const groups=$derived.by(()=>[
+  {title:'Sales & customers',items:[{label:'Sales register',icon:'▤',action:'sales' as HomeAction,enabled:canViewSales},{label:'Customers',icon:'♙',action:'customers' as HomeAction,enabled:canViewCustomers},{label:'Customer ledger',icon:'₹',action:'customerLedger' as HomeAction,enabled:canViewCustomerLedger},{label:'CRM & leads',icon:'◎',action:'crm' as HomeAction,enabled:canViewCrm}]},
+  {title:'Inventory & supply',items:[{label:'Inventory',icon:'◇',action:'inventory' as HomeAction,enabled:canViewInventory},{label:'Product master',icon:'▦',action:'products' as HomeAction,enabled:canViewProducts},{label:'Purchases',icon:'▱',action:'purchases' as HomeAction,enabled:canViewPurchases},{label:'Supplier ledger',icon:'₹',action:'supplierLedger' as HomeAction,enabled:canViewSupplierLedger}]},
+  {title:'Operations & finance',items:[{label:'Online orders',icon:'▤',action:'appOrders' as HomeAction,enabled:canViewAppOrders},{label:'Dispatch',icon:'⇢',action:'fulfilment' as HomeAction,enabled:canViewDispatch},{label:'Reports',icon:'▥',action:'reports' as HomeAction,enabled:canViewReports},{label:'HR & attendance',icon:'◷',action:'hr' as HomeAction,enabled:canViewHr},{label:'Books',icon:'▣',action:'books' as HomeAction,enabled:canViewBooks},{label:'Expenses',icon:'↗',action:'expenses' as HomeAction,enabled:canViewExpenses},{label:'Settings',icon:'⚙',action:'settings' as HomeAction,enabled:canViewSettings}]}
+ ].map(g=>({...g,items:g.items.filter(i=>i.enabled&&!quick.some(q=>q.action===i.action))})).filter(g=>g.items.length));
+ const attention=$derived(cards.filter(c=>c.count!==undefined&&c.count>0&&['whatsappInbox','inventory','fulfilment','books'].includes(c.action)));
+ function metricEligible(card:Card){return card.action==='sales'?canViewSales:card.action==='customerLedger'?canViewSales&&canViewCustomerLedger:card.action==='fulfilment'?canViewDispatch:card.action==='inventory'?canViewInventory&&canViewInventoryAudit:card.action==='whatsappInbox'?canViewWhatsApp:card.action==='books'?canViewBooks:false;}
+ const visibleCards=$derived(cards.filter(metricEligible));
+ const overview=$derived(visibleCards.filter(c=>c.action!=='whatsappInbox'&&c.action!=='books').slice(0,4));
+ async function loadSummary(){
+  const version=++generation;if(!db)return;
+  refreshing=true;date=dateLabel();loadedAt='';cards=[];
+  const jobs:Promise<Card>[]=[];
+  const firestore=db;
+  const safe=(label:string,action:HomeAction,icon:string,fn:()=>Promise<Card>)=>jobs.push(fn().catch(()=>({label,action,icon,value:'—',note:'Unavailable · open module'})));
+  if(canViewSales)safe('Sales today','sales','₹',async()=>{
+   const snapshot=await getDocs(query(collection(firestore,'sales'),where('saleDate','==',dateKey()),limit(201)));
+   const sales=snapshot.docs.filter(d=>String(d.data().status??'').toLowerCase()==='completed');
+   const sum=sales.reduce((n,d)=>n+nonnegative(d.data().total??d.data().subtotal),0);
+   const partial=snapshot.size>=201;
+   return {label:'Sales today',action:'sales',icon:'₹',value:fmt(sum),note:partial?'Sample · first 201 records':sales.length+' completed invoices',partial};
+  });
+  if(canViewDispatch)safe('Open dispatch','fulfilment','⇢',async()=>{
+   const snapshot=await getDocs(query(collection(firestore,'dispatchOrders'),limit(201)));
+   const count=snapshot.docs.filter(d=>!['delivered','completed','cancelled','returned'].includes(String(d.data().status??'pending').toLowerCase())).length;
+   const partial=snapshot.size>=201;
+   return {label:'Open dispatch',action:'fulfilment',icon:'⇢',value:String(count)+(partial?'+':''),note:partial?'Sample · open queue':'Needs fulfilment',count,partial};
+  });
+  if(canViewSales&&canViewCustomerLedger)safe('Recorded dues','customerLedger','₹',async()=>{
+   const snapshot=await getDocs(query(collection(firestore,'sales'),where('balanceDue','>',0),limit(201)));
+   const dues=snapshot.docs.filter(d=>String(d.data().status??'').toLowerCase()==='completed');
+   const total=dues.reduce((n,d)=>n+nonnegative(d.data().balanceDue),0);
+   const partial=snapshot.size>=201;
+   return {label:'Recorded dues',action:'customerLedger',icon:'₹',value:fmt(total),note:partial?'Sample · first 201 records':'Recorded positive balances',partial};
+  });
+  if(canViewInventory&&canViewInventoryAudit)safe('Low-stock products','inventory','◇',async()=>{
+   const [products,batches]=await Promise.all([getDocs(query(collection(firestore,'products'),limit(501))),getDocs(query(collection(firestore,'inventoryBatches'),where('remainingQty','>',0),limit(501)))]);
+   const totals=new Map<string,number>();const today=dateKey();
+   for(const d of batches.docs){const b=d.data();if(b.status==='active'&&(!b.expiryDate||String(b.expiryDate)>=today)){const id=String(b.productId??'');totals.set(id,(totals.get(id)??0)+nonnegative(b.remainingQty));}}
+   const count=products.docs.filter(d=>{const p=d.data(),reorder=nonnegative(p.reorderLevel);return p.status==='active'&&reorder>0&&(totals.get(d.id)??0)<=reorder;}).length;
+   const partial=products.size>=501||batches.size>=501;
+   // Incomplete batch sampling can undercount stock: never label it as a definite low-stock count.
+   return {label:'Low-stock products',action:'inventory',icon:'◇',value:partial?'—':String(count),note:partial?'Stock sample incomplete · review':'At or below reorder level',count:partial?undefined:count,partial};
+  });
+  if(canViewWhatsApp)safe('Unread conversations','whatsappInbox','◉',async()=>{
+   const snapshot=await getDocs(query(collection(firestore,'whatsappConversations'),orderBy('updatedAt','desc'),limit(75)));
+   const count=snapshot.docs.filter(d=>nonnegative(d.data().unreadCount)>0&&d.data().archived!==true).length;
+   return {label:'Unread conversations',action:'whatsappInbox',icon:'◉',value:String(count)+(snapshot.size>=75?'+':''),note:snapshot.size>=75?'Recent 75 conversations':'Open WhatsApp inbox',count,partial:snapshot.size>=75};
+  });
+  if(canViewBooks)safe('Cash shifts to review','books','▣',async()=>{
+   const snapshot=await getDocs(query(collection(firestore,'cashierShifts'),where('status','==','pending_review'),limit(101)));
+   return {label:'Cash shifts to review',action:'books',icon:'▣',value:String(snapshot.size)+(snapshot.size>=101?'+':''),note:'Awaiting reconciliation',count:snapshot.size,partial:snapshot.size>=101};
+  });
+  const result=await Promise.all(jobs);
+  if(version!==generation)return;
+  cards=result;refreshing=false;loadedAt=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'}).format(new Date());
+ }
+ $effect(()=>{void [canViewSales,canViewDispatch,canViewCustomerLedger,canViewInventory,canViewInventoryAudit,canViewWhatsApp,canViewBooks,currentName,roleLabel];void loadSummary();return()=>{generation++;};});
+ onMount(()=>{const update=()=>online=navigator.onLine;window.addEventListener('online',update);window.addEventListener('offline',update);return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};});
 </script>
-
-<div class="workspace-dashboard">
-  <div class="dashboard-heading">
-    <div>
-      <span class="eyebrow">WORKSPACE</span>
-      <h1>Dashboard</h1>
-      <p>Your daily operations, in one place.</p>
-    </div>
-    <button class="all-modules-button" onclick={() => go('menu')}>
-      <span aria-hidden="true">☷</span> All modules
-    </button>
-  </div>
-
-  <section class="shift-section" aria-label="Cashier shift management">
-    <div class="section-heading">
-      <div><h2>Cash control</h2><p>Manage the active drawer and shift reconciliation.</p></div>
-    </div>
-    <CashierShiftPanel />
-  </section>
-
-  <section class="module-section" aria-labelledby="quick-actions-title">
-    <div class="section-heading">
-      <div><h2 id="quick-actions-title">Quick actions</h2><p>Start the tasks you use most often.</p></div>
-    </div>
-    <div class="module-grid quick-grid">
-      <button class="module-card module-card-primary" onclick={() => go('pos')}>
-        <span class="module-icon">＋</span><span class="module-copy"><b>New sale</b><small>Open point of sale</small></span><span class="module-arrow">↗</span>
-      </button>
-      {#if canViewWhatsApp}
-        <button class="module-card module-card-whatsapp" onclick={() => go('whatsappInbox')}>
-          <span class="module-icon">◉</span><span class="module-copy"><b>WhatsApp Inbox</b><small>Open customer messages</small></span><span class="module-arrow">↗</span>
-        </button>
-      {/if}
-      {#if canViewSales}
-        <button class="module-card" onclick={() => go('sales')}><span class="module-icon">▤</span><span class="module-copy"><b>Sales register</b><small>Invoices and transactions</small></span><span class="module-arrow">↗</span></button>
-      {/if}
-      <button class="module-card" onclick={() => go('customers')}><span class="module-icon">♙</span><span class="module-copy"><b>Customers</b><small>Customer directory</small></span><span class="module-arrow">↗</span></button>
-    </div>
-  </section>
-
-  <section class="module-section" aria-labelledby="sales-title">
-    <div class="section-heading"><div><h2 id="sales-title">Sales & customers</h2><p>Customer records, balances and lead management.</p></div></div>
-    <div class="module-grid">
-      <button class="module-card" onclick={() => go('customers')}><span class="module-icon">♙</span><span class="module-copy"><b>Customers</b><small>Customer directory</small></span><span class="module-arrow">↗</span></button>
-      {#if canViewCustomerLedger}<button class="module-card" onclick={() => go('customerLedger')}><span class="module-icon">▧</span><span class="module-copy"><b>Customer ledger</b><small>Receivables and account history</small></span><span class="module-arrow">↗</span></button>{/if}
-      {#if canViewCrm}<button class="module-card" onclick={() => go('crm')}><span class="module-icon">◎</span><span class="module-copy"><b>CRM & leads</b><small>Enquiries and follow-ups</small></span><span class="module-arrow">↗</span></button>{/if}
-    </div>
-  </section>
-
-  <section class="module-section" aria-labelledby="inventory-title">
-    <div class="section-heading"><div><h2 id="inventory-title">Inventory & supply</h2><p>Stock, products, purchasing and supplier accounts.</p></div></div>
-    <div class="module-grid">
-      {#if canViewInventory}<button class="module-card" onclick={() => go('inventory')}><span class="module-icon">◇</span><span class="module-copy"><b>Inventory</b><small>Stock levels and batches</small></span><span class="module-arrow">↗</span></button>{/if}
-      <button class="module-card" onclick={() => go('products')}><span class="module-icon">▦</span><span class="module-copy"><b>Product master</b><small>Products and pricing</small></span><span class="module-arrow">↗</span></button>
-      {#if canViewPurchases}<button class="module-card" onclick={() => go('purchases')}><span class="module-icon">🛒</span><span class="module-copy"><b>Purchases</b><small>Purchase invoices and orders</small></span><span class="module-arrow">↗</span></button>
-      <button class="module-card" onclick={() => go('supplierLedger')}><span class="module-icon">₹</span><span class="module-copy"><b>Supplier ledger</b><small>Payables and supplier history</small></span><span class="module-arrow">↗</span></button>{/if}
-    </div>
-  </section>
-
-  <section class="module-section" aria-labelledby="operations-title">
-    <div class="section-heading"><div><h2 id="operations-title">Operations & finance</h2><p>Dispatch, reporting, people and financial controls.</p></div></div>
-    <div class="module-grid">
-      {#if canViewDispatch}<button class="module-card" onclick={() => go('fulfilment')}><span class="module-icon">⇢</span><span class="module-copy"><b>Dispatch</b><small>Orders and shipment tracking</small></span><span class="module-arrow">↗</span></button>{/if}
-      {#if canViewReports}<button class="module-card" onclick={() => go('reports')}><span class="module-icon">▥</span><span class="module-copy"><b>Reports</b><small>Business performance</small></span><span class="module-arrow">↗</span></button>{/if}
-      {#if canViewHr}<button class="module-card" onclick={() => go('hr')}><span class="module-icon">◷</span><span class="module-copy"><b>HR & attendance</b><small>Staff and attendance</small></span><span class="module-arrow">↗</span></button>{/if}
-      {#if canViewBooks}<button class="module-card" onclick={() => go('books')}><span class="module-icon">▣</span><span class="module-copy"><b>Books</b><small>Cash and accounting</small></span><span class="module-arrow">↗</span></button>
-      <button class="module-card" onclick={() => go('expenses')}><span class="module-icon">↗</span><span class="module-copy"><b>Expenses</b><small>Business expense records</small></span><span class="module-arrow">↗</span></button>{/if}
-    </div>
-  </section>
-
-  <p class="dashboard-footer-note">Your access determines which modules are shown. Select a module to open its workspace.</p>
+<div class="command-centre">
+ <header class="command-header">
+  <div class="command-brand"><span class="brand-tile">W</span><div><strong>WELLWITH OS</strong><small>{date} · {roleLabel||'Workspace'}</small></div></div>
+  <div class="header-actions"><span class="network-pill" class:offline={!online}><i></i>{online?'Online':'Offline'}</span><button class="profile-tile" aria-label="Account and all modules" onclick={()=>go('menu')}>{currentName?currentName.charAt(0).toUpperCase():'W'}</button></div>
+ </header>
+ <div class="welcome-line"><div><p>COMMAND CENTRE</p><h1>{currentName?'Hello, '+currentName.split(' ')[0]:'Your workspace'}</h1></div><button class="refresh-button" disabled={refreshing} onclick={loadSummary} aria-label="Refresh dashboard">↻</button></div>
+ <section aria-label="Quick actions" class="action-strip">
+  {#each quick as action}<button class:featured={action.action==='pos'} onclick={()=>go(action.action)}><span aria-hidden="true">{action.icon}</span><b>{action.label}</b></button>{/each}
+  {#if quick.length<4}<button onclick={()=>go('menu')}><span aria-hidden="true">☷</span><b>All modules</b></button>{/if}
+ </section>
+ {#if overview.length||refreshing}
+ <section class="overview-section" aria-label="Today overview">
+  <div class="command-section-head"><h2>At a glance</h2><span>{refreshing?'Updating…':loadedAt?'Updated '+loadedAt:''}</span></div>
+  {#if refreshing}<div class="metric-grid"><div class="metric-card skeleton" aria-label="Loading metrics"></div><div class="metric-card skeleton"></div></div>{:else}<div class="metric-grid">{#each overview as metric}<button class="metric-card" onclick={()=>go(metric.action)}><span class="metric-label">{metric.label}<i>{metric.icon}</i></span><strong>{metric.value}</strong><small>{metric.note}</small></button>{/each}</div>{/if}
+ </section>{/if}
+ {#if attention.length||visibleCards.some(c=>c.action==='whatsappInbox'||c.action==='books')}
+ <section class="attention-section" aria-label="Needs attention">
+  <div class="command-section-head"><h2>Needs attention</h2><span>{attention.length?attention.length+' work areas':'Check work queues'}</span></div>
+  <div class="attention-list">{#each visibleCards.filter(c=>attention.includes(c)||['whatsappInbox','books'].includes(c.action)) as item}<button onclick={()=>go(item.action)}><span class="attention-icon">{item.icon}</span><span class="attention-copy"><b>{item.label}</b><small>{item.note}</small></span><strong>{item.value}</strong><span class="chevron" aria-hidden="true">›</span></button>{/each}</div>
+ </section>{/if}
+ {#if canViewPos}<section class="cashier-compact" aria-label="Cashier shift management"><CashierShiftPanel /></section>{/if}
+ <section class="modules-section" aria-label="All modules"><div class="command-section-head"><h2>Workspaces</h2><button class="text-link" onclick={()=>go('menu')}>All modules ›</button></div>
+  {#each groups as group}<details class="module-group"><summary>{group.title}<span>{group.items.length} <i>⌄</i></span></summary><div class="module-links">{#each group.items as item}<button onclick={()=>go(item.action)}><span>{item.icon}</span>{item.label}<i>›</i></button>{/each}</div></details>{/each}
+ </section>
+ <p class="command-footnote">Network status reflects device connectivity. Dashboard figures are read-only, bounded summaries; open the relevant workspace for full records.</p>
 </div>
-
 <style>
-  .workspace-dashboard{width:100%;max-width:1120px;min-height:calc(100dvh - 110px);margin:0 auto;padding:22px 24px 36px;color:var(--text,#26372c)}
-  .dashboard-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:0 0 24px;padding:0 0 18px;border-bottom:1px solid var(--line,#e4eae4)}
-  .eyebrow{font-size:10px;letter-spacing:.14em;font-weight:850;color:#6d8874}
-  .dashboard-heading h1{margin:5px 0 4px;font-size:26px;line-height:1.15;font-weight:780;letter-spacing:-.035em}
-  .dashboard-heading p,.section-heading p{margin:0;color:var(--muted,#7c8a80);font-size:12px}
-  .all-modules-button{display:inline-flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--line,#dfe7df);border-radius:11px;background:var(--surface,#fff);color:var(--text,#314438);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
-  .all-modules-button:hover,.module-card:hover{border-color:#a9c0ad;background:#f7faf7;box-shadow:0 5px 16px rgba(33,68,45,.06);transform:translateY(-1px)}
-  .shift-section,.module-section{margin:0 0 24px;min-width:0}
-  .shift-section :global(*){box-sizing:border-box}
-  .shift-section :global(input),.shift-section :global(select),.shift-section :global(button){max-width:100%}
-  .section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px}
-  .section-heading h2{margin:0 0 3px;font-size:15px;line-height:1.25;font-weight:760;letter-spacing:-.015em}
-  .section-heading p{font-size:11px}
-  .module-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-  .quick-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .module-card{display:flex;align-items:center;gap:12px;min-width:0;min-height:76px;padding:14px;border:1px solid var(--line,#e2e9e1);border-radius:13px;background:var(--surface,#fff);color:var(--text,#314438);text-align:left;cursor:pointer;transition:background .16s ease,border-color .16s ease,box-shadow .16s ease,transform .16s ease}
-  .module-card-primary{border-color:#c8d9cb;background:#f3f8f3}.module-card-whatsapp{border-color:#cfe2d2;background:#f1f8f1}.module-card-whatsapp .module-icon{background:#dff0e1;color:#246b3c}
-  .module-icon{display:grid;place-items:center;flex:0 0 38px;width:38px;height:38px;border-radius:11px;background:#eaf2ea;color:#315d45;font-size:21px;font-weight:800}
-  .module-card-primary .module-icon{background:#315d45;color:white}
-  .module-copy{display:grid;gap:4px;min-width:0}
-  .module-copy b{font-size:12px;line-height:1.2;font-weight:760}
-  .module-copy small{font-size:10px;line-height:1.3;color:var(--muted,#829087)}
-  .module-arrow{margin-left:auto;color:#93a398;font-size:15px;flex:0 0 auto}
-  .dashboard-footer-note{margin:4px 0 0;padding-top:14px;border-top:1px solid var(--line,#e8ede8);color:var(--muted,#87948a);font-size:10px;text-align:center}
-  @media(min-width:1200px){.workspace-dashboard{padding-left:30px;padding-right:30px}.module-grid{gap:12px}.module-card{min-height:82px;padding:16px}}
-  @media(max-width:760px){.workspace-dashboard{padding:16px 14px 28px}.dashboard-heading{align-items:center;margin-bottom:20px}.dashboard-heading h1{font-size:23px}.module-grid,.quick-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.module-card{min-height:70px;padding:11px;gap:9px}.module-icon{flex-basis:34px;width:34px;height:34px;font-size:18px}.module-copy b{font-size:11px}.module-copy small{font-size:9px}}
-  @media(max-width:390px){.workspace-dashboard{padding-left:10px;padding-right:10px}.dashboard-heading{align-items:flex-start}.all-modules-button{padding:8px 10px;font-size:10px}.module-grid,.quick-grid{gap:7px}.module-card{padding:9px}.module-copy small{display:none}}
+ .command-centre{width:100%;max-width:1060px;box-sizing:border-box;margin:0 auto;padding:14px 18px 24px;color:#19352a;min-width:0}
+ .command-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:4px 0 15px;border-bottom:1px solid #dce8df}
+ .command-brand,.header-actions{display:flex;align-items:center;gap:10px;min-width:0}.command-brand>div{min-width:0}.command-brand strong{display:block;font-weight:850;font-size:15px;letter-spacing:.04em;white-space:nowrap}.command-brand small{display:block;font-size:10px;color:#65776c;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .brand-tile,.profile-tile{width:36px;height:36px;flex:0 0 36px;border-radius:12px;display:grid;place-items:center;font-weight:850;background:#244f3d;color:#fff;font-size:18px}.profile-tile{background:#e4eee7;color:#224b37;border:0;cursor:pointer}
+ .network-pill{display:flex;align-items:center;gap:5px;font-size:10px;font-weight:750;background:#e4f2e7;color:#256344;border-radius:999px;padding:6px 8px;white-space:nowrap}.network-pill i{width:7px;height:7px;border-radius:50%;background:#2f8a57}.network-pill.offline{background:#fff0e5;color:#984821}.offline i{background:#ad5e2b}
+ .welcome-line{display:flex;align-items:center;justify-content:space-between;margin:18px 0 13px;gap:14px}.welcome-line p{margin:0;font-size:9px;color:#698375;letter-spacing:.13em;font-weight:800}.welcome-line h1{font-size:26px!important;line-height:1.17;letter-spacing:-.045em;margin:3px 0 0!important;font-weight:850}.refresh-button{border:1px solid #dce8df;color:#23523b;background:white;border-radius:10px;min-width:38px;min-height:38px;font-size:22px;cursor:pointer}
+ .action-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:0 0 22px}.action-strip button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-width:0;min-height:76px;border:1px solid #dce8df;background:#fff;color:#2b4938;border-radius:13px;cursor:pointer;padding:8px 2px}.action-strip button.featured{background:#24543e;color:white;border-color:#24543e}.action-strip button span{font-size:23px;line-height:1.15;display:grid;place-items:center;background:#edf4ed;width:36px;height:34px;border-radius:10px}.action-strip button.featured span{background:#3b6a52}.action-strip b{font-size:11px;white-space:nowrap;text-overflow:ellipsis;max-width:100%;overflow:hidden}
+ .overview-section,.attention-section,.cashier-compact,.modules-section{margin:0 0 18px;min-width:0}.command-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px}.command-section-head h2{font-size:15px;margin:0;letter-spacing:-.025em;font-weight:800}.command-section-head>span{font-size:10px;color:#738477;text-align:right}
+ .metric-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}.metric-card{display:flex;flex-direction:column;gap:7px;text-align:left;min-width:0;min-height:95px;border:1px solid #dce8df;border-radius:13px;padding:12px;background:#fff;color:#1d3e2e;cursor:pointer;box-shadow:0 2px 8px #1a42270a}.metric-label{display:flex;align-items:center;justify-content:space-between;gap:4px;color:#64796a;font-size:11px;font-weight:650}.metric-label i{font-size:16px;font-style:normal;color:#397454}.metric-card strong{font-size:22px;font-weight:850;line-height:1.05;letter-spacing:-.04em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.metric-card small{font-size:9px;color:#718376;line-height:1.3}.metric-card.skeleton{background:linear-gradient(110deg,#eef3ee,#fff,#eef3ee)}
+ .attention-list,.module-group{background:white;border:1px solid #dce8df;border-radius:12px;overflow:hidden}.attention-list button{border:0;border-bottom:1px solid #edf1ed;background:none;width:100%;display:flex;align-items:center;gap:9px;padding:10px;text-align:left;color:#23402f;cursor:pointer;min-height:48px}.attention-list button:last-child{border-bottom:0}.attention-icon{background:#edf4ed;border-radius:9px;display:grid;place-items:center;width:30px;height:30px;font-size:17px;color:#397454;flex:0 0 auto}.attention-copy{flex:1;min-width:0;display:grid;gap:2px}.attention-copy b{font-size:12px}.attention-copy small{font-size:10px;color:#718376}.attention-list strong{font-size:17px;white-space:nowrap}.chevron{color:#87998a;font-size:18px}
+ .cashier-compact :global(.shift-panel){margin:0;box-shadow:none;border-radius:12px;border:1px solid #dce8df}
+ .module-group{margin-bottom:6px}.module-group summary{list-style:none;display:flex;justify-content:space-between;align-items:center;gap:9px;padding:12px;font-weight:750;font-size:12px;cursor:pointer;min-height:42px;box-sizing:border-box}.module-group summary::-webkit-details-marker{display:none}.module-group summary span{color:#718376;font-size:11px;font-weight:600}.module-group summary i{font-style:normal;padding-left:8px}.module-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid #edf1ed;padding:5px 8px;gap:4px}.module-links button{display:flex;align-items:center;gap:7px;border:0;background:#f5f8f4;border-radius:8px;padding:9px;text-align:left;font-size:11px;font-weight:700;color:#294b39;min-height:42px;cursor:pointer}.module-links button span{color:#397454;font-size:16px}.module-links button i{margin-left:auto;font-size:15px;font-style:normal;color:#789383}.text-link{background:none;border:0;color:#316746;font-size:11px;font-weight:750;padding:4px;cursor:pointer}.command-footnote{font-size:9px;color:#78877a;line-height:1.5;margin:0 0 12px}
+ button:focus-visible,summary:focus-visible{outline:2px solid #4c8862;outline-offset:2px}button:disabled{opacity:.6;cursor:wait}
+ @media(max-width:760px){.command-centre{padding:5px 6px 24px}.command-header{padding:2px 0 10px}.welcome-line{margin:12px 0 10px}.welcome-line h1{font-size:22px!important}.action-strip{margin-bottom:16px;gap:6px}.action-strip button{min-height:65px;gap:4px;padding:6px 1px}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.metric-card{min-height:80px;padding:10px;gap:5px}.metric-card strong{font-size:19px}.command-section-head h2{font-size:14px}.overview-section,.attention-section,.cashier-compact,.modules-section{margin-bottom:14px}.command-brand strong{font-size:13px}.command-brand small{font-size:9px}.brand-tile,.profile-tile{width:32px;height:32px;flex-basis:32px}.header-actions,.command-brand{gap:7px}}
+ @media(max-width:350px){.action-strip b{font-size:9px}.metric-card strong{font-size:17px}.network-pill{font-size:9px;padding:4px 6px}}
 </style>

@@ -58,7 +58,7 @@
   import { getMessaging, isSupported, onMessage } from 'firebase/messaging';
   import { canAccessModule, getRoleLabel, type AppRole, type ModuleKey } from '../permissions/rbac';
 
-  type HomeAction = 'menu' | 'dashboard' | 'whatsapp' | 'whatsappInbox' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses';
+  type HomeAction = 'menu' | 'dashboard' | 'whatsapp' | 'whatsappInbox' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses' | 'appOrders' | 'settings';
   type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string; exhibitionId?:string; exhibitionName?:string };
   let active: ModuleKey = $state('dashboard');
   let posPrefill: CrmBillPrefill | null = $state(null);
@@ -410,6 +410,7 @@
       <div class="mobile-drawer-account">
         <div class="avatar">{currentName ? currentName.slice(0, 1).toUpperCase() : 'W'}</div>
         <div><strong>{currentName || 'Team member'}</strong><span>{currentRole ? getRoleLabel(currentRole) : ''}</span></div>
+        <button class="sign-out-button" onclick={handleSignOut}>Sign out</button>
       </div>
     </aside>
   {/if}
@@ -447,7 +448,7 @@
   </aside>
 
   <main class="main-area">
-    <header class="topbar" class:home-mode={active === 'dashboard' && !showLegacyDashboard}>
+    <header class="topbar" class:home-mode={active === 'dashboard' && sessionState === 'ready'}>
       {#if dashboardReturn && active !== 'dashboard'}
         <button class="mobile-menu-button module-back-button" aria-label="Back to dashboard" onclick={returnToCompactDashboard}>←</button>
       {:else}
@@ -511,6 +512,15 @@
         </div>
       {:else if active === 'dashboard'}
         <ActiveComponent
+          currentName={currentName}
+          roleLabel={getRoleLabel(currentRole)}
+          canViewPos={canAccessModule(currentRole, 'pos')}
+          canViewCustomers={canAccessModule(currentRole, 'customers')}
+          canViewProducts={canAccessModule(currentRole, 'products')}
+          canViewSupplierLedger={canAccessModule(currentRole, 'supplierLedger')}
+          canViewExpenses={canAccessModule(currentRole, 'expenses')}
+          canViewAppOrders={canAccessModule(currentRole, 'appOrders')}
+          canViewSettings={canAccessModule(currentRole, 'settings')}
           canViewSales={canAccessModule(currentRole, 'sales')}
           canViewCrm={canAccessModule(currentRole, 'crm')}
           canViewInventory={canAccessModule(currentRole, 'inventory')}
@@ -518,7 +528,7 @@
           canViewCustomerLedger={canAccessModule(currentRole, 'customerLedger')}
           canViewReports={canAccessModule(currentRole, 'reports')}
           canViewDispatch={currentRole !== 'telecaller' && canAccessModule(currentRole, 'fulfilment')}
-          canViewPurchases={canAccessModule(currentRole, 'purchases') || canAccessModule(currentRole, 'supplierLedger')}
+          canViewPurchases={canAccessModule(currentRole, 'purchases')}
           canViewHr={canAccessModule(currentRole, 'hr')}
           canViewBooks={canAccessModule(currentRole, 'books')}
           canViewWhatsApp={canAccessModule(currentRole, 'whatsappInbox')}
@@ -527,7 +537,7 @@
             if (key === 'menu') openMobileMenu();
             else if (key === 'dashboard') { showLegacyDashboard = true; active = 'dashboard'; }
             else if (key === 'whatsappInbox') selectModule('whatsappInbox');
-            else if (key === 'pos' || key === 'sales' || key === 'customers' || key === 'crm' || key === 'inventory' || key === 'products' || key === 'customerLedger' || key === 'reports' || key === 'fulfilment' || key === 'purchases' || key === 'supplierLedger' || key === 'hr' || key === 'books' || key === 'expenses') { selectModule(key); dashboardReturn = true; }
+            else if (key === 'pos' || key === 'sales' || key === 'customers' || key === 'crm' || key === 'inventory' || key === 'products' || key === 'customerLedger' || key === 'reports' || key === 'fulfilment' || key === 'purchases' || key === 'supplierLedger' || key === 'hr' || key === 'books' || key === 'expenses' || key === 'appOrders' || key === 'settings') { if (canAccessModule(currentRole, key)) { selectModule(key); dashboardReturn = true; } }
           }}
         />
       {:else if active === 'pos'}
@@ -547,7 +557,15 @@
       {/if}
     </section>
   </main>
-  {#if sessionState === 'ready' && currentRole && active !== 'dashboard' && !dashboardReturn}
+  {#if sessionState === 'ready' && currentRole && active === 'dashboard'}
+    <nav class="mobile-bottom-nav" aria-label="Command centre navigation" style:grid-template-columns={'repeat('+(2+Number(canAccessModule(currentRole,'sales'))+Number(canAccessModule(currentRole,'whatsappInbox'))+Number(canAccessModule(currentRole,'inventory')))+', minmax(0, 1fr))'}>
+      <button class="active" aria-current="page" onclick={openHome}><span class="bottom-nav-icon">⌂</span><span>Home</span></button>
+      {#if canAccessModule(currentRole,'sales')}<button onclick={()=>selectModule('sales')}><span class="bottom-nav-icon">▤</span><span>Sales</span></button>{/if}
+      {#if canAccessModule(currentRole,'whatsappInbox')}<button onclick={()=>selectModule('whatsappInbox')}><span class="bottom-nav-icon">◉</span><span>WhatsApp</span></button>{/if}
+      {#if canAccessModule(currentRole,'inventory')}<button onclick={()=>selectModule('inventory')}><span class="bottom-nav-icon">◇</span><span>Inventory</span></button>{/if}
+      <button onclick={openMobileMenu}><span class="bottom-nav-icon">☰</span><span>More</span></button>
+    </nav>
+  {:else if sessionState === 'ready' && currentRole && active !== 'dashboard' && !dashboardReturn}
     <nav class="mobile-bottom-nav" aria-label="Primary mobile navigation">
       <button onclick={openHome}>
         <span class="bottom-nav-icon">⌂</span><span>Home</span>
@@ -564,3 +582,4 @@
     </nav>
   {/if}
 </div>
+

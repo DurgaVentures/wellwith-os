@@ -22,3 +22,11 @@
 .settings-module .invoice-sequence-card button{justify-self:end}
 .settings-module .invoice-sequence-card .message{margin:0}
 @media(max-width:600px){.settings-module .invoice-sequence-grid{grid-template-columns:1fr}}
+
+/* Command-centre settings navigation: compact, grouped, read/write behavior unchanged. */
+.settings-module .settings-group-label{font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#6e8876;font-size:9px;margin:6px 3px 0}
+.settings-module .settings-nav button{padding:9px 10px;gap:2px 8px;min-height:50px}.settings-module .settings-nav button>span{font-size:16px;color:#376d4d}.settings-module .settings-nav button b{font-size:12px}.settings-module .settings-nav button small{font-size:10px}.settings-module .settings-mobile-select{display:none}
+@media(max-width:850px){.settings-module .settings-nav{display:none!important}.settings-module .settings-mobile-select{display:grid;gap:5px;padding:8px 10px;border:1px solid #dce8df;border-radius:10px;background:#fff}.settings-module .settings-mobile-select label{font-size:10px;font-weight:800;color:#59715f}.settings-module .settings-mobile-select select{width:100%;min-height:44px;padding:8px 10px;border:1px solid #dce8df;border-radius:8px;background:#fff;color:#244b34;font-weight:700}.settings-module .settings-layout{gap:9px}.settings-module .settings-panel{min-height:0}.settings-module .section-head{margin-bottom:13px}.settings-module .form-grid{gap:11px}}
+@media(max-width:600px){.settings-module .page-heading{gap:7px;margin-bottom:9px}.settings-module .head-actions{gap:6px;display:flex;align-items:center}.settings-module .saved-label{width:auto;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.settings-module .head-actions .primary,.settings-module .head-actions .secondary{padding:8px 9px;min-height:36px}.settings-module .page-heading h1{font-size:22px!important;margin:2px 0}.settings-module .page-heading .muted{font-size:11px;margin:2px 0}}
+
+@media(max-width:600px){.settings-module .page-heading>div{flex:none;width:100%}.settings-module .head-actions{justify-content:space-between}.settings-module .page-heading{padding:0}}
