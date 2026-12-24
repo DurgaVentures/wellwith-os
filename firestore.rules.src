@@ -1066,58 +1066,6 @@ service cloud.firestore {
           && request.resource.data.invoiceNo is string;
       }
 
-      function validCustomerReceiptUpdate() {
-        let oldPaid = resource.data.get('paidAmount', 0);
-        let nextPaid = request.resource.data.paidAmount;
-        let total = resource.data.total;
-        let creditNotes = resource.data.get('creditNoteAmount', 0);
-        let expectedDue = total - creditNotes - nextPaid;
-        let receiptId = request.resource.data.get('lastReceiptId', '');
-        let receiptPath = /databases/$(database)/documents/customerReceipts/$(receiptId is string && receiptId.size() > 0 ? receiptId : '__missing__');
-        let receipt = getAfter(receiptPath).data;
-
-        let changed = getChangedKeys();
-        return changed
-          .hasOnly([
-            'paidAmount',
-            'balanceDue',
-            'netBalanceDue',
-            'paymentStatus',
-            'lastReceiptId',
-            'updatedAt',
-            'updatedBy'
-          ])
-
-          && total is number
-          && nextPaid is number
-          && nextPaid > oldPaid
-          && nextPaid <= total - creditNotes
-
-          && request.resource.data.balanceDue is number
-          && request.resource.data.balanceDue >= 0
-
-          && closeTo(
-            request.resource.data.balanceDue,
-            expectedDue
-          )
-
-          && closeTo(
-            request.resource.data.netBalanceDue,
-            expectedDue
-          )
-
-          && request.resource.data.paymentStatus
-            in ['partial', 'paid']
-
-          && request.resource.data.lastReceiptId is string
-          && isUpdatedByCaller()
-
-          && receiptId is string
-          && receipt.saleId == saleId
-          && receipt.customerId == resource.data.customerId
-          && receipt.createdBy == request.auth.uid
-          && closeTo(receipt.amount, nextPaid - oldPaid);
-      }
 
       function validInvoiceEdit() {
 
@@ -1366,7 +1314,7 @@ service cloud.firestore {
       allow update: if validPostSaleTaskUpdate()
         || validInvoiceEdit()
         || (isFinanceLeadership()
-          && (validCustomerReceiptUpdate() || validSalesReturnUpdate()));
+          && validSalesReturnUpdate());
 
       allow delete: if isSuperAdmin()
         && resource.data.status == 'completed'
@@ -1432,31 +1380,6 @@ service cloud.firestore {
 
       
 
-      allow create: if isFinanceLeadership()
-
-        && request.resource.data.amount is number
-        && request.resource.data.amount > 0
-        && request.resource.data.saleId is string
-        && request.resource.data.customerId is string
-        && isCreatedByCaller()
-
-        && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        ).data.lastReceiptId == receiptId
-
-        && getAfter(
-          /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-        ).data.customerId == request.resource.data.customerId
-
-        && closeTo(
-          request.resource.data.amount,
-          getAfter(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-          ).data.paidAmount
-          - get(
-            /databases/$(database)/documents/sales/$(request.resource.data.saleId)
-          ).data.get('paidAmount', 0)
-        );
 
     }
 
@@ -1683,7 +1606,7 @@ service cloud.firestore {
     // ==========================================
 
     match /suppliers/{supplierId} {
-      allow read, create, update: if isInventoryAccountsLeadership();
+      allow read: if isInventoryAccountsLeadership();
 
     }
 
@@ -1901,34 +1824,11 @@ service cloud.firestore {
           && audit.data.reason == request.resource.data.lastEditReason;
       }
 
-      function supplierPaymentAfter(paymentId) {
-        return getAfter(/databases/$(database)/documents/supplierPayments/$(paymentId)).data;
-      }
 
       function supplierDebitNoteAfter(debitNoteId) {
         return getAfter(/databases/$(database)/documents/supplierDebitNotes/$(debitNoteId)).data;
       }
 
-      function validSupplierPaymentUpdate() {
-        let payment = supplierPaymentAfter(request.resource.data.lastPaymentId);
-        return getChangedKeys().hasOnly([
-            'paidAmount', 'balanceDue', 'netBalanceDue', 'paymentStatus',
-            'lastPaymentId', 'updatedAt', 'updatedBy'
-          ])
-          && request.resource.data.paidAmount is number
-          && request.resource.data.paidAmount > resource.data.paidAmount
-          && request.resource.data.paidAmount <= resource.data.totalAmount
-          && request.resource.data.balanceDue is number
-          && closeTo(request.resource.data.balanceDue, resource.data.totalAmount - request.resource.data.paidAmount)
-          && closeTo(request.resource.data.netBalanceDue, request.resource.data.balanceDue - resource.data.get('purchaseReturnAmount', 0))
-          && request.resource.data.paymentStatus in ['partial', 'paid']
-          && request.resource.data.lastPaymentId is string
-          && isUpdatedByCaller()
-          && existsAfter(/databases/$(database)/documents/supplierPayments/$(request.resource.data.lastPaymentId))
-          && payment.purchaseInvoiceId == purchaseId
-          && payment.supplierId == resource.data.supplierId
-          && closeTo(payment.amount, request.resource.data.paidAmount - resource.data.paidAmount);
-      }
 
       function validSupplierDebitNoteUpdate() {
         let debitNote = supplierDebitNoteAfter(request.resource.data.lastDebitNoteId);
@@ -1953,7 +1853,6 @@ service cloud.firestore {
 
       allow update: if isInventoryAccountsLeadership()
         && (validPurchaseInvoiceMetadataEdit()
-          || validSupplierPaymentUpdate()
           || validSupplierDebitNoteUpdate());
 
     }
@@ -1970,21 +1869,7 @@ service cloud.firestore {
 
       allow read: if isFinanceLeadership();
 
-      function validSupplierPaymentCreate(paymentId) {
-        let invoiceAfter = afterDocPurchaseInvoices(request.resource.data.purchaseInvoiceId);
-        let invoiceBefore = get(/databases/$(database)/documents/purchaseInvoices/$(request.resource.data.purchaseInvoiceId)).data;
-        return isOwnerAccountsLeadership()
-          && request.resource.data.amount is number
-          && request.resource.data.amount > 0
-          && request.resource.data.purchaseInvoiceId is string
-          && request.resource.data.supplierId is string
-          && isCreatedByCaller()
-          && invoiceAfter.lastPaymentId == paymentId
-          && invoiceAfter.supplierId == request.resource.data.supplierId
-          && closeTo(request.resource.data.amount, invoiceAfter.paidAmount - invoiceBefore.paidAmount);
-      }
 
-      allow create: if validSupplierPaymentCreate(paymentId);
 
     }
 
@@ -3114,15 +2999,6 @@ service cloud.firestore {
     match /attendanceSettings/{settingId} {
       allow get: if signedIn() && (settingId == 'store' || isOwnerOrHr());
       allow list: if isOwnerOrHr();
-      allow create, update: if isOwnerOrHr()
-        && settingId == 'store'
-        && request.resource.data.latitude is number
-        && request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90
-        && request.resource.data.longitude is number
-        && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180
-        && request.resource.data.radiusMeters is number
-        && request.resource.data.radiusMeters >= 25 && request.resource.data.radiusMeters <= 2000
-        && isUpdatedByCaller();
 
     }
 

@@ -281,3 +281,17 @@ Main `61a052335d03` at the checkpoint. The following specifically approved, stag
 Original audited 34 source files: **12 callable-only (35.3%), 10 mixed (29.4%), 12 direct-only (35.3%)**. Supplier Master and Supplier Ledger advance from direct-only to callable-only; HR stays mixed. Current rules source remains 125,992 bytes, with no new rules release in these scopes. This source-file metric is not overall project completion.
 
 Customer Ledger #376, Purchase Order lifecycle #329, Warehouse Master #378, and paired RTO/Sales Returns #379 passed their respective fresh draft checks and synthetic mobile tests. Draft test success is not production deployment. Paired RTO/sales returns must be coordinated with narrowly reviewed direct write retirement to prevent legacy clients bypassing reciprocal stock allocation guards. Purchase orders, warehouse status and paired returns retain separate stock/financial release approvals. Customer Ledger #376 was approved on December 24 at 18:10 IST for already-received money recording only and caller-scoped read-only recovery; production rollout still in progress at the time of this entry. No payment initiation, refunds, history changes, rule releases, or live test records authorized.
+
+
+## December 24 19:10 IST — verified checkpoint
+
+Main `dc07264590b6`. Two further scoped migrations have completed backend and UI deployment since the prior checkpoint.
+
+| Scope | Backend | UI | Verified production evidence |
+|---|---|---|---|
+| Customer Ledger receipts and scoped confirmation lookup | #376 `df968033f134` | #380 `76a19b345662` | Functions job 159445848640 successful creates of both callables; UI Hosting 51589879871 and Pages 51589879869 successful |
+| Purchase Orders lifecycle | #329 `9587332f0910` | #383 `dc07264590b6` | Functions job 159466128361 successful creates of all four callables; UI Hosting 51595507151 and Pages 51595506900 successful |
+
+Original audited 34 source files: **14 callable-only (41.2%), 10 mixed (29.4%), 10 direct-only (29.4%)**. Customer Ledger and Purchase Orders advance to callable-only. This is a source-file classification, not total project completion. Production tests used no actual customer payments, stock or invoices.
+
+#382 narrow rule retirement specifically approved at 19:17 IST; the release is still pending at the time of this entry. It retires only obsolete store GPS, supplier master and customer/supplier receipt browser writes and linked payment-update permissions, preserving all reads and shared purchase-invoice creation, invoice edit, credit/debit and stock workflows. The proposed generated artifact is 121,646 bytes, down 4,346 from 125,992; compiled size and live release must be verified separately. The rules change does not increase the callable-only count. Warehouse and paired returns remain held for separate review.
