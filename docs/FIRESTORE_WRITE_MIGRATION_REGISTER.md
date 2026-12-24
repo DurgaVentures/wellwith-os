@@ -266,3 +266,18 @@ Original 34-file source register: **10 callable-only (29.4%), 10 mixed (29.4%), 
 Generated Firestore rules source after #365: **125,992 bytes**, vs 127,243 bytes before. This is not compiled rules size. The #365 release removed only the approved obsolete direct write permissions; preserve all unrelated permissions.
 
 #318 Supplier Master revised draft: exact head `86171add6a21`, five PR checks successful, isolated emulator and mobile synthetic tests passed. Reviewed prior-form compare-and-set, deterministic caller-bound receipts, legacy-format duplicate detection, exact retry, active authorized role checks. Supplier contact/identity and signed opening balances are within the proposed scope; payments, purchases, ledger history, rules and production backfill remain excluded. No backend or UI release until specific approval and fresh integration checks. Other sensitive drafts remain held. Keep the original source-file denominator stable and verify actual deployment before marking any additional source fully migrated.
+
+
+## December 24 17:30 IST — verified checkpoint
+
+Main `61a052335d03` at the checkpoint. The following specifically approved, staged backend and UI migrations are verified against production workflow results. No production staff, financial or stock records were changed to test these releases.
+
+| Scope | Backend | UI cutover | Verified production evidence |
+|---|---|---|---|
+| Supplier Master | #318 `saveSupplierRecord`, main `51fb3a802855` | #373 `5fd10b464862` | Functions job 159387979924 successful create; both UI hosting deployments successful |
+| HR store GPS settings | #328 `manageHrRecords`, main `a12802539f0b` | #375 `39f024e5c0a4` | Functions retry job 159408481947 successful update; UI Hosting 51578274280, Pages 51578274277 |
+| Supplier Ledger | #374 `recordSupplierInvoice` and `recordSupplierPayment`, main `70f2bebe2db3` | #377 `61a052335d03` | Functions job 159415584689 successful creates; UI Hosting 51579995936, Pages 51579995942 |
+
+Original audited 34 source files: **12 callable-only (35.3%), 10 mixed (29.4%), 12 direct-only (35.3%)**. Supplier Master and Supplier Ledger advance from direct-only to callable-only; HR stays mixed. Current rules source remains 125,992 bytes, with no new rules release in these scopes. This source-file metric is not overall project completion.
+
+Customer Ledger #376, Purchase Order lifecycle #329, Warehouse Master #378, and paired RTO/Sales Returns #379 passed their respective fresh draft checks and synthetic mobile tests. Draft test success is not production deployment. Paired RTO/sales returns must be coordinated with narrowly reviewed direct write retirement to prevent legacy clients bypassing reciprocal stock allocation guards. Purchase orders, warehouse status and paired returns retain separate stock/financial release approvals. Customer Ledger #376 was approved on December 24 at 18:10 IST for already-received money recording only and caller-scoped read-only recovery; production rollout still in progress at the time of this entry. No payment initiation, refunds, history changes, rule releases, or live test records authorized.
