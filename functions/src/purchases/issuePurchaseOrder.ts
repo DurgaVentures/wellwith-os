@@ -9,7 +9,7 @@ type IssueRequest = {
   revisionCount: number;
   updatedSeconds: number;
   updatedNanos: number;
-  requestId?: string;
+  requestId: string;
 };
 
 const writers = new Set(['super_admin', 'owner', 'manager', 'inventory_manager']);
@@ -19,7 +19,7 @@ const hasText = (value: unknown) => typeof value === 'string' && value.trim().le
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 
 function parse(data: IssueRequest): IssueRequest {
-  if (!data || Object.keys(data).sort().join(',') !== (data.requestId===undefined?'orderId,poNo,revisionCount,updatedNanos,updatedSeconds':'orderId,poNo,requestId,revisionCount,updatedNanos,updatedSeconds') || (data.requestId!==undefined&&(typeof data.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(data.requestId))) || !validId(data.orderId) ||
+  if (!data || Object.keys(data).sort().join(',') !== 'orderId,poNo,requestId,revisionCount,updatedNanos,updatedSeconds' || (typeof data.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(data.requestId)) || !validId(data.orderId) ||
       typeof data.poNo !== 'string' || !/^PO-[0-9]{8}$/.test(data.poNo) ||
       !count(data.revisionCount) || !count(data.updatedSeconds) ||
       !count(data.updatedNanos) || data.updatedNanos >= 1e9) {
@@ -72,14 +72,14 @@ export const issuePurchaseOrder = onCall<IssueRequest>({
   const order = orders.doc(input.orderId);
   // The immutable issue snapshot also reserves this reference for future calls.
   const issue = db.collection('purchaseOrderIssues').doc(input.poNo);
-  const retryRef = input.requestId ? db.collection('purchaseOrderIssueRequests').doc(createHash('sha256').update(uid+':'+input.requestId.toLowerCase()).digest('hex')) : null;
+  const retryRef = db.collection('purchaseOrderIssueRequests').doc(createHash('sha256').update(uid+':'+input.requestId.toLowerCase()).digest('hex'));
   const digest=createHash('sha256').update(JSON.stringify({orderId:input.orderId,poNo:input.poNo,revisionCount:input.revisionCount,updatedSeconds:input.updatedSeconds,updatedNanos:input.updatedNanos})).digest('hex');
   return db.runTransaction(async tx => {
     const staff = (await tx.get(db.collection('users').doc(uid))).data();
     if (staff?.status !== 'active' || !writers.has(staff.role)) {
       throw new HttpsError('permission-denied', 'Your role cannot issue purchase orders.');
     }
-    if(retryRef){const prior=await tx.get(retryRef);if(prior.exists){if(prior.get('uid')!==uid||prior.get('digest')!==digest)throw new HttpsError('already-exists','Issue request already used.');return {orderId:order.id,poNo:input.poNo,status:'issued',replayed:true};}}
+    const prior=await tx.get(retryRef);if(prior.exists){if(prior.get('uid')!==uid||prior.get('digest')!==digest)throw new HttpsError('already-exists','Issue request already used.');return {orderId:order.id,poNo:input.poNo,status:'issued',replayed:true};}
     const po = (await tx.get(order)).data();
     if (!po) throw new HttpsError('not-found', 'Purchase order not found.');
     validateDraft(po, input);
@@ -101,7 +101,7 @@ export const issuePurchaseOrder = onCall<IssueRequest>({
     const stamp = FieldValue.serverTimestamp();
     tx.create(issue, { purchaseOrderId: order.id, draft: po, issuedBy: uid, issuedAt: stamp });
     tx.update(order, { status: 'issued', issuedBy: uid, issuedAt: stamp, updatedAt: stamp });
-    if(retryRef)tx.create(retryRef,{uid,digest,orderId:order.id,poNo:input.poNo,createdAt:stamp});
+    tx.create(retryRef,{uid,digest,orderId:order.id,poNo:input.poNo,createdAt:stamp});
     return { orderId: order.id, poNo: input.poNo, status: 'issued', replayed:false };
   });
 });
