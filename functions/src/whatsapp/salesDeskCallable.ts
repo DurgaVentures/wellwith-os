@@ -31,7 +31,7 @@ function safeError(e:unknown):HttpsError {
  * Only current active staff and their existing CRM scope; no payments/sends.
  */
 export const manageWhatsAppSalesDesk=onCall({
- region:'asia-south1',cors:callableCors,
+ region:'asia-south1',cors:callableCors,serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',
 },async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
  const d=request.data;
