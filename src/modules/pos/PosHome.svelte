@@ -260,7 +260,7 @@
   }
 
   async function queueCurrentOrder() {
-    if (offlineQueueSaving || !auth?.currentUser || !authorized) return;
+    if (offlineQueueSaving || !auth?.currentUser || !authorized || heldPending()) return;
     if (hasPendingStoreCash()) { offlineQueueError = 'Reconcile the previous POS receipt before saving another order to the queue.'; return; }
     if (editingExistingInvoice || appliedCrmLeadId) {
       offlineQueueError = 'Invoice corrections and CRM-attributed bills must be completed online.';
@@ -357,7 +357,7 @@
 
   async function syncQueuedOfflineOrders() {
     const syncingUid = auth?.currentUser?.uid;
-    if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice || hasPendingStoreCash()) return;
+    if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice || hasPendingStoreCash() || heldPending()) return;
     offlineSyncRunnerActive = true;
     try {
       const queue = await getOfflineOrderQueue();
@@ -715,6 +715,7 @@
   }
 
   async function saveExistingInvoiceEdit() {
+    if(heldPending()){error='Confirm the saved held-bill request first.';return;}
     if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before editing another invoice.'; return; }
     const sale = invoiceEditSale;
     const firestore = db;
@@ -1518,21 +1519,51 @@ authorized = true;
       heldBills = snap.docs.map(d => ({ id: d.id, ...d.data() } as HeldBill)).sort((a,b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to load held bills.'; }
   }
-  async function holdCurrentBill() {
-    if (!db || !auth?.currentUser || !authorized || !cart.length || editingExistingInvoice || holdingBill) return;
-    if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before holding this bill.'; return; }
-    holdingBill = true; error = ''; notice = '';
-    try {
-      const user = auth.currentUser;
-      const profile = await getDoc(doc(db, 'users', user.uid));
-      const name = String(profile.data()?.displayName ?? profile.data()?.name ?? profile.data()?.employeeName ?? user.displayName ?? 'POS staff');
-      await addDoc(collection(db, 'posHeldBills'), { status: 'held', channel, customerName: customerName.trim(), customerMobile: customerMobile.trim(), customerId: selectedCustomerId || '', walkInSale, shippingAddress, shippingCity, shippingState, shippingPincode, shippingPostOffice, cart: cart.map(row => ({ productId: row.product.id, qty: row.qty, masterPrice: row.masterPrice, unitPrice: row.unitPrice, isFree: row.isFree === true, saleUnit: row.saleUnit })), createdBy: user.uid, createdByName: name, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: user.uid });
-      cart = []; customerName = ''; customerMobile = ''; customerAlternateMobile = ''; customerSearch = ''; selectedCustomerId = ''; selectedCrmLeadId = ''; walkInSale = false; shippingAddress = ''; shippingCity = ''; shippingState = ''; shippingPincode = ''; shippingPostOffice = '';
-      await refreshHeldBills(); mobileCartOpen = false; notice = 'Bill held. No invoice number was used and no stock was deducted.';
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to hold bill.'; } finally { holdingBill = false; }
+  type HeldDraft={channel:Channel;customerName:string;customerMobile:string;customerId:string;walkInSale:boolean;shippingAddress:string;shippingCity:string;shippingState:string;shippingPincode:string;shippingPostOffice:string;cart:NonNullable<HeldBill['cart']>};
+  type HeldRequest={requestId:string;bill:HeldDraft};
+  let pendingHeld=$state<{uid:string;payload:HeldRequest}|null>(null);
+  let heldRecoveryBlocked=$state(false);
+  const heldKey=(uid:string)=>'wellwith-pos-held-v1:'+uid;
+  const heldPending=()=>!!pendingHeld||heldRecoveryBlocked||holdingBill;
+  function heldSnapshot():HeldDraft{return {channel,customerName:customerName.trim(),customerMobile:customerMobile.trim(),customerId:selectedCustomerId||'',walkInSale,shippingAddress,shippingCity,shippingState,shippingPincode,shippingPostOffice,cart:cart.map(row=>({productId:row.product.id,qty:row.qty,masterPrice:row.masterPrice,unitPrice:row.unitPrice,isFree:row.isFree===true,saleUnit:row.saleUnit}))};}
+  function restoreHeld(uid:string){
+    pendingHeld=null;heldRecoveryBlocked=false;
+    try{const raw=sessionStorage.getItem(heldKey(uid));if(!raw)return;const p=JSON.parse(raw) as {uid:string;payload:HeldRequest};
+      if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId)||!p.payload.bill||!Array.isArray(p.payload.bill.cart)||p.payload.bill.cart.length<1||p.payload.bill.cart.length>200)throw new Error('Invalid held bill marker');
+      pendingHeld=p;
+    }catch{heldRecoveryBlocked=true;}
+  }
+  async function holdCurrentBill(){
+    if(!functions||!auth?.currentUser||!authorized||!cart.length||editingExistingInvoice||heldPending()||saving||offlineSyncRunnerActive||resumingHeldBillId)return;
+    if(hasPendingStoreCash()){error='Reconcile the previous POS receipt before holding this bill.';return;}
+    const uid=auth.currentUser.uid,p={uid,payload:{requestId:crypto.randomUUID(),bill:heldSnapshot()}};
+    try{sessionStorage.setItem(heldKey(uid),JSON.stringify(p));}
+    catch{error='Bill not held: browser recovery storage unavailable. Current cart is unchanged.';return;}
+    pendingHeld=p;await submitHeld();
+  }
+  async function submitHeld(){
+    if(!functions||!authorized||!pendingHeld||holdingBill||saving||loading||offlineSyncRunnerActive||auth?.currentUser?.uid!==pendingHeld.uid)return;
+    if(hasPendingStoreCash()){error='Reconcile the previous POS receipt before holding this bill.';return;}
+    const p=$state.snapshot(pendingHeld);holdingBill=true;error='';notice='';
+    try{
+      const result=await httpsCallable<HeldRequest,{saved:boolean;heldBillId:string;available:boolean}>(functions,'saveHeldPosBill')(p.payload);
+      if(!result.data.saved||!result.data.heldBillId||typeof result.data.available!=='boolean')throw new Error('Held bill not confirmed.');
+      sessionStorage.removeItem(heldKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;
+      pendingHeld=null;
+      const same=!editingExistingInvoice&&JSON.stringify(heldSnapshot())===JSON.stringify(p.payload.bill);
+      if(same){cart=[];customerName='';customerMobile='';customerAlternateMobile='';customerSearch='';selectedCustomerId='';selectedCrmLeadId='';walkInSale=false;shippingAddress='';shippingCity='';shippingState='';shippingPincode='';shippingPostOffice='';mobileCartOpen=false;}
+      await refreshHeldBills();
+      notice=result.data.available?'Bill held. No invoice number used and no stock deducted.':'Previous bill was held but is no longer in the held list. Check with the team before recreating it.';
+      if(cart.length&&!same)notice+=' Current cart was kept unchanged.';
+    }catch(e){
+      if(auth?.currentUser?.uid!==p.uid)return;
+      const c=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/already-exists','functions/resource-exhausted'].includes(c??'')){try{sessionStorage.removeItem(heldKey(p.uid));pendingHeld=null;error=e instanceof Error?e.message:'Bill not held. Review the cart.';}catch{error='Unable to clear the saved held-bill request. Retry unchanged.';}}
+      else error='Held bill outcome not confirmed. Retry the same saved request.';
+    }finally{holdingBill=false;}
   }
   async function resumeHeldBill(held: HeldBill) {
-    if (!db || !auth?.currentUser || !authorized || resumingHeldBillId) return;
+    if (!db || !auth?.currentUser || !authorized || resumingHeldBillId || heldPending()) return;
     if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before resuming a different bill.'; return; }
     if (cart.length) { error = 'Hold or clear the current bill before resuming another bill.'; return; }
     resumingHeldBillId = held.id; error = '';
@@ -1556,7 +1587,7 @@ authorized = true;
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to resume held bill.'; } finally { resumingHeldBillId = ''; }
   }
   async function discardHeldBill(held: HeldBill) {
-    if (!db || !auth?.currentUser || !authorized) return;
+    if (!db || !auth?.currentUser || !authorized || heldPending()) return;
     if (!confirm('Discard this held bill? No invoice or stock movement will be created.')) return;
     try { await deleteDoc(doc(db, 'posHeldBills', held.id)); heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Held bill discarded.'; }
     catch (e) { error = e instanceof Error ? e.message : 'Unable to discard held bill.'; }
@@ -2057,6 +2088,7 @@ authorized = true;
   }
 
   async function completeSaleInternal() {
+    if(heldPending()){error='Confirm the saved held-bill request first.';return;}
 
     let billingStep = 'validating bill';
     error = ''; notice = '';
@@ -2612,7 +2644,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   }
 
   void refreshOfflineOrderQueue();
-  if (auth) observeComponentAuth(auth, () => { refreshInvoicePermissionRecovery(); void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
+  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   const handleOfflineResume = () => { if (document.visibilityState === 'visible') { hasPendingStoreCash(); void syncQueuedOfflineOrders(); } };
   const handleStoreCashStorage = () => { hasPendingStoreCash(); };
@@ -2621,7 +2653,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   import './PosHome.css';
 </script>
 <div class="pos-home-module">
-<div class="pos-page">
+{#if pendingHeld}<div class="pos-message error" role="status">Held bill awaiting confirmation. <button type="button" onclick={submitHeld} disabled={holdingBill||saving||loading||!authorized||connectivityState!=='online'}>{holdingBill?'Checking…':'Retry same held bill'}</button>{#if error}<p>{error}</p>{/if}</div>{/if}
+{#if heldRecoveryBlocked}<div class="pos-message error" role="alert">Saved held-bill recovery marker unavailable. Check with the team before recreating or billing this cart.</div>{/if}
+<div class="pos-page" inert={!!pendingHeld||heldRecoveryBlocked}>
   <div class="pos-heading-row">
     <div class="pos-title"><span class="pos-title-icon" aria-hidden="true">▣</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick billing'}</small></h1></div></div>
     <div class="pos-heading-meta"><span class="catalogue-status">{loading ? 'Loading…' : `${products.length} ${products.length===1?'product':'products'}`}</span>
