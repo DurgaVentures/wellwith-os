@@ -102,3 +102,17 @@ candidate. Generated size is not the Firebase compiled executable size.
 Before merge/release, verify all callable and client deployments again, rerun
 the full and focused rules suites and reviewed rule dry run, coordinate client
 refresh and obtain the owner's approval for the manual rules workflow.
+
+The same draft also retires verified callable-backed self-service company
+holiday, leave request and attendance correction request writes, and staff
+shift/lunch punches and lunch correction records. Current HR client readers and
+their existing read scopes are retained. The still-direct employee and
+attendance records (including their manual correction audit from HR Payroll)
+are deliberately unchanged. The initial HR regression run denied five
+formerly allowed actions; only those now-retired holiday/leave expectations
+were updated, with new focused tests for own staff read isolation, denial of
+direct punches and HR decisions, and preserved legacy HR attendance creation.
+The complete local emulator suite passed 200/200 after these amendments.
+The expanded generated draft is 96,574 bytes, 25,072 bytes smaller than the
+currently live 121,646-byte artifact. This remains an unmerged, unreleased
+candidate, not a measured compiled-size reduction.
