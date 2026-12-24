@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { unavailableMessage, displayReceivedMessage } from './messageDisplay';
   import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
   import { watchTemplateSignal } from './templateSignal';
   import { httpsCallable } from 'firebase/functions';
@@ -570,7 +571,7 @@
       const name = String(message.content.name ?? '').trim();
       return preview || (name ? 'Template: ' + name : 'WhatsApp template');
     }
-    return String(message.content.text ?? message.content.caption ?? (message.type + ' message'));
+    return displayReceivedMessage(message);
   }
   function time(value: string) {
     if (!value) return '';
@@ -681,7 +682,7 @@
           {#each messages as message, index (message.id)}
             {#if index === 0 || new Date(message.messageAt).toDateString() !== new Date(messages[index - 1].messageAt).toDateString()}<div class="date-divider"><span>{new Date(message.messageAt).toDateString() === new Date().toDateString() ? 'Today' : new Date(message.messageAt).toDateString() === new Date(Date.now()-86400000).toDateString() ? 'Yesterday' : new Date(message.messageAt).toLocaleDateString(undefined,{day:'2-digit',month:'short',year:'numeric'})}</span></div>{/if}
             <div class="bubble-row" class:outbound={message.direction === 'outbound'} class:grouped={index > 0 && messages[index-1].direction === message.direction && new Date(message.messageAt).toDateString() === new Date(messages[index-1].messageAt).toDateString()}>
-              <article class="bubble"><p>{messageDisplayText(message)}</p>{#each sentTemplateButtons(message) as label}<span class="sent-template-button">{label}</span>{/each}{#if legacyTemplatePreview(message)}<span class="template-history-label">Current template preview · original text not stored</span>{/if}<small>{new Date(message.messageAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}{#if message.direction === 'outbound'} · {message.status === 'read' ? '✓✓' : message.status === 'delivered' ? '✓✓' : message.status === 'failed' ? '⚠ Retry' : '✓'}{/if}</small></article>
+              <article class="bubble" class:wa-unavailable={unavailableMessage(message)}><p>{messageDisplayText(message)}</p>{#if unavailableMessage(message)}<span class="wa-unavailable-detail">{message.type === 'unsupported' ? 'WhatsApp marked this message type unsupported.' : 'Readable content is not available for this event.'} Ask the sender to resend as regular text.</span>{/if}{#each sentTemplateButtons(message) as label}<span class="sent-template-button">{label}</span>{/each}{#if legacyTemplatePreview(message)}<span class="template-history-label">Current template preview · original text not stored</span>{/if}<small>{new Date(message.messageAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}{#if message.direction === 'outbound'} · {message.status === 'read' ? '✓✓' : message.status === 'delivered' ? '✓✓' : message.status === 'failed' ? '⚠ Retry' : '✓'}{/if}</small></article>
             </div>
           {/each}
           {#if threadLoading && !messages.length}<p class="empty" role="status">Loading recent messages…</p>{:else if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
@@ -911,4 +912,6 @@
     .bubble p{font-size:15px}
     .composer .draft-wrap input{padding:8px 10px}
   }
+  .bubble.wa-unavailable{border-style:dashed;max-width:min(88%,420px)}
+  .wa-unavailable-detail{display:block;color:#526457;font-size:11px;line-height:1.45;margin:4px 0;white-space:normal;overflow-wrap:break-word}
 </style>
