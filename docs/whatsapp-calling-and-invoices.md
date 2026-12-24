@@ -44,3 +44,17 @@ With fresh Firestore emulator project demo-wa-invoice on 127.0.0.1:18492, run in
     FIRESTORE_EMULATOR_HOST=127.0.0.1:18492 node --test test/whatsappInvoiceDelivery.emulator.mjs
 
 For UI acceptance mount AppShell with mocked Firebase and no external network. Use a telecaller, an overdue, a due and an unscheduled new WhatsApp lead plus closed, future, unassigned and other-source controls. Confirm the three callbacks and overdue priority at 390 and 1440 pixels. Search by lead number, inspect the dial target without invoking it, and select Find chat. A different conversation mentioning the same number must be excluded. Clear search to restore the inbox. Confirm only list, listStaff and pushStatus reads.
+
+## Identity review in Workflows
+
+An active automation can block a particular event. The recent activity counters cover up to 20 events, not distinct senders. An identity review is neither a successful lead match nor proof that two people are duplicates. It is separate from numbering, configuration and unsupported-mobile errors.
+
+Only an active owner can request Review details on a blocked run. Super administrators retain existing workflow controls but receive no new identity details. The browser supplies only the existing run ID. The read-only action checks the run digest, stored conversation and inbound message, then uses the same matching queries as ingestion. No owner-supplied mobile lookup is supported. Responses include a short conversation fingerprint for correlation and up to three current LD references, never a full number, name, message, customer ID or provider ID. Candidate numbers can be absent for legacy records.
+
+Future review runs retain a reason code. Older events have no precise recorded cause. The on-demand check describes current records only and may differ after later edits. It makes no repair, replay, merge, creation or messaging attempt.
+
+- Invalid sender link, missing linked lead or different linked mobile — escalate the conversation fingerprint and event time to an authorized administrator. Do not delete the link or assume phone ownership.
+- Multiple lead matches — search candidate references in CRM & Leads, then use Reports & Quality → Possible duplicate enquiries. A recorded duplicate decision is not a merge.
+- Multiple customers, multiple customer-linked leads or mismatched linked mobile — check Customers and CRM ownership through existing authorized screens. Require independent verification before any separately authorized correction.
+
+Before rollout, review the captureWhatsAppCrmLead trigger and manageWhatsAppCrmLeadWorkflow callable together. An older callable will not expose the new control. A newer callable cannot reconstruct a historical cause the old trigger never recorded. No production workflow was enabled, disabled or tested.

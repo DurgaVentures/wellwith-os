@@ -66,6 +66,56 @@ test('outbound, reaction, pre-activation or another phone ignored; no default me
  const result=await processLead(await incoming('9000000009'));assert.equal(result.result,'created_unassigned');assert.equal(result.leadNo,'LD-000002');
  const l=(await db.collection('leads').where('mobile','==','9000000009').get()).docs[0].data();assert.equal(l.assignedToUid,'');
 });
+test('owner-only identity recheck reproduces seven conflicts without side effects or private details',async()=>{
+ const cases=['invalid_link','missing_lead','link_mismatch','multiple_leads','multiple_customers','customer_leads','customer_mismatch'];
+ for(const [index,reason] of cases.entries()){
+  const mobile='900000003'+index, event=await incoming(mobile);
+  const link=db.collection('whatsappWorkflowLeadLinks').doc(hash(mobile));
+  const customerId='private-customer-'+index;
+  const lead=(suffix,data)=>db.collection('leads').doc('private-lead-'+index+suffix).set({leadNo:'LD-00003'+suffix,...data});
+  if(index<3)await link.set({leadId:index===0?'bad/path':'private-lead-'+index+'1'});
+  if(index===2)await lead(1,{mobile:'9000000800'});
+  if(index===3){await lead(1,{mobile});await lead(2,{alternateMobile:mobile});await lead(3,{mobile,leadNo:'private free text'});}
+  if(index>=4)await db.collection('customers').doc(customerId).set({mobile});
+  if(index===4)await db.collection('customers').doc(customerId+'b').set({mobileNormalized:mobile});
+  if(index>=5)await lead(1,{customerId,mobile:'9000000800'});
+  if(index===5)await lead(2,{customerId});
+  const before=(await db.collection('leads').get()).size;
+  assert.equal((await processLead(event)).result,'identity_review_required');
+  const runId=hash(event.conversationId+':'+event.messageId);
+  const request={action:'reviewIdentity',runId};
+  const ref=db.collection('whatsappWorkflowRuns').doc(runId);
+  const snapshot=await ref.get();
+  assert.equal(snapshot.get('reviewReason'),reason);
+  const result=await run('owner',request);
+  assert.equal(result.current,reason);
+  assert.equal(result.recorded,reason);
+  assert.equal(result.conversation,event.conversationId.slice(0,12));
+  assert.doesNotMatch(JSON.stringify(result),/private|9000000|Synthetic/);
+  if(index===3)assert.deepEqual(result.candidates.sort(),['LD-000031','LD-000032']);
+  assert.equal((await db.collection('leads').get()).size,before);
+  assert.equal((await link.get()).exists,index<3);
+  assert.equal((await ref.get()).updateTime.isEqual(snapshot.updateTime),true);
+  assert.equal((await db.doc('invoiceSequences/crm_leads_permanent').get()).get('lastNumber'),2);
+  if(index===0){
+   for(const uid of ['admin','caller','inactive',null])await assert.rejects(run(uid,request),{code:uid?'permission-denied':'unauthenticated'});
+   await assert.rejects(run('owner',{...request,mobile}),{code:'invalid-argument'});
+   await assert.rejects(run('owner',{action:'reviewIdentity',runId:hash('missing')}),{code:'not-found'});
+   // Simulate an older generic run and subsequently changed synthetic data.
+   const {reviewReason,...legacy}=snapshot.data();
+   await ref.set(legacy);
+   assert.equal((await run('owner',request)).recorded,null);
+   await link.delete();
+   assert.equal((await run('owner',request)).current,'not_reproduced');
+   await db.doc('whatsappConversations/'+event.conversationId).update({waId:'changed'});
+   assert.equal((await run('owner',request)).current,'unavailable');
+  }
+ }
+ const status=await run('owner',{action:'status'});
+ assert.equal(status.canReviewIdentity,true);
+ assert.equal((await run('admin',{action:'status'})).canReviewIdentity,false);
+ assert.doesNotMatch(JSON.stringify(status),/private|candidates|reviewReason|conversationId/);
+});
 test('sequence lock and disable fail closed; old activation retry does not reenable',async()=>{
  await db.doc('invoiceSequences/crm_leads_permanent').update({renumbering:true});
  assert.equal((await processLead(await incoming('9000000010'))).result,'sequence_review_required');

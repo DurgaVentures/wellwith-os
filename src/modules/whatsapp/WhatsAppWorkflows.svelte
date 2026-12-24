@@ -21,7 +21,7 @@
   type Draft={id:string;revision:number;status:string;definition:Definition;updatedAt:string};
   type Sample={kind:string;value:string;template:string;windowOpen:boolean;consent:boolean;existingLead?:boolean};
   type Run={id:string;result:string;leadNo:string;createdAt:string};
-  type Runtime={enabled:boolean;version:number;draftId:string;draftRevision:number;recent?:Run[]};
+  type Runtime={canReviewIdentity?:boolean;enabled:boolean;version:number;draftId:string;draftRevision:number;recent?:Run[]};
   type Activation={action:'enable'|'disable';draftId?:string;draftRevision?:number;expectedVersion:number;requestId:string};
   type Preview={simulation:boolean;matched:boolean;conditionMet:boolean;executed:boolean;actions:Array<Step&{result:string;reason:string}>};
   type Template={name:string;language:string;status:string;category:string};
@@ -41,6 +41,30 @@
   const recentCreated=$derived(recentRuns.filter(r=>r.result==='created_assigned'||r.result==='created_unassigned').length);
   const recentExisting=$derived(recentRuns.filter(r=>r.result==='existing_lead').length);
   const recentReview=$derived(recentRuns.filter(r=>!['created_assigned','created_unassigned','existing_lead'].includes(r.result)).length);
+  type Review={conversation:string; recorded:string|null; current:string; candidates:string[]};
+  let inspecting=$state(''), reviewId=$state(''), review=$state<Review|null>(null), reviewError=$state('');
+  const reasonText:Record<string,string>={
+    invalid_link:'The saved sender link has an invalid lead reference.',
+    missing_lead:'The saved sender link points to a missing lead.',
+    link_mismatch:'The linked lead’s mobile numbers do not match the sender.',
+    multiple_leads:'More than one lead matches the sender.',
+    multiple_customers:'More than one customer matches the sender.',
+    customer_leads:'The matching customer has several linked leads.',
+    customer_mismatch:'The customer’s linked lead has a different mobile number.',
+    not_reproduced:'The conflict was not reproduced. The original run has not been retried.',
+    unavailable:'The original message or conversation could not be verified.'
+  };
+  async function inspectRun(id:string){
+    if(inspecting || !functions || !runtime?.canReviewIdentity)return;
+    reviewId=id;inspecting=id;review=null;reviewError='';
+    try{
+      const check=httpsCallable<{action:'reviewIdentity';runId:string},Review>(functions,'manageWhatsAppCrmLeadWorkflow',{timeout:20000});
+      const result=await check({action:'reviewIdentity',runId:id});
+      if(runtimeMounted && runtime?.canReviewIdentity)review=result.data;
+    }catch{
+      reviewError='Could not verify this run. Refresh the dashboard and check owner access.';
+    }finally{inspecting='';}
+  }
   function runLabel(result:string){
     switch(result){
       case 'created_assigned': return 'Lead created · assigned';
@@ -263,7 +287,43 @@
         </div>
         <small class="wa-wf-hint">Most recent {recentRuns.length} result{recentRuns.length===1?'':'s'} (up to 20), not lifetime totals.</small>
         {#if recentRuns.length}
-          <details class="wa-wf-run-list" open><summary>Recent activity</summary>{#each recentRuns as result (result.id)}<div class="wa-wf-run-row"><div><strong>{runLabel(result.result)}</strong>{#if result.leadNo}<small>{result.leadNo}</small>{/if}</div><time datetime={result.createdAt}>{runTime(result.createdAt)}</time></div>{/each}</details>
+          <details class="wa-wf-run-list" open>
+            <summary>Recent activity</summary>
+            {#each recentRuns as result (result.id)}
+              <div class="wa-wf-run-row">
+                <div>
+                  <strong>{runLabel(result.result)}</strong>
+                  {#if result.leadNo}<small>{result.leadNo}</small>{/if}
+                  {#if runtime?.canReviewIdentity && result.result==='identity_review_required'}
+                    <button type="button" class="wa-wf-secondary wa-wf-small" disabled={!!inspecting}
+                      aria-label={'Check identity conflict for '+runTime(result.createdAt)} onclick={()=>void inspectRun(result.id)}>
+                      {inspecting===result.id?'Checking…':reviewId===result.id?'Check again':'Review details'}
+                    </button>
+                  {/if}
+                </div>
+                <time datetime={result.createdAt}>{runTime(result.createdAt)}</time>
+              </div>
+              {#if runtime?.canReviewIdentity && reviewId===result.id}
+                <div class="wa-review" role="status">
+                  {#if reviewError}{reviewError}
+                  {:else if review}
+                    <strong>Conversation reference · {review.conversation}</strong>
+                    <p><b>At run time</b> · {review.recorded ? reasonText[review.recorded] : 'No specific reason was recorded.'}</p>
+                    <p><b>At last check</b> · {reasonText[review.current]}</p>
+                    {#if review.candidates.length}<p>Possible leads · {review.candidates.join(', ')}. Search these numbers in CRM &amp; Leads.</p>{/if}
+                    {#if review.current==='multiple_leads'}
+                      <p>Check Reports &amp; Quality → Possible duplicate enquiries. Recording a review does not merge leads.</p>
+                    {:else if ['multiple_customers','customer_leads','customer_mismatch'].includes(review.current)}
+                      <p>Verify ownership in Customers and compare the linked CRM leads before any correction.</p>
+                    {:else if ['missing_lead','invalid_link','link_mismatch','unavailable'].includes(review.current)}
+                      <p>Ask an administrator to verify the sender link using the conversation reference and run time.</p>
+                    {/if}
+                    <small>Read-only check. No lead was changed and no message was sent.</small>
+                  {/if}
+                </div>
+              {/if}
+            {/each}
+          </details>
         {:else}<p class="wa-wf-hint">No workflow results recorded yet.</p>{/if}
       {/if}
     </div>
@@ -276,6 +336,10 @@
 </section>
 
 <style>
+.wa-review:not(:empty){background:#f6f8f3;border-left:3px solid #819364;padding:12px;color:#30432e;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.wa-review p{margin:6px 0}
+.wa-wf-run-row button{min-height:44px}
+
 .wa-wf-workflows{color:#21382a;max-width:780px;margin:auto;padding:0;display:grid;gap:12px}.wa-wf-workflows *{box-sizing:border-box}.wa-wf-intro,.wa-wf-list-heading,.wa-wf-editor-heading,.wa-wf-action-header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.wa-wf-list-heading h3,.wa-wf-preset-title,.wa-wf-step-heading h3{margin:0;font-size:16px;letter-spacing:-.02em}.wa-wf-intro small{font-size:12px;color:#607266}.wa-wf-step-heading p{margin:3px 0 0;font-size:12px;color:#607266}.wa-wf-draft-chip{color:#7f5a19;background:#fff2d6;border-radius:20px;padding:5px 9px;font-weight:700;font-size:11px;white-space:nowrap}.wa-wf-safe-note,.wa-wf-message,.wa-wf-empty,.wa-wf-hint{padding:10px;background:#f1f6f0;border-radius:10px;font-size:12px;margin:0;line-height:1.5}.wa-wf-message.wa-wf-error{background:#fce9e6;color:#8b271a}.wa-wf-message.wa-wf-success{background:#e5f4e8;color:#275c35}.wa-wf-primary,.wa-wf-secondary{min-height:44px;border-radius:10px;font:inherit;font-size:13px;font-weight:650;padding:0 14px;cursor:pointer}.wa-wf-primary{background:#325a37;color:white;border:0}.wa-wf-secondary{background:#fff;color:#315a38;border:1px solid #dbe5d9}.wa-wf-small{min-height:36px;font-size:12px}.wa-wf-primary:disabled,.wa-wf-secondary:disabled{opacity:.55;cursor:not-allowed}.wa-wf-draft-list,.wa-wf-presets{display:grid;gap:8px}.wa-wf-presets{grid-template-columns:repeat(2,minmax(0,1fr))}.wa-wf-draft-row,.wa-wf-preset{display:flex;text-align:left;align-items:center;justify-content:space-between;gap:8px;padding:12px;border:1px solid #dce7d9;border-radius:12px;background:#fff;color:inherit;cursor:pointer;font:inherit;min-height:68px}.wa-wf-draft-row strong,.wa-wf-draft-row small,.wa-wf-preset strong,.wa-wf-preset small{display:block;overflow-wrap:anywhere}.wa-wf-preset{display:grid;grid-template-columns:1fr auto}.wa-wf-preset small{grid-column:1;color:#607266;font-size:12px}.wa-wf-preset span{grid-column:2;grid-row:1/3}.wa-wf-draft-row small,.wa-wf-list-heading small{font-size:12px;color:#607266}.wa-wf-flow-card{background:white;border:1px solid #dce7d9;border-radius:14px;padding:14px;display:grid;gap:10px}.wa-wf-step-heading{display:flex;gap:10px;align-items:center}.wa-wf-step-heading>span{background:#e7f0e4;color:#325a37;font-weight:700;font-size:13px;padding:10px;border-radius:10px}.wa-wf-connector{text-align:center;color:#6c8c6c;font-size:20px;line-height:1;margin:3px}.wa-wf-workflows fieldset{border:0;margin:0;padding:0;min-width:0;display:grid;gap:10px}.wa-wf-workflows label{font-size:12px;font-weight:650;display:grid;gap:5px;min-width:0}.wa-wf-workflows input:not([type=checkbox]),.wa-wf-workflows select,.wa-wf-workflows textarea{width:100%;min-width:0;min-height:44px;border:1px solid #dce5d9;border-radius:9px;background:#fbfcfa;color:#21382a;font:inherit;font-size:14px;padding:9px}.wa-wf-workflows textarea{resize:vertical}.wa-wf-workflows .wa-wf-check{display:grid;grid-template-columns:22px minmax(0,1fr);align-items:center;gap:9px;width:100%;height:auto;min-height:44px;min-width:0;padding:4px 0;border-radius:0;background:transparent;color:inherit;text-align:left;line-height:1.4;overflow-wrap:normal}.wa-wf-workflows .wa-wf-check span{min-width:0;overflow-wrap:normal;word-break:normal}.wa-wf-workflows .wa-wf-check input{width:20px;height:20px;min-height:20px;max-width:20px;margin:0;padding:0;accent-color:#325a37;flex:none;align-self:center}.wa-wf-action-row{display:grid;gap:9px;background:#f8faf7;border:1px solid #e5ebe3;border-radius:10px;padding:10px}.wa-wf-action-header strong{font-size:12px}.wa-wf-hint{padding:6px 8px;color:#5d6e60}.wa-wf-save-bar{display:flex;justify-content:flex-end}.wa-wf-result{background:#edf4ea;border-radius:10px;padding:12px;font-size:12px}.wa-wf-result p{margin:8px 0}.wa-wf-result small{color:#4f6753}.wa-wf-workflows button:focus-visible,.wa-wf-workflows input:focus-visible,.wa-wf-workflows select:focus-visible,.wa-wf-workflows textarea:focus-visible{outline:2px solid #527c52;outline-offset:2px}@media(max-width:520px){.wa-wf-presets{grid-template-columns:1fr}.wa-wf-flow-card{padding:11px}.wa-wf-editor-heading strong{font-size:14px}.wa-wf-save-bar .wa-wf-primary{width:100%}}
 .wa-wf-monitor-head,.wa-wf-monitor-status,.wa-wf-run-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}.wa-wf-monitor-head h3{margin:0;font-size:15px}.wa-wf-monitor-head small,.wa-wf-monitor-status small,.wa-wf-run-row small,.wa-wf-run-row time{font-size:11px;color:#607266}.wa-wf-monitor-status>span{background:#f2f3ef;padding:5px 9px;border-radius:999px;font-size:12px;font-weight:700;color:#5d6e60}.wa-wf-monitor-status>span.wa-wf-live{background:#e5f4e8;color:#275c35}.wa-wf-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.wa-wf-stats>div{display:grid;gap:3px;border:1px solid #e0e8de;background:#f8faf7;border-radius:10px;padding:9px;text-align:center}.wa-wf-stats b{font-size:21px;font-variant-numeric:tabular-nums}.wa-wf-stats small{font-size:11px;color:#607266}.wa-wf-run-list summary{font-size:13px;font-weight:700;cursor:pointer;padding:7px 0}.wa-wf-run-row{border-top:1px solid #e5ebe3;padding:8px 0;align-items:flex-start}.wa-wf-run-row>div{display:grid;gap:4px;min-width:0}.wa-wf-run-row strong{font-size:12px;overflow-wrap:anywhere}.wa-wf-run-row time{white-space:nowrap;flex:none}.wa-wf-run-list{max-height:300px;overflow:auto;overscroll-behavior:contain}
 </style>
