@@ -1,0 +1,129 @@
+<script lang="ts">
+  import {onMount} from 'svelte';
+  type Details={name:string;alternateMobile:string;address:string;pincode:string;city:string;state:string};
+  type Profile={leadId:string;primaryMobile:string;version:string;details:Details;orderReady:boolean};
+  type Product={id:string;name:string;sku:string};
+  type Intent={conversationId:string;requestId:string;items:Array<{productId:string;quantity:number}>;payment:'prepaid';details:Details};
+  type Quote={quoteHash:string;items:Array<{productId:string;name:string;quantity:number;unitPrice:number;lineTotal:number}>;subtotal:number;total:number;deliveryCharge:number;codFee:number};
+  type Confirm=Intent&{quoteHash:string};
+  type Result={orderId:string;status:string;total:number};
+  let {conversationId,actorUid,call,back}:{conversationId:string;actorUid:string;call:(action:string,input:Record<string,unknown>)=>Promise<unknown>;back:()=>void}=$props();
+  let profile=$state<Profile|null>(null),details=$state<Details>({name:'',alternateMobile:'',address:'',pincode:'',city:'',state:''}),saved=$state('');
+  let products=$state<Product[]>([]),selected=$state<Array<{productId:string;quantity:number}>>([]),search=$state(''),cursor=$state<string|null>(null);
+  let openOrder=$state(false),detailsExpanded=$state(false),loading=$state(false),saving=$state(false),quoting=$state(false),creating=$state(false),catalogueLoading=$state(false);
+  let pendingSave=$state<{conversationId:string;requestId:string;version:string;details:Details}|null>(null);
+  let preview=$state<{intent:Intent;quote:Quote}|null>(null),pending=$state<Confirm|null>(null),recoveryId=$state(''),result=$state<Result|null>(null);
+  let error=$state(''),notice=$state('');
+  const storageKey=$derived('wellwith:wa-order-recovery:'+actorUid+':'+conversationId);
+  const dirty=$derived(JSON.stringify(details)!==saved);
+  const validProfile=$derived(details.name.trim().length>=2&&(!details.pincode||/^[1-9]\d{5}$/.test(details.pincode))&&(!details.alternateMobile||/^[6-9]\d{9}$/.test(details.alternateMobile)));
+  const validOrder=$derived(validProfile&&details.address.trim().length>=8&&/^[1-9]\d{5}$/.test(details.pincode)&&!!details.city.trim()&&!!details.state.trim());
+  const locked=$derived(creating||!!pending||!!recoveryId);
+  const filtered=$derived(products.filter(p=>(p.name+' '+p.sku).toLowerCase().includes(search.trim().toLowerCase())));
+  const rows=$derived(selected.map(line=>({quantity:line.quantity,product:products.find(p=>p.id===line.productId)})).filter(line=>!!line.product));
+  const money=(n:number)=>'₹'+n.toLocaleString('en-IN',{maximumFractionDigits:2});
+  const message=(e:unknown,fallback:string)=>e instanceof Error&&e.message.length<250?e.message:fallback;
+  function definitive(e:unknown){const code=String((e as {code?:unknown}|null)?.code??'');return ['functions/invalid-argument','functions/failed-precondition','functions/permission-denied','functions/unauthenticated'].includes(code);}
+  function clearRecovery(){try{localStorage.removeItem(storageKey)}catch{} recoveryId='';}
+  async function loadProfile(){
+    loading=true;error='';
+    try{const r=await call('profile',{conversationId}) as Profile;if(!r.leadId||!r.version||!r.primaryMobile)throw Error('Customer identity unavailable.');profile=r;details={...r.details};saved=JSON.stringify(details);}
+    catch(e){profile=null;error=message(e,'Could not load the linked CRM lead.');}finally{loading=false;}
+  }
+  async function catalogue(more=false){
+    if(catalogueLoading||!profile?.orderReady)return;catalogueLoading=true;error='';
+    try{const r=await call('catalogue',{conversationId,...(more&&cursor?{cursor}:{})}) as {products:Product[];nextCursor:string|null};products=more?[...products,...r.products.filter(p=>!products.some(x=>x.id===p.id))]:r.products;cursor=r.nextCursor;}
+    catch(e){error=message(e,'Could not load products.');}finally{catalogueLoading=false;}
+  }
+  async function save(){
+    if(!profile||saving||locked||(!pendingSave&&(!validProfile||!dirty)))return;saving=true;error='';notice='';
+    const input=pendingSave??{conversationId,requestId:crypto.randomUUID(),version:profile.version,details:{...details}};pendingSave=JSON.parse(JSON.stringify(input));
+    try{const r=await call('saveProfile',input) as {saved:boolean};if(!r.saved)throw Error('Save not confirmed');
+      pendingSave=null;await loadProfile();if(profile){notice='Customer details saved.';preview=null;if(openOrder)detailsExpanded=false;}}
+    catch(e){if(definitive(e)){pendingSave=null;}error=message(e,'Could not confirm the save. Retry the same request.');}finally{saving=false;}
+  }
+  function add(id:string){if(locked||quoting||preview||result)return;const line=selected.find(x=>x.productId===id);if(line){if(line.quantity<50)line.quantity++;}else if(selected.length<30)selected.push({productId:id,quantity:1});}
+  function reduce(id:string){if(locked||quoting||preview)return;const line=selected.find(x=>x.productId===id);if(!line)return;if(line.quantity===1)selected=selected.filter(x=>x.productId!==id);else line.quantity--;}
+  async function openCart(){if(!profile?.orderReady||!validOrder||dirty||pendingSave)return;openOrder=true;detailsExpanded=false;if(!products.length)await catalogue();}
+  async function getQuote(){
+    if(!profile?.orderReady||!validOrder||dirty||!selected.length||locked||quoting||pendingSave)return;
+    quoting=true;error='';notice='';
+    const intent:Intent={conversationId,requestId:crypto.randomUUID(),items:selected.map(x=>({...x})),payment:'prepaid',details:{...details}};
+    try{const q=await call('previewOrder',intent) as Quote;if(!q.quoteHash||!Number.isFinite(q.total)||q.total<=0)throw Error('Quote not confirmed.');preview={intent,quote:q};}
+    catch(e){error=message(e,'Could not verify the order price.');}finally{quoting=false;}
+  }
+  async function recover(){
+    if(!recoveryId||creating)return;creating=true;error='';
+    try{const r=await call('recoverOrder',{conversationId,requestId:recoveryId}) as Result&{found:boolean};
+      if(r.found&&r.orderId){result=r;pending=null;preview=null;clearRecovery();}
+      else error='Order confirmation is still unresolved. Check again before creating another order.';}
+    catch(e){error=message(e,'Could not verify the previous order. Check again.');}finally{creating=false;}
+  }
+  async function confirm(){
+    if(creating||result||(!pending&&!preview))return;
+    const wasPending=!!pending;
+    const input:Confirm=pending??{...preview!.intent,quoteHash:preview!.quote.quoteHash};
+    if(!wasPending){
+      try{localStorage.setItem(storageKey,input.requestId);if(localStorage.getItem(storageKey)!==input.requestId)throw Error('Storage unavailable');}
+      catch{error='Order recovery storage is unavailable. Use a supported browser before confirming.';return;}
+    }
+    recoveryId=input.requestId;pending=JSON.parse(JSON.stringify(input));creating=true;error='';
+    try{const r=await call('confirmOrder',input) as Result;if(!r.orderId||!Number.isFinite(r.total))throw Error('Order not confirmed');result=r;pending=null;preview=null;clearRecovery();}
+    catch(e){if(!wasPending&&definitive(e)){pending=null;preview=null;clearRecovery();error=message(e,'Order was not created. Review and quote again.');}
+     else error='Order confirmation is uncertain. Retry the same order or check its status; do not create another.';}
+    finally{creating=false;}
+  }
+  function another(){if(locked)return;result=null;preview=null;selected=[];search='';notice='';error='';openOrder=true;}
+  onMount(()=>{try{recoveryId=localStorage.getItem(storageKey)??'';}catch{}void loadProfile();if(recoveryId)void recover();});
+</script>
+<section class="sales-desk" aria-label="WhatsApp sales desk">
+ <header class="desk-header"><button class="back" aria-label="Back to chat" onclick={back} disabled={creating||saving}>←</button><div><small>WELLWITH OS · WHATSAPP</small><h1>Sales Desk</h1></div></header>
+ {#if loading}<p role="status">Loading linked CRM lead…</p>{/if}
+ {#if profile}
+ <div class="card">
+ {#if openOrder&&!detailsExpanded}
+ <div class="card-heading"><div><h2>{details.name}</h2><p>{profile.primaryMobile} · Verified number</p></div><button class="mini-edit" disabled={locked||!!preview||!!result} onclick={()=>detailsExpanded=true}>Edit</button></div><p class="address-summary">{details.address}, {details.city}, {details.state} {details.pincode}</p>
+ {:else}
+ <div class="card-heading"><div><h2>Customer details</h2><p>Linked CRM lead</p></div><span class="chip">{dirty?'Unsaved':'✓ Saved'}</span></div>
+ <fieldset disabled={saving||locked||!!pendingSave||!!preview||!!result}>
+ <label>Name<input bind:value={details.name} placeholder="Customer name" maxlength="100"/></label>
+ <label>WhatsApp number<input value={profile.primaryMobile} readonly aria-label="WhatsApp number"/><small>Verified conversation number · locked</small></label>
+ <label>Alternate number<input bind:value={details.alternateMobile} placeholder="Optional" inputmode="numeric" maxlength="10"/></label>
+ <label>Address<textarea bind:value={details.address} rows="2" placeholder="House, street, locality" maxlength="400"></textarea></label>
+ <div class="field-grid"><label>PIN code<input bind:value={details.pincode} inputmode="numeric" maxlength="6"/></label><label>City<input bind:value={details.city} maxlength="70"/></label></div>
+ <label>State<input bind:value={details.state} maxlength="70" placeholder="State"/></label>
+ </fieldset>
+ <button class="secondary wide" disabled={saving||locked||!!preview||!!result||(!pendingSave&&(!validProfile||!dirty))} onclick={()=>void save()}>{saving?'Saving…':pendingSave?'Retry same save':'Save to CRM'}</button>
+ {#if openOrder&&!dirty}<button class="secondary wide" onclick={()=>detailsExpanded=false} disabled={saving||locked||!!pendingSave}>Done editing</button>{/if}
+ {/if}
+ </div>
+ {:else if !loading}<button class="secondary wide" onclick={()=>void loadProfile()}>Retry CRM details</button>{/if}
+ {#if notice}<p role="status" class="success">{notice}</p>{/if}
+ {#if error}<p role="alert" class="error">{error}</p>{/if}
+ {#if result}<div class="card success-card"><h2>Order request created</h2><p>{result.orderId} · {result.status.replaceAll('_',' ')}</p><strong>{money(result.total)}</strong><p>No payment has been collected and no invoice has been issued.</p><button class="primary wide" onclick={another}>＋ Start another order</button></div>
+ {:else if recoveryId&&!pending}
+ <div class="card"><h2>Recover previous order</h2><p>Check its status before creating another order.</p><button class="primary wide" disabled={creating} onclick={()=>void recover()}>{creating?'Checking…':'Check pending request'}</button></div>
+ {:else if profile&&!openOrder}
+ {#if !profile.orderReady}<p class="muted">Save the lead details. A verified customer record is needed before creating an order.</p>{/if}
+ <button class="primary wide" disabled={!profile.orderReady||!validOrder||dirty||!!pendingSave||locked} onclick={()=>void openCart()}>＋ Create order</button>
+ {:else if profile&&openOrder}
+ <div class="card">
+ <div class="card-heading"><div><h2>Order details</h2><p>New request · server-verified pricing</p></div><span class="chip">Draft</span></div>
+ <fieldset disabled={locked||quoting||!!preview}>
+ <label>Find product<input type="search" bind:value={search} placeholder="Search catalogue"/></label>
+ <div class="catalogue">{#each filtered as product (product.id)}<div class="product"><div><strong>{product.name}</strong><small>{product.sku}</small></div><button class="add" type="button" onclick={()=>add(product.id)} aria-label={'Add '+product.name}>＋</button></div>{/each}</div>
+ {#if cursor||(!products.length&&!catalogueLoading)}<button class="secondary wide" disabled={catalogueLoading} onclick={()=>void catalogue(!!cursor)}>{catalogueLoading?'Loading…':cursor?'Load more products':'Retry catalogue'}</button>{/if}
+ {#if rows.length}<div class="cart"><h3>Selected products</h3>{#each rows as row (row.product!.id)}<div class="product"><div><strong>{row.product!.name}</strong></div><div class="quantity"><button type="button" aria-label={'Remove one '+row.product!.name} onclick={()=>reduce(row.product!.id)}>−</button><span>{row.quantity}</span><button type="button" aria-label={'Add one '+row.product!.name} onclick={()=>add(row.product!.id)}>＋</button></div></div>{/each}</div>{/if}
+ <label>Payment preference<select aria-label="Payment preference"><option>Prepaid · customer price</option><option disabled>Cash on delivery · awaiting rates</option></select></label>
+ </fieldset>
+ {#if preview}<div class="totals">{#each preview.quote.items as item (item.productId)}<div><span>{item.name} × {item.quantity}</span><b>{money(item.lineTotal)}</b></div>{/each}<div><span>Subtotal</span><b>{money(preview.quote.subtotal)}</b></div><div><span>Delivery</span><b>{money(preview.quote.deliveryCharge)}</b></div><div class="grand"><span>Verified order total</span><b>{money(preview.quote.total)}</b></div><small>Pending review only. Payment is not collected here.</small></div>
+ <button class="primary wide" disabled={creating} onclick={()=>void confirm()}>{creating?'Confirming…':pending?'Retry same order':'Confirm order · '+money(preview.quote.total)}</button>
+ {#if !locked}<button class="secondary wide" onclick={()=>preview=null}>Edit order</button>{:else if !creating}<button class="secondary wide" onclick={()=>void recover()}>Check pending request</button>{/if}
+ {:else}<button class="primary wide" disabled={locked||quoting||dirty||!!pendingSave||!validOrder||!rows.length} onclick={()=>void getQuote()}>{quoting?'Checking price…':'Review order price'}</button>{/if}
+ <small class="muted">Each genuine order receives its own unique ID. Retries reuse the same request.</small>
+ </div>
+ {/if}
+</section>
+<style>
+.sales-desk{max-width:480px;margin:0 auto;padding:12px;display:grid;gap:12px;font:14px/1.45 system-ui;color:#203b2b;background:#f3f6f1;box-sizing:border-box}.sales-desk *{box-sizing:border-box}.mini-edit{border:1px solid #dce5da;border-radius:8px;background:#f8fbf7;color:#315c3b;padding:7px 12px;min-height:36px}.card .address-summary{margin:0;font-size:13px}.desk-header{display:flex;align-items:center;gap:10px}.desk-header div{flex:1}.desk-header small{font-size:10px;letter-spacing:.07em;font-weight:700;color:#54705b}.desk-header h1{font-size:21px;margin:0}.back,.add{min-width:40px;height:40px;border:1px solid #d5e1d4;background:#fff;border-radius:10px;color:#315a39;font-size:22px}.badge,.chip{white-space:nowrap;border-radius:999px;background:#e4efe4;color:#275738;padding:5px 8px;font-size:10px;font-weight:700}.card{background:white;border:1px solid #dce6da;border-radius:16px;padding:14px;display:grid;gap:12px}.card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.card h2,.card h3{margin:0;font-size:16px}.card h3{font-size:13px}.card p{margin:2px 0;color:#64786b;font-size:12px}.sales-desk fieldset{margin:0;padding:0;border:0;display:grid;gap:9px;min-width:0}.sales-desk label{display:grid;gap:4px;font-size:12px;font-weight:650;min-width:0}.sales-desk label small,.muted,.totals small{font-size:11px;color:#68796c;font-weight:400}.sales-desk input,.sales-desk textarea,.sales-desk select{width:100%;min-height:43px;min-width:0;border:1px solid #dce4d9;border-radius:9px;padding:9px 10px;background:#fafcf9;color:#21382b;font:16px system-ui}.sales-desk input[readonly]{background:#eef3ed;color:#4c6653}.field-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.primary,.secondary{cursor:pointer;border-radius:10px;padding:10px 14px;min-height:44px;border:0;font:600 14px system-ui}.primary{background:#315c3b;color:white}.secondary{border:1px solid #cddccd;color:#345c3d;background:#f8fbf7}.wide{width:100%}button:disabled{opacity:.5;cursor:not-allowed}.catalogue,.cart{display:grid;gap:4px}.catalogue{max-height:180px;overflow:auto}.product{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid #e8ede6}.product>div:first-child{display:grid;gap:2px;min-width:0}.product strong{font-size:13px}.product small{font-size:11px;color:#627765}.quantity{display:flex;align-items:center;gap:8px}.quantity button{height:32px;min-width:32px;background:#eef4ec;border:1px solid #dce5da;border-radius:8px}.totals{display:grid;gap:5px;background:#f7faf5;padding:10px;border-radius:10px}.totals>div{display:flex;justify-content:space-between}.grand{border-top:1px solid #dce6da;padding-top:8px;font-size:15px}.success,.error{margin:0;padding:10px;border-radius:10px;font-size:13px}.success,.success-card{background:#e8f4e9}.error{background:#ffefeb;color:#853927}.success-card>strong{font-size:24px}
+</style>
