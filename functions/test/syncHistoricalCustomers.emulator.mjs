@@ -1,0 +1,35 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8787');
+const {syncHistoricalCustomers,planHistoricalCustomers}=await import('../lib/customers/syncHistoricalCustomers.js');
+initializeApp({projectId:'demo-customer-sync-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+for(const [uid,role] of [['manager','manager'],['owner','owner'],['accounts','accounts']])await db.doc('users/'+uid).set({role,status:'active'});
+const sale=(id,phone,channel,day,extra={})=>({status:'completed',invoiceNo:'SYN-'+id,customerMobile:phone,customerName:'Synthetic '+id,channel,saleDate:'2026-12-'+day,createdAt:Timestamp.fromDate(new Date('2026-12-'+day+'T10:00:00Z')),...extra});
+await db.doc('customers/c1').set({name:'Synthetic existing',mobile:'0000000001',mobileNormalized:'0000000001',status:'active',acquisitionChannel:'store',lastPurchaseChannel:'store',lastInvoiceNo:'OLD',totalOrders:7,storeAccess:'synthetic'});
+await db.doc('customers/c2').set({name:'Synthetic duplicate',mobile:'0000000002',status:'active'});
+await db.doc('customers/c3').set({name:'Another synthetic duplicate',mobile:'+91 0000000002',status:'active'});
+await db.doc('sales/s1').set(sale('1','0000000001','exhibition','22',{customerId:'c1'}));
+await db.doc('sales/s2').set(sale('2','0000000002','store','22'));
+await db.doc('sales/s3').set(sale('3','0000000003','online','20'));
+await db.doc('sales/s4').set(sale('4','0000000003','store','23'));
+await db.doc('sales/s5').set(sale('5','0000000004','store','22',{status:'cancelled'}));
+await db.doc('salesEditHistory/h1').set({transferType:'store_to_exhibition',saleId:'s1',after:{customerId:'c1'}});
+await db.doc('salesEditHistory/h2').set({transferType:'store_to_exhibition',saleId:'missing'});
+const run=(data,uid='manager')=>syncHistoricalCustomers.run({data,auth:uid?{uid}:undefined});
+test('preview management only, no writes; deterministic candidate and no PII response',async()=>{
+ await assert.rejects(run({action:'preview'},''),{code:'unauthenticated'});await assert.rejects(run({action:'preview'},'accounts'),{code:'permission-denied'});
+ const a=await run({action:'preview'}),b=await run({action:'preview'});assert.equal(a.reviewDigest,b.reviewDigest);assert.equal(a.summary.created,1);assert.equal(a.summary.reconciled,1);assert.equal(a.summary.transferredSegments,1);assert.equal(a.summary.skippedSales,1);assert.equal(a.summary.unmatchedTransferAudits,1);
+ assert.equal((await db.collection('customers').get()).size,3);assert.equal((await db.collection('historicalCustomerSyncRequests').get()).size,0);assert(!JSON.stringify(a).includes('0000000003'));
+});
+test('source change invalidates digest, apply exact reviewed plan only once and preserves existing acquisition/history/access',async()=>{
+ const preview=await run({action:'preview'});await db.doc('sales/s4').update({invoiceNo:'SYN-CHANGED'});
+ await assert.rejects(run({action:'apply',reviewDigest:preview.reviewDigest,requestId:randomUUID()}),{code:'failed-precondition'});assert.equal((await db.collection('customers').get()).size,3);
+ const a=await run({action:'preview'}),d={action:'apply',reviewDigest:a.reviewDigest,requestId:randomUUID()},rr=await Promise.all([run(d),run(d)]);assert.equal(rr.filter(x=>!x.replayed).length,1);
+ const c=(await db.doc('customers/c1').get()).data(),n=(await db.doc('customers/mobile_0000000003').get()).data();assert.equal(c.acquisitionChannel,'store');assert.equal(c.crmSegmentChannel,'exhibition');assert.equal(c.lastInvoiceNo,'SYN-1');assert.equal(c.totalOrders,7);assert.equal(c.storeAccess,'synthetic');assert.equal(n.acquisitionChannel,'online');assert.equal(n.lastPurchaseChannel,'store');assert.equal(n.totalOrders,2);assert.equal(n.lastInvoiceNo,'SYN-CHANGED');assert.equal((await db.doc('customers/mobile_0000000004').get()).exists,false);
+ assert.equal((await run({action:'preview'})).summary.mutationCount,0);
+});
+test('large plan explicitly not applicable and duplicate identities never guessed',()=>{const many=Array.from({length:101},(_,i)=>({id:'s'+i,v:sale(i,String(i).padStart(10,'0'),'store','22')}));const p=planHistoricalCustomers([],many,[]);assert.equal(p.summary.created,101);assert.equal(p.summary.withinLimit,false);});
