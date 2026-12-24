@@ -1,0 +1,75 @@
+name: India Post egress Terraform validation
+
+on:
+  pull_request:
+    paths:
+      - "infra/india-post-egress/**"
+      - ".github/workflows/india-post-egress-terraform.yml"
+
+  push:
+    branches: [main]
+    paths:
+      - "infra/india-post-egress/**"
+      - ".github/workflows/india-post-egress-terraform.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/india-post-egress
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: Terraform format
+        run: terraform fmt -check -recursive
+      - name: Terraform initialize
+        run: terraform init -backend=false
+      - name: Terraform validate
+        run: terraform validate
+
+  plan-read-only:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infra/india-post-egress
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: wellwithosnew
+          workload_identity_provider: projects/368553456605/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify target project and reserved resource names are unused
+        run: |
+          set -euo pipefail
+          project=wellwithosnew
+          region=asia-south1
+          # Fail closed if a listing or permission check fails. Do not modify IAM or APIs.
+          network="$(gcloud compute networks list --project="$project" --filter='name=ww-india-post-vpc' --format='value(name)')"
+          subnet="$(gcloud compute networks subnets list --project="$project" --regions="$region" --filter='name=ww-india-post-direct OR name=ww-india-post-connector' --format='value(name)')"
+          address="$(gcloud compute addresses list --project="$project" --regions="$region" --filter='name=ww-india-post-egress-ip' --format='value(name)')"
+          router="$(gcloud compute routers list --project="$project" --regions="$region" --filter='name=ww-india-post-router' --format='value(name)')"
+          if [ -n "$network$subnet$address$router" ]; then
+            echo "::error::An India Post resource already exists. Inspect and reconcile state before planning any change."
+            exit 1
+          fi
+          echo "Target resource names are unused."
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: Initialize local plan-only configuration
+        run: terraform init -backend=false -input=false
+      - name: Read-only infrastructure plan (never apply)
+        run: terraform plan -input=false -no-color
