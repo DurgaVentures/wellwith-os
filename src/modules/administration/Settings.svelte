@@ -552,7 +552,7 @@
 <svelte:head><title>Settings · WELLWITH OS</title></svelte:head>
 <div class="settings-module">
 <div class="page-heading">
-  <div><p class="eyebrow">ADMINISTRATION</p><h1>Settings</h1><p class="muted">Company identity, GST, invoices, printer and operating defaults.</p></div>
+  <div><p class="eyebrow">WELLWITH OS</p><h1>Settings</h1><p class="muted">Business preferences and operating controls.</p></div>
   <div class="head-actions"><span class="saved-label">{dirty ? 'Unsaved changes' : loadedAt ? `Loaded ${loadedAt}` : 'Firestore settings'}</span><button class="secondary" onclick={load} disabled={loading || saving}>↻ Refresh</button><button class="primary" onclick={save} disabled={loading || saving || !authorized || !dirty}>{saving ? 'Saving…' : 'Save changes'}</button></div>
 </div>
 
@@ -564,14 +564,18 @@
   <section class="panel"><h2>Access required</h2><p class="muted">Sign in with an active Owner or Super Admin profile to manage business settings.</p></section>
 {:else}
   <div class="settings-layout">
+    <div class="settings-mobile-select"><label for="settings-section">Settings section</label><select id="settings-section" bind:value={activeTab} disabled={saving}><optgroup label="Business"><option value="company">Company &amp; GST</option></optgroup><optgroup label="Commerce"><option value="billing">Billing &amp; invoices</option><option value="operations">Payments &amp; operating defaults</option><option value="printer">Thermal printer</option></optgroup><optgroup label="Operations"><option value="exhibition">Exhibition setup</option><option value="warehouses">Warehouse master</option></optgroup>{#if isSuperAdmin}<optgroup label="Advanced"><option value="lead-numbering">Lead numbering</option></optgroup>{/if}</select></div>
     <nav class="settings-nav" aria-label="Settings sections">
-      <button class:active={activeTab==='company'} onclick={()=>activeTab='company'}><span>01</span><b>Company & GST</b><small>Legal identity and registration</small></button>
-      <button class:active={activeTab==='billing'} onclick={()=>activeTab='billing'}><span>02</span><b>Billing & invoices</b><small>Prefixes and invoice footer</small></button>
-      <button class:active={activeTab==='exhibition'} onclick={()=>activeTab='exhibition'}><span>03</span><b>Exhibition setup</b><small>Configure event once before billing</small></button>
-      <button class:active={activeTab==='printer'} onclick={()=>activeTab='printer'}><span>04</span><b>Printer</b><small>Thermal printer configuration</small></button>
-      <button class:active={activeTab==='operations'} onclick={()=>activeTab='operations'}><span>05</span><b>Operations</b><small>Payment and system defaults</small></button>
-      <button class:active={activeTab==='warehouses'} onclick={()=>activeTab='warehouses'}><span>06</span><b>Warehouse master</b><small>Store, Online and Exhibition locations</small></button>
-      {#if isSuperAdmin}<button class:active={activeTab==='lead-numbering'} onclick={()=>activeTab='lead-numbering'}><span>07</span><b>Lead numbering</b><small>Manage and safely renumber permanent lead IDs</small></button>{/if}
+      <div class="settings-group-label">Business</div>
+      <button class:active={activeTab==='company'} onclick={()=>activeTab='company'}><span>◉</span><b>Company &amp; GST</b><small>Legal identity and registration</small></button>
+      <div class="settings-group-label">Commerce</div>
+      <button class:active={activeTab==='billing'} onclick={()=>activeTab='billing'}><span>▤</span><b>Billing &amp; invoices</b><small>Prefixes and footer</small></button>
+      <button class:active={activeTab==='operations'} onclick={()=>activeTab='operations'}><span>₹</span><b>Payments &amp; defaults</b><small>Payment and system settings</small></button>
+      <button class:active={activeTab==='printer'} onclick={()=>activeTab='printer'}><span>▣</span><b>Printer</b><small>Thermal printer configuration</small></button>
+      <div class="settings-group-label">Operations</div>
+      <button class:active={activeTab==='exhibition'} onclick={()=>activeTab='exhibition'}><span>◎</span><b>Exhibition setup</b><small>Event billing details</small></button>
+      <button class:active={activeTab==='warehouses'} onclick={()=>activeTab='warehouses'}><span>◇</span><b>Warehouse master</b><small>Store, Online and Exhibition</small></button>
+      {#if isSuperAdmin}<div class="settings-group-label">Advanced</div><button class:active={activeTab==='lead-numbering'} onclick={()=>activeTab='lead-numbering'}><span>#</span><b>Lead numbering</b><small>Manage permanent lead IDs</small></button>{/if}
     </nav>
 
     <section class="panel settings-panel">
@@ -680,3 +684,4 @@
   </div>
 {/if}
 </div>
+
