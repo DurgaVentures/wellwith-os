@@ -6,6 +6,7 @@ import { previewAssistedOrder,stageAssistedOrderDraft } from './assistedOrderDra
 import { assistedOrderQuote } from './assistedOrderQuote.js';
 
 const digest=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+const uuid=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(s);
 const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 const errors=new Set([
  'Invalid Sales Desk request.','Sales Desk access denied.','Conversation unavailable.','Verify WhatsApp identity.',
@@ -44,6 +45,19 @@ export const manageWhatsAppSalesDesk=onCall({
   if(d.action==='saveProfile')return await saveSalesDeskIdentity(db,uid,input);
   if(d.action==='previewOrder')return await previewAssistedOrder(db,uid,input,assistedOrderQuote(db));
   if(d.action==='confirmOrder')return await stageAssistedOrderDraft(db,uid,input,assistedOrderQuote(db));
+  if(d.action==='recoverOrder'){
+   if(Object.keys(input).sort().join(',')!=='conversationId,requestId'||!digest(input.conversationId)||!uuid(input.requestId))throw Error('Invalid Sales Desk request.');
+   const orderId='wa_'+input.requestId.toLowerCase();
+   return await db.runTransaction(async tx=>{
+    // Never disclose an order by guessed ID; same active actor and conversation scope.
+    const profile=(await tx.get(db.doc('users/'+uid))).data();
+    if(profile?.status!=='active'||!['owner','super_admin','manager','telecaller'].includes(profile.role))throw Error('Sales Desk access denied.');
+    const old=(await tx.get(db.doc('customerReorderOrders/'+orderId))).data();
+    if(!old)return {found:false};
+    if(old.createdBy!==uid||old.conversationId!==input.conversationId||old.source!=='whatsapp_staff')throw Error('Sales Desk access denied.');
+    return {found:true,orderId,status:String(old.status),total:Number(old.total)};
+   });
+  }
   if(d.action==='catalogue'){
    if(!digest(input.conversationId)||!(Object.keys(input).sort().join(',')==='conversationId'||(Object.keys(input).sort().join(',')==='conversationId,cursor'&&id(input.cursor))))throw new Error('Invalid Sales Desk request.');
    return await db.runTransaction(async tx=>{

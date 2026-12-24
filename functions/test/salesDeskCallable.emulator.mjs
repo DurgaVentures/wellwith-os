@@ -34,7 +34,11 @@ test('native Sales Desk exact existing role scope, saved CRM fields, real quote 
  assert.equal((await db.collection('customerReorderOrders').where('customerId','==',customer.id).get()).size,0);
  const confirm={...req,quoteHash:preview.quoteHash};
  const [one,two]=await Promise.all([run(uid,'confirmOrder',confirm),run(uid,'confirmOrder',confirm)]);
- assert.equal(one.orderId,two.orderId);assert.equal([one,two].filter(x=>x.replayed).length,1);
+ assert.equal(one.orderId,two.orderId);
+ const recovered=await run(uid,'recoverOrder',{conversationId,requestId:req.requestId});assert.equal(recovered.orderId,one.orderId);assert.equal(recovered.found,true);
+ assert.deepEqual(await run(uid,'recoverOrder',{conversationId,requestId:randomUUID()}),{found:false});
+ await assert.rejects(run('salesdesk-other','recoverOrder',{conversationId,requestId:req.requestId}),/denied/);
+ await assert.rejects(run(uid,'recoverOrder',{conversationId:'f'.repeat(64),requestId:req.requestId}),/denied/);assert.equal([one,two].filter(x=>x.replayed).length,1);
  const next={...req,requestId:randomUUID()};const p2=await run(uid,'previewOrder',next);
  const again=await run(uid,'confirmOrder',{...next,quoteHash:p2.quoteHash});assert.notEqual(one.orderId,again.orderId);
  const res=(await db.collection('customerReorderOrders').where('customerId','==',customer.id).get()).docs;
