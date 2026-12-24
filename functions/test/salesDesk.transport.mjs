@@ -38,6 +38,14 @@ try{
  const next={...req,requestId:randomUUID()};const quote2=ok(await call('previewOrder',next,t));const again=ok(await call('confirmOrder',{...next,quoteHash:quote2.quoteHash},t));assert.notEqual(again.orderId,A.orderId);
  const queue=ok(await call('list',{},m,'manageCustomerReorderQueue'));assert.equal(queue.orders.length,2);assert.ok(queue.orders.every(x=>x.source==='whatsapp_staff'&&x.paymentStatus==='not_applicable'&&x.status==='pending_review'));
  deny(await call('list',{},t,'manageCustomerReorderQueue'),'PERMISSION_DENIED');
+ const newNumber='9000071235',newWa='91'+newNumber,newConversation=createHash('sha256').update(phoneNumberId+':'+newWa).digest('hex');
+ await db.doc('whatsappConversations/'+newConversation).set({waId:newWa,phoneNumberId});
+ const blank=ok(await call('profile',{conversationId:newConversation},t));assert.equal(blank.missingLead,true);assert.equal(blank.primaryMobile,newNumber);assert.equal(blank.orderReady,false);
+ const create={conversationId:newConversation,requestId:randomUUID(),details};
+ const [c1,c2]=await Promise.all([call('createProfile',create,t),call('createProfile',create,t)]);assert.equal([ok(c1),ok(c2)].filter(x=>x.replayed).length,1);
+ const created=ok(await call('profile',{conversationId:newConversation},t));assert.ok(created.leadId);assert.equal(created.orderReady,false);
+ deny(await call('profile',{conversationId:newConversation},o),'PERMISSION_DENIED');
+ assert.equal((await db.collection('leads').where('mobile','==',newNumber).get()).size,1);
  for(const name of ['sales','customerStoreOrders','customerStoreCredentials','stockMovements'])assert.equal((await db.collection(name).get()).size,0);
  console.log('PASS actual authenticated Sales Desk transport: saved assigned CRM profile, authoritative quote, exact retry/recovery, distinct reorder, manager queue, no payment or sale');
 }finally{await db.terminate();}

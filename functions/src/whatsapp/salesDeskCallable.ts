@@ -1,7 +1,7 @@
 import { getFirestore,FieldPath } from 'firebase-admin/firestore';
 import { HttpsError,onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
-import { readSalesDeskIdentity,saveSalesDeskIdentity, resolveSalesDeskIdentity } from './salesDeskIdentity.js';
+import { readSalesDeskIdentity,saveSalesDeskIdentity,createSalesDeskLead, resolveSalesDeskIdentity } from './salesDeskIdentity.js';
 import { previewAssistedOrder,stageAssistedOrderDraft } from './assistedOrderDraft.js';
 import { assistedOrderQuote } from './assistedOrderQuote.js';
 
@@ -10,10 +10,10 @@ const uuid=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{
 const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 const errors=new Set([
  'Invalid Sales Desk request.','Sales Desk access denied.','Conversation unavailable.','Verify WhatsApp identity.',
- 'Customer or lead identity needs review.','Lead not in your assigned queue.','Primary mobile identity needs review.',
+ 'Customer or lead identity needs review.','Multiple customer records match this WhatsApp number. Review CRM before continuing.','Multiple CRM leads match this WhatsApp number. Review CRM before continuing.','No CRM lead is linked to this WhatsApp number.','Lead not in your assigned queue.','Primary mobile identity needs review.',
  'Customer link needs review.','Customer identity needs review.','Customer lead link needs review.','WhatsApp lead link needs review.',
  'Lead version unavailable.','Invalid customer details.','Enter a verified customer name.','Invalid PIN code.','Invalid alternate mobile.',
- 'Request already used with different details.','CRM changed. Refresh before saving.','Alternate mobile must be different.',
+ 'Request already used with different details.','CRM changed. Refresh before saving.','CRM lead now exists. Refresh before saving.','CRM lead numbering needs review.','Alternate mobile must be different.',
  'Alternate mobile is already linked to another record.','Invalid request.','Choose products.','Invalid product or quantity.','Quantity exceeds limit.',
  'Order request already used with different details.','Save the current customer details in CRM before creating an order.',
  'Authoritative quote unavailable.','Authoritative quote changed.','Invalid total.','Invalid order total.',
@@ -42,6 +42,7 @@ export const manageWhatsAppSalesDesk=onCall({
    if(Object.keys(input).join(',')!=='conversationId'||!digest(input.conversationId))throw new Error('Invalid Sales Desk request.');
    return await readSalesDeskIdentity(db,uid,input.conversationId);
   }
+  if(d.action==='createProfile')return await createSalesDeskLead(db,uid,input);
   if(d.action==='saveProfile')return await saveSalesDeskIdentity(db,uid,input);
   if(d.action==='previewOrder')return await previewAssistedOrder(db,uid,input,assistedOrderQuote(db));
   if(d.action==='confirmOrder')return await stageAssistedOrderDraft(db,uid,input,assistedOrderQuote(db));
@@ -73,3 +74,4 @@ export const manageWhatsAppSalesDesk=onCall({
   throw new Error('Invalid Sales Desk request.');
  }catch(e){throw safeError(e);}
 });
+
