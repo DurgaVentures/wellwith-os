@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { takeChatSearch } from './callingDesk';
   import { onMount, tick } from 'svelte';
   import { unavailableMessage, displayReceivedMessage } from './messageDisplay';
   import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
@@ -119,10 +120,11 @@
   let showArchived = $state(false);
   let conversationFilter = $state('all');
   const VAPID_PUBLIC_KEY = 'BIAfFO_B8vRSqN310rzMW9Kmle5QU_PkiCINY_obfmNrqb0MWQBdKYHOvaqhK7SabpvGf6xVFmHGeXRpSlsswHU';
-  let searchTerm = $state('');
+  const callbackNumber = takeChatSearch(auth?.currentUser?.uid);
+  let searchTerm = $state(callbackNumber);
   const filteredConversations = $derived(conversations.filter(item => {
     const q = searchTerm.trim().toLowerCase();
-    const matches = !q || [item.customerName, item.waId, item.lastMessagePreview].some(value => String(value ?? '').toLowerCase().includes(q));
+    const matches = callbackNumber && q === callbackNumber ? item.waId === callbackNumber : !q || [item.customerName, item.waId, item.lastMessagePreview].some(value => String(value ?? '').toLowerCase().includes(q));
     const mine = item.assignedToUid === currentUid;
     const inboundAt = item.lastInboundAt ? new Date(item.lastInboundAt).getTime() : 0;
     const expiring = inboundAt > 0 && inboundAt > now - 24 * 60 * 60 * 1000 && inboundAt < now - 20 * 60 * 60 * 1000;
@@ -648,7 +650,7 @@
       {#if loading && !conversations.length}<p class="empty">Loading conversations…</p>
       {:else if !conversations.length}<p class="empty">No WhatsApp conversations yet. Incoming messages will appear here.</p>
       {:else}
-        {#if !filteredConversations.length}<p class="empty">No conversations match this search or filter.</p>{:else}
+        {#if !filteredConversations.length}<p class="empty">{callbackNumber && searchTerm.trim() === callbackNumber ? 'No exact match in recent chats with these filters. Check Archived or clear search.' : 'No conversations match this search or filter.'}</p>{:else}
         {#each filteredConversations as item (item.id)}
           <div class="conversation-row">
             <button class:chosen={selected?.id === item.id} class="conversation" onclick={() => openConversation(item)}>
