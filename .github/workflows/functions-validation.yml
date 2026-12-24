@@ -35,6 +35,10 @@ jobs:
         working-directory: functions
         run: npm run test:claims
 
+      - name: Test inbound WhatsApp message content and display
+        working-directory: functions
+        run: node --experimental-strip-types --test test/whatsappInboundContent.test.mjs
+
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@15.38.1
 

@@ -3,6 +3,7 @@ import { FieldValue, Timestamp, getFirestore, type DocumentReference } from 'fir
 import { getMessaging } from 'firebase-admin/messaging';
 import { defineSecret } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
+import { messageContent, messagePreview } from './messageContent.js';
 import { publishTemplateStatusSignal } from './templateSync.js';
 
 const REGION = 'asia-south1';
@@ -24,43 +25,6 @@ function validSignature(rawBody: Buffer, supplied: string, secret: string): bool
   if (!/^sha256=[a-f0-9]{64}$/i.test(supplied)) return false;
   const expected = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
   return safeEqual(supplied.toLowerCase(), expected);
-}
-
-function messageContent(message: Record<string, any>): Record<string, unknown> {
-  const type = String(message.type ?? 'unknown');
-  if (type === 'text') return { type, text: String(message.text?.body ?? '').slice(0, 4096) };
-  if (type === 'button') return { type, text: String(message.button?.text ?? '').slice(0, 1024), payload: String(message.button?.payload ?? '').slice(0, 1024) };
-  if (type === 'interactive') {
-    const reply = message.interactive?.button_reply ?? message.interactive?.list_reply ?? {};
-    return { type, text: String(reply.title ?? '').slice(0, 1024), replyId: String(reply.id ?? '').slice(0, 256) };
-  }
-  if (['image', 'audio', 'video', 'document', 'sticker'].includes(type)) {
-    const media = message[type] ?? {};
-    return {
-      type,
-      mediaId: String(media.id ?? '').slice(0, 256),
-      mimeType: String(media.mime_type ?? '').slice(0, 128),
-      caption: String(media.caption ?? '').slice(0, 1024),
-      fileName: String(media.filename ?? '').slice(0, 255)
-    };
-  }
-  if (type === 'location') {
-    const location = message.location ?? {};
-    return {
-      type,
-      latitude: Number(location.latitude),
-      longitude: Number(location.longitude),
-      name: String(location.name ?? '').slice(0, 255),
-      address: String(location.address ?? '').slice(0, 512)
-    };
-  }
-  return { type };
-}
-
-function messagePreview(content: Record<string, unknown>): string {
-  const text = typeof content.text === 'string' ? content.text : '';
-  const caption = typeof content.caption === 'string' ? content.caption : '';
-  return (text || caption || `${String(content.type ?? 'unknown')} message`).slice(0, 180);
 }
 
 async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>): Promise<{ inserted: boolean; conversationId: string; sender: string; preview: string }> {
