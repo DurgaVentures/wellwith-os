@@ -1,8 +1,9 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
 
   type PurchaseLine = { productId?:string; productName?:string; sku?:string; hsn?:string; unit?:string; quantity?:number; unitCost?:number; gstRate?:number };
   type PurchaseInvoice = { id:string; purchaseNo:string; supplierInvoiceNo:string; supplierId:string; supplierName:string; status:string; balanceDue:number; purchaseReturnAmount:number; items:PurchaseLine[]; taxType:string; netBalanceDue:number };
@@ -26,8 +27,8 @@
   const returnedUnits=$derived(returns.reduce((n,r)=>n+r.quantity,0));
   const fmt=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2,maximumFractionDigits:2}).format(Number.isFinite(n)?n:0);
 
-  function openReturn(batch:Batch){if(!canRecordReturn){error='Your Accounts role is read-only for physical supplier returns. Ask Inventory Manager or Owner to record the return.';return;}selectedBatchId=batch.id;draft={quantity:Math.min(1,batch.remainingQty),returnDate:today,reason:'Damaged in transit',supplierReference:'',note:''};error='';notice='';}
-  function closeReturn(){selectedBatchId='';}
+  function openReturn(batch:Batch){if(pendingReturn||saving||recoveryBlocked)return;if(!canRecordReturn){error='Your Accounts role is read-only for physical supplier returns. Ask Inventory Manager or Owner to record the return.';return;}selectedBatchId=batch.id;draft={quantity:Math.min(1,batch.remainingQty),returnDate:today,reason:'Damaged in transit',supplierReference:'',note:''};error='';notice='';}
+  function closeReturn(){if(pendingReturn||saving)return;selectedBatchId='';}
   function escapeHtml(value:unknown){return String(value??'').replace(/[&<>\"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[ch]??ch));}
   function printDebitNote(r:ReturnRecord){
     const taxLabel=r.taxType==='inter'?'IGST': 'CGST + SGST';
@@ -64,79 +65,68 @@
     finally{loading=false;}
   }
 
-  async function confirmReturn(){
-    error='';notice='';
-    if(!canRecordReturn){error='Your role can review purchase returns but cannot record a physical supplier return.';return;}
-    const batch=selectedBatch;const invoice=selectedInvoice;const goodsReceipt=selectedReceipt;const line=selectedLine;
-    if(!db||!auth?.currentUser||!authorized||!batch||!invoice||!goodsReceipt||!line){error='Select a batch linked to a purchase invoice and goods receipt.';return;}
-    const qty=Number(draft.quantity);
-    if(!Number.isInteger(qty)||qty<=0){error='Return quantity must be a whole number greater than zero.';return;}
-    if(qty>batch.remainingQty){error=`Only ${batch.remainingQty} units remain in this batch. Stock already sold or issued cannot be returned through this screen.`;return;}
-    if(!draft.returnDate){error='Return date is required.';return;}
-    if(totalAmount<=0){error='Return value must be greater than zero.';return;}
-    saving=true;
+  type ReturnRequest={requestId:string;batchId:string;invoiceId:string;receiptId:string;quantity:number;unitCost:number;gstRate:number;returnDate:string;reason:string;supplierReference:string;note:string};
+  type PendingReturn={uid:string;payload:ReturnRequest;batchNo:string};
+  let pendingReturn=$state<PendingReturn|null>(null);
+  let recoveryBlocked=$state(false);
+  const recoveryKey=(uid:string)=>'wellwith-purchase-return-v1:'+uid;
+  function restorePendingReturn(uid:string){
+    recoveryBlocked=false;pendingReturn=null;
     try{
-      const uid=auth!.currentUser!.uid;
-      const batchRef=doc(db!,'inventoryBatches',batch.id);
-      const invoiceRef=doc(db!,'purchaseInvoices',invoice.id);
-      const goodsReceiptRef=doc(db!,'purchaseGoodsReceipts',goodsReceipt.id);
-      const returnRef=doc(collection(db!,'purchaseReturns'));
-      const debitNoteRef=doc(collection(db!,'supplierDebitNotes'));
-      const movementRef=doc(collection(db!,'inventoryMovements'));
-      const returnNo=`PR-${today.replace(/-/g,'')}-${returnRef.id.slice(0,6).toUpperCase()}`;
-      const debitNoteNo=`DN-${today.replace(/-/g,'')}-${debitNoteRef.id.slice(0,6).toUpperCase()}`;
-      const initialQty=qty;
-      await runTransaction(db!,async tx=>{
-        const [batchSnap,invoiceSnap,receiptSnap]=await Promise.all([tx.get(batchRef),tx.get(invoiceRef),tx.get(goodsReceiptRef)]);
-        if(!batchSnap.exists()||!invoiceSnap.exists()||!receiptSnap.exists())throw new Error('The selected batch, purchase invoice or goods receipt no longer exists. Refresh and retry.');
-        const b=batchSnap.data();const inv=invoiceSnap.data();const grn=receiptSnap.data();
-        if(String(inv.status??'active')!=='active')throw new Error('The source supplier invoice is not active.');
-        if(String(b.status??'active')==='depleted')throw new Error('This batch is already depleted.');
-        if(String(b.purchaseInvoiceId??'')!==invoiceRef.id||String(b.supplierId??'')!==String(inv.supplierId??''))throw new Error('Batch supplier or purchase invoice link does not match.');
-        if(String(grn.purchaseInvoiceId??'')!==invoiceRef.id||Number(grn.lineIndex??-1)!==goodsReceipt.lineIndex)throw new Error('Goods receipt does not match the selected purchase invoice line.');
-        if(String(grn.productId??'')!==String(b.productId??''))throw new Error('Goods receipt product does not match the selected inventory batch. Return blocked to protect stock traceability.');
-        if(!Number.isInteger(Number(grn.quantity??0))||Number(grn.quantity??0)<=0)throw new Error('The original goods receipt quantity is missing or invalid. Correct the receipt record before returning stock.');
-        const remaining=Number(b.remainingQty??0);
-        if(!Number.isInteger(remaining)||qty>remaining)throw new Error(`Stock changed. Current batch balance is ${remaining}. Refresh and retry.`);
-        const items=Array.isArray(inv.items)?inv.items as PurchaseLine[]:[];
-        const sourceLine=items[Number(grn.lineIndex??0)];
-        if(!sourceLine||String(sourceLine.productId??'')!==String(b.productId??''))throw new Error('Original purchase invoice line could not be verified.');
-        const cost=Number(b.unitCost??sourceLine.unitCost??0);const rate=Number(sourceLine.gstRate??0);
-        const taxable=Math.round(qty*cost*100)/100;const tax=Math.round(taxable*rate)/100;const gross=Math.round((taxable+tax)*100)/100;
-        if(cost<=0||gross<=0)throw new Error('Original purchase cost is missing. Resolve the supplier invoice before recording a debit note.');
-        const priorReturn=Number(inv.purchaseReturnAmount??0);const rawBalance=Number(inv.balanceDue??0);const newReturnTotal=Math.round((priorReturn+gross)*100)/100;const newNetBalance=Math.round((rawBalance-newReturnTotal)*100)/100;
-        const nextQty=remaining-qty;
-        tx.update(batchRef,{remainingQty:nextQty,status:nextQty<=0?'depleted':'active',lastMovementId:movementRef.id,lastPurchaseReturnId:returnRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
-        tx.set(doc(db!,'posStockBatches',batchRef.id),{productId:String(b.productId??''),productName:String(b.productName??''),sku:String(b.sku??''),batchNo:String(b.batchNo??''),expiryDate:String(b.expiryDate??''),receivedDate:String(b.receivedDate??''),remainingQty:nextQty,status:nextQty<=0?'depleted':'active',lastMovementId:movementRef.id,updatedAt:serverTimestamp()},{merge:true});
-        tx.update(invoiceRef,{purchaseReturnAmount:newReturnTotal,netBalanceDue:newNetBalance,lastDebitNoteId:debitNoteRef.id,lastPurchaseReturnId:returnRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
-        tx.set(movementRef,{type:'supplier_return',batchId:batchRef.id,productId:String(b.productId??''),productName:String(b.productName??sourceLine.productName??''),sku:String(b.sku??sourceLine.sku??''),batchNo:String(b.batchNo??''),quantity:initialQty,unitCost:cost,supplierId:String(inv.supplierId??''),supplier:String(inv.supplierName??''),supplierName:String(inv.supplierName??''),purchaseInvoiceId:invoiceRef.id,purchaseNo:String(inv.purchaseNo??''),supplierInvoiceNo:String(inv.supplierInvoiceNo??''),purchaseReturnId:returnRef.id,debitNoteId:debitNoteRef.id,sourceType:'purchase_return',sourceId:returnRef.id,sourceDocumentNo:returnNo,referenceNo:draft.supplierReference.trim(),movementDate:draft.returnDate,note:`Returned to supplier · ${draft.reason}${draft.note.trim()?` · ${draft.note.trim()}`:''}`,createdAt:serverTimestamp(),createdBy:uid});
-        const notePayload={debitNoteNo,returnNo,purchaseReturnId:returnRef.id,inventoryMovementId:movementRef.id,purchaseInvoiceId:invoiceRef.id,purchaseNo:String(inv.purchaseNo??''),supplierInvoiceNo:String(inv.supplierInvoiceNo??''),supplierId:String(inv.supplierId??''),supplierName:String(inv.supplierName??''),batchId:batchRef.id,batchNo:String(b.batchNo??''),productId:String(b.productId??''),productName:String(b.productName??sourceLine.productName??''),sku:String(b.sku??sourceLine.sku??''),hsn:String(sourceLine.hsn??''),quantity:initialQty,unit:String(sourceLine.unit??'pcs'),unitCost:cost,gstRate:rate,taxableAmount:taxable,taxAmount:tax,totalAmount:gross,taxType:String(inv.taxType??'same'),reason:draft.reason,supplierReference:draft.supplierReference.trim(),returnDate:draft.returnDate,note:draft.note.trim(),createdAt:serverTimestamp(),createdBy:uid};
-        tx.set(debitNoteRef,notePayload);
-        tx.set(returnRef,{...notePayload,returnNo,debitNoteId:debitNoteRef.id,receiptId:goodsReceiptRef.id,createdAt:serverTimestamp(),createdBy:uid});
-      });
-      selectedBatchId='';notice=`Purchase return ${returnNo} and supplier debit note ${debitNoteNo} recorded. ${qty} units removed from batch ${batch.batchNo}.`;
-      await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to record purchase return.';}
-    finally{saving=false;}
+      const raw=sessionStorage.getItem(recoveryKey(uid));if(!raw)return;
+      const p=JSON.parse(raw) as PendingReturn;
+      if(p?.uid!==uid||typeof p.batchNo!=='string'||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId)||!['batchId','invoiceId','receiptId','returnDate','reason','supplierReference','note'].every(k=>typeof (p.payload as unknown as Record<string,unknown>)[k]==='string')||!['quantity','unitCost','gstRate'].every(k=>typeof (p.payload as unknown as Record<string,unknown>)[k]==='number'))throw new Error('Unrecognized return recovery marker');
+      pendingReturn=p;
+    }catch{recoveryBlocked=true;}
   }
-
-  if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+  function clearPendingReturn(uid:string){sessionStorage.removeItem(recoveryKey(uid));pendingReturn=null;}
+  async function confirmReturn(){
+    if(saving||recoveryBlocked)return;if(pendingReturn){await submitPendingReturn();return;}
+    error='';notice='';
+    const batch=selectedBatch,invoice=selectedInvoice,receipt=selectedReceipt,line=selectedLine,qty=Number(draft.quantity);
+    if(!functions||!auth?.currentUser||!authorized||!canRecordReturn||!batch||!invoice||!receipt||!line){error='Select a batch linked to a purchase invoice and goods receipt.';return;}
+    if(!Number.isSafeInteger(qty)||qty<=0||qty>batch.remainingQty||!draft.returnDate||totalAmount<=0){error='Enter valid available whole quantity, date and return value.';return;}
+    const attempt:PendingReturn={uid:auth.currentUser.uid,batchNo:batch.batchNo,payload:{requestId:crypto.randomUUID(),batchId:batch.id,invoiceId:invoice.id,receiptId:receipt.id,quantity:qty,unitCost:batch.unitCost,gstRate,returnDate:draft.returnDate,reason:draft.reason,supplierReference:draft.supplierReference.trim(),note:draft.note.trim()}};
+    try{sessionStorage.setItem(recoveryKey(attempt.uid),JSON.stringify(attempt));pendingReturn=attempt;}catch{recoveryBlocked=true;error='Return not sent: browser recovery storage is unavailable.';return;}
+    await submitPendingReturn();
+  }
+  async function submitPendingReturn(){
+    if(saving||!pendingReturn)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingReturn.uid||!canRecordReturn){error='Sign in using the account that started this return.';return;}
+    saving=true;error='';notice='';
+    try{
+      const p=pendingReturn;
+      const submit=httpsCallable<ReturnRequest,{saved:boolean;returnNo:string;debitNoteNo:string;quantity:number}>(functions,'createPurchaseReturn');
+      const r=(await submit($state.snapshot(p.payload))).data;
+      if(!r?.saved)throw new Error('Return confirmation unavailable.');
+      clearPendingReturn(p.uid);selectedBatchId='';await load();
+      notice=`Purchase return ${r.returnNo} and supplier debit note ${r.debitNoteNo} recorded. ${r.quantity} units removed from batch ${p.batchNo}.`;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found'].includes(code??'')&&pendingReturn){
+        try{clearPendingReturn(pendingReturn.uid);error=e instanceof Error?e.message:'Return rejected. Review source receipt and stock.';}catch{error='Unable to clear the return recovery marker. Retry or ask for review.';}
+      }else error='Return outcome not confirmed. Do not issue another debit note. Retry the same request, including after reloading this tab.';
+    }finally{saving=false;}
+  }
+  if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restorePendingReturn(uid);else{pendingReturn=null;recoveryBlocked=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 
 <svelte:head><title>Purchase Returns & Debit Notes · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Purchase Returns & Debit Notes</h1><p class="muted">Return available stock to suppliers and issue an auditable debit note.</p></div><button class="secondary" onclick={load} disabled={loading}>↻ Refresh</button></div>
+<div class="page-heading"><div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Purchase Returns & Debit Notes</h1><p class="muted">Return available stock to suppliers and issue an auditable debit note.</p></div><button class="secondary" onclick={load} disabled={loading||saving||!!pendingReturn}>↻ Refresh</button></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
+{#if recoveryBlocked}<div class="message error">Return recovery is unavailable in this tab. Do not initiate a new return until the prior register has been reviewed.</div>{/if}
+{#if pendingReturn}<div class="message error">Return awaiting confirmation; retry the exact saved request. <button class="primary" onclick={submitPendingReturn} disabled={saving}>Retry same purchase return</button></div>{/if}
 {#if loading}<section class="panel empty">Loading supplier batches and debit notes…</section>{:else if !authorized}<section class="panel empty">Access unavailable. Check your assigned role and Firestore rules.</section>{:else}
 <div class="stats"><div class="stat"><span>Eligible batch lines</span><strong>{batches.filter(b=>b.remainingQty>0).length}</strong></div><div class="stat"><span>Available units for return</span><strong>{batches.reduce((n,b)=>n+Math.max(0,b.remainingQty),0).toLocaleString('en-IN')}</strong></div><div class="stat"><span>Recorded return units</span><strong>{returnedUnits.toLocaleString('en-IN')}</strong></div><div class="stat"><span>Debit note value recorded</span><strong>{fmt(totalReturned)}</strong></div></div>
 {#if canRecordReturn&&selectedBatch&&selectedInvoice&&selectedReceipt&&selectedLine}
-<section class="panel form-panel"><div class="section-head"><div><p class="eyebrow">PURCHASE RETURN</p><h2>{selectedBatch.productName}</h2><p class="muted">{selectedBatch.purchaseNo} · Supplier invoice {selectedBatch.supplierInvoiceNo}</p></div><button class="text-button" onclick={closeReturn}>Close</button></div>
+<section class="panel form-panel"><div class="section-head"><div><p class="eyebrow">PURCHASE RETURN</p><h2>{selectedBatch.productName}</h2><p class="muted">{selectedBatch.purchaseNo} · Supplier invoice {selectedBatch.supplierInvoiceNo}</p></div><button class="text-button" onclick={closeReturn} disabled={saving||!!pendingReturn}>Close</button></div>
 <div class="summary"><div><span>Supplier</span><b>{selectedBatch.supplierName}</b></div><div><span>Batch number</span><b>{selectedBatch.batchNo}</b></div><div><span>Available batch quantity</span><b>{selectedBatch.remainingQty} {selectedLine.unit||'units'}</b></div><div><span>Unit cost before GST</span><b>{fmt(selectedBatch.unitCost)}</b></div><div><span>GST rate</span><b>{gstRate}%</b></div></div>
 <div class="form-grid"><label>Quantity to return *<input type="number" min="1" max={selectedBatch.remainingQty} step="1" bind:value={draft.quantity}/></label><label>Return date *<input type="date" bind:value={draft.returnDate}/></label><label>Return reason *<select bind:value={draft.reason}><option>Damaged in transit</option><option>Expired stock</option><option>Near-expiry stock</option><option>Quality rejection</option><option>Wrong product supplied</option><option>Excess quantity supplied</option><option>Packaging defect</option><option>Other</option></select></label><label>Supplier RMA / reference<input bind:value={draft.supplierReference} placeholder="Supplier return authorisation / reference"/></label><label class="wide">Notes<textarea bind:value={draft.note} placeholder="Condition, photos/reference, collection details…"></textarea></label></div>
 <div class="return-total"><div><span>Taxable return value</span><b>{fmt(taxableAmount)}</b></div><div><span>GST · {gstRate}%</span><b>{fmt(taxAmount)}</b></div><div class="grand"><span>Debit note total</span><b>{fmt(totalAmount)}</b></div></div>
 <p class="hint">Confirm only stock physically returned or handed over to the supplier. This screen cannot return stock already sold or issued. The return, debit note, batch deduction and inventory movement are recorded in one Firestore transaction.</p>
-<div class="actions"><button class="secondary" onclick={closeReturn}>Cancel</button><button class="primary" onclick={confirmReturn} disabled={saving}>{saving?'Recording…':'Confirm return & issue debit note'}</button></div></section>
+<div class="actions"><button class="secondary" onclick={closeReturn} disabled={saving||!!pendingReturn}>Cancel</button><button class="primary" onclick={confirmReturn} disabled={saving||!!pendingReturn}>{saving?'Recording…':'Confirm return & issue debit note'}</button></div></section>
 {:else if selectedBatch}
-<section class="panel"><p class="message error">The selected batch is missing its linked purchase invoice or goods receipt line. It cannot be returned through this workflow until the source link is corrected.</p><button class="secondary" onclick={closeReturn}>Close</button></section>
+<section class="panel"><p class="message error">The selected batch is missing its linked purchase invoice or goods receipt line. It cannot be returned through this workflow until the source link is corrected.</p><button class="secondary" onclick={closeReturn} disabled={saving||!!pendingReturn}>Close</button></section>
 {/if}
 <section class="panel"><div class="section-head"><div><h2>Eligible supplier batches</h2><p class="muted">Only remaining physical stock can be returned through this workflow.</p></div></div><div class="toolbar"><input bind:value={search} placeholder="Search product, SKU, batch, supplier, purchase number"/></div><div class="table-wrap"><table><thead><tr><th>Product / SKU</th><th>Batch</th><th>Supplier</th><th>Purchase invoice</th><th>Expiry</th><th>Available</th><th></th></tr></thead><tbody>
 {#each filteredBatches as batch (batch.id)}<tr><td><b>{batch.productName}</b><small>{batch.sku}</small></td><td>{batch.batchNo}</td><td>{batch.supplierName}</td><td><b>{batch.purchaseNo}</b><small>{batch.supplierInvoiceNo}</small></td><td>{batch.expiryDate||'—'}</td><td><b>{batch.remainingQty}</b></td><td>{#if canRecordReturn}<button class="text-action" onclick={()=>openReturn(batch)}>Return</button>{:else}<span class="hint">View only</span>{/if}</td></tr>{/each}
