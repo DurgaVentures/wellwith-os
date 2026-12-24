@@ -1,0 +1,40 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+assert.match(process.env.FIRESTORE_EMULATOR_HOST??'',/^(127\.0\.0\.1|localhost):\d+$/);
+const {editCrmLead}=await import('../lib/crm/editCrmLead.js');
+initializeApp({projectId:'demo-crm-edit-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+for(const [uid,role] of [['manager','manager'],['caller','telecaller'],['other','telecaller'],['cashier','cashier']])await db.doc('users/'+uid).set({role,status:'active',displayName:'Synthetic '+uid});
+const form={name:'Synthetic lead',mobile:'0000000011',alternateMobile:'',email:'',address:'',city:'',state:'Karnataka',pincode:'',postOffice:'',customerType:'retail',interest:'',source:'WhatsApp',stage:'new',priority:'normal',assignedTo:'Synthetic caller',assignedToUid:'caller',followUpDate:'',notes:'',lostReason:'',campaignId:'',customerId:'',utmSource:'',utmMedium:'',utmCampaign:'',utmContent:'',utmTerm:'',estimatedValue:0};
+const stamp=Timestamp.fromMillis(10000), lead={...form,leadNo:'LD-000001',createdBy:'manager',createdAt:stamp,updatedAt:stamp,callCount:3};
+await db.doc('leads/a').set(lead);await db.doc('leads/b').set({...lead,leadNo:'LD-000002',mobile:'0000000022',stage:'converted',estimatedValue:100,customerId:'converted-customer'});
+const version={seconds:stamp.seconds,nanoseconds:stamp.nanoseconds};
+const input=(extra={},id='a')=>({requestId:randomUUID(),leadId:id,expected:{leadNo:id==='a'?'LD-000001':'LD-000002',version},form:{...form,...extra}});
+const run=(d,uid='manager')=>editCrmLead.run({data:d,auth:uid?{uid}:undefined});
+test('denies wrong roles, stale version, protected fields, duplicate numbers with no mutation',async()=>{
+ await assert.rejects(run(input(),''),{code:'unauthenticated'});
+ await assert.rejects(run(input(),'cashier'),{code:'permission-denied'});
+ await assert.rejects(run(input(),'other'),{code:'permission-denied'});
+ await assert.rejects(run({...input(),expected:{leadNo:'LD-000001',version:{seconds:0,nanoseconds:0}}}),{code:'failed-precondition'});
+ await assert.rejects(run(input({stage:'contacted'})),{code:'failed-precondition'});
+ await assert.rejects(run(input({assignedToUid:'other'})),{code:'failed-precondition'});
+ await assert.rejects(run(input({mobile:'0000000022'})),{code:'already-exists'});
+ assert.deepEqual((await db.doc('leads/a').get()).data(),lead);
+});
+test('assigned telecaller edit exact replay and canonical link, protected audit preserved',async()=>{
+ await db.doc('customers/c').set({mobileNormalized:form.mobile,mobile:form.mobile});
+ const d=input({name:'Synthetic edited lead'}),rs=await Promise.all([run(d,'caller'),run(d,'caller')]);
+ assert.equal(rs.filter(x=>!x.replayed).length,1);
+ const l=(await db.doc('leads/a').get()).data();assert.equal(l.name,'Synthetic edited lead');assert.equal(l.customerId,'c');assert.equal(l.callCount,3);assert.equal(l.stage,'new');assert.equal(l.assignedToUid,'caller');assert.equal(l.createdBy,'manager');
+ await assert.rejects(run({...d,form:{...d.form,name:'Changed again'}},'caller'),{code:'already-exists'});
+ await assert.rejects(run({...d,requestId:randomUUID()},'caller'),{code:'failed-precondition'});
+});
+test('converted identity/value protected and unchanged edit retains linked customer',async()=>{
+ const d=input({stage:'converted',estimatedValue:99,mobile:'0000000022'},'b');await assert.rejects(run(d),{code:'failed-precondition'});
+ await assert.rejects(run(input({stage:'converted',estimatedValue:100,mobile:'0000000077'},'b')),{code:'failed-precondition'});
+ const good=input({stage:'converted',estimatedValue:100,mobile:'0000000022',name:'Synthetic corrected name'},'b');await run(good);
+ const l=(await db.doc('leads/b').get()).data();assert.equal(l.customerId,'converted-customer');assert.equal(l.estimatedValue,100);assert.equal(l.stage,'converted');
+});
