@@ -2594,8 +2594,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 <div class="pos-home-module">
 <div class="pos-page">
   <div class="pos-heading-row">
-    <div class="pos-title"><span class="pos-title-icon">🛒</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick Billing'}</small></h1><p>{editingExistingInvoice ? 'Correct this original invoice using the standard POS workspace.' : 'Fast checkout · Live stock · Automatic FEFO deduction'}</p></div></div>
-    <div class="pos-heading-meta"><span>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</span><span>{loading ? 'Loading catalogue…' : `${products.length} active products`}</span>
+    <div class="pos-title"><span class="pos-title-icon" aria-hidden="true">▣</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick billing'}</small></h1></div></div>
+    <div class="pos-heading-meta"><span class="catalogue-status">{loading ? 'Loading…' : `${products.length} ${products.length===1?'product':'products'}`}</span>
       {#if authorized}<span class="pos-connectivity-status" class:online={connectivityState === 'online'} class:offline={connectivityState === 'offline'} class:connecting={connectivityState === 'connecting'} role="status" aria-live="polite" title={connectivityState === 'online' ? 'Firebase is connected' : connectivityState === 'offline' ? 'Firebase is offline. Record sales manually and enter them when reconnected.' : 'Checking Firebase connection'}><span class="pos-connectivity-dot" aria-hidden="true"></span><span>{connectivityState === 'online' ? 'Online' : connectivityState === 'offline' ? 'Offline' : 'Connecting'}</span></span>{/if}
       {#if pendingOfflineOrders.length > 0}<span class="pos-connectivity-status">{pendingOfflineOrders.length} queued order{pendingOfflineOrders.length === 1 ? '' : 's'}</span>{/if}
     </div>
@@ -2613,7 +2613,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 <div class="pos-message success invoice-edit-mode-banner"><strong>Editing {invoiceEditSale.invoiceNo}</strong> · This is the original POS bill. Product, quantity and price changes will reconcile stock against the original FEFO batches. Invoice number and payment evidence are never replaced.</div>
 {/if}
 <div class="pos-channel-bar panel">
-  <div class="channel-field"><span>Sales channel</span>
+  <div class="channel-field"><span class="compact-channel-label">Channel</span>
     <div class="channel-switch" role="group" aria-label="Sales channel">
       <button type="button" class:active={channel === 'store'} onclick={() => changeChannel('store')}>▣ <span>Store</span></button>
       <button type="button" class:active={channel === 'online'} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
@@ -2627,9 +2627,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           <input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={channel === 'exhibition' ? exhibitionOverstockEndDate : today} />
         </label>
         <div class="pos-next-bill">
-          <span class="pos-meta-label">NEXT BILL NUMBER</span>
+          <span class="pos-meta-label">NEXT BILL · PREVIEW</span>
           <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
-          <small>{invoicePreviewError || 'Confirmed when the bill is saved'}</small>
+          <small>{invoicePreviewError || 'Confirmed on save'}</small>
         </div>
       </div>
     {:else}
@@ -2648,7 +2648,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     {/if}
   </div>
   <section class="customer-card">
-  <div class="customer-card-heading"><span>♙</span><div><strong>{editingExistingInvoice ? 'Invoice customer details' : 'Customer'}</strong><small>{editingExistingInvoice ? 'Edit the customer snapshot while preserving its original CRM/acquisition attribution' : 'Search an existing customer or add walk-in details'}</small></div></div>
+  <div class="customer-card-heading"><span>♙</span><div><strong>{editingExistingInvoice ? 'Invoice customer details' : 'Customer'}</strong>{#if editingExistingInvoice}<small>Original CRM attribution is preserved</small>{/if}</div></div>
   {#if editingExistingInvoice}
     {#if !invoiceEditSale?.customerId && !invoiceEditPaid}
       <label class="customer-search-label">Link an existing Customer Master record
@@ -2685,13 +2685,13 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   {:else}
   {#if walkInSale}
     <div class="selected-customer walk-in-customer">
-      <div><strong>Walk-in sale</strong><small>No customer name, mobile number, Customer Master entry or CRM follow-up will be recorded.</small></div>
+      <div><strong>Walk-in sale</strong><small>No customer record or CRM follow-up.</small></div>
       <button type="button" class="walk-in-edit-button" onclick={() => walkInSale = false}>＋ Add details</button>
     </div>
   {:else}
-  <label class="customer-search-label">Find existing customer
-    <input bind:value={customerSearch} placeholder="Search name or mobile…" disabled={!!selectedCustomerId || !!selectedCrmLeadId} />
-  </label>
+  {#if !selectedCustomerId && !selectedCrmLeadId}<label class="customer-search-label"><span class="sr-only">Find existing customer</span>
+    <input bind:value={customerSearch} placeholder="Search name or mobile…" />
+  </label>{/if}
   {#if selectedCrmLeadId}
     <div class="selected-customer"><div><strong>{customerName}</strong><small>{customerMobile} · CRM lead {appliedCrmLeadNo} · Online</small></div><button type="button" onclick={clearCustomer}>Change</button></div>
   {:else if selectedCustomer}
@@ -2766,8 +2766,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   <div class="pos-message success">Exhibition: <strong>{(invoiceEditExhibition ?? activeExhibition)?.name}</strong>{#if (invoiceEditExhibition ?? activeExhibition)?.venue} · {(invoiceEditExhibition ?? activeExhibition)?.venue}{/if}{#if (invoiceEditExhibition ?? activeExhibition)?.city} · {(invoiceEditExhibition ?? activeExhibition)?.city}{/if}{#if editingExistingInvoice} · Original event attribution preserved unless explicitly corrected{/if}</div>
 {/if}
 
-<div class="panel mobile-held-bills-panel">
-  <div class="held-bills-heading"><strong>Held bills</strong><span>{heldBills.length} waiting</span></div>
+<details class="panel mobile-held-bills-panel">
+  <summary class="held-bills-heading"><strong>Held bills</strong><span>{heldBills.length} waiting <i aria-hidden="true">⌄</i></span></summary>
   {#if heldBills.length === 0}
     <small>No bills on hold.</small>
   {:else}
@@ -2776,16 +2776,16 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
         <div class="held-bill-actions">
           <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
-          <button type="button" class="held-bill-discard" onclick={() => discardHeldBill(held)} disabled={!!resumingHeldBillId}>×</button>
+          <button type="button" class="held-bill-discard" aria-label="Discard held bill" onclick={() => discardHeldBill(held)} disabled={!!resumingHeldBillId}>×</button>
         </div>
       </div>
     {/each}
   {/if}
-</div>
+</details>
 
 <div class="pos-layout">
   <section class="panel product-panel">
-    <div class="panel-title"><div><h2>Select products</h2><p>Only active products with saleable batch stock are shown.</p></div></div>
+    <div class="panel-title"><div><h2>Select products</h2><p>Search, scan or tap a product.</p></div></div>
     <div class="product-search-row">
       <input class="search-input" bind:value={queryText} onkeydown={handleProductSearchKeydown} placeholder="Search product or enter barcode…" autocomplete="off" inputmode="search" aria-label="Search products or enter barcode" />
       <button type="button" class="camera-scan-button" onclick={startCameraBarcodeScanner} disabled={editingExistingInvoice && invoiceEditPaid} aria-label="Scan barcode using camera" title="Scan barcode using camera">▣ <span>Scan</span></button>
@@ -2824,7 +2824,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         {/each}
       </div>
     {/if}
-    <div class="pos-footnote">Prices are read from Product Master for the selected sales channel. Products with no available stock cannot be added.</div>
+    <div class="pos-footnote">Prices and availability follow the selected channel and existing stock rules.</div>
   </section>
 
   <section class="panel cart-panel">
@@ -2833,8 +2833,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <span class="tag">{cartUnits} units</span>
     </div>
     {#if !editingExistingInvoice}
-      <div class="held-bills-panel">
-        <div class="held-bills-heading"><strong>Held bills</strong><span>{heldBills.length} waiting</span></div>
+      <details class="held-bills-panel">
+        <summary class="held-bills-heading"><strong>Held bills</strong><span>{heldBills.length} waiting <i aria-hidden="true">⌄</i></span></summary>
         {#if heldBills.length === 0}
           <small>No bills on hold.</small>
         {:else}
@@ -2843,12 +2843,12 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
               <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
               <div class="held-bill-actions">
                 <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
-                <button type="button" class="held-bill-discard" onclick={() => discardHeldBill(held)} disabled={!!resumingHeldBillId}>×</button>
+                <button type="button" class="held-bill-discard" aria-label="Discard held bill" onclick={() => discardHeldBill(held)} disabled={!!resumingHeldBillId}>×</button>
               </div>
             </div>
           {/each}
         {/if}
-      </div>
+      </details>
     {/if}
     {#if cart.length === 0}
       <div class="cart-empty">Add products to begin a bill.</div>
@@ -2857,7 +2857,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <div class="cart-row">
           <div class="cart-line-info">
             <strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong>
-            <small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)} · Line total: {money(row.qty * row.unitPrice)}</small>
+            <small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)}</small>
             <div class="invoice-edit-line-fields">
               <label class="line-selling-price">Selling price (₹)
                 <input type="number" min="0" max="10000000" step="0.01" value={row.unitPrice}
@@ -2885,7 +2885,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             </div>
             <div class="free-item-actions">
               <button type="button" class:active={row.isFree === true} disabled={editingExistingInvoice && invoiceEditPaid}
-                onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : '＋ Add as free item'}</button>
+                onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : 'Free item'}</button>
             </div>
             <div class="qty-controls">
               <button type="button" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button>
@@ -2931,11 +2931,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           <div class="cart-payment-heading">Payment mode <span>*</span></div>
           <div class="cart-payment-options" role="group" aria-label="Payment mode">
             {#each channelPaymentMethods.filter(m => ['Cash','UPI','Card','Bank transfer'].includes(m)) as method}
-              <button type="button" class:active={paymentMode === method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
+              <button type="button" class:active={paymentMode === method} aria-label={method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
             {/each}
           </div>
-          <label class="cart-payment-select">Other payment / settlement
-            <select value={paymentMode} onchange={(e) => { if (e.currentTarget.value === 'Split') setSplitPayment(true); else changePaymentMode(e.currentTarget.value); }}><option value="Split">Split payment</option>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
+          <label class="cart-payment-select">Other payment methods
+            <select value={paymentMode} onchange={(e) => { if (e.currentTarget.value === 'Split') setSplitPayment(true); else changePaymentMode(e.currentTarget.value); }}>{#if paymentMode!=='Split' && !channelPaymentMethods.filter(m=>!['Cash','UPI','Card','Bank transfer'].includes(m)).includes(paymentMode)}<option value={paymentMode} disabled>Choose another method</option>{/if}<option value="Split">Split payment</option>{#each channelPaymentMethods.filter(m=>!['Cash','UPI','Card','Bank transfer'].includes(m)) as method}<option value={method}>{method}</option>{/each}</select>
           </label>
           {#if paymentMode === 'Split'}
             <div class="split-payment-editor">
@@ -3017,7 +3017,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         {#each cart as row (row.product.id)}
           <div class="mobile-cart-line">
             <div class="mobile-cart-line-main"><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)}</small><label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
-            <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : '＋ Add as free item'}</button></div></div>
+            <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : 'Free item'}</button></div></div>
             <strong class="mobile-line-total">{money(row.qty * row.unitPrice)}</strong>
             <div class="qty-controls"><button type="button" onclick={() => changeQty(row.product.id, row.qty - 1)} aria-label="Decrease quantity">−</button><span>{row.qty}</span><button type="button" onclick={() => changeQty(row.product.id, row.qty + 1)} aria-label="Increase quantity">+</button><button type="button" class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
           </div>
@@ -3027,18 +3027,16 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <div><span>Bill total · GST inclusive</span><strong>{money(subtotal)}</strong></div>
         <small>GST included: {money(includedGst)}</small>
       </div>
-      <label class="cart-payment-select mobile-payment-select">Sale date
-        <input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={today} />
-      </label>
+      <details class="mobile-sale-date"><summary>Sale date <strong>{selectedSaleDate}</strong> <span aria-hidden="true">⌄</span></summary><label class="cart-payment-select mobile-payment-select">Actual sale date<input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={today} /></label></details>
       <div class="mobile-payment-section">
         <div class="cart-payment-heading">Select payment method <span>*</span></div>
         <div class="cart-payment-options mobile-payment-options" role="group" aria-label="Select payment method">
           {#each channelPaymentMethods.filter(m => ['Cash','UPI','Card','Bank transfer'].includes(m)) as method}
-            <button type="button" class:active={paymentMode === method} aria-pressed={paymentMode === method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
+            <button type="button" class:active={paymentMode === method} aria-label={method} aria-pressed={paymentMode === method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
           {/each}
         </div>
-        <label class="cart-payment-select mobile-payment-select">Other payment / settlement
-          <select value={paymentMode} onchange={(e) => { if (e.currentTarget.value === 'Split') setSplitPayment(true); else changePaymentMode(e.currentTarget.value); }}><option value="Split">Split payment</option>{#each channelPaymentMethods as method}<option value={method}>{method}</option>{/each}</select>
+        <label class="cart-payment-select mobile-payment-select">Other payment methods
+          <select value={paymentMode} onchange={(e) => { if (e.currentTarget.value === 'Split') setSplitPayment(true); else changePaymentMode(e.currentTarget.value); }}>{#if paymentMode!=='Split' && !channelPaymentMethods.filter(m=>!['Cash','UPI','Card','Bank transfer'].includes(m)).includes(paymentMode)}<option value={paymentMode} disabled>Choose another method</option>{/if}<option value="Split">Split payment</option>{#each channelPaymentMethods.filter(m=>!['Cash','UPI','Card','Bank transfer'].includes(m)) as method}<option value={method}>{method}</option>{/each}</select>
         </label>
         {#if paymentMode === 'Credit'}
           <label class="cart-payment-select mobile-payment-select">Credit due date
@@ -3097,7 +3095,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {/if}
       <button class="primary-button" onclick={completeSale}
         disabled={saving || loading || !authorized || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
-        {saving ? 'Saving sale…' : 'Confirm &amp; complete sale'} <span>· {money(subtotal)}</span>
+        {saving ? 'Saving sale…' : 'Confirm & complete sale'} <span>· {money(subtotal)}</span>
       </button>
     </div>
   </section>
