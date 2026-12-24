@@ -20,10 +20,10 @@ type Quote={lines:QuoteLine[];shippingPaise:number;codFeePaise:number};
  * Integration must reuse the authoritative existing store pricing / shipping rules.
  */
 export type ServerQuote=(tx:Transaction,customerId:string,items:Line[],payment:Intent['payment'],details:Details)=>Promise<Quote>;
-function normalize(input:unknown):Intent{
+function normalize(input:unknown,confirm=false):Intent{
  if(!input||typeof input!=='object'||Array.isArray(input))fail('Invalid request.');
  const d=input as Record<string,unknown>;
- if(Object.keys(d).sort().join(',')!=='conversationId,details,items,payment,requestId'||!digest(d.conversationId)||!uuid(d.requestId)||!['prepaid','cod'].includes(String(d.payment)))fail('Invalid request.');
+ if(Object.keys(d).sort().join(',')!==(confirm?'conversationId,details,items,payment,quoteHash,requestId':'conversationId,details,items,payment,requestId')||(confirm&&!digest(d.quoteHash))||!digest(d.conversationId)||!uuid(d.requestId)||!['prepaid','cod'].includes(String(d.payment)))fail('Invalid request.');
  if(!d.details||typeof d.details!=='object'||Array.isArray(d.details))fail('Invalid customer details.');
  const v=d.details as Record<string,unknown>;
  if(Object.keys(v).sort().join(',')!=='address,alternateMobile,city,name,pincode,state')fail('Invalid customer details.');
@@ -37,25 +37,7 @@ function normalize(input:unknown):Intent{
  const items=[...units].sort(([a],[b])=>a.localeCompare(b)).map(([productId,quantity])=>({productId,quantity}));
  return {conversationId:d.conversationId,requestId:d.requestId.toLowerCase(),payment:d.payment as Intent['payment'],details,items};
 }
-/** Pending fulfillment request, NOT a payment or sale. Customer identity and order
- * identity are independent. A new intent has a new UUID; a retry reuses it.
- * This helper is deliberately not exposed as a callable until quote integration is verified.
- */
-export async function stageAssistedOrderDraft(db:Firestore,uid:string,input:unknown,quote:ServerQuote){
- if(!id(uid))fail('Sign in first.');
- const d=normalize(input);
- const fingerprint=hash(JSON.stringify(d));
- const orderId='wa_'+d.requestId;
- const ref=db.collection('customerReorderOrders').doc(orderId);
- return db.runTransaction(async tx=>{
-  const [profile,existing]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref)]);
-  const p=profile.data();
-  if(p?.status!=='active'||!(managers.has(p.role)||p.role==='telecaller'))fail('Sales Desk access denied.');
-  if(existing.exists){
-   const old=existing.data()!;
-   if(old.source!=='whatsapp_staff'||old.createdBy!==uid||old.intentFingerprint!==fingerprint)fail('Order request already used with different details.');
-   return {orderId,status:String(old.status),total:Number(old.total),replayed:true};
-  }
+async function calculateQuote(db:Firestore,tx:Transaction,uid:string,d:Intent,quote:ServerQuote){
   const linked=await resolveSalesDeskIdentity(db,tx,uid,d.conversationId);
   if(!linked.customer)fail('Customer identity needs review.');
   const identity={leadId:linked.lead.id,lead:linked.lead.data()!,customerId:linked.customer.id,customer:linked.customer.data()!};
@@ -76,11 +58,45 @@ export async function stageAssistedOrderDraft(db:Firestore,uid:string,input:unkn
   });
   const total=subtotal+q.shippingPaise+q.codFeePaise;
   if(!Number.isSafeInteger(total)||total<100||total>100000000)fail('Invalid order total.');
+  const quoteHash=hash(JSON.stringify({intent:d,leadId:identity.leadId,customerId:identity.customerId,items,subtotal,total,shippingPaise:q.shippingPaise,codFeePaise:q.codFeePaise}));
+  return {identity,items,subtotal,total,q,quoteHash};
+}
+
+/** Preview is read-only. Confirmation recalculates the same authoritative quote. */
+export async function previewAssistedOrder(db:Firestore,uid:string,input:unknown,quote:ServerQuote){
+ if(!id(uid))fail('Sign in first.');
+ const d=normalize(input);
+ return db.runTransaction(async tx=>{
+  const {items,subtotal,total,q,quoteHash}=await calculateQuote(db,tx,uid,d,quote);
+  return {items,subtotal:subtotal/100,total:total/100,deliveryCharge:q.shippingPaise/100,codFee:q.codFeePaise/100,quoteHash};
+ });
+}
+/** Pending fulfillment request, NOT a payment or sale. Customer identity and order
+ * identity are independent. A new intent has a new UUID; a retry reuses it.
+ * This helper is deliberately not exposed as a callable until quote integration is verified.
+ */
+export async function stageAssistedOrderDraft(db:Firestore,uid:string,input:unknown,quote:ServerQuote){
+ if(!id(uid))fail('Sign in first.');
+ const d=normalize(input,true);
+ const fingerprint=hash(JSON.stringify({intent:d,quoteHash:(input as {quoteHash:string}).quoteHash}));
+ const orderId='wa_'+d.requestId;
+ const ref=db.collection('customerReorderOrders').doc(orderId);
+ return db.runTransaction(async tx=>{
+  const [profile,existing]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref)]);
+  const p=profile.data();
+  if(p?.status!=='active'||!(managers.has(p.role)||p.role==='telecaller'))fail('Sales Desk access denied.');
+  if(existing.exists){
+   const old=existing.data()!;
+   if(old.source!=='whatsapp_staff'||old.createdBy!==uid||old.intentFingerprint!==fingerprint)fail('Order request already used with different details.');
+   return {orderId,status:String(old.status),total:Number(old.total),replayed:true};
+  }
+  const {identity,items,subtotal,total,q,quoteHash}=await calculateQuote(db,tx,uid,d,quote);
+  if(quoteHash!==(input as {quoteHash:string}).quoteHash)fail('Quote changed. Review the updated amount before confirming.');
   tx.create(ref,{customerId:identity.customerId,leadId:identity.leadId,customerName:identity.customer.name,deliveryName:d.details.name,customerMobile:identity.customer.mobile,
     conversationId:d.conversationId,source:'whatsapp_staff',channel:'customer_reorder_store',status:'pending_review',items,
     paymentPreference:d.payment,subtotal:subtotal/100,deliveryCharge:q.shippingPaise/100,codFee:q.codFeePaise/100,total:total/100,currency:'INR',
     deliveryAddress:[d.details.address,d.details.city,d.details.state,d.details.pincode].join(', '),deliveryAddressLine:d.details.address,deliveryCity:d.details.city,deliveryState:d.details.state,deliveryPincode:d.details.pincode,
-    alternateMobile:d.details.alternateMobile,createdBy:uid,intentFingerprint:fingerprint,createdAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
+    alternateMobile:d.details.alternateMobile,createdBy:uid,intentFingerprint:fingerprint,quoteHash,createdAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
   return {orderId,status:'pending_review',total:total/100,replayed:false};
  });
 }
