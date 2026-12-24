@@ -1246,9 +1246,15 @@ service cloud.firestore {
             'customerCreditBalance',
             'paymentStatus',
             'lastCreditNoteId',
+            'creditNoteByProduct',
             'updatedAt',
             'updatedBy'
           ])
+          && request.resource.data.creditNoteByProduct is map
+          && creditNote.productId is string
+          && request.resource.data.creditNoteByProduct[creditNote.productId] is number
+          && request.resource.data.creditNoteByProduct[creditNote.productId]
+            >= creditNote.totalAmount
 
           && total is number
           && paid is number
