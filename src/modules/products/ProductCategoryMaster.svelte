@@ -1,7 +1,7 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, deleteDoc, doc, getDoc, getDocs } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
 
@@ -19,6 +19,18 @@
   let editSnapshot=$state<Category|null>(null);
   let pendingRename=$state<{uid:string;payload:RenamePayload}|null>(null);
 
+  type DeletePayload={action:'delete';categoryId:string;expectedName:string;version:string;requestId:string;confirmed:true};
+  let pendingDelete=$state<{uid:string;payload:DeletePayload}|null>(null);
+  let deleteRecoveryBlocked=$state(false);
+  const deleteKey=(uid:string)=>'wellwith-category-delete-v1:'+uid;
+  function restoreDelete(uid:string){
+    pendingDelete=null;deleteRecoveryBlocked=false;
+    try{const raw=sessionStorage.getItem(deleteKey(uid));if(!raw)return;
+      const p=JSON.parse(raw) as {uid:string;payload:DeletePayload};const d=p?.payload;
+      if(p?.uid!==uid||!d||d.action!=='delete'||d.confirmed!==true||typeof d.categoryId!=='string'||typeof d.expectedName!=='string'||!/^[a-f0-9]{64}$/.test(d.version)||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(d.requestId))throw new Error('Invalid deletion recovery marker');
+      pendingDelete=p;
+    }catch{deleteRecoveryBlocked=true;}
+  }
   let renameRecoveryBlocked=$state(false);
   const renameKey=(uid:string)=>'wellwith-category-rename-v1:'+uid;
   function restoreRename(uid:string){
@@ -46,10 +58,10 @@
     } catch(e) { error = e instanceof Error ? e.message : 'Unable to load categories.'; }
     finally { loading = false; }
   }
-  function reset() { if(pendingRename||renameRecoveryBlocked)return; name=''; editingId=null;editSnapshot=null; error=''; }
-  function edit(c:Category) { if(saving||pendingRename||renameRecoveryBlocked)return;editSnapshot=$state.snapshot(c); editingId=c.id; name=c.name; error=''; notice=''; }
+  function reset() { if(pendingRename||renameRecoveryBlocked||pendingDelete||deleteRecoveryBlocked)return; name=''; editingId=null;editSnapshot=null; error=''; }
+  function edit(c:Category) { if(saving||pendingRename||renameRecoveryBlocked||pendingDelete||deleteRecoveryBlocked)return;editSnapshot=$state.snapshot(c); editingId=c.id; name=c.name; error=''; notice=''; }
   async function save() {
-    if (!db || !functions || !auth?.currentUser || !authorized || saving || renameRecoveryBlocked) return;
+    if (!db || !functions || !auth?.currentUser || !authorized || saving || renameRecoveryBlocked || pendingDelete || deleteRecoveryBlocked) return;
     if(pendingRename){await submitRename();return;}
     const clean=name.trim();
     if (!clean) { error='Enter a category name.'; return; }
@@ -73,7 +85,7 @@
     finally { saving=false; }
   }
   async function submitRename(){
-    if(!functions||!authorized||!pendingRename||pendingRename.uid!==auth?.currentUser?.uid){error='Sign in with the account that reviewed this rename.';return;}
+    if(!functions||!authorized||!pendingRename||pendingDelete||deleteRecoveryBlocked||pendingRename.uid!==auth?.currentUser?.uid){error='Sign in with the account that reviewed this rename.';return;}
     const pending=$state.snapshot(pendingRename);saving=true;error='';notice='';
     try{
       const r=(await httpsCallable<RenamePayload,{id:string;count:number}>(functions,'renameProductCategory')(pending.payload)).data;
@@ -87,15 +99,37 @@
     }finally{saving=false;}
   }
   async function remove(c:Category) {
-    if (!db || !authorized || saving || pendingRename || renameRecoveryBlocked) return;
-    if (c.productCount>0) { error=`Cannot delete “${c.name}”: it is assigned to ${c.productCount} product(s). Reassign those products first.`; return; }
-    if (!confirm(`Delete category “${c.name}”? This cannot be undone.`)) return;
-    error=''; notice='';
-    try { const ref=doc(db,'productCategories',c.id); const snap=await getDoc(ref); if(snap.exists()) await deleteDoc(ref); notice=`${c.name} deleted.`; await load(); }
-    catch(e) { error=e instanceof Error?e.message:'Could not delete category.'; }
+    if (!db||!functions||!auth?.currentUser||!authorized||saving||loading||pendingRename||renameRecoveryBlocked||pendingDelete||deleteRecoveryBlocked) return;
+    if(!c.stored||c.productCount>0){error='Cannot delete an assigned or legacy category. Reassign products first.';return;}
+    const uid=auth.currentUser.uid;saving=true;error='';notice='';
+    try{
+      const r=(await httpsCallable(functions,'deleteUnusedProductCategory')({action:'preview',categoryId:c.id,expectedName:c.name})).data as {categoryId:string;name:string;version:string;unused:boolean};
+      if(auth?.currentUser?.uid!==uid||r.categoryId!==c.id||r.name!==c.name.trim()||r.unused!==true||!r.version)throw Error('Category review unavailable. Refresh.');
+      if(!confirm(`Delete unused category “${r.name}”? This cannot be undone.`))return;
+      const payload:DeletePayload={action:'delete',categoryId:c.id,expectedName:r.name,version:r.version,requestId:crypto.randomUUID(),confirmed:true};
+      try{sessionStorage.setItem(deleteKey(uid),JSON.stringify({uid,payload}));}catch{deleteRecoveryBlocked=true;throw Error('Deletion not sent: browser recovery storage unavailable.');}
+      pendingDelete={uid,payload};await submitDelete();
+    }catch(e){if(auth?.currentUser?.uid===uid)error=e instanceof Error?e.message:'Could not review category.';}
+    finally{saving=false;}
+  }
+  async function submitDelete(){
+    if(!functions||!authorized||!pendingDelete||pendingRename||renameRecoveryBlocked||pendingDelete.uid!==auth?.currentUser?.uid)return;
+    const p=$state.snapshot(pendingDelete);saving=true;error='';notice='';
+    try{
+      const r=(await httpsCallable<DeletePayload,{deleted:boolean;categoryId:string;replayed:boolean}>(functions,'deleteUnusedProductCategory')(p.payload)).data;
+      if(!r.deleted||r.categoryId!==p.payload.categoryId)throw Error('Deletion outcome not confirmed.');
+      sessionStorage.removeItem(deleteKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingDelete=null;reset();await load();
+      notice=r.replayed?'Previous category deletion confirmed; current catalogue refreshed.':`${p.payload.expectedName} deleted.`;
+    }catch(e){
+      if(auth?.currentUser?.uid!==p.uid)return;
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/resource-exhausted'].includes(code??'')){
+        try{sessionStorage.removeItem(deleteKey(p.uid));pendingDelete=null;error=e instanceof Error?e.message:'Deletion not applied. Refresh and review.';}catch{error='Unable to clear the recovery marker. Retry the same request.';}
+      }else error='Deletion outcome not confirmed. Retry the same saved request.';
+    }finally{saving=false;}
   }
   const filtered=$derived(categories.filter(c=>c.name.toLowerCase().includes(search.trim().toLowerCase())));
-  if(auth) observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreRename(uid);else{pendingRename=null;renameRecoveryBlocked=false;editingId=null;editSnapshot=null;name='';}void load();}); else {loading=false;error='Firebase Authentication is not configured.';}
+  if(auth) observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid){restoreRename(uid);restoreDelete(uid);}else{pendingRename=null;renameRecoveryBlocked=false;pendingDelete=null;deleteRecoveryBlocked=false;editingId=null;editSnapshot=null;name='';}void load();}); else {loading=false;error='Firebase Authentication is not configured.';}
 </script>
 
 <div class="category-page">
@@ -103,19 +137,21 @@
   {#if error}<div class="message error-message" role="alert">{error}</div>{/if}
   {#if renameRecoveryBlocked}<div class="message error-message" role="alert">Saved rename recovery is unavailable. No category changes can be sent from this tab.</div>{/if}
   {#if pendingRename}<div class="message error-message" role="status">Rename awaiting confirmation. Retry the same saved request.</div>{/if}
+  {#if pendingDelete}<div class="message error-message" role="status">Category deletion awaiting confirmation. <button type="button" class="secondary-action" onclick={submitDelete} disabled={saving||loading||!authorized||!!pendingRename||renameRecoveryBlocked}>Retry same deletion</button></div>{/if}
+  {#if deleteRecoveryBlocked}<div class="message error-message" role="alert">Saved deletion recovery is unavailable. No category changes can be sent from this tab.</div>{/if}
   {#if notice}<div class="message success-message" role="status">{notice}</div>{/if}
   <div class="category-layout">
     <section class="panel category-editor">
       <div class="section-heading"><span class="section-icon">◇</span><div><h2>{editingId?'Edit category':'Add category'}</h2><p>{editingId?'Renaming updates products assigned to this category.':'Create a reusable product category.'}</p></div></div>
-      <label for="category-name">Category name</label><input id="category-name" bind:value={name} disabled={saving||!!pendingRename||renameRecoveryBlocked} maxlength="60" placeholder="e.g. Hair Care" onkeydown={e=>{if(e.key==='Enter')save();}} />
-      <div class="editor-actions">{#if editingId}<button class="secondary-action" onclick={reset} disabled={saving||!!pendingRename||renameRecoveryBlocked}>Cancel</button>{/if}<button class="primary-action" onclick={save} disabled={saving||loading||!authorized||renameRecoveryBlocked}>{saving?'Saving…':pendingRename?'Retry same rename':editingId?'Save changes':'＋ Add category'}</button></div>
+      <label for="category-name">Category name</label><input id="category-name" bind:value={name} disabled={saving||!!pendingRename||renameRecoveryBlocked||!!pendingDelete||deleteRecoveryBlocked} maxlength="60" placeholder="e.g. Hair Care" onkeydown={e=>{if(e.key==='Enter')save();}} />
+      <div class="editor-actions">{#if editingId}<button class="secondary-action" onclick={reset} disabled={saving||!!pendingRename||renameRecoveryBlocked||!!pendingDelete||deleteRecoveryBlocked}>Cancel</button>{/if}<button class="primary-action" onclick={save} disabled={saving||loading||!authorized||renameRecoveryBlocked||!!pendingDelete||deleteRecoveryBlocked}>{saving?'Saving…':pendingRename?'Retry same rename':editingId?'Save changes':'＋ Add category'}</button></div>
       <div class="editor-note"><strong>Safe category deletion</strong><span>A category assigned to products cannot be deleted. Reassign products first to protect your catalogue and reports.</span></div>
     </section>
     <section class="panel category-list">
-      <div class="list-heading"><div><h2>Categories</h2><p>{categories.length} categories in your catalogue</p></div><button class="secondary-action" onclick={load} disabled={saving||!!pendingRename||renameRecoveryBlocked}>Refresh</button></div>
+      <div class="list-heading"><div><h2>Categories</h2><p>{categories.length} categories in your catalogue</p></div><button class="secondary-action" onclick={load} disabled={saving||!!pendingRename||renameRecoveryBlocked||!!pendingDelete||deleteRecoveryBlocked}>Refresh</button></div>
       <input class="category-search" bind:value={search} placeholder="Search categories…" />
       {#if loading}<div class="empty-state">Loading categories…</div>{:else if filtered.length===0}<div class="empty-state">No categories found.</div>{:else}
-        <div class="category-items">{#each filtered as c (c.stored?'stored:'+c.id:'legacy:'+c.name.toLowerCase())}<article class="category-item"><div class="category-symbol">◇</div><div class="category-info"><strong>{c.name}</strong><span>{c.productCount} product{c.productCount===1?'':'s'} assigned</span></div><div class="category-actions"><button onclick={()=>edit(c)} disabled={saving||!!pendingRename||renameRecoveryBlocked}>Edit</button><button class="delete-action" onclick={()=>remove(c)} disabled={c.productCount>0||saving||!!pendingRename||renameRecoveryBlocked} title={c.productCount>0?'Reassign products before deleting':'Delete category'}>Delete</button></div></article>{/each}</div>
+        <div class="category-items">{#each filtered as c (c.stored?'stored:'+c.id:'legacy:'+c.name.toLowerCase())}<article class="category-item"><div class="category-symbol">◇</div><div class="category-info"><strong>{c.name}</strong><span>{c.productCount} product{c.productCount===1?'':'s'} assigned</span></div><div class="category-actions"><button onclick={()=>edit(c)} disabled={saving||!!pendingRename||renameRecoveryBlocked||!!pendingDelete||deleteRecoveryBlocked}>Edit</button><button class="delete-action" onclick={()=>remove(c)} disabled={!c.stored||c.productCount>0||saving||!!pendingRename||renameRecoveryBlocked||!!pendingDelete||deleteRecoveryBlocked} title={c.productCount>0?'Reassign products before deleting':'Delete category'}>Delete</button></div></article>{/each}</div>
       {/if}
     </section>
   </div>
