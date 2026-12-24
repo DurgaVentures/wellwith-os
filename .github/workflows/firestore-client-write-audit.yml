@@ -1,0 +1,22 @@
+name: Firestore client-write audit
+on:
+  pull_request:
+    paths:
+      - 'scripts/audit-client-firestore-writes.mjs'
+      - 'tests/firestore-client-write-audit.test.mjs'
+      - '.github/workflows/firestore-client-write-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check inventory logic
+        run: node --test tests/firestore-client-write-audit.test.mjs
+      - name: Inventory actual checkout (no source text or secrets)
+        run: node scripts/audit-client-firestore-writes.mjs
