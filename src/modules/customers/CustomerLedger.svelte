@@ -2,10 +2,11 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    collection, doc, getDoc, getDocs, runTransaction, serverTimestamp,
-    query, orderBy, limit, where
+    collection, doc, getDoc, getDocs,
+    query, orderBy, limit
   } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
 
   type Customer = { id:string; name:string; mobile:string; mobileNormalized:string; type:string; gstin:string; status:string; city:string; state:string };
   type Sale = { id:string; invoiceNo:string; customerId:string; customerName:string; customerMobile:string; channel:string; status:string; paymentMode:string; paymentStatus:string; total:number; paidAmount:number; balanceDue:number; creditNoteAmount:number; customerCreditBalance:number; dueDate:string; saleDate:string; createdAt?:unknown; items:unknown[] };
@@ -115,6 +116,7 @@
       const profile=await getDoc(doc(db!,'users',auth!.currentUser!.uid));
       if(!profile.exists()||!canAccessModule(profile.data().role, 'customerLedger')||profile.data().status!=='active')throw new Error('Your assigned role does not have access to this module.');
       authorized=true;
+      restoreReceiptMarker(auth.currentUser.uid);
       const [customerSnap,saleSnap,receiptSnap,creditSnap]=await Promise.all([
         getDocs(collection(db!,'customers')),
         getDocs(query(collection(db!,'sales'),orderBy('createdAt','desc'),limit(1000))),
@@ -129,56 +131,94 @@
       if(!selectedCustomerId&&customers.length)selectedCustomerId=customers[0].id;
     }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load customer ledger.';}finally{loading=false;}
   }
-  function chooseCustomer(id:string){selectedCustomerId=id;selectedInvoiceId='';receiptAmount='';receiptReference='';dateFrom='';dateTo='';}
-  function chooseInvoice(id:string){selectedInvoiceId=id;const invoice=openInvoices.find(s=>s.id===id);receiptAmount=invoice?balanceDue(invoice).toFixed(2):'';}
+  function chooseCustomer(id:string){if(pendingReceipt||receiptMarker||saving)return;selectedCustomerId=id;selectedInvoiceId='';receiptAmount='';receiptReference='';dateFrom='';dateTo='';}
+  function chooseInvoice(id:string){if(pendingReceipt||receiptMarker||saving)return;selectedInvoiceId=id;const invoice=openInvoices.find(s=>s.id===id);receiptAmount=invoice?balanceDue(invoice).toFixed(2):'';}
+  type ReceiptRequest={requestId:string;customerId:string;saleId:string;amount:number;paymentMode:string;referenceNo:string};
+  let pendingReceipt=$state<{uid:string;payload:ReceiptRequest}|null>(null);
+  // Same-account tab recovery retains the opaque ID and exact pending request until confirmation.
+  let receiptMarker=$state<{uid:string;requestId:string}|null>(null);
+  let markerStorageError=$state(false);
+  let unknownReceiptOutcome=$state(false);
+  const markerKey=(uid:string)=>'wellwith:customer-receipt-pending:'+uid;
+  const validRequestId=(id:string)=>/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id);
+  function restoreReceiptMarker(uid:string){
+    try{
+      const raw=sessionStorage.getItem(markerKey(uid));
+      if(raw){
+        // Older opaque markers remain checkable; current attempts also retain the exact request for retry.
+        const saved=validRequestId(raw)?{requestId:raw,payload:null}:JSON.parse(raw);
+        const id=saved?.requestId,request=saved?.payload;
+        if(typeof id!=='string'||!validRequestId(id))throw Error('Invalid recovery marker');
+        if(request!==null&&(saved.uid!==uid||request?.requestId!==id||typeof request.customerId!=='string'||
+          typeof request.saleId!=='string'||typeof request.amount!=='number'||!Number.isFinite(request.amount)||
+          typeof request.paymentMode!=='string'||typeof request.referenceNo!=='string'))throw Error('Invalid recovery request');
+        receiptMarker={uid,requestId:id};
+        if(!pendingReceipt){unknownReceiptOutcome=true;if(request){pendingReceipt={uid,payload:request};selectedCustomerId=request.customerId;selectedInvoiceId=request.saleId;}}
+      }else if(receiptMarker?.uid!==uid||!pendingReceipt)receiptMarker=null;
+      markerStorageError=false;
+    }catch{markerStorageError=true;error='Receipt recovery storage unavailable. New receipts are blocked until it is restored.';}
+  }
+  function clearReceiptMarker(uid:string){
+    sessionStorage.removeItem(markerKey(uid));
+    receiptMarker=null;pendingReceipt=null;unknownReceiptOutcome=false;
+  }
+  async function checkReceiptConfirmation(){
+    if(saving||!receiptMarker||!functions||!authorized||auth?.currentUser?.uid!==receiptMarker.uid)return;
+    const p=$state.snapshot(receiptMarker);saving=true;error='';notice='';
+    try{
+      const r=(await httpsCallable<{kind:'customerReceipt';requestId:string},{status:'committed'|'unconfirmed';reference?:string}>(functions,'lookupFinancialWriteReceipt')({kind:'customerReceipt',requestId:p.requestId})).data;
+      if(auth?.currentUser?.uid!==p.uid)return;
+      if(r.status==='committed'&&r.reference){
+        clearReceiptMarker(p.uid);selectedInvoiceId='';receiptAmount='';receiptReference='';await load();
+        notice='Receipt '+r.reference+' confirmed. Do not record it again.';
+      }else error='No confirmation yet. Do not create a second receipt. '+(pendingReceipt?'Retry the same request or check again.':'Ask Accounts to review this pending request before recording another.');
+    }catch{if(auth?.currentUser?.uid===p.uid)error='Receipt confirmation unavailable. The original request is still locked.';}
+    finally{saving=false;}
+  }
+
   async function recordReceipt(){
+    if(saving)return;
+    if(pendingReceipt){await submitPendingReceipt();return;}
+    if(receiptMarker||markerStorageError){error="Resolve the pending receipt first.";return;}
     error='';notice='';
-    if(!db||!auth?.currentUser||!authorized||!selectedCustomer||!selectedInvoice){error='Select a customer and an outstanding invoice.';return;}
+    if(!functions||!auth?.currentUser||!authorized||!selectedCustomer||!selectedInvoice){error='Select a customer and an outstanding invoice.';return;}
     const amount=Number(receiptAmount);
-    if(!Number.isFinite(amount)||amount<=0){error='Enter a receipt amount greater than zero.';return;}
+    if(!Number.isFinite(amount)||amount<=0||Math.abs(amount*100-Math.round(amount*100))>0.00001){error='Enter a positive receipt amount in whole paise.';return;}
     if(amount>balanceDue(selectedInvoice)+0.009){error='Receipt cannot exceed the invoice outstanding balance.';return;}
     const normalizedReference=receiptReference.trim().replace(/\s+/g,'').toUpperCase();
-    if(['UPI','Card','Bank transfer','Cheque'].includes(receiptMode)&&!normalizedReference){error='Enter the UTR, transaction reference, card slip number or cheque number for this payment.';return;}
+    if(receiptMode!=='Cash'&&!normalizedReference){error='Enter the UTR, transaction reference, card slip number or cheque number for this payment.';return;}
     if(normalizedReference.length>120){error='Payment reference must be 120 characters or fewer.';return;}
-    saving=true;
+    const p={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),customerId:selectedCustomer.id,saleId:selectedInvoice.id,amount,paymentMode:receiptMode,referenceNo:receiptReference.trim()}};
     try{
-      const saleRef=doc(db!,'sales',selectedInvoice.id);
-      // A deterministic receipt ID makes the reference itself an atomic uniqueness key.
-      const receiptRef=normalizedReference
-        ? doc(db!,'customerReceipts',`ref_${encodeURIComponent(normalizedReference)}`)
-        : doc(collection(db!,'customerReceipts'));
-      const uid=auth!.currentUser!.uid;
-      const receiptNo=`CR-${today.split('-').join('')}-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
-      // Firestore transactions only support document reads, not query reads.
-      // Check legacy records before the transaction; the deterministic receiptRef
-      // remains the atomic uniqueness guard for all new receipts.
-      if(normalizedReference){
-        const legacyDuplicateSnap=await getDocs(query(collection(db!,'customerReceipts'),where('referenceNo','==',receiptReference.trim()),limit(1)));
-        if(!legacyDuplicateSnap.empty)throw new Error('This payment reference has already been used on another customer receipt. Verify the UTR / reference before recording again.');
-      }
-      await runTransaction(db!,async tx=>{
-        const duplicateRefSnap = normalizedReference ? await tx.get(receiptRef) : null;
-        if(duplicateRefSnap?.exists())throw new Error('This payment reference has already been used on another customer receipt. Verify the UTR / reference before recording again.');
-        const snap=await tx.get(saleRef);
-        if(!snap.exists())throw new Error('Invoice no longer exists. Refresh and retry.');
-        const sale=snap.data();
-        if(String(sale.customerId??'')!==selectedCustomer.id)throw new Error('Invoice is not linked to this customer. Refresh the ledger.');
-        if(String(sale.status??'').toLowerCase()!=='completed')throw new Error('Only completed invoices can receive payments.');
-        const total=Number(sale.total??0);
-        const creditNoteTotal=Number(sale.creditNoteAmount??0);
-        const netTotal=Math.max(0,total-creditNoteTotal);
-        const priorPaid=Number.isFinite(sale.paidAmount)?Number(sale.paidAmount):String(sale.paymentMode??'').toLowerCase()==='credit'?0:total;
-        const currentBalance=Number.isFinite(sale.balanceDue)?Number(sale.balanceDue):Math.max(0,netTotal-priorPaid);
-        if(currentBalance<=0.009)throw new Error('This invoice is already fully settled.');
-        if(amount>currentBalance+0.009)throw new Error('The outstanding balance changed. Refresh and retry.');
-        const nextPaid=Math.round((priorPaid+amount)*100)/100;
-        const nextBalance=Math.max(0,Math.round((netTotal-nextPaid)*100)/100);
-        tx.update(saleRef,{paidAmount:nextPaid,balanceDue:nextBalance,netBalanceDue:nextBalance,paymentStatus:nextBalance<=0.009?'paid':'partial',lastReceiptId:receiptRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
-        tx.set(receiptRef,{receiptNo,customerId:selectedCustomer.id,customerName:selectedCustomer.name,customerMobile:selectedCustomer.mobile,saleId:selectedInvoice.id,invoiceNo:selectedInvoice.invoiceNo,amount,paymentMode:receiptMode,referenceNo:receiptReference.trim(),referenceNoNormalized:normalizedReference,receiptDate:today,createdAt:serverTimestamp(),createdBy:uid});
-      });
-      notice=`Receipt ${receiptNo} recorded against ${selectedInvoice.invoiceNo}.`;
-      selectedInvoiceId='';receiptAmount='';receiptReference='';await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to record receipt.';}finally{saving=false;}
+      if(sessionStorage.getItem(markerKey(p.uid))!==null){restoreReceiptMarker(p.uid);error='Resolve the existing receipt first.';return;}
+      const saved=JSON.stringify({uid:p.uid,requestId:p.payload.requestId,payload:p.payload});
+      sessionStorage.setItem(markerKey(p.uid),saved);
+      if(sessionStorage.getItem(markerKey(p.uid))!==saved)throw Error('Recovery storage verification failed.');
+      receiptMarker={uid:p.uid,requestId:p.payload.requestId};
+      pendingReceipt=p;unknownReceiptOutcome=false;
+    }catch{markerStorageError=true;error='Unable to retain a safe recovery reference. Receipt was not sent.';return;}
+    await submitPendingReceipt();
+  }
+  async function submitPendingReceipt(){
+    if(saving||!pendingReceipt)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingReceipt.uid||!authorized){error='Sign in using the account that started this receipt.';return;}
+    const p=$state.snapshot(pendingReceipt);
+    const previouslyUnknown=unknownReceiptOutcome;
+    saving=true;error='';notice='';
+    try{
+      const submit=httpsCallable<ReceiptRequest,{saved:boolean;receiptNo:string;invoiceNo:string}>(functions,'recordCustomerReceipt');
+      const result=(await submit(p.payload)).data;
+      if(!result?.saved||!result.receiptNo||!result.invoiceNo)throw new Error('Receipt confirmation unavailable.');
+      if(auth?.currentUser?.uid!==p.uid)return;
+      clearReceiptMarker(p.uid);selectedInvoiceId='';receiptAmount='';receiptReference='';await load();
+      notice=`Receipt ${result.receiptNo} recorded against ${result.invoiceNo}.`;
+    }catch(e){
+      if(auth?.currentUser?.uid!==p.uid)return;
+      const code=(e as {code?:string})?.code;
+      if(!previouslyUnknown&&['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/permission-denied','functions/unauthenticated'].includes(code??'')){
+        try{clearReceiptMarker(p.uid);error=e instanceof Error?e.message:'Receipt was not recorded. Review the ledger before retrying.';}catch{unknownReceiptOutcome=true;error='Receipt recovery storage unavailable; further submissions blocked.';}
+      }else{unknownReceiptOutcome=true;error='Receipt outcome not confirmed. Do not create a second receipt. Retry the same request or check confirmation.';}
+    }finally{saving=false;}
   }
   function exportStatement(){
     if(!selectedCustomer)return;
@@ -187,24 +227,25 @@
     const csv=[head,...data].map(row=>row.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
     const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8;'}));const a=document.createElement('a');a.href=url;a.download=`${selectedCustomer.name.replace(/[^a-z0-9]+/gi,'-').toLowerCase()}-ledger.csv`;a.click();URL.revokeObjectURL(url);
   }
-  if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+  if(auth)observeComponentAuth(auth,()=>{if(pendingReceipt&&auth?.currentUser?.uid!==pendingReceipt.uid)pendingReceipt=null;if(receiptMarker&&auth?.currentUser?.uid!==receiptMarker.uid){receiptMarker=null;unknownReceiptOutcome=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 
 <svelte:head><title>Customer Ledger · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">ACCOUNTS RECEIVABLE</p><h1>Customer Ledger</h1><p class="muted">Invoice balances, payment receipts and customer statements.</p></div><button class="secondary" onclick={load} disabled={loading}>↻ Refresh</button></div>
+<div class="page-heading"><div><p class="eyebrow">ACCOUNTS RECEIVABLE</p><h1>Customer Ledger</h1><p class="muted">Invoice balances, payment receipts and customer statements.</p></div><button class="secondary" onclick={load} disabled={loading||saving||!!pendingReceipt||!!receiptMarker}>↻ Refresh</button></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
+{#if receiptMarker&&authorized}<div class="message error" role="status">Receipt awaiting confirmation. Do not record a second receipt. <button class="secondary" onclick={checkReceiptConfirmation} disabled={saving}>Check receipt confirmation</button>{#if pendingReceipt&&!selectedCustomer}<button class="primary" onclick={submitPendingReceipt} disabled={saving}>Retry same receipt</button>{/if}</div>{/if}
 {#if loading}<div class="panel empty">Loading customer ledger…</div>{:else if !authorized}<div class="panel empty">Ledger access unavailable. Check Super Admin login and Firestore rules.</div>{:else}
 <div class="stats"><div class="stat"><span>Invoice receivables</span><strong>{fmt(overallOutstanding)}</strong></div><div class="stat"><span>Customer credit balances</span><strong>{fmt(overallCustomerCredit)}</strong></div><div class="stat"><span>Customers with dues</span><strong>{overallDueCustomers}</strong></div><div class="stat"><span>Receipts this month</span><strong>{fmt(monthReceipts)}</strong></div><div class="stat"><span>Open invoices · selected</span><strong>{openInvoices.length}</strong></div></div>
 <div class="ledger-layout">
  <section class="panel customer-panel"><div class="panel-title"><h2>Customers</h2><span>{customers.length}</span></div><input class="search" bind:value={searchText} placeholder="Search customer / mobile / GSTIN"/>
-  <div class="customer-list">{#each filteredCustomers as c (c.id)}<button class="customer-item" class:active={selectedCustomerId===c.id} onclick={()=>chooseCustomer(c.id)}><span class="avatar">{c.name.slice(0,1).toUpperCase()}</span><span class="customer-copy"><b>{c.name}</b><small>{c.mobile} · {c.type.toUpperCase()}</small></span><span class="due-tag">{fmt(sales.filter(s=>belongsToCustomer(s,c)).reduce((n,s)=>n+balanceDue(s),0))}</span></button>{/each}{#if filteredCustomers.length===0}<p class="empty-note">No customer records found.</p>{/if}</div>
+  <div class="customer-list">{#each filteredCustomers as c (c.id)}<button class="customer-item" class:active={selectedCustomerId===c.id} onclick={()=>chooseCustomer(c.id)} disabled={saving||!!pendingReceipt||!!receiptMarker}><span class="avatar">{c.name.slice(0,1).toUpperCase()}</span><span class="customer-copy"><b>{c.name}</b><small>{c.mobile} · {c.type.toUpperCase()}</small></span><span class="due-tag">{fmt(sales.filter(s=>belongsToCustomer(s,c)).reduce((n,s)=>n+balanceDue(s),0))}</span></button>{/each}{#if filteredCustomers.length===0}<p class="empty-note">No customer records found.</p>{/if}</div>
  </section>
  <section class="panel detail-panel">
   {#if selectedCustomer}
    <div class="customer-head"><div><p class="eyebrow">CUSTOMER ACCOUNT</p><h2>{selectedCustomer.name}</h2><p class="muted">{selectedCustomer.mobile} · {selectedCustomer.type.toUpperCase()}{selectedCustomer.gstin?` · GSTIN ${selectedCustomer.gstin}`:''}</p></div><span class="balance-pill">Due {fmt(totalOutstanding)}</span></div>
    <div class="account-stats"><div><span>Gross invoices</span><b>{fmt(totalBilled)}</b></div><div><span>Payments received</span><b>{fmt(totalPaid)}</b></div><div><span>Credit notes issued</span><b>{fmt(totalCreditNotes)}</b></div><div><span>Open invoice dues</span><b class="due-value">{fmt(totalOutstanding)}</b></div><div><span>Customer credit balance</span><b>{fmt(totalCustomerCredit)}</b></div><div><span>Net account position</span><b class="net-value">{fmt(netAccountPosition)}</b></div></div>
    <section class="receipt-box"><div><h3>Record customer receipt</h3><p>Apply a payment to one outstanding invoice. Receipt and invoice balance update together.</p></div>
-    {#if openInvoices.length===0}<div class="empty-note">No outstanding invoices for this customer.</div>{:else}
+    {#if pendingReceipt}<p>Receipt awaiting confirmation. Retry the same request; this tab retains the attempt across refresh.</p><button class="primary" onclick={submitPendingReceipt} disabled={saving}>{saving?'Recording…':'Retry same receipt'}</button>{:else if receiptMarker||markerStorageError}<div class="empty-note">New receipts are blocked until the pending request is resolved.</div>{:else if openInvoices.length===0}<div class="empty-note">No outstanding invoices for this customer.</div>{:else}
     <div class="receipt-fields"><label>Outstanding invoice<select value={selectedInvoiceId} onchange={e=>chooseInvoice(e.currentTarget.value)}><option value="">Select invoice</option>{#each openInvoices as s}<option value={s.id}>{s.invoiceNo} · Due {fmt(balanceDue(s))}{s.dueDate?` · Due date ${s.dueDate}`:''}</option>{/each}</select></label><label>Receipt amount (₹)<input type="number" min="0.01" step="0.01" bind:value={receiptAmount} disabled={!selectedInvoiceId}/></label><label>Payment mode<select bind:value={receiptMode}><option>UPI</option><option>Cash</option><option>Card</option><option>Bank transfer</option><option>Cheque</option></select></label><label>Reference / UTR / cheque no.<input bind:value={receiptReference} placeholder="Required for digital / bank payments" maxlength="120"/></label></div>
     <button class="primary" onclick={recordReceipt} disabled={saving||!selectedInvoiceId}>{saving?'Recording…':'＋ Record receipt'}</button>
     {/if}
