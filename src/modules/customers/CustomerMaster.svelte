@@ -2,8 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc,
-    where, limit, runTransaction
+    collection, doc, getDoc, getDocs, query,
+    where, limit
   } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
@@ -31,6 +31,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let searchText = $state('');
   let form = $state<CustomerForm>(emptyForm());
   let editingId = $state('');
+  let masterBefore=$state<CustomerForm|null>(null);
   let showForm = $state(false);
   let purchases = $state<SaleSummary[]>([]);
   let linkedLeads = $state<LeadSummary[]>([]);
@@ -70,13 +71,13 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   const fmt = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
   const digits = (v:string) => v.replace(/\D/g, '');
   function normalizedMobile(value:string) { return normalizeIndianMobile(value); }
-  function blankForm() { form = emptyForm(); editingId = ''; showForm = true; error = ''; notice = ''; }
+  function blankForm() { if(pendingMaster||pendingHistory||saving)return;masterBefore=null;form = emptyForm(); editingId = ''; showForm = true; error = ''; notice = ''; }
   function editCustomer(c:Customer) {
-    editingId = c.id;
+    if(pendingMaster||pendingHistory||saving)return;editingId = c.id;
     form = { name:c.name, mobile:c.mobile, type:c.type, email:c.email, gstin:c.gstin,
       billingAddress:c.billingAddress, shippingAddress:c.shippingAddress, city:c.city,
       state:c.state, stateCode:c.stateCode, pincode:c.pincode, notes:c.notes };
-    showForm = true; error = ''; notice = '';
+    masterBefore=$state.snapshot(form);showForm = true; error = ''; notice = '';
   }
   async function loadPurchases(customer:Customer) {
     if (!db) return;
@@ -120,189 +121,69 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       const c=customers.find(x=>x.id===selectedId); if(c) await loadPurchases(c); else { purchases=[]; linkedLeads=[]; }
     } catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load customers.';} finally{loading=false;}
   }
-  async function syncHistoricalSalesCustomers() {
-    if (!db || !auth?.currentUser || !authorized || syncingSales) return;
-    syncingSales = true; error = ''; notice = '';
-    try {
-      const [salesSnap, customerSnap] = await Promise.all([
-        getDocs(collection(db, 'sales')),
-        getDocs(collection(db, 'customers'))
-      ]);
-      // Invoice-transfer history is restricted to management roles by Firestore rules.
-      const transferHistorySnap = canReconcileChannels ? await getDocs(collection(db, 'salesEditHistory')) : null;
-      const existingByMobile = new Map<string, string>();
-      for (const d of customerSnap.docs) {
-        const v = d.data();
-        const mobile = normalizedMobile(String(v.mobileNormalized ?? v.mobile ?? ''));
-        if (mobile.length === 10 && !existingByMobile.has(mobile)) existingByMobile.set(mobile, d.id);
-      }
-      const candidates = new Map<string, Record<string, unknown>>();
-      for (const sale of salesSnap.docs) {
-        const v = sale.data();
-        const mobile = normalizedMobile(String(v.customerMobile ?? ''));
-        const name = String(v.customerName ?? '').trim();
-        if (mobile.length !== 10 || !name || existingByMobile.has(mobile)) continue;
-        const channel = String(v.channel ?? 'store');
-        candidates.set(mobile, {
-          name, mobile: String(v.customerMobile ?? mobile), mobileNormalized: mobile,
-          type: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : 'retail',
-          email: '', gstin: String(v.customerGstin ?? ''), billingAddress: String(v.customerAddress ?? ''),
-          shippingAddress: String(v.shippingAddress ?? ''), city: String(v.shippingCity ?? ''),
-          state: String(v.shippingState ?? v.customerState ?? ''), stateCode: String(v.customerStateCode ?? ''),
-          pincode: String(v.shippingPincode ?? ''), postOffice: String(v.shippingPostOffice ?? ''),
-          notes: 'Imported from historical sales.', status: 'active', source: 'historical_sale_sync', acquisitionChannel: channel,
-          lastPurchaseChannel: channel, lastInvoiceNo: String(v.invoiceNo ?? sale.id),
-          totalOrders: 1, createdAt: serverTimestamp(), createdBy: auth.currentUser.uid,
-          updatedAt: serverTimestamp(), updatedBy: auth.currentUser.uid
-        });
-      }
-      // Reconcile latest transaction metadata independently from the CRM segment.
-      // A completed invoice transfer explicitly changes the CRM segment, while
-      // acquisitionChannel remains the immutable original acquisition channel.
-      let reconciled = 0;
-      let transferredSegments = 0;
-      let ambiguousTransferMatches = 0;
-      let unmatchedTransferAudits = 0;
-      if (canReconcileChannels) {
-        const latestByCustomer = new Map<string, { data: Record<string, any>; sortKey: number }>();
-        for (const sale of salesSnap.docs) {
-          const v = sale.data();
-          if (String(v.status ?? '').toLowerCase() !== 'completed') continue;
-          const channel = String(v.channel ?? '').toLowerCase();
-          if (!['store','online','b2b','exhibition'].includes(channel)) continue;
-          const mobile = normalizedMobile(String(v.customerMobile ?? ''));
-          const keys = [
-            String(v.customerId ?? '').trim(),
-            mobile.length === 10 ? 'mobile_' + mobile : ''
-          ].filter(Boolean);
-          if (!keys.length) continue;
-          const createdMs = typeof v.createdAt?.toMillis === 'function' ? v.createdAt.toMillis() : 0;
-          const sortKey = createdMs || (Date.parse(String(v.saleDate ?? '')) || 0);
-          for (const key of keys) {
-            const prior = latestByCustomer.get(key);
-            if (!prior || sortKey >= prior.sortKey) latestByCustomer.set(key, { data: v, sortKey });
-          }
-        }
-        for (const customerDoc of customerSnap.docs) {
-          const customer = customerDoc.data();
-          const mobile = normalizedMobile(String(customer.mobileNormalized ?? customer.mobile ?? ''));
-          const latest = latestByCustomer.get(customerDoc.id) || (mobile.length === 10 ? latestByCustomer.get('mobile_' + mobile) : undefined);
-          if (!latest) continue;
-          const sale = latest.data;
-          const channel = String(sale.channel ?? '').toLowerCase();
-          const invoiceNo = String(sale.invoiceNo ?? '');
-          if (String(customer.lastPurchaseChannel ?? '').toLowerCase() === channel && String(customer.lastInvoiceNo ?? '') === invoiceNo) continue;
-          await updateDoc(doc(db, 'customers', customerDoc.id), {
-            lastPurchaseChannel: channel,
-            lastInvoiceNo: invoiceNo,
-            ...(sale.createdAt ? { lastPurchaseAt: sale.createdAt } : {}),
-            updatedAt: serverTimestamp(),
-            updatedBy: auth.currentUser.uid
-          });
-          reconciled += 1;
-        }
-
-        // Repair existing customer segments from the append-only invoice-transfer
-        // audit, not by guessing from the customer's latest sale. This makes the
-        // migration idempotent and leaves unrelated customers untouched.
-        const customersById = new Map(customerSnap.docs.map(d => [d.id, d]));
-        const customersByMobile = new Map<string, (typeof customerSnap.docs)[number][]>();
-        for (const d of customerSnap.docs) {
-          const v = d.data();
-          const mobile = normalizedMobile(String(v.mobileNormalized ?? v.mobile ?? ''));
-          if (mobile.length !== 10) continue;
-          const matches = customersByMobile.get(mobile) ?? [];
-          matches.push(d);
-          customersByMobile.set(mobile, matches);
-        }
-        const salesById = new Map(salesSnap.docs.map(d => [d.id, d.data()]));
-        const transferredCustomerIds = new Set<string>();
-        for (const historyDoc of transferHistorySnap?.docs ?? []) {
-          const h = historyDoc.data();
-          if (String(h.transferType ?? '') !== 'store_to_exhibition') continue;
-          const saleId = String(h.saleId ?? '');
-          const sale = salesById.get(saleId);
-          const customerId = String(h.after?.customerId ?? h.before?.customerId ?? sale?.customerId ?? '').trim();
-          const direct = customerId ? customersById.get(customerId) : undefined;
-          const mobile = normalizedMobile(String(sale?.customerMobile ?? ''));
-          const directMobile = direct ? normalizedMobile(String(direct.data().mobileNormalized ?? direct.data().mobile ?? '')) : '';
-          const directMatchesSale = Boolean(direct) && (mobile.length !== 10 || directMobile.length !== 10 || directMobile === mobile);
-          const mobileMatches = mobile.length === 10 ? (customersByMobile.get(mobile) ?? []) : [];
-          if (!directMatchesSale && mobileMatches.length > 1) ambiguousTransferMatches += 1;
-          const matched = directMatchesSale ? direct : (mobileMatches.length === 1 ? mobileMatches[0] : (mobile.length !== 10 ? direct : undefined));
-          if (matched) transferredCustomerIds.add(matched.id);
-          else unmatchedTransferAudits += 1;
-        }
-        for (const customerId of transferredCustomerIds) {
-          const customerDoc = customersById.get(customerId);
-          if (!customerDoc || String(customerDoc.data().crmSegmentChannel ?? '').toLowerCase() === 'exhibition') continue;
-          await updateDoc(doc(db, 'customers', customerId), {
-            crmSegmentChannel: 'exhibition',
-            updatedAt: serverTimestamp(),
-            updatedBy: auth.currentUser.uid
-          });
-          transferredSegments += 1;
-        }
-      }
-      let created = 0;
-      for (const [mobile, data] of candidates) {
-        const ref = doc(db, 'customers', `mobile_${mobile}`);
-        const current = await getDoc(ref);
-        if (!current.exists()) { await setDoc(ref, data); created += 1; }
-      }
-      notice = `Historical sales sync complete. ${created} customer record(s) added; ${reconciled} latest-sale record(s) reconciled; ${transferredSegments} customer CRM segment(s) corrected from exhibition-transfer history; ${ambiguousTransferMatches} ambiguous and ${unmatchedTransferAudits} unmatched transfer audit(s) require manual review. Original acquisition channels were preserved.`;
-      await load();
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Unable to sync historical sales customers.';
-    } finally { syncingSales = false; }
+  type HistoricalSummary={created:number;reconciled:number;transferredSegments:number;ambiguousTransferMatches:number;unmatchedTransferAudits:number;skippedSales:number;mutationCount:number;withinLimit:boolean};
+  let historyPlan=$state<{reviewDigest:string;summary:HistoricalSummary}|null>(null);
+  let pendingHistory=$state<{uid:string;requestId:string;reviewDigest:string}|null>(null);
+  async function syncHistoricalSalesCustomers(){
+    if(syncingSales||pendingHistory||pendingMaster||!functions||!auth?.currentUser||!canReconcileChannels)return;
+    syncingSales=true;error='';notice='';historyPlan=null;
+    try{
+      const preview=httpsCallable<{action:string},{reviewDigest:string;summary:HistoricalSummary}>(functions,'syncHistoricalCustomers');
+      const r=(await preview({action:'preview'})).data;
+      if(!r?.reviewDigest||!r.summary)throw new Error('Historical sync preview unavailable.');
+      historyPlan=r;
+    }catch(e){error=e instanceof Error?e.message:'Unable to preview historical sales sync.';}
+    finally{syncingSales=false;}
+  }
+  async function applyHistoricalPlan(){
+    if(syncingSales||pendingMaster||!historyPlan||!historyPlan.summary.withinLimit||!functions||!auth?.currentUser||!canReconcileChannels)return;
+    if(!pendingHistory)pendingHistory={uid:auth.currentUser.uid,requestId:crypto.randomUUID(),reviewDigest:historyPlan.reviewDigest};
+    if(pendingHistory.uid!==auth.currentUser.uid){error='Sign in with the account that reviewed this plan.';return;}
+    syncingSales=true;error='';notice='';
+    try{
+      const apply=httpsCallable<{action:string;requestId:string;reviewDigest:string},{applied:boolean;summary:HistoricalSummary}>(functions,'syncHistoricalCustomers');
+      const p=pendingHistory,r=(await apply({action:'apply',requestId:p.requestId,reviewDigest:p.reviewDigest})).data;
+      if(!r?.applied||!r.summary)throw new Error('Historical sync confirmation unavailable.');
+      pendingHistory=null;historyPlan=null;await load();
+      notice=`Historical sales sync complete. ${r.summary.created} customer record(s) added; ${r.summary.reconciled} latest-sale record(s) reconciled; ${r.summary.transferredSegments} audit-backed CRM segment(s) corrected. Original acquisition channels preserved.`;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated','functions/resource-exhausted'].includes(code??'')){pendingHistory=null;historyPlan=null;error=e instanceof Error?e.message:'Historical sync not applied. Preview again.';}
+      else error='Historical sync outcome not confirmed. Retry the same reviewed plan without leaving this page.';
+    }finally{syncingSales=false;}
   }
 
-  async function saveCustomer() {
+  type MasterRequest={requestId:string;action:'create'|'edit';profile:CustomerForm;customerId?:string;before?:CustomerForm};
+  let pendingMaster=$state<{uid:string;payload:MasterRequest}|null>(null);
+  async function saveCustomer(){
+    if(saving||pendingHistory)return;if(pendingMaster){await submitMaster();return;}
     error='';notice='';
-    if(!db||!auth?.currentUser||!authorized){error='An active WELLWITH OS profile with access to this module is required.';return;}
-    const name=form.name.trim(); const mobile=normalizedMobile(form.mobile);
-    if(!name){error='Enter the customer name.';return;}
-    if(mobile.length!==10){error='Enter a valid 10-digit Indian mobile number.';return;}
-    if(form.email.trim()&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())){error='Enter a valid email address.';return;}
-    const gstin=form.gstin.trim().toUpperCase();
-    if(gstin&&!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)){error='GSTIN should contain 15 valid-format characters.';return;}
-    if(gstin&&form.stateCode.trim()&&gstin.slice(0,2)!==form.stateCode.trim()){error='GSTIN state code does not match the entered state code.';return;}
-    saving=true;
-    try {
-      // The in-memory directory is already loaded for this screen. Check it first
-      // so legacy records with formatted mobile values are also detected.
-      const localDuplicate=customers.find(c=>c.id!==editingId && normalizedMobile(c.mobileNormalized || c.mobile)===mobile);
-      if(localDuplicate) throw new Error(`This mobile number already belongs to ${localDuplicate.name} (${localDuplicate.mobile}). Open that customer instead of creating a duplicate.`);
-      const dup=await getDocs(query(collection(db,'customers'),where('mobileNormalized','==',mobile),limit(3)));
-      const duplicate=dup.docs.find(d=>d.id!==editingId);
-      if(duplicate) throw new Error('This mobile number already belongs to another customer. Select that customer instead of creating a duplicate.');
-      const currentUid=auth.currentUser.uid;
-      const payload={...form,name,mobile:form.mobile.trim(),mobileNormalized:mobile,gstin,status:'active',updatedAt:serverTimestamp(),updatedBy:currentUid};
-      const canonicalRef=doc(db,'customers',`mobile_${mobile}`);
-      if(editingId){
-        const existingRef=doc(db,'customers',editingId);
-        await runTransaction(db,async tx=>{
-          const existingSnap=await tx.get(existingRef);
-          if(!existingSnap.exists()) throw new Error('This customer record no longer exists. Refresh the directory and try again.');
-          if(editingId!==canonicalRef.id){
-            const canonicalSnap=await tx.get(canonicalRef);
-            if(canonicalSnap.exists()) throw new Error('A customer record already exists for this mobile number. Select that record instead.');
-          }
-          tx.update(existingRef,payload);
-        });
-        selectedId=editingId;notice='Customer details updated.';
-      } else {
-        await runTransaction(db,async tx=>{
-          const canonicalSnap=await tx.get(canonicalRef);
-          if(canonicalSnap.exists()) throw new Error('A customer record already exists for this mobile number. Search and select the existing customer.');
-          tx.set(canonicalRef,{...payload,acquisitionChannel:form.type==='b2b'?'b2b':form.type==='online'?'online':'store',acquisitionSource:'manual_customer_master',lastPurchaseChannel:'',totalOrders:0,createdAt:serverTimestamp(),createdBy:currentUid});
-        });
-        selectedId=canonicalRef.id;notice='Customer created successfully.';
-      }
-      showForm=false;await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to save customer.';}finally{saving=false;}
+    if(!functions||!auth?.currentUser||!authorized){error='An active WELLWITH OS profile with access to this module is required.';return;}
+    if(!form.name.trim()||normalizedMobile(form.mobile).length!==10){error='Enter the customer name and valid 10-digit mobile number.';return;}
+    if(editingId&&(!masterBefore||normalizedMobile(masterBefore.mobile)!==normalizedMobile(form.mobile))){error='Use Change Online Store mobile or the reviewed mobile correction workflow to change identity.';return;}
+    const payload:MasterRequest={requestId:crypto.randomUUID(),action:editingId?'edit':'create',profile:$state.snapshot(form)};
+    if(editingId){payload.customerId=editingId;payload.before=$state.snapshot(masterBefore!);}
+    pendingMaster={uid:auth.currentUser.uid,payload};
+    await submitMaster();
   }
-
+  async function submitMaster(){
+    if(saving||!pendingMaster)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingMaster.uid||!authorized){error='Sign in with the account that started this customer update.';return;}
+    saving=true;error='';notice='';
+    try{
+      const p=pendingMaster;
+      const submit=httpsCallable<MasterRequest,{saved:boolean;customerId:string}>(functions,'saveCustomerMaster');
+      const r=(await submit($state.snapshot(p.payload))).data;
+      if(!r?.saved)throw new Error('Customer save confirmation unavailable.');
+      pendingMaster=null;selectedId=r.customerId;showForm=false;await load();
+      notice=p.payload.action==='edit'?'Customer details updated.':'Customer created successfully.';
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/permission-denied','functions/unauthenticated','functions/resource-exhausted'].includes(code??'')){
+        pendingMaster=null;error=e instanceof Error?e.message:'Customer save not confirmed. Refresh and review.';
+      }else error='Customer save outcome not confirmed. Retry the same request without leaving this page.';
+    }finally{saving=false;}
+  }
   async function manageStorePin(action: 'issuePin' | 'resetPin' | 'disable') {
     if (!selected || !functions || !canManageStoreAccess || storePinBusy) return;
     storePinBusy = true; storePinMessage = ''; issuedTemporaryPin = ''; error = '';
@@ -354,8 +235,10 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 </script>
 
 <svelte:head><title>Customer Master · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by its assigned CRM channel. Original acquisition channel and latest purchase channel are tracked separately.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={syncingSales || loading || !authorized}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm}>＋ Add customer</button></div></div>
+<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by its assigned CRM channel. Original acquisition channel and latest purchase channel are tracked separately.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={syncingSales || loading || !authorized || !canReconcileChannels || !!pendingHistory || !!pendingMaster}>{syncingSales?'Reviewing…':'↻ Preview past sales sync'}</button><button class="primary" onclick={blankForm}>＋ Add customer</button></div></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
+{#if pendingMaster&&!showForm}<div class="message error">Customer save awaiting confirmation. <button class="primary" onclick={submitMaster} disabled={saving}>Retry same customer save</button></div>{/if}
+{#if historyPlan}<section class="panel"><h3>Historical sales sync review</h3><p>{historyPlan.summary.created} new customers · {historyPlan.summary.reconciled} latest-sale updates · {historyPlan.summary.transferredSegments} audit-backed segment corrections.</p><p>{historyPlan.summary.skippedSales} conflicting sales, {historyPlan.summary.ambiguousTransferMatches} ambiguous and {historyPlan.summary.unmatchedTransferAudits} unmatched transfer audits require manual review. No records have changed.</p>{#if !historyPlan.summary.withinLimit}<p>This plan exceeds the safe 100-record limit. Review a bounded migration batch first.</p>{/if}<div class="heading-actions"><button class="secondary" onclick={()=>historyPlan=null} disabled={!!pendingHistory||syncingSales}>Cancel preview</button><button class="primary" onclick={applyHistoricalPlan} disabled={syncingSales||!historyPlan.summary.withinLimit||!!pendingMaster}>{pendingHistory?'Retry same historical sync':'Apply reviewed historical sync'}</button></div></section>{/if}
 {#if loading}<div class="panel empty">Loading customer records…</div>{:else if !authorized}<div class="panel empty">Customer access is unavailable. Check your account and Firestore permissions.</div>{:else}
 <div class="stats"><div class="stat"><span>Total customers</span><strong>{customers.length}</strong></div><div class="stat"><span>Store</span><strong>{segmentCounts.store}</strong></div><div class="stat"><span>Online</span><strong>{segmentCounts.online}</strong></div><div class="stat"><span>B2B</span><strong>{segmentCounts.b2b}</strong></div></div>
 <div class="segment-tabs" role="tablist" aria-label="Customer acquisition channels">
@@ -413,7 +296,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 {#if showForm}
  <div class="modal-backdrop" role="presentation">
   <dialog class="form-modal" open aria-label="Customer details">
-   <div class="form-head"><div><p class="eyebrow">CUSTOMER MASTER</p><h2>{editingId?'Edit customer':'Add customer'}</h2></div><button class="close" onclick={()=>showForm=false}>×</button></div>
+   <div class="form-head"><div><p class="eyebrow">CUSTOMER MASTER</p><h2>{editingId?'Edit customer':'Add customer'}</h2></div><button class="close" onclick={()=>{if(!pendingMaster&&!saving)showForm=false;}}>×</button></div>
    <div class="form-grid">
     <label class="wide">Customer name *<input bind:value={form.name} placeholder="Full name / business name"/></label>
     <label>Mobile number *<input bind:value={form.mobile} placeholder="10-digit mobile" inputmode="tel"/></label>
@@ -428,7 +311,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     <label class="wide">Delivery address<textarea bind:value={form.shippingAddress} placeholder="Leave blank if same as billing address"></textarea></label>
     <label class="wide">Notes<textarea bind:value={form.notes} placeholder="Optional internal notes"></textarea></label>
    </div>
-   <div class="form-actions"><button class="secondary" onclick={()=>showForm=false}>Cancel</button><button class="primary" onclick={saveCustomer} disabled={saving}>{saving?'Saving…':'Save customer'}</button></div>
+   <div class="form-actions"><button class="secondary" onclick={()=>{if(!pendingMaster&&!saving)showForm=false;}}>Cancel</button><button class="primary" onclick={pendingMaster?submitMaster:saveCustomer} disabled={saving}>{saving?'Saving…':pendingMaster?'Retry same customer save':'Save customer'}</button></div>
   </dialog>
  </div>
 {/if}
