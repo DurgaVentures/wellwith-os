@@ -11,19 +11,19 @@ variable "region" {
 }
 
 variable "network_name" {
-  description = "Dedicated VPC network for India Post-connected serverless functions."
+  description = "Dedicated VPC for India Post-only serverless calls."
   type        = string
   default     = "ww-india-post-vpc"
 }
 
 variable "subnet_name" {
-  description = "Dedicated /28 subnet used by the Serverless VPC Access connector."
+  description = "Dedicated subnet used by Direct VPC egress."
   type        = string
-  default     = "ww-india-post-connector"
+  default     = "ww-india-post-direct"
 }
 
-variable "connector_name" {
-  description = "Serverless VPC Access connector name (must meet Google's short name limit)."
+variable "subnet_cidr" {
+  description = "Private /26 subnet for Direct VPC egress; review overlap and scale before applying."
   type        = string
-  default     = "ww-india-post"
+  default     = "10.84.0.0/26"
 }

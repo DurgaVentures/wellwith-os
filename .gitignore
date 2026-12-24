@@ -20,3 +20,14 @@ firestore-debug.log
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# Terraform local artifacts: never commit state, plans, or local variables.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+*.tfvars
+*.tfvars.json
+crash.log
+crash.*.log

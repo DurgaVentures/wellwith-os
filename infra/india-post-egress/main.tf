@@ -1,7 +1,6 @@
 locals {
   required_services = toset([
     "compute.googleapis.com",
-    "vpcaccess.googleapis.com",
   ])
 }
 
@@ -20,29 +19,13 @@ resource "google_compute_network" "india_post" {
   depends_on = [google_project_service.required]
 }
 
-# Serverless VPC Access connectors use a dedicated /28 subnet.
-# This subnet is intentionally isolated from the app's existing VPC resources.
-resource "google_compute_subnetwork" "connector" {
+# Direct VPC egress uses a dedicated /26 subnet. No connector VMs are created.
+resource "google_compute_subnetwork" "direct_egress" {
   name                     = var.subnet_name
-  ip_cidr_range            = "10.84.0.0/28"
+  ip_cidr_range            = var.subnet_cidr
   region                   = var.region
   network                  = google_compute_network.india_post.id
   private_ip_google_access = true
-}
-
-resource "google_vpc_access_connector" "india_post" {
-  name   = var.connector_name
-  region = var.region
-
-  subnet {
-    name = google_compute_subnetwork.connector.name
-  }
-
-  machine_type  = "e2-micro"
-  min_instances = 2
-  max_instances = 3
-
-  depends_on = [google_project_service.required]
 }
 
 resource "google_compute_address" "india_post_egress" {
@@ -67,7 +50,7 @@ resource "google_compute_router_nat" "india_post" {
   source_subnetwork_ip_ranges_to_nat = "LIST_OF_SUBNETWORKS"
 
   subnetwork {
-    name                    = google_compute_subnetwork.connector.id
+    name                    = google_compute_subnetwork.direct_egress.id
     source_ip_ranges_to_nat = ["ALL_IP_RANGES"]
   }
 

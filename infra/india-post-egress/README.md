@@ -1,70 +1,38 @@
-# WELLWITH OS — India Post static egress infrastructure
+# WELLWITH OS — India Post static egress (minimal-cost draft)
 
-This Terraform stack provisions isolated networking for the India Post UAT integration in project `wellwithosnew`, region `asia-south1`.
+Use the existing Blaze-backed Google Cloud project `wellwithosnew` and region `asia-south1`. No new subscription, dedicated VM, load balancer, paid integration service or Serverless VPC Access connector is required. Google documents native Direct VPC egress for 2nd gen Cloud Run functions ([guide](https://docs.cloud.google.com/functions/docs/running/direct-vpc)).
 
-It creates:
+The stack creates a dedicated private VPC and /26 subnet, one reserved regional external IPv4 address, one Cloud Router and manual Cloud NAT for that subnet only. No changes to existing POS, HR, WhatsApp or customer-store network/runtime settings. No resources have been provisioned by this change.
 
-- A dedicated custom VPC network.
-- A dedicated `/28` subnet for a Serverless VPC Access connector.
-- A Serverless VPC Access connector for only the India Post Cloud Functions.
-- A reserved regional external IPv4 address.
-- A Cloud Router and manual Cloud NAT using that reserved address.
+## Cost and approval gate
 
-The design deliberately does **not** attach existing POS, HR, WhatsApp, customer-store, or other production functions to the connector. The connector is to be attached only to the new India Post functions with egress set to `ALL_TRAFFIC`. This ensures the allowlisted IP applies to the India Post integration without changing unrelated function networking.
+Direct VPC egress avoids the recurring connector VM charges. The reserved NAT IP costs approximately USD 0.005/hour (USD 3.60/720 hours), plus Cloud NAT assignment, processing, egress, function invocations and applicable taxes. See [Google network pricing](https://cloud.google.com/vpc/network-pricing). No fixed monthly total is promised; verify actual region/currency and billing plan before approval. Keep function minimum instances at zero, small reviewed maximum, no extra paid services.
 
-## Prerequisites
+Verify whether any proposed connector resources were already created; if so, **do not apply this alternative over that state or destroy an IP**. Review an actual Terraform plan and explicit cost approval first. No automatic infrastructure apply in CI.
 
-- Access to project `wellwithosnew` with permission to enable APIs and create VPC, subnet, VPC connector, address, Cloud Router, and Cloud NAT resources.
-- Terraform >= 1.5 and Google Cloud authentication configured for the target project.
-- Billing enabled. VPC connector and Cloud NAT resources incur charges while provisioned.
+## Plan only before approval
 
-## Plan and apply
-
-Run from this directory:
+Run from this directory with an authorized project account:
 
 ```sh
 terraform init
 terraform plan -out=tfplan
-terraform apply tfplan
 ```
 
-Review the plan carefully before applying. The configuration enables the Compute Engine and Serverless VPC Access APIs and creates new resources; it does not delete or modify existing application resources.
+Check project, region, no overlapping subnet and no unexpected modification/deletion. Use protected remote state before collaborative/production use. Keep local state, plan files, credentials and tokens out of Git. Apply the reviewed exact plan only with explicit approval.
 
-After apply, retrieve the IP:
+## Attach only India Post Gen 2 function(s)
 
-```sh
-terraform output -raw static_egress_ip
-```
+Use Google Cloud CLI v558+ and the documented Direct VPC settings for **only** the new dedicated India Post function:
+- `--network=ww-india-post-vpc`
+- `--subnet=ww-india-post-direct`
+- `--direct-vpc-egress=all`
+- `--region=asia-south1`
 
-Do **not** send this IP to CEPT yet. It is only a reserved address until a deployed India Post function is attached to the connector and outbound routing is verified.
+Keep runtime Node 22, authenticated invocation/active role checks, existing Secret Manager approach and minimum instances zero. Do not mix connector and direct egress. Firebase CLI deployment must explicitly preserve and verify Direct VPC configuration; if it cannot manage these fields, deploy this dedicated function separately with the documented gcloud Gen 2 deployment. Do not redeploy it via an unverified pipeline that would clear the route. No broad IAM changes; check required existing service agent permissions and request approval if extra scope is required. Handle potential cold-start networking delays with bounded read-only retries, never retry a booking with an unknown outcome.
 
-## Attach only India Post functions
+## IP verification
 
-For Firebase Functions v2 (Gen 2), configure each India Post function with:
+After approved apply, retrieve `terraform output -raw static_egress_ip`. Deploy an authenticated read-only diagnostic function on the intended network and compare its observed source IP against the reserved address (including after cold start/revision update). Only then share the verified IP with CEPT; wait for whitelist confirmation before UAT API calls. Redact tokens/personal data from test responses and obtain owner approval before sending externally. Do not release the IP during whitelisting; changing it requires re-whitelisting.
 
-```ts
-{
-  region: "asia-south1",
-  vpcConnector: "projects/wellwithosnew/locations/asia-south1/connectors/ww-india-post",
-  vpcConnectorEgressSettings: "ALL_TRAFFIC"
-}
-```
-
-Do not apply these options globally to existing functions. The functions SDK deploy must preserve each function's existing memory, timeout, concurrency, secrets, invoker, and other runtime settings.
-
-## Verify before sending to CEPT
-
-1. Deploy a minimal authenticated diagnostic function using the connector; do not expose an unauthenticated public IP-echo endpoint.
-2. Have that function make an HTTPS request to a trusted IP-echo service and return only the observed source IP to an authorised operator.
-3. Confirm the observed source IP exactly matches `terraform output -raw static_egress_ip`.
-4. Repeat after a function cold start/revision restart.
-5. Only then send the verified address to CEPT for whitelisting.
-
-## Operational safeguards
-
-- Keep Terraform state out of Git. Use an access-controlled remote state backend before team/production use; the initial local state is sensitive operational metadata.
-- Do not commit UAT credentials, access tokens, customer data, or state files.
-- Do not attach unrelated production functions to this connector.
-- Do not make UAT API calls until CEPT confirms IP whitelisting.
-- Do not destroy the reserved address after CEPT whitelists it; changing it requires re-whitelisting.
-- Review Google Cloud networking charges before apply. The connector minimum is two instances; the configuration caps it at three.
+References: [Static outbound IP](https://docs.cloud.google.com/run/docs/configuring/static-outbound-ip), [Direct VPC subnet and limits](https://docs.cloud.google.com/run/docs/configuring/vpc-direct-vpc), [VPC access cost comparison](https://docs.cloud.google.com/run/docs/configuring/connecting-vpc).

@@ -20,7 +20,7 @@ This plan is based on the supplied *India Post – External Integrations – UAT
 4. Shipment booking responses, barcode, booking reference, tariff, label metadata, and status events are persisted to server-owned Firestore collections.
 5. A scheduled Cloud Function batches outstanding tracking numbers (maximum 500 per request, as documented) and calls the bulk tracking endpoint.
 6. An HTTPS webhook endpoint validates the configured India Post delivery/authentication mechanism, checks payload shape and article ownership, and records deduplicated events. Do not expose an unauthenticated state-changing endpoint.
-7. A fixed outbound public IP is required for CEPT whitelisting. Provision a reserved static egress IP with Google Cloud VPC networking + Cloud NAT for the functions' network path. Do not assume Firebase Hosting or a Cloud Functions default egress address is static.
+7. A fixed outbound public IP is required for CEPT whitelisting. Use Gen 2 Direct VPC egress with one reserved IP and Cloud NAT, without always-on connector VMs. Keep to existing project and pay only required usage; obtain approval of actual cost and Terraform plan before provisioning. See the separate minimal-cost infrastructure README. Do not assume Firebase Hosting or a Cloud Functions default egress address is static.
 
 ## UAT API contract recorded from the supplied document
 
@@ -85,7 +85,7 @@ Do not add credentials, access tokens, private keys, or customer secrets to repo
 
 ### Phase 0 — prerequisites (external)
 - [ ] CEPT UAT credentials and IDs confirmed.
-- [ ] Static egress IP reserved and whitelisted.
+- [ ] Static egress IP reserved, runtime egress verified and whitelisted after cost approval.
 - [ ] Barcode generation rules confirmed.
 - [ ] Pickup/drop-off serviceability and webhook security contract confirmed.
 
