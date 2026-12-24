@@ -47,6 +47,14 @@ jobs:
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/reorder-queue.json"
           firebase emulators:exec --config "$RUNNER_TEMP/reorder-queue.json" --project demo-wa-queue --only firestore "node --test functions/test/customerReorderQueuePaged.emulator.mjs"
 
+      - name: Test isolated Sales Desk identity, quote, retry and recovery
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/salesdesk.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/salesdesk.json" --project demo-wa-salesdesk --only firestore "cd functions && node --test --test-concurrency=1 test/assistedOrderDraft.emulator.mjs test/assistedOrderQuote.emulator.mjs test/salesDeskCallable.emulator.mjs test/salesDeskIdentity.emulator.mjs"
+
+      - name: Test registered Sales Desk over authenticated Functions transport
+        run: firebase emulators:exec --config firebase.json --project demo-wa-salesdesk-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-salesdesk-transport node functions/test/salesDesk.transport.mjs"
+
       - name: Test registered WhatsApp identity review over authenticated loopback HTTP
         run: |
           printf '%s\n' '{"emulators":{"auth":{"host":"127.0.0.1","port":19494},"firestore":{"host":"127.0.0.1","port":18494},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/wa-review.json"
