@@ -1,7 +1,7 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
   import { httpsCallable } from 'firebase/functions';
   import { auth, db, functions } from '../../services/firebase/client';
 
@@ -486,6 +486,7 @@
     }catch(e){error=e instanceof Error?e.message:'Unable to correct the pending cash count.';}finally{saving=false;}
   }
 
+  let baselineRequest:{uid:string;shiftId:string;expectedClosingCash:number;requestId:string}|null=null;
   async function initializeCashHandoverBaseline(){
     if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!authorized)return;
@@ -495,11 +496,20 @@
     if(latestClosed.status!=='reviewed'){error='Reconcile the latest closed shift before initializing the handover baseline.';return;}
     saving=true;error='';notice='';
     try{
-      const controlRef=doc(db,'cashierShifts','active-control');const controlSnap=await getDoc(controlRef);
-      if(!controlSnap.exists()||controlSnap.data().status!=='closed'||controlSnap.data().activeShiftId){throw new Error('The drawer control is not in a closed state. Refresh and check for an active cashier shift.');}
-      if(controlSnap.data().lastClosedShiftId){notice='A handover baseline is already recorded. No changes were made.';return;}
-      await updateDoc(controlRef,{lastClosedShiftId:latestClosed.id,updatedAt:serverTimestamp(),updatedBy:auth.currentUser.uid});
-      notice=`Handover baseline initialized from ${latestClosed.cashierName}'s latest reconciled shift. The next opening float must match ${money(num(latestClosed.closingCash))}.`;
+      if(!functions)throw new Error('The secure handover service is unavailable.');
+      const expectedClosingCash=latestClosed.closingCash;
+      if(typeof expectedClosingCash!=='number'||!Number.isFinite(expectedClosingCash)||expectedClosingCash<0)throw new Error('The latest closing count is invalid. Review the shift before initializing.');
+      const uid=auth.currentUser.uid;
+      let pending=baselineRequest;
+      if(!pending||pending.uid!==uid||pending.shiftId!==latestClosed.id||pending.expectedClosingCash!==expectedClosingCash){
+        pending={uid,shiftId:latestClosed.id,expectedClosingCash,requestId:crypto.randomUUID()};
+        baselineRequest=pending;
+      }
+      const result=await httpsCallable<{shiftId:string;expectedClosingCash:number;requestId:string},{initialized:boolean;replayed:boolean;shiftId:string;closingCash?:number}>(functions,'initializeCashHandoverBaseline')({shiftId:pending.shiftId,expectedClosingCash:pending.expectedClosingCash,requestId:pending.requestId});
+      if(auth.currentUser?.uid!==uid)return;
+      baselineRequest=null;
+      if(!result.data.initialized){notice='A handover baseline is already recorded. No changes were made.';return;}
+      notice=`Handover baseline initialized from ${latestClosed.cashierName}'s latest reconciled shift. The next opening float must match ${money(result.data.closingCash??expectedClosingCash)}.`;
     }catch(e){error=e instanceof Error?e.message:'Unable to initialize handover baseline.';}finally{saving=false;}
   }
 
