@@ -64,3 +64,9 @@ jobs:
 
       - name: Test registered supplier callable in isolated Auth and Firestore emulators
         run: firebase emulators:exec --config firebase.json --project demo-supplier-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-supplier-transport node functions/test/saveSupplierRecord.transport.mjs"
+
+      - name: Install locked browser SDK for HR GPS transport test
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Test registered HR store GPS settings callable in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-hr-store --only auth,firestore,functions "GCLOUD_PROJECT=demo-hr-store node functions/test/geofence.emulator.mjs"

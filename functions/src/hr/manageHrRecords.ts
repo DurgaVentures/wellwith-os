@@ -1,3 +1,4 @@
+import { saveAttendanceGeofence } from './saveAttendanceGeofence.js';
 import { randomUUID } from 'node:crypto';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
@@ -50,6 +51,11 @@ export const manageHrRecords = onCall(
     if (!userSnap.exists || user?.status !== 'active') throw new HttpsError('permission-denied', 'An active WELLWITH OS account is required.');
     const role = String(user.role ?? '');
     const isHr = HR_ROLES.has(role);
+
+    if (action === 'saveAttendanceGeofence') {
+      if (!isHr) throw new HttpsError('permission-denied', 'HR access required.');
+      return saveAttendanceGeofence(db, uid, data);
+    }
 
     if (action === 'saveHoliday' || action === 'deleteHoliday') {
       if (!isHr) throw new HttpsError('permission-denied', 'Only active HR, Owner or Super Admin accounts can manage company holidays.');
