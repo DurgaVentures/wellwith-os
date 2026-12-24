@@ -57,3 +57,9 @@ Before production release, verify the callable deployment and complete rule
 and callable emulator suites. Older clients must reload the already deployed
 payroll UI rather than rely on the retired writes. Never roll back to a
 weaker client-write rule to repair a stale client.
+
+## Draft: retire migrated campaign and expense category browser writes
+
+PRs #322/#323 and #326/#327 deployed typed campaign and expense category callables and their UI cutovers. The full source inventory in PR #364 scanned 80 files and identified the literal references to `marketingCampaigns` (Marketing, CrmLeads, ReportsAnalytics) and `expenseCategories` (ExpenseMaster, Expenses); the referenced sites are read queries or read-only recovery. This is lexical evidence, not proof that a dynamically selected collection or old installed client cannot write. Prior to release, review the complete call graph, confirm deployed callable versions and actual current UI behavior, and require explicit owner approval for a rules release.
+
+The proposed change removes only direct create/update permissions and the expense-category validator used exclusively by those retired writes. Existing collection read policies and all other matches remain unchanged. No new write allowances, no deletes, no backfill. Generated artifact decreases from 127,243 to 125,992 bytes (1,251 bytes); this is generated source size, not the compiled executable size. Run the full rules emulator suite and exact generated-artifact check before any approval/merge. Old clients must refresh to the verified callable-only UI. Never deploy this draft or reopen weakened rules as a workaround.
