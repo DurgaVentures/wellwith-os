@@ -19,6 +19,7 @@ before(async()=>{
   await setDoc(doc(db,'suppliers','supplier'),{name:'Synthetic supplier',status:'active'});
   await setDoc(doc(db,'productCategories','unused'),{name:'Unused'});
   await setDoc(doc(db,'businessSettings','warehouseLocations'),{locations:[]});
+  await setDoc(doc(db,'businessSettings','invoice'),{legalName:'Synthetic business'});
   await setDoc(doc(db,'crmDailyTargets','telecaller'),{calls:20});
  });
 });
@@ -35,6 +36,7 @@ describe('retire only proven callable-backed purchase, product and admin writes'
    await (role==='super_admin'?assertSucceeds:assertFails)(getDoc(doc(db,'auditLogs','existing')));
    await assertSucceeds(getDoc(doc(db,'users',role)));
    await (role!=='inactive'?assertSucceeds:assertFails)(getDoc(doc(db,'businessSettings','warehouseLocations')));
+   await (role!=='inactive'?assertSucceeds:assertFails)(getDoc(doc(db,'businessSettings','invoice')));
    await (['super_admin','owner','manager','marketing','telecaller'].includes(role)?assertSucceeds:assertFails)(getDoc(doc(db,'crmDailyTargets','telecaller')));
    for(const c of retired){
     await assertFails(setDoc(doc(db,c,'new_'+role),{createdBy:role,updatedBy:role,name:'Synthetic',createdAt:serverTimestamp()}));
@@ -45,6 +47,8 @@ describe('retire only proven callable-backed purchase, product and admin writes'
    await assertFails(updateDoc(doc(db,'productCategories','unused'),{name:'Updated category'}));
    await assertFails(updateDoc(doc(db,'users','cashier'),{displayName:'Changed',updatedBy:role}));
    await assertFails(setDoc(doc(db,'businessSettings','warehouseLocations'),{locations:[],updatedBy:role}));
+   await assertFails(updateDoc(doc(db,'businessSettings','invoice'),{legalName:'Changed',updatedBy:role}));
+   await assertFails(setDoc(doc(db,'businessSettings','invoice'),{legalName:'Changed',updatedBy:role}));
    await assertFails(setDoc(doc(db,'crmDailyTargets','telecaller'),{calls:1,positive:1,followUps:1,onlineOrders:1,updatedBy:role,updatedAt:serverTimestamp()}));
   });
  }
@@ -64,5 +68,7 @@ describe('retire only proven callable-backed purchase, product and admin writes'
   await assertSucceeds(deleteDoc(doc(db,'productCategories','unused')));
   const owner=env.authenticatedContext('owner').firestore();
   await assertSucceeds(setDoc(doc(owner,'businessSettings','unrelatedFixture'),{name:'Synthetic'}));
+  await env.withSecurityRulesDisabled(async ctx=>deleteDoc(doc(ctx.firestore(),'businessSettings','invoice')));
+  await assertFails(setDoc(doc(owner,'businessSettings','invoice'),{legalName:'Synthetic'}));
  });
 });

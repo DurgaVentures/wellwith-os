@@ -116,3 +116,23 @@ The complete local emulator suite passed 200/200 after these amendments.
 The expanded generated draft is 96,574 bytes, 25,072 bytes smaller than the
 currently live 121,646-byte artifact. This remains an unmerged, unreleased
 candidate, not a measured compiled-size reduction.
+
+The overnight review candidate also retires direct CRM internal notes,
+manual communication logging, call activity and data-correction history, and
+dispatch communication-log appends. Their existing assigned/leadership read
+scopes remain unchanged, as do assignment history, lead conversion, POS,
+dispatch status and stock workflows. The formerly valid direct call/activity
+batch is now rejected; the test continues to verify the actual POS conversion
+batch and all original denial cases.
+
+After the verified #420 backend and #421 Settings UI cutover, a narrowly scoped
+exclusion of the `businessSettings/invoice` document from the previous
+Owner/Super Admin direct-write rule leaves its reads and all unrelated
+business settings unchanged. The deployed versioned settings callable and
+GST-specific callable are the only current client writers after the source
+audit. The expanded draft, including new focused CRM/dispatch and settings
+coverage, passed the complete local emulator suite (206/206) and the generated
+artifact check. The held generated artifact is now 94,566 bytes, compared to
+121,646 bytes in the last verified production release. **Still review-only:
+do not release or merge without the owner's separately approved rules workflow
+and validation against the latest deployed UI.**

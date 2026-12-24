@@ -1599,7 +1599,7 @@ service cloud.firestore {
           && isUpdatedByCaller()
           && (uid == '' || (user.role == 'telecaller' && user.status == 'active'));
       }
-      allow create, update: if (settingId != 'warehouseLocations' && hasAnyRole(['super_admin', 'owner']))
+      allow create, update: if (settingId != 'warehouseLocations' && settingId != 'invoice' && hasAnyRole(['super_admin', 'owner']))
         || (settingId == 'crmAssignment' && hasAnyRole(['manager']) && validCrmAssignmentSetting());
 
     }
