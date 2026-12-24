@@ -2,7 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, getDoc, getDocs, limit, orderBy, query, where, doc, runTransaction, serverTimestamp } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
 
   type SaleItem = {
@@ -53,6 +54,19 @@
   let savingCustomerProfile = $state(false);
   let customerProfileError = $state('');
   let customerProfileNotice = $state('');
+  type NameReview={saleId:string;invoiceNo:string;customerId:string;name:string;mobile:string;version:string};
+  type NameRequest={action:'save';saleId:string;invoiceNo:string;name:string;version:string;requestId:string};
+  let nameReview=$state<NameReview|null>(null),nameReviewBusy=$state(false);
+  let pendingName=$state<{uid:string;payload:NameRequest}|null>(null),nameRecoveryBlocked=$state(false);
+  const nameKey=(uid:string)=>'wellwith-invoice-customer-name-v1:'+uid;
+  function restoreName(uid:string){
+    pendingName=null;nameRecoveryBlocked=false;
+    try{const raw=sessionStorage.getItem(nameKey(uid));if(!raw)return;
+      const p=JSON.parse(raw) as {uid:string;payload:NameRequest},d=p?.payload;
+      if(p?.uid!==uid||!d||d.action!=='save'||typeof d.saleId!=='string'||typeof d.invoiceNo!=='string'||typeof d.name!=='string'||typeof d.version!=='string'||!/^[a-f0-9]{64}$/.test(d.version)||typeof d.requestId!=='string')throw Error('Invalid name correction marker');
+      pendingName=p;
+    }catch{nameRecoveryBlocked=true;}
+  }
   let showMobileFilters = $state(false);
   let canEditInvoices = $state(false);
   let canDeleteInvoices = $state(false);
@@ -530,22 +544,60 @@
   }
 
   function openDetails(sale: Sale) { selectedSale = sale; billWhatsappMobile = normalizeIndianMobile(sale.customerMobile || ''); customerProfileNotice = ''; customerProfileError = ''; showDetails = true; }
-  function openCustomerProfileEditor() {
-    if (!selectedSale || !canManageCustomerProfiles) return;
-    customerProfileName = selectedSale.customerName || '';
-    customerProfileMobile = selectedSale.customerMobile || '';
-    customerProfileError = ''; customerProfileNotice = '';
-    showCustomerProfileEditor = true;
+  async function openCustomerProfileEditor() {
+    const sale=selectedSale;
+    if(!sale||!canManageCustomerProfiles||pendingName||nameRecoveryBlocked)return;
+    customerProfileName=sale.customerName||'';
+    customerProfileMobile=normalizeIndianMobile(sale.customerMobile)||'';
+    customerProfileError='';customerProfileNotice='';nameReview=null;showCustomerProfileEditor=true;
+    await refreshNameReview();
   }
-  function closeCustomerProfileEditor() { if (!savingCustomerProfile) { showCustomerProfileEditor = false; customerProfileError = ''; } }
+  async function refreshNameReview(){
+    const sale=selectedSale,uid=auth?.currentUser?.uid;
+    if(!functions||!sale||!uid||nameReviewBusy||pendingName||nameRecoveryBlocked)return;
+    nameReviewBusy=true;customerProfileError='';nameReview=null;
+    try{
+      const r=(await httpsCallable(functions,'saveInvoiceCustomerName')({action:'preview',saleId:sale.id,invoiceNo:sale.invoiceNo})).data as Omit<NameReview,'saleId'|'invoiceNo'>;
+      if(auth?.currentUser?.uid!==uid||selectedSale?.id!==sale.id||!showCustomerProfileEditor)return;
+      if(!r.customerId||!r.version||!r.name||r.mobile!==normalizeIndianMobile(sale.customerMobile))throw Error('Customer review unavailable. Refresh.');
+      nameReview={...r,saleId:sale.id,invoiceNo:sale.invoiceNo};customerProfileName=r.name;
+    }catch(e){if(auth?.currentUser?.uid===uid&&selectedSale?.id===sale.id)customerProfileError=e instanceof Error?e.message:'Could not review customer name.';}
+    finally{nameReviewBusy=false;}
+  }
+  function closeCustomerProfileEditor() { if (!savingCustomerProfile&&!pendingName) { showCustomerProfileEditor=false;customerProfileError='';nameReview=null;} }
+  async function submitName(){
+    if(!functions||!canManageCustomerProfiles||!pendingName||savingCustomerProfile||pendingName.uid!==auth?.currentUser?.uid)return;
+    const p=$state.snapshot(pendingName);savingCustomerProfile=true;customerProfileError='';customerProfileNotice='';
+    try{
+      const r=(await httpsCallable<NameRequest,{saved:boolean;replayed:boolean}>(functions,'saveInvoiceCustomerName')(p.payload)).data;
+      if(!r?.saved)throw Error('Name correction not confirmed.');
+      sessionStorage.removeItem(nameKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;
+      pendingName=null;showCustomerProfileEditor=false;nameReview=null;customerProfileNotice='Customer Master name updated. The issued invoice remains unchanged.';
+    }catch(e){
+      if(auth?.currentUser?.uid!==p.uid)return;
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists'].includes(code??'')){
+       try{sessionStorage.removeItem(nameKey(p.uid));pendingName=null;nameReview=null;customerProfileError=e instanceof Error?e.message:'Name correction not applied; refresh and review.';}catch{customerProfileError='Unable to clear the recovery marker. Retry unchanged.';}
+      }else customerProfileError='Name correction outcome not confirmed. Retry the same saved request.';
+    }finally{savingCustomerProfile=false;}
+  }
   async function saveCustomerProfile() {
     const sale = selectedSale;
-    if (!sale || !db || !auth?.currentUser || !canManageCustomerProfiles || savingCustomerProfile) return;
+    if (!sale || !db || !auth?.currentUser || !canManageCustomerProfiles || savingCustomerProfile||nameReviewBusy||pendingName||nameRecoveryBlocked) return;
     const name = customerProfileName.trim();
     const mobile = normalizeIndianMobile(customerProfileMobile);
     customerProfileError = ''; customerProfileNotice = '';
     if (!name) { customerProfileError = 'Enter the customer name.'; return; }
     if (mobile.length !== 10) { customerProfileError = 'Enter a valid 10-digit Indian mobile number.'; return; }
+    // Same normalized phone means name-only correction. Never silently fall
+    // back to client writes when the callable refuses or is unavailable.
+    if(mobile===normalizeIndianMobile(sale.customerMobile)){
+      if(!functions||!nameReview||nameReview.saleId!==sale.id||nameReview.invoiceNo!==sale.invoiceNo||nameReview.mobile!==mobile){customerProfileError='Refresh and review the current customer name before saving.';return;}
+      const uid=auth.currentUser.uid,payload:NameRequest={action:'save',saleId:sale.id,invoiceNo:sale.invoiceNo,name,version:nameReview.version,requestId:crypto.randomUUID()};
+      try{sessionStorage.setItem(nameKey(uid),JSON.stringify({uid,payload}));}catch{nameRecoveryBlocked=true;customerProfileError='Name correction not sent: recovery storage unavailable.';return;}
+      pendingName={uid,payload};await submitName();return;
+    }
+    // Existing identity-changing mobile correction remains unchanged.
     savingCustomerProfile = true;
     try {
       const firestore = db, uid = auth.currentUser.uid;
@@ -694,10 +746,13 @@
     document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
   }
 
-  if (auth) observeComponentAuth(auth, () => { void loadSales(); });
+  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid)restoreName(uid);else{pendingName=null;nameRecoveryBlocked=false;}void loadSales(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
 </script>
 
+{#if pendingName}<div class="sr-message error" role="status">Customer name correction awaiting confirmation. <button class="invoice-edit-button" onclick={submitName} disabled={savingCustomerProfile||loading||!canManageCustomerProfiles}>Retry same name correction</button>{#if customerProfileError}<p>{customerProfileError}</p>{/if}</div>{/if}
+{#if nameRecoveryBlocked}<div class="sr-message error" role="alert">Name correction recovery unavailable. No customer profile changes can be sent from this tab.</div>{/if}
+{#if customerProfileNotice&&!showDetails}<div class="sr-message success" role="status">{customerProfileNotice}</div>{/if}
 <div class="page-heading">
   <div><p class="eyebrow">SALES & CUSTOMERS</p><h1>Sales Register</h1><p class="muted">Search invoices, review completed sales and export filtered records.</p></div>
   <button class="refresh-button" onclick={loadSales} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</button>
@@ -819,7 +874,7 @@
       <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button" onclick={closeDetails}>Close</button></div>
       <div class="sale-detail-summary"><div><span>Customer (invoice snapshot)</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Invoice status</span><strong class="sale-status">{selectedSale.status}</strong></div><div><span>Mobile</span><strong>{selectedSale.customerMobile || 'Not provided'}</strong></div><div><span>Sales channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Payment mode</span><strong>{selectedSale.paymentMode}</strong></div></div>
       {#if customerProfileNotice}<div class="sr-message success">{customerProfileNotice}</div>{/if}
-      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>View Bill ↗</button>{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor}>✎ Edit Customer Details</button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>
+      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>View Bill ↗</button>{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked}>✎ Edit Customer Details</button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
         <section class="terminal-detail" aria-label="Card terminal payment details">
           <div class="terminal-detail-head"><div><p class="eyebrow">CARD PAYMENT TRACE</p><h3>Terminal details</h3></div><span class="terminal-status">{selectedSale.paymentTerminal?.integrationStatus === 'manual_terminal_confirmation' ? 'Manual terminal confirmation' : selectedSale.paymentTerminal ? 'Recorded' : 'No terminal details'}</span></div>
@@ -851,12 +906,12 @@
 {#if showCustomerProfileEditor && selectedSale}
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeCustomerProfileEditor(); }}>
     <dialog class="sr-drawer sr-delete-dialog" open aria-label="Edit customer master profile">
-      <div class="drawer-head"><div><p class="eyebrow">CUSTOMER MASTER</p><h2>Edit Customer Details</h2></div><button class="close-button" onclick={closeCustomerProfileEditor} disabled={savingCustomerProfile}>Close</button></div>
+      <div class="drawer-head"><div><p class="eyebrow">CUSTOMER MASTER</p><h2>Edit Customer Details</h2></div><button class="close-button" onclick={closeCustomerProfileEditor} disabled={savingCustomerProfile||!!pendingName}>Close</button></div>
       <p class="muted">Changes update the central customer profile used by CRM and future transactions. The existing invoice and its issued bill details will not be rewritten.</p>
-      <label class="delete-reason-label">Customer name<input bind:value={customerProfileName} maxlength="120" autocomplete="name" /></label>
-      <label class="delete-reason-label">Mobile number<input bind:value={customerProfileMobile} inputmode="numeric" maxlength="10" autocomplete="tel" /></label>
-      {#if customerProfileError}<div class="sr-message error">{customerProfileError}</div>{/if}
-      <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeCustomerProfileEditor} disabled={savingCustomerProfile}>Cancel</button><button class="invoice-edit-button" onclick={saveCustomerProfile} disabled={savingCustomerProfile}>{savingCustomerProfile ? 'Saving…' : 'Save Customer Profile'}</button></div>
+      <label class="delete-reason-label">Customer name<input bind:value={customerProfileName} disabled={nameReviewBusy||savingCustomerProfile||!!pendingName||nameRecoveryBlocked} maxlength="120" autocomplete="name" /></label>
+      <label class="delete-reason-label">Mobile number<input bind:value={customerProfileMobile} disabled={nameReviewBusy||savingCustomerProfile||!!pendingName||nameRecoveryBlocked} inputmode="numeric" maxlength="10" autocomplete="tel" /></label>
+      {#if nameReviewBusy}<p class="muted">Reviewing current CRM name…</p>{/if}{#if customerProfileError}<div class="sr-message error">{customerProfileError}</div>{/if}{#if !nameReview&&!nameReviewBusy&&!pendingName}<button class="refresh-button" onclick={refreshNameReview}>Refresh customer name</button>{/if}
+      <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeCustomerProfileEditor} disabled={savingCustomerProfile||!!pendingName}>Cancel</button><button class="invoice-edit-button" onclick={pendingName?submitName:saveCustomerProfile} disabled={savingCustomerProfile||nameReviewBusy||nameRecoveryBlocked}>{savingCustomerProfile ? 'Saving…' : pendingName?'Retry same name correction':'Save Customer Profile'}</button></div>
     </dialog>
   </div>
 {/if}
