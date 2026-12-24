@@ -14,12 +14,14 @@
   ];
   const actionTypes = [
     {value:'reply_text',label:'Reply with text'}, {value:'send_template',label:'Send template'},
-    {value:'add_tag',label:'Add conversation tag'}, {value:'assign_team',label:'Hand off to team'}
+    {value:'add_tag',label:'Add conversation tag'}, {value:'assign_team',label:'Hand off to team'}, {value:'create_crm_lead',label:'Create CRM lead'}
   ];
   type Step={kind:string;value:string;language:string};
   type Definition={name:string;trigger:{kind:string;match:string;template:string};requireConsent:boolean;steps:Step[]};
   type Draft={id:string;revision:number;status:string;definition:Definition;updatedAt:string};
-  type Sample={kind:string;value:string;template:string;windowOpen:boolean;consent:boolean};
+  type Sample={kind:string;value:string;template:string;windowOpen:boolean;consent:boolean;existingLead?:boolean};
+  type Runtime={enabled:boolean;version:number;draftId:string;draftRevision:number;recent?:Array<{id:string;result:string;leadNo:string;createdAt:string}>};
+  type Activation={action:'enable'|'disable';draftId?:string;draftRevision?:number;expectedVersion:number;requestId:string};
   type Preview={simulation:boolean;matched:boolean;conditionMet:boolean;executed:boolean;actions:Array<Step&{result:string;reason:string}>};
   type Template={name:string;language:string;status:string;category:string};
   type Save={action:'save';id:string;revision:number;definition:Definition};
@@ -31,8 +33,12 @@
   const empty=():Definition=>({name:'',trigger:{kind:'message_received',match:'',template:''},requireConsent:false,steps:[{kind:'reply_text',value:'',language:''}]});
   let definition=$state<Definition>(empty());
   let sample=$state<Sample>({kind:'message_received',value:'',template:'',windowOpen:true,consent:false});
+  let runtime=$state<Runtime|null>(null), runtimeError=$state(''), activating=$state(false), activationPending=$state<Activation|null>(null), confirmedDefinition=$state('');
+  const crmRecipe=$derived(definition.steps.some(s=>s.kind==='create_crm_lead'));
+  const activeDraft=$derived(editor && runtime?.enabled===true && runtime.draftId===id);
+  const savedRecipe=$derived(crmRecipe&&revision>0&&JSON.stringify(definition)===confirmedDefinition);
   const approved=$derived(templates.filter(t=>t.status==='APPROVED'));
-  const locked=$derived(saving || pending !== null || testing);
+  const locked=$derived(saving || pending !== null || testing || activating || activationPending!==null || activeDraft);
   const valid=$derived(definition.name.trim().length>0 && (!['keyword','button_reply'].includes(definition.trigger.kind)||definition.trigger.match.trim().length>0) && (definition.trigger.kind!=='button_reply'||definition.trigger.template.trim().length>0) && definition.steps.every(s=>s.value.trim().length>0 && (s.kind!=='send_template'||(s.language.trim().length>0&&definition.requireConsent))) && definition.steps.filter(s=>['reply_text','send_template'].includes(s.kind)).length<=1);
   function cloned<T>(input:T):T {return JSON.parse(JSON.stringify(input)) as T;}
   async function call(data:unknown){
@@ -54,7 +60,32 @@
     } catch(e){drafts=[];error=describe(e);}
     finally{loading=false;}
   }
-  onMount(()=>{void load();});
+  onMount(()=>{void load();void loadRuntime();});
+  async function runtimeCall(data:unknown):Promise<Runtime>{
+    if(!functions)throw new Error('CRM workflow service unavailable.');
+    return (await httpsCallable(functions,'manageWhatsAppCrmLeadWorkflow',{timeout:20000})(data)).data as Runtime;
+  }
+  async function loadRuntime(){
+    runtimeError='';
+    try{runtime=await runtimeCall({action:'status'});}catch{runtime=null;runtimeError='Could not read live CRM workflow status. Retry before enabling.';}
+  }
+  async function changeActivation(action:'enable'|'disable'){
+    if(activating||(!activationPending&&(!runtime||(action==='enable'&&(!savedRecipe||runtime.enabled))||(action==='disable'&&!runtime.enabled))))return;
+    const payload=activationPending??{action,expectedVersion:runtime!.version,requestId:crypto.randomUUID(),...(action==='enable'?{draftId:id,draftRevision:revision}:{})};
+    activationPending=cloned(payload);activating=true;runtimeError='';
+    try{
+      const confirmation=await runtimeCall(cloned(payload));runtime=confirmation;activationPending=null;
+      await loadRuntime();
+      notice=runtime ? (runtime.enabled?'CRM lead workflow is active for new incoming messages.':'CRM lead workflow is disabled.') : 'Change saved; live status refresh unavailable. Check status again.';
+    }catch(e){
+      const code=String((e as {code?:string})?.code??'');
+      if(/invalid-argument|permission-denied|unauthenticated|not-found|aborted|failed-precondition/.test(code)){activationPending=null;await loadRuntime();runtimeError=describe(e);}
+      else runtimeError='Activation not confirmed. Retry the identical change.';
+    }finally{activating=false;}
+  }
+  function newCrmWorkflow(){
+    if(locked)return;newDraft('message_received');definition.name='New WhatsApp inquiry → CRM lead';definition.steps=[{kind:'create_crm_lead',value:'default',language:''}];definition.requireConsent=false;resetSample();
+  }
   async function loadTemplates(){
     if(!functions||templateLoading)return;
     templateLoading=true;templateError='';
@@ -65,19 +96,19 @@
     finally{templateLoading=false;}
   }
   function resetSample(){
-    sample={kind:definition.trigger.kind,value:definition.trigger.match,template:definition.trigger.template,windowOpen:true,consent:definition.requireConsent};
+    sample={kind:definition.trigger.kind,value:definition.trigger.match,template:definition.trigger.template,windowOpen:true,consent:definition.requireConsent,existingLead:false};
     preview=null;
   }
   function newDraft(kind='message_received'){
     if(locked)return;
-    id=crypto.randomUUID();revision=0;definition=empty();definition.trigger.kind=kind;
+    id=crypto.randomUUID();revision=0;confirmedDefinition='';definition=empty();definition.trigger.kind=kind;
     if(kind==='order_dispatched'||kind==='payment_verified'||kind==='follow_up_due'){definition.steps=[{kind:'send_template',value:'',language:''}];definition.requireConsent=true;void loadTemplates();}
     if(kind==='button_reply')void loadTemplates();
     editor=true;notice='';error='';resetSample();
   }
   function edit(d:Draft){
     if(locked)return;
-    id=d.id;revision=d.revision;definition=cloned(d.definition);editor=true;notice='';error='';resetSample();
+    id=d.id;revision=d.revision;definition=cloned(d.definition);confirmedDefinition=JSON.stringify(definition);editor=true;notice='';error='';resetSample();
     if(definition.trigger.kind==='button_reply'||definition.steps.some(s=>s.kind==='send_template'))void loadTemplates();
   }
   function triggerChanged(){
@@ -86,6 +117,7 @@
   }
   function actionChanged(step:Step){
     step.value=step.kind==='assign_team'?'support':'';step.language='';
+    if(step.kind==='create_crm_lead'){definition.steps=[{kind:'create_crm_lead',value:'default',language:''}];definition.trigger={kind:'message_received',match:'',template:''};definition.requireConsent=false;resetSample();}
     if(step.kind==='send_template'){definition.requireConsent=true;void loadTemplates();}
     preview=null;
   }
@@ -94,7 +126,7 @@
     const match=approved.find(t=>t.name+'|'+t.language===selection);
     step.value=match?.name??'';step.language=match?.language??'';preview=null;
   }
-  function closeEditor(){if(locked)return;editor=false;preview=null;notice='';error='';}
+  function closeEditor(){if(saving||pending||testing||activating||activationPending)return;editor=false;preview=null;notice='';error='';}
   async function save(){
     if(saving||(!pending&&!valid))return;
     const payload=pending??{action:'save' as const,id,revision,definition:cloned(definition)};
@@ -102,7 +134,7 @@
     try{
       const result=await call(cloned(payload)) as {id:string;revision:number;status:string};
       if(result.id!==id||result.status!=='draft'||result.revision!==payload.revision+1)throw new Error('Unconfirmed save.');
-      revision=result.revision;pending=null;notice='Draft saved. No workflow is active.';
+      revision=result.revision;confirmedDefinition=JSON.stringify(payload.definition);pending=null;notice='Draft saved. This draft is not active.';
       await load();
     } catch(e){
       const code=String((e as {code?:string})?.code??'');
@@ -117,31 +149,31 @@
     try {preview=await call({action:'simulate',definition:cloned(definition),event:cloned(sample)}) as Preview;}
     catch(e){error=describe(e);}finally{testing=false;}
   }
-  function addStep(){if(!locked&&definition.steps.length<5){definition.steps.push({kind:'add_tag',value:'',language:''});preview=null;}}
+  function addStep(){if(!locked&&!crmRecipe&&definition.steps.length<5){definition.steps.push({kind:'add_tag',value:'',language:''});preview=null;}}
   function removeStep(index:number){if(!locked&&definition.steps.length>1){definition.steps.splice(index,1);preview=null;}}
   function label(items:{value:string;label:string}[],v:string){return items.find(t=>t.value===v)?.label??v;}
 </script>
 
 <section class="wa-wf-workflows" aria-label="WhatsApp workflows">
-  <div class="wa-wf-intro"><span class="wa-wf-draft-chip">Test mode</span><small>Design customer journeys safely</small></div>
-  <p class="wa-wf-safe-note">Drafts and simulations only. No automatic messages, tags, payments or assignments are executed.</p>
+  <div class="wa-wf-intro"><span class="wa-wf-draft-chip">{runtime?.enabled?'CRM capture active':'Test mode'}</span><small>Design customer journeys safely</small></div>
+  <p class="wa-wf-safe-note">Text and template actions stay in test mode. Only an explicitly enabled CRM lead workflow can create internal leads.</p>
   {#if error}<p class="wa-wf-message wa-wf-error" role="alert">{error}</p>{/if}
   {#if notice}<p class="wa-wf-message wa-wf-success" role="status">{notice}</p>{/if}
   {#if loading && !ready && !editor}<p role="status">Loading workflow drafts…</p>
   {:else if !ready && !editor}<button class="wa-wf-secondary" onclick={()=>void load()}>Retry</button>
   {:else if editor}
-    <div class="wa-wf-editor-heading"><button class="wa-wf-secondary" disabled={locked} onclick={closeEditor}>← Drafts</button><strong>{revision?'Edit workflow':'New workflow'}</strong><span class="wa-wf-draft-chip">Draft</span></div>
+    <div class="wa-wf-editor-heading"><button class="wa-wf-secondary" disabled={saving||testing||activating||!!pending||!!activationPending} onclick={closeEditor}>← Drafts</button><strong>{revision?'Edit workflow':'New workflow'}</strong><span class="wa-wf-draft-chip">{activeDraft?'Active':'Draft'}</span></div>
     <fieldset disabled={locked} oninput={()=>preview=null} onchange={()=>preview=null}>
       <label class="wa-wf-workflow-name">Workflow name<input maxlength="80" bind:value={definition.name} placeholder="e.g. New inquiry follow-up"/></label>
       <div class="wa-wf-flow-card"><div class="wa-wf-step-heading"><span>01</span><div><h3>When this happens</h3><p>Choose the trigger</p></div></div>
-        <label>Trigger<select bind:value={definition.trigger.kind} onchange={triggerChanged}>{#each triggers as t}<option value={t.value}>{t.label}</option>{/each}</select></label>
+        <label>Trigger<select bind:value={definition.trigger.kind} disabled={crmRecipe} onchange={triggerChanged}>{#each triggers as t}<option value={t.value}>{t.label}</option>{/each}</select></label>
         {#if ['keyword','button_reply'].includes(definition.trigger.kind)}<label>{definition.trigger.kind==='keyword'?'Exact keyword (case insensitive)':'Exact button reply payload ID'}<input maxlength="256" bind:value={definition.trigger.match} placeholder={definition.trigger.kind==='keyword'?'hello':'reorder'}/></label>{/if}
         {#if definition.trigger.kind==='button_reply'}<label>Source template name<input maxlength="100" bind:value={definition.trigger.template} placeholder="order_menu" list="source-template-names"/></label><datalist id="source-template-names">{#each approved as t}<option value={t.name}></option>{/each}</datalist><small class="wa-wf-hint">Use the exact originating template and button payload, not the visible button label. Live matching is not enabled.</small>{/if}
       </div>
       <div class="wa-wf-connector" aria-hidden="true">↓</div>
       <div class="wa-wf-flow-card"><div class="wa-wf-step-heading"><span>02</span><div><h3>Check conditions</h3><p>Protect customer preferences</p></div></div>
-        <label class="wa-wf-check"><input type="checkbox" bind:checked={definition.requireConsent} disabled={definition.steps.some(s=>s.kind==='send_template')}/><span>Require recorded WhatsApp consent</span></label>
-        <small class="wa-wf-hint">Text replies are always blocked when the 24-hour window is closed. Templates require consent and later live approval verification.</small>
+        <label class="wa-wf-check"><input type="checkbox" bind:checked={definition.requireConsent} disabled={crmRecipe||definition.steps.some(s=>s.kind==='send_template')}/><span>Require recorded WhatsApp consent</span></label>
+        <small class="wa-wf-hint">{crmRecipe?'Internal CRM capture does not grant consent to send marketing messages. Existing leads are skipped.':'Text replies are always blocked when the 24-hour window is closed. Templates require consent and later live approval verification.'}</small>
       </div>
       <div class="wa-wf-connector" aria-hidden="true">↓</div>
       <div class="wa-wf-flow-card"><div class="wa-wf-step-heading"><span>03</span><div><h3>Then do this</h3><p>One message maximum, up to five steps</p></div></div>
@@ -151,14 +183,25 @@
             {#if step.kind==='reply_text'}<label>Reply text<textarea rows="3" maxlength="1024" bind:value={step.value} placeholder="Type the proposed reply…"></textarea></label>
             {:else if step.kind==='send_template'}<label>Approved template<select value={step.value+'|'+step.language} onchange={e=>selectTemplate(step,e)}><option value="|">Choose a template</option>{#if step.value&&!approved.some(t=>t.name===step.value&&t.language===step.language)}<option value={step.value+'|'+step.language}>{step.value} · {step.language} (not verified)</option>{/if}{#each approved as t}<option value={t.name+'|'+t.language}>{t.name} · {t.language}</option>{/each}</select></label>
               <button class="wa-wf-secondary wa-wf-small" disabled={templateLoading} onclick={()=>void loadTemplates()}>{templateLoading?'Loading…':templatesLoaded?'Refresh templates':'Load templates'}</button>{#if templateError}<small class="wa-wf-hint">{templateError}</small>{/if}
+            {:else if step.kind==='create_crm_lead'}<p class="wa-wf-hint">Creates a new CRM lead only if the sender does not already have one. Source: WhatsApp · Stage: New · Default telecaller or unassigned. No marketing consent or outbound message.</p>
             {:else if step.kind==='add_tag'}<label>Tag name<input maxlength="50" bind:value={step.value} placeholder="New inquiry"/></label>
             {:else}<label>Proposed team<select bind:value={step.value}><option value="sales">Sales</option><option value="support">Support</option><option value="dispatch">Dispatch</option></select></label>{/if}
           </div>
         {/each}
-        <button class="wa-wf-secondary" disabled={definition.steps.length>=5} onclick={addStep}>＋ Add action</button>
+        <button class="wa-wf-secondary" disabled={crmRecipe||definition.steps.length>=5} onclick={addStep}>＋ Add action</button>
       </div>
     </fieldset>
-    <div class="wa-wf-save-bar"><button class="wa-wf-primary" disabled={saving||testing||(!valid&&!pending)} onclick={()=>void save()}>{saving?'Saving…':pending?'Retry exact save':'Save draft'}</button></div>
+    <div class="wa-wf-save-bar"><button class="wa-wf-primary" disabled={activeDraft||saving||testing||activating||!!activationPending||(!valid&&!pending)} onclick={()=>void save()}>{saving?'Saving…':pending?'Retry exact save':'Save draft'}</button></div>
+    {#if crmRecipe}
+      <div class="wa-wf-flow-card"><div class="wa-wf-step-heading"><span>CRM</span><div><h3>Live CRM lead capture</h3><p>Future incoming WhatsApp messages only</p></div></div>
+        {#if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">{runtimeError}</p>{/if}
+        {#if activationPending}<button class="wa-wf-primary" disabled={activating} onclick={()=>void changeActivation(activationPending!.action)}>Retry exact change</button>
+        {:else if activeDraft}<button class="wa-wf-secondary" disabled={activating} onclick={()=>void changeActivation('disable')}>Disable workflow</button>
+        {:else if !runtime}<button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Check live status</button>
+        {:else if runtime.enabled}<p class="wa-wf-hint">Another CRM lead workflow is active. Disable it first.</p>
+        {:else}<button class="wa-wf-primary" disabled={!savedRecipe||activating||saving||!!pending} onclick={()=>void changeActivation('enable')}>Enable CRM lead workflow</button><small class="wa-wf-hint">Save first, then enable. New enquiries create one lead per matched sender. Existing records are not changed. No historical import or messages sent.</small>{/if}
+      </div>
+    {/if}
     <div class="wa-wf-flow-card wa-wf-simulator"><div class="wa-wf-step-heading"><span>✓</span><div><h3>Test with sample event</h3><p>No real customer data or messages</p></div></div>
       <fieldset disabled={locked} oninput={()=>preview=null} onchange={()=>preview=null}>
         <label>Sample event<select bind:value={sample.kind}>{#each triggers as t}<option value={t.value}>{t.label}</option>{/each}</select></label>
@@ -166,15 +209,19 @@
         {#if sample.kind==='button_reply'}<label>Sample source template<input bind:value={sample.template} maxlength="100"/></label>{/if}
         <label class="wa-wf-check"><input type="checkbox" bind:checked={sample.windowOpen}/><span>Sample 24-hour window open</span></label>
         <label class="wa-wf-check"><input type="checkbox" bind:checked={sample.consent}/><span>Sample customer consent recorded</span></label>
+        {#if crmRecipe}<label class="wa-wf-check"><input type="checkbox" bind:checked={sample.existingLead}/><span>Sample sender already has a CRM lead</span></label>{/if}
         <button class="wa-wf-secondary" disabled={!valid} onclick={()=>void testWorkflow()}>{testing?'Testing…':'Run simulation'}</button>
       </fieldset>
       {#if preview}<div class="wa-wf-result" role="status"><b>{preview.matched?'Trigger matched':'Trigger did not match'} · {preview.conditionMet?'Condition passed':'Condition blocked'}</b>{#each preview.actions as action}<p><strong>{label(actionTypes,action.kind)}:</strong> {action.result==='preview'?'Would proceed (preview only)':action.reason}</p>{/each}<small>No action executed.</small></div>{/if}
     </div>
   {:else}
-    <div class="wa-wf-list-heading"><div><h3>Saved workflows</h3><small>{drafts.length}{hasMore?'+':''} draft{drafts.length===1?'':'s'} · 0 active</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
-    {#if drafts.length}<div class="wa-wf-draft-list">{#each drafts as draft (draft.id)}<button class="wa-wf-draft-row" onclick={()=>edit(draft)}><span><strong>{draft.definition.name}</strong><small>{label(triggers,draft.definition.trigger.kind)} · {draft.definition.steps.length} action(s)</small></span><span class="wa-wf-draft-chip">Draft ›</span></button>{/each}</div>{:else}<p class="wa-wf-empty">No saved workflows yet. Choose a starting point below.</p>{/if}
+    <div class="wa-wf-list-heading"><div><h3>Saved workflows</h3><small>{drafts.length}{hasMore?'+':''} draft{drafts.length===1?'':'s'} · {runtime ? (runtime.enabled?'1 active':'0 active') : 'Live status unknown'}</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
+    {#if drafts.length}<div class="wa-wf-draft-list">{#each drafts as draft (draft.id)}<button class="wa-wf-draft-row" onclick={()=>edit(draft)}><span><strong>{draft.definition.name}</strong><small>{label(triggers,draft.definition.trigger.kind)} · {draft.definition.steps.length} action(s)</small></span><span class="wa-wf-draft-chip">{runtime?.enabled&&runtime.draftId===draft.id?'Active ›':'Draft ›'}</span></button>{/each}</div>{:else}<p class="wa-wf-empty">No saved workflows yet. Choose a starting point below.</p>{/if}
     {#if hasMore}<p class="wa-wf-hint">Showing 100 most recently updated drafts.</p>{/if}
+    {#if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">{runtimeError} <button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Retry status</button></p>{/if}
     <h3 class="wa-wf-preset-title">Quick start</h3>
+    <button class="wa-wf-preset" onclick={newCrmWorkflow}><strong>WhatsApp → CRM lead</strong><small>Automatically capture new inquiries without duplicates</small><span aria-hidden="true">›</span></button>
+    {#if runtime?.recent?.length}<div class="wa-wf-flow-card"><h3>Recent CRM workflow results</h3>{#each runtime.recent as result (result.id)}<small>{result.result.replaceAll('_',' ')} {result.leadNo}</small>{/each}</div>{/if}
     <div class="wa-wf-presets">{#each [{kind:'keyword',title:'Keyword reply',description:'Respond to a specific phrase'},{kind:'button_reply',title:'Button journey',description:'Route a template quick reply'},{kind:'order_dispatched',title:'Dispatch notification',description:'Prepare an order status message'},{kind:'follow_up_due',title:'Follow-up',description:'Plan a reminder for consented customers'}] as p}
       <button class="wa-wf-preset" onclick={()=>newDraft(p.kind)}><strong>{p.title}</strong><small>{p.description}</small><span aria-hidden="true">›</span></button>
     {/each}</div>
@@ -184,3 +231,4 @@
 <style>
 .wa-wf-workflows{color:#21382a;max-width:780px;margin:auto;padding:0;display:grid;gap:12px}.wa-wf-workflows *{box-sizing:border-box}.wa-wf-intro,.wa-wf-list-heading,.wa-wf-editor-heading,.wa-wf-action-header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.wa-wf-list-heading h3,.wa-wf-preset-title,.wa-wf-step-heading h3{margin:0;font-size:16px;letter-spacing:-.02em}.wa-wf-intro small{font-size:12px;color:#607266}.wa-wf-step-heading p{margin:3px 0 0;font-size:12px;color:#607266}.wa-wf-draft-chip{color:#7f5a19;background:#fff2d6;border-radius:20px;padding:5px 9px;font-weight:700;font-size:11px;white-space:nowrap}.wa-wf-safe-note,.wa-wf-message,.wa-wf-empty,.wa-wf-hint{padding:10px;background:#f1f6f0;border-radius:10px;font-size:12px;margin:0;line-height:1.5}.wa-wf-message.wa-wf-error{background:#fce9e6;color:#8b271a}.wa-wf-message.wa-wf-success{background:#e5f4e8;color:#275c35}.wa-wf-primary,.wa-wf-secondary{min-height:44px;border-radius:10px;font:inherit;font-size:13px;font-weight:650;padding:0 14px;cursor:pointer}.wa-wf-primary{background:#325a37;color:white;border:0}.wa-wf-secondary{background:#fff;color:#315a38;border:1px solid #dbe5d9}.wa-wf-small{min-height:36px;font-size:12px}.wa-wf-primary:disabled,.wa-wf-secondary:disabled{opacity:.55;cursor:not-allowed}.wa-wf-draft-list,.wa-wf-presets{display:grid;gap:8px}.wa-wf-presets{grid-template-columns:repeat(2,minmax(0,1fr))}.wa-wf-draft-row,.wa-wf-preset{display:flex;text-align:left;align-items:center;justify-content:space-between;gap:8px;padding:12px;border:1px solid #dce7d9;border-radius:12px;background:#fff;color:inherit;cursor:pointer;font:inherit;min-height:68px}.wa-wf-draft-row strong,.wa-wf-draft-row small,.wa-wf-preset strong,.wa-wf-preset small{display:block;overflow-wrap:anywhere}.wa-wf-preset{display:grid;grid-template-columns:1fr auto}.wa-wf-preset small{grid-column:1;color:#607266;font-size:12px}.wa-wf-preset span{grid-column:2;grid-row:1/3}.wa-wf-draft-row small,.wa-wf-list-heading small{font-size:12px;color:#607266}.wa-wf-flow-card{background:white;border:1px solid #dce7d9;border-radius:14px;padding:14px;display:grid;gap:10px}.wa-wf-step-heading{display:flex;gap:10px;align-items:center}.wa-wf-step-heading>span{background:#e7f0e4;color:#325a37;font-weight:700;font-size:13px;padding:10px;border-radius:10px}.wa-wf-connector{text-align:center;color:#6c8c6c;font-size:20px;line-height:1;margin:3px}.wa-wf-workflows fieldset{border:0;margin:0;padding:0;min-width:0;display:grid;gap:10px}.wa-wf-workflows label{font-size:12px;font-weight:650;display:grid;gap:5px;min-width:0}.wa-wf-workflows input:not([type=checkbox]),.wa-wf-workflows select,.wa-wf-workflows textarea{width:100%;min-width:0;min-height:44px;border:1px solid #dce5d9;border-radius:9px;background:#fbfcfa;color:#21382a;font:inherit;font-size:14px;padding:9px}.wa-wf-workflows textarea{resize:vertical}.wa-wf-workflows .wa-wf-check{display:grid;grid-template-columns:22px minmax(0,1fr);align-items:center;gap:9px;width:100%;height:auto;min-height:44px;min-width:0;padding:4px 0;border-radius:0;background:transparent;color:inherit;text-align:left;line-height:1.4;overflow-wrap:normal}.wa-wf-workflows .wa-wf-check span{min-width:0;overflow-wrap:normal;word-break:normal}.wa-wf-workflows .wa-wf-check input{width:20px;height:20px;min-height:20px;max-width:20px;margin:0;padding:0;accent-color:#325a37;flex:none;align-self:center}.wa-wf-action-row{display:grid;gap:9px;background:#f8faf7;border:1px solid #e5ebe3;border-radius:10px;padding:10px}.wa-wf-action-header strong{font-size:12px}.wa-wf-hint{padding:6px 8px;color:#5d6e60}.wa-wf-save-bar{display:flex;justify-content:flex-end}.wa-wf-result{background:#edf4ea;border-radius:10px;padding:12px;font-size:12px}.wa-wf-result p{margin:8px 0}.wa-wf-result small{color:#4f6753}.wa-wf-workflows button:focus-visible,.wa-wf-workflows input:focus-visible,.wa-wf-workflows select:focus-visible,.wa-wf-workflows textarea:focus-visible{outline:2px solid #527c52;outline-offset:2px}@media(max-width:520px){.wa-wf-presets{grid-template-columns:1fr}.wa-wf-flow-card{padding:11px}.wa-wf-editor-heading strong{font-size:14px}.wa-wf-save-bar .wa-wf-primary{width:100%}}
 </style>
+
