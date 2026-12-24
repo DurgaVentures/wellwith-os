@@ -9,6 +9,7 @@
   import { httpsCallable } from 'firebase/functions';
   import { canAccessModule } from '../../permissions/rbac';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
+  import { findWhatsAppChat, inboxNumber } from '../whatsapp/callingDesk';
   import CrmWorkspaceNav from './components/CrmWorkspaceNav.svelte';
   import PostSaleTasks from './components/PostSaleTasks.svelte';
 
@@ -464,7 +465,18 @@
     const score = (l: Lead) => Math.max(daysOverdue(l)/3, leadAgeDays(l)/7) + (l.priority==='high'?2:l.priority==='normal'?1:0);
     return score(b)-score(a);
   }));
-  const workbenchLeads = $derived(filtered.filter(l => (workbenchFilter === 'all' || (workbenchFilter === 'today' && l.followUpDate === today()) || (workbenchFilter === 'overdue' && l.followUpDate && l.followUpDate < today() && !['converted','lost'].includes(l.stage)) || (workbenchFilter === 'upcoming' && l.followUpDate > today() && !['converted','lost'].includes(l.stage)) || (workbenchFilter === 'uncontacted' && l.stage === 'new')) && (managerQuickFilter === 'all' || (managerQuickFilter === 'open_pipeline' && !['converted','lost'].includes(l.stage)) || (managerQuickFilter === 'new_today' && timestampDateKey(l.createdAt) === today()) || (managerQuickFilter === 'converted_today' && l.stage === 'converted' && timestampDateKey(l.convertedAt) === today()) || (managerQuickFilter === 'unassigned' && !l.assignedToUid && !['converted','lost'].includes(l.stage)))).sort((a,b) => {
+  // Keep Save & next on the same queue as the visible calling desk.
+  const whatsappCallbacks = $derived(leads.filter(l =>
+    l.assignedToUid === uid && l.source === 'WhatsApp' && !['converted','lost'].includes(l.stage) &&
+    (l.followUpDate ? l.followUpDate <= today() : l.stage === 'new')));
+  let callbacksOnly = $state(false);
+  let callbackSearch = $state('');
+  const inCallbackQueue = $derived(crmWorkspaceTab === 'telecaller' && callbacksOnly);
+  const callingList = $derived(inCallbackQueue
+    ? whatsappCallbacks.filter(l => [l.leadNo,l.name,l.mobile].some(value =>
+        value.toLowerCase().includes(callbackSearch.trim().toLowerCase())))
+    : filtered);
+  const workbenchLeads = $derived(callingList.filter(l => inCallbackQueue || (workbenchFilter === 'all' || (workbenchFilter === 'today' && l.followUpDate === today()) || (workbenchFilter === 'overdue' && l.followUpDate && l.followUpDate < today() && !['converted','lost'].includes(l.stage)) || (workbenchFilter === 'upcoming' && l.followUpDate > today() && !['converted','lost'].includes(l.stage)) || (workbenchFilter === 'uncontacted' && l.stage === 'new')) && (managerQuickFilter === 'all' || (managerQuickFilter === 'open_pipeline' && !['converted','lost'].includes(l.stage)) || (managerQuickFilter === 'new_today' && timestampDateKey(l.createdAt) === today()) || (managerQuickFilter === 'converted_today' && l.stage === 'converted' && timestampDateKey(l.convertedAt) === today()) || (managerQuickFilter === 'unassigned' && !l.assignedToUid && !['converted','lost'].includes(l.stage)))).sort((a,b) => {
     const overdueA = a.followUpDate && a.followUpDate < today() && !['converted','lost'].includes(a.stage) ? 1 : 0;
     const overdueB = b.followUpDate && b.followUpDate < today() && !['converted','lost'].includes(b.stage) ? 1 : 0;
     const priorityOrder = (a.priority==='high'?0:a.priority==='normal'?1:2) - (b.priority==='high'?0:b.priority==='normal'?1:2);
@@ -1985,9 +1997,22 @@
   {#if crmWorkspaceTab==='telecaller' && !isManagerView}
     <section class="crm-section-workspace">
       <div class="crm-section-heading"><div><p class="eyebrow">TELECALLER WORKSPACE</p><h2>My calling desk</h2><p class="muted">Work through priority callbacks and keep every customer interaction recorded.</p></div><span class="workbench-date">{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short'})}</span></div>
+      <section class="panel">
+        <button class="secondary" aria-pressed={callbacksOnly} onclick={()=>{ callbacksOnly=!callbacksOnly; callbackSearch=''; }}>
+          {callbacksOnly ? 'Show regular queue' : 'WhatsApp callbacks'} · {whatsappCallbacks.length}
+        </button>
+        {#if callbacksOnly}
+          <p class="muted">My WhatsApp leads due today, overdue or new without a date. Find chat searches recent conversations without sending a message.</p>
+          <input type="search" aria-label="Search WhatsApp callbacks" bind:value={callbackSearch} placeholder="Name, mobile or lead number"/>
+        {/if}
+      </section>
+      {#if !callbacksOnly}
       <div class="crm-workspace-kpis"><button onclick={()=>workbenchFilter='all'}><small>My open leads</small><strong>{openLeads.length}</strong></button><button onclick={()=>workbenchFilter='today'}><small>Due today</small><strong>{dueToday.length}</strong></button><button onclick={()=>workbenchFilter='overdue'}><small>Overdue</small><strong>{overdueLeads.length}</strong></button><button onclick={()=>workbenchFilter='upcoming'}><small>Upcoming</small><strong>{upcomingLeads.length}</strong></button></div>
       <section class="panel telecaller-filters"><input aria-label="Search my leads" bind:value={search} placeholder="Find customer by name, mobile or lead number…"/><select aria-label="Filter my calling queue" bind:value={workbenchFilter}><option value="all">All open leads</option><option value="today">Due today</option><option value="overdue">Overdue</option><option value="upcoming">Upcoming</option><option value="uncontacted">Not contacted</option></select></section>
-      <div class="crm-workspace-lead-list">{#each workbenchLeads as l (l.id)}<article class="panel crm-workspace-lead"><div><strong>{l.name}</strong><small>{l.leadNo} · {l.mobile}</small><span>{l.interest || 'Interest not recorded'} · {l.source}</span></div><span class={`stage ${l.stage}`}>{stageName(l.stage)}</span><div class="crm-workspace-lead-actions"><small>{l.followUpDate ? `Follow-up ${l.followUpDate}` : 'No follow-up scheduled'}</small><a class="secondary" href={`tel:${normalizeIndianMobile(l.mobile)}`}>☎ Call</a><button class="primary" onclick={()=>openCallLog(l)}>Log outcome</button><button class="secondary" onclick={()=>openWhatsApp(l)}>WhatsApp</button><button class="text-button" onclick={()=>openLeadDetail(l)}>Details →</button></div></article>{:else}<div class="panel empty">No leads in this calling queue.</div>{/each}</div>
+      {/if}
+      <div class="crm-workspace-lead-list">{#each workbenchLeads as l (l.id)}<article class="panel crm-workspace-lead"><div><strong>{l.name}</strong><small>{l.leadNo} · {l.mobile}</small><span>{l.interest || 'Interest not recorded'} · {l.source}</span>{#if callbacksOnly && l.latestInvoiceNo}<small>Last linked invoice · {l.latestInvoiceNo}</small>{/if}</div><span class={`stage ${l.stage}`}>{stageName(l.stage)}</span><div class="crm-workspace-lead-actions"><small>{l.followUpDate ? `Follow-up ${l.followUpDate}` : 'No follow-up scheduled'}</small><a class="secondary" href={`tel:${normalizeIndianMobile(l.mobile)}`}>☎ Call</a><button class="primary" onclick={()=>openCallLog(l)}>Log outcome</button><button class="secondary" onclick={()=>openWhatsApp(l)}>WhatsApp</button>{#if callbacksOnly && canAccessModule(userRole,'whatsappInbox') && inboxNumber(l.mobile)}
+          <button class="secondary" onclick={()=>findWhatsAppChat(uid,l.mobile)}>Find chat</button>
+        {/if}<button class="text-button" onclick={()=>openLeadDetail(l)}>Details →</button></div></article>{:else}<div class="panel empty">No leads in this calling queue.</div>{/each}</div>
     </section>
   {/if}
 
