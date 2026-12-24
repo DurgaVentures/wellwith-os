@@ -2,7 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction, setDoc, updateDoc, where, writeBatch, serverTimestamp } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
   import WarehouseMaster from './WarehouseMaster.svelte';
 
   type Tab = 'company' | 'billing' | 'exhibition' | 'printer' | 'operations' | 'lead-numbering' | 'warehouses';
@@ -68,6 +69,20 @@
   let notice = $state('');
   let loadedAt = $state('');
   let dirty = $state(false);
+  type SettingsVersion={exists:boolean;version:{seconds:number;nanoseconds:number}|null};
+  type SettingsPayload={requestId:string;expected:SettingsVersion;config:Config};
+  let expectedSettings=$state<SettingsVersion|null>(null);
+  let pendingSettings=$state<{uid:string;payload:SettingsPayload}|null>(null);
+  let settingsRecoveryBlocked=$state(false);
+  const settingsKey=(uid:string)=>'wellwith-business-settings-v1:'+uid;
+  function restoreSettings(uid:string){
+    pendingSettings=null;settingsRecoveryBlocked=false;expectedSettings=null;
+    try{const raw=sessionStorage.getItem(settingsKey(uid));if(!raw)return;const p=JSON.parse(raw) as {uid:string;payload:SettingsPayload};
+      if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId)||typeof p.payload.expected?.exists!=='boolean'||!p.payload.config)throw new Error('Invalid recovery marker');
+      pendingSettings=p;
+    }catch{settingsRecoveryBlocked=true;}
+  }
+
   let isSuperAdmin = $state(false);
   let leadSequenceLoading = $state(false);
   let leadSequenceSaving = $state(false);
@@ -132,6 +147,8 @@
       isSuperAdmin = profile.data().role === 'super_admin';
       const snapshot = await getDoc(doc(db, 'businessSettings', 'invoice'));
       const existing = snapshot.exists() ? snapshot.data() : {};
+      const stamp=existing.updatedAt as {seconds?:number;nanoseconds?:number}|undefined;
+      expectedSettings=!snapshot.exists()?{exists:false,version:null}:stamp===undefined||stamp===null?{exists:true,version:null}:Number.isSafeInteger(stamp.seconds)&&typeof stamp.nanoseconds==='number'&&Number.isSafeInteger(stamp.nanoseconds)&&stamp.nanoseconds>=0&&stamp.nanoseconds<1000000000?{exists:true,version:{seconds:stamp.seconds!,nanoseconds:stamp.nanoseconds!}}:null;
       form = snapshot.exists() ? toConfig(existing) : { ...defaults };
       authorized = true;
       if (isSuperAdmin) { await Promise.all([loadLeadSequence(), loadInvoiceSequences()]); }
@@ -178,6 +195,7 @@
   }
 
   async function saveNextInvoiceNumber(channel: InvoiceSeries) {
+    if(pendingSettings||settingsRecoveryBlocked)return;
     if (!db || !auth?.currentUser || !isSuperAdmin) return;
     const row = invoiceSequenceRows.find(item => item.channel === channel);
     if (!row || row.saving) return;
@@ -292,6 +310,7 @@
   }
 
   async function saveNextLeadNumber() {
+    if(pendingSettings||settingsRecoveryBlocked)return;
     if (!db || !auth?.currentUser || !isSuperAdmin) {
       leadNumberError = 'Only Super Admin can change the next lead number.';
       return;
@@ -344,6 +363,7 @@
   }
 
   async function renumberExistingLeads() {
+    if(pendingSettings||settingsRecoveryBlocked)return;
     if (!db || !auth?.currentUser || !isSuperAdmin) {
       leadNumberError = 'Only Super Admin can renumber existing leads.';
       return;
@@ -481,51 +501,38 @@
     return '';
   }
 
-  async function save() {
-    error = '';
-    notice = '';
-    if (!db || !auth?.currentUser || !authorized) {
-      error = 'An active WELLWITH OS profile with access to this module is required.';
-      return;
-    }
-    const validation = validate();
-    if (validation) {
-      error = validation;
-      return;
-    }
-    saving = true;
-    try {
-      const clean: Config = {
-        ...form,
-        legalName: form.legalName.trim(),
-        gstin: form.gstin.trim().toUpperCase(),
-        address: form.address.trim(),
-        phone: form.phone.trim(),
-        email: form.email.trim(),
-        stateCode: form.stateCode.trim(),
-        stateName: form.stateName.trim(),
-        storeInvoicePrefix: form.storeInvoicePrefix.trim(),
-        b2bInvoicePrefix: form.b2bInvoicePrefix.trim(),
-        onlineInvoicePrefix: form.onlineInvoicePrefix.trim(),
-        exhibitionInvoicePrefix: form.exhibitionInvoicePrefix.trim(),
-        activeExhibition: { ...form.activeExhibition, name: form.activeExhibition.name.trim(), venue: form.activeExhibition.venue.trim(), city: form.activeExhibition.city.trim(), state: form.activeExhibition.state.trim(), pincode: form.activeExhibition.pincode.trim() },
-        printerPortLabel: form.printerPortLabel.trim(),
-        paymentMethods: [...form.paymentMethods]
-      };
-      await setDoc(doc(db, 'businessSettings', 'invoice'), {
-        ...clean,
-        updatedAt: serverTimestamp(),
-        updatedBy: auth.currentUser.uid
-      }, { merge: true });
-      form = clean;
-      dirty = false;
-      notice = 'Business settings saved. POS invoice prefixes, active exhibition and printer settings are updated; reload POS to apply them.';
-      loadedAt = new Date().toLocaleString('en-IN');
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Unable to save business settings.';
-    } finally {
-      saving = false;
-    }
+  async function save(){
+    if(saving||loading||settingsRecoveryBlocked)return;
+    if(pendingSettings){await submitSettings();return;}
+    error='';notice='';
+    if(!functions||!auth?.currentUser||!authorized)return;
+    if(!expectedSettings){error='Refresh and review the current business settings version before saving.';return;}
+    const validation=validate();if(validation){error=validation;return;}
+    const clean:Config={
+      legalName:form.legalName.trim(),gstin:form.gstin.trim().toUpperCase(),registrationType:form.registrationType,address:form.address.trim(),phone:form.phone.trim(),email:form.email.trim(),stateCode:form.stateCode.trim(),stateName:form.stateName.trim(),
+      storeInvoicePrefix:form.storeInvoicePrefix.trim(),b2bInvoicePrefix:form.b2bInvoicePrefix.trim(),onlineInvoicePrefix:form.onlineInvoicePrefix.trim(),exhibitionInvoicePrefix:form.exhibitionInvoicePrefix.trim(),
+      activeExhibition:{enabled:form.activeExhibition.enabled,name:form.activeExhibition.name.trim(),venue:form.activeExhibition.venue.trim(),city:form.activeExhibition.city.trim(),state:form.activeExhibition.state.trim(),pincode:form.activeExhibition.pincode.trim(),startDate:form.activeExhibition.startDate,endDate:form.activeExhibition.endDate},
+      invoiceFooter:form.invoiceFooter.trim(),printerConnection:form.printerConnection,printerPortLabel:form.printerPortLabel.trim(),printerBaudRate:Number(form.printerBaudRate),printerPaperWidthMm:Number(form.printerPaperWidthMm),defaultPaymentMode:form.defaultPaymentMode,paymentMethods:[...form.paymentMethods],currency:'INR',timeZone:form.timeZone,financialYearStart:form.financialYearStart
+    };
+    const p={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),expected:$state.snapshot(expectedSettings),config:clean}};
+    try{sessionStorage.setItem(settingsKey(p.uid),JSON.stringify(p));}catch{settingsRecoveryBlocked=true;error='Settings were not sent: recovery storage unavailable.';return;}pendingSettings=p;
+    await submitSettings();
+  }
+  async function submitSettings(){
+    if(!functions||!auth?.currentUser||!pendingSettings||saving||loading||!authorized||settingsRecoveryBlocked)return;
+    if(auth.currentUser.uid!==pendingSettings.uid){error='Sign in with the account that reviewed these settings.';return;}
+    const p=$state.snapshot(pendingSettings);saving=true;error='';notice='';
+    try{
+      const r=(await httpsCallable<SettingsPayload,{saved:boolean}>(functions,'saveBusinessInvoiceSettings')(p.payload)).data;
+      if(!r?.saved)throw new Error('Settings save confirmation unavailable.');
+      sessionStorage.removeItem(settingsKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingSettings=null;expectedSettings=null;await load();
+      notice='Business settings save confirmed. Refresh POS to apply current saved settings.';
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(auth?.currentUser?.uid!==p.uid)return;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/resource-exhausted'].includes(code??'')){try{sessionStorage.removeItem(settingsKey(p.uid));pendingSettings=null;expectedSettings=null;error=e instanceof Error?e.message:'Settings not applied. Refresh and review.';}catch{error='Unable to clear saved request. Retry the same settings.';}}
+      else error='Settings save outcome not confirmed. Retry the same reviewed settings.';
+    }finally{saving=false;}
   }
 
   function togglePayment(method: string) {
@@ -545,17 +552,19 @@
     notice = 'Defaults loaded into the form. Click Save changes to store them.';
   }
 
-  if (auth) observeComponentAuth(auth, () => { void load(); });
+  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid)restoreSettings(uid);else{pendingSettings=null;settingsRecoveryBlocked=false;expectedSettings=null;}void load();});
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   import './Settings.css';
 </script>
 <svelte:head><title>Settings · WELLWITH OS</title></svelte:head>
 <div class="settings-module">
 <div class="page-heading">
-  <div><p class="eyebrow">WELLWITH OS</p><h1>Settings</h1><p class="muted">Business preferences and operating controls.</p></div>
-  <div class="head-actions"><span class="saved-label">{dirty ? 'Unsaved changes' : loadedAt ? `Loaded ${loadedAt}` : 'Firestore settings'}</span><button class="secondary" onclick={load} disabled={loading || saving}>↻ Refresh</button><button class="primary" onclick={save} disabled={loading || saving || !authorized || !dirty}>{saving ? 'Saving…' : 'Save changes'}</button></div>
+  <div><p class="eyebrow">ADMINISTRATION</p><h1>Settings</h1><p class="muted">Company identity, GST, invoices, printer and operating defaults.</p></div>
+  <div class="head-actions"><span class="saved-label">{dirty ? 'Unsaved changes' : loadedAt ? `Loaded ${loadedAt}` : 'Firestore settings'}</span><button class="secondary" onclick={load} disabled={loading || saving || !!pendingSettings || settingsRecoveryBlocked}>↻ Refresh</button><button class="primary" onclick={save} disabled={loading || saving || !authorized || settingsRecoveryBlocked || (!pendingSettings&&(!dirty||!expectedSettings))}>{saving?'Saving…':pendingSettings?'Retry same settings':'Save changes'}</button></div>
 </div>
 
+{#if pendingSettings}<div class="message error">Business settings request awaiting confirmation. Retry the same saved settings above.</div>{/if}
+{#if settingsRecoveryBlocked}<div class="message error">Recovery storage unavailable. Settings changes are blocked in this tab.</div>{/if}
 {#if error}<div class="message error">{error}</div>{/if}
 {#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}
@@ -563,19 +572,15 @@
 {:else if !authorized}
   <section class="panel"><h2>Access required</h2><p class="muted">Sign in with an active Owner or Super Admin profile to manage business settings.</p></section>
 {:else}
-  <div class="settings-layout">
-    <div class="settings-mobile-select"><label for="settings-section">Settings section</label><select id="settings-section" bind:value={activeTab} disabled={saving}><optgroup label="Business"><option value="company">Company &amp; GST</option></optgroup><optgroup label="Commerce"><option value="billing">Billing &amp; invoices</option><option value="operations">Payments &amp; operating defaults</option><option value="printer">Thermal printer</option></optgroup><optgroup label="Operations"><option value="exhibition">Exhibition setup</option><option value="warehouses">Warehouse master</option></optgroup>{#if isSuperAdmin}<optgroup label="Advanced"><option value="lead-numbering">Lead numbering</option></optgroup>{/if}</select></div>
+  <div class="settings-layout" inert={saving||!!pendingSettings||settingsRecoveryBlocked}>
     <nav class="settings-nav" aria-label="Settings sections">
-      <div class="settings-group-label">Business</div>
-      <button class:active={activeTab==='company'} onclick={()=>activeTab='company'}><span>◉</span><b>Company &amp; GST</b><small>Legal identity and registration</small></button>
-      <div class="settings-group-label">Commerce</div>
-      <button class:active={activeTab==='billing'} onclick={()=>activeTab='billing'}><span>▤</span><b>Billing &amp; invoices</b><small>Prefixes and footer</small></button>
-      <button class:active={activeTab==='operations'} onclick={()=>activeTab='operations'}><span>₹</span><b>Payments &amp; defaults</b><small>Payment and system settings</small></button>
-      <button class:active={activeTab==='printer'} onclick={()=>activeTab='printer'}><span>▣</span><b>Printer</b><small>Thermal printer configuration</small></button>
-      <div class="settings-group-label">Operations</div>
-      <button class:active={activeTab==='exhibition'} onclick={()=>activeTab='exhibition'}><span>◎</span><b>Exhibition setup</b><small>Event billing details</small></button>
-      <button class:active={activeTab==='warehouses'} onclick={()=>activeTab='warehouses'}><span>◇</span><b>Warehouse master</b><small>Store, Online and Exhibition</small></button>
-      {#if isSuperAdmin}<div class="settings-group-label">Advanced</div><button class:active={activeTab==='lead-numbering'} onclick={()=>activeTab='lead-numbering'}><span>#</span><b>Lead numbering</b><small>Manage permanent lead IDs</small></button>{/if}
+      <button class:active={activeTab==='company'} onclick={()=>activeTab='company'}><span>01</span><b>Company & GST</b><small>Legal identity and registration</small></button>
+      <button class:active={activeTab==='billing'} onclick={()=>activeTab='billing'}><span>02</span><b>Billing & invoices</b><small>Prefixes and invoice footer</small></button>
+      <button class:active={activeTab==='exhibition'} onclick={()=>activeTab='exhibition'}><span>03</span><b>Exhibition setup</b><small>Configure event once before billing</small></button>
+      <button class:active={activeTab==='printer'} onclick={()=>activeTab='printer'}><span>04</span><b>Printer</b><small>Thermal printer configuration</small></button>
+      <button class:active={activeTab==='operations'} onclick={()=>activeTab='operations'}><span>05</span><b>Operations</b><small>Payment and system defaults</small></button>
+      <button class:active={activeTab==='warehouses'} onclick={()=>activeTab='warehouses'}><span>06</span><b>Warehouse master</b><small>Store, Online and Exhibition locations</small></button>
+      {#if isSuperAdmin}<button class:active={activeTab==='lead-numbering'} onclick={()=>activeTab='lead-numbering'}><span>07</span><b>Lead numbering</b><small>Manage and safely renumber permanent lead IDs</small></button>{/if}
     </nav>
 
     <section class="panel settings-panel">
@@ -684,4 +689,3 @@
   </div>
 {/if}
 </div>
-
