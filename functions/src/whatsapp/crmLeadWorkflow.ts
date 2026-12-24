@@ -1,0 +1,142 @@
+import {createHash} from 'node:crypto';
+import {FieldValue,getFirestore,Timestamp,type Firestore} from 'firebase-admin/firestore';
+import {defineSecret} from 'firebase-functions/params';
+import {onDocumentCreated} from 'firebase-functions/v2/firestore';
+import {HttpsError,onCall} from 'firebase-functions/v2/https';
+import {callableCors} from '../config/cors.js';
+
+export const runtimePath='whatsappWorkflowRuntime/crmLead';
+const drafts='whatsappWorkflowDrafts', runs='whatsappWorkflowRuns', links='whatsappWorkflowLeadLinks';
+const roles=new Set(['owner','super_admin']);
+const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
+const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(v);
+const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
+const activeOwner=(p:FirebaseFirestore.DocumentData|undefined)=>p?.status==='active'&&roles.has(String(p.role));
+const validRecipe=(d:FirebaseFirestore.DocumentData|undefined)=>d?.status==='draft'&&d?.definition?.trigger?.kind==='message_received'&&d.definition.trigger.match===''&&d.definition.trigger.template===''&&d.definition.requireConsent===false&&Array.isArray(d.definition.steps)&&d.definition.steps.length===1&&d.definition.steps[0]?.kind==='create_crm_lead'&&d.definition.steps[0]?.value==='default'&&d.definition.steps[0]?.language==='';
+function norm(value:unknown):string{
+ if(typeof value!=='string')return '';
+ let v=value.replace(/[^0-9]/g,'');
+ if(v.length===12&&v.startsWith('91'))v=v.slice(2);
+ if(v.length===11&&v.startsWith('0'))v=v.slice(1);
+ return /^\d{10}$/.test(v)?v:'';
+}
+const publicState=(d:FirebaseFirestore.DocumentData|undefined)=>({enabled:d?.enabled===true,version:d?.version??0,draftId:String(d?.draftId??''),draftRevision:Number(d?.draftRevision??0),enabledAt:d?.enabledAt?.toDate?.()?.toISOString?.()??''});
+const runtimeAccount='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
+
+export const manageWhatsAppCrmLeadWorkflow=onCall({cors:callableCors,region:'asia-south1',serviceAccount:runtimeAccount},async request=>{
+ const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
+ const db=getFirestore(),profile=db.doc('users/'+uid),ref=db.doc(runtimePath);
+ if(!activeOwner((await profile.get()).data()))throw new HttpsError('permission-denied','Only active owners or super administrators manage this workflow.');
+ const input=request.data;
+ if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpsError('invalid-argument','Invalid workflow request.');
+ if(input.action==='status'){
+  const [state,recent]=await Promise.all([ref.get(),db.collection(runs).orderBy('createdAt','desc').limit(20).get()]);
+  return {...publicState(state.data()),recent:recent.docs.map(s=>({id:s.id,result:String(s.data().result??''),leadNo:String(s.data().leadNo??''),createdAt:s.data().createdAt?.toDate?.()?.toISOString?.()??''}))};
+ }
+ const enabling=input.action==='enable';
+ if((!enabling&&input.action!=='disable')||Object.keys(input).some(k=>!['action','draftId','draftRevision','expectedVersion','requestId'].includes(k))||!uuid(input.requestId)||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<0||(enabling&&(!uuid(input.draftId)||!Number.isSafeInteger(input.draftRevision)||input.draftRevision<1)))throw new HttpsError('invalid-argument','Invalid activation request.');
+ const fingerprint=hash(JSON.stringify([input.action,input.draftId??'',input.draftRevision??0,input.expectedVersion]));
+ const receipt=db.collection('whatsappWorkflowActivationReceipts').doc(hash(uid+':'+input.requestId));
+ return db.runTransaction(async tx=>{
+  const [actor,old,prior]=await Promise.all([tx.get(profile),tx.get(ref),tx.get(receipt)]);
+  if(!activeOwner(actor.data()))throw new HttpsError('permission-denied','Your access changed.');
+  if(prior.exists){if(prior.data()?.fingerprint!==fingerprint)throw new HttpsError('already-exists','Activation request already used.');return {...publicState(old.data()),replayed:true};}
+  const current=old.data(),v=current?.version??0;
+  if(v!==input.expectedVersion)throw new HttpsError('aborted','Workflow state changed. Reload.');
+  if(enabling){
+   const draft=(await tx.get(db.collection(drafts).doc(input.draftId))).data();
+   if(!validRecipe(draft)||draft?.revision!==input.draftRevision)throw new HttpsError('failed-precondition','Save and review the single incoming-message CRM lead workflow first.');
+   if(current?.enabled===true)throw new HttpsError('failed-precondition','Disable the existing CRM lead workflow before enabling another.');
+  }else if(current?.enabled!==true)throw new HttpsError('failed-precondition','Workflow is not active.');
+  const next={enabled:enabling,version:v+1,draftId:enabling?input.draftId:current?.draftId??'',draftRevision:enabling?input.draftRevision:current?.draftRevision??0,enabledBy:enabling?uid:current?.enabledBy??'',enabledAt:enabling?FieldValue.serverTimestamp():current?.enabledAt??null,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid};
+  tx.set(ref,next);
+  tx.create(receipt,{fingerprint,createdAt:FieldValue.serverTimestamp(),actorUid:uid});
+  return {enabled:enabling,version:v+1,draftId:next.draftId,draftRevision:next.draftRevision};
+ });
+});
+
+// Trusted Firestore event only. Never invoke from a browser or create a customer record.
+export async function processIncomingCrmLead(db:Firestore,conversationId:string,messageId:string,expectedPhone:string){
+ const messageRef=db.doc('whatsappConversations/'+conversationId+'/messages/'+messageId),conversationRef=db.doc('whatsappConversations/'+conversationId);
+ const runRef=db.collection(runs).doc(hash(conversationId+':'+messageId)),stateRef=db.doc(runtimePath),sequence=db.doc('invoiceSequences/crm_leads_permanent'),routing=db.doc('businessSettings/crmAssignment');
+ return db.runTransaction(async tx=>{
+  const [stateDoc,prior,msg,conv]=await Promise.all([tx.get(stateRef),tx.get(runRef),tx.get(messageRef),tx.get(conversationRef)]);
+  if(prior.exists)return {result:prior.data()?.result??'processed',replayed:true};
+  const state=stateDoc.data(),m=msg.data(),c=conv.data();
+  if(!state?.enabled||!m||m.direction!=='inbound'||!c)return {result:'ignored'};
+  const received=m.createdAt as Timestamp|undefined,enabled=state.enabledAt as Timestamp|undefined;
+  if(!received?.toMillis||!enabled?.toMillis||received.toMillis()<enabled.toMillis())return {result:'ignored'};
+  const type=String(m.type??'');
+  if(!['text','button','interactive','image','audio','video','document','sticker','location','contacts','order','unsupported','unknown'].includes(type))return {result:'ignored'};
+  if(!expectedPhone||m.phoneNumberId!==expectedPhone||c.phoneNumberId!==expectedPhone||m.waId!==c.waId||typeof m.waId!=='string'||typeof m.wamid!=='string'||conversationId!==hash(expectedPhone+':'+m.waId)||messageId!==hash(expectedPhone+':'+m.wamid))return {result:'ignored'};
+  const writeRun=(result:string,leadNo='',leadId='')=>{
+   tx.create(runRef,{workflowId:state.draftId,workflowRevision:state.draftRevision,activationVersion:state.version,result,leadNo,leadId,conversationId,messageId,createdAt:FieldValue.serverTimestamp()});
+   return {result,leadNo};
+  };
+  if(!validId(state.enabledBy)||!uuid(state.draftId))return writeRun('configuration_review_required');
+  const [owner,draft]=await Promise.all([tx.get(db.doc('users/'+state.enabledBy)),tx.get(db.collection(drafts).doc(state.draftId))]);
+  if(!activeOwner(owner.data())||!validRecipe(draft.data())||draft.data()?.revision!==state.draftRevision)return writeRun('configuration_review_required');
+  const mobile=norm(m.waId);
+  if(!mobile||!(m.waId===mobile||m.waId==='91'+mobile))return writeRun('unsupported_mobile');
+  const linkRef=db.collection(links).doc(hash(mobile)),linked=await tx.get(linkRef);
+  if(linked.exists){
+   const leadId=linked.data()?.leadId;
+   if(!validId(leadId))return writeRun('identity_review_required');
+   const existing=await tx.get(db.doc('leads/'+leadId));
+   const l=existing.data();
+   if(!l||![norm(l.mobile),norm(l.alternateMobile)].includes(mobile))return writeRun('identity_review_required');
+   return writeRun('existing_lead',String(l.leadNo??''),leadId);
+  }
+  const variants=[mobile,'91'+mobile,'+91'+mobile,'0'+mobile,'+91 '+mobile];
+  const matches=new Map<string,FirebaseFirestore.DocumentData>();
+  for(const field of ['mobile','alternateMobile','mobileNormalized']){
+   const found=await tx.get(db.collection('leads').where(field,'in',variants).limit(3));
+   found.docs.forEach(d=>matches.set(d.id,d.data()));
+  }
+  if(matches.size>1)return writeRun('identity_review_required');
+  if(matches.size===1){
+   const [leadId,l]=[...matches][0];tx.create(linkRef,{leadId,createdAt:FieldValue.serverTimestamp()});
+   return writeRun('existing_lead',String(l.leadNo??''),leadId);
+  }
+  const customers=new Map<string,FirebaseFirestore.DocumentData>();
+  for(const field of ['mobile','mobileNormalized']){
+   const found=await tx.get(db.collection('customers').where(field,'in',variants).limit(3));
+   found.docs.forEach(d=>customers.set(d.id,d.data()));
+  }
+  if(customers.size>1)return writeRun('identity_review_required');
+  const customer=customers.size===1?[...customers][0]:undefined;
+  if(customer){
+   const existing=await tx.get(db.collection('leads').where('customerId','==',customer[0]).limit(2));
+   if(existing.size>1)return writeRun('identity_review_required');
+   if(existing.size===1){
+    const d=existing.docs[0],l=d.data();
+    // Never associate a different mobile with a customer-linked lead.
+    if(![norm(l.mobile),norm(l.alternateMobile)].includes(mobile))return writeRun('identity_review_required');
+    tx.create(linkRef,{leadId:d.id,createdAt:FieldValue.serverTimestamp()});return writeRun('existing_lead',String(l.leadNo??''),d.id);
+   }
+  }
+  const [seq,route]=await Promise.all([tx.get(sequence),tx.get(routing)]),s=seq.data(),r=route.data();
+  let assignedToUid='',assignedTo='';
+  if(r?.enabled===true&&validId(r.defaultAssigneeUid)){
+   const u=(await tx.get(db.doc('users/'+r.defaultAssigneeUid))).data();
+   if(u?.status==='active'&&u.role==='telecaller'){assignedToUid=r.defaultAssigneeUid;assignedTo=String(u.displayName||u.name||'Telecaller').slice(0,200);}
+  }
+  if(seq.exists&&(s?.series!=='crm_leads'||s?.financialYear!=='PERMANENT'||s?.renumbering===true))return writeRun('sequence_review_required');
+  if(!seq.exists&&!(await tx.get(db.collection('leads').where('leadNo','>=','LD-').where('leadNo','<','LD-\uf8ff').limit(1))).empty)return writeRun('sequence_review_required');
+  const previous=seq.exists?s?.lastNumber:0;
+  if(!Number.isSafeInteger(previous)||previous<0||previous>=999999999)return writeRun('sequence_review_required');
+  const next=previous+1,leadNo='LD-'+String(next).padStart(6,'0');
+  if(!(await tx.get(db.collection('leads').where('leadNo','==',leadNo).limit(1))).empty)return writeRun('sequence_review_required');
+  const leadRef=db.collection('leads').doc(),stamp=FieldValue.serverTimestamp();
+  const name=String(customer?.[1]?.name||c.customerName||'WhatsApp enquiry').trim().slice(0,200)||'WhatsApp enquiry';
+  if(seq.exists)tx.update(sequence,{lastNumber:next,updatedAt:stamp,updatedBy:state.enabledBy});
+  else tx.create(sequence,{series:'crm_leads',financialYear:'PERMANENT',lastNumber:next,lastLeadId:'',createdAt:stamp,createdBy:state.enabledBy,updatedAt:stamp,updatedBy:state.enabledBy});
+  tx.create(leadRef,{leadNo,name,mobile,alternateMobile:'',email:'',address:'',city:'',state:'',pincode:'',postOffice:'',customerType:'retail',interest:'',source:'WhatsApp',stage:'new',priority:'normal',assignedTo,assignedToUid,followUpDate:'',estimatedValue:0,notes:'Created from incoming WhatsApp enquiry.',customerId:customer?.[0]??'',lostReason:'',campaignId:'',campaignCode:'',campaignName:'',utmSource:'',utmMedium:'',utmCampaign:'',utmContent:'',utmTerm:'',whatsappConversationId:conversationId,createdBy:state.enabledBy,createdByAutomation:'whatsapp_crm_lead',createdAt:stamp,updatedAt:stamp,updatedBy:state.enabledBy});
+  tx.create(linkRef,{leadId:leadRef.id,createdAt:stamp});
+  return writeRun(assignedToUid?'created_assigned':'created_unassigned',leadNo,leadRef.id);
+ });
+}
+const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
+export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConversations/{conversationId}/messages/{messageId}',region:'asia-south1',serviceAccount:runtimeAccount,secrets:[phone],retry:true},async event=>{
+ await processIncomingCrmLead(getFirestore(),event.params.conversationId,event.params.messageId,phone.value());
+});
