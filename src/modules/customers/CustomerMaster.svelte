@@ -70,13 +70,40 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   const fmt = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
   const digits = (v:string) => v.replace(/\D/g, '');
   function normalizedMobile(value:string) { return normalizeIndianMobile(value); }
-  function blankForm() { form = emptyForm(); editingId = ''; showForm = true; error = ''; notice = ''; }
+  type MasterRequest={action:'create';requestId:string;profile:CustomerForm}|{action:'edit';requestId:string;customerId:string;before:CustomerForm;profile:CustomerForm};
+  let masterBefore=$state<CustomerForm|null>(null);
+  let pendingMaster=$state<{uid:string;payload:MasterRequest}|null>(null);
+  let masterRecoveryBlocked=$state(false);
+  const masterKey=(uid:string)=>'wellwith-customer-master-v1:'+uid;
+  function restoreMaster(uid:string){pendingMaster=null;masterRecoveryBlocked=false;masterBefore=null;showForm=false;editingId='';
+    try{const raw=sessionStorage.getItem(masterKey(uid));if(!raw)return;const p=JSON.parse(raw) as {uid:string;payload:MasterRequest};const d=p?.payload;
+      if(p?.uid!==uid||!d||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!d.profile||!(d.action==='create'||d.action==='edit'&&typeof d.customerId==='string'&&d.before))throw new Error('Invalid customer recovery marker');pendingMaster=p;
+    }catch{masterRecoveryBlocked=true;}
+  }
+  async function startMaster(payload:MasterRequest){
+    const uid=auth?.currentUser?.uid;if(!uid||!functions)return;
+    const p={uid,payload};try{sessionStorage.setItem(masterKey(uid),JSON.stringify(p));}catch{masterRecoveryBlocked=true;error='Customer save not sent: recovery storage unavailable.';return;}
+    pendingMaster=p;showForm=false;await submitMaster();
+  }
+  async function submitMaster(){
+    if(!functions||!authorized||loading||saving||!pendingMaster||auth?.currentUser?.uid!==pendingMaster.uid)return;
+    const p=$state.snapshot(pendingMaster);saving=true;error='';notice='';
+    try{const r=(await httpsCallable<MasterRequest,{saved:boolean;customerId:string}>(functions,'saveCustomerMaster')(p.payload)).data;
+      if(!r?.saved||!r.customerId)throw new Error('Customer save not confirmed.');
+      sessionStorage.removeItem(masterKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingMaster=null;masterBefore=null;selectedId=r.customerId;showForm=false;await load();notice=p.payload.action==='create'?'Customer created successfully.':'Customer details updated.';
+    }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const c=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/resource-exhausted'].includes(c??'')){try{sessionStorage.removeItem(masterKey(p.uid));pendingMaster=null;error=e instanceof Error?e.message:'Customer save not applied. Refresh and review.';}catch{error='Unable to clear saved customer request. Retry unchanged.';}}
+      else error='Customer save outcome not confirmed. Retry the same saved request.';
+    }finally{saving=false;}
+  }
+  function blankForm() { if(pendingMaster||masterRecoveryBlocked||saving||syncingSales)return;masterBefore=null; form = emptyForm(); editingId = ''; showForm = true; error = ''; notice = ''; }
   function editCustomer(c:Customer) {
+    if(pendingMaster||masterRecoveryBlocked||saving||syncingSales)return;
     editingId = c.id;
     form = { name:c.name, mobile:c.mobile, type:c.type, email:c.email, gstin:c.gstin,
       billingAddress:c.billingAddress, shippingAddress:c.shippingAddress, city:c.city,
       state:c.state, stateCode:c.stateCode, pincode:c.pincode, notes:c.notes };
-    showForm = true; error = ''; notice = '';
+    masterBefore=$state.snapshot(form);showForm = true; error = ''; notice = '';
   }
   async function loadPurchases(customer:Customer) {
     if (!db) return;
@@ -121,7 +148,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     } catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load customers.';} finally{loading=false;}
   }
   async function syncHistoricalSalesCustomers() {
-    if (!db || !auth?.currentUser || !authorized || syncingSales) return;
+    if (!db || !auth?.currentUser || !authorized || syncingSales || pendingMaster || masterRecoveryBlocked || saving) return;
     syncingSales = true; error = ''; notice = '';
     try {
       const [salesSnap, customerSnap] = await Promise.all([
@@ -258,6 +285,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   }
 
   async function saveCustomer() {
+    if(pendingMaster||masterRecoveryBlocked||saving||loading||syncingSales)return;
     error='';notice='';
     if(!db||!auth?.currentUser||!authorized){error='An active WELLWITH OS profile with access to this module is required.';return;}
     const name=form.name.trim(); const mobile=normalizedMobile(form.mobile);
@@ -267,6 +295,10 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     const gstin=form.gstin.trim().toUpperCase();
     if(gstin&&!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)){error='GSTIN should contain 15 valid-format characters.';return;}
     if(gstin&&form.stateCode.trim()&&gstin.slice(0,2)!==form.stateCode.trim()){error='GSTIN state code does not match the entered state code.';return;}
+    const existing=customers.find(c=>c.id===editingId),clean={...$state.snapshot(form),name,mobile:form.mobile.trim(),gstin};
+    if(!editingId){await startMaster({action:'create',requestId:crypto.randomUUID(),profile:clean});return;}
+    if(existing?.status==='active'&&normalizedMobile(existing.mobileNormalized||existing.mobile)===mobile&&normalizedMobile(existing.mobile)===mobile){if(!masterBefore){error='Refresh and review the customer profile.';return;}await startMaster({action:'edit',requestId:crypto.randomUUID(),customerId:editingId,before:$state.snapshot(masterBefore),profile:clean});return;}
+    // Existing exceptional mobile-identity and inactive-profile corrections remain unchanged; never a callable retry fallback.
     saving=true;
     try {
       // The in-memory directory is already loaded for this screen. Check it first
@@ -291,20 +323,13 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
           tx.update(existingRef,payload);
         });
         selectedId=editingId;notice='Customer details updated.';
-      } else {
-        await runTransaction(db,async tx=>{
-          const canonicalSnap=await tx.get(canonicalRef);
-          if(canonicalSnap.exists()) throw new Error('A customer record already exists for this mobile number. Search and select the existing customer.');
-          tx.set(canonicalRef,{...payload,acquisitionChannel:form.type==='b2b'?'b2b':form.type==='online'?'online':'store',acquisitionSource:'manual_customer_master',lastPurchaseChannel:'',totalOrders:0,createdAt:serverTimestamp(),createdBy:currentUid});
-        });
-        selectedId=canonicalRef.id;notice='Customer created successfully.';
       }
       showForm=false;await load();
     }catch(e){error=e instanceof Error?e.message:'Unable to save customer.';}finally{saving=false;}
   }
 
   async function manageStorePin(action: 'issuePin' | 'resetPin' | 'disable') {
-    if (!selected || !functions || !canManageStoreAccess || storePinBusy) return;
+    if (!selected || !functions || !canManageStoreAccess || storePinBusy || pendingMaster || masterRecoveryBlocked) return;
     storePinBusy = true; storePinMessage = ''; issuedTemporaryPin = ''; error = '';
     try {
       const call = httpsCallable(functions, 'manageCustomerStoreAccess');
@@ -323,7 +348,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 
 
   async function updateOnlineStoreMobile() {
-    if (!selected || !functions || !canManageStoreAccess || updatingOnlineMobile) return;
+    if (!selected || !functions || !canManageStoreAccess || updatingOnlineMobile || pendingMaster || masterRecoveryBlocked) return;
     const mobile = normalizedMobile(onlineStoreMobile);
     if (mobile.length !== 10) { onlineMobileMessage = 'Enter a valid 10-digit Indian mobile number.'; return; }
     if (mobile === normalizedMobile(selected.mobile) && !updateHistoricalInvoices) {
@@ -350,11 +375,13 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     selectedId = first?.id ?? '';
     if (first) await loadPurchases(first); else { purchases = []; linkedLeads=[]; }
   }
-  if(auth) observeComponentAuth(auth,()=>void load()); else {loading=false;error='Firebase Authentication is not configured.';}
+  if(auth) observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreMaster(uid);else{pendingMaster=null;masterRecoveryBlocked=false;masterBefore=null;showForm=false;editingId='';}void load();}); else {loading=false;error='Firebase Authentication is not configured.';}
 </script>
 
 <svelte:head><title>Customer Master · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by its assigned CRM channel. Original acquisition channel and latest purchase channel are tracked separately.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={syncingSales || loading || !authorized}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm}>＋ Add customer</button></div></div>
+<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by its assigned CRM channel. Original acquisition channel and latest purchase channel are tracked separately.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={syncingSales || loading || !authorized || !!pendingMaster || masterRecoveryBlocked}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm} disabled={!!pendingMaster||masterRecoveryBlocked||saving||syncingSales}>＋ Add customer</button></div></div>
+{#if pendingMaster}<div class="message error">Customer save awaiting confirmation. <button class="primary" onclick={submitMaster} disabled={saving||loading||!authorized}>Retry same customer save</button></div>{/if}
+{#if masterRecoveryBlocked}<div class="message error">Recovery storage unavailable. No customer changes can be sent from this tab.</div>{/if}
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading customer records…</div>{:else if !authorized}<div class="panel empty">Customer access is unavailable. Check your account and Firestore permissions.</div>{:else}
 <div class="stats"><div class="stat"><span>Total customers</span><strong>{customers.length}</strong></div><div class="stat"><span>Store</span><strong>{segmentCounts.store}</strong></div><div class="stat"><span>Online</span><strong>{segmentCounts.online}</strong></div><div class="stat"><span>B2B</span><strong>{segmentCounts.b2b}</strong></div></div>
@@ -428,7 +455,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     <label class="wide">Delivery address<textarea bind:value={form.shippingAddress} placeholder="Leave blank if same as billing address"></textarea></label>
     <label class="wide">Notes<textarea bind:value={form.notes} placeholder="Optional internal notes"></textarea></label>
    </div>
-   <div class="form-actions"><button class="secondary" onclick={()=>showForm=false}>Cancel</button><button class="primary" onclick={saveCustomer} disabled={saving}>{saving?'Saving…':'Save customer'}</button></div>
+   <div class="form-actions"><button class="secondary" onclick={()=>showForm=false}>Cancel</button><button class="primary" onclick={saveCustomer} disabled={saving||!!pendingMaster||masterRecoveryBlocked}>{saving?'Saving…':'Save customer'}</button></div>
   </dialog>
  </div>
 {/if}
