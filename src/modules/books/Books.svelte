@@ -2,7 +2,8 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
 
   type AccountType = 'Asset' | 'Liability' | 'Equity' | 'Income' | 'Expense';
   type Account = { code:string; name:string; type:AccountType; normal:'debit'|'credit'; description:string };
@@ -445,6 +446,7 @@
     return {cashIn,cashOut,expectedCash,variance:shift.closingCash===undefined?null:round(num(shift.closingCash)-expectedCash),unmatched,matched};
   }
   async function managerEmergencyClose(shift:CashierShift){
+    if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!canManageCashShifts||shift.status!=='open')return;
     const amount=Number(managerCashAmount);
     const reason=managerReason.trim();
@@ -466,6 +468,7 @@
   }
 
   async function managerCorrectPendingCount(shift:CashierShift){
+    if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!canManageCashShifts||shift.status!=='pending_review')return;
     const amount=Number(managerCashAmount);const reason=managerReason.trim();
     if(managerCashAmount.trim()===''||!Number.isFinite(amount)||amount<0){error='Enter the corrected physical cash count.';return;}
@@ -484,6 +487,7 @@
   }
 
   async function initializeCashHandoverBaseline(){
+    if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!authorized)return;
     const latestClosed=cashierShifts.find(item=>item.status!=='open');
     if(!latestClosed){error='No previous closed shift exists to initialize.';return;}
@@ -500,6 +504,7 @@
   }
 
   async function reviewCashierShift(shift:CashierShift){
+    if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!authorized||shift.status!=='pending_review')return;
     const reviewerUid=auth.currentUser.uid;const calc=calculateShiftCash(shift);if(calc.variance===null){error='This shift has no valid closing count or timestamp window.';return;}if(calc.unmatched>0){error=`Cannot finalize this shift: ${calc.unmatched} cash movement(s) on the shift date have no usable timestamp. Correct or investigate those source records first.`;return;}
     saving=true;error='';notice='';
@@ -528,27 +533,52 @@
   function exportTrial(){downloadCsv(`wellwith-trial-balance-${today()}.csv`,[['Code','Account','Type','Debit balance','Credit balance'],...asOfAccountTotals.map(a=>[a.code,a.name,a.type,a.debitBalance,a.creditBalance]),['TOTAL','','',tbDebit,tbCredit]]);}
   function exportLedger(){const a=accountByCode.get(selectedAccount);downloadCsv(`wellwith-ledger-${selectedAccount}-${today()}.csv`,[['Date','Entry No','Reference','Description','Debit','Credit'],...selectedAccountEntries.map(({entry,line})=>[entry.date,entry.entryNo,entry.reference,entry.description,line.debit,line.credit])]);}
   function exportCashBank(){downloadCsv(`wellwith-cash-bank-book-${today()}.csv`,[['Date','Entry No','Account','Description','Debit','Credit','Running balance'],...cashBankRows.map(r=>[r.entry.date,r.entry.entryNo,r.line.accountName,r.entry.description,r.line.debit,r.line.credit,r.balance])]);}
-  function openJournal(){journalDate=today();journalReference='';journalDescription='';draftLines=[{accountCode:'1000',debit:'',credit:'',memo:''},{accountCode:'3000',debit:'',credit:'',memo:''}];error='';notice='';showJournalForm=true;}
+  function openJournal(){if(pendingJournal||saving||journalRecoveryBlocked)return;journalDate=today();journalReference='';journalDescription='';draftLines=[{accountCode:'1000',debit:'',credit:'',memo:''},{accountCode:'3000',debit:'',credit:'',memo:''}];error='';notice='';showJournalForm=true;}
   function addJournalLine(){draftLines=[...draftLines,{accountCode:'1000',debit:'',credit:'',memo:''}];}
   function removeJournalLine(i:number){if(draftLines.length>2)draftLines=draftLines.filter((_,idx)=>idx!==i);}
+  type JournalRequest={requestId:string;entryDate:string;reference:string;description:string;lines:{accountCode:string;debit:number;credit:number;memo:string}[]};
+  type PendingJournal={uid:string;payload:JournalRequest};
+  let pendingJournal=$state<PendingJournal|null>(null);
+  let journalRecoveryBlocked=$state(false);
+  const journalKey=(uid:string)=>'wellwith-manual-journal-v1:'+uid;
+  function restoreJournal(uid:string){pendingJournal=null;journalRecoveryBlocked=false;showJournalForm=false;
+    try{const raw=sessionStorage.getItem(journalKey(uid));if(!raw)return;
+      const p=JSON.parse(raw) as PendingJournal;
+      if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId)||typeof p.payload.entryDate!=='string'||typeof p.payload.reference!=='string'||typeof p.payload.description!=='string'||!Array.isArray(p.payload.lines)||p.payload.lines.length<2||p.payload.lines.length>100||p.payload.lines.some(l=>!l||typeof l.accountCode!=='string'||typeof l.debit!=='number'||typeof l.credit!=='number'||typeof l.memo!=='string'))throw new Error('Unrecognized journal marker');
+      pendingJournal=p;showJournalForm=true;
+    }catch{journalRecoveryBlocked=true;}
+  }
+  function clearJournal(uid:string){sessionStorage.removeItem(journalKey(uid));pendingJournal=null;}
   async function saveJournal(){
+    if(saving||journalRecoveryBlocked)return;
+    if(pendingJournal){await submitPendingJournal();return;}
     error='';notice='';
-    if(!db||!auth?.currentUser||!authorized){error='An active account with Accounts, Owner or Super Admin access is required.';return;}
+    if(!functions||!auth?.currentUser||!authorized){error='An active account with Accounts, Owner or Super Admin access is required.';return;}
     if(!journalDescription.trim()){error='Enter a journal narration.';return;}
-    const lines:JournalLine[]=draftLines.map(l=>makeLine(l.accountCode,num(l.debit),num(l.credit),l.memo.trim()));
-    const clean=roundLines(lines); const debit=round(clean.reduce((s,l)=>s+l.debit,0)); const credit=round(clean.reduce((s,l)=>s+l.credit,0));
-    if(clean.length<2){error='A journal requires at least two non-zero lines.';return;}
-    if(clean.some(l=>l.debit>0&&l.credit>0)){error='A journal line cannot contain both debit and credit.';return;}
-    if(Math.abs(debit-credit)>0.009){error=`Journal is not balanced. Debit ${money(debit)}; credit ${money(credit)}.`;return;}
-    if(draftLines.some(l=>!accountByCode.has(l.accountCode))){error='Select a valid account for every line.';return;}
-    saving=true;
+    const lines=draftLines.map(l=>({accountCode:l.accountCode,debit:Number(l.debit||0),credit:Number(l.credit||0),memo:l.memo.trim()}));
+    if(lines.some(l=>!accountByCode.has(l.accountCode)||[l.debit,l.credit].some(n=>!Number.isFinite(n)||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)||l.debit>0&&l.credit>0)){error='Select a valid account and nonnegative whole-paise debit or credit on each line.';return;}
+    const clean=lines.filter(l=>l.debit>0||l.credit>0),dr=clean.reduce((n,l)=>n+Math.round(l.debit*100),0),cr=clean.reduce((n,l)=>n+Math.round(l.credit*100),0);
+    if(clean.length<2||dr<=0||dr!==cr){error='Journal must contain at least two non-zero lines with equal positive debits and credits.';return;}
+    const attempt:PendingJournal={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),entryDate:journalDate,reference:journalReference.trim(),description:journalDescription.trim(),lines:clean}};
+    try{sessionStorage.setItem(journalKey(attempt.uid),JSON.stringify(attempt));pendingJournal=attempt;}catch{journalRecoveryBlocked=true;error='Journal not sent: browser recovery storage is unavailable.';return;}
+    await submitPendingJournal();
+  }
+  async function submitPendingJournal(){
+    if(saving||!pendingJournal)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingJournal.uid||!authorized){error='Sign in using the account that started this journal.';return;}
+    saving=true;error='';notice='';
     try{
-      const ref=doc(collection(db,'journalEntries'));
-      const entryNo=`JV-${journalDate.replace(/-/g,'')}-${ref.id.slice(0,5).toUpperCase()}`;
-      await setDoc(ref,{entryNo,entryDate:journalDate,reference:journalReference.trim(),description:journalDescription.trim(),source:'manual',lines:clean,totalDebit:debit,totalCredit:credit,status:'posted',createdAt:serverTimestamp(),createdBy:auth.currentUser.uid});
-      showJournalForm=false;notice=`Journal ${entryNo} posted.`;await load();tab='journal';
-    }catch(e){error=e instanceof Error?e.message:'Unable to post journal.';}
-    finally{saving=false;}
+      const submit=httpsCallable<JournalRequest,{saved:boolean;entryNo:string}>(functions,'recordJournalEntry');
+      const result=(await submit($state.snapshot(pendingJournal.payload))).data;
+      if(!result?.saved)throw new Error('Journal confirmation unavailable.');
+      clearJournal(pendingJournal.uid);showJournalForm=false;await load();tab='journal';
+      notice=`Journal ${result.entryNo} posted.`;
+    }catch(e){
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found'].includes(code??'')&&pendingJournal){
+        try{clearJournal(pendingJournal.uid);error=e instanceof Error?e.message:'Journal was rejected. Review the register before retrying.';}catch{error='Unable to clear the journal recovery marker. Retry the same request.';}
+      }else{error='Journal outcome not confirmed. Do not post a second journal. Retry the same saved request, including after reloading this tab.';}
+    }finally{saving=false;}
   }
   async function load(){
     loading=true;error='';canManageCashShifts=false;
@@ -572,13 +602,14 @@
     }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load accounting books.';}
     finally{loading=false;}
   }
-  if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
+  if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreJournal(uid);else{pendingJournal=null;showJournalForm=false;journalRecoveryBlocked=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
   import './Books.css';
 </script>
 <svelte:head><title>Books & Accounts · WELLWITH OS</title></svelte:head>
 <div class="books-module">
 <div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Books & Accounts</h1><p class="muted">Double-entry journal, trial balance, profit & loss and balance sheet.</p></div><div class="heading-actions"><button class="secondary" onclick={load} disabled={loading}>↻ Refresh</button><button class="primary" onclick={openJournal} disabled={!authorized}>＋ Journal entry</button></div></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
+{#if journalRecoveryBlocked}<div class="message error">Journal recovery storage is unavailable. Review the existing journal register before posting another entry.</div>{/if}
 {#if loading}<section class="panel empty">Loading sales, purchases, expenses and accounting entries…</section>{:else if !authorized}<section class="panel empty">Books access unavailable. Check your assigned role and Firestore rules.</section>{:else}
 <div class="source-note"><b>Live subledger compilation</b><span>Operational transactions are mapped into balanced journal lines for reporting. Manual journals are stored in Firestore. No operational invoices or source transactions are modified.</span></div>
 <div class="metric-grid metrics"><div class="metric-card"><span>Revenue after returns</span><strong>{money(netRevenue)}</strong><small>GST excluded</small></div><div class="metric-card"><span>Operating expenses + COGS</span><strong>{money(cogs+operatingExpenses)}</strong><small>Based on loaded transaction records</small></div><div class="metric-card"><span>Net profit / (loss)</span><strong class:negative={netProfit<0}>{money(netProfit)}</strong><small>Current filtered period</small></div><div class="metric-card"><span>Trial balance</span><strong>{money(tbDebit)}</strong><small>Debit total · Credit {money(tbCredit)}</small></div></div>
@@ -753,15 +784,17 @@
 {/if}
 
 {#if showJournalForm}
-<div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)showJournalForm=false;}}>
+<div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget&&!pendingJournal&&!saving)showJournalForm=false;}}>
   <dialog class="journal-modal" open aria-label="Create manual journal">
-    <div class="panel-title"><div><p class="eyebrow">MANUAL VOUCHER</p><h2>New Journal Entry</h2><p>Enter at least two lines. Total debits must equal total credits.</p></div><button class="text-button" onclick={()=>showJournalForm=false}>Close</button></div>
+    <div class="panel-title"><div><p class="eyebrow">MANUAL VOUCHER</p><h2>New Journal Entry</h2><p>Enter at least two lines. Total debits must equal total credits.</p></div><button class="text-button" disabled={!!pendingJournal||saving} onclick={()=>showJournalForm=false}>Close</button></div>
+    {#if pendingJournal}<p>Journal awaiting confirmation. Retry the exact saved request, including after reloading this tab.</p><button class="primary" onclick={submitPendingJournal} disabled={saving}>{saving?'Posting…':'Retry same journal'}</button>{:else}
     {#if error}<div class="message error">{error}</div>{/if}
     <div class="journal-meta"><label>Date<input type="date" bind:value={journalDate}/></label><label>Reference<input bind:value={journalReference} placeholder="Optional ref / voucher no."/></label><label class="wide">Narration *<input bind:value={journalDescription} placeholder="Reason for this journal entry"/></label></div>
     <div class="manual-lines"><div class="manual-head"><span>Account</span><span>Debit (₹)</span><span>Credit (₹)</span><span>Memo</span><span></span></div>{#each draftLines as line,i}<div class="manual-row"><select bind:value={line.accountCode}>{#each accounts as a}<option value={a.code}>{a.code} · {a.name}</option>{/each}</select><input type="number" min="0" step="0.01" bind:value={line.debit} placeholder="0.00"/><input type="number" min="0" step="0.01" bind:value={line.credit} placeholder="0.00"/><input bind:value={line.memo} placeholder="Optional"/><button class="remove" onclick={()=>removeJournalLine(i)} disabled={draftLines.length<=2}>×</button></div>{/each}</div>
     <button class="text-button" onclick={addJournalLine}>＋ Add line</button>
     <div class="manual-totals"><span>Debits <b>{money(manualDebit)}</b></span><span>Credits <b>{money(manualCredit)}</b></span><strong class:balanced={Math.abs(manualDebit-manualCredit)<0.01} class:unbalanced={Math.abs(manualDebit-manualCredit)>=0.01}>{Math.abs(manualDebit-manualCredit)<0.01?'Balanced':'Difference '+money(Math.abs(manualDebit-manualCredit))}</strong></div>
     <div class="modal-actions"><button class="secondary" onclick={()=>showJournalForm=false}>Cancel</button><button class="primary" onclick={saveJournal} disabled={saving||Math.abs(manualDebit-manualCredit)>=0.01||manualDebit<=0}>{saving?'Posting…':'Post journal'}</button></div>
+    {/if}
   </dialog>
 </div>
 {/if}
