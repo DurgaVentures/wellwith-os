@@ -1,0 +1,22 @@
+import {test,after} from 'node:test';import assert from 'node:assert/strict';import {initializeApp} from 'firebase-admin/app';import {getFirestore} from 'firebase-admin/firestore';import {configureInvoiceDelivery,invoiceDeliveryConfiguration} from '../lib/whatsapp/invoiceDeliveryConfig.js';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
+const db=getFirestore(initializeApp({projectId:'demo-wa-invoice-config'}));after(()=>db.terminate());
+const account='1234567890',phone='1234567891',template={templateId:'1234567892',name:'invoice_pdf',language:'en',body:'Your WELLWITH invoice {{1}} is attached.'};
+const fake=(status='APPROVED',phoneNumberId=phone)=>({accountId:account,phoneNumberId,catalogue:async()=>({accountId:account,complete:true,templates:[{id:template.templateId,name:template.name,language:template.language,status,category:'UTILITY',components:[{type:'HEADER',format:'DOCUMENT'},{type:'BODY',text:template.body}]}]}),upload:async()=>{throw Error('unexpected upload')},send:async()=>{throw Error('unexpected send')}});
+test('owner-only explicit template approval, optimistic version and stop intake remains enabled on pause',async()=>{
+ await Promise.all([db.doc('users/owner').set({role:'owner',status:'active'}),db.doc('users/cashier').set({role:'cashier',status:'active'}),db.doc('users/off').set({role:'owner',status:'inactive'})]);
+ assert.deepEqual(await invoiceDeliveryConfiguration(db,'owner'),{enabled:false,version:0,intakeEnabled:false,template:null});
+ const req={enabled:true,confirmed:true,expectedVersion:0,template};
+ await assert.rejects(configureInvoiceDelivery(db,'cashier',req,fake()),/Only active/);
+ await assert.rejects(configureInvoiceDelivery(db,'off',req,fake()),/Only active/);
+ await assert.rejects(configureInvoiceDelivery(db,'owner',{...req,confirmed:false},fake()),/confirm/);
+ await assert.rejects(configureInvoiceDelivery(db,'owner',req,fake('REJECTED')),/unavailable/);
+ assert.equal((await db.collection('whatsappInvoiceConfig').get()).size,0);
+ const [a,b]=await Promise.allSettled([configureInvoiceDelivery(db,'owner',req,fake()),configureInvoiceDelivery(db,'owner',req,fake())]);assert.equal([a,b].filter(x=>x.status==='fulfilled').length,1);
+ const intake=(await db.doc('whatsappInvoiceConfig/intake').get()).data();assert.equal(intake.enabled,true);assert.equal(intake.version,1);
+ await assert.rejects(configureInvoiceDelivery(db,'owner',{...req,expectedVersion:1},fake('APPROVED','1234567899')),/line requires/);
+ const stop=await configureInvoiceDelivery(db,'owner',{enabled:false,confirmed:true,expectedVersion:1},fake());assert.equal(stop.version,2);assert.equal(stop.intakeEnabled,true);
+ const resume=await configureInvoiceDelivery(db,'owner',{...req,expectedVersion:2},fake());assert.equal(resume.version,3);
+ const after=(await db.doc('whatsappInvoiceConfig/intake').get()).data();assert.equal(after.version,intake.version);assert.ok(after.enabledAt.isEqual(intake.enabledAt));
+ assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,0);assert.equal((await db.collection('whatsappInvoicePermissions').get()).size,0);
+});
