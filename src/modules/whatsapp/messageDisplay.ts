@@ -29,3 +29,10 @@ export function displayReceivedMessage(message:ReceivedMessage):string {
   const text=[message.content.text,message.content.caption].find(v=>typeof v==='string'&&v.trim());
   return typeof text==='string'?text:attachmentLabels[message.type]||message.type+' message';
 }
+
+export function sentTemplateDocument(message:ReceivedMessage){
+ if(message.direction!=='outbound'||message.type!=='template'||typeof message.content.documentName!=='string'||!message.content.documentName.toLowerCase().endsWith('.pdf'))return null;
+ const invoice=typeof message.content.text==='string'&&message.content.text.includes('[Invoice PDF attached]');
+ if(!invoice&&message.content.attachmentType!=='document')return null;
+ return {label:'Sent PDF',fileName:message.content.documentName,caption:'',available:invoice||/^\d{1,40}$/.test(String(message.content.mediaId??''))};
+}

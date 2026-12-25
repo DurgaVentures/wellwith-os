@@ -52,15 +52,15 @@ export async function claimInvoiceDispatch(db:Firestore,saleId:string,now=Timest
 }
 /** Call immediately before provider message POST; once 'sending', never reclaim
  * automatically. This prevents blind duplicate messages after a crash or timeout. */
-export async function markInvoiceSending(db:Firestore,saleId:string,attemptId:string,now=Timestamp.now()){
- if(!id(saleId)||!hex(attemptId))return blocked('invalid');
+export async function markInvoiceSending(db:Firestore,saleId:string,attemptId:string,now=Timestamp.now(),attachment?:{mediaId:string;sha256:string}){
+ if(!id(saleId)||!hex(attemptId)||(attachment!==undefined&&(!/^\d{1,40}$/.test(attachment.mediaId)||!hex(attachment.sha256))))return blocked('invalid');
  return db.runTransaction(async tx=>{
   const g=await guard(db,tx,saleId,now);if(!g.ok)return g;
   if(g.job.state!=='claimed'||g.job.attemptId!==attemptId||!(g.job.leaseExpiresAt instanceof Timestamp)||g.job.leaseExpiresAt.toMillis()<=now.toMillis())return blocked('lease');
   const attemptRef=db.doc('whatsappInvoiceSendAttempts/'+attemptId);
   const existing=await tx.get(attemptRef);if(existing.exists)return blocked('attempt-reserved');
   tx.create(attemptRef,{saleId:g.job.saleId,...(g.job.kind==='resend'?{jobId:saleId}:{}),attemptId,phoneNumberId:g.phoneNumberId,accountId:g.template.accountId,recipientHash:hash(g.waId),createdAt:FieldValue.serverTimestamp()});
-  tx.update(g.ref,{state:'sending',sendingAt:FieldValue.serverTimestamp()});
+  tx.update(g.ref,{state:'sending',sendingAt:FieldValue.serverTimestamp(),...(attachment?{pdfMediaId:attachment.mediaId,pdfSha256:attachment.sha256}:{})});
   return {ok:true,waId:g.waId,template:g.template,phoneNumberId:g.phoneNumberId,invoiceNo:g.model.invoiceNo} as const;
  });
 }
