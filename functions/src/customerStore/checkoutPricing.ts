@@ -1,9 +1,11 @@
 import type { Firestore, Transaction, DocumentData, DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
+import {activeOffer,indiaOfferDate,quantityPrice,repeatPurchaseUnitPrice,toPaise} from './quantityPricing.js';
+import {normalizedQuantityOffers,QUANTITY_CONFIG} from './quantityOfferAdmin.js';
 
 export type ComboRule={ campaignId:string;triggerProductId:string;recommendedProductId:string };
 /** The production checkout pricing calculation, extracted without changing eligibility or price selection. The optional transaction is for staff-assisted draft pricing only. */
-export async function priceCustomerCart(db:Firestore,customerId:string,customer:DocumentData,productSnaps:DocumentSnapshot[],quantities:ReadonlyMap<string,number>,comboRule:ComboRule|null,tx?:Transaction){
+export async function priceCustomerCart(db:Firestore,customerId:string,customer:DocumentData,productSnaps:DocumentSnapshot[],quantities:ReadonlyMap<string,number>,comboRule:ComboRule|null,tx?:Transaction,applyQuantityOffers=false){
     const mobile = String(customer.mobileNormalized ?? customer.mobile ?? '').replace(/\D/g, '');
     const normalizedMobile = mobile.length === 12 && mobile.startsWith('91') ? mobile.slice(2) : mobile;
     const mobileCandidates = [...new Set([normalizedMobile, normalizedMobile ? `+91${normalizedMobile}` : '', normalizedMobile ? `91${normalizedMobile}` : '', normalizedMobile ? `0${normalizedMobile}` : ''].filter(Boolean))];
@@ -13,6 +15,9 @@ export async function priceCustomerCart(db:Firestore,customerId:string,customer:
       ...mobileCandidates.map(value => read(db.collection('sales').where('customerMobile', '==', value).limit(100))),
       read(db.collection('customerStoreOrders').where('customerId', '==', customerId).limit(100))
     ];
+    const offerConfig=applyQuantityOffers?await (tx?tx.get(db.doc(QUANTITY_CONFIG)):db.doc(QUANTITY_CONFIG).get()):null;
+    const quantityOffers=new Map(normalizedQuantityOffers(offerConfig?.data()?.offers).map(o=>[o.productId,o]));
+    const offerDate=indiaOfferDate();
     const saleSnapshots = await Promise.all(saleQueries);
     const salesById = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
     for (const snapshot of saleSnapshots) {
@@ -34,12 +39,10 @@ export async function priceCustomerCart(db:Firestore,customerId:string,customer:
       return stamp(right) - stamp(left);
     });
     const latestPurchasePriceByProduct = new Map<string, { price: number; timestamp: number }>();
-    const recordLatestItems = (items: any[], timestamp: number) => {
+    const recordLatestItems = (items: any[], timestamp: number, trustedOnline=false) => {
       for (const item of items) {
         const productId = String(item.productId ?? item.id ?? '');
-        const rawUnitPrice = Number(item.unitPrice ?? 0);
-        const unitPrice = String(item.saleUnit ?? 'pack') === 'piece'
-          ? rawUnitPrice * Math.max(1, Number(item.piecesPerPack ?? 1)) : rawUnitPrice;
+        const unitPrice = repeatPurchaseUnitPrice(item,trustedOnline);
         if (!productId || item.isFree === true || item.lineType === 'free_item' ||
             !Number.isFinite(unitPrice) || unitPrice <= 0) continue;
         const previous = latestPurchasePriceByProduct.get(productId);
@@ -56,14 +59,14 @@ export async function priceCustomerCart(db:Firestore,customerId:string,customer:
       if (sale.status !== 'completed' || channel === 'b2b' || !fullyPaid || !Array.isArray(sale.items)) continue;
       const created = sale.createdAt?.toDate?.()?.getTime?.();
       const parsed = Date.parse(String(sale.saleDate ?? ''));
-      recordLatestItems(sale.items, Number.isFinite(created) ? created : Number.isFinite(parsed) ? parsed : 0);
+      recordLatestItems(sale.items, Number.isFinite(created) ? created : Number.isFinite(parsed) ? parsed : 0,channel==='online'&&sale.source==='customer_store_order'&&typeof sale.sourceOrderId==='string');
     }
     for (const orderDoc of saleSnapshots[saleSnapshots.length - 1]?.docs ?? []) {
       const order = orderDoc.data();
       if (!['paid_pending_stock_check', 'completed', 'delivered'].includes(String(order.status ?? '').toLowerCase()) ||
           String(order.payment?.status ?? '').toLowerCase() !== 'captured' || !Array.isArray(order.items)) continue;
       const created = order.createdAt?.toDate?.()?.getTime?.();
-      recordLatestItems(order.items, Number.isFinite(created) ? created : 0);
+      recordLatestItems(order.items, Number.isFinite(created) ? created : 0,true);
     }
     const items = productSnaps.map(snap => {
       const p = snap.data();
@@ -77,11 +80,14 @@ export async function priceCustomerCart(db:Firestore,customerId:string,customer:
       if (isComboProduct && (!Number.isFinite(minimumOnlinePrice) || minimumOnlinePrice <= 0)) {
         throw new HttpsError('failed-precondition', String(p?.name ?? 'A combo product') + ' does not have a valid minimum selling price configured in Product Master.');
       }
-      const unitPrice = isComboProduct ? minimumOnlinePrice : Math.max(hasPurchasePrice ? Number(previousPurchasePrice) : onlinePrice, minimumOnlinePrice);
+      const baseUnitPrice = isComboProduct ? minimumOnlinePrice : Math.max(hasPurchasePrice ? Number(previousPurchasePrice) : onlinePrice, minimumOnlinePrice);
+      const offer=!isComboProduct&&applyQuantityOffers?activeOffer(quantityOffers.get(snap.id),offerDate,toPaise(minimumOnlinePrice)):null;
+      const promotion=quantityPrice(toPaise(baseUnitPrice),toPaise(minimumOnlinePrice),quantity,offer).promotion;
+      const unitPrice=promotion?promotion.unitPricePaise/100:baseUnitPrice;
       if (!snap.exists || p?.status !== 'active' || !Number.isFinite(unitPrice) || unitPrice <= 0) {
         throw new HttpsError('failed-precondition', 'A product is unavailable for online purchase.');
       }
-      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), hsn: String(p?.hsn ?? ''), gstRate: Math.max(0, Number(p?.gstRate ?? 0)), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: isComboProduct ? 'combo_minimum_selling_price' : hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice, ...(isComboProduct && comboRule ? { comboCampaignId: comboRule.campaignId } : {}) };
+      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), hsn: String(p?.hsn ?? ''), gstRate: Math.max(0, Number(p?.gstRate ?? 0)), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: promotion?'quantity_offer':isComboProduct ? 'combo_minimum_selling_price' : hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice, ...(promotion?{quantityPromotion:promotion}:{}), ...(isComboProduct && comboRule ? { comboCampaignId: comboRule.campaignId } : {}) };
     });
     return items;
 }

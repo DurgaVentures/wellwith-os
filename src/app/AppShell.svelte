@@ -118,7 +118,7 @@
     // WhatsApp Inbox is a child destination within the WhatsApp module.
     { key: 'appOrders', label: 'App Orders', group: 'Online Store' },
     { key: 'customerStoreMembers', label: 'Online Store Members', group: 'Online Store' },
-    { key: 'salesRecommendations', label: 'Cross-sell & Up-sell', group: 'Online Store' },
+    { key: 'salesRecommendations', label: 'Offers & Promotions', group: 'Online Store' },
     { key: 'gstInvoice', label: 'GST Invoice & Printer', group: 'Sales & Customers' },
     { key: 'posAnalytics', label: 'Sales Analytics', group: 'Sales & Customers' },
     { key: 'exhibitionAnalytics', label: 'Exhibition Performance', group: 'Sales & Customers' },
