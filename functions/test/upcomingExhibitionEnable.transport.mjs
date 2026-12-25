@@ -52,6 +52,15 @@ try{
  await ref.update({status:'closed',stockReconciliation:{status:'completed'}});
  assert.equal((await call(d,owner)).body.result.replayed,true);assert.equal((await ref.get()).data().status,'closed');
  assert.equal((await db.collection('exhibitionEnableRequests').get()).size,1);
+ const {updatedAt:ignored,...legacyBase}=event;const legacy={...legacyBase,status:'planned',createdAt:new Timestamp(1,5000)};
+ const legacyRef=db.doc('exhibitionEvents/legacy-future');await legacyRef.set(legacy);
+ const legacyRequest={eventId:legacyRef.id,expectedStatus:'planned',expectedVersion:'created:1:5000',requestId:randomUUID()};
+ deny(await call(legacyRequest,cashier),'PERMISSION_DENIED');
+ deny(await call({...legacyRequest,expectedVersion:'1:5000'},manager),'FAILED_PRECONDITION');
+ for(const patch of [{updatedAt:null},{updatedAt:new Timestamp(2,1)},{closedAt:Timestamp.now()},{stockReconciliation:{status:'completed'}},{createdAt:new Timestamp(1,6000)}]){await legacyRef.set({...legacy,...patch});deny(await call(legacyRequest,manager),'FAILED_PRECONDITION');}
+ await legacyRef.set({...legacy,status:'closed'});deny(await call({...legacyRequest,expectedStatus:'closed'},manager),'FAILED_PRECONDITION');
+ await legacyRef.set(legacy);const enabled=await call(legacyRequest,manager);assert.ok(enabled.ok,JSON.stringify(enabled.body));assert.equal((await legacyRef.get()).data().status,'active');assert.equal((await call(legacyRequest,manager)).body.result.replayed,true);
+ assert.equal((await db.collection('exhibitionEnableRequests').get()).size,2);
  assert.equal((await db.collection('sales').get()).size,0);assert.equal((await db.collection('inventoryMovements').get()).size,0);
  console.log((local?'PASS local handler':'PASS registered HTTP')+' upcoming enable: future only, exact replay, role and closing protection, no stock/sales mutation');
 }finally{await db.terminate();}
