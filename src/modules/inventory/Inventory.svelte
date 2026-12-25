@@ -506,6 +506,7 @@
   }
 
   async function openRtoReconciliation(order:RtoOrder) {
+    if(pendingRto||rtoSaving||rtoRecoveryBlocked)return;
     error=''; notice=''; selectedRto=order; selectedRtoAllocations=[];
     try {
       const sourceMovements=movements.filter(m=>m.type==='sales_out' && m.referenceNo===order.invoiceNo);
@@ -523,57 +524,55 @@
     } catch(e) { selectedRto=null; error=e instanceof Error?e.message:'Unable to load original sale stock allocations.'; }
   }
 
-  async function reconcileRtoStock() {
-    error=''; notice='';
-    if(!db||!auth?.currentUser||!selectedRto||!canReconcileRto||rtoSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
-    const rto=selectedRto;
-    const allocation=selectedRtoAllocations.find(a=>a.movement.id===rtoDraft.movementId);
-    if(!allocation||!allocation.batch){error='The original inventory batch could not be matched. No stock was changed.';return;}
-    const allocationBatch=allocation.batch;
-    const qty=Number(rtoDraft.quantity);
-    if(!Number.isInteger(qty)||qty<=0||qty>allocation.remaining){error=`Enter a whole quantity from 1 to ${allocation.remaining}.`;return;}
-    if(!rtoDraft.receivedDate){error='Receipt date is required.';return;}
-    if(rtoDraft.disposition==='saleable' && rto.rtoStockDisposition!=='restock_after_check'){error='Dispatch must record “Restock after quality check” before inventory can approve saleable stock. Use quarantine otherwise.';return;}
-    if(rtoDraft.disposition==='saleable' && !['sealed_intact','opened_intact'].includes(rto.rtoReceivedCondition)){error='Only intact products can be considered for saleable stock. Use quarantine.';return;}
-    if(rtoDraft.disposition==='saleable' && allocationBatch.expiryDate && allocationBatch.expiryDate<today){error='The original batch is expired. It cannot be returned to saleable stock.';return;}
-    rtoSaving=true;
-    try {
-      const uid=auth!.currentUser!.uid;
-      const receiptRef=doc(collection(db!,'rtoStockReceipts'));
-      const movementRef=doc(collection(db!,'inventoryMovements'));
-      const progressRef=doc(db!,'rtoStockReceiptProgress',allocation.movement.id);
-      const dispatchRef=doc(db!,'dispatchOrders',rto.id);
-      const sourceRef=doc(db!,'inventoryMovements',allocation.movement.id);
-      const batchRef=doc(db!,'inventoryBatches',allocationBatch.id);
-      const posRef=doc(db!,'posStockBatches',allocationBatch.id);
-      await runTransaction(db!,async tx=>{
-        const [dispatchSnap,sourceSnap,batchSnap,posSnap,progressSnap]=await Promise.all([tx.get(dispatchRef),tx.get(sourceRef),tx.get(batchRef),tx.get(posRef),tx.get(progressRef)]);
-        if(!dispatchSnap.exists()||!sourceSnap.exists()||!batchSnap.exists()||!posSnap.exists())throw new Error('The RTO order, original sale movement or stock batch is missing. Refresh and retry.');
-        const dispatch=dispatchSnap.data(), source=sourceSnap.data(), batch=batchSnap.data();
-        if(String(dispatch.status??'')!=='returned'||!['received','inspected','closed'].includes(String(dispatch.rtoStatus??'')))throw new Error('RTO must be marked Returned and Received at store or later before inventory reconciliation.');
-        if(String(dispatch.rtoReceivedCondition??'')!==rto.rtoReceivedCondition)throw new Error('RTO inspection details changed. Refresh the RTO record.');
-        if(String(source.type??'')!=='sales_out'||String(source.referenceNo??'')!==rto.invoiceNo||String(source.batchId??'')!==allocationBatch.id)throw new Error('Original stock-out allocation could not be verified.');
-        const already=progressSnap.exists()?Number(progressSnap.data().receivedQty??0):0;
-        const sourceQty=Number(source.quantity??0);
-        if(already+qty>sourceQty)throw new Error(`Only ${Math.max(0,sourceQty-already)} units remain for RTO reconciliation.`);
-        if(String(batch.productId??'')!==String(source.productId??''))throw new Error('Original batch and sale movement product do not match.');
-        if(rtoDraft.disposition==='saleable' && batch.expiryDate && String(batch.expiryDate)<today)throw new Error('Expired stock cannot be returned to saleable inventory.');
-        const currentQty=Number(batch.remainingQty??0), nextQty=currentQty+(rtoDraft.disposition==='saleable'?qty:0);
-        tx.set(movementRef,{type:rtoDraft.disposition==='saleable'?'customer_return_in':'customer_return_quarantine',batchId:allocationBatch.id,batchNo:String(batch.batchNo??''),productId:String(source.productId??''),productName:String(source.productName??''),sku:String(source.sku??''),quantity:qty,availableStockEffect:rtoDraft.disposition==='saleable',referenceNo:rto.invoiceNo,sourceType:'rto_stock_receipt',sourceId:receiptRef.id,sourceDocumentNo:rto.invoiceNo,originalInvoiceNo:rto.invoiceNo,rtoReceiptId:receiptRef.id,sourceMovementId:allocation.movement.id,movementDate:rtoDraft.receivedDate,note:`RTO reconciliation · ${rtoDraft.disposition}${rtoDraft.remarks.trim()?` · ${rtoDraft.remarks.trim()}`:''}`,createdAt:serverTimestamp(),createdBy:uid});
-        tx.set(receiptRef,{saleId:rto.saleId,invoiceNo:rto.invoiceNo,dispatchId:rto.id,sourceMovementId:allocation.movement.id,batchId:allocationBatch.id,batchNo:String(batch.batchNo??''),productId:String(source.productId??''),productName:String(source.productName??''),sku:String(source.sku??''),quantity:qty,receivedDate:rtoDraft.receivedDate,condition:String(dispatch.rtoReceivedCondition??''),disposition:rtoDraft.disposition,stockEffect:rtoDraft.disposition==='saleable'?'increased':'quarantine',inventoryMovementId:movementRef.id,remarks:rtoDraft.remarks.trim(),createdAt:serverTimestamp(),createdBy:uid});
-        if(progressSnap.exists())tx.update(progressRef,{receivedQty:already+qty,lastReceiptId:receiptRef.id,lastReceiptQty:qty,updatedAt:serverTimestamp(),updatedBy:uid});
-        else tx.set(progressRef,{saleId:rto.saleId,invoiceNo:rto.invoiceNo,sourceMovementId:allocation.movement.id,sourceQuantity:sourceQty,batchId:allocationBatch.id,productId:String(source.productId??''),receivedQty:qty,lastReceiptId:receiptRef.id,lastReceiptQty:qty,createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
-        if(rtoDraft.disposition==='saleable'){
-          tx.update(batchRef,{remainingQty:nextQty,status:'active',lastRtoReceiptId:receiptRef.id,lastMovementId:movementRef.id,updatedAt:serverTimestamp(),updatedBy:uid});
-          tx.set(posRef,{productId:String(batch.productId??''),productName:String(batch.productName??''),sku:String(batch.sku??''),batchNo:String(batch.batchNo??''),expiryDate:String(batch.expiryDate??''),receivedDate:String(batch.receivedDate??''),remainingQty:nextQty,status:'active',lastMovementId:movementRef.id,updatedAt:serverTimestamp()},{merge:true});
-        }
-      });
-      notice=`RTO reconciliation saved: ${qty} units ${rtoDraft.disposition==='saleable'?'returned to saleable stock':'placed in quarantine'}.`;
-      selectedRto=null; await loadData();
-    } catch(e){error=e instanceof Error?e.message:'Unable to reconcile RTO stock.';}
-    finally{rtoSaving=false;}
+  type RtoRequest={requestId:string;dispatchId:string;sourceMovementId:string;quantity:number;condition:string;disposition:string;receivedDate:string;remarks:string};
+  type SavedRto={uid:string;payload:RtoRequest};
+  let pendingRto=$state<SavedRto|null>(null);
+  let rtoRecoveryBlocked=$state(false);
+  let rtoRecoveryAccount='';
+  const rtoMarkerKey=(uid:string)=>'wellwith-rto-stock-receipt-v1:'+uid;
+  function restoreRto(uid:string){
+    pendingRto=null;rtoRecoveryBlocked=false;
+    try{
+      const raw=sessionStorage.getItem(rtoMarkerKey(uid));if(!raw)return;
+      const m=JSON.parse(raw) as SavedRto,p=m.payload;
+      if(m.uid!==uid||!p||typeof p.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.requestId)||typeof p.dispatchId!=='string'||!p.dispatchId||typeof p.sourceMovementId!=='string'||!p.sourceMovementId||!Number.isSafeInteger(p.quantity)||p.quantity<=0||typeof p.receivedDate!=='string'||typeof p.condition!=='string'||!['saleable','quarantine'].includes(p.disposition)||typeof p.remarks!=='string')throw new Error('Invalid receipt marker');
+      pendingRto=m;
+    }catch{rtoRecoveryBlocked=true;}
   }
-
+  function retainRto(m:SavedRto){sessionStorage.setItem(rtoMarkerKey(m.uid),JSON.stringify(m));pendingRto=m;}
+  function clearRto(uid:string){sessionStorage.removeItem(rtoMarkerKey(uid));pendingRto=null;}
+  async function reconcileRtoStock(){
+    if(rtoSaving||rtoRecoveryBlocked)return;
+    if(pendingRto){await submitRtoStockReceipt();return;}
+    error='';notice='';
+    if(!functions||!auth?.currentUser||!selectedRto||!canReconcileRto){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
+    const rto=selectedRto,allocation=selectedRtoAllocations.find(a=>a.movement.id===rtoDraft.movementId),qty=Number(rtoDraft.quantity);
+    if(!allocation?.batch||!Number.isSafeInteger(qty)||qty<=0||qty>allocation.remaining||!rtoDraft.receivedDate){error='Select the original batch, receipt date and quantity within the remaining allocation.';return;}
+    if(rtoDraft.disposition==='saleable'&&(rto.rtoStockDisposition!=='restock_after_check'||!['sealed_intact','opened_intact'].includes(rto.rtoReceivedCondition)||(allocation.batch.expiryDate&&allocation.batch.expiryDate<today))){error='Dispatch quality check and expiry must permit saleable stock; use quarantine otherwise.';return;}
+    try{retainRto({uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),dispatchId:rto.id,sourceMovementId:allocation.movement.id,quantity:qty,condition:rto.rtoReceivedCondition,disposition:rtoDraft.disposition,receivedDate:rtoDraft.receivedDate,remarks:rtoDraft.remarks.trim()}});}catch{error='Cannot safely retain the RTO receipt request in this tab. No receipt was sent.';return;}
+    await submitRtoStockReceipt();
+  }
+  async function submitRtoStockReceipt(){
+    if(rtoSaving||!pendingRto||rtoRecoveryBlocked)return;
+    if(!functions||!auth?.currentUser||auth.currentUser.uid!==pendingRto.uid||!canReconcileRto){error='Sign in using the account that started this stock receipt.';return;}
+    const saved=$state.snapshot(pendingRto);
+    rtoSaving=true;error='';notice='';
+    try{
+      const submit=httpsCallable<RtoRequest,{saved:boolean;quantity:number;disposition:string}>(functions,'recordRtoStockReceipt');
+      const r=(await submit(saved.payload)).data;
+      if(!r?.saved)throw new Error('Stock receipt confirmation unavailable.');
+      if(auth?.currentUser?.uid!==saved.uid)return;
+      try{clearRto(saved.uid);}catch{rtoRecoveryBlocked=true;error='Receipt confirmed but recovery marker not cleared. Review stock receipt history.';return;}
+      selectedRto=null;await loadData();if(auth?.currentUser?.uid!==saved.uid)return;
+      notice=`RTO reconciliation saved: ${r.quantity} units ${r.disposition==='saleable'?'returned to saleable stock':'placed in quarantine'}.`;
+    }catch(e){
+      if(auth?.currentUser?.uid!==saved.uid)return;
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists'].includes(code??'')){
+        try{clearRto(saved.uid);}catch{rtoRecoveryBlocked=true;}error=e instanceof Error?e.message:'RTO receipt not recorded. Review the source allocation.';
+      }else error='RTO stock receipt outcome not confirmed. Retry the exact saved request or reopen this module in the same tab.';
+    }finally{rtoSaving=false;}
+  }
 
   async function loadStockIntelligence(force=false) {
     setInventoryPanel('intelligence');
@@ -800,7 +799,7 @@
     }finally{stockCountSaving=false;}
   }
 
-  if (auth) observeComponentAuth(auth, () => { if(pendingCountAction&&pendingCountAction.uid!==auth?.currentUser?.uid)pendingCountAction=null;if(pendingWarehouseTransfer&&pendingWarehouseTransfer.uid!==auth?.currentUser?.uid){pendingWarehouseTransfer=null;showStockTransfer=false;transferRecoveryBlocked=false;}if(pendingManualIssue&&pendingManualIssue.uid!==auth?.currentUser?.uid){pendingManualIssue=null;issueRecoveryBlocked=false;} void loadData(); });
+  if (auth) observeComponentAuth(auth, () => { const operator=auth?.currentUser?.uid??'';if(operator!==rtoRecoveryAccount){selectedRto=null;selectedRtoAllocations=[];rtoRecoveryAccount=operator;}if(operator)restoreRto(operator);else{pendingRto=null;rtoRecoveryBlocked=false;}if(pendingCountAction&&pendingCountAction.uid!==auth?.currentUser?.uid)pendingCountAction=null;if(pendingWarehouseTransfer&&pendingWarehouseTransfer.uid!==auth?.currentUser?.uid){pendingWarehouseTransfer=null;showStockTransfer=false;transferRecoveryBlocked=false;}if(pendingManualIssue&&pendingManualIssue.uid!==auth?.currentUser?.uid){pendingManualIssue=null;issueRecoveryBlocked=false;} void loadData(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   import './Inventory.css';
 </script>
@@ -851,7 +850,7 @@
     {:else}<div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Recipient</th><th>RTO reason</th><th>Condition</th><th>RTO stage</th><th></th></tr></thead><tbody>
       {#each rtoOrders as r (r.id)}<tr><td><strong>{r.invoiceNo}</strong></td><td>{r.recipientName||'—'}</td><td>{r.rtoReason.replaceAll('_',' ')||'—'}</td><td>{r.rtoReceivedCondition.replaceAll('_',' ')||'Not inspected'}</td><td>{r.rtoStatus.replaceAll('_',' ')}</td><td><button class="secondary-action" onclick={()=>openRtoReconciliation(r)}>Reconcile stock</button></td></tr>{/each}
     </tbody></table></div>{/if}
-    {#if selectedRto}<div class="rto-reconcile-form"><div class="section-head"><div><h3>{selectedRto.invoiceNo} · Returned stock</h3><p class="muted">Uses original sale batch allocations and prevents over-receipt.</p></div><button class="secondary-action" onclick={()=>selectedRto=null}>Close</button></div>
+    {#if selectedRto}<div class="rto-reconcile-form"><div class="section-head"><div><h3>{selectedRto.invoiceNo} · Returned stock</h3><p class="muted">Uses original sale batch allocations and prevents over-receipt.</p></div><button class="secondary-action" onclick={()=>{if(!pendingRto&&!rtoSaving)selectedRto=null;}}>Close</button></div>
       {#if selectedRtoAllocations.length===0}<p class="hint">No remaining original stock allocation is available, or its movement is missing.</p>
       {:else}<div class="form-grid">
         <label class="wide">Original product / batch<select bind:value={rtoDraft.movementId}>{#each selectedRtoAllocations as a (a.movement.id)}<option value={a.movement.id}>{a.movement.productName} · {a.movement.sku} · Batch {a.movement.batchNo} · Remaining {a.remaining}</option>{/each}</select></label>
@@ -861,7 +860,7 @@
         <label class="wide">Inspection remarks<textarea rows="2" bind:value={rtoDraft.remarks} placeholder="Physical count and inspection notes…"></textarea></label>
       </div>
       <p class="hint">Recorded parcel condition: {selectedRto.rtoReceivedCondition.replaceAll('_',' ')}. Damaged/missing parcels cannot be marked saleable. Saleable receipts update inventory and POS stock together.</p>
-      <div class="actions"><button class="primary-action" onclick={reconcileRtoStock} disabled={rtoSaving}>{rtoSaving?'Recording…':'Confirm RTO stock receipt'}</button></div>{/if}
+      <div class="actions"><button class="primary-action" onclick={reconcileRtoStock} disabled={rtoSaving||rtoRecoveryBlocked}>{rtoSaving?'Recording…':pendingRto?'Retry same RTO receipt':'Confirm RTO stock receipt'}</button></div>{/if}
     </div>{/if}
   </section>
 {/if}
@@ -1067,6 +1066,7 @@
 {#if error}<div class="message error-message">{error}</div>{/if}
 {#if notice}<div class="message success-message">{notice}</div>{/if}
 {#if pendingCountAction}<div class="message error-message">Count action awaiting confirmation. <button class="primary-action" onclick={submitCountAction} disabled={stockCountSaving}>Retry same count action</button></div>{/if}
+{#if rtoRecoveryBlocked}<div class="message error-message" role="alert">A saved RTO receipt could not be read. Review receipt history before recording another.</div>{:else if pendingRto}<div class="message error-message">RTO receipt awaiting confirmation. <button class="primary-action" onclick={submitRtoStockReceipt} disabled={rtoSaving}>Retry same RTO request</button></div>{/if}
 
 {#if showIssue}
   <section class="panel receive-panel">
