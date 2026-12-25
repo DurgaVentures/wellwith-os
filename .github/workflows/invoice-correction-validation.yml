@@ -3,7 +3,7 @@ on:
   push:
     branches: [codex/invoice-468-server, codex/invoice-468-client, codex/invoice-468-rules]
   pull_request:
-    branches: [main, codex/invoice-468-server, codex/invoice-468-client, codex/invoice-468-rules]
+    branches: [main, codex/invoice-468-server, codex/invoice-468-client, codex/invoice-468-rules, codex/invoice-468-returns]
     paths:
       - 'functions/src/sales/correctInvoice.ts'
       - 'functions/test/correctInvoice.*'
