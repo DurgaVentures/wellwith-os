@@ -162,6 +162,7 @@
   type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
   let activeExhibition = $state<ActiveExhibition | null>(null);
   let exhibitionSelectionError = $state('');
+  import { assertCorrectable, canCorrectInvoice } from '../sales/invoiceCorrection';
   let editingExistingInvoice = $state(false);
   let invoiceEditSale = $state<Record<string, any> | null>(null);
   let invoiceEditExhibition = $state<ActiveExhibition | null>(null);
@@ -357,7 +358,7 @@
 
   async function syncQueuedOfflineOrders() {
     const syncingUid = auth?.currentUser?.uid;
-    if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice || hasPendingStoreCash() || heldPending()) return;
+    if (invoiceEdit || offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice || hasPendingStoreCash() || heldPending()) return;
     offlineSyncRunnerActive = true;
     try {
       const queue = await getOfflineOrderQueue();
@@ -521,7 +522,30 @@
     || ['paid', 'partial', 'partially_paid'].includes(String(invoiceEditSale.paymentStatus ?? '').toLowerCase())
     || !['credit', 'cod'].includes(String(invoiceEditSale.paymentMode ?? '').toLowerCase())
   ) : false);
+  let correctionVersion = '';
+  let correctionUid = '';
+  let stockCorrectionEnabled = $state(false);
+  let codCorrectionEnabled = $state(false);
+  const correctionKey = (uid: string, saleId: string) => 'invoice-review:' + uid + ':' + saleId;
+  async function correctionCommitted(uid: string, saleId: string, invoiceNo: string, version: string) {
+    if (!functions || auth?.currentUser?.uid !== uid) return false;
+    const response = await httpsCallable(functions,'correctInvoice')({action:'status',saleId,invoiceNo,version});
+    const receipt = response.data as {saved:boolean; saleId:string; invoiceNo:string; receiptId:string};
+    return receipt?.saved === true && receipt.saleId === saleId && receipt.invoiceNo === invoiceNo && !!receipt.receiptId;
+  }
+  const financialLock = $derived(!editingExistingInvoice ? '' :
+    !codCorrectionEnabled && invoiceEditSale?.paymentMode === 'COD' ? 'COD amounts require accounting review.' :
+    invoiceEditSale?.customerGstin ? 'Registered buyer details require formal GST correction.' :
+    invoiceEditPaid ? 'Recorded payment. Use a credit note or reversal for amounts.' :
+    invoiceEditSale?.stockShortageLines?.length || invoiceEditSale?.stockDeficitId || invoiceEditSale?.stockFulfilmentStatus === 'shortage_pending' ? 'Resolve stock shortages before changing amounts.' :
+    invoiceEditSale?.sourceLeadId || channel === 'exhibition' || invoiceEditSale?.stockOverride ? 'Use a formal adjustment for event or CRM amounts.' :
+    invoiceEditSale?.items?.some((i: any) => i.saleUnit === 'piece') ? 'Piece inventory requires batch reconciliation.' : '');
   function openCheckout() {
+    if (editingExistingInvoice && invoiceEditReason.trim().length < 8) {
+      invoiceEditError = 'Enter a correction reason of at least 8 characters.';
+      document.querySelector<HTMLTextAreaElement>('.invoice-edit-reason textarea')?.focus();
+      return;
+    }
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     error = '';
     paymentConfirmed = false;
@@ -539,24 +563,6 @@
     paymentConfirmed = false;
     if (next.toLowerCase() !== 'card') { cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = ''; }
   }
-  function changeGstRate(productId: string, rawValue: string) {
-    if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'GST changes are locked on invoices with recorded payment.'; return; }
-    const rate = Number(rawValue);
-    if (!Number.isFinite(rate) || rate < 0 || rate > 100) { invoiceEditError = 'Enter a GST rate between 0 and 100.'; return; }
-    cart = cart.map(row => row.product.id === productId ? { ...row, product: { ...row.product, gstRate: rate } } : row);
-  }
-  function changeSaleUnit(productId: string, nextUnit: 'pack' | 'piece') {
-    if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Unit changes are locked on invoices with recorded payment.'; return; }
-    const row = cart.find(item => item.product.id === productId);
-    if (!row || row.saleUnit === nextUnit) return;
-    const pieces = Number(row.product.piecesPerPack);
-    if (!Number.isInteger(pieces) || pieces < 2 || (nextUnit === 'piece' && Number(row.product.piecePrice) <= 0)) { invoiceEditError = 'Pack/piece conversion is not configured for this product.'; return; }
-    const nextQty = nextUnit === 'piece' ? row.qty * pieces : row.qty / pieces;
-    if (!Number.isInteger(nextQty)) { invoiceEditError = 'This quantity cannot be converted exactly. Adjust the quantity before changing the unit.'; return; }
-    const nextPrice = nextUnit === 'piece' ? Number(row.product.piecePrice) : priceFor(row.product);
-    cart = cart.map(item => item.product.id === productId ? { ...item, saleUnit: nextUnit, qty: nextQty, masterPrice: nextPrice, unitPrice: item.isFree ? 0 : nextPrice } : item);
-  }
-
   let appliedCrmLeadId = $state('');
   let appliedCrmLeadNo = $state('');
   let appliedCrmAssignedToUid = $state('');
@@ -597,14 +603,30 @@
     let active = true;
     void (async () => {
       if (!db || !auth?.currentUser) throw new Error('Sign in before editing an invoice.');
-      const saleSnapshot = await getDoc(doc(db, 'sales', String(incoming.id)));
+      if (!authorized || !canCorrectInvoice(currentRole)) throw Error('Your role cannot correct invoices.');
+      const uid = auth.currentUser.uid;
+      if (!functions) throw Error('Invoice correction service is unavailable.');
+      const key = correctionKey(uid,incoming.id);
+      const pending = sessionStorage.getItem(key);
+      if (pending && await correctionCommitted(uid,incoming.id,incoming.invoiceNo,pending)) {
+        sessionStorage.removeItem(key);
+        throw Error('The previous correction was saved. Return to Sales Register to view the updated invoice.');
+      }
+      const review = await httpsCallable(functions, 'correctInvoice')({action:'review', saleId:incoming.id, invoiceNo:incoming.invoiceNo});
+      if (!active) return;
+      const policy = review.data as {version:string;stockEnabled:boolean;codEnabled:boolean};
+      correctionVersion = policy.version;
+      stockCorrectionEnabled = policy.stockEnabled === true;
+      codCorrectionEnabled = policy.codEnabled === true;
+      correctionUid = uid;
+      const saleSnapshot = await getDocFromServer(doc(db, 'sales', String(incoming.id)));
       if (!active) return;
       if (!saleSnapshot.exists()) throw new Error('The selected invoice no longer exists. Refresh Sales Register.');
       const sale = { ...saleSnapshot.data(), id: saleSnapshot.id } as Record<string, any>;
-      if (!authorized || !['super_admin', 'owner', 'manager'].includes(currentRole)) throw new Error('Your role cannot correct invoices.');
-      if (String(sale.status ?? '') !== 'completed') throw new Error('Only completed invoices can be edited.');
-      if (Number(sale.creditNoteAmount ?? 0) > 0 || sale.lastCreditNoteId || sale.lastSalesReturnId) throw new Error('This invoice has a return or credit-note adjustment. Use the formal adjustment workflow instead.');
-
+      if (uid !== auth.currentUser?.uid || sale.invoiceNo !== incoming.invoiceNo)
+        throw Error('Account or invoice changed. Reopen Sales Register.');
+      assertCorrectable(sale);
+      selectedSaleDate = String(sale.saleDate ?? '');
       invoiceEditSale = sale;
       editingExistingInvoice = true;
       channel = (['store', 'b2b', 'online', 'exhibition'].includes(String(sale.channel)) ? sale.channel : 'store') as Channel;
@@ -612,7 +634,7 @@
       const savedCustomer = customers.find(customer => customer.id === selectedCustomerId);
       customerName = String(sale.customerName ?? savedCustomer?.name ?? '');
       customerMobile = String(sale.customerMobile ?? savedCustomer?.mobile ?? '');
-      customerAlternateMobile = String(sale.customerAlternateMobile ?? savedCustomer?.alternateMobile ?? '');
+      customerAlternateMobile = String(sale.customerAlternateMobile ?? '');
       customerSearch = savedCustomer?.name ?? '';
       showCustomerDetails = !selectedCustomerId;
       invoiceEditCustomerAddress = String(['online', 'exhibition'].includes(String(sale.channel)) ? (savedCustomer?.billingAddress ?? '') : (sale.customerAddress ?? savedCustomer?.billingAddress ?? ''));
@@ -626,7 +648,7 @@
       shippingPostOffice = String(sale.shippingPostOffice ?? '');
       const savedPaymentMode = String(sale.paymentMode ?? 'Credit');
       paymentMode = savedPaymentMode.toLowerCase() === 'cod' ? 'COD' : savedPaymentMode.toLowerCase() === 'credit' ? 'Credit' : savedPaymentMode;
-      creditDueDate = String(sale.dueDate ?? creditDueDate);
+      creditDueDate = String(sale.dueDate ?? '');
       const terminal = sale.paymentTerminal && typeof sale.paymentTerminal === 'object' ? sale.paymentTerminal : {};
       cardTerminalProvider = String(terminal.provider ?? 'Paytm EDC');
       cardTerminalTxnRef = String(terminal.transactionReference ?? '');
@@ -703,658 +725,55 @@
     onInvoiceEditSaved();
   }
 
-  function invoiceLineSignature(items: Array<Record<string, any>>) {
-    return JSON.stringify(items.map(item => ({
-      productId: String(item.productId ?? ''),
-      quantity: Number(item.quantity ?? 0),
-      unitPrice: Number(item.unitPrice ?? 0),
-      gstRate: Number(item.gstRate ?? 0),
-      isFree: item.isFree === true || item.lineType === 'free_item',
-      saleUnit: item.saleUnit === 'piece' ? 'piece' : 'pack'
-    })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
-  }
-
   async function saveExistingInvoiceEdit() {
-    if(heldPending()){error='Confirm the saved held-bill request first.';return;}
-    if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before editing another invoice.'; return; }
+    if (invoiceEditSaving) return;
     const sale = invoiceEditSale;
-    const firestore = db;
-    if (!sale || !firestore || !auth?.currentUser || invoiceEditSaving) return;
-    const uid = auth.currentUser.uid;
-    if (!['super_admin', 'owner', 'manager'].includes(currentRole)) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
-    if (!['store', 'b2b', 'online', 'exhibition'].includes(channel)) { invoiceEditError = 'Select a valid sales channel.'; return; }
-    if (invoiceEditReason.trim().length < 8) { invoiceEditError = 'Enter a correction reason of at least 8 characters.'; return; }
-    if (!customerName.trim()) { invoiceEditError = 'Customer name is required.'; return; }
-    if (customerMobile.trim() && !/^[0-9+() -]{8,18}$/.test(customerMobile.trim())) { invoiceEditError = 'Enter a valid customer mobile number.'; return; }
-    if (!cart.length || cart.some(row => !row.product.id || !(row.qty > 0) || !Number.isFinite(row.unitPrice) || row.unitPrice < 0 || (row.unitPrice === 0 && row.isFree !== true) || !Number.isFinite(row.product.gstRate) || row.product.gstRate < 0 || row.product.gstRate > 100)) {
-      invoiceEditError = 'Check the bill lines, quantities, selling prices and GST rates.';
+    if (!sale || !editingExistingInvoice || !authorized || !canCorrectInvoice(currentRole) ||
+        !functions || !correctionVersion || correctionUid !== auth?.currentUser?.uid) {
+      invoiceEditError = 'Reopen this invoice from Sales Register with management access.';
       return;
     }
-    if (channel === 'online') {
-      if (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\d{6}$/.test(shippingPincode) || !shippingPostOffice.trim()) {
-        invoiceEditError = 'Complete the recipient name, mobile, delivery address, city, state and 6-digit PIN.';
-        return;
-      }
-      if (!resolveStateCode(shippingState)) { invoiceEditError = 'Enter a recognised Indian state for GST place-of-supply.'; return; }
-
-    }
-    const exhibition = channel === 'exhibition' ? (invoiceEditExhibition ?? activeExhibition) : null;
-    if (channel === 'exhibition' && !exhibition) { invoiceEditError = 'Select an active exhibition before changing this invoice to the Exhibition channel.'; return; }
-    if (channel === 'exhibition' && !resolveStateCode(exhibition!.state)) { invoiceEditError = 'The exhibition state is not recognised for GST place-of-supply.'; return; }
-
-    const originalItems = Array.isArray(sale.items) ? sale.items as Array<Record<string, any>> : [];
-    const nextItemsForCompare = cart.map(row => ({
-      productId: row.product.id,
-      quantity: row.qty,
-      stockQuantity: row.qty * (row.saleUnit === 'piece' ? 1 / Math.max(1, row.product.piecesPerPack) : 1),
-      piecesPerPack: row.product.piecesPerPack,
-      unitPrice: row.unitPrice,
-      gstRate: row.product.gstRate,
-      isFree: row.isFree === true,
-      saleUnit: row.saleUnit
-    }));
-    const lineChanged = invoiceLineSignature(originalItems) !== invoiceLineSignature(nextItemsForCompare);
-    const stockSignature = (items: Array<Record<string, any>>) => items.map(item => {
-      const productId = String(item.productId ?? item.id ?? '');
-      const piecesPerPack = Math.max(1, Number(item.piecesPerPack ?? 1));
-      const quantity = Number(item.stockQuantity ?? (Number(item.quantity ?? item.qty ?? 0) * (String(item.saleUnit ?? 'pack') === 'piece' ? 1 / piecesPerPack : 1)));
-      return productId + ':' + (Math.round(quantity * 100000000) / 100000000);
-    }).sort().join('|');
-    const stockChanged = stockSignature(originalItems) !== stockSignature(nextItemsForCompare);
-    const oldTotal = Number(sale.total ?? sale.subtotal ?? 0);
-    const newTotal = Math.round(cart.reduce((sum, row) => sum + row.qty * row.unitPrice, 0) * 100) / 100;
-    const paidStatus = ['paid', 'partial', 'partially_paid'].includes(String(sale.paymentStatus ?? '').toLowerCase());
-    const paidAmount = Number(sale.paidAmount ?? 0);
-    const paid = paidAmount > 0 ? paidAmount : ((paidStatus || !['credit', 'cod'].includes(String(sale.paymentMode ?? '').toLowerCase())) ? oldTotal : 0);
-    if (paymentMode === 'Credit' && paid === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(creditDueDate)) { invoiceEditError = 'Enter a valid credit due date.'; return; }
-    const originalPaymentMode = String(sale.paymentMode ?? 'Credit');
-    if (paid > 0 && (lineChanged || Math.abs(newTotal - oldTotal) > 0.009)) {
-      invoiceEditError = 'This invoice has recorded payment. Product, quantity, price and GST changes are blocked; use a formal credit/debit adjustment.';
+    if (heldPending() || hasPendingStoreCash()) {
+      invoiceEditError = 'Confirm the previous bill or receipt first.';
       return;
     }
-    if (paid > 0 && paymentMode !== originalPaymentMode) { invoiceEditError = 'Payment method is locked because payment evidence already exists.'; return; }
-    if (paid === 0 && !['credit', 'cod'].includes(paymentMode.toLowerCase())) {
-      invoiceEditError = 'An unpaid invoice can only remain Credit or COD here. To record money received, use the receipt/payment workflow.';
-      return;
-    }
-
-    const unchangedCustomerState = invoiceEditCustomerState.trim() === String(sale.customerState ?? '').trim();
-    const resolvedCustomerStateCode = resolveStateCode(invoiceEditCustomerState, '');
-    const manualStateCode = /^\d{2}$/.test(invoiceEditCustomerStateCode) ? invoiceEditCustomerStateCode : '';
-    const placeCode = channel === 'online'
-      ? resolveStateCode(shippingState, '')
-      : channel === 'exhibition' && exhibition
-        ? resolveStateCode(exhibition.state, '')
-        : (resolvedCustomerStateCode || (unchangedCustomerState ? String(sale.customerStateCode ?? '') : manualStateCode));
-    if (!placeCode || !/^\d{2}$/.test(placeCode)) { invoiceEditError = 'A valid Indian state name and two-digit state code are required to calculate GST.'; return; }
-    if (paid > 0 && placeCode !== String(sale.customerStateCode ?? '29')) {
-      invoiceEditError = 'GST place-of-supply cannot be changed after payment. Use a formal tax adjustment.';
-      return;
-    }
-    const originalCustomerId = String(sale.customerId ?? '');
-    if (originalCustomerId && selectedCustomerId !== originalCustomerId) {
-      invoiceEditError = 'An invoice already linked to a Customer Master record cannot be reassigned. Edit that linked customer instead.';
-      return;
-    }
-    if (!originalCustomerId && sale.sourceLeadId && selectedCustomerId) {
-      invoiceEditError = 'This invoice has CRM lead attribution. Link the customer through its original lead rather than selecting an unrelated Customer Master record.';
-      return;
-    }
-    if (!originalCustomerId && selectedCustomerId && paid > 0) {
-      invoiceEditError = 'A paid invoice cannot be linked to a different Customer Master record.';
-      return;
-    }
-    const targetCustomerId = originalCustomerId || (paid === 0 ? String(selectedCustomerId ?? '') : '');
-    const normalizedMobile = normalizeIndianMobile(customerMobile);
-    if ((targetCustomerId || channel === 'online' || channel === 'exhibition') && normalizedMobile.length !== 10) {
-      invoiceEditError = 'Use a valid 10-digit Indian mobile number for this linked customer or channel.';
-      return;
-    }
-    if (targetCustomerId && normalizedMobile.length === 10 && customers.some(customer => customer.id !== targetCustomerId && normalizeIndianMobile(customer.mobile) === normalizedMobile)) {
-      invoiceEditError = 'This mobile number is already linked to another customer. Resolve the duplicate in Customer Master before saving.';
-      return;
-    }
-
     invoiceEditSaving = true;
     invoiceEditError = '';
-    let billingStep = 'preparing invoice correction';
     try {
-      const saleRef = doc(firestore, 'sales', String(sale.id));
-      const auditRef = doc(collection(firestore, 'salesEditHistory'));
-      const candidateProductIds = [...new Set(cart.map(row => row.product.id))];
-      const [returnQuery, creditNoteQuery, candidateQueries, movementQuery] = await Promise.all([
-        getDocs(query(collection(firestore, 'salesReturns'), where('saleId', '==', String(sale.id)))),
-        getDocs(query(collection(firestore, 'customerCreditNotes'), where('saleId', '==', String(sale.id)))),
-        stockChanged
-          ? Promise.all(candidateProductIds.map(productId => getDocs(query(collection(firestore, 'posStockBatches'), where('productId', '==', productId)))))
-          : Promise.resolve([]),
-        stockChanged
-          ? getDocs(query(collection(firestore, 'inventoryMovements'), where('sourceId', '==', String(sale.id))))
-          : Promise.resolve(null)
-      ]);
-      const returnRefs = returnQuery.docs.map(snapshot => doc(firestore, 'salesReturns', snapshot.id));
-      const creditNoteRefs = creditNoteQuery.docs.map(snapshot => doc(firestore, 'customerCreditNotes', snapshot.id));
-      const candidateIdsByProduct = new Map<string, string[]>();
-      const posRefs = new Map<string, DocumentReference>();
-      const inventoryRefs = new Map<string, DocumentReference>();
-      for (let i = 0; i < candidateProductIds.length; i += 1) {
-        const productId = candidateProductIds[i];
-        const ids = (candidateQueries[i]?.docs ?? []).map(snapshot => snapshot.id);
-        candidateIdsByProduct.set(productId, ids);
-        for (const id of ids) {
-          posRefs.set(id, doc(firestore, 'posStockBatches', id));
-          inventoryRefs.set(id, doc(firestore, 'inventoryBatches', id));
-        }
-      }
-      const movementSnapshots = (movementQuery?.docs ?? []).filter(snapshot => {
-        const data = snapshot.data();
-        const type = String(data.type ?? '');
-        const isInvoiceEditAdjustment = type === 'physical_count_adjustment' && data.sourceType === 'pos_invoice_edit';
-        return (['sales_out', 'sales_edit_out', 'sales_edit_in'].includes(type) || isInvoiceEditAdjustment)
-          && String(data.sourceId ?? '') === String(sale.id)
-          && String(data.batchId ?? '');
-      });
-      const movementRefs = movementSnapshots.map(snapshot => doc(firestore, 'inventoryMovements', snapshot.id));
-      for (const snapshot of movementSnapshots) {
-        const batchId = String(snapshot.data().batchId);
-        posRefs.set(batchId, doc(firestore, 'posStockBatches', batchId));
-        inventoryRefs.set(batchId, doc(firestore, 'inventoryBatches', batchId));
-      }
-      const batchIds = [...inventoryRefs.keys()];
-
-      const customerRef = targetCustomerId ? doc(firestore, 'customers', targetCustomerId) : null;
-      const dispatchRef = doc(firestore, 'dispatchOrders', String(sale.id));
-      const currentCart = cart.map(row => ({ ...row, product: { ...row.product } }));
-      const currentChannel = channel;
-      const currentName = customerName.trim();
-      const currentMobile = customerMobile.trim();
-      const currentAlternateMobile = customerAlternateMobile.trim();
-      const currentAddress = invoiceEditCustomerAddress.trim();
-      const currentState = channel === 'online' ? shippingState.trim() : channel === 'exhibition' && exhibition ? exhibition.state : invoiceEditCustomerState.trim();
-      const currentStateCode = placeCode;
-      const currentCustomerState = invoiceEditCustomerState.trim();
-      const currentCustomerStateCode = resolveStateCode(invoiceEditCustomerState, invoiceEditCustomerStateCode) || invoiceEditCustomerStateCode;
-      const currentGstin = invoiceEditCustomerGstin.trim();
-      const currentShipping = {
-        shippingAddress: shippingAddress.trim(), shippingCity: shippingCity.trim(),
-        shippingState: shippingState.trim(), shippingPincode: shippingPincode.trim(),
-        shippingPostOffice: shippingPostOffice.trim()
+      const payload = {
+        action: 'save', saleId: sale.id, invoiceNo: sale.invoiceNo, version: correctionVersion,
+        name: customerName.trim(), mobile: customerMobile.trim(), alternate: customerAlternateMobile.trim(),
+        paymentMode: invoiceEditPaid ? sale.paymentMode : paymentMode,
+        dueDate: invoiceEditPaid ? sale.dueDate ?? '' : paymentMode === 'Credit' ? creditDueDate : '',
+        reason: invoiceEditReason.trim(),
+        lines: cart.map(row => ({
+          productId: row.product.id, quantity: row.qty, saleUnit: row.saleUnit,
+          paise: Math.round(row.unitPrice * 100), free: row.isFree === true
+        }))
       };
-      const shippingMetadata = { shippingPostOfficeType: '', shippingPostOfficeDeliveryStatus: '', shippingPostOfficeCircle: '', shippingPostOfficeRegion: '', shippingPostOfficeDivision: '' };
-      const currentPaymentMode = paymentMode;
-      const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
-      const currentExhibition = exhibition;
-      await runTransaction(firestore, async tx => {
-        billingStep = 'reading the original invoice document';
-        const freshSaleSnapshot = await tx.get(saleRef);
-        if (!freshSaleSnapshot.exists()) throw new Error('Invoice no longer exists. Refresh Sales Register.');
-        billingStep = 'validating the original invoice version';
-        const current = freshSaleSnapshot.data();
-        if (String(current.invoiceNo ?? '') !== String(sale.invoiceNo) || String(current.status ?? '') !== 'completed') throw new Error('Only the original completed invoice can be edited.');
-        if (Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId) throw new Error('This invoice has an existing credit note or return balance. Use the Returns / Credit Note workflow instead of editing it.');
-        const versionValue = (value: any) => value && typeof value.toMillis === 'function' ? value.toMillis() : value == null ? '' : String(value);
-        if (String(current.lastEditHistoryId ?? '') !== String(sale.lastEditHistoryId ?? '')
-          || versionValue(current.updatedAt ?? current.createdAt ?? null) !== versionValue(sale.updatedAt ?? sale.createdAt ?? null)) {
-          throw new Error('This invoice was changed by another user after you opened it. Cancel and reopen the invoice before editing.');
-        }
-        if (Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId || current.lastSalesReturnId) throw new Error('This invoice has a return or credit-note adjustment. Use the formal adjustment workflow instead.');
-        const freshPaidAmount = Number(current.paidAmount ?? 0);
-        const freshPaidStatus = ['paid', 'partial', 'partially_paid'].includes(String(current.paymentStatus ?? '').toLowerCase());
-        const freshPaid = freshPaidAmount > 0 ? freshPaidAmount : ((freshPaidStatus || !['credit', 'cod'].includes(String(current.paymentMode ?? '').toLowerCase())) ? Number(current.total ?? 0) : 0);
-        if (freshPaid !== paid || (freshPaid > 0 && (lineChanged || Math.abs(newTotal - Number(current.total ?? 0)) > 0.009))) throw new Error('Payment state changed or this paid invoice cannot accept financial edits. Reopen it and use the formal adjustment workflow.');
-
-        const protectedAdjustmentRefs = [...returnRefs, ...creditNoteRefs];
-        const protectedAdjustmentSnapshots = [];
-        for (const ref of protectedAdjustmentRefs) {
-          billingStep = 'checking linked sales returns and credit notes';
-          protectedAdjustmentSnapshots.push(await tx.get(ref));
-        }
-        const movementSnapshotsInTransaction = [];
-        for (const ref of movementRefs) {
-          billingStep = 'reading original inventory movement records';
-          movementSnapshotsInTransaction.push(await tx.get(ref));
-        }
-        const inventorySnapshots = [];
-        for (const id of batchIds) {
-          billingStep = 'reading inventory batch ' + id;
-          inventorySnapshots.push(await tx.get(inventoryRefs.get(id)!));
-        }
-        const posSnapshots = [];
-        for (const id of batchIds) {
-          billingStep = 'reading POS stock batch ' + id;
-          posSnapshots.push(await tx.get(posRefs.get(id)!));
-        }
-        if (protectedAdjustmentSnapshots.some(snapshot => snapshot.exists())) {
-          throw new Error('This invoice already has a sales return or credit note. Use the Returns / Credit Note workflow; editing the original bill is blocked to protect GST and stock history.');
-        }
-        billingStep = 'reading linked customer record';
-        const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
-        if (customerRef && !customerSnapshot?.exists()) throw new Error('The selected Customer Master record no longer exists. Refresh the customer list and try again.');
-        if (!originalCustomerId && customerSnapshot?.exists() && String(customerSnapshot.data().status ?? 'active') !== 'active') {
-          throw new Error('Only active Customer Master records can be linked to an unpaid invoice.');
-        }
-        const originalSaleChannel = String(current.channel ?? 'store');
-        const needsDispatchRead = originalSaleChannel === 'online' || currentChannel === 'online';
-        billingStep = needsDispatchRead
-          ? 'reading linked dispatch order (original channel: ' + originalSaleChannel + ', edited channel: ' + currentChannel + ', document: dispatchOrders/' + String(sale.id) + ')'
-          : 'skipping dispatch read for non-online invoice';
-        const dispatchSnapshot = needsDispatchRead ? await tx.get(dispatchRef) : null;
-
-        const batchData = new Map<string, Record<string, any>>();
-        const posData = new Map<string, Record<string, any>>();
-        for (let i = 0; i < batchIds.length; i += 1) {
-          if (inventorySnapshots[i].exists()) batchData.set(batchIds[i], inventorySnapshots[i].data() as Record<string, any>);
-          if (posSnapshots[i].exists()) posData.set(batchIds[i], posSnapshots[i].data() as Record<string, any>);
-        }
-
-        const oldAllocations = new Map<string, Map<string, number>>();
-        const expectedOld = new Map<string, number>();
-        if (stockChanged) {
-          billingStep = 'verifying original FEFO stock movement history';
-          for (const snapshot of movementSnapshotsInTransaction) {
-            if (!snapshot.exists()) throw new Error('An original stock movement is missing. Stock changes are blocked until inventory history is reconciled.');
-            const movement = snapshot.data();
-            const productId = String(movement.productId ?? '');
-            const batchId = String(movement.batchId ?? '');
-            const quantity = Number(movement.quantity ?? 0);
-            if (!productId || !batchId || !(quantity > 0)) throw new Error('An original stock movement is incomplete. Stock changes are blocked.');
-            const productAllocations = oldAllocations.get(productId) ?? new Map<string, number>();
-            const previous = Number(productAllocations.get(batchId) ?? 0);
-            const isInvoiceEditAdjustment = movement.type === 'physical_count_adjustment' && movement.sourceType === 'pos_invoice_edit';
-            const isStockIn = (isInvoiceEditAdjustment && movement.stockDirection === 'in') || movement.type === 'sales_edit_in';
-            const next = previous + (isStockIn ? -quantity : quantity);
-            if (next < -0.0000001) throw new Error('Original stock movement history has an invalid reversal. Contact inventory management.');
-            productAllocations.set(batchId, Math.max(0, next));
-            oldAllocations.set(productId, productAllocations);
-          }
-
-          for (const item of originalItems) {
-            const productId = String(item.productId ?? '');
-            if (!productId) throw new Error('An original invoice line has no product ID. Stock changes are blocked.');
-            const quantity = Number(item.quantity ?? 0);
-            const factor = item.saleUnit === 'piece' ? 1 / Math.max(1, Number(item.piecesPerPack ?? 1)) : 1;
-            const stockQuantity = Number(item.stockQuantity ?? quantity * factor);
-            expectedOld.set(productId, Number(expectedOld.get(productId) ?? 0) + stockQuantity);
-          }
-          for (const [productId, expected] of expectedOld) {
-            const allocated = [...(oldAllocations.get(productId)?.values() ?? [])].reduce((sum, value) => sum + value, 0);
-            if (Math.abs(allocated - expected) > 0.0000001) throw new Error('Stock movement history does not match the original invoice for ' + productId + '. Correct inventory history before changing products or quantities.');
-          }
-        }
-
-        const desiredByProduct = new Map<string, number>();
-        for (const row of currentCart) desiredByProduct.set(row.product.id, Number(desiredByProduct.get(row.product.id) ?? 0) + row.qty * (row.saleUnit === 'piece' ? 1 / Math.max(1, row.product.piecesPerPack) : 1));
-
-        const batchDeltas = new Map<string, { productId: string; delta: number; productName: string; sku: string }>();
-        const addBatchDelta = (batchId: string, productId: string, delta: number, productName: string, sku: string) => {
-          const previous = batchDeltas.get(batchId);
-          batchDeltas.set(batchId, { productId, delta: Number(previous?.delta ?? 0) + delta, productName, sku });
-        };
-
-        if (stockChanged) {
-          const allProductIds = new Set<string>([...expectedOld.keys(), ...desiredByProduct.keys()]);
-          for (const productId of allProductIds) {
-            const oldByBatch = oldAllocations.get(productId) ?? new Map<string, number>();
-            const oldTotal = [...oldByBatch.values()].reduce((sum, value) => sum + value, 0);
-            const desired = Number(desiredByProduct.get(productId) ?? 0);
-            const product = currentCart.find(row => row.product.id === productId)?.product
-              ?? products.find(item => item.id === productId);
-            const productName = product?.name ?? originalItems.find(item => String(item.productId) === productId)?.productName ?? productId;
-            const sku = product?.sku ?? originalItems.find(item => String(item.productId) === productId)?.sku ?? '';
-
-            if (desired < oldTotal - 0.0000001) {
-              let restore = oldTotal - desired;
-              const originalBatchIds = [...oldByBatch.keys()].sort((a, b) => {
-                const aData = batchData.get(a) ?? {};
-                const bData = batchData.get(b) ?? {};
-                return String(bData.expiryDate ?? '9999-12-31').localeCompare(String(aData.expiryDate ?? '9999-12-31'))
-                  || String(bData.receivedDate ?? '').localeCompare(String(aData.receivedDate ?? ''));
-              });
-              for (const batchId of originalBatchIds) {
-                if (restore <= 0.0000001) break;
-                const availableToRestore = Number(oldByBatch.get(batchId) ?? 0);
-                const take = Math.min(availableToRestore, restore);
-                if (take <= 0) continue;
-                if (!batchData.has(batchId) || !posData.has(batchId)) throw new Error('Original batch ' + batchId + ' is missing from inventory or POS stock. Cannot safely restore it.');
-                const originalBatch = batchData.get(batchId)!;
-                const originalPosBatch = posData.get(batchId)!;
-                const originalExpiry = String(originalBatch.expiryDate ?? '');
-                const originalStatus = String(originalBatch.status ?? 'active');
-                const originalPosStatus = String(originalPosBatch.status ?? originalStatus);
-                if (!['active', 'depleted'].includes(originalStatus) || !['active', 'depleted'].includes(originalPosStatus) || (originalExpiry && originalExpiry < today)) {
-                  throw new Error('Original batch ' + String(originalBatch.batchNo ?? batchId) + ' is expired, quarantined or unavailable. Its quantity cannot be returned to saleable stock; use the inventory adjustment workflow.');
-                }
-                addBatchDelta(batchId, productId, take, productName, sku);
-                restore -= take;
-              }
-              if (restore > 0.0000001) throw new Error('Unable to map the full stock reduction to its original batches.');
-            } else if (desired > oldTotal + 0.0000001) {
-              let needed = desired - oldTotal;
-              const candidates = (candidateIdsByProduct.get(productId) ?? []).map(id => ({
-                id, inventory: batchData.get(id), pos: posData.get(id)
-              })).filter(candidate => candidate.inventory && candidate.pos)
-                .sort((a, b) => String(a.inventory!.expiryDate ?? '9999-12-31').localeCompare(String(b.inventory!.expiryDate ?? '9999-12-31'))
-                  || String(a.inventory!.receivedDate ?? '').localeCompare(String(b.inventory!.receivedDate ?? '')));
-              for (const candidate of candidates) {
-                if (needed <= 0.0000001) break;
-                const inventory = candidate.inventory!;
-                const pos = candidate.pos!;
-                const expiry = String(inventory.expiryDate ?? '');
-                const currentQty = Number(inventory.remainingQty ?? 0);
-                if (String(inventory.productId ?? '') !== productId || String(pos.productId ?? '') !== productId) continue;
-                if (Math.abs(currentQty - Number(pos.remainingQty ?? 0)) > 0.0000001) throw new Error('Inventory and POS stock disagree for batch ' + candidate.id + '. Reconcile the batch before editing this invoice.');
-                if (currentQty <= 0 || String(inventory.status ?? 'active') !== 'active' || String(pos.status ?? inventory.status ?? 'active') !== 'active' || (expiry && expiry < today)) continue;
-                const take = Math.min(currentQty, needed);
-                if (take > 0) {
-                  addBatchDelta(candidate.id, productId, -take, productName, sku);
-                  needed -= take;
-                }
-              }
-              if (needed > 0.0000001) throw new Error(productName + ': insufficient saleable stock for the revised invoice. Available stock was rechecked.');
-            }
-          }
-        }
-
-        const placeOfSupplyCode = placeCode;
-        const intraState = placeOfSupplyCode === '29';
-        const revisedLines = currentCart.map(row => {
-          const gross = Math.round(row.qty * row.unitPrice * 100) / 100;
-          const rate = Math.max(0, Number(row.product.gstRate) || 0);
-          const taxable = Math.round((rate > 0 ? gross / (1 + rate / 100) : gross) * 100) / 100;
-          const tax = Math.round((gross - taxable) * 100) / 100;
-          const cgst = rate > 0 && intraState ? Math.round(tax / 2 * 100) / 100 : 0;
-          const sgst = rate > 0 && intraState ? Math.round((tax - cgst) * 100) / 100 : 0;
-          const igst = rate > 0 && !intraState ? tax : 0;
-          const stockQuantity = row.qty * (row.saleUnit === 'piece' ? 1 / Math.max(1, row.product.piecesPerPack) : 1);
-          return {
-            productId: row.product.id, sku: row.product.sku, productName: row.product.name, category: row.product.category, subcategory: row.product.subcategory, hsn: row.product.hsn,
-            unit: row.saleUnit === 'piece' ? 'piece' : row.product.unit, quantity: row.qty,
-            stockQuantity: Math.round(stockQuantity * 100000000) / 100000000,
-            saleUnit: row.saleUnit, piecesPerPack: row.saleUnit === 'piece' ? row.product.piecesPerPack : null,
-            masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
-            isFree: row.isFree === true, lineType: row.isFree === true ? 'free_item' : 'sale',
-            lineTotal: gross, gstRate: rate,
-            gstSnapshot: {
-              calculation: 'inclusive', placeOfSupplyStateCode: placeOfSupplyCode,
-              taxType: rate <= 0 ? 'none' : intraState ? 'cgst_sgst' : 'igst',
-              taxableValue: taxable, cgst, sgst, igst, totalTax: tax, grossValue: gross
-            }
-          };
-        });
-        const gst = revisedLines.reduce((summary, item) => {
-          const snapshot = item.gstSnapshot;
-          summary.taxableValue += Number(snapshot.taxableValue ?? 0);
-          summary.cgst += Number(snapshot.cgst ?? 0);
-          summary.sgst += Number(snapshot.sgst ?? 0);
-          summary.igst += Number(snapshot.igst ?? 0);
-          summary.totalTax += Number(snapshot.totalTax ?? 0);
-          return summary;
-        }, { taxableValue: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0 });
-        const revisedTotal = paid > 0 ? oldTotal : newTotal;
-        const revisedItems = paid > 0 ? current.items : revisedLines;
-        const gstSnapshot = paid > 0 ? (current.gstSnapshot ?? null) : {
-          version: 1, calculation: 'inclusive', sellerStateCode: '29',
-          placeOfSupplyStateCode: placeOfSupplyCode,
-          taxType: gst.igst > 0 ? 'igst' : gst.cgst > 0 || gst.sgst > 0 ? 'cgst_sgst' : 'none',
-          ...gst, grossValue: revisedTotal, capturedAt: serverTimestamp()
-        };
-        const customerAddressValue = currentChannel === 'online'
-          ? [currentShipping.shippingAddress, currentShipping.shippingCity, currentShipping.shippingState, currentShipping.shippingPincode].filter(Boolean).join(', ')
-          : currentChannel === 'exhibition' && currentExhibition
-            ? [currentExhibition.venue, currentExhibition.city, currentExhibition.state, currentExhibition.pincode].filter(Boolean).join(', ')
-            : currentAddress;
-        const after = {
-          channel: currentChannel, transactionChannel: currentChannel,
-          customerName: currentName, customerMobile: currentMobile,
-          customerAlternateMobile: currentAlternateMobile,
-          customerAddress: customerAddressValue,
-          customerState: currentState, customerStateCode: currentStateCode,
-          customerGstin: currentGstin,
-          customerType: currentChannel === 'b2b' ? 'b2b' : currentChannel === 'online' ? 'online' : String(customerSnapshot?.data()?.type ?? current.customerType ?? 'retail'),
-          customerId: targetCustomerId || null,
-          items: revisedItems, subtotal: revisedTotal, total: revisedTotal, gstSnapshot,
-          paymentMode: paid > 0 ? current.paymentMode : currentPaymentMode,
-          dueDate: paid > 0 ? (current.dueDate ?? '') : currentDueDate,
-          ...(currentChannel === 'online' ? currentShipping : {
-            shippingAddress: '', shippingCity: '', shippingState: '',
-            shippingPincode: '', shippingPostOffice: ''
-          }),
-          ...shippingMetadata,
-          exhibitionId: currentChannel === 'exhibition' && currentExhibition ? (currentExhibition.id ?? '') : '',
-          exhibitionName: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.name : '',
-          exhibitionVenue: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.venue : '',
-          exhibitionCity: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.city : '',
-          exhibitionState: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.state : '',
-          exhibitionPincode: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.pincode : '',
-          exhibitionStartDate: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.startDate : '',
-          exhibitionEndDate: currentChannel === 'exhibition' && currentExhibition ? currentExhibition.endDate : ''
-        };
-
-        const stockMovementIds: string[] = [];
-        for (const [batchId, change] of batchDeltas) {
-          if (Math.abs(change.delta) <= 0.0000001) continue;
-          const inventory = batchData.get(batchId);
-          const pos = posData.get(batchId);
-          if (!inventory || !pos) throw new Error('Batch ' + batchId + ' is missing from inventory or POS stock.');
-          const currentQty = Number(inventory.remainingQty ?? 0);
-          if (Math.abs(currentQty - Number(pos.remainingQty ?? 0)) > 0.0000001) throw new Error('Inventory and POS stock disagree for batch ' + batchId + '.');
-          const roundedNextQty = Math.round((currentQty + change.delta) * 100000000) / 100000000;
-          if (roundedNextQty < -0.0000001) throw new Error('The stock balance for batch ' + batchId + ' would become negative.');
-          const nextQty = Math.max(0, roundedNextQty);
-          const actualDelta = Math.round((nextQty - currentQty) * 100000000) / 100000000;
-          if (Math.abs(actualDelta) <= 0.0000001) continue;
-          const expiry = String(inventory.expiryDate ?? '');
-          const expired = Boolean(expiry && expiry < today);
-          const status = expired ? 'expired' : nextQty <= 0 ? 'depleted' : 'active';
-          const movementRef = doc(collection(firestore!, 'inventoryMovements'));
-          const movementType = 'physical_count_adjustment';
-          stockMovementIds.push(movementRef.id);
-          tx.set(movementRef, {
-            type: movementType, channel: currentChannel, batchId,
-            productId: change.productId, productName: change.productName, sku: change.sku,
-            batchNo: String(inventory.batchNo ?? ''),
-            quantity: Math.abs(actualDelta), stockDirection: actualDelta > 0 ? 'in' : 'out',
-            movementDate: today,
-            referenceNo: String(current.invoiceNo), sourceType: 'pos_invoice_edit',
-            sourceId: String(sale.id), sourceDocumentNo: String(current.invoiceNo),
-            editHistoryId: auditRef.id,
-            note: 'Invoice correction: ' + invoiceEditReason.trim(),
-            createdAt: serverTimestamp(), createdBy: uid
-          });
-          tx.update(inventoryRefs.get(batchId)!, {
-            remainingQty: nextQty, status, lastMovementId: movementRef.id,
-            lastSaleId: String(sale.id), updatedAt: serverTimestamp(), updatedBy: uid
-          });
-          tx.update(posRefs.get(batchId)!, {
-            remainingQty: nextQty, status, lastMovementId: movementRef.id,
-            lastSaleId: String(sale.id), updatedAt: serverTimestamp()
-          });
-        }
-
-        let dispatchUpdate: Record<string, any> | null = null;
-        let dispatchHistoryRef: DocumentReference | null = null;
-        let dispatchAudit: Record<string, any> | null = null;
-        if (dispatchSnapshot?.exists()) {
-          const dispatch = dispatchSnapshot.data();
-          const dispatchStatus = String(dispatch.status ?? 'pending');
-          const oldChannel = String(current.channel ?? 'store');
-          if (oldChannel === 'online' && currentChannel !== 'online') {
-            if (!['pending', 'packed', 'cancelled'].includes(dispatchStatus) || String(dispatch.trackingNumber ?? '').trim()) {
-              throw new Error('This online order has entered fulfilment or has a tracking number. Cancel or resolve the shipment in Fulfilment before changing its sales channel.');
-            }
-            if (dispatchStatus !== 'cancelled') {
-              dispatchUpdate = { status: 'cancelled', updatedAt: serverTimestamp(), updatedBy: uid, lastInvoiceEditHistoryId: auditRef.id };
-              dispatchHistoryRef = doc(collection(firestore!, 'dispatchOrders', String(sale.id), 'statusHistory'));
-              dispatchAudit = {
-                dispatchOrderId: String(sale.id),
-                before: { status: dispatchStatus, recipientName: dispatch.recipientName ?? '', recipientMobile: dispatch.recipientMobile ?? '', addressLine: dispatch.addressLine ?? '', city: dispatch.city ?? '', state: dispatch.state ?? '', pincode: dispatch.pincode ?? '', postOffice: dispatch.postOffice ?? '', codAmount: dispatch.codAmount ?? 0 },
-                after: { ...dispatchUpdate, status: 'cancelled' }
-              };
-            }
-          } else if (oldChannel === 'online' && currentChannel === 'online' && dispatchStatus !== 'cancelled') {
-            const dispatchAddressChanged =
-              String(dispatch.recipientName ?? '') !== currentName
-              || String(dispatch.recipientMobile ?? '') !== currentMobile
-              || String(dispatch.addressLine ?? '') !== currentShipping.shippingAddress
-              || String(dispatch.city ?? '') !== currentShipping.shippingCity
-              || String(dispatch.state ?? '') !== currentShipping.shippingState
-              || String(dispatch.pincode ?? '') !== currentShipping.shippingPincode
-              || String(dispatch.postOffice ?? '') !== currentShipping.shippingPostOffice
-              || String(dispatch.postOfficeType ?? '') !== String(shippingMetadata.shippingPostOfficeType ?? '')
-              || String(dispatch.postOfficeDeliveryStatus ?? '') !== String(shippingMetadata.shippingPostOfficeDeliveryStatus ?? '')
-              || String(dispatch.postOfficeCircle ?? '') !== String(shippingMetadata.shippingPostOfficeCircle ?? '')
-              || String(dispatch.postOfficeRegion ?? '') !== String(shippingMetadata.shippingPostOfficeRegion ?? '')
-              || String(dispatch.postOfficeDivision ?? '') !== String(shippingMetadata.shippingPostOfficeDivision ?? '');
-            const targetCodAmount = paid > 0 ? Number(dispatch.codAmount ?? 0) : currentPaymentMode.toLowerCase() === 'cod' ? revisedTotal : 0;
-            const codAmountChanged = Math.abs(Number(dispatch.codAmount ?? 0) - targetCodAmount) > 0.009;
-            const financialChange = Math.abs(Number(current.total ?? 0) - revisedTotal) > 0.009
-              || currentPaymentMode !== String(current.paymentMode ?? '');
-            if (['dispatched', 'in_transit', 'delivered', 'returned'].includes(dispatchStatus)
-              && (dispatchAddressChanged || codAmountChanged || financialChange)) {
-              throw new Error('This order has already progressed through dispatch. Recipient, delivery address and COD amount cannot be changed here; resolve the shipment with the courier/dispatch team first.');
-            }
-            if (dispatchAddressChanged || codAmountChanged) {
-              dispatchUpdate = {
-                recipientName: currentName, recipientMobile: currentMobile,
-                addressLine: currentShipping.shippingAddress, city: currentShipping.shippingCity,
-                state: currentShipping.shippingState, pincode: currentShipping.shippingPincode,
-                postOffice: currentShipping.shippingPostOffice,
-                postOfficeType: shippingMetadata.shippingPostOfficeType,
-                postOfficeDeliveryStatus: shippingMetadata.shippingPostOfficeDeliveryStatus,
-                postOfficeCircle: shippingMetadata.shippingPostOfficeCircle,
-                postOfficeRegion: shippingMetadata.shippingPostOfficeRegion,
-                postOfficeDivision: shippingMetadata.shippingPostOfficeDivision,
-                codAmount: targetCodAmount,
-                updatedAt: serverTimestamp(), updatedBy: uid,
-                lastInvoiceEditHistoryId: auditRef.id
-              };
-              dispatchAudit = {
-                dispatchOrderId: String(sale.id),
-                before: {
-                  status: dispatchStatus, recipientName: dispatch.recipientName ?? '',
-                  recipientMobile: dispatch.recipientMobile ?? '', addressLine: dispatch.addressLine ?? '',
-                  city: dispatch.city ?? '', state: dispatch.state ?? '', pincode: dispatch.pincode ?? '',
-                  postOffice: dispatch.postOffice ?? '', codAmount: dispatch.codAmount ?? 0
-                },
-                after: {
-                  status: dispatchStatus, recipientName: currentName, recipientMobile: currentMobile,
-                  addressLine: currentShipping.shippingAddress, city: currentShipping.shippingCity,
-                  state: currentShipping.shippingState, pincode: currentShipping.shippingPincode,
-                  postOffice: currentShipping.shippingPostOffice, codAmount: targetCodAmount
-                }
-              };
-            }
-          }
-        }
-
-        const before = {
-          invoiceNo: current.invoiceNo, createdBy: current.createdBy ?? '',
-          sourceLeadId: current.sourceLeadId ?? '', acquisitionSource: current.acquisitionSource ?? '',
-          lastEditHistoryId: Object.prototype.hasOwnProperty.call(current, 'lastEditHistoryId') ? current.lastEditHistoryId : '',
-          updatedAt: Object.prototype.hasOwnProperty.call(current, 'updatedAt') ? current.updatedAt : (current.createdAt ?? null),
-          channel: current.channel ?? 'store',
-          customerId: current.customerId ?? null, customerName: current.customerName ?? '',
-          customerMobile: current.customerMobile ?? '', customerAlternateMobile: current.customerAlternateMobile ?? '',
-          customerAddress: current.customerAddress ?? '', customerState: current.customerState ?? '',
-          customerStateCode: current.customerStateCode ?? '', customerGstin: current.customerGstin ?? '',
-          shippingAddress: current.shippingAddress ?? '', shippingCity: current.shippingCity ?? '',
-          shippingState: current.shippingState ?? '', shippingPincode: current.shippingPincode ?? '',
-          shippingPostOffice: current.shippingPostOffice ?? '',
-          shippingPostOfficeType: current.shippingPostOfficeType ?? '',
-          shippingPostOfficeDeliveryStatus: current.shippingPostOfficeDeliveryStatus ?? '',
-          shippingPostOfficeCircle: current.shippingPostOfficeCircle ?? '',
-          shippingPostOfficeRegion: current.shippingPostOfficeRegion ?? '',
-          shippingPostOfficeDivision: current.shippingPostOfficeDivision ?? '',
-          paymentMode: current.paymentMode ?? '', paidAmount: current.paidAmount ?? 0,
-          dueDate: current.dueDate ?? '', items: current.items ?? [],
-          subtotal: current.subtotal ?? 0, total: current.total ?? 0,
-          gstSnapshot: current.gstSnapshot ?? null
-        };
-        const afterAudit = { ...after, lastEditHistoryId: auditRef.id };
-        tx.set(auditRef, {
-          saleId: String(sale.id), invoiceNo: String(current.invoiceNo),
-          reason: invoiceEditReason.trim(), before, after: afterAudit,
-          stockMovementIds, dispatchChange: dispatchAudit,
-          createdAt: serverTimestamp(), createdBy: uid
-        });
-        tx.update(saleRef, {
-          ...after,
-          ...(paid > 0 ? {} : {
-            ...(Object.prototype.hasOwnProperty.call(current, 'paidAmount') ? { paidAmount: 0 } : {}),
-            balanceDue: revisedTotal, netBalanceDue: revisedTotal, paymentStatus: 'unpaid'
-          }),
-          lastEditHistoryId: auditRef.id,
-          updatedAt: serverTimestamp(), updatedBy: uid
-        });
-        if (dispatchUpdate) tx.update(dispatchRef, dispatchUpdate);
-        if (dispatchHistoryRef) tx.set(dispatchHistoryRef, {
-          eventType: 'status', status: 'cancelled',
-          previousStatus: String(dispatchSnapshot?.data()?.status ?? 'pending'),
-          message: 'Cancelled because the invoice sales channel was corrected away from Online.',
-          actorUid: uid, actorName: auth?.currentUser?.displayName || auth?.currentUser?.email || 'Management',
-          createdAt: serverTimestamp(), invoiceNo: String(current.invoiceNo)
-        });
-
-        if (customerRef && customerSnapshot?.exists()) {
-          const savedCustomer = customerSnapshot.data();
-          const customerPatch: Record<string, unknown> = {
-            name: currentName, mobile: currentMobile,
-            mobileNormalized: normalizedMobile || String(savedCustomer.mobileNormalized ?? ''),
-            alternateMobile: currentAlternateMobile,
-            gstin: currentGstin,
-            updatedAt: serverTimestamp(), updatedBy: uid
-          };
-          if (currentChannel === 'online') {
-            customerPatch.shippingAddress = currentShipping.shippingAddress;
-            customerPatch.city = currentShipping.shippingCity;
-            customerPatch.state = currentShipping.shippingState;
-            customerPatch.stateCode = currentStateCode;
-            customerPatch.pincode = currentShipping.shippingPincode;
-            customerPatch.postOffice = currentShipping.shippingPostOffice;
-          } else {
-            customerPatch.billingAddress = currentAddress;
-            if (currentCustomerState) customerPatch.state = currentCustomerState;
-            if (currentCustomerStateCode) customerPatch.stateCode = currentCustomerStateCode;
-          }
-          if (!originalCustomerId) {
-            if (String(savedCustomer.lastInvoiceNo ?? '') !== String(current.invoiceNo)) {
-              customerPatch.totalOrders = Number(savedCustomer.totalOrders ?? 0) + 1;
-            }
-            if (!savedCustomer.lastInvoiceNo) {
-              customerPatch.lastPurchaseAt = current.createdAt ?? serverTimestamp();
-              customerPatch.lastInvoiceNo = current.invoiceNo;
-              customerPatch.lastPurchaseChannel = currentChannel;
-            } else if (String(savedCustomer.lastInvoiceNo) === String(current.invoiceNo)) {
-              customerPatch.lastPurchaseChannel = currentChannel;
-            }
-          } else if (String(savedCustomer.lastInvoiceNo ?? '') === String(current.invoiceNo)) {
-            customerPatch.lastPurchaseChannel = currentChannel;
-          }
-          tx.update(customerRef, customerPatch);
-        }
-      });
-
-      notice = 'Invoice ' + sale.invoiceNo + ' corrected. Original invoice identity and payment evidence were preserved; stock movements were reconciled where required.';
-      editingExistingInvoice = false;
-      invoiceEditSale = null;
-      invoiceEditExhibition = null;
-      cart = [];
+      const key = correctionKey(correctionUid,sale.id);
+      sessionStorage.setItem(key,correctionVersion);
+      const response = await httpsCallable(functions, 'correctInvoice')(payload);
+      const receipt = response.data as {saved:boolean; saleId:string; receiptId:string};
+      if (!receipt?.saved || receipt.saleId !== sale.id || !receipt.receiptId) throw Error('Save not confirmed. Retry unchanged.');
+      sessionStorage.removeItem(key);
       checkoutOpen = false;
       onInvoiceEditSaved();
-    } catch (saveError) {
-      const errorMessage = saveError instanceof Error ? saveError.message : 'Unknown Firestore error.';
-      const errorCode = saveError && typeof saveError === 'object' && 'code' in saveError
-        ? String((saveError as { code?: unknown }).code ?? '')
-        : '';
-      const diagnostic = errorCode ? ' [' + errorCode + ']' : '';
-      invoiceEditError = 'Invoice correction failed while ' + billingStep + ': ' + errorMessage + diagnostic;
-      console.error('[WELLWITH OS] Invoice correction failed', {
-        step: billingStep,
-        code: errorCode || 'unknown',
-        message: errorMessage,
-        saleId: String(sale.id),
-        invoiceNo: String(sale.invoiceNo ?? '')
-      });
+    } catch (e) {
+      const code = (e as {code?: string})?.code;
+      try {
+        const key = correctionKey(correctionUid,sale.id);
+        if (sessionStorage.getItem(key) === correctionVersion &&
+            await correctionCommitted(correctionUid,sale.id,sale.invoiceNo,correctionVersion)) {
+          sessionStorage.removeItem(key);
+          checkoutOpen = false;
+          invoiceEditError = 'A correction was saved for this version. Reopen Sales Register to verify the saved details.';
+          return;
+        }
+      } catch { /* Retain the version for recovery on reopen. */ }
+      invoiceEditError = ['functions/unavailable', 'functions/deadline-exceeded', 'functions/internal'].includes(code ?? '')
+        ? 'Save not confirmed. Retry without changing any fields, or reopen Sales Register to check the invoice.'
+        : e instanceof Error ? e.message : 'Save not confirmed. Retry unchanged.';
     } finally {
       invoiceEditSaving = false;
     }
@@ -1363,7 +782,7 @@
   function isExhibitionOverstockBilling() { return channel === 'exhibition' && selectedSaleDate >= today && selectedSaleDate <= exhibitionOverstockEndDate && !editingExistingInvoice; }
 
   function canAddProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
-    if ((editingExistingInvoice && invoiceEditPaid) || (saleUnit === 'piece' ? Number(product.piecePrice) <= 0 : priceFor(product) <= 0)) return false;
+    if (financialLock || (editingExistingInvoice && (!stockCorrectionEnabled || saleUnit === 'piece')) || (saleUnit === 'piece' ? Number(product.piecePrice) <= 0 : priceFor(product) <= 0)) return false;
     const existing = cart.find(row => row.product.id === product.id);
     if (existing && existing.saleUnit !== saleUnit) return false;
     if (isExhibitionOverstockBilling()) return true;
@@ -1610,34 +1029,6 @@ authorized = true;
     error = '';
   }
 
-  function chooseInvoiceEditCustomer(customer: Customer) {
-    if (invoiceEditPaid || invoiceEditSale?.customerId) return;
-    chooseCustomer(customer);
-    invoiceEditCustomerAddress = customer.billingAddress ?? '';
-    invoiceEditCustomerState = customer.state ?? '';
-    invoiceEditCustomerStateCode = customer.stateCode ?? '';
-    invoiceEditCustomerGstin = customer.gstin ?? '';
-    invoiceEditError = '';
-  }
-
-  function clearInvoiceEditCustomer() {
-    if (invoiceEditSale?.customerId || invoiceEditPaid) return;
-    selectedCustomerId = '';
-    customerSearch = '';
-    customerName = '';
-    customerMobile = '';
-    customerAlternateMobile = '';
-    invoiceEditCustomerAddress = '';
-    invoiceEditCustomerState = '';
-    invoiceEditCustomerStateCode = '';
-    invoiceEditCustomerGstin = '';
-    shippingAddress = '';
-    shippingCity = '';
-    shippingState = '';
-    shippingPincode = '';
-    shippingPostOffice = '';
-  }
-
   function chooseCrmLead(lead: CrmLeadOption) {
     walkInSale = false;
     selectedCrmLeadId = lead.id;
@@ -1842,6 +1233,7 @@ authorized = true;
   }
 
   function addProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
+    if (financialLock || (editingExistingInvoice && (!stockCorrectionEnabled || saleUnit === 'piece'))) return;
     const editPaid = editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0;
     if (editPaid) { invoiceEditError = 'Product and quantity changes are locked on invoices with recorded payment.'; return; }
     error = ''; notice = '';
@@ -2088,6 +1480,7 @@ authorized = true;
   }
 
   async function completeSaleInternal() {
+    if (invoiceEdit || editingExistingInvoice || invoiceEditSaving) return;
     if(heldPending()){error='Confirm the saved held-bill request first.';return;}
 
     let billingStep = 'validating bill';
@@ -2657,7 +2050,13 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 <div class="pos-home-module">
 {#if pendingHeld}<div class="pos-message error" role="status">Held bill awaiting confirmation. <button type="button" onclick={submitHeld} disabled={holdingBill||saving||loading||!authorized||connectivityState!=='online'}>{holdingBill?'Checking…':'Retry same held bill'}</button>{#if error}<p>{error}</p>{/if}</div>{/if}
 {#if heldRecoveryBlocked}<div class="pos-message error" role="alert">Saved held-bill recovery marker unavailable. Check with the team before recreating or billing this cart.</div>{/if}
-<div class="pos-page" inert={!!pendingHeld||heldRecoveryBlocked}>
+{#if invoiceEdit}
+  <div class="pos-message" role="status">
+    {invoiceEditError || 'Opening invoice ' + invoiceEdit.invoiceNo + '…'}
+    <button type="button" onclick={onInvoiceEditSaved}>Back to Sales Register</button>
+  </div>
+{/if}
+<div class="pos-page" hidden={!!invoiceEdit} inert={!!invoiceEdit || !!pendingHeld||heldRecoveryBlocked}>
   <div class="pos-heading-row">
     <div class="pos-title"><span class="pos-title-icon" aria-hidden="true">▣</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick billing'}</small></h1></div></div>
     <div class="pos-heading-meta"><span class="catalogue-status">{loading ? 'Loading…' : `${products.length} ${products.length===1?'product':'products'}`}</span>
@@ -2677,11 +2076,11 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 {#if isExhibitionOverstockBilling()}<div class="pos-message warning"><strong>Exhibition temporary stock override active through {exhibitionOverstockEndDate}.</strong> All products can be billed beyond available stock. Only available physical stock will be deducted; any balance is recorded as pending fulfilment on the invoice.</div>{/if}
 
 {#if editingExistingInvoice && invoiceEditSale}
-<div class="pos-message success invoice-edit-mode-banner"><strong>Editing {invoiceEditSale.invoiceNo}</strong> · This is the original POS bill. Product, quantity and price changes will reconcile stock against the original FEFO batches. Invoice number and payment evidence are never replaced.</div>
+<div class="pos-message success invoice-edit-mode-banner"><strong>Editing Invoice {invoiceEditSale.invoiceNo}</strong> <button type="button" disabled={invoiceEditSaving} onclick={cancelExistingInvoiceEdit}>Cancel editing</button> · {financialLock || 'Stock changes use the original batches.'} {#if !stockCorrectionEnabled && !financialLock}Product and quantity changes require Returns reconciliation.{/if} Invoice number and payment evidence are never replaced.</div>
 {/if}
 <div class="pos-channel-bar panel">
   <div class="channel-field"><span class="compact-channel-label">Channel</span>
-    <div class="channel-switch" role="group" aria-label="Sales channel">
+    <div class="channel-switch" inert={editingExistingInvoice} role="group" aria-label="Sales channel">
       <button type="button" class:active={channel === 'store'} onclick={() => changeChannel('store')}>▣ <span>Store</span></button>
       <button type="button" class:active={channel === 'online'} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
       <button type="button" class:active={channel === 'b2b'} onclick={() => changeChannel('b2b')}>▣ <span>B2B</span></button>
@@ -2707,9 +2106,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           <small>Preserved permanently during this correction</small>
         </div>
         <div class="invoice-preview-pair">
-          <span>Next number in selected channel</span>
-          <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
-          <small>{invoicePreviewError || 'Preview only · this correction will not reserve or consume this number'}</small>
+          <span>Original sale date</span>
+          <strong>{selectedSaleDate || 'Unavailable'}</strong>
+          <small>Locked with the issued invoice number</small>
         </div>
       </div>
     {/if}
@@ -2717,38 +2116,18 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   <section class="customer-card">
   <div class="customer-card-heading"><span>♙</span><div><strong>{editingExistingInvoice ? 'Invoice customer details' : 'Customer'}</strong>{#if editingExistingInvoice}<small>Original CRM attribution is preserved</small>{/if}</div></div>
   {#if editingExistingInvoice}
-    {#if !invoiceEditSale?.customerId && !invoiceEditPaid}
-      <label class="customer-search-label">Link an existing Customer Master record
-        <input bind:value={customerSearch} placeholder="Search name or mobile…" disabled={!!selectedCustomerId}/>
-      </label>
-      {#if selectedCustomer}
-        <div class="selected-customer">
-          <div><strong>{selectedCustomer.name}</strong><small>{selectedCustomer.mobile} · {selectedCustomer.type.toUpperCase()}{selectedCustomer.gstin ? ` · GSTIN ${selectedCustomer.gstin}` : ''}</small></div>
-          <button type="button" onclick={clearInvoiceEditCustomer}>Clear link</button>
-        </div>
-      {:else if customerSearch.trim()}
-        <div class="customer-search-results">
-          {#each matchingCustomers as customer (customer.id)}
-            <button type="button" class="customer-result" onclick={() => chooseInvoiceEditCustomer(customer)}>
-              <strong>{customer.name}</strong><small>{customer.mobile} · {customer.type.toUpperCase()}{customer.gstin ? ` · GSTIN ${customer.gstin}` : ''}</small>
-            </button>
-          {/each}
-          {#if matchingCustomers.length === 0}<p class="muted">No active customer matches. You can keep this invoice as a walk-in customer.</p>{/if}
-        </div>
-      {/if}
-    {/if}
     <div class="manual-customer invoice-edit-customer-grid">
-      <label>Customer name<input bind:value={customerName}/></label>
-      <label>Mobile<input bind:value={customerMobile} inputmode="tel"/></label>
-      <label>Alternate mobile<input bind:value={customerAlternateMobile} inputmode="tel"/></label>
+      <label>Customer name<input bind:value={customerName} maxlength="120"/></label>
+      <label>Mobile<input bind:value={customerMobile} inputmode="tel" disabled={!!invoiceEditSale?.customerId}/></label>
+      <label>Alternate mobile<input bind:value={customerAlternateMobile} inputmode="tel" disabled={!!invoiceEditSale?.customerId}/></label>
       {#if channel !== 'online'}
-        <label class="invoice-edit-address">Billing address<textarea bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
+        <label class="invoice-edit-address">Billing address<textarea readonly bind:value={invoiceEditCustomerAddress} rows="2"></textarea></label>
       {/if}
-      <label>State<input bind:value={invoiceEditCustomerState}/></label>
-      <label>State code<input bind:value={invoiceEditCustomerStateCode} maxlength="2" inputmode="numeric" disabled={invoiceEditPaid}/></label>
-      <label>GSTIN<input bind:value={invoiceEditCustomerGstin}/></label>
+      <label>State<input readonly bind:value={invoiceEditCustomerState}/></label>
+      <label>State code<input bind:value={invoiceEditCustomerStateCode} maxlength="2" inputmode="numeric" readonly/></label>
+      <label>GSTIN<input readonly bind:value={invoiceEditCustomerGstin}/></label>
     </div>
-    {#if invoiceEditSale?.customerId}<small class="muted">Linked Customer Master record is preserved. Its mutable contact/address fields will be updated; acquisition source and purchase count remain unchanged.</small>{/if}
+    {#if invoiceEditSale?.customerId}<small>Customer link and mobile are fixed. To change the name, use Edit Customer Details first, then enter the exact Customer Master name here.</small>{/if}
   {:else}
   {#if walkInSale}
     <div class="selected-customer walk-in-customer">
@@ -2810,7 +2189,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 {#if channel === 'online'}
   <section class="panel shipping-panel">
     <div class="shipping-heading"><div><h2>Online delivery details</h2><p>Enter the recipient's delivery address. These details will be saved with the sale and carried into Dispatch & Fulfilment.</p></div><span class="shipping-tag">Shipping address</span></div>
-    <div class="shipping-grid">
+    <div class="shipping-grid" inert={editingExistingInvoice}>
       <label class="shipping-wide">Full delivery address *
         <textarea rows="2" bind:value={shippingAddress} placeholder="House / flat, street, area, landmark"></textarea>
       </label>
@@ -2830,9 +2209,10 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 {/if}
 
 {#if channel === 'exhibition'}
-  <div class="pos-message success">Exhibition: <strong>{(invoiceEditExhibition ?? activeExhibition)?.name}</strong>{#if (invoiceEditExhibition ?? activeExhibition)?.venue} · {(invoiceEditExhibition ?? activeExhibition)?.venue}{/if}{#if (invoiceEditExhibition ?? activeExhibition)?.city} · {(invoiceEditExhibition ?? activeExhibition)?.city}{/if}{#if editingExistingInvoice} · Original event attribution preserved unless explicitly corrected{/if}</div>
+  <div class="pos-message success">Exhibition: <strong>{(invoiceEditExhibition ?? activeExhibition)?.name}</strong>{#if (invoiceEditExhibition ?? activeExhibition)?.venue} · {(invoiceEditExhibition ?? activeExhibition)?.venue}{/if}{#if (invoiceEditExhibition ?? activeExhibition)?.city} · {(invoiceEditExhibition ?? activeExhibition)?.city}{/if}{#if editingExistingInvoice} · Original event attribution preserved{/if}</div>
 {/if}
 
+{#if !editingExistingInvoice}
 <details class="panel mobile-held-bills-panel">
   <summary class="held-bills-heading"><strong>Held bills</strong><span>{heldBills.length} waiting <i aria-hidden="true">⌄</i></span></summary>
   {#if heldBills.length === 0}
@@ -2849,13 +2229,14 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     {/each}
   {/if}
 </details>
+{/if}
 
 <div class="pos-layout">
   <section class="panel product-panel">
     <div class="panel-title"><div><h2>Select products</h2><p>Search, scan or tap a product.</p></div></div>
     <div class="product-search-row">
       <input class="search-input" bind:value={queryText} onkeydown={handleProductSearchKeydown} placeholder="Search product or enter barcode…" autocomplete="off" inputmode="search" aria-label="Search products or enter barcode" />
-      <button type="button" class="camera-scan-button" onclick={startCameraBarcodeScanner} disabled={editingExistingInvoice && invoiceEditPaid} aria-label="Scan barcode using camera" title="Scan barcode using camera">▣ <span>Scan</span></button>
+      <button type="button" class="camera-scan-button" onclick={startCameraBarcodeScanner} disabled={!!financialLock} aria-label="Scan barcode using camera" title="Scan barcode using camera">▣ <span>Scan</span></button>
     </div>
     <div class="product-categories" role="group" aria-label="Filter product category">
       {#each productCategories as category}
@@ -2894,7 +2275,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <div class="pos-footnote">Prices and availability follow the selected channel and existing stock rules.</div>
   </section>
 
-  <section class="panel cart-panel">
+  <section class="panel cart-panel" class:correcting={editingExistingInvoice}>
     <div class="panel-title">
       <div><h2>{editingExistingInvoice ? 'Revised invoice' : 'Current bill'}</h2><p>{channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? 'Exhibition sale · ' + ((invoiceEditExhibition ?? activeExhibition)?.name ?? '') : 'Online / D2C sale'}</p></div>
       <span class="tag">{cartUnits} units</span>
@@ -2928,37 +2309,23 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             <div class="invoice-edit-line-fields">
               <label class="line-selling-price">Selling price (₹)
                 <input type="number" min="0" max="10000000" step="0.01" value={row.unitPrice}
-                  disabled={row.isFree === true || (editingExistingInvoice && invoiceEditPaid)}
+                  disabled={row.isFree === true || !!financialLock}
                   oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)}
                   aria-label={'Selling price for ' + row.product.name} />
               </label>
               {#if editingExistingInvoice}
-                <label>GST %
-                  <input type="number" min="0" max="100" step="0.01" value={row.product.gstRate}
-                    disabled={invoiceEditPaid}
-                    oninput={(e) => changeGstRate(row.product.id, e.currentTarget.value)}
-                    aria-label={'GST rate for ' + row.product.name} />
-                </label>
-                {#if row.product.piecesPerPack > 1}
-                  <label>Sale unit
-                    <select value={row.saleUnit} disabled={invoiceEditPaid}
-                      onchange={(e) => changeSaleUnit(row.product.id, e.currentTarget.value as 'pack' | 'piece')}>
-                      <option value="pack">{row.product.unit} / pack</option>
-                      <option value="piece">Individual piece</option>
-                    </select>
-                  </label>
-                {/if}
+                <small>GST {row.product.gstRate}% · {row.saleUnit}</small>
               {/if}
             </div>
             <div class="free-item-actions">
-              <button type="button" class:active={row.isFree === true} disabled={editingExistingInvoice && invoiceEditPaid}
+              <button type="button" class:active={row.isFree === true} disabled={!!financialLock}
                 onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : 'Free item'}</button>
             </div>
             <div class="qty-controls">
-              <button type="button" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button>
+              <button type="button" disabled={!!financialLock || (editingExistingInvoice && !stockCorrectionEnabled)} onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button>
               <span>{row.qty}</span>
-              <button type="button" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button>
-              <button type="button" class="remove-line" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, 0)}>Remove</button>
+              <button type="button" disabled={!!financialLock || (editingExistingInvoice && !stockCorrectionEnabled)} onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button>
+              <button type="button" class="remove-line" disabled={!!financialLock || (editingExistingInvoice && !stockCorrectionEnabled)} onclick={() => changeQty(row.product.id, 0)}>Remove</button>
             </div>
           </div>
           <strong>{money(row.qty * row.unitPrice)}</strong>
@@ -2979,14 +2346,14 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
             </div>
           {:else}
             <label class="cart-payment-select">Unpaid settlement method
-              <select bind:value={paymentMode}>
-                <option value="Credit">Credit</option>
-                <option value="COD">COD</option>
+              <select bind:value={paymentMode} disabled={!!financialLock}>
+                <option value="Credit" disabled={!invoiceEditSale?.customerId}>Credit</option>
+                <option value="COD" disabled={channel !== 'online' || !codCorrectionEnabled}>COD</option>
               </select>
             </label>
             {#if paymentMode === 'Credit'}
               <label class="cart-payment-select">Credit due date
-                <input type="date" bind:value={creditDueDate} />
+                <input type="date" bind:value={creditDueDate} disabled={!!financialLock} />
               </label>
             {/if}
             <div class="checkout-payment-status unpaid">
@@ -3043,6 +2410,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div class="cart-total"><span>Total</span><strong>{money(subtotal)}</strong></div>
     {/if}
     {#if editingExistingInvoice}
+      {#if invoiceEditError}<div role="alert">{invoiceEditError}</div>{/if}
       <label class="invoice-edit-reason">Reason for correction *
         <textarea bind:value={invoiceEditReason} rows="3" placeholder="Explain why this original invoice needs correction (minimum 8 characters)"></textarea>
       </label>
@@ -3079,7 +2447,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         <span>🛒 {cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span><strong>{money(subtotal)}</strong><span class="cart-chevron">⌃</span>
       </button>
     {:else}
-      <div class="mobile-cart-peek"><span>Editing {invoiceEditSale?.invoiceNo}</span><strong>{money(subtotal)}</strong></div>
+      <button type="button" class="mobile-cart-peek" onclick={() => document.querySelector('.cart-panel.correcting')?.scrollIntoView({block:'start'})}><span>Edit items · {cartUnits}</span><strong>{money(subtotal)}</strong></button>
     {/if}
     <button type="button" class="mobile-checkout-button" onclick={editingExistingInvoice ? openCheckout : () => mobileCartOpen = true}
       disabled={saving || invoiceEditSaving || loading || !authorized}>{editingExistingInvoice ? 'Review correction' : 'Checkout'}</button>
@@ -3266,7 +2634,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       {#if error}<div class="pos-message error checkout-error">{error}</div>{/if}
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error">{invoiceEditError}</div>{/if}
       {@render invoiceConsentPanel()}
-      <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock atomically. No payment gateway or automatic UPI verification is connected.'}</p>
+      <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, pending dispatch and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock atomically. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
         {#if connectivityState === 'offline' && !editingExistingInvoice}
           <button type="button" class="checkout-cancel" onclick={queueCurrentOrder} disabled={offlineQueueSaving || saving}>{offlineQueueSaving ? 'Saving to queue…' : 'Save to offline queue'}</button>

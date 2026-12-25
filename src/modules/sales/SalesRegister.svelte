@@ -68,6 +68,7 @@
     }catch{nameRecoveryBlocked=true;}
   }
   let showMobileFilters = $state(false);
+  import { canCorrectInvoice } from './invoiceCorrection';
   let canEditInvoices = $state(false);
   let canDeleteInvoices = $state(false);
   let invoiceRegisterRole = $state('');
@@ -682,7 +683,7 @@
     } finally { savingCustomerProfile = false; }
   }
   function closeDetails() { showDetails = false; selectedSale = null; }
-  function beginEditInvoice() { if (!selectedSale || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
+  function beginEditInvoice() { if (!selectedSale || !canCorrectInvoice(invoiceRegisterRole) || selectedSale.status !== "completed") return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
   function openPermanentDelete() { if (!selectedSale || !canDeleteInvoices) return; deleteReason = ''; deleteError = ''; showDeleteConfirm = true; }
   function closePermanentDelete() { if (deletingInvoice) return; showDeleteConfirm = false; deleteReason = ''; deleteError = ''; }
 
@@ -936,7 +937,7 @@
       <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button" onclick={closeDetails}>Close</button></div>
       <div class="sale-detail-summary"><div><span>Customer (invoice snapshot)</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Invoice status</span><strong class="sale-status">{selectedSale.status}</strong></div><div><span>Mobile</span><strong>{selectedSale.customerMobile || 'Not provided'}</strong></div><div><span>Sales channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Payment mode</span><strong>{selectedSale.paymentMode}</strong></div></div>
       {#if customerProfileNotice}<div class="sr-message success">{customerProfileNotice}</div>{/if}
-      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>View Bill ↗</button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked}>✎ Edit Customer Details</button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>
+      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>View Bill ↗</button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked}>✎ Edit Customer Details</button>{/if}{#if canCorrectInvoice(invoiceRegisterRole) && selectedSale.status === 'completed'}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
         <section class="terminal-detail" aria-label="Card terminal payment details">
           <div class="terminal-detail-head"><div><p class="eyebrow">CARD PAYMENT TRACE</p><h3>Terminal details</h3></div><span class="terminal-status">{selectedSale.paymentTerminal?.integrationStatus === 'manual_terminal_confirmation' ? 'Manual terminal confirmation' : selectedSale.paymentTerminal ? 'Recorded' : 'No terminal details'}</span></div>
