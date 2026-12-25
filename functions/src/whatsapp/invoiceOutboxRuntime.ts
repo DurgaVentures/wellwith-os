@@ -33,7 +33,7 @@ const no=(reason:string)=>({queued:false,reason} as const);
  * requests, sender, payment action, historical scan, or production writes in tests.
  * Called only by verified sale-created event or staff evidence for that exact sale.
  */
-export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Timestamp.now(),expected?:{waId:string;customerId:string;templateId:string;templateName:string;templateLanguage:string;preview?:boolean;reviewVersion?:string}){
+export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Timestamp.now(),expected?:{waId:string;customerId:string;templateId:string;templateName:string;templateLanguage:string;preview?:boolean;reviewVersion?:string},inspectOnly=false){
  if(!id(saleId))return no('sale');
  const manualReview=!!expected&&(expected.preview===true||/^[a-f0-9]{64}$/.test(expected.reviewVersion??''));
  return db.runTransaction(async tx=>{
@@ -56,12 +56,13 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
    !sale.invoiceIssuedAt.isEqual(sale.createdAt)||sale.invoiceIssuedAt.toMillis()>now.toMillis()?'issue-timestamp':
    sale.invoiceIssuedAt.toMillis()<gate.enabledAt.toMillis()||now.toMillis()-sale.invoiceIssuedAt.toMillis()>day?'outside-delivery-window':
    !saleSnap.updateTime?'sale-version':'';
-  if(reviewReason)return no(manualReview?reviewReason:'sale-review');
+  if(reviewReason)return no(manualReview||inspectOnly?reviewReason:'sale-review');
   // Automatic delivery still requires an untouched fully fulfilled original. A
   // staff-selected, paid, completed original may include subsequent operational
   // updates or pending fulfilment, but must be reviewed at its exact current
   // version, retain its issued tax snapshot, and pass all other gates below.
-  if(!manualReview&&(sale.stockFulfilmentStatus==='shortage_pending'||!saleSnap.createTime?.isEqual(saleSnap.updateTime!)))return no('sale-review');
+  if(!manualReview&&sale.stockFulfilmentStatus==='shortage_pending')return no(inspectOnly?'stock-pending':'sale-review');
+  if(!manualReview&&!saleSnap.createTime?.isEqual(saleSnap.updateTime!))return no(inspectOnly?'sale-updated':'sale-review');
   // Seller as at issue must be knowable: refuse if current config changed after the issue.
   if(!settings.updateTime||settings.updateTime.toMillis()>sale.invoiceIssuedAt.toMillis()||!numbered(sale,seller))return no('issue-review');
   if(!settled(sale)||!await onlineAccepted(db,tx,saleId,sale))return no('settlement-review');
@@ -85,11 +86,42 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
      stockPending:sale.stockFulfilmentStatus==='shortage_pending'} as const;
    if(expected?.reviewVersion!==reviewVersion)return no('review-stale');
   }
+  if(inspectOnly)return no('eligible-not-queued');
   tx.create(lock,{saleId,kind:'original',createdAt:FieldValue.serverTimestamp()});
   tx.create(existing.ref,{kind:'original',state:'ready_for_delivery',saleId,invoiceNo:sale.invoiceNo,saleVersion:saleSnap.updateTime,modelDigest,
     sellerSnapshot,sellerVersion:settings.updateTime,...(manualReview?{manualReviewed:true}:{}),permissionVersion:permission.permissionVersion,permissionRevision:permission.revision,
     customerId:permission.customerId,deliveryConfigVersion:gate.version,templateId:gate.templateId,templateName:gate.templateName,
     templateLanguage:gate.templateLanguage,templateBody:gate.templateBody,createdAt:FieldValue.serverTimestamp()});
   return {queued:true,reason:'staged'} as const;
- });
+ },inspectOnly?{readOnly:true}:undefined);
+}
+
+/** Owner-only, bounded exact numbered invoice diagnostic. Only return a
+ * small delivery-state summary, never a phone number, customer data, credentials,
+ * provider IDs or PDF. No queue, payment, billing or provider side effects. */
+export async function inspectPosInvoiceDelivery(db:Firestore,uid:string,input:unknown,now=Timestamp.now()){
+ if(!id(uid)||!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).join(',')!=='invoiceNo')throw Error('Invalid invoice diagnostic request.');
+ const value=(input as {invoiceNo?:unknown}).invoiceNo;
+ if(typeof value!=='string'||value.length>100||!value.trim()||!/^[A-Za-z0-9_\/-]+$/.test(value.trim()))throw Error('Invalid invoice diagnostic request.');
+ const invoiceNo=value.trim();
+ const found=await db.runTransaction(async tx=>{
+  const p=(await tx.get(db.doc('users/'+uid))).data();
+  if(p?.status!=='active'||!['owner','super_admin'].includes(p.role))throw Error('Invoice diagnostic access denied.');
+  const matches=await tx.get(db.collection('sales').where('invoiceNo','==',invoiceNo).limit(2));
+  if(matches.size!==1)return {result:{state:'not_available',reason:matches.empty?'invoice-not-found':'duplicate-invoice-number'}};
+  const sale=matches.docs[0];
+  if(!['store','exhibition'].includes(sale.data().channel))return {result:{state:'not_available',reason:'unsupported-channel'}};
+  const record=(await tx.get(db.doc('whatsappInvoiceOutbox/'+sale.id))).data();
+  if(record){
+   const states=['ready_for_delivery','claimed','sending','sent','delivered','read','held','rejected','uncertain','failed'];
+   const reasons=['line','template','pdf','upload','permission'];
+   if(record.kind!=='original'||record.saleId!==sale.id||record.invoiceNo!==invoiceNo||!states.includes(record.state))return {result:{state:'not_available',reason:'job-review'}};
+   return {result:{state:String(record.state),reason:reasons.includes(record.holdReason)?String(record.holdReason):null}};
+  }
+  return {saleId:sale.id};
+ },{readOnly:true});
+ if(found.result)return found.result;
+ if(!found.saleId)return {state:'not_available',reason:'invoice-not-found'};
+ const decision=await enqueueOriginalInvoice(db,found.saleId,now,undefined,true);
+ return {state:'not_queued',reason:decision.reason};
 }
