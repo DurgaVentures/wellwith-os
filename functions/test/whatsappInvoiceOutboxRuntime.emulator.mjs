@@ -17,11 +17,11 @@ test('disabled by default; first invoice after actual permission and repeat invo
  await recordInPersonInvoicePermission(db,'cashier',{saleId:'first',requestId:randomUUID(),priorRevision:0,attested:true});
  const [a,b]=await Promise.all([enqueueOriginalInvoice(db,'first'),enqueueOriginalInvoice(db,'first')]);assert.equal([a,b].filter(x=>x.queued).length,1);
  const x=(await outbox.doc('first').get()).data();assert.equal(x.state,'ready_for_delivery');assert.equal(x.templateName,'invoice_pdf');assert.ok(!JSON.stringify(x).includes(n));
- await sale('second',2);assert.equal((await enqueueOriginalInvoice(db,'second')).queued,true);
+ await sale('second',2,{stockFulfilmentStatus:'shortage_pending'});const second=await db.doc('sales/second').get();assert.equal((await enqueueOriginalInvoice(db,'second')).queued,true);assert.equal((await enqueueOriginalInvoice(db,'second')).reason,'already-recorded');const after=await db.doc('sales/second').get();assert.equal(after.data().stockFulfilmentStatus,'shortage_pending');assert.ok(after.updateTime.isEqual(second.updateTime));
  await sale('duplicate',2);assert.equal((await enqueueOriginalInvoice(db,'duplicate')).reason,'duplicate-invoice-number');
- await sale('unpaid',3,{paymentStatus:'unpaid'});assert.equal((await enqueueOriginalInvoice(db,'unpaid')).reason,'settlement-review');
+ await sale('unpaid',3,{stockFulfilmentStatus:'shortage_pending',paymentStatus:'unpaid'});assert.equal((await enqueueOriginalInvoice(db,'unpaid')).reason,'settlement-review');
  await db.doc('whatsappInvoiceStops/'+createHash('sha256').update(phone+':'+waId).digest('hex')).set({kind:'withdrawal'});
- await sale('after-stop',4);assert.equal((await enqueueOriginalInvoice(db,'after-stop')).reason,'stop');
+ await sale('after-stop',4,{stockFulfilmentStatus:'shortage_pending'});assert.equal((await enqueueOriginalInvoice(db,'after-stop')).reason,'stop');
  assert.equal((await outbox.get()).size,2);assert.equal((await db.collection('whatsappInvoiceOriginals').get()).size,2);
  assert.equal((await db.collection('customerStoreOrders').get()).size,0);
 });
