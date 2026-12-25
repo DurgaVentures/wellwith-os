@@ -240,5 +240,8 @@ its own: return/RTO backend #379 and both client paths remain held and require a
 coordinated maintenance window, explicit review of legacy cached clients,
 current native tests, and separately approved security release. Existing report
 and stock workflows must not be interrupted outside that window. This is only
-an alternative review artifact, not an approved release. Full combined
-regression is pending; prior tests affirm the ordinary review draft only.
+an alternative review artifact, not an approved release. Full combined isolated regression passed on 25 December 2026 at 10:04 IST:
+254/254 tests, 38 suites, zero failures or skipped tests (170 seconds). The
+exact generated and readable artifact hashes were verified, as was the
+generator check. This evidence covers isolated security rules only, not
+backend/client rollout approval. The ordinary review remains separate.
