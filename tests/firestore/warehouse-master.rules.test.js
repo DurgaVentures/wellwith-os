@@ -25,10 +25,12 @@ const master={locations:{
 }};
 
 describe('Warehouse master settings security',()=>{
-  it('allows Owner to create and update the warehouse master',async()=>{
+  it('denies the formerly valid direct Owner warehouse writes after callable migration',async()=>{
     const db=testEnv.authenticatedContext('owner_test').firestore();
-    await assertSucceeds(setDoc(doc(db,'businessSettings','warehouseLocations'),{...master,updatedBy:'owner_test'}));
-    await assertSucceeds(setDoc(doc(db,'businessSettings','warehouseLocations'),{locations:{...master.locations,store:{...master.locations.store,status:'inactive'}},updatedBy:'owner_test'},{merge:true}));
+    await assertFails(setDoc(doc(db,'businessSettings','warehouseLocations'),{...master,updatedBy:'owner_test'}));
+    await testEnv.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),'businessSettings','warehouseLocations'),master));
+    await assertSucceeds(getDoc(doc(db,'businessSettings','warehouseLocations')));
+    await assertFails(setDoc(doc(db,'businessSettings','warehouseLocations'),{locations:{...master.locations,store:{...master.locations.store,status:'inactive'}},updatedBy:'owner_test'},{merge:true}));
   });
   it('allows active staff to read warehouse locations',async()=>{
     await testEnv.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),'businessSettings','warehouseLocations'),master));
