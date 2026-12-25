@@ -38,6 +38,9 @@ jobs:
       - name: Validate GitHub Actions workflow YAML
         run: node scripts/validate-workflows.mjs
 
+      - name: Test PWA release cache and offline shell
+        run: node --experimental-strip-types --test tests/pwa-shell-update.test.mjs
+
       - name: Test inventory movement quantity validation
         run: npm run test:inventory
 
