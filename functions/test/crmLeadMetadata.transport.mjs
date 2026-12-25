@@ -36,7 +36,7 @@ try{
  await target.set(original);await unrelated.set(original);
  const d={requestId:randomUUID(),leadId:'test-lead',expectedVersion:ver(original.updatedAt),patch:{notes:'Synthetic edit',address:'Synthetic address',pincode:'654321',email:'synthetic@example.test',postOffice:'Synthetic PO',interest:'Synthetic interest',city:'Synthetic city',state:'Synthetic state'}};
  deny(await call(d),'UNAUTHENTICATED');
- for(const t of [cashier,inactive,other])deny(await call(d,t),'PERMISSION_DENIED');
+ for(const t of [inactive,other])deny(await call(d,t),'PERMISSION_DENIED');
  for(const field of ['name','mobile','alternateMobile','customerId','stage','source','priority','assignedToUid','estimatedValue','campaignId','followUpDate','convertedInvoiceNos','updatedBy'])deny(await call({...d,patch:{[field]:'forbidden'}},manager),'INVALID_ARGUMENT');
  for(const patch of [{pincode:'123'},{email:'not-email'},{notes:1},{notes:' untrimmed '},{__proto__:null},{}])deny(await call({...d,patch},manager),'INVALID_ARGUMENT');
  deny(await call({...d,expectedVersion:'2:123001'},manager),'FAILED_PRECONDITION');
@@ -61,5 +61,10 @@ try{
  const success=await call(second,marketing);assert.ok(success.ok,JSON.stringify(success.body));
  assert.equal((await target.get()).data().notes,'Management edit');
  assert.equal((await db.collection('crmLeadMetadataRequests').get()).size,2);
+ const cashierPatch={...d,leadId:'unrelated',requestId:randomUUID(),patch:{notes:'Cashier operational note'}};
+ const c=await call(cashierPatch,cashier);assert.ok(c.ok,JSON.stringify(c.body));
+ const changedOther=(await unrelated.get()).data();assert.equal(changedOther.notes,'Cashier operational note');
+ assert.equal(changedOther.assignedToUid,original.assignedToUid);assert.equal(changedOther.latestInvoiceNo,original.latestInvoiceNo);
+ deny(await call({...cashierPatch,requestId:randomUUID(),patch:{assignedToUid:'synthetic-cashier'}},cashier),'INVALID_ARGUMENT');
  console.log((localHandler?'PASS local handler':'PASS registered HTTP')+' CRM lead metadata: authenticated scope, exact version and retry, revocation and reassignment, protected field preservation');
 }finally{await db.terminate();}
