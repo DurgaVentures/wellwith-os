@@ -47,9 +47,9 @@ beforeEach(async () => {
 });
 
 describe('Staff leave request security', () => {
-  it('allows an active employee to submit a request linked to their own employee profile', async () => {
+  it('denies formerly valid direct self-service leave submission after callable migration', async () => {
     const db = testEnv.authenticatedContext(staffUid).firestore();
-    await assertSucceeds(setDoc(doc(db, 'hrRecords', 'leave_01'), requestData()));
+    await assertFails(setDoc(doc(db, 'hrRecords', 'leave_01'), requestData()));
   });
 
   it('rejects a request submitted for another employee', async () => {
@@ -68,14 +68,14 @@ describe('Staff leave request security', () => {
     assert.equal(own.docs.some(d => d.id === 'leave_other'), false);
   });
 
-  it('allows HR to approve a pending request with an audit note', async () => {
+  it('denies formerly valid direct HR decision after callable migration', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), 'hrRecords', 'leave_approve'), {
         ...requestData(), createdAt: new Date()
       });
     });
     const db = testEnv.authenticatedContext(hrUid).firestore();
-    await assertSucceeds(updateDoc(doc(db, 'hrRecords', 'leave_approve'), {
+    await assertFails(updateDoc(doc(db, 'hrRecords', 'leave_approve'), {
       status: 'approved', decisionNote: 'Approved by HR after review.',
       decidedBy: hrUid, decidedAt: serverTimestamp(), updatedAt: serverTimestamp()
     }));

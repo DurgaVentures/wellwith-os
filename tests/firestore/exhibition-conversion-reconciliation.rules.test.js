@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, setDoc, updateDoc, getDoc } from 'firebase/firestore';
 
 const projectId = 'wellwith-os-rules-test';
 const rulesPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../firestore.rules');
@@ -56,6 +56,14 @@ describe('Exhibition stock reconciliation before closure', () => {
       });
     });
   }
+
+  it('denies direct exhibition creation and daily-target writes while preserving event reads', async () => {
+    await seedActiveEvent();
+    const db=testEnv.authenticatedContext('manager_1').firestore();
+    await assertSucceeds(getDoc(doc(db,'exhibitionEvents','event_close_test')));
+    await assertFails(setDoc(doc(db,'exhibitionEvents','event_new'),{eventName:'Synthetic event',venue:'Synthetic venue',city:'Mysore',startDate:'2026-12-16',endDate:'2026-12-20',status:'active',createdBy:'manager_1',updatedBy:'manager_1'}));
+    await assertFails(updateDoc(doc(db,'exhibitionEvents','event_close_test'),{dailySalesTarget:1000,updatedBy:'manager_1'}));
+  });
 
   it('allows management to close an exhibition only with a completed stock-return reconciliation', async () => {
     await seedActiveEvent();

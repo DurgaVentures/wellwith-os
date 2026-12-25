@@ -72,3 +72,157 @@ After verified production rollouts for HR GPS (#328/#375), Supplier Master (#318
 Proposed retirement removes direct create/update of store GPS settings and suppliers, direct receipt/payment creates, and the corresponding legacy sales and purchase invoice payment-update validators (including reusing existing receipt IDs). Existing reads, POS/sales creation, invoice edit, sales-return credit, purchase-invoice creation and metadata edits, supplier debit-note update, stock/dispatch and other rules are unchanged. Shared purchase invoice creates remain because Purchases/Purchase Orders still use direct writes. No writes are newly allowed. No deletes or data changes. Older clients must reload the deployed callable UI.
 
 Generated artifact reduces from 125,992 to 121,646 bytes, saving 4,346 bytes of generated source; compiled executable size is separate. Full rule and focused invoice-edit tests and non-releasing syntax validation are required before requesting explicit owner approval for production rule retirement. Do not deploy this draft or weaken rules to accommodate a stale client.
+
+## Draft: consolidated callable-only purchasing, product, admin and scoped operational retirement
+
+Review-only, no production release. Verified live application at e86afce9 (#419)
+and previous callable deployments for Purchase Orders, Purchases, Purchase
+Returns, Product Master, Warehouse Master, Super Admin, inventory counts,
+manual journals and CRM daily targets. The source audit scanned 84 client files,
+of which 15 contain mutation candidates. Literal collection references and the
+remaining transaction call sites were reviewed: purchasing records, inventory
+counts, manual journals, CRM daily targets, users/audit logs and warehouse
+locations have no remaining ordinary client write path in the verified UI.
+The audit is lexical and does not establish absence of an old installed client,
+alternate deployment or dynamically selected collection.
+
+This draft narrows only the retired collection writes while preserving reads:
+purchase orders, receipt/progress records, purchase invoices and metadata audit,
+purchase returns and supplier debit notes; products; category create/update
+(not the current explicit unused-category delete); staff profiles and admin
+audit logs; inventory count sessions; manual journal entries; CRM daily targets;
+and the warehouseLocations business settings document. Other business settings,
+stock projections, POS, sales returns, legacy HR and CRM mutations and all
+existing reads are retained. The existing paired sales/RTO return rules draft
+is not included because the paired client cutover is not yet verified. No
+data is deleted, no rule is broadened and no production release is authorized.
+
+Generated artifact 121,646 → 104,959 bytes (16,687 bytes smaller) for this
+candidate. Generated size is not the Firebase compiled executable size.
+Before merge/release, verify all callable and client deployments again, rerun
+the full and focused rules suites and reviewed rule dry run, coordinate client
+refresh and obtain the owner's approval for the manual rules workflow.
+
+The same draft also retires verified callable-backed self-service company
+holiday, leave request and attendance correction request writes, and staff
+shift/lunch punches and lunch correction records. Current HR client readers and
+their existing read scopes are retained. The still-direct employee and
+attendance records (including their manual correction audit from HR Payroll)
+are deliberately unchanged. The initial HR regression run denied five
+formerly allowed actions; only those now-retired holiday/leave expectations
+were updated, with new focused tests for own staff read isolation, denial of
+direct punches and HR decisions, and preserved legacy HR attendance creation.
+The complete local emulator suite passed 200/200 after these amendments.
+The expanded generated draft is 96,574 bytes, 25,072 bytes smaller than the
+currently live 121,646-byte artifact. This remains an unmerged, unreleased
+candidate, not a measured compiled-size reduction.
+
+The overnight review candidate also retires direct CRM internal notes,
+manual communication logging, call activity and data-correction history, and
+dispatch communication-log appends. Their existing assigned/leadership read
+scopes remain unchanged, as do assignment history, lead conversion, POS,
+dispatch status and stock workflows. The formerly valid direct call/activity
+batch is now rejected; the test continues to verify the actual POS conversion
+batch and all original denial cases.
+
+After the verified #420 backend and #421 Settings UI cutover, a narrowly scoped
+exclusion of the `businessSettings/invoice` document from the previous
+Owner/Super Admin direct-write rule leaves its reads and all unrelated
+business settings unchanged. The deployed versioned settings callable and
+GST-specific callable are the only current client writers after the source
+audit. The expanded draft, including new focused CRM/dispatch and settings
+coverage, passed the complete local emulator suite (206/206) and the generated
+artifact check. The held generated artifact is now 94,566 bytes, compared to
+121,646 bytes in the last verified production release. **Still review-only:
+do not release or merge without the owner's separately approved rules workflow
+and validation against the latest deployed UI.**
+
+Following verified #422 backend creation and #423 hosting/Pages cutover,
+the direct `posHeldBills` create rule is retired in this draft. The exact
+deployed PosHome source calls `saveHeldPosBill`; the existing read/query
+and resume/discard delete rights are preserved. No direct update has been
+introduced. Eleven focused cases cover all active roles, inactive and
+anonymous staff. The complete local emulator suite passed 217/217 and the
+generated artifact check passed. Generated size: 94,298 bytes (27,348
+bytes below the last verified production artifact of 121,646 bytes).
+This is an unreleased review candidate, not a measured compiled size.
+
+After #424 backend and #425 UI both deployed, the final direct category
+delete permission is removed. Category reads remain unchanged. The verified
+Expense UI #404 and Cashier #401 no longer create expenses or daily expense
+sequence records directly; those mutations now belong to their deployed typed
+callables. Only direct expense creation and sequence allocation are retired;
+the existing legacy expense edit, review/history and delete permissions remain
+unchanged. The verified Cashier UI also creates new drawers exclusively through
+its own-opening callable. Direct shift creation and closed-to-open control
+activation are retired, preserving existing shift reads, finance baseline
+updates, closure and review paths. No direct close or review permission is
+removed in this stage. The full emulator regression passed **225/225**, including
+eight new cases for expense creation and cashier opening; generated artifact
+check passed. Generated rule artifact is **90,309 bytes**, 31,337 bytes smaller
+than the verified live source artifact of 121,646 bytes (25.76% prospective).
+Review-only, no rules release or merge.
+
+Verified existing exhibition setup and daily target callables permit removal
+of direct exhibition document creation and the dailySalesTarget field from
+the direct update allowlist. Existing event status/closing reconciliation
+rules and reads are preserved. The existing post-sale call/activity
+callable also replaces direct updates to an already-created crmFollowUp
+map; initial delivery-linked follow-up creation from dispatch, and
+Exhibition POS-created follow-ups and assigned-staff reads remain intact.
+The formerly valid direct assigned telecaller completion test now denies;
+existing dispatch-delivery and exhibition close regression tests pass.
+Full emulator regression **226/226** and generated artifact check passed.
+Generated review artifact **89,557 bytes** (32,089 bytes smaller than live
+121,646 bytes, 26.38% prospective source reduction). No release or merge.
+
+The verified announcement client uses manageAnnouncements for publish,
+edit and acknowledgement. Retire only those three direct write permissions;
+preserve the existing HR/owner delete permission pending the separate
+non-destructive archive review. Existing published-only staff reads and
+management reads remain unchanged. The verified Inventory client creates
+warehouse transfer records exclusively through manageInventoryTransactions;
+its generation of a document ID is not a Firestore write. Retire direct
+warehouseTransfers create and its unused local validation helper; other
+stock movement and projection rules, including legacy manual operations,
+are untouched. The full emulator regression passed **235/235**, including
+new exact read/denial cases and unchanged legacy announcement deletion.
+Generated artifact **86,655 bytes**, 34,991 bytes below the last verified
+production artifact of 121,646 bytes (28.76% prospective source reduction).
+The draft is held solely for owner review; no production release.
+
+After the verified Books backend #428 and UI #429 deployments, the standalone
+handover baseline initialization now uses initializeCashHandoverBaseline.
+Repository-wide caller audit found the existing Books review transaction also
+updates the closed drawer pointer, so that permission cannot be removed
+wholesale. The closed-to-closed direct pointer update is limited to an atomic
+pending_review-to-reviewed transition of the referenced shift by the same
+authorized reviewing user. Standalone baseline initialization and pointer
+overwrite are denied; the existing close and atomic finance review paths pass.
+Targeted 3/3 and full isolated 236/236 emulator tests passed; generated artifact
+check passed. The new review-only artifact is 87,016 bytes (361 bytes larger
+than the prior review draft for the narrower authorization, still 34,630 bytes
+or 28.47% below the verified live 121,646-byte artifact). This is source size,
+not compiled size. No production rules merge or release has occurred.
+
+After CRM default assignment backend #430 and client #431 were verified live,
+a repository-wide caller audit found no remaining browser writes to
+businessSettings/crmAssignment. Historical CRM import, dispatch and POS
+continue to read it. Remove only that singleton's direct owner/root and
+manager write paths and unused validation; preserve all staff reads and other
+ordinary business settings. Both targeted cases and the full 238/238 isolated
+emulator regression passed; generated artifact check passed. The resulting
+review-only generated source is 86,461 bytes, 35,185 bytes (28.92%) below the
+verified live artifact of 121,646 bytes. No production rules merge or release.
+
+After verified manual stock issue backend #436 and client #437 deployments,
+repository-wide audit found issueManualStock is the only manual_issue writer;
+the inventory UI calls it and only uses the type for display. Retire direct
+manual_issue movement creation and its matching inventory ledger and POS stock
+projection update branches, preserving all other movement kinds, physical
+count adjustment and existing reads. Targeted 3/3 tests cover standalone and
+paired writes, attempted reuse of a prior movement, and permitted unrelated
+physical count/movement writes. The full isolated regression passed 241/241,
+with generated artifact check successful. Review-only generated source is
+86,449 bytes, 35,197 bytes (28.93%) below verified live source 121,646 bytes.
+This is source size, not compiled size. No production rules merge or release.
