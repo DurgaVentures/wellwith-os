@@ -769,6 +769,8 @@ service cloud.firestore {
       }
       allow read: if isInventoryAccountsLeadership();
       allow create: if isAllActiveStaff()
+        && request.resource.data.get('sourceType', '') != 'pos_invoice_edit'
+        && !(request.resource.data.type in ['sales_edit_in','sales_edit_out'])
         && ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
           || request.resource.data.type == 'sales_out'
           || (isAccounts() && request.resource.data.type == 'customer_return_quarantine')
@@ -1072,27 +1074,38 @@ service cloud.firestore {
 
         return request.resource.data.get('lastEditHistoryId', '') != resource.data.get('lastEditHistoryId', '')
           && hasAnyRole(['cashier', 'manager', 'owner', 'super_admin'])
-          && validInvoiceEditWithAudit();
+          && transferFieldsOnly() && validInvoiceEditWithAudit() && validTransferSequence();
       }
 
-      function validInvoiceEditAllowedKeys(paid, isTransfer) {
-        let paidMetadataKeys = [
-          'channel','transactionChannel','customerName','customerMobile','customerAlternateMobile',
-          'customerAddress','customerState','customerGstin','customerType',
-          'shippingAddress','shippingCity','shippingState','shippingPincode','shippingPostOffice',
-          'shippingPostOfficeType','shippingPostOfficeDeliveryStatus','shippingPostOfficeCircle','shippingPostOfficeRegion','shippingPostOfficeDivision',
-          'exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionState',
-          'exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
-          'lastEditHistoryId','updatedAt','updatedBy'
-        ];
-        let allowedEditKeys = paid == 0 ? paidMetadataKeys.concat([
-          'customerStateCode','items','subtotal','total','gstSnapshot','balanceDue','netBalanceDue',
-          'paymentStatus','customerId','paymentMode','dueDate'
-        ]) : paidMetadataKeys;
-        let transferSequenceKeys = ['invoiceNo','invoiceSequenceId','invoiceSequenceNumber'];
-        let changed = getChangedKeys();
-        return changed.hasOnly(allowedEditKeys)
-          || (isTransfer && changed.hasOnly(allowedEditKeys.concat(transferSequenceKeys)));
+      // Corrections are server-only. Preserve only the existing atomic Store -> Exhibition transfer.
+      function validTransferSequence() {
+        let next = request.resource.data;
+        let seq = getAfter(/databases/$(database)/documents/invoiceSequences/$(next.invoiceSequenceId)).data;
+        let settings = /databases/$(database)/documents/businessSettings/invoice;
+        let prefix = exists(settings) ? get(settings).data.get('exhibitionInvoicePrefix', 'EX-') : 'EX-';
+        let n = next.invoiceSequenceNumber;
+        let zeroes = n < 10 ? '00000' : n < 100 ? '0000' : n < 1000 ? '000' : n < 10000 ? '00' : n < 100000 ? '0' : '';
+        return validInvoiceSequence()
+          && seq.lastSaleId == saleId && seq.lastNumber == n && seq.lastInvoiceNo == next.invoiceNo
+          && next.invoiceNo == prefix + seq.financialYear + '/' + zeroes + string(n);
+      }
+
+      function transferFieldsOnly() {
+        return resource.data.status == 'completed' && resource.data.channel == 'store'
+          && resource.data.get('lastCreditNoteId','') == ''
+          && resource.data.get('lastSalesReturnId','') == ''
+          && resource.data.get('creditNoteAmount',0) == 0
+          && resource.data.get('taxLocked',false) == false
+          && resource.data.get('gstFiled',false) == false
+          && resource.data.get('locked',false) == false
+          && !exists(/databases/$(database)/documents/whatsappInvoiceOutbox/$(saleId))
+          && request.resource.data.channel == 'exhibition'
+          && request.resource.data.invoiceNo != resource.data.invoiceNo
+          && getChangedKeys().hasOnly([
+            'channel','transactionChannel','exhibitionId','exhibitionName','exhibitionVenue','exhibitionCity',
+            'exhibitionState','exhibitionPincode','exhibitionStartDate','exhibitionEndDate',
+            'invoiceNo','invoiceSequenceId','invoiceSequenceNumber','lastEditHistoryId','updatedAt','updatedBy'
+          ]);
       }
 
       function validInvoiceEditAudit(historyId, history) {
@@ -1146,7 +1159,9 @@ service cloud.firestore {
               && exists(/databases/$(database)/documents/customers/$(request.resource.data.customerId))
             )
           )
-          && validInvoiceEditAllowedKeys(paid, history.get('transferType', '') == 'store_to_exhibition')
+          && history.get('transferType', '') == 'store_to_exhibition'
+          && history.stockMovementIds.size() == 0
+          && !exists(/databases/$(database)/documents/salesEditHistory/$(historyId))
           && (
             (paid == 0
               && request.resource.data.total is number
@@ -1186,7 +1201,7 @@ service cloud.firestore {
           ? paid - revisedTotal : 0;
 
         let changed = getChangedKeys();
-        return changed
+        return legacyReturnAllowed(resource.data) && changed
           .hasOnly([
             'creditNoteAmount',
             'balanceDue',
@@ -1357,7 +1372,11 @@ service cloud.firestore {
     match /salesEditHistory/{historyId} {
       allow read: if isFinanceLeadership();
       allow create: if hasAnyRole(['cashier', 'manager', 'owner', 'super_admin'])
+        && request.resource.data.transferType == 'store_to_exhibition'
         && request.resource.data.saleId is string
+        && get(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.channel == 'store'
+        && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.channel == 'exhibition'
+        && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.lastEditHistoryId == historyId
         && request.resource.data.invoiceNo is string
         && request.resource.data.reason is string
         && request.resource.data.reason.size() >= 8
@@ -1387,6 +1406,13 @@ service cloud.firestore {
     // CUSTOMER CREDIT NOTES
     // ==========================================
 
+    function legacyReturnAllowed(s) {
+      return s.get('adjustedStock',false) == false
+        && s.get('stockShortageLines',[]).size() == 0
+        && s.get('stockDeficitId','') == ''
+        && s.get('stockFulfilmentStatus','') != 'shortage_pending';
+    }
+
     match /customerCreditNotes/{creditNoteId} {
     
 
@@ -1397,6 +1423,7 @@ service cloud.firestore {
       allow create: if (isManagementTeam()
           || (isAccounts() && request.resource.data.restockStatus == 'quarantined'))
         && request.resource.data.saleId is string
+        && legacyReturnAllowed(get(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data)
         && request.resource.data.saleReturnId is string
         && request.resource.data.batchId is string
         && request.resource.data.quantity is number
@@ -1433,6 +1460,7 @@ service cloud.firestore {
           || validAccountsQuarantinedReturn()
         )
         && request.resource.data.saleId is string
+        && legacyReturnAllowed(get(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data)
         && request.resource.data.invoiceNo is string
         && request.resource.data.originalMovementId == progressId
         && request.resource.data.sourceQuantity is number
@@ -1451,6 +1479,7 @@ service cloud.firestore {
           || validAccountsQuarantinedReturn()
         )
 
+        && legacyReturnAllowed(get(/databases/$(database)/documents/sales/$(resource.data.saleId)).data)
         && getChangedKeys()
           .hasOnly([
             'returnedQty',
@@ -1583,6 +1612,7 @@ service cloud.firestore {
       allow create: if (isManagementTeam()
           || (isAccounts() && request.resource.data.restockStatus == 'quarantined'))
         && request.resource.data.saleId is string
+        && legacyReturnAllowed(get(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data)
         && request.resource.data.invoiceNo is string
         && request.resource.data.sourceMovementId is string
         && request.resource.data.batchId is string
@@ -3245,20 +3275,6 @@ service cloud.firestore {
           'rtoRemarks', 'rtoUpdatedAt', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'
         ]);
 
-      function validInvoiceEditDispatchUpdate() {
-        let historyId = request.resource.data.get('lastInvoiceEditHistoryId', '');
-        let historyPath = /databases/$(database)/documents/salesEditHistory/$(historyId is string && historyId.size() > 0 ? historyId : '__missing__');
-        let history = getAfter(historyPath).data;
-        let dispatchChange = history.get('dispatchChange', {});
-        return historyId != resource.data.get('lastInvoiceEditHistoryId', '')
-          && historyId is string && historyId.size() > 0
-          && history.saleId == resource.data.saleId
-          && dispatchChange is map
-          && dispatchChange.dispatchOrderId == resource.data.saleId
-          && dispatchChange.before.status == resource.data.status
-          && dispatchChange.after.status == request.resource.data.status;
-      }
-
       allow update: if isDispatchInventoryLeadership()
         && request.resource.data.saleId == resource.data.saleId
         && isUpdatedByCaller()
@@ -3270,9 +3286,9 @@ service cloud.firestore {
           'courier', 'trackingNumber', 'status', 'codAmount',
           'shippingCharge', 'notes', 'rtoReason', 'rtoStatus', 'rtoTrackingNumber',
           'rtoReceivedCondition', 'rtoStockDisposition', 'rtoRemarks', 'rtoUpdatedAt',
-          'lastInvoiceEditHistoryId', 'updatedAt', 'updatedBy'
+          'updatedAt', 'updatedBy'
         ])
-        && (validInvoiceEditDispatchUpdate() || linkedOnlineSale());
+        && linkedOnlineSale();
 
       // Append-only status timeline. Telecallers can read only their own
       // attributed order history; only dispatch managers can append status changes.
