@@ -214,3 +214,15 @@ ordinary business settings. Both targeted cases and the full 238/238 isolated
 emulator regression passed; generated artifact check passed. The resulting
 review-only generated source is 86,461 bytes, 35,185 bytes (28.92%) below the
 verified live artifact of 121,646 bytes. No production rules merge or release.
+
+After verified manual stock issue backend #436 and client #437 deployments,
+repository-wide audit found issueManualStock is the only manual_issue writer;
+the inventory UI calls it and only uses the type for display. Retire direct
+manual_issue movement creation and its matching inventory ledger and POS stock
+projection update branches, preserving all other movement kinds, physical
+count adjustment and existing reads. Targeted 3/3 tests cover standalone and
+paired writes, attempted reuse of a prior movement, and permitted unrelated
+physical count/movement writes. The full isolated regression passed 241/241,
+with generated artifact check successful. Review-only generated source is
+86,449 bytes, 35,197 bytes (28.93%) below verified live source 121,646 bytes.
+This is source size, not compiled size. No production rules merge or release.
