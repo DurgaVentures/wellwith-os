@@ -4,7 +4,7 @@ import {callableCors} from '../config/cors.js';
 const MANAGERS=new Set(['super_admin','owner','manager','marketing']);
 const OUTCOMES=new Set(['answered','interested','not_interested','no_answer','busy','switched_off','callback']);
 const MISSED=new Set(['no_answer','busy','switched_off']);
-const allowed=(p:any)=>p?.status==='active'&&(MANAGERS.has(p.role)||p.role==='telecaller');
+const allowed=(p:any)=>p?.status==='active'&&(MANAGERS.has(p.role)||p.role==='telecaller'||p.role==='cashier');
 const safeId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
 // Only log an operator-entered CRM activity; never change invoice amounts, stock, attribution or send messages.
 export const recordPostSaleCall=onCall(
