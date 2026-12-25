@@ -2160,7 +2160,7 @@ authorized = true;
 
     // Capture only an explicit staff-recorded customer yes. This is NOT part
     // of sale/payment mutation and must never block or repeat the invoice.
-    const invoiceAttestation=invoiceConsentChoice&&!offlineSyncQueueId&&checkoutOpen&&!editingExistingInvoice&&!walkInSale&&!paymentIsUnpaid&&connectivityState==='online'&&selectedSaleDate===today&&['store','exhibition'].includes(channel)&&!!customerName.trim()&&/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile))
+    const invoiceAttestation=invoiceConsentChoice&&!offlineSyncQueueId&&(checkoutOpen||mobileCartOpen)&&!editingExistingInvoice&&!walkInSale&&!paymentIsUnpaid&&connectivityState==='online'&&selectedSaleDate===today&&['store','exhibition'].includes(channel)&&!!customerName.trim()&&/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile))
       ? {requestId:crypto.randomUUID(),priorRevision:invoiceConsentChoice.priorRevision,attested:true as const,scope:'single' as const}:null;
     saving = true;
     try {
@@ -3056,6 +3056,20 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   </section>
 </div>
 
+{#snippet invoiceConsentPanel()}
+      {#if !editingExistingInvoice&&['store','exhibition'].includes(channel)}
+        {#if walkInSale||!customerName.trim()||!(/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile)))}
+          <div class="checkout-wa-unavailable" role="status"><strong>WhatsApp invoice</strong><small>Add the customer's name and valid mobile number to enable WhatsApp invoice permission.</small></div>
+        {:else if paymentIsUnpaid||selectedSaleDate!==today||connectivityState!=='online'}
+          <div class="checkout-wa-unavailable" role="status"><strong>WhatsApp invoice</strong><small>{paymentIsUnpaid?'Available for fully paid bills.':selectedSaleDate!==today?'Available for today’s original invoice.':'Invoice permission unavailable while offline.'} You can complete billing normally.</small></div>
+        {:else}
+          {#key channel+':'+selectedCustomerId+':'+normalizeIndianMobile(customerMobile)}
+            <InvoiceConsentAtCheckout customerId={selectedCustomerId||null} read={readInvoicePermission} onChange={value=>invoiceConsentChoice=value}/>
+          {/key}
+        {/if}
+      {/if}
+{/snippet}
+
 {#if cart.length > 0 && !checkoutOpen && !mobileCartOpen}
   <div class="mobile-bill-bar" aria-live="polite">
     {#if !editingExistingInvoice}
@@ -3158,6 +3172,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           {offlineQueueSaving ? 'Saving to queue…' : 'Save order to offline queue'}
         </button>
       {/if}
+      {@render invoiceConsentPanel()}
       <button class="primary-button" onclick={completeSale}
         disabled={saving || loading || !authorized || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
         {saving ? 'Saving sale…' : 'Confirm & complete sale'} <span>· {money(subtotal)}</span>
@@ -3248,17 +3263,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       </div>
       {#if error}<div class="pos-message error checkout-error">{error}</div>{/if}
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error">{invoiceEditError}</div>{/if}
-      {#if !editingExistingInvoice&&['store','exhibition'].includes(channel)}
-        {#if walkInSale||!customerName.trim()||!(/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile)))}
-          <div class="checkout-wa-unavailable" role="status"><strong>WhatsApp invoice</strong><small>Add the customer's name and valid mobile number to enable WhatsApp invoice permission.</small></div>
-        {:else if paymentIsUnpaid||selectedSaleDate!==today||connectivityState!=='online'}
-          <div class="checkout-wa-unavailable" role="status"><strong>WhatsApp invoice</strong><small>{paymentIsUnpaid?'Available for fully paid bills.':selectedSaleDate!==today?'Available for today’s original invoice.':'Invoice permission unavailable while offline.'} You can complete billing normally.</small></div>
-        {:else}
-          {#key channel+':'+selectedCustomerId+':'+normalizeIndianMobile(customerMobile)}
-            <InvoiceConsentAtCheckout customerId={selectedCustomerId||null} read={readInvoicePermission} onChange={value=>invoiceConsentChoice=value}/>
-          {/key}
-        {/if}
-      {/if}
+      {@render invoiceConsentPanel()}
       <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock atomically. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
         {#if connectivityState === 'offline' && !editingExistingInvoice}
