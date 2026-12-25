@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'functions/src/customerStore/customerPush.ts'
+      - 'functions/src/customerStore/communicationPreferenceModel.ts'
+      - 'functions/src/customerStore/communicationPreferences.ts'
+      - 'functions/test/customerCommunicationPreferences.emulator.mjs'
       - 'src/modules/customerStore/customerPush.ts'
       - 'src/modules/customerStore/CustomerPushSettings.svelte'
       - 'public/sw.js'
@@ -35,4 +38,4 @@ jobs:
       - name: Isolated customer notification consent and dispatch
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18592},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/store-push.json"
-          node_modules/.bin/firebase emulators:exec --config "$RUNNER_TEMP/store-push.json" --project demo-store-push --only firestore 'GCLOUD_PROJECT=demo-store-push node --test functions/test/customerStorePush.emulator.mjs'
+          node_modules/.bin/firebase emulators:exec --config "$RUNNER_TEMP/store-push.json" --project demo-store-push --only firestore 'GCLOUD_PROJECT=demo-store-push node --test functions/test/customerStorePush.emulator.mjs functions/test/customerCommunicationPreferences.emulator.mjs'
