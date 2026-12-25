@@ -2,17 +2,19 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, limit, orderBy, query, runTransaction, serverTimestamp, where, type DocumentReference } from 'firebase/firestore';
-  import { auth, db } from '../../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
+  import { auth, db, functions } from '../../services/firebase/client';
 
   type SaleLine = { productId?:string; productName?:string; sku?:string; hsn?:string; unit?:string; quantity?:number; unitPrice?:number; lineTotal?:number; gstRate?:number };
-  type Sale = { id:string; invoiceNo:string; customerId:string; customerName:string; customerMobile:string; customerGstin:string; customerStateCode:string; channel:string; status:string; paymentMode:string; total:number; paidAmount:number; balanceDue:number; items:SaleLine[]; saleDate:string };
-  type Movement = { id:string; type:string; referenceNo:string; sourceId:string; batchId:string; batchNo:string; productId:string; productName:string; sku:string; quantity:number };
+  type Sale = { corrected:boolean; shortage:boolean; id:string; invoiceNo:string; customerId:string; customerName:string; customerMobile:string; customerGstin:string; customerStateCode:string; channel:string; status:string; paymentMode:string; total:number; paidAmount:number; balanceDue:number; items:SaleLine[]; saleDate:string };
+  type Movement = { returned?:number; productReturned?:number; id:string; type:string; referenceNo:string; sourceId:string; batchId:string; batchNo:string; productId:string; productName:string; sku:string; quantity:number };
   type Batch = { id:string; productId:string; batchNo:string; remainingQty:number; expiryDate:string; status:string; unitCost:number };
   type PriorReturn = { id:string; returnNo:string; creditNoteNo:string; saleId:string; invoiceNo:string; customerId:string; customerName:string; sourceMovementId:string; batchId:string; batchNo:string; productId:string; productName:string; sku:string; quantity:number; totalAmount:number; returnDate:string; restockStatus:string };
   type Allocation = { movement:Movement; batch:Batch|null; line:SaleLine; returnedQty:number; returnableQty:number };
 
   const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   let sales=$state<Sale[]>([]);
+  let reviewedVersion='';
   let movements=$state<Movement[]>([]);
   let batches=$state<Batch[]>([]);
   let priorReturns=$state<PriorReturn[]>([]);
@@ -40,7 +42,7 @@
     return movements.filter(m=>m.type==='sales_out'&&m.referenceNo===selectedSale.invoiceNo&&m.sourceId===selectedSale.id).map(m=>{
       const batch=batches.find(b=>b.id===m.batchId)??null;
       const line=selectedSale.items.find(i=>String(i.productId??'')===m.productId)??{};
-      const returned=priorReturns.filter(r=>r.saleId===selectedSale.id&&r.sourceMovementId===m.id).reduce((n,r)=>n+r.quantity,0);
+      const returned=m.returned??priorReturns.filter(r=>r.saleId===selectedSale.id&&r.sourceMovementId===m.id).reduce((n,r)=>n+r.quantity,0);
       const original=Math.max(0,Math.floor(Number(m.quantity||0)));
       return {movement:m,batch,line,returnedQty:returned,returnableQty:Math.max(0,original-returned)};
     }).filter(a=>a.returnableQty>0);
@@ -55,7 +57,11 @@
   const unitPrice=$derived(Number(selectedLine?.unitPrice??0));
   const gstRate=$derived(Number(selectedLine?.gstRate??0));
   const grossAmount=$derived(Math.round(Number(draft.quantity||0)*unitPrice*100)/100);
-  const taxableAmount=$derived(gstRate>0?Math.round(grossAmount/(1+gstRate/100)*100)/100:grossAmount);
+  const taxableAmount=$derived.by(()=>{
+    const prior=selectedAllocation?.movement.productReturned??0;
+    const taxable=(qty:number)=>Math.round(Math.round(unitPrice*100)*qty*100/(100+gstRate));
+    return (taxable(prior+Number(draft.quantity||0))-taxable(prior))/100;
+  });
   const taxAmount=$derived(Math.round((grossAmount-taxableAmount)*100)/100);
   const sameState=$derived((selectedSale?.customerStateCode||'29')==='29');
   const fmt=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2,maximumFractionDigits:2}).format(Number.isFinite(n)?n:0);
@@ -73,7 +79,7 @@
         getDocs(collection(db!,'inventoryBatches')),
         getDocs(query(collection(db!,'salesReturns'),orderBy('createdAt','desc'),limit(2000)))
       ]);
-      sales=saleSnap.docs.map(d=>{const v=d.data();return{id:d.id,invoiceNo:String(v.invoiceNo??d.id),customerId:String(v.customerId??''),customerName:String(v.customerName??''),customerMobile:String(v.customerMobile??''),customerGstin:String(v.customerGstin??''),customerStateCode:String(v.customerStateCode??''),channel:String(v.channel??'store'),status:String(v.status??''),paymentMode:String(v.paymentMode??''),total:Number(v.total??0),paidAmount:Number(v.paidAmount??0),balanceDue:Number(v.balanceDue??0),items:Array.isArray(v.items)?v.items as SaleLine[]:[],saleDate:String(v.saleDate??'')};}).filter(s=>s.status.toLowerCase()==='completed');
+      sales=saleSnap.docs.map(d=>{const v=d.data();return{corrected:!!v.adjustedStock,shortage:!!(v.stockShortageLines?.length||v.stockDeficitId||v.stockFulfilmentStatus==='shortage_pending'||v.items?.some((i:any)=>i.stockFulfilment?.pendingQuantity)),id:d.id,invoiceNo:String(v.invoiceNo??d.id),customerId:String(v.customerId??''),customerName:String(v.customerName??''),customerMobile:String(v.customerMobile??''),customerGstin:String(v.customerGstin??''),customerStateCode:String(v.customerStateCode??''),channel:String(v.channel??'store'),status:String(v.status??''),paymentMode:String(v.paymentMode??''),total:Number(v.total??0),paidAmount:Number(v.paidAmount??0),balanceDue:Number(v.balanceDue??0),items:Array.isArray(v.items)?v.items as SaleLine[]:[],saleDate:String(v.saleDate??'')};}).filter(s=>s.status.toLowerCase()==='completed');
       batches=batchSnap.docs.map(d=>{const v=d.data();return{id:d.id,productId:String(v.productId??''),batchNo:String(v.batchNo??''),remainingQty:Number(v.remainingQty??0),expiryDate:String(v.expiryDate??''),status:String(v.status??'active'),unitCost:Number(v.unitCost??0)};});
       priorReturns=returnSnap.docs.map(d=>{const v=d.data();return{id:d.id,returnNo:String(v.returnNo??d.id),creditNoteNo:String(v.creditNoteNo??''),saleId:String(v.saleId??''),invoiceNo:String(v.invoiceNo??''),customerId:String(v.customerId??''),customerName:String(v.customerName??''),sourceMovementId:String(v.sourceMovementId??''),batchId:String(v.batchId??''),batchNo:String(v.batchNo??''),productId:String(v.productId??''),productName:String(v.productName??''),sku:String(v.sku??''),quantity:Number(v.quantity??0),totalAmount:Number(v.totalAmount??0),returnDate:String(v.returnDate??''),restockStatus:String(v.restockStatus??'quarantine')};});
       if(selectedSaleId&&!sales.some(s=>s.id===selectedSaleId)){selectedSaleId='';movements=[];}
@@ -85,7 +91,23 @@
   async function loadMovements(saleId:string){
     if(!db)return;
     const sale=sales.find(s=>s.id===saleId);if(!sale){movements=[];return;}
+    reviewedVersion=''; movements=[];
+    if(sale.shortage){error='Resolve the stock deficit before accepting a return.';return;}
+    if(sale.corrected){
+      try{
+        if(!functions)throw new Error('Return service unavailable.');
+        const {data}=await httpsCallable<unknown,{version:string;rows:Pick<Movement,'id'|'batchId'|'productId'|'quantity'|'returned'|'productReturned'>[]}>(functions,'returnCorrectedInvoice')({action:'review',saleId,invoiceNo:sale.invoiceNo});
+        if(selectedSaleId!==saleId)return;
+        reviewedVersion=data.version;
+        movements=data.rows.map(row=>{
+          const line=sale.items.find(i=>i.productId===row.productId);
+          return {...row,type:'sales_out',referenceNo:sale.invoiceNo,sourceId:sale.id,batchNo:batches.find(b=>b.id===row.batchId)?.batchNo??'',productName:line?.productName??'',sku:line?.sku??''};
+        });
+      }catch(e){if(selectedSaleId===saleId)error=e instanceof Error?e.message:'Review unavailable.';}
+      return;
+    }
     const snap=await getDocs(query(collection(db!,'inventoryMovements'),where('sourceId','==',sale.id)));
+    if(selectedSaleId!==saleId)return;
     movements=snap.docs.map(d=>{const v=d.data();return{id:d.id,type:String(v.type??''),referenceNo:String(v.referenceNo??''),sourceId:String(v.sourceId??''),batchId:String(v.batchId??''),batchNo:String(v.batchNo??''),productId:String(v.productId??''),productName:String(v.productName??''),sku:String(v.sku??''),quantity:Number(v.quantity??0)};});
     selectedMovementId='';
   }
@@ -94,6 +116,7 @@
   function closeForm(){selectedMovementId='';}
 
   async function confirmReturn(){
+    if(saving)return;
     error='';notice='';
     if(!db||!auth?.currentUser||!authorized||!selectedSale||!selectedAllocation){error='Select a sale line with its original batch allocation.';return;}
     const allocation=selectedAllocation;
@@ -110,6 +133,15 @@
     if(disposition==='restock'&&batch.status==='expired'){error='Expired batch cannot be returned to saleable inventory. Use quarantine.';return;}
     saving=true;
     try{
+      if(selectedSale.corrected){
+        if(!functions||!reviewedVersion)throw new Error('Review the corrected invoice again.');
+        const {data}=await httpsCallable<unknown,{returnNo:string;creditNoteNo:string}>(functions,'returnCorrectedInvoice')({
+          action:'save',saleId:selectedSale.id,invoiceNo:selectedSale.invoiceNo,version:reviewedVersion,
+          batchId:batch.id,quantity:qty,disposition,reason:draft.reason,note:draft.note.trim(),returnDate:draft.returnDate
+        });
+        notice='Recorded '+data.returnNo+' and '+data.creditNoteNo+'.';
+        selectedMovementId='';await load();return;
+      }
       const uid=auth!.currentUser!.uid;
       const saleRef=doc(db!,'sales',selectedSale.id);
       const batchRef=doc(db!,'inventoryBatches',batch.id);
@@ -132,7 +164,7 @@
         const snapshots=await Promise.all(refs.map(ref=>tx.get(ref)));
         const saleSnap=snapshots[0];const batchSnap=snapshots[1];const sourceSnap=snapshots[2];const progressSnap=snapshots[3];
         if(!saleSnap.exists()||!batchSnap.exists()||!sourceSnap.exists())throw new Error('Original sale, batch or stock movement no longer exists. Refresh and retry.');
-        const sale=saleSnap.data();const b=batchSnap.data();const source=sourceSnap.data();
+        const sale=saleSnap.data();if(sale.adjustedStock||sale.stockShortageLines?.length||sale.stockDeficitId||sale.stockFulfilmentStatus==='shortage_pending')throw new Error('Allocation changed. Refresh the register.');const b=batchSnap.data();const source=sourceSnap.data();
         if(String(sale.invoiceNo??'')!==selectedSale.invoiceNo||String(sale.status??'').toLowerCase()!=='completed')throw new Error('Only the original completed invoice can be returned.');
         if(String(source.type??'')!=='sales_out'||String(source.referenceNo??'')!==selectedSale.invoiceNo||String(source.batchId??'')!==batch.id)throw new Error('Original stock allocation could not be verified.');
         const legacyReturned=snapshots.slice(4).reduce((n,s)=>n+(s.exists()?Number(s.data().quantity??0):0),0);

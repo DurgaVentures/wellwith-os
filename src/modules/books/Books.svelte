@@ -213,16 +213,25 @@
     // COST OF GOODS SOLD from batch-level sale-out movements. Goods receipts are not reposted here.
     for(const row of data.movements){
       const v=row.data; const type=String(v.type??'');
-      if(type!=='sales_out'&&type!=='customer_return_in') continue;
+      const adjusted=type==='physical_count_adjustment'&&v.sourceType==='pos_invoice_edit';
+      if(adjusted){
+        const sale=saleById.get(String(v.sourceId));
+        const batch=batchById.get(String(v.batchId));
+        if(!sale?.adjustedStock||sale.invoiceNo!==v.referenceNo||!v.editHistoryId||!batch||batch.productId!==v.productId||!['in','out'].includes(String(v.stockDirection))){
+          warnings.push('Review unmatched invoice stock adjustment '+row.id);
+          continue;
+        }
+      }
+      if(!adjusted&&type!=='sales_out'&&type!=='customer_return_in') continue;
       const batch=batchById.get(String(v.batchId??''))??{};
       const quantity=num(v.quantity); const cost=num(v.unitCost)||num(batch.unitCost);
       if(quantity<=0||cost<=0) continue;
-      const value=round(quantity*cost); const isReturn=type==='customer_return_in';
+      const value=round(quantity*cost); const isReturn=type==='customer_return_in'||(adjusted&&v.stockDirection==='in');
       const lines=isReturn
         ? [makeLine('1200',value,0,'Resalable customer return to inventory'),makeLine('5000',0,value,'Reverse cost of goods sold')]
         : [makeLine('5000',value,0,'Cost of goods sold – batch cost'),makeLine('1200',0,value,'Reduce inventory asset')];
       const date=dateValue(v.movementDate,v.createdAt?dateValue(v.createdAt):today());
-      pushEntry(out,warnings,{id:`movement-${row.id}`,entryNo:String(v.referenceNo??row.id),date,reference:String(v.referenceNo??row.id),description:`${isReturn?'Returned stock cost':'COGS'} · ${String(v.productName??'Product')} · Batch ${String(v.batchNo??'')}`,source:isReturn?'Sales return stock':'COGS',lines,createdAt:v.createdAt,manual:false});
+      pushEntry(out,warnings,{id:`movement-${row.id}`,entryNo:String(v.referenceNo??row.id),date,reference:String(v.referenceNo??row.id),description:`${isReturn?'Returned stock cost':'COGS'} · ${String(v.productName??'Product')} · Batch ${String(v.batchNo??'')}`,source:adjusted?'COGS':isReturn?'Sales return stock':'COGS',lines,createdAt:v.createdAt,manual:false});
     }
     return {entries:out,warnings};
   }

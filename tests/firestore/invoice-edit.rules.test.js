@@ -413,3 +413,13 @@ describe('Full POS invoice editing rules', () => {
     await assertFails(editInvoice(db, { paid: true, stockDelta: 0 }));
   });
 });
+
+it('requires server returns for adjusted stock and deficits',async()=>{
+ const db=testEnv.authenticatedContext('manager_test').firestore();
+ const credit={handoverFromShiftId:null,saleId:'sale_test',saleReturnId:'r',batchId:'batch_1',quantity:1,totalAmount:50,createdBy:'manager_test',createdAt};
+ await assertSucceeds(setDoc(doc(db,'customerCreditNotes','ordinary'),credit));
+ for(const patch of [{adjustedStock:true},{stockShortageLines:[{quantity:1}]}]){
+ await testEnv.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),'sales','sale_test'),{...originalSale(),...patch}));
+ await assertFails(setDoc(doc(db,'customerCreditNotes','blocked'),credit));
+ }
+});

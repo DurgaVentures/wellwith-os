@@ -220,7 +220,7 @@ async function planStock(
     requireState(!need, 'Insufficient eligible FEFO stock. Resolve the shortage first.');
   }
   requireState(changes.length <= 100, 'Split this inventory review with management.');
-  return changes;
+  return { changes, allocations };
 }
 
 async function financialLines(db: Firestore, tx: Transaction, s: DocumentData, lines: Line[]) {
@@ -392,7 +392,7 @@ const financialFields = new Set(
     'invoiceNo invoiceSequenceId invoiceSequenceNumber invoiceIssueDate invoiceIssuedAt saleDate saleDateBackdated saleDateReason saleDateChangedAt saleDateChangedBy ' +
     'channel transactionChannel status paymentMode paymentStatus paidAmount balanceDue netBalanceDue dueDate currency subtotal total gstSnapshot items ' +
     'customerId customerType customerName customerMobile customerAlternateMobile customerGstin customerAddress customerState customerStateCode ' +
-    'shippingAddress shippingCity shippingState shippingPincode shippingPostOffice createdAt createdBy updatedAt updatedBy lastEditHistoryId'
+    'shippingAddress shippingCity shippingState shippingPincode shippingPostOffice createdAt createdBy updatedAt updatedBy lastEditHistoryId adjustedStock'
   ).split(' '),
 );
 
@@ -705,11 +705,15 @@ export const correctInvoice = onCall(
         Object.assign(patch, { paymentMode: d.paymentMode, dueDate: d.dueDate });
       }
       if (changed) Object.assign(patch, await financialLines(db, tx, s, lines));
-      const changes = changed ? await planStock(db, tx, snap.id, s, patch.items) : [];
+      const changes = changed ? (await planStock(db, tx, snap.id, s, patch.items)).changes : [];
       requireState(
         !changes.length || capabilities.stockEnabled,
         'Quantity changes are disabled until Returns recognizes adjusted batch allocations.',
       );
+      if (changes.length) {
+        requireState(s.channel === 'store', 'Only Store batch adjustments have reconciled return support.');
+        patch.adjustedStock = true;
+      }
       const shipment = dispatch.data();
       let dispatchChange: DocumentData | null = null;
       if (shipment) {
@@ -837,6 +841,327 @@ export const correctInvoice = onCall(
       });
       tx.update(saleRef, { ...patch, lastEditHistoryId: receiptId, updatedAt: stamp(), updatedBy: uid });
       tx.create(receipt, { ...result, digest, createdAt: stamp(), uid, version: d.version });
+      return result;
+    });
+  },
+);
+
+// Whole-pack Store returns against the same verified movement history as correction.
+export const returnCorrectedInvoice = onCall(
+  {
+    cors: callableCors,
+    region: 'asia-south1',
+    serviceAccount: 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',
+  },
+  async (request) => {
+    const uid = request.auth?.uid,
+      d = request.data,
+      db = getFirestore();
+    if (!uid) throw new HttpsError('unauthenticated', 'Sign in first.');
+    valid(d && id(d.saleId) && typeof d.invoiceNo === 'string' && ['review', 'save'].includes(d.action));
+    const save = d.action === 'save';
+    exact(
+      d,
+      save
+        ? 'action saleId invoiceNo version batchId quantity disposition reason note returnDate'
+        : 'action saleId invoiceNo',
+    );
+    if (save)
+      valid(
+        id(d.batchId) &&
+          id(d.version) &&
+          Number.isSafeInteger(d.quantity) &&
+          d.quantity > 0 &&
+          ['restock', 'quarantine'].includes(d.disposition) &&
+          typeof d.reason === 'string' &&
+          d.reason.trim() &&
+          d.reason.length <= 150 &&
+          typeof d.note === 'string' &&
+          d.note.length <= 500 &&
+          typeof d.returnDate === 'string',
+      );
+    return db.runTransaction(async (tx) => {
+      const user = (await tx.get(db.doc('users/' + uid))).data();
+      if (
+        user?.status !== 'active' ||
+        !['owner', 'super_admin', 'manager', 'accounts'].includes(user.role) ||
+        (user.role === 'accounts' && d.disposition === 'restock')
+      )
+        throw new HttpsError('permission-denied', 'Return permission required.');
+      const key = hash([d.saleId, d.version]),
+        receipt = db.doc('correctedReturnReceipts/' + key),
+        digest = hash([
+          uid,
+          d.invoiceNo,
+          d.batchId,
+          d.quantity,
+          d.disposition,
+          d.reason,
+          d.note,
+          d.returnDate,
+        ]);
+      if (save) {
+        const old = (await tx.get(receipt)).data();
+        if (old) {
+          requireState(old.digest === digest, 'Another return was recorded. Refresh.');
+          return old.result;
+        }
+        requireState(d.returnDate === today(), 'Use today’s India date for corrected returns.');
+      }
+      const snap = await tx.get(db.doc('sales/' + d.saleId)),
+        s = snap.data();
+      requireState(
+        s &&
+          s.invoiceNo === d.invoiceNo &&
+          s.status === 'completed' &&
+          s.channel === 'store' &&
+          s.adjustedStock === true &&
+          id(s.lastEditHistoryId) &&
+          !s.orderId &&
+          !s.appOrderId &&
+          !s.dispatchId &&
+          !s.rtoStockReceiptId,
+        'Only corrected standalone Store sales are supported.',
+      );
+      requireState(
+        !s.stockShortageLines?.length &&
+          !s.stockDeficitId &&
+          s.stockFulfilmentStatus !== 'shortage_pending' &&
+          !s.items.some(
+            (i: DocumentData) =>
+              i.stockFulfilment?.pendingQuantity || i.stockFulfilment?.status === 'shortage_pending',
+          ),
+        'Resolve the stock deficit before accepting a return.',
+      );
+      requireState(
+        ![
+          'locked',
+          'isLocked',
+          'gstFiledAt',
+          'taxFiledAt',
+          'eInvoiceId',
+          'irnNumber',
+          'cancelledAt',
+          'taxLocked',
+          'gstFiled',
+          'irn',
+          'eInvoiceIrn',
+          'gstLocked',
+          'periodClosed',
+          'accountingLocked',
+        ].some((k) => s[k]) && !s.eInvoice?.irn,
+        'Locked invoice. Request finance review.',
+      );
+      requireState(!save || version(snap) === d.version, 'Invoice changed. Review again.');
+      const gate = await checkRelease(db, tx, d.saleId, s);
+      requireState(
+        gate.stockEnabled && (s.paymentMode !== 'COD' || gate.codEnabled),
+        'Finance must reconcile returns for this period.',
+      );
+      const history = (await tx.get(db.doc('salesEditHistory/' + s.lastEditHistoryId))).data();
+      requireState(
+        history?.saleId === snap.id && history.invoiceNo === s.invoiceNo,
+        'Missing correction audit.',
+      );
+      const { allocations } = await planStock(db, tx, snap.id, s, s.items);
+      const lines = new Map<string, DocumentData>();
+      let gross = 0;
+      for (const i of s.items) {
+        requireState(
+          id(i.productId) &&
+            !lines.has(i.productId) &&
+            Number.isSafeInteger(i.quantity) &&
+            i.quantity > 0 &&
+            i.saleUnit !== 'piece' &&
+            (i.stockQuantity ?? i.quantity) === i.quantity &&
+            money(i.unitPrice) * i.quantity === money(i.lineTotal) &&
+            Number.isFinite(i.gstRate) &&
+            i.gstRate >= 0 &&
+            i.gstRate <= 100,
+          'Only distinct whole pack lines with verified prices are supported.',
+        );
+        lines.set(i.productId, i);
+        gross += money(i.lineTotal);
+      }
+      const paid = money(s.paidAmount);
+      requireState(gross === money(s.total) && paid <= gross, 'Invoice totals require review.');
+      const query = (table: string) => tx.get(db.collection(table).where('saleId', '==', snap.id).limit(201));
+      const [returns, notes, progress] = await Promise.all(
+        ['salesReturns', 'customerCreditNotes', 'salesReturnProgress'].map(query),
+      );
+      requireState(returns.size <= 200 && returns.size === notes.size, 'Return history requires review.');
+      const byBatch = new Map<string, number>(),
+        byProduct = new Map<string, number>();
+      let credit = 0;
+      for (const row of returns.docs) {
+        const r = row.data(),
+          n = notes.docs.find((x) => x.id === row.id)?.data(),
+          i = lines.get(r.productId);
+        requireState(
+          i &&
+            r.invoiceNo === s.invoiceNo &&
+            allocations.get(r.batchId)?.product === r.productId &&
+            r.creditNoteId === row.id &&
+            n &&
+            ['productId', 'batchId', 'quantity', 'totalAmount', 'invoiceNo', 'creditNoteId'].every(
+              (k) => r[k] === n[k],
+            ) &&
+            Number.isSafeInteger(r.quantity) &&
+            r.quantity > 0 &&
+            money(r.totalAmount) === money(i.unitPrice) * r.quantity,
+          'Return and credit evidence disagree.',
+        );
+        byBatch.set(r.batchId, (byBatch.get(r.batchId) ?? 0) + r.quantity);
+        byProduct.set(r.productId, (byProduct.get(r.productId) ?? 0) + r.quantity);
+        credit += money(r.totalAmount);
+      }
+      requireState(
+        progress.size === byBatch.size &&
+          credit === money(s.creditNoteAmount ?? 0) &&
+          money(s.balanceDue) === Math.max(0, gross - paid - credit) &&
+          money(s.netBalanceDue ?? s.balanceDue) === money(s.balanceDue) &&
+          money(s.customerCreditBalance ?? 0) === Math.max(0, paid + credit - gross),
+        'Credit balance or progress mismatch.',
+      );
+      const rows = [];
+      for (const [batchId, a] of allocations) {
+        const quantity = a.qty / scale,
+          returned = byBatch.get(batchId) ?? 0;
+        const movementId = hash([snap.id, batchId]);
+        requireState(
+          Number.isSafeInteger(quantity) &&
+            quantity >= returned &&
+            (!returned || progress.docs.find((p) => p.id === movementId)?.data().returnedQty === returned),
+          'Batch return history mismatch.',
+        );
+        if (quantity > returned)
+          rows.push({
+            batchId,
+            productId: a.product,
+            quantity,
+            returned,
+            productReturned: byProduct.get(a.product) ?? 0,
+            id: movementId,
+          });
+      }
+      if (!save) return { version: version(snap), rows };
+      const row = rows.find((x) => x.batchId === d.batchId);
+      requireState(
+        row && row.quantity - row.returned >= d.quantity,
+        'Quantity exceeds remaining allocation.',
+      );
+      const i = lines.get(row.productId)!,
+        batch = db.doc('inventoryBatches/' + row.batchId),
+        b = (await tx.get(batch)).data()!;
+      const restock = d.disposition === 'restock',
+        next = b.remainingQty + d.quantity;
+      requireState(
+        !restock || (b.expiryDate >= today() && units(next) <= units(b.quantityReceived)),
+        'Expired or over-capacity batch. Review quarantine.',
+      );
+      const prior = byProduct.get(row.productId) ?? 0,
+        price = money(i.unitPrice),
+        amount = price * d.quantity;
+      const taxable = (q: number) => Math.round((price * q * 100) / (100 + i.gstRate));
+      const taxBase = taxable(prior + d.quantity) - taxable(prior);
+      credit += amount;
+      requireState(amount > 0 && credit <= gross, 'Invalid credit.');
+      const due = Math.max(0, gross - credit - paid) / 100;
+      const suffix = today().replaceAll('-', '') + '-' + key.slice(0, 12).toUpperCase(),
+        result = { returnNo: 'SR-' + suffix, creditNoteNo: 'CN-' + suffix };
+      const meta = { createdAt: stamp(), createdBy: uid },
+        updated = { updatedAt: stamp(), updatedBy: uid };
+      const common = {
+        batchId: row.batchId,
+        batchNo: b.batchNo ?? '',
+        productId: row.productId,
+        productName: i.productName ?? '',
+        sku: i.sku ?? '',
+        quantity: d.quantity,
+        creditNoteId: key,
+        saleReturnId: key,
+        ...meta,
+      };
+      const payload = {
+        ...common,
+        ...result,
+        saleId: snap.id,
+        invoiceNo: s.invoiceNo,
+        customerId: s.customerId ?? '',
+        customerName: s.customerName ?? '',
+        customerMobile: s.customerMobile ?? '',
+        sourceMovementId: row.id,
+        progressId: row.id,
+        inventoryMovementId: key,
+        editHistoryId: s.lastEditHistoryId,
+        hsn: i.hsn ?? '',
+        unit: i.unit ?? 'pcs',
+        unitPrice: i.unitPrice,
+        gstRate: i.gstRate,
+        taxableAmount: taxBase / 100,
+        taxAmount: (amount - taxBase) / 100,
+        totalAmount: amount / 100,
+        taxType: s.gstSnapshot.placeOfSupplyStateCode === s.gstSnapshot.sellerStateCode ? 'intra' : 'inter',
+        reason: d.reason,
+        note: d.note,
+        returnDate: d.returnDate,
+        disposition: d.disposition,
+        restockStatus: restock ? 'restocked' : 'quarantined',
+      };
+      for (const table of ['salesReturns', 'customerCreditNotes'])
+        tx.create(db.doc(table + '/' + key), payload);
+      tx.create(db.doc('inventoryMovements/' + key), {
+        ...common,
+        type: restock ? 'customer_return_in' : 'customer_return_quarantine',
+        availableStockEffect: restock,
+        referenceNo: result.creditNoteNo,
+        originalInvoiceNo: s.invoiceNo,
+        sourceType: 'sales_return',
+        sourceId: key,
+        sourceDocumentNo: result.returnNo,
+        movementDate: d.returnDate,
+      });
+      if (restock)
+        for (const table of ['inventoryBatches', 'posStockBatches'])
+          tx.update(db.doc(table + '/' + row.batchId), {
+            remainingQty: next,
+            status: 'active',
+            lastMovementId: key,
+            lastSalesReturnId: key,
+            ...updated,
+          });
+      tx.set(
+        db.doc('salesReturnProgress/' + row.id),
+        {
+          saleId: snap.id,
+          sourceMovementId: row.id,
+          batchId: row.batchId,
+          productId: row.productId,
+          sourceQuantity: row.quantity,
+          invoiceNo: s.invoiceNo,
+          originalMovementId: row.id,
+          returnedQty: row.returned + d.quantity,
+          lastReturnId: key,
+          lastReturnQty: d.quantity,
+          ...updated,
+          ...(!row.returned ? meta : {}),
+        },
+        { merge: true },
+      );
+      tx.update(snap.ref, {
+        creditNoteAmount: credit / 100,
+        creditNoteByProduct: {
+          ...s.creditNoteByProduct,
+          [row.productId]: (price * (prior + d.quantity)) / 100,
+        },
+        balanceDue: due,
+        netBalanceDue: due,
+        customerCreditBalance: Math.max(0, paid + credit - gross) / 100,
+        paymentStatus: due === 0 ? 'paid' : paid ? 'partial' : 'unpaid',
+        lastCreditNoteId: key,
+        ...updated,
+      });
+      tx.create(receipt, { digest, result, saleId: snap.id, ...meta });
       return result;
     });
   },
