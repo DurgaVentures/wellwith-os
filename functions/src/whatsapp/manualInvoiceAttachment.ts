@@ -6,6 +6,30 @@ import {INVOICE_TEMPLATE_NAME} from './manualTemplateMedia.js';
 import {createHash} from 'node:crypto';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
+const reasonMessages:Record<string,string>={
+ 'not-final':'This invoice is not a completed, valid bill.',
+ 'edited-invoice':'This bill was edited; the revised invoice needs review before delivery.',
+ 'issue-timestamp':'The original invoice issue time could not be verified.',
+ 'outside-delivery-window':'This invoice is outside the current original-delivery window.',
+ 'sale-version':'The invoice version could not be verified.',
+ 'sale-review':'This invoice requires review before delivery. Select and check it in the updated app.',
+ 'issue-review':'Invoice numbering or the original seller details could not be verified.',
+ 'settlement-review':'This bill is not fully reconciled as paid.',
+ 'duplicate-invoice-number':'More than one bill uses this invoice number. Review in Sales Register.',
+ 'permission':'Invoice permission is missing or expired. Obtain and record the customer’s permission first.',
+ 'stop':'The customer has opted out of invoice messages.',
+ 'identity':'The invoice and WhatsApp customer identity do not match uniquely.',
+ 'proof':'The existing invoice permission proof could not be verified.',
+ 'not-prospective':'The recorded permission does not cover this invoice.',
+ 'disabled':'Invoice delivery permission is not active for this bill.',
+ 'delivery-disabled':'Automatic invoice delivery configuration is not active.',
+ 'projection-review':'The bill’s stored tax totals or invoice details need review.',
+ 'recipient-or-template':'The selected invoice or approved template no longer matches this chat.',
+ 'review-stale':'The invoice or permission changed after review. Select and check it again.',
+ 'already-recorded':'Invoice delivery has already been recorded. No duplicate will be sent.',
+ 'original-reserved':'An original invoice delivery is already reserved. No duplicate will be sent.'
+};
+const reasonText=(reason:string)=>reasonMessages[reason]??'This invoice needs review before delivery.';
 export async function manualInvoiceAttachment(input:any,phoneNumberId:string){
  const db=getFirestore(),to=String(input.to??'');
  if(!/^91[6-9]\d{9}$/.test(to)||input.conversationId!==hash(phoneNumberId+':'+to))throw new HttpsError('invalid-argument','Open the current customer chat again.');
@@ -18,16 +42,22 @@ export async function manualInvoiceAttachment(input:any,phoneNumberId:string){
   const cutoff=Date.now()-86400000;
   const sales=await db.collection('sales').where('customerId','==',customerId).limit(200).get();
   const recent=sales.docs.filter(d=>{const s=d.data();return s.status==='completed'&&['store','exhibition'].includes(s.channel)&&s.paymentStatus==='paid'&&s.invoiceIssuedAt instanceof Timestamp&&s.invoiceIssuedAt.toMillis()>=cutoff&&s.invoiceIssuedAt.toMillis()>=gate.enabledAt.toMillis();}).sort((a,b)=>b.data().invoiceIssuedAt.toMillis()-a.data().invoiceIssuedAt.toMillis()).slice(0,30);
-  const invoices=await Promise.all(recent.map(async d=>{const s=d.data(),job=(await db.doc('whatsappInvoiceOutbox/'+d.id).get()).data();return {id:d.id,invoiceNo:String(s.invoiceNo??''),issuedAt:s.invoiceIssuedAt.toDate().toISOString(),state:job?String(job.state??'recorded'):'available'};}));
+  const invoices=await Promise.all(recent.map(async d=>{const s=d.data(),job=(await db.doc('whatsappInvoiceOutbox/'+d.id).get()).data();return {id:d.id,invoiceNo:String(s.invoiceNo??''),issuedAt:s.invoiceIssuedAt.toDate().toISOString(),state:job?String(job.state??'recorded'):'available',requiresReview:!job};}));
   return {invoices};
  }
- if(input.action!=='queueInvoiceAttachment'||!id(input.saleId))throw new HttpsError('invalid-argument','Choose a valid invoice.');
+ if(!['queueInvoiceAttachment','previewInvoiceAttachment'].includes(input.action)||!id(input.saleId))throw new HttpsError('invalid-argument','Choose a valid invoice.');
+ if(input.reviewVersion!==undefined&&!/^[a-f0-9]{64}$/.test(String(input.reviewVersion)))throw new HttpsError('invalid-argument','Check the selected invoice again.');
+ const preview=input.action==='previewInvoiceAttachment';
  // Authorization and exact recipient must hold within the same transaction that
  // reserves the original. The ordinary worker retains consent, STOP and retry checks.
- const result=await enqueueOriginalInvoice(db,input.saleId,Timestamp.now(),{customerId,waId:to,templateId:input.templateId,templateName:INVOICE_TEMPLATE_NAME,templateLanguage:input.language});
+ const result=await enqueueOriginalInvoice(db,input.saleId,Timestamp.now(),{customerId,waId:to,templateId:input.templateId,templateName:INVOICE_TEMPLATE_NAME,templateLanguage:input.language,...(preview?{preview:true}:{reviewVersion:input.reviewVersion})});
+ if(preview){
+  if(result.reason==='review-ready'&&'reviewVersion' in result&&'invoiceNo' in result&&'stockPending' in result)return {eligible:true,reviewVersion:result.reviewVersion,invoiceNo:result.invoiceNo,stockPending:result.stockPending};
+  return {eligible:false,reason:result.reason,message:reasonText(result.reason)};
+ }
  if(!result.queued){
   if(['already-recorded','original-reserved'].includes(result.reason))return {queued:false,alreadyRecorded:true};
-  throw new HttpsError('failed-precondition','This invoice cannot be attached safely ('+result.reason+'). No additional message was queued.');
+  throw new HttpsError('failed-precondition',reasonText(result.reason)+' No additional message was queued.');
  }
  return {queued:true};
 }
