@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
 import {getFirestore,Timestamp} from 'firebase-admin/firestore';
@@ -23,5 +23,15 @@ try{
  const [x,y]=await Promise.all([call('reviewExpense',rev,t),call('reviewExpense',rev,t)]);assert.ok(x.ok&&y.ok,JSON.stringify([x.body,y.body]));assert.equal([x,y].filter(r=>!r.body.result.replayed).length,1);
  const record=(await ref.get()).data();assert.equal(record.reviewStatus,'approved');assert.equal(record.totalAmount,75.25);assert.equal(record.paidAmount,75.25);assert.equal((await db.collection('expenseReviewHistory').get()).size,1);assert.equal((await db.collection('expenses').get()).size,1);assert.equal((await db.collection('journalEntries').get()).size,0);
  deny(await call('saveExpenseEntry',{...d,mode:'edit',expenseId,expected:{},requestId:randomUUID()},t),'INVALID_ARGUMENT');
+ const {legacyExpenseReviewSnapshot}=await import('../lib/expenses/legacyExpenseReviewSnapshot.js');
+ const legacy={expenseNo:'LEGACY-FIXTURE',totalAmount:55,paidAmount:20,outstandingAmount:35,reviewStatus:'legacy_unreviewed',supplierInvoiceNo:'SYN-LEGACY',description:'Old synthetic record'};
+ const legacyRef=db.doc('expenses/legacy-synthetic');await legacyRef.set(legacy);
+ const legacyData={expenseId:legacyRef.id,requestId:randomUUID(),action:'approved',reason:'',expectedVersion:'legacy-sha256:'+createHash('sha256').update(legacyExpenseReviewSnapshot(legacy)).digest('hex')};
+ deny(await call('reviewExpense',legacyData,c),'PERMISSION_DENIED');
+ await legacyRef.update({totalAmount:56});deny(await call('reviewExpense',legacyData,t),'FAILED_PRECONDITION');await legacyRef.set(legacy);
+ const approved=await call('reviewExpense',legacyData,t);assert.ok(approved.ok,JSON.stringify(approved.body));
+ assert.equal((await call('reviewExpense',legacyData,t)).body.result.replayed,true);
+ const final=(await legacyRef.get()).data();assert.equal(final.totalAmount,55);assert.equal(final.paidAmount,20);assert.equal(final.outstandingAmount,35);assert.equal(final.reviewStatus,'approved');
+
  console.log('PASS registered expense create and review: roles, canonical sequence and exact retry, unchanged monetary values');
 }finally{await db.terminate();}
