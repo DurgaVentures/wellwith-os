@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {INVOICE_PERMISSION_SCOPE,INVOICE_PERMISSION_TEXT} from './invoiceConsentIntake.js';
 import {SINGLE_INVOICE_SCOPE,SINGLE_INVOICE_SOURCE} from './invoiceInPersonPermission.js';
+import {STORE_COMMUNICATION_COLLECTION,whatsappServiceDeclined} from '../customerStore/communicationPreferenceModel.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -30,6 +31,10 @@ export async function permissionForInvoiceSale(db:Firestore,tx:Transaction,saleI
  if(matches.some(q=>q.docs.some(d=>d.id!==customerId)))return blocked('identity');
  const waId='91'+n,conversationId=hash(config.phoneNumberId+':'+waId);
  if((await tx.get(db.doc('whatsappInvoiceStops/'+conversationId))).exists)return blocked('stop');
+ // An authenticated account can decline future invoice messages. A positive
+ // store preference never creates or upgrades a verified WhatsApp grant.
+ const appPreference=await tx.get(db.doc(STORE_COMMUNICATION_COLLECTION+'/'+customerId));
+ if(whatsappServiceDeclined(appPreference.data(),customerId,n))return blocked('stop');
  // The explicit checkout-only proof is scoped to this invoice, not the
  // customer. STOP and revocation override it, just like ongoing permission.
  const single=await tx.get(db.doc('whatsappInvoiceSalePermissions/'+saleId));

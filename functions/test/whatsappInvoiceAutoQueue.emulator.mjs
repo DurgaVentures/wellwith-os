@@ -20,6 +20,18 @@ test('new sale event disabled by default; same-sale permission event stages firs
  assert.equal((await outbox.get()).size,2);
  assert.equal((await db.collection('whatsappInvoiceOriginals').get()).size,2);
  for(const d of (await outbox.get()).docs)assert.equal(d.data().state,'ready_for_delivery');
+ const {customerCommunicationPreferences}=await import('../lib/customerStore/communicationPreferences.js');
+ const {permissionForInvoiceSale}=await import('../lib/whatsapp/invoicePermissionForSale.js');
+ const auth={uid:'customer_fixture',token:{wellwithCustomer:true,customerId:'fixture'}};
+ await db.doc('customerStoreCredentials/fixture').set({enabled:true,mustChangePin:false,mobile:n});
+ assert.equal((await db.runTransaction(tx=>permissionForInvoiceSale(db,tx,'second',Timestamp.now()))).eligible,true);
+ const declined={appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false};
+ await customerCommunicationPreferences(db,{auth,data:{action:'save',version:1,expectedRevision:0,choices:declined}});
+ assert.deepEqual(await db.runTransaction(tx=>permissionForInvoiceSale(db,tx,'second',Timestamp.now())),{eligible:false,reason:'stop'});
+ await customerCommunicationPreferences(db,{auth,data:{action:'save',version:1,expectedRevision:1,choices:{...declined,whatsappService:true}}});
+ assert.equal((await db.runTransaction(tx=>permissionForInvoiceSale(db,tx,'second',Timestamp.now()))).eligible,true);
+ // A positive in-app preference alone cannot create a verified grant.
+ assert.equal((await db.collection('whatsappInvoicePermissionReceipts').get()).size,1);
 });
 
 
