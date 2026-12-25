@@ -1,10 +1,11 @@
 <script lang="ts">
  import {onMount} from 'svelte';
  import {readStorePush,enableStorePush,disableStorePush,storePushSupported,type PushStatus} from './customerPush';
+ let {accountOffers}:{accountOffers?:boolean}=$props();
  let pushState=$state<PushStatus>({enabled:false,marketing:false,bindingId:''}),supported=$state(false),busy=$state(true),marketing=$state(false),error=$state(''),notice=$state(''),pendingDisable=$state(false);
  onMount(()=>{void load();});
  async function load(){busy=true;try{supported=await storePushSupported();if(supported){pushState=await readStorePush();marketing=pushState.marketing;}}catch(e){error=e instanceof Error?e.message:'Notification status unavailable.';}finally{busy=false;}}
- async function save(){if(busy)return;busy=true;error='';notice='';try{pushState=await enableStorePush(marketing);pendingDisable=false;notice='Notifications enabled on this device.';}catch(e){error=e instanceof Error?e.message:'Could not enable notifications.';}finally{busy=false;}}
+ async function save(){if(busy)return;busy=true;error='';notice='';try{pushState=await enableStorePush(accountOffers??marketing);pendingDisable=false;notice='Notifications enabled on this device.';}catch(e){error=e instanceof Error?e.message:'Could not enable notifications.';}finally{busy=false;}}
  async function disable(){if(busy)return;busy=true;error='';notice='';try{await disableStorePush();pushState={enabled:false,marketing:false,bindingId:''};pendingDisable=false;marketing=false;notice='Notifications disabled on this device.';}catch(e){pendingDisable=true;error='Alerts are hidden on this device. Could not update the server; retry when connected.';}finally{busy=false;}}
 </script>
 <section class="push-card" aria-label="Store notifications">
@@ -12,7 +13,7 @@
  {#if error}<p class="push-error" role="alert">{error}</p>{/if}
  {#if notice}<p class="push-success" role="status">{notice}</p>{/if}
  {#if supported}
-  <label class="marketing-choice"><input type="checkbox" bind:checked={marketing} disabled={busy}/><span>Also receive WELLWITH offers and reorder reminders <small>Optional; order updates work without this.</small></span></label>
+  {#if accountOffers===undefined}<label class="marketing-choice"><input type="checkbox" bind:checked={marketing} disabled={busy}/><span>Also receive WELLWITH offers and reorder reminders <small>Optional; order updates work without this.</small></span></label>{:else}<p class="push-tip">App offers are {accountOffers?'allowed':'off'} in your account preferences. Device permission is managed here.</p>{/if}
   <div class="push-actions"><button type="button" class="push-primary" disabled={busy} onclick={()=>void save()}>{pushState.enabled?'Save preferences':'Enable order notifications'}</button>{#if pushState.enabled||pendingDisable}<button type="button" class="push-secondary" disabled={busy} onclick={()=>void disable()}>Turn off</button>{/if}</div>
  {:else if !busy}<p class="push-tip">If you use an iPhone, install the WELLWITH Store on your Home Screen and open the installed app to enable supported notifications.</p>{/if}
 </section>

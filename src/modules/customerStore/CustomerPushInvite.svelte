@@ -2,7 +2,7 @@
  import {onMount} from 'svelte';
  import {auth} from '../../services/firebase/client';
  import {readStorePush,enableStorePush,storePushSupported} from './customerPush';
- let {uid,openProfile}:{uid:string;openProfile:()=>void}=$props();
+ let {uid,openProfile,accountOffers}:{uid:string;openProfile:()=>void;accountOffers?:boolean}=$props();
  let visible=$state(false),supported=$state(false),busy=$state(false),marketing=$state(false),error=$state(''),denied=$state(false);
  let disposed=false;
  let dialog=$state<HTMLDialogElement|null>(null);
@@ -28,7 +28,7 @@
  async function allow(){
   if(!current()||busy||!supported||denied)return;
   busy=true;error='';
-  try{const state=await enableStorePush(marketing);if(current()&&state.enabled)hide();}
+  try{const state=await enableStorePush(accountOffers??marketing);if(current()&&state.enabled)hide();}
   catch(e){if(current()){denied=Notification.permission==='denied';error=e instanceof Error?e.message:'Could not enable notifications.';}}
   finally{if(current())busy=false;}
  }
@@ -41,7 +41,7 @@
   <h2 id="push-invite-heading">Stay updated on your orders</h2>
   <p id="push-invite-description">Receive delivery progress, payment updates and support replies right on this device.</p>
   {#if supported&&!denied}
-   <label class="invite-choice"><input type="checkbox" bind:checked={marketing} disabled={busy}/><span>Also receive offers and reorder reminders<small>Optional. Change your preferences anytime.</small></span></label>
+   {#if accountOffers===undefined}<label class="invite-choice"><input type="checkbox" bind:checked={marketing} disabled={busy}/><span>Also receive offers and reorder reminders<small>Optional. Change your preferences anytime.</small></span></label>{:else}<p class="tip">Your separate offers choice is saved in Communication preferences.</p>{/if}
    <button class="enable" type="button" onclick={()=>void allow()} disabled={busy}>{busy?'Enabling…':'Enable notifications'}</button>
   {:else}
    <p class="tip">{denied?'Notifications are blocked in your browser settings. You can enable them there and manage preferences in your profile.':'On iPhone, add WELLWITH Store to your Home Screen and open the installed app. Other devices must support web push.'}</p>

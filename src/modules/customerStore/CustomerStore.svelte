@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onAuthStateChanged, signInWithCustomToken, signOut } from 'firebase/auth';
   import { onMount,tick } from 'svelte';
-  import CustomerPushSettings from './CustomerPushSettings.svelte';
-  import CustomerPushInvite from './CustomerPushInvite.svelte';
+  import CustomerCommunicationPreferences from './CustomerCommunicationPreferences.svelte';
   import {reconcileStorePushBinding,disableStorePush} from './customerPush';
   import { httpsCallable } from 'firebase/functions';
   import { auth, functions } from '../../services/firebase/client';
@@ -447,7 +446,8 @@
     <button class:active={view==='cart'} onclick={()=>navigateStore('cart')}>Cart <span>{cartItems.length}</span></button>
     <button class:active={view==='account'} onclick={()=>navigateStore('account')}>Account</button>
   </nav>
-  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid&&view!=='cart'&&view!=='account'}{#key auth.currentUser.uid}<CustomerPushInvite uid={auth.currentUser.uid} openProfile={()=>navigateStore('account')}/>{/key}{/if}
+  {#if view==='account'}<section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>{/if}
+  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} profile={view==='account'} inCheckout={view==='cart'} openProfile={()=>navigateStore('account')}/>{/key}{/if}
   {#if view==='home'}
     <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
     {#if recentlyPurchasedProducts.length>0}
@@ -636,8 +636,6 @@
    {:else if view==='learn'}
     <KnowledgeCentre />
   {:else}
-    <section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>
-    <CustomerPushSettings/>
     <section class="profile-layout">
       <article class="profile-card">
         <div class="profile-card-heading"><div class="account-avatar">{customerName.slice(0,1).toUpperCase()}</div><div><span class="profile-kicker">WELLWITH CUSTOMER</span><h2>{customerName}</h2></div></div>
