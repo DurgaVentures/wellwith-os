@@ -234,6 +234,23 @@
   let bulkAssignUid = $state('');
   let bulkAssignReason = $state('');
   let savingBulkAssignment = $state(false);
+  type BulkAssignmentTarget={leadNo:string;id:string;previousUid:string;previousName:string;requestId:string};
+  type PendingBulkAssignment={uid:string;assigneeUid:string;reason:string;targets:BulkAssignmentTarget[];next:number};
+  let pendingBulkAssignment=$state<PendingBulkAssignment|null>(null);
+  let bulkAssignmentBlocked=$state(false);
+  const bulkAssignmentKey=(account:string)=>'wellwith-crm-bulk-assignment-v1:'+account;
+  function restoreBulkAssignment(account:string){
+    pendingBulkAssignment=null;bulkAssignmentBlocked=false;
+    try{
+      const raw=sessionStorage.getItem(bulkAssignmentKey(account));if(!raw)return;
+      const record=JSON.parse(raw) as PendingBulkAssignment;
+      if(record.uid!==account||typeof record.assigneeUid!=='string'||!record.assigneeUid||typeof record.reason!=='string'||!record.reason.startsWith('Bulk transfer: ')||record.reason.length<18||record.reason.length>500||!Array.isArray(record.targets)||!record.targets.length||record.targets.length>200||!Number.isInteger(record.next)||record.next<0||record.next>record.targets.length||record.targets.some(t=>!t||typeof t.id!=='string'||!t.id||typeof t.leadNo!=='string'||typeof t.previousUid!=='string'||typeof t.previousName!=='string'||typeof t.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(t.requestId))||new Set(record.targets.map(t=>t.id)).size!==record.targets.length||new Set(record.targets.map(t=>t.requestId)).size!==record.targets.length)throw new Error('Invalid bulk transfer marker');
+      pendingBulkAssignment=record;selectedLeadIds=record.targets.slice(record.next).map(t=>t.id);
+    }catch{bulkAssignmentBlocked=true;}
+  }
+  function saveBulkMarker(record:PendingBulkAssignment){sessionStorage.setItem(bulkAssignmentKey(record.uid),JSON.stringify(record));pendingBulkAssignment=record;}
+  function clearBulkMarker(account:string){sessionStorage.removeItem(bulkAssignmentKey(account));pendingBulkAssignment=null;}
+
   // V5.31: controlled, manager-only bulk lead data correction.
   let bulkCorrectionOpen = $state(false);
   let bulkCorrectionPreviewed = $state(false);
@@ -834,7 +851,7 @@
 
   onMount(() => {
     if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
-    const stop = onAuthStateChanged(auth, user => { if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;reassignLeadTarget=null;void load().then(()=>{if(auth?.currentUser?.uid===user.uid)restoreSingleAssignment(user.uid);});} });
+    const stop = onAuthStateChanged(auth, user => { if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);}});} });
     return stop;
   });
 
@@ -1477,7 +1494,7 @@
 
   async function reassignLead(l: Lead) {
     if (!isManagerView || !db) return;
-    if(pendingSingleAssignment||singleAssignmentBlocked){error='Resolve the saved single transfer before starting another.';return;}
+    if(pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment){error='Resolve the saved transfer before starting another.';return;}
     error = ''; success = ''; loadingAssignableStaff = true;
     assignableStaff = [];
     try {
@@ -1505,7 +1522,7 @@
   }
 
   async function confirmReassignment() {
-    if(savingReassignment||singleAssignmentBlocked)return;
+    if(savingReassignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment)return;
     if(pendingSingleAssignment){await submitSingleAssignment();return;}
     if(!functions||!uid||auth?.currentUser?.uid!==uid||!isManagerView||!reassignLeadTarget||!selectedStaffUid||reassignmentReason.trim().length<3)return;
     const staff=assignableStaff.find(s=>s.uid===selectedStaffUid);
@@ -1582,7 +1599,7 @@
   }
 
   async function openBulkAssignment() {
-    if(pendingSingleAssignment||singleAssignmentBlocked){error='Resolve the saved single transfer before starting another.';return;}
+    if(pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingReassignment){error='Resolve the saved transfer before starting another.';return;}
     if (!isManagerView || !db || !selectedLeadIds.length) return;
     error = ''; success = ''; loadingAssignableStaff = true; assignableStaff = [];
     try {
@@ -1594,47 +1611,58 @@
     finally { loadingAssignableStaff = false; }
   }
 
-  async function confirmBulkAssignment() {
-    if(pendingSingleAssignment||singleAssignmentBlocked){error='Resolve the saved single transfer before starting another.';return;}
-    if (!db || !uid || !isManagerView || !bulkAssignUid || bulkAssignReason.trim().length < 3 || !selectedLeadIds.length || savingBulkAssignment) return;
-    if (selectedLeadIds.length > 200) { error = 'Select no more than 200 leads per bulk transfer so each transfer and audit record fits safely in one Firestore batch.'; return; }
-    const staff = assignableStaff.find(s => s.uid === bulkAssignUid);
-    if (!staff) { error = 'Choose an active telecaller.'; return; }
-    const targets = leads.filter(l => selectedLeadIds.includes(l.id) && l.assignedToUid !== staff.uid);
-    if (!targets.length) { error = 'All selected leads are already assigned to this telecaller.'; return; }
-    savingBulkAssignment = true; error = ''; success = '';
-    try {
-      // Commit one lead at a time. Firestore Security Rules impose a small
-      // document-access-call budget across atomic batches; grouping many
-      // assignment-history checks into one batch can exceed that budget.
-      // Each lead + its immutable history entry remains atomic on its own.
-      const completedIds: string[] = [];
-      let failedLead = '';
-      let failureMessage = '';
-      for (const lead of targets) {
-        try {
-          const leadRef = doc(db, 'leads', lead.id);
-          const historyRef = doc(collection(leadRef, 'assignmentHistory'));
-          const batch = writeBatch(db);
-          batch.update(leadRef, { assignedToUid:staff.uid, assignedTo:staff.name, lastAssignmentHistoryId:historyRef.id, updatedAt:serverTimestamp(), updatedBy:uid });
-          batch.set(historyRef, { previousAssignedToUid:lead.assignedToUid || '', previousAssignedTo:lead.assignedTo || '', newAssignedToUid:staff.uid, newAssignedTo:staff.name, reason:`Bulk transfer: ${bulkAssignReason.trim()}`, changedBy:uid, changedByName:userName, changedAt:serverTimestamp() });
-          await batch.commit();
-          completedIds.push(lead.id);
-        } catch (e) {
-          failedLead = lead.leadNo;
-          failureMessage = firebaseErrorMessage(e, 'Firestore rejected this transfer.');
-          break;
+  async function confirmBulkAssignment(){
+    if(savingBulkAssignment||bulkAssignmentBlocked||pendingSingleAssignment||singleAssignmentBlocked||savingReassignment)return;
+    if(pendingBulkAssignment){await resumeBulkAssignment();return;}
+    if(!functions||!uid||auth?.currentUser?.uid!==uid||!isManagerView||!bulkAssignUid||bulkAssignReason.trim().length<3||!selectedLeadIds.length)return;
+    if(selectedLeadIds.length>200){error='Select no more than 200 leads per operation.';return;}
+    const staff=assignableStaff.find(s=>s.uid===bulkAssignUid);
+    if(!staff){error='Choose an active telecaller.';return;}
+    const targets=leads.filter(l=>selectedLeadIds.includes(l.id)&&l.assignedToUid!==staff.uid);
+    if(!targets.length){error='All selected leads are already assigned to this telecaller.';return;}
+    const reason='Bulk transfer: '+bulkAssignReason.trim();
+    if(reason.length>500){error='Transfer reason must fit within 500 characters including the bulk prefix.';return;}
+    const marker:PendingBulkAssignment={uid,assigneeUid:staff.uid,reason,next:0,targets:targets.map(l=>({leadNo:l.leadNo,id:l.id,previousUid:l.assignedToUid||'',previousName:l.assignedTo||'',requestId:crypto.randomUUID()}))};
+    try{saveBulkMarker(marker);}catch{error='Cannot safely save this transfer request in the tab. No transfers were sent.';return;}
+    await resumeBulkAssignment();
+  }
+  async function resumeBulkAssignment(){
+    const saved=pendingBulkAssignment;
+    if(!saved||bulkAssignmentBlocked||savingBulkAssignment||savingReassignment||pendingSingleAssignment||singleAssignmentBlocked||!functions||!uid||auth?.currentUser?.uid!==uid||uid!==saved.uid||!isManagerView)return;
+    const task=$state.snapshot(saved);
+    const caller=httpsCallable<SingleAssignmentRequest,{count:number;replayed:boolean}>(functions,'reassignSingleCrmLead');
+    savingBulkAssignment=true;error='';success='';
+    try{
+      while(task.next<task.targets.length){
+        if(auth?.currentUser?.uid!==task.uid)return;
+        const target=task.targets[task.next];
+        try{
+          const res=await caller({mode:'single',requestId:target.requestId,assigneeUid:task.assigneeUid,reason:task.reason,targets:[{id:target.id,previousUid:target.previousUid,previousName:target.previousName}]});
+          if(res.data.count!==1)throw new Error('Transfer not confirmed.');
+        }catch(e){
+          if(auth?.currentUser?.uid!==task.uid)return;
+          selectedLeadIds=task.targets.slice(task.next).map(t=>t.id);
+          await load();
+          if(auth?.currentUser?.uid!==task.uid)return;
+          const code=(e as {code?:string})?.code;
+          if(['functions/invalid-argument','functions/failed-precondition','functions/not-found'].includes(code??'')){
+            try{clearBulkMarker(task.uid);}catch{bulkAssignmentBlocked=true;}
+            error='Stopped at '+target.leadNo+'. '+task.next+' transfer(s) succeeded; remaining selections were not changed. '+firebaseErrorMessage(e,'Review the current lead details.');
+          }else{
+            error='Transfer outcome not confirmed at '+target.leadNo+'. '+task.next+' transfer(s) confirmed. Retry the saved request to continue.';
+          }
+          return;
         }
+        if(auth?.currentUser?.uid!==task.uid)return;
+        const advanced={...task,next:task.next+1};
+        try{saveBulkMarker(advanced);}catch{error='Transfer confirmed but progress could not be saved. Retry the same saved request.';return;}
+        task.next=advanced.next;
+        selectedLeadIds=task.targets.slice(task.next).map(t=>t.id);
       }
-      selectedLeadIds = selectedLeadIds.filter(id => !completedIds.includes(id));
-      if (completedIds.length) {
-        success = `${completedIds.length} lead${completedIds.length===1?'':'s'} assigned to ${staff.name}. Individual transfer history recorded.`;
-        await load();
-      }
-      if (failedLead) error = `Stopped at ${failedLead}. ${completedIds.length} transfer(s) succeeded; remaining selections were not changed. ${failureMessage}`;
-      else bulkAssignOpen = false;
-    } catch (e) { error = firebaseErrorMessage(e, 'Bulk reassignment could not be completed.'); }
-    finally { savingBulkAssignment = false; }
+      clearBulkMarker(task.uid);bulkAssignOpen=false;
+      await load();if(auth?.currentUser?.uid===task.uid)success=task.next+' lead(s) assigned. Individual transfer history recorded.';
+    }catch(e){if(auth?.currentUser?.uid===task.uid)error='Bulk transfer paused. Retry the same saved request.';}
+    finally{savingBulkAssignment=false;}
   }
 
   function openBulkCorrection() {
@@ -1841,6 +1869,7 @@
 {/if}
 
 {#if error}<div class="message error">{error}</div>{/if}{#if success}<div class="message success">{success}</div>{/if}
+{#if pendingBulkAssignment && isManagerView}<div class="message">A bulk transfer is awaiting confirmation ({pendingBulkAssignment.next} of {pendingBulkAssignment.targets.length} confirmed). <button class="secondary compact" onclick={resumeBulkAssignment} disabled={savingBulkAssignment}>Retry saved bulk transfer</button></div>{:else if bulkAssignmentBlocked}<div class="message error">A saved bulk transfer could not be read. Review assignment history before retrying.</div>{/if}
 {#if pendingSingleAssignment && isManagerView}<div class="message">A lead transfer is awaiting confirmation. <button class="secondary compact" onclick={submitSingleAssignment} disabled={savingReassignment}>Retry saved transfer</button></div>{:else if singleAssignmentBlocked}<div class="message error">A saved transfer could not be read. Review the lead history before retrying.</div>{/if}
 {#if loading}<div class="panel empty">Loading CRM records…</div>{:else if !authorized}<div class="panel empty">CRM access is unavailable. Check your active profile and Firestore permissions.</div>{:else}
   <div class:crm-view-hidden={crmWorkspaceTab!=='leads'}>
@@ -2247,12 +2276,12 @@
 {/if}
 
 {#if bulkAssignOpen}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkAssignment)bulkAssignOpen=false;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkAssignment && !pendingBulkAssignment)bulkAssignOpen=false;}}>
     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-assign-title">
-      <div class="modal-head"><div><p class="eyebrow">BULK LEAD OWNERSHIP</p><h2 id="bulk-assign-title">Assign {selectedLeadIds.length} selected leads</h2><p class="form-intro">Each lead receives its own immutable assignment-history entry. Converted and lost leads are not excluded; review the selection before confirming.</p></div><button class="icon-button" onclick={()=>bulkAssignOpen=false} aria-label="Close" disabled={savingBulkAssignment}>×</button></div>
-      <div class="form-grid"><label class="wide">Assign all selected leads to<select bind:value={bulkAssignUid}><option value="" disabled>Select an active telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email?` · ${staff.email}`:''}</option>{/each}</select></label><label class="wide">Reason for bulk transfer <em>Required</em><textarea bind:value={bulkAssignReason} rows="3" maxlength="500" placeholder="Explain why these leads are being transferred…"></textarea></label></div>
+      <div class="modal-head"><div><p class="eyebrow">BULK LEAD OWNERSHIP</p><h2 id="bulk-assign-title">Assign {selectedLeadIds.length} selected leads</h2><p class="form-intro">Each lead receives its own immutable assignment-history entry. Converted and lost leads are not excluded; review the selection before confirming.</p></div><button class="icon-button" onclick={()=>bulkAssignOpen=false} aria-label="Close" disabled={savingBulkAssignment || !!pendingBulkAssignment}>×</button></div>
+      <div class="form-grid"><label class="wide">Assign all selected leads to<select bind:value={bulkAssignUid} disabled={!!pendingBulkAssignment || savingBulkAssignment}><option value="" disabled>Select an active telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email?` · ${staff.email}`:''}</option>{/each}</select></label><label class="wide">Reason for bulk transfer <em>Required</em><textarea bind:value={bulkAssignReason} disabled={!!pendingBulkAssignment || savingBulkAssignment} rows="3" maxlength="485" placeholder="Explain why these leads are being transferred…"></textarea></label></div>
       <p class="kpi-note">Maximum 200 leads per operation. Leads already owned by the selected telecaller are skipped. No lead or history is deleted.</p>
-      <div class="modal-foot"><button class="secondary" onclick={()=>bulkAssignOpen=false} disabled={savingBulkAssignment}>Cancel</button><button class="primary" onclick={confirmBulkAssignment} disabled={savingBulkAssignment || !bulkAssignUid || bulkAssignReason.trim().length<3 || selectedLeadIds.length>200}>{savingBulkAssignment?'Transferring…':'Confirm bulk assignment'}</button></div>
+      <div class="modal-foot"><button class="secondary" onclick={()=>bulkAssignOpen=false} disabled={savingBulkAssignment || !!pendingBulkAssignment}>Cancel</button><button class="primary" onclick={confirmBulkAssignment} disabled={savingBulkAssignment || !bulkAssignUid || bulkAssignReason.trim().length<3 || selectedLeadIds.length>200}>{savingBulkAssignment?'Transferring…':pendingBulkAssignment?'Retry saved transfer':'Confirm bulk assignment'}</button></div>
     </section>
   </div>
 {/if}
