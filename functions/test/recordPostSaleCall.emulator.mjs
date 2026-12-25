@@ -42,3 +42,5 @@ test('deployment includes recordPostSaleCall',async()=>{
  const deploy=await readFile(new URL('../../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
  assert.match(deploy,/functions:recordPostSaleCall(?:,|\s)/);
 });
+
+test('cashier can log an assigned post-sale task but not reassign or access another staff task',async()=>{await db.doc('users/cashier').set({role:'cashier',status:'active',displayName:'Synthetic'});await assert.rejects(run(payload(),'cashier'),{code:'permission-denied'});const c=db.doc('sales/cashier-task');await c.set({...original,crmFollowUp:{...original.crmFollowUp,assignedToUid:'cashier'}});assert.ok((await run(payload({saleId:'cashier-task'}),'cashier')).logged);assert.equal((await c.get()).data().total,123);});
