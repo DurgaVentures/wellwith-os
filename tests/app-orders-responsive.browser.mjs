@@ -37,14 +37,14 @@ try{
   if(width<=1000){assert.equal(await list.isVisible(),false);await detail.getByRole('button',{name:'Back to orders'}).click();assert.ok(await list.isVisible());}
   await stages.getByRole('button',{name:'All orders 5',exact:true}).click();assert.equal(await rows.count(),5);
   await p.getByRole('textbox',{name:'Search app orders'}).fill('Delivered customer');assert.equal(await rows.count(),1);
-  await rows.first().click();assert.ok(await detail.getByRole('button',{name:'Download A5 India Post PDF'}).isVisible());assert.ok(await detail.getByText('SYNTHETIC',{exact:true}).isVisible());
+  await rows.first().click();assert.ok(await detail.getByRole('button',{name:'Download A5 India Post PDF'}).isVisible());assert.match(await detail.locator('.payment').filter({hasText:'Courier tracking'}).innerText(),/SYNTHETIC/);
   if(width<=1000)await detail.getByRole('button',{name:'Back to orders'}).click();
   await p.getByRole('button',{name:'Clear order search'}).click();
   await stages.getByRole('button',{name:'New 2',exact:true}).click();
   await rows.first().click();
   await detail.locator('textarea').fill('Synthetic acceptance note');
   await detail.getByRole('button',{name:'Accept & Generate ONL Invoice'}).click();
-  await detail.getByText('ONL-SYNTHETIC',{exact:true}).waitFor();
+  await detail.locator('.payment').filter({hasText:'Invoice generated'}).filter({hasText:'ONL-SYNTHETIC'}).waitFor();
   const calls=await p.evaluate(()=>window.__calls);
   assert.deepEqual(calls.filter(c=>c.name==='acceptPaidOnlineOrder'),[{name:'acceptPaidOnlineOrder',data:{orderId:'new-1',staffNote:'Synthetic acceptance note'}}]);
   assert.ok(calls.every(c=>c.name==='acceptPaidOnlineOrder'||(c.name==='manageOnlineOrders'&&c.data.action==='list')));
