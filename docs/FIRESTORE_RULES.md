@@ -226,3 +226,19 @@ physical count/movement writes. The full isolated regression passed 241/241,
 with generated artifact check successful. Review-only generated source is
 86,449 bytes, 35,197 bytes (28.93%) below verified live source 121,646 bytes.
 This is source size, not compiled size. No production rules merge or release.
+
+### Optional paired Sales Return/RTO coordinated review (NOT AUTHORIZED FOR RELEASE)
+
+This alternative includes the normal consolidated rules draft plus the proposed
+#384 direct return/RTO write retirement, rebased from its original base. Two
+conflicts with retired manual issue permissions were resolved by intersection
+of allowed stock movement types and union of excluded movement types. Manual
+issue remains denied. The generated source is 77,189 bytes, 9,260 bytes below
+the ordinary review draft (86,449 bytes), and 44,457 bytes below the live source
+(121,646 bytes). Compiled size is separate. This draft must NEVER be deployed on
+its own: return/RTO backend #379 and both client paths remain held and require a
+coordinated maintenance window, explicit review of legacy cached clients,
+current native tests, and separately approved security release. Existing report
+and stock workflows must not be interrupted outside that window. This is only
+an alternative review artifact, not an approved release. Full combined
+regression is pending; prior tests affirm the ordinary review draft only.

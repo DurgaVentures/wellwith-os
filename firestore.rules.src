@@ -96,9 +96,6 @@ service cloud.firestore {
             && audit.reversalMovementIds.hasAny([movementId]);
         }
     
-        function afterDocRtoStockReceipts(id) {
-          return getAfter(/databases/$(database)/documents/rtoStockReceipts/$(id)).data;
-        }
     
         function validCashierHandover() {
           let controlPath = /databases/$(database)/documents/cashierShifts/active-control;
@@ -311,7 +308,7 @@ service cloud.firestore {
         && stockMovementAfter().createdBy == request.auth.uid
         && (
           (isInventoryLeadership()
-            && stockMovementAfter().type in ['supplier_return','customer_return_in','sales_out','physical_count_adjustment','warehouse_assignment','warehouse_transfer_out'])
+            && stockMovementAfter().type in ['supplier_return','sales_out','physical_count_adjustment','warehouse_assignment','warehouse_transfer_out'])
           || (request.resource.data.remainingQty > resource.data.remainingQty
             && request.resource.data.status == 'active'
             && validGoodsReceiptPosIncrement(batchId))
@@ -383,12 +380,6 @@ service cloud.firestore {
       function purchaseReturnAfter() {
         return getAfter(/databases/$(database)/documents/purchaseReturns/$(request.resource.data.lastPurchaseReturnId)).data;
       }
-      function salesReturnAfter() {
-        return getAfter(/databases/$(database)/documents/salesReturns/$(request.resource.data.lastSalesReturnId)).data;
-      }
-      function rtoReceiptAfter() {
-        return afterDocRtoStockReceipts(request.resource.data.lastRtoReceiptId);
-      }
       function sourceTransferAfter() {
         return getAfter(/databases/$(database)/documents/warehouseTransfers/$(request.resource.data.sourceTransferId)).data;
       }
@@ -423,11 +414,9 @@ service cloud.firestore {
           'remainingQty',
           'quantityReceived',
           'status',
-          'lastSalesReturnId',
           'lastMovementId',
           'lastSaleId',
           'lastPurchaseReturnId',
-          'lastRtoReceiptId',
           'warehouseId','warehouseType','warehouseName','exhibitionId','exhibitionName','warehouseAssignedAt','warehouseAssignedBy',
           'updatedAt',
           'updatedBy'
@@ -504,35 +493,6 @@ service cloud.firestore {
             && validGoodsReceiptBatchIncrement(batchId)
             && posStockAfter().remainingQty == request.resource.data.remainingQty
           )
-          ||
-          // RESALABLE CUSTOMER RETURN: linked sales return and matching inward movement.
-          (
-            request.resource.data.remainingQty > resource.data.remainingQty
-            && request.resource.data.status == 'active'
-            && isManagementTeam()
-            && request.resource.data.lastSalesReturnId is string
-                        && salesReturnAfter().batchId == batchId
-            && salesReturnAfter().restockStatus == 'restocked'
-            && salesReturnAfter().inventoryMovementId == request.resource.data.lastMovementId
-            && movementAfter().type == 'customer_return_in'
-            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-            && salesReturnAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-          )
-          ||
-          // RTO stock reconciliation: only a linked, received RTO can increase stock.
-          (
-            request.resource.data.remainingQty > resource.data.remainingQty
-            && request.resource.data.status == 'active'
-            && isInventoryLeadership()
-            && request.resource.data.lastRtoReceiptId is string
-                        && rtoReceiptAfter().batchId == batchId
-            && rtoReceiptAfter().disposition == 'saleable'
-            && rtoReceiptAfter().inventoryMovementId == request.resource.data.lastMovementId
-            && rtoReceiptAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-            && movementAfter().type == 'customer_return_in'
-            && movementAfter().rtoReceiptId == request.resource.data.lastRtoReceiptId
-            && movementAfter().quantity == request.resource.data.remainingQty - resource.data.remainingQty
-          )
           || (
             request.resource.data.remainingQty > resource.data.remainingQty
             && request.resource.data.status == 'active'
@@ -606,9 +566,8 @@ service cloud.firestore {
       }
       allow read: if isInventoryAccountsLeadership();
       allow create: if isAllActiveStaff()
-        && ((isInventoryLeadership() && !(request.resource.data.type in ['invoice_delete_reversal','manual_issue']))
+        && ((isInventoryLeadership() && !(request.resource.data.type in ['invoice_delete_reversal','manual_issue','customer_return_in','customer_return_quarantine']))
           || request.resource.data.type == 'sales_out'
-          || (isAccounts() && request.resource.data.type == 'customer_return_quarantine')
           || validInvoiceDeleteReversalMovement(movementId));
 
     }
@@ -994,75 +953,6 @@ service cloud.firestore {
           );
       }
 
-      function validSalesReturnUpdate() {
-        let total = resource.data.total;
-        let oldCredit = resource.data.get('creditNoteAmount', 0);
-
-        let paid = resource.data.get(
-          'paidAmount',
-          resource.data.get('paymentMode', 'Credit') == 'Credit'
-            ? 0 : total
-        );
-
-        let newCredit = request.resource.data.creditNoteAmount;
-        let creditNotePath = /databases/$(database)/documents/customerCreditNotes/$(request.resource.data.get('lastCreditNoteId', '__missing__'));
-        let creditNote = getAfter(creditNotePath).data;
-        let revisedTotal = total - newCredit;
-
-        let expectedDue = revisedTotal > paid
-          ? revisedTotal - paid : 0;
-
-        let expectedCustomerCredit = paid > revisedTotal
-          ? paid - revisedTotal : 0;
-
-        let changed = getChangedKeys();
-        return changed
-          .hasOnly([
-            'creditNoteAmount',
-            'balanceDue',
-            'netBalanceDue',
-            'customerCreditBalance',
-            'paymentStatus',
-            'lastCreditNoteId',
-            'updatedAt',
-            'updatedBy'
-          ])
-
-          && total is number
-          && paid is number
-          && newCredit is number
-          && newCredit > oldCredit
-          && newCredit <= total
-
-          && request.resource.data.balanceDue is number
-          && request.resource.data.netBalanceDue is number
-          && request.resource.data.customerCreditBalance is number
-
-          && closeTo(
-            request.resource.data.balanceDue,
-            expectedDue
-          )
-
-          && closeTo(
-            request.resource.data.netBalanceDue,
-            expectedDue
-          )
-
-          && closeTo(
-            request.resource.data.customerCreditBalance,
-            expectedCustomerCredit
-          )
-
-          && request.resource.data.paymentStatus
-            in ['unpaid', 'partial', 'paid']
-
-          && request.resource.data.lastCreditNoteId is string
-          && isUpdatedByCaller()
-
-          && creditNote.saleId == saleId
-          && creditNote.createdBy == request.auth.uid
-          && closeTo(creditNote.totalAmount, newCredit - oldCredit);
-      }
 
       function validCrmSalesAttribution() {
         let hasLead = 'sourceLeadId' in request.resource.data;
@@ -1137,9 +1027,7 @@ service cloud.firestore {
         && isAllActiveStaff();
 
       allow update: if validPostSaleTaskUpdate()
-        || validInvoiceEdit()
-        || (isFinanceLeadership()
-          && validSalesReturnUpdate());
+        || validInvoiceEdit();
 
       allow delete: if isSuperAdmin()
         && resource.data.status == 'completed'
@@ -1213,24 +1101,7 @@ service cloud.firestore {
     // ==========================================
 
     match /customerCreditNotes/{creditNoteId} {
-    
-
-
-
       allow read: if isFinanceLeadership();
-
-      allow create: if (isManagementTeam()
-          || (isAccounts() && request.resource.data.restockStatus == 'quarantined'))
-        && request.resource.data.saleId is string
-        && request.resource.data.saleReturnId is string
-        && request.resource.data.batchId is string
-        && request.resource.data.quantity is number
-        && request.resource.data.quantity > 0
-        && request.resource.data.totalAmount is number
-        && request.resource.data.totalAmount > 0
-        && isCreatedByCaller()
-          && validOptionalCashierHandover();
-
     }
 
     // ==========================================
@@ -1238,65 +1109,7 @@ service cloud.firestore {
     // ==========================================
 
     match /salesReturnProgress/{progressId} {
-    
-
-
-
       allow read: if isFinanceLeadership();
-
-      function validAccountsQuarantinedReturn() {
-        let returnDoc = getAfter(/databases/$(database)/documents/salesReturns/$(request.resource.data.lastReturnId)).data;
-        return isAccounts()
-          && request.resource.data.lastReturnId is string
-          && returnDoc.restockStatus == 'quarantined'
-          && returnDoc.progressId == progressId;
-      }
-
-
-      allow create: if (
-          isManagementTeam()
-          || validAccountsQuarantinedReturn()
-        )
-        && request.resource.data.saleId is string
-        && request.resource.data.invoiceNo is string
-        && request.resource.data.originalMovementId == progressId
-        && request.resource.data.sourceQuantity is number
-        && request.resource.data.returnedQty is number
-        && request.resource.data.lastReturnQty is number
-        && request.resource.data.returnedQty > 0
-        && request.resource.data.lastReturnQty > 0
-        && request.resource.data.returnedQty
-          <= request.resource.data.sourceQuantity
-        && request.resource.data.lastReturnId is string
-        && isCreatedByCaller()
-          && validOptionalCashierHandover();
-
-      allow update: if (
-          isManagementTeam()
-          || validAccountsQuarantinedReturn()
-        )
-
-        && getChangedKeys()
-          .hasOnly([
-            'returnedQty',
-            'lastReturnId',
-            'lastReturnQty',
-            'updatedAt',
-            'updatedBy'
-          ])
-
-        && request.resource.data.returnedQty
-          == resource.data.returnedQty
-            + request.resource.data.lastReturnQty
-
-        && request.resource.data.returnedQty
-          <= resource.data.sourceQuantity
-
-        && request.resource.data.lastReturnQty is number
-        && request.resource.data.lastReturnQty > 0
-        && request.resource.data.lastReturnId is string
-        && isUpdatedByCaller();
-
     }
 
     // ==========================================
@@ -1305,93 +1118,11 @@ service cloud.firestore {
     // ==========================================
 
     match /rtoStockReceipts/{receiptId} {
-    
-
-    
-
-    
-
-
       allow read: if isInventoryAccountsLeadership();
-      function validRtoStockReceiptCreate() {
-        let dispatch = afterDocDispatchOrders(request.resource.data.dispatchId);
-        let sale = afterDocSales(request.resource.data.saleId);
-        let sourceMovement = afterDocInventoryMovements(request.resource.data.sourceMovementId);
-        let inventoryMovement = afterDocInventoryMovements(request.resource.data.inventoryMovementId);
-        let progress = getAfter(/databases/$(database)/documents/rtoStockReceiptProgress/$(request.resource.data.sourceMovementId)).data;
-        return isInventoryLeadership()
-        && request.resource.data.saleId is string
-        && request.resource.data.invoiceNo is string
-        && request.resource.data.dispatchId is string
-        && request.resource.data.sourceMovementId is string
-        && request.resource.data.batchId is string
-        && request.resource.data.productId is string
-        && request.resource.data.quantity is number
-        && request.resource.data.quantity > 0
-        && request.resource.data.receivedDate is string
-        && request.resource.data.disposition in ['saleable', 'quarantine']
-        && request.resource.data.inventoryMovementId is string
-        && isCreatedByCaller()
-        && dispatch.status == 'returned'
-        && dispatch.rtoStatus in ['received', 'inspected', 'closed']
-        && dispatch.saleId == request.resource.data.saleId
-        && dispatch.rtoReceivedCondition == request.resource.data.condition
-        && (request.resource.data.disposition != 'saleable'
-          || (dispatch.rtoStockDisposition == 'restock_after_check'
-            && request.resource.data.condition in ['sealed_intact', 'opened_intact']))
-        && sale.invoiceNo == request.resource.data.invoiceNo
-        && sale.channel == 'online'
-        && sale.status == 'completed'
-        && sourceMovement.type == 'sales_out'
-        && sourceMovement.referenceNo == request.resource.data.invoiceNo
-        && sourceMovement.batchId == request.resource.data.batchId
-        && sourceMovement.productId == request.resource.data.productId
-        && inventoryMovement.type == (request.resource.data.disposition == 'saleable' ? 'customer_return_in' : 'customer_return_quarantine')
-        && inventoryMovement.rtoReceiptId == receiptId
-        && inventoryMovement.batchId == request.resource.data.batchId
-        && inventoryMovement.quantity == request.resource.data.quantity
-        && progress.lastReceiptId == receiptId
-        && progress.lastReceiptQty == request.resource.data.quantity
-        && request.resource.data.condition in ['sealed_intact', 'opened_intact', 'damaged', 'missing_items'];
-      }
-
-      allow create: if validRtoStockReceiptCreate();
-
     }
 
     match /rtoStockReceiptProgress/{sourceMovementId} {
-    
-
-    
-
-    
-
-
       allow read: if isInventoryAccountsLeadership();
-      allow create: if isInventoryLeadership()
-        && request.resource.data.sourceMovementId == sourceMovementId
-        && request.resource.data.sourceQuantity is number
-        && request.resource.data.receivedQty is number
-        && request.resource.data.receivedQty > 0
-        && request.resource.data.lastReceiptQty > 0
-        && request.resource.data.receivedQty >= request.resource.data.lastReceiptQty
-        && request.resource.data.receivedQty <= request.resource.data.sourceQuantity
-        && request.resource.data.lastReceiptId is string
-                && afterDocInventoryMovements(sourceMovementId).type == 'sales_out'
-        && afterDocInventoryMovements(sourceMovementId).quantity == request.resource.data.sourceQuantity
-                && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
-        && isCreatedByCaller()
-          && validOptionalCashierHandover();
-      allow update: if isInventoryLeadership()
-        && getChangedKeys().hasOnly(['receivedQty','lastReceiptId','lastReceiptQty','updatedAt','updatedBy'])
-        && request.resource.data.receivedQty == resource.data.receivedQty + request.resource.data.lastReceiptQty
-        && request.resource.data.receivedQty <= resource.data.sourceQuantity
-        && request.resource.data.lastReceiptQty is number
-        && request.resource.data.lastReceiptQty > 0
-        && request.resource.data.lastReceiptId is string
-                && afterDocRtoStockReceipts(request.resource.data.lastReceiptId).sourceMovementId == sourceMovementId
-        && isUpdatedByCaller();
-
     }
 
     // ==========================================
@@ -1399,31 +1130,7 @@ service cloud.firestore {
     // ==========================================
 
     match /salesReturns/{returnId} {
-    
-
-
-
       allow read: if isFinanceLeadership();
-
-      allow create: if (isManagementTeam()
-          || (isAccounts() && request.resource.data.restockStatus == 'quarantined'))
-        && request.resource.data.saleId is string
-        && request.resource.data.invoiceNo is string
-        && request.resource.data.sourceMovementId is string
-        && request.resource.data.batchId is string
-        && request.resource.data.productId is string
-        && request.resource.data.quantity is number
-        && request.resource.data.quantity > 0
-        && request.resource.data.totalAmount is number
-        && request.resource.data.totalAmount > 0
-        && request.resource.data.creditNoteId is string
-        && request.resource.data.progressId is string
-        && request.resource.data.inventoryMovementId is string
-        && request.resource.data.restockStatus
-          in ['restocked', 'quarantined']
-        && isCreatedByCaller()
-          && validOptionalCashierHandover();
-
     }
 
     // ==========================================
