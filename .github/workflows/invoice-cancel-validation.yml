@@ -1,0 +1,38 @@
+name: Audited invoice cancellation validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/sales/cancelUnpaidInvoice.ts'
+      - 'functions/test/cancelUnpaidInvoice.emulator.mjs'
+      - 'src/modules/sales/SalesRegister.svelte'
+      - 'src/modules/books/Books.svelte'
+      - 'tests/books-adjusted-stock.test.mjs'
+      - '.github/workflows/invoice-cancel-validation.yml'
+permissions:
+  contents: read
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test tests/books-adjusted-stock.test.mjs
+      - name: Isolated cancellation, role, accounting locks and exact stock restoration
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18597},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/invoice-cancel.json"
+          node_modules/.bin/firebase emulators:exec --config "$RUNNER_TEMP/invoice-cancel.json" --project demo-invoice-cancel --only firestore 'GCLOUD_PROJECT=demo-invoice-cancel node --test functions/test/cancelUnpaidInvoice.emulator.mjs'
