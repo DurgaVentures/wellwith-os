@@ -20,7 +20,8 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:51
   if(id==='\0fixture:firebase/functions')return `const fixture=${JSON.stringify(fixture)};export const httpsCallable=(_,name)=>async(args)=>{window.__calls.push({name,args});if(name==='checkCustomerStoreMobile')return {data:{registered:true,pinConfigured:true}};if(name==='customerStoreLogin')return {data:{customToken:'fixture',mustChangePin:false}};if(name==='getCustomerStoreData')return {data:fixture};if(name==='getCustomerStoreRecommendation')return {data:{recommendation:null}};if(name==='createCustomerCheckoutOrder')return {data:{internalOrderId:'fixture',razorpayOrderId:'order_fixture',amount:70000,currency:'INR',keyId:'fixture',customerName:'Fixture Shopper',customerMobile:'9999990000'}};return {data:{tickets:[]}};};`;
  },
  transform(_,id){
-  if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Store from './modules/customerStore/CustomerStore.svelte';mount(Store,{target:document.getElementById('app')});`;
+  if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import App from './app/App.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(App,{target:document.getElementById('app')});`;
+  if(id.endsWith('/src/app/AppShell.svelte'))return `<p>Staff fixture not used</p>`;
   if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:new URLSearchParams(location.search).has('signedin')?{uid:'fixture'}:null};export const functions={};`;
   if(id.endsWith('/modules/customerStore/customerPush.ts'))return `export async function reconcileStorePushBinding(){}export async function disableStorePush(){}export async function storePushSupported(){return true}export async function readStorePush(){return {enabled:true,marketing:false,bindingId:'fixture'}}export async function enableStorePush(){throw new Error('Unexpected fixture push')}`;
  }
@@ -34,7 +35,7 @@ try{
   await page.addInitScript(()=>{window.__calls=[];window.Razorpay=class{constructor(options){window.__checkout=options;}on(){}open(){window.__opened=true;}};});
   await page.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
   const fit=async(label)=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),width+'px overflow: '+label);
-  await page.goto('http://127.0.0.1:5188/');
+  await page.goto('http://127.0.0.1:5188/?store=1');
   await page.getByLabel('Mobile number').fill('9999990000');await fit('mobile login');
   await page.getByRole('button',{name:'Continue',exact:true}).click();
   await page.getByLabel('4-digit PIN').fill('1234');await fit('PIN');
@@ -56,11 +57,16 @@ try{
   const nav=page.getByRole('navigation',{name:width<=760?'Mobile menu':'Customer menu'});
   await nav.getByRole('button',{name:/Orders/}).click();await page.getByText('EX-FIXTURE').waitFor();await fit('orders');
   await page.getByRole('button',{name:/View invoice/}).last().click();await page.getByText('Purchased items',{exact:true}).last().waitFor();
+  await page.getByRole('button',{name:/Buy again/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();assert.match(await page.locator('.payable').innerText(),/1,400/);await fit('quick reorder');
   await nav.getByRole('button',{name:'Account'}).click();await page.getByRole('heading',{name:'My profile'}).waitFor();await fit('profile');
   const other=width<=760?page.getByRole('navigation',{name:'More store options'}):nav;
   await other.getByRole('button',{name:'Support'}).click();await page.getByRole('heading',{name:'My support tickets'}).waitFor();await fit('support');
   await other.getByRole('button',{name:'Learn'}).click();await page.getByRole('heading',{name:'Knowledge library'}).waitFor();await fit('learn');
-  console.log(width+'px: PIN, catalogue search, product, cart, synthetic checkout, all-channel history, profile, support and learn passed');
+  await other.getByRole('button',{name:width<=760?'Shop by concern':'Shop by health concern'}).click();await page.getByRole('button',{name:/General nutrition/}).click();await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).click();await fit('health product');await page.getByRole('button',{name:/Back to topics/}).click();await page.getByRole('heading',{name:'Shop by health concern'}).waitFor();await fit('health discovery');
+  await page.goto('http://127.0.0.1:5188/?store=1&policy=privacy');await page.getByRole('heading',{name:'Privacy Policy',exact:true}).waitFor();await fit('privacy');
+  await page.getByRole('navigation',{name:'Policies'}).getByRole('link',{name:'Shipping & Delivery'}).click();await page.locator('.policy-document h2').waitFor();assert.match(await page.locator('.policy-document h2').innerText(),/Shipping/);await fit('shipping policy');
+  await page.goto('http://127.0.0.1:5188/install?store=1&source=exhibition&campaign=fixture');await page.getByRole('link',{name:/Continue to WELLWITH store/}).waitFor();await fit('install');assert.match(await page.getByRole('link',{name:/Continue to WELLWITH store/}).getAttribute('href'),/source=exhibition.*campaign=fixture/);
+  console.log(width+'px: PIN, catalogue search, product, cart, synthetic checkout, all-channel history, profile, support, learn, quick reorder, health discovery, policy and install passed');
   await page.close();
  }
 }finally{await browser.close();await vite.close();}

@@ -71,7 +71,7 @@
 <svelte:head>
   <title>Install WELLWITH | Your customer store</title>
   <meta name="description" content="Install the WELLWITH customer app to reorder your favourite products and access your purchase history." />
-  <meta name="theme-color" content="#344326" />
+  <meta name="theme-color" content="#17634b" />
 </svelte:head>
 
 <main class="install-page">
@@ -141,4 +141,24 @@
   .benefits>div{display:grid;align-content:start;gap:7px}.benefits span{font-size:20px;color:#78885e}.benefits strong{font-size:11px}.benefits small{font-size:10px;line-height:1.5;color:#828477}
   footer{text-align:center;color:#a0a08f;font-size:10px;letter-spacing:.08em;padding-top:34px}
   @media(max-width:360px){.app-tag{display:none}.hero{padding-top:42px}.benefits{gap:7px}}
+
+  :global(body){background:#f5f8f4}
+  .install-page{background:linear-gradient(130deg,#e4f2e6 0%,#f5f8f4 55%);color:#17342b;padding:clamp(14px,4vw,38px)}
+  .install-wrap{width:min(100%,760px)}
+  .brand{color:#17342b;font-size:15px;letter-spacing:1.1px}.brand-icon,.preview-mark{background:#17634b;color:white;font-family:inherit;font-weight:800}
+  .brand-icon{width:44px;height:44px;border-radius:13px}
+  .hero{margin:clamp(20px,4vw,42px) 0 20px;padding:clamp(19px,4vw,38px);background:white;border:1px solid #dce7df;border-radius:22px;box-shadow:0 8px 25px #183c2710}
+  .eyebrow{color:#536f5b;letter-spacing:1.3px}
+  h1{font:780 clamp(32px,6vw,54px)/1.06 Inter,ui-sans-serif,system-ui,sans-serif;letter-spacing:-1.6px;margin:12px 0 15px}h1 em{color:#17634b;font-weight:750}
+  .hero>p{max-width:60ch;color:#53645c;font-size:15px;margin:0 0 20px}
+  .preview-card{border-radius:14px;background:#f5f8f4;border-color:#dce7df;box-shadow:none}
+  .preview-copy span{font-size:12px;color:#53645c}.app-tag{font-size:10px;color:#17634b;background:#e5f2ea}
+  .primary{min-height:50px;border-radius:12px;background:#17634b;color:white;box-shadow:none;font-size:15px}
+  .continue{min-height:44px;align-items:center;color:#17634b;font-size:14px}
+  .step>span{background:#e5f2ea;color:#17634b}.step strong{font-size:14px}.step small,.hint,.status span{font-size:12px;color:#53645c}
+  .benefits{padding:0;border:none;gap:12px}.benefits>div{background:white;border:1px solid #dce7df;border-radius:14px;padding:14px;min-width:0}
+  .benefits span{color:#17634b}.benefits strong{color:#17342b;font-size:13px}.benefits small{font-size:12px;color:#53645c}
+  .install-page button:focus-visible,.install-page a:focus-visible{outline:3px solid #307b60;outline-offset:3px}
+  footer{font-size:12px;color:#53645c;padding-top:24px}
+  @media(max-width:480px){.install-page{padding:12px}.hero{padding:20px 16px}.benefits{grid-template-columns:1fr;gap:8px}.benefits>div{display:grid;grid-template-columns:28px 1fr;column-gap:10px}.benefits>div span{grid-row:1/3}.benefits>div small{grid-column:2}.app-tag{display:none}.preview-copy{min-width:0}}
 </style>

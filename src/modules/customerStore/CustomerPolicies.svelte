@@ -165,4 +165,24 @@
   .policy-footer strong{color:#344326;letter-spacing:.5px}.policy-footer a{color:#344326;text-decoration:underline}
   .policy-footer nav{display:flex;gap:8px 18px;flex-wrap:wrap;margin-top:8px}
   @media(max-width:600px){.policy-shell{padding:14px 16px 34px}.policy-header{padding-bottom:15px}.brand>span:first-child{width:40px;height:40px}.back-link{font-size:12px}.policy-tabs{gap:6px}.policy-tabs a{font-size:11px;padding:9px 11px}.policy-document{border-radius:14px;margin-top:18px}.policy-document h2{font-size:24px}.policy-document p,.policy-document li{font-size:12px}}
+
+  /* Match the storefront design without changing policy content. */
+  :global(body){background:#f5f8f4;color:#17342b}
+  .policy-shell{max-width:1100px;padding:clamp(14px,3vw,34px) clamp(14px,3vw,36px) 36px}
+  .policy-header{gap:10px;padding:0 0 14px;border-color:#dce7df}
+  .brand{min-width:0;color:#17342b;gap:10px}.brand>span:first-child{background:#17634b;border-radius:13px;flex:none;font-size:22px}
+  .brand-copy small{color:#53645c;font-size:12px}.back-link{display:inline-flex;align-items:center;gap:6px;min-height:42px;color:#17634b;font-size:13px;white-space:nowrap}
+  main{padding:clamp(20px,4vw,36px) 0 0}.eyebrow{color:#536f5b;letter-spacing:1.3px}
+  h1{font-size:clamp(29px,4.5vw,44px);line-height:1.12;letter-spacing:-1.1px}
+  .policy-intro{font-size:14px;color:#53645c}.policy-tabs{gap:8px;border-color:#dce7df;padding-bottom:14px}
+  .policy-tabs a{min-height:42px;padding:10px 14px;border-radius:11px;border-color:#dce7df;color:#53645c;font-size:13px}
+  .policy-tabs a.active{background:#17634b;border-color:#17634b}
+  .policy-document{max-width:870px;border-radius:16px;border-color:#dce7df;box-shadow:0 8px 25px #183c2710}
+  .policy-document h2{font-size:clamp(24px,3.5vw,32px);color:#17342b;line-height:1.2}
+  .policy-document h3{font-size:17px;color:#17342b}
+  .policy-document p,.policy-document li{font-size:15px;color:#53645c;line-height:1.7;overflow-wrap:anywhere}
+  .policy-document .effective-date{font-size:12px;color:#536f5b}
+  .policy-footer{color:#53645c;border-color:#dce7df}.policy-footer strong{color:#17342b}.policy-footer a{color:#17634b}
+  .policy-shell a:focus-visible{outline:3px solid #307b60;outline-offset:3px;border-radius:5px}
+  @media(max-width:600px){.policy-shell{padding:12px 13px 24px}.policy-tabs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:10px}.policy-tabs a{flex:0 0 auto;font-size:12px}.policy-document{padding:18px 15px}.policy-document p,.policy-document li{font-size:14px}.brand-copy strong{font-size:14px}.brand-copy small{font-size:11px}.back-link{font-size:12px}}
 </style>

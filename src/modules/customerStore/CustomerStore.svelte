@@ -37,14 +37,17 @@
   let history = $state<History[]>([]);
   let onlineOrders = $state<OnlineOrder[]>([]);
   let recentlyPurchasedProductIds = $state<string[]>([]);
-  let view = $state<'home'|'shop'|'health'|'product'|'orders'|'cart'|'account'|'tickets'|'learn'>('home');
+  type StoreView='home'|'shop'|'health'|'product'|'orders'|'cart'|'account'|'tickets'|'learn';
+  let view=$state<StoreView>('home');
+  let productReturnView=$state<StoreView>('shop');
+  function navigateStore(next:StoreView){view=next;window.scrollTo({top:0,behavior:'instant'});}
   let selectedHealthConcern = $state('');
   const healthConcerns = [{id:'blood-sugar',label:'Diabetes / blood sugar',description:'Browse products tagged for discovery. Check ingredients and ask your clinician before use.'},{id:'heart-health',label:'Cholesterol / heart health',description:'Review product labels and discuss supplements or dietary changes with your healthcare professional.'},{id:'digestion',label:'Digestive concerns',description:'Explore relevant product information and check ingredients, serving directions and cautions.'},{id:'joint-comfort',label:'Joint discomfort',description:'Product browsing is not a treatment recommendation. Seek medical advice for persistent pain.'},{id:'skin-hair',label:'Skin & hair',description:'Review the exact product format, ingredients and directions before purchase.'},{id:'general-nutrition',label:'General nutrition',description:'Explore products for general food and nutrition information.'}];
   const healthFilteredProducts = $derived(products.filter(p => selectedHealthConcern && (p.healthConcernTags ?? []).includes(selectedHealthConcern)));
   let selectedProductId = $state<string | null>(null);
   const selectedProduct = $derived(products.find(p => p.id === selectedProductId) ?? null);
-  function openProduct(product: Product) { selectedProductId = product.id; view = 'product'; window.scrollTo({ top: 0, behavior: 'instant' }); }
-  function backToProducts() { view = 'shop'; selectedProductId = null; }
+  function openProduct(product: Product) { productReturnView=['home','shop','health'].includes(view)?view:'shop'; selectedProductId=product.id; navigateStore('product'); }
+  function backToProducts() { navigateStore(productReturnView); selectedProductId=null; }
   let expandedInvoice = $state<string | null>(null);
   let pushTicketId=$state('');
   let orderFilter = $state<'all'|'processing'|'dispatched'|'delivered'|'history'>('all');
@@ -67,7 +70,7 @@
   let isIosDevice = $state(false);
   let isAppInstalled = $state(false);
   const fmt = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
-  const channelLabel = (channel:string) => { const value=String(channel||'store').toLowerCase(); return value.includes('exhib')?'Exhibition':value.includes('online')||value.includes('customer_store')?'Online':'Store'; };
+  const channelLabel = (channel:string) => { const value=String(channel||'store').toLowerCase(); return value.includes('exhib')?'Exhibition':value.includes('online')||value.includes('customer_store')?'Online':value.includes('b2b')?'B2B':value==='store'||value.includes('pos')?'Store':channel||'Store'; };
   const cartItems = $derived(products.filter(p => (cart[p.id] ?? 0) > 0));
   const recentlyPurchasedProducts = $derived(recentlyPurchasedProductIds.map(id => products.find(p => p.id === id)).filter((p): p is Product => Boolean(p)).slice(0,4));
   const isComboProduct = (productId: string) => Boolean(selectedCombo && [selectedCombo.triggerProductId, selectedCombo.recommendedProductId].includes(productId) && (cart[productId] ?? 0) > 0);
@@ -192,6 +195,7 @@
     }
     } finally { loadingStore=false; }
   }
+  async function refreshStore(){if(busy||loadingStore)return;busy=true;error='';try{await loadStore();}catch(e){error=e instanceof Error?e.message:'Unable to refresh your store. Please try again.';}finally{busy=false;}}
   async function updatePin() {
     error=''; notice='';
     if (!functions || !auth) return;
@@ -273,20 +277,22 @@
   }
   function reorderFromOrder(order:OnlineOrder) {
     const available=new Set(products.map(product=>product.id));
-    let added=0;
+    let added=0, skipped=0;
     for (const item of order.items) {
-      if (item.productId && available.has(item.productId)) {
+      if(item.productId&&available.has(item.productId)&&Number.isInteger(item.quantity)&&item.quantity>0){
+        const before=cart[item.productId]??0;
         changeQty(item.productId,item.quantity);
-        added+=item.quantity;
-      }
+        const delta=(cart[item.productId]??0)-before;
+        added+=delta;if(delta<item.quantity)skipped++;
+      }else skipped++;
     }
     if (added>0) {
-      notice=`${added} item(s) from your previous order added to your cart. Review current prices and availability before checkout.`;
+      notice=`${added} item(s) added to your cart. Review current prices and availability before checkout.${skipped?' Some items were unavailable or reached the quantity limit.':''}`;
       error='';
-      view='cart';
+      navigateStore('cart');
     } else {
       notice='';
-      error='The products from this order are no longer available in the online store.';
+      error='No products could be added. Items may be unavailable or already at the quantity limit.';
     }
   }
   const orderStages = [
@@ -309,10 +315,10 @@
   function orderStageIndex(status:string) {
     if (status==='rejected') return -1;
     if (status==='payment_pending') return -2;
-    return orderStages.findIndex(stage=>stage.status===status) < 0
-      ? (['contact_customer'].includes(status)?0:0)
-      : orderStages.findIndex(stage=>stage.status===status);
+    return orderStages.findIndex(stage=>stage.status===status);
   }
+  function paymentLabel(value:string){const v=value.toLowerCase();return v==='captured'||v==='paid'?'Paid':v==='created'||v==='pending'||v==='payment_pending'?'Pending':v==='refunded'?'Refunded':v==='failed'?'Failed':value.replaceAll('_',' ');}
+  function historicalStatus(value:string){return value==='completed'?'Completed purchase':value?value.replaceAll('_',' '):'Status unavailable';}
   async function loadRazorpay(): Promise<void> {
     if (getRazorpay()) return;
     await new Promise<void>((resolve,reject) => {
@@ -383,8 +389,8 @@
 
 <svelte:head><title>WELLWITH · Online Store</title><meta name="description" content="Shop WELLWITH products online with secure checkout."/></svelte:head>
 <div class="store-shell" class:store-signed-in={!!customerName}>
- <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<div class="header-actions"><button class="quiet" aria-label="Account" onclick={()=>view='account'}>Account</button><button class="header-signout" onclick={logout}>Sign out</button></div>{/if}</header>
- {#if error}<div class="alert error">{error}</div>{/if}{#if notice}<div class="alert success">{notice}</div>{/if}
+ <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<div class="header-actions"><button class="quiet" aria-label="Account" onclick={()=>navigateStore('account')}>Account</button><button class="header-signout" onclick={logout}>Sign out</button></div>{/if}</header>
+ {#if error && (view!=='cart' || cartItems.length===0)}<div class="alert error" role="alert">{error}</div>{/if}{#if notice}<div class="alert success" role="status">{notice}</div>{/if}
  {#if recommendation}
   <div class="recommendation-overlay" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)dismissRecommendation();}}>
    <section class="recommendation-modal" role="dialog" aria-modal="true" aria-labelledby="recommendation-title">
@@ -428,20 +434,20 @@
    {/if}
   </section></div>
  {:else}
-  <nav class="store-secondary-menu" aria-label="More store options"><button class:active={view==='health'} onclick={()=>view='health'}>Shop by concern</button><button class:active={view==='learn'} onclick={()=>view='learn'}>Learn</button><button class:active={view==='tickets'} onclick={()=>view='tickets'}>Support</button></nav>
+  <nav class="store-secondary-menu" aria-label="More store options"><button class:active={view==='health'} onclick={()=>navigateStore('health')}>Shop by concern</button><button class:active={view==='learn'} onclick={()=>navigateStore('learn')}>Learn</button><button class:active={view==='tickets'} onclick={()=>navigateStore('tickets')}>Support</button></nav>
   <nav class="main-nav" aria-label="Customer menu">
-    <button class:active={view==='home'} onclick={()=>view='home'}>Home</button>
-    <button class:active={view==='shop'} onclick={()=>view='shop'}>Shop</button>
-    <button class:active={view==='health'} onclick={()=>view='health'}>Shop by health concern</button>
-    <button class:active={view==='learn'} onclick={()=>view='learn'}>Learn</button>
-    <button class:active={view==='orders'} onclick={()=>view='orders'}>Orders <span>{onlineOrders.length}</span></button>
-    <button class:active={view==='tickets'} onclick={()=>view='tickets'}>Support</button>
-    <button class:active={view==='cart'} onclick={()=>view='cart'}>Cart <span>{cartItems.length}</span></button>
-    <button class:active={view==='account'} onclick={()=>view='account'}>Account</button>
+    <button class:active={view==='home'} onclick={()=>navigateStore('home')}>Home</button>
+    <button class:active={view==='shop'} onclick={()=>navigateStore('shop')}>Shop</button>
+    <button class:active={view==='health'} onclick={()=>navigateStore('health')}>Shop by health concern</button>
+    <button class:active={view==='learn'} onclick={()=>navigateStore('learn')}>Learn</button>
+    <button class:active={view==='orders'} onclick={()=>navigateStore('orders')}>Orders <span>{onlineOrders.length}</span></button>
+    <button class:active={view==='tickets'} onclick={()=>navigateStore('tickets')}>Support</button>
+    <button class:active={view==='cart'} onclick={()=>navigateStore('cart')}>Cart <span>{cartItems.length}</span></button>
+    <button class:active={view==='account'} onclick={()=>navigateStore('account')}>Account</button>
   </nav>
-  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid&&view!=='cart'&&view!=='account'}{#key auth.currentUser.uid}<CustomerPushInvite uid={auth.currentUser.uid} openProfile={()=>view='account'}/>{/key}{/if}
+  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid&&view!=='cart'&&view!=='account'}{#key auth.currentUser.uid}<CustomerPushInvite uid={auth.currentUser.uid} openProfile={()=>navigateStore('account')}/>{/key}{/if}
   {#if view==='home'}
-    <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';view='shop';}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';view='shop';void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
+    <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
     {#if recentlyPurchasedProducts.length>0}
     <section class="home-section home-recent-section">
       <div class="home-section-heading"><div><h2>Buy again</h2><p>Your recent purchases</p></div></div>
@@ -454,16 +460,16 @@
         </article>{/each}</div>
     </section>
     {/if}
-    {#if !recentlyPurchasedProducts.length}<section class="home-shop-strip"><div><h2>Shop WELLWITH products</h2><p>Discover everyday wellness essentials.</p></div><button onclick={()=>view='shop'}>Browse products →</button></section>{/if}
+    {#if !recentlyPurchasedProducts.length}<section class="home-shop-strip"><div><h2>Shop WELLWITH products</h2><p>Discover everyday wellness essentials.</p></div><button onclick={()=>navigateStore('shop')}>Browse products →</button></section>{/if}
     <section class="home-category-section">
       <div class="home-section-heading"><div><span class="home-kicker">FIND YOUR FAVOURITES</span><h2>Explore by category</h2><p>Discover the range at WELLWITH.</p></div></div>
-      <div class="home-category-list">{#each categories.filter(category=>category!=='All') as category}<button onclick={()=>{selectedCategory=category;query='';view='shop';}}>{category}<span>↗</span></button>{/each}</div>
-      <button class="home-all-products" onclick={()=>{selectedCategory='All';query='';view='shop';}}>View all products <span>→</span></button>
+      <div class="home-category-list">{#each categories.filter(category=>category!=='All') as category}<button onclick={()=>{selectedCategory=category;query='';navigateStore('shop');}}>{category}<span>↗</span></button>{/each}</div>
+      <button class="home-all-products" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>View all products <span>→</span></button>
     </section>
-    <section class="health-discovery-home"><div><h2>Shop by health concern</h2><p>Browse relevant catalogue products. Product discovery only, not medical advice.</p></div><button onclick={()=>view='health'}>Explore topics <span>→</span></button></section>
+    <section class="health-discovery-home"><div><h2>Shop by health concern</h2><p>Browse relevant catalogue products. Product discovery only, not medical advice.</p></div><button onclick={()=>navigateStore('health')}>Explore topics <span>→</span></button></section>
   {:else if view==='health'}
     <section class="health-discovery-page">
-      <button class="product-back" onclick={()=>view='home'}>← Back to home</button>
+      <button class="product-back" onclick={()=>navigateStore('home')}>← Back to home</button>
       <header class="health-discovery-heading"><span class="home-kicker">WELLWITH PRODUCT DISCOVERY</span><h1>Shop by health concern</h1><p>Choose a topic to see products that our catalogue team has tagged for further reading. A tag is not evidence that a product treats or prevents a medical condition.</p></header>
       <div class="health-concern-grid">{#each healthConcerns as concern}<button class:active={selectedHealthConcern===concern.id} onclick={()=>selectedHealthConcern=selectedHealthConcern===concern.id?'':concern.id}><strong>{concern.label}</strong><span>{selectedHealthConcern===concern.id?'Selected':'Explore products →'}</span></button>{/each}</div>
       {#if selectedHealthConcern}
@@ -475,7 +481,7 @@
             <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row"><strong>{fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>{#if (cart[p.id]??0)>0}<div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div>{:else}<button class="quick-add" onclick={()=>addProductToCart(p.id)}>＋ Add</button>{/if}
           </article>{/each}</div>
         {:else}
-          <div class="health-no-results"><strong>No products have been approved and tagged for this topic yet.</strong><p>Please browse the full catalogue or contact WELLWITH support. We will not show an unverified product match.</p><button onclick={()=>view='shop'}>Browse all products</button></div>
+          <div class="health-no-results"><strong>No products have been approved and tagged for this topic yet.</strong><p>Please browse the full catalogue or contact WELLWITH support. We will not show an unverified product match.</p><button onclick={()=>navigateStore('shop')}>Browse all products</button></div>
         {/if}
       {/if}
       <aside class="health-safety-note"><strong>Important health information</strong><p>WELLWITH products are not substitutes for prescribed treatment. If you have a diagnosed condition, take medicines, are pregnant or breastfeeding, or have allergies, consult your doctor or pharmacist before starting a supplement or concentrated product. Read the complete label and follow the pack directions.</p></aside>
@@ -501,7 +507,7 @@
   {:else if view==='product'}
     {#if selectedProduct}
       <section class="product-detail-page">
-        <button class="product-back" onclick={backToProducts}>← Back to shop</button>
+        <button class="product-back" onclick={backToProducts}>← Back to {productReturnView==='home'?'home':productReturnView==='health'?'topics':'shop'}</button>
         <div class="product-detail-image">{#if selectedProduct.imageUrl}<img src={selectedProduct.imageUrl} alt={selectedProduct.name}/>{:else}<div class="product-placeholder">W</div>{/if}</div>
         <div class="product-detail-copy">
           <small class="product-detail-category">{selectedProduct.category}</small>
@@ -516,12 +522,12 @@
   {:else if view==='orders'}
     <section class="orders-hero">
       <div><span class="orders-eyebrow">YOUR WELLWITH JOURNEY</span><h1>My orders<span>.</span></h1><p>Every purchase, thoughtfully tracked in one place.</p></div>
-      <button class="orders-refresh" onclick={()=>void loadStore()} disabled={busy}>{busy?'Refreshing…':'↻ Refresh'}</button>
+      <button class="orders-refresh" onclick={()=>void refreshStore()} disabled={busy||loadingStore}>{busy?'Refreshing…':'↻ Refresh'}</button>
     </section>
     <section class="orders-overview" aria-label="Order summary">
       <div><small>Total purchases</small><strong>{onlineOrders.length+history.length}</strong><span>All channels</span></div>
       <div><small>In progress</small><strong>{onlineOrders.filter(o=>!['delivered','rejected','returned','cancelled'].includes(o.status)).length}</strong><span>Online orders</span></div>
-      <div><small>Completed</small><strong>{onlineOrders.filter(o=>o.status==='delivered').length+history.length}</strong><span>Delivered & past purchases</span></div>
+      <div><small>Completed</small><strong>{onlineOrders.filter(o=>o.status==='delivered').length+history.filter(h=>h.status==='completed').length}</strong><span>Delivered & past purchases</span></div>
     </section>
     <section class="orders-filter-section">
       <div class="orders-filter-heading"><div><span class="orders-eyebrow">PURCHASE HISTORY</span><h2>Your purchases</h2></div><small>{onlineOrders.length+history.length} records</small></div>
@@ -534,7 +540,7 @@
       </div>
     </section>
     {#if onlineOrders.filter(matchesOnlineOrderFilter).length===0 && (orderFilter==='history' ? history.length===0 : matchesHistoryFilter() ? history.length===0 : true)}
-      <section class="orders-empty"><div class="orders-empty-mark">W</div><span class="orders-eyebrow">NOTHING TO SHOW YET</span><h2>{orderFilter==='all'?'Your story starts here.':'No matching orders.'}</h2><p>{orderFilter==='all'?'Your WELLWITH purchases will appear here as soon as you place an online order.':'Try another filter to see your purchases and order updates.'}</p><button class="orders-shop-button" onclick={()=>view='shop'}>Explore the collection <span>→</span></button></section>
+      <section class="orders-empty"><div class="orders-empty-mark">W</div><span class="orders-eyebrow">NOTHING TO SHOW YET</span><h2>{orderFilter==='all'?'Your story starts here.':'No matching orders.'}</h2><p>{orderFilter==='all'?'Your WELLWITH purchases will appear here as soon as you place an online order.':'Try another filter to see your purchases and order updates.'}</p><button class="orders-shop-button" onclick={()=>navigateStore('shop')}>Explore the collection <span>→</span></button></section>
     {:else}
       <section class="orders-list orders-list-premium">
         {#each onlineOrders.filter(matchesOnlineOrderFilter) as o}
@@ -545,9 +551,9 @@
             </div>
             <div class="premium-order-status-row">
               <span class:status-complete={o.status==='delivered'} class:status-alert={['rejected','returned','cancelled'].includes(o.status)} class="premium-order-status"><i></i>{o.status==='paid_pending_stock_check'?'Payment received · Stock check pending':o.status==='accepted'?'Stock verified':o.status==='contact_customer'?'WELLWITH will contact you':o.status==='ready_to_pack'?'Preparing your order':o.status==='packed'?'Packed and ready':o.status==='dispatched'?'Dispatched':o.status==='in_transit'?'In transit':o.status==='delivered'?'Delivered':o.status==='returned'?'Returned to sender':o.status==='cancelled'?'Cancelled':o.status==='rejected'?'Not accepted':'Payment pending'}</span>
-              {#if o.paymentStatus}<small class="premium-payment-state">Payment: {o.paymentStatus.replaceAll('_',' ')}</small>{/if}
+              {#if o.paymentStatus}<small class="premium-payment-state">Payment: {paymentLabel(o.paymentStatus)}</small>{/if}
             </div>
-            {#if !['rejected','returned','cancelled'].includes(o.status) && o.status!=='payment_pending'}
+            {#if orderStageIndex(o.status)>=0}
               <div class="premium-progress" aria-label="Order progress">
                 {#each orderStages as stage,i}
                   <div class:completed={i<=orderStageIndex(o.status)} class:current={i===orderStageIndex(o.status)} class="premium-progress-step"><span>{i<orderStageIndex(o.status)?'✓':i+1}</span><small>{stage.label}</small></div>
@@ -581,7 +587,7 @@
                 <div class="premium-order-amount"><strong>{fmt(h.total)}</strong><small>{h.items.length} {h.items.length===1?'item':'items'}</small></div>
               </div>
               {#if h.purchaseLocation}<p class="premium-purchase-location">⌖ {h.purchaseLocation}</p>{/if}
-              <div class="premium-order-status-row"><span class="premium-order-status status-complete"><i></i>{h.status||'Completed purchase'}</span><small class="premium-history-note">Historical invoice · No delivery tracking</small></div>
+              <div class="premium-order-status-row"><span class:status-complete={h.status==='completed'} class:status-alert={['cancelled','voided','returned','rejected'].includes(h.status)} class="premium-order-status"><i></i>{historicalStatus(h.status)}</span><small class="premium-history-note">Historical invoice · No delivery tracking</small></div>
               <div class="premium-order-actions">
                 <button class="premium-invoice-button" aria-expanded={expandedInvoice===h.id} onclick={()=>expandedInvoice=expandedInvoice===h.id?null:h.id}>{expandedInvoice===h.id?'− Hide invoice':'＋ View invoice'}</button>
               </div>
@@ -601,9 +607,9 @@
       </section>
     {/if}
 {:else if view==='cart'}
-    <section class="cart-intro"><div><span class="cart-eyebrow">YOUR WELLNESS EDIT</span><h1>Your bag<span>.</span></h1><p>A few good choices, one step closer to feeling well.</p></div><button class="cart-continue" onclick={()=>view='shop'}>← Continue shopping</button></section>
+    <section class="cart-intro"><div><span class="cart-eyebrow">YOUR WELLNESS EDIT</span><h1>Your bag<span>.</span></h1><p>A few good choices, one step closer to feeling well.</p></div><button class="cart-continue" onclick={()=>navigateStore('shop')}>← Continue shopping</button></section>
     {#if cartItems.length===0}
-      <section class="cart-empty-editorial"><div class="empty-orbit"><span>W</span><i>✳</i></div><span class="cart-eyebrow">A FRESH START</span><h2>Your bag is taking a breather.</h2><p>Explore the WELLWITH collection and find your everyday wellness essentials.</p><button class="cart-primary" onclick={()=>view='shop'}>Discover the collection <span>→</span></button><small>Thoughtfully selected. Delivered to your door.</small></section>
+      <section class="cart-empty-editorial"><div class="empty-orbit"><span>W</span><i>✳</i></div><span class="cart-eyebrow">A FRESH START</span><h2>Your bag is taking a breather.</h2><p>Explore the WELLWITH collection and find your everyday wellness essentials.</p><button class="cart-primary" onclick={()=>navigateStore('shop')}>Discover the collection <span>→</span></button><small>Thoughtfully selected. Delivered to your door.</small></section>
     {:else}
       <div class="cart-count-line"><span><b>{cartQuantity}</b> {cartQuantity===1?'item':'items'} in your bag</span><span>Prices shown in INR</span></div>
       <div class="checkout-layout cart-editorial-layout"><section class="cart-items cart-editorial-items">
@@ -611,7 +617,7 @@
         {#each cartItems as p}
           <article class="cart-product cart-product-editorial"><div class="cart-product-art">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}</div><div class="cart-product-info"><span class="cart-product-category">{p.category || 'WELLWITH COLLECTION'}</span><strong>{p.name}</strong><small>{isComboProduct(p.id) ? 'Special combo price · ' : quantityQuote(p).promotion?'Quantity offer · ':''}{fmt(cartUnitPrice(p))} / {p.unit}</small><div class="cart-product-controls"><div class="quantity cart-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div><button class="cart-remove" onclick={()=>changeQty(p.id,-(cart[p.id]??0))}>Remove</button></div></div><b class="cart-product-subtotal">{fmt(cartUnitPrice(p)*cart[p.id])}</b></article>
         {/each}
-        <button class="cart-back-shop" onclick={()=>view='shop'}>＋ Add more products</button>
+        <button class="cart-back-shop" onclick={()=>navigateStore('shop')}>＋ Add more products</button>
       </section>
       <aside class="cart checkout-card cart-summary-editorial"><span class="cart-eyebrow">ALMOST YOURS</span><h2>Order summary</h2>
         {#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}
@@ -619,7 +625,7 @@
         <div class="cart-secure-note"><span>✓</span><div><b>Secure checkout</b><small>Payments protected by Razorpay</small></div></div>
         <div class="delivery-heading"><h3>Delivery address</h3>{#if deliveryComplete && !editingDelivery}<button class="cart-continue" onclick={()=>editingDelivery=true}>Edit</button>{:else if deliveryComplete}<button class="cart-continue" onclick={()=>editingDelivery=false}>Done</button>{/if}</div>{#if deliveryComplete && !editingDelivery}<div class="saved-delivery-card"><strong>{deliveryName}</strong><p>{address}</p><p>{city}, {stateName} {pinCode}</p></div>{:else}<div class="checkout-fields"><label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label><label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label><label>PIN code<input bind:value={pinCode} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="Enter 6-digit PIN code"/></label><div class="location-fields"><label>City<input bind:value={city} autocomplete="address-level2" maxlength="100" placeholder="Type your city"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div></div>{/if}
         <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
-        <div class="checkout-action"><button class="cart-primary cart-pay-button" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay '+fmt(total)} <span>→</span></button><small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small></div>
+        <div class="checkout-action">{#if error}<p class="checkout-error" role="alert">{error}</p>{/if}<button class="cart-primary cart-pay-button" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay '+fmt(total)} <span>→</span></button><small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small></div>
       </aside></div>
     {/if}
     {:else if view==='tickets'}
@@ -641,15 +647,15 @@
           <div class="saved-address-content"><strong>{deliveryName || customerName}</strong><p>{address}</p><p>{city}, {stateName} – {pinCode}</p></div>
           <p class="profile-note">This address is automatically filled in at your next checkout. A new successful checkout will update your saved address.</p>
         {:else}
-          <div class="address-empty"><strong>No saved delivery address yet</strong><p>Complete your first online checkout and we'll save your delivery address here for your next purchase.</p><button class="primary" onclick={()=>view='shop'}>Start shopping</button></div>
+          <div class="address-empty"><strong>No saved delivery address yet</strong><p>Complete your first online checkout and we'll save your delivery address here for your next purchase.</p><button class="primary" onclick={()=>navigateStore('shop')}>Start shopping</button></div>
         {/if}
       </article>
       <button class="signout-button profile-signout" onclick={logout}>Sign out</button>
     </section>
   {/if}
  {/if}
- {#if customerName && !mustChangePin && cartQuantity>0 && ['home','shop','product','health'].includes(view)}<button class="sticky-cart" onclick={()=>view='cart'}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
- {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>view='home'}>⌂<small>Home</small></button><button class:active={['shop','product','health'].includes(view)} onclick={()=>view='shop'}>▦<small>Shop</small></button><button class:active={view==='cart'} onclick={()=>view='cart'}>🛒<small>Cart {#if cartQuantity>0}<b>{cartQuantity}</b>{/if}</small></button><button class:active={view==='orders'} onclick={()=>view='orders'}>▤<small>Orders</small></button><button class:active={view==='account'} onclick={()=>view='account'}>◎<small>Account</small></button></nav>{/if}
+ {#if customerName && !mustChangePin && cartQuantity>0 && ['home','shop','product','health'].includes(view)}<button class="sticky-cart" onclick={()=>navigateStore('cart')}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
+ {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>navigateStore('home')}>⌂<small>Home</small></button><button class:active={['shop','product','health'].includes(view)} onclick={()=>navigateStore('shop')}>▦<small>Shop</small></button><button class:active={view==='cart'} onclick={()=>navigateStore('cart')}>🛒<small>Cart {#if cartQuantity>0}<b>{cartQuantity}</b>{/if}</small></button><button class:active={view==='orders'} onclick={()=>navigateStore('orders')}>▤<small>Orders</small></button><button class:active={view==='account'} onclick={()=>navigateStore('account')}>◎<small>Account</small></button></nav>{/if}
  <footer class="store-footer">
   <div>WELLWITH · Mangaluru <a href="tel:+918618486377">Need help? Call us</a></div>
   <nav class="store-policy-links" aria-label="Customer policies">
@@ -1158,5 +1164,16 @@
  @media(max-width:360px){.store-shell{padding-left:10px;padding-right:10px}.home-greeting-bar strong{font-size:21px}.home-greeting-bar .primary{padding:8px}.home-product-rail{margin-right:-10px;padding-right:10px}.compact-product{padding:8px}.product-title-link{font-size:13px}.product-price-row>strong{font-size:15px}.mobile-nav small{font-size:10px}.cart-product-editorial{gap:7px}.orders-hero h1,.cart-intro h1{font-size:27px}}
  @media(prefers-reduced-motion:reduce){.skeleton{animation:none}.store-shell .product-card,.store-shell .primary{transition:none}}
 
+
+ .checkout-error{margin:0 0 8px;padding:9px 12px;border:1px solid #f1d8d0;border-radius:10px;background:#fff3ef;color:#973c2a;font-size:13px;line-height:1.45}
+ .health-discovery-heading{display:block;border:0;border-radius:16px;background:#e5f2ea;padding:clamp(18px,3vw,29px)}
+ .health-discovery-heading h1{font:750 clamp(26px,4vw,38px)/1.15 Inter,ui-sans-serif,system-ui,sans-serif;color:#17342b;letter-spacing:-.7px}
+ .health-discovery-heading p,.health-results-heading p,.health-safety-note p{font-size:14px;color:#53645c}
+ .health-concern-grid button{border:1px solid #dce7df;background:white;border-radius:14px;min-height:96px;box-shadow:0 8px 25px #183c2710}
+ .health-concern-grid button.active{background:#e5f2ea;border-color:#17634b}
+ .health-concern-grid strong{font:750 17px/1.2 Inter,ui-sans-serif,system-ui,sans-serif;color:#17342b}
+ .health-concern-grid span{font-size:12px;color:#17634b}
+ .premium-order-actions{flex-wrap:wrap}.premium-order-actions>button{min-height:44px}
+ @media(max-width:480px){.health-discovery-heading p,.health-results-heading p,.health-safety-note p{font-size:13px}.health-concern-grid button{min-height:90px;padding:12px}.health-concern-grid strong{font-size:15px}}
 </style>
 
