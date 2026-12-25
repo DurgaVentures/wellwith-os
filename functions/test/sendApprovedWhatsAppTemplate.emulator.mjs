@@ -68,3 +68,58 @@ test('unapproved, dynamic or media templates are rejected before external submis
  }
  assert.equal(await count(),1);
 });
+
+test('manual document attachment uploads exact PDF and binds body variable; no storage or public URL',async t=>{
+ const bytes=Buffer.from('%PDF-1.4\nsynthetic document');
+ const components=[{type:'HEADER',format:'DOCUMENT'},{type:'BODY',text:'Reference {{1}}'}];
+ const mock=t.mock.method(globalThis,'fetch',async(url,init)=>{
+  if(init?.method!=='POST')return catalog({components});
+  if(String(url).endsWith('/media')){
+   assert.equal(init.body.get('type'),'application/pdf');
+   assert.deepEqual(Buffer.from(await init.body.get('file').arrayBuffer()),bytes);
+   return new Response(JSON.stringify({id:'123456789'}));
+  }
+  assert.deepEqual(JSON.parse(init.body).template.components,[{type:'header',parameters:[{type:'document',document:{id:'123456789',filename:'fixture.pdf'}}]},{type:'body',parameters:[{type:'text',text:'DEMO-1'}]}]);
+  return new Response(JSON.stringify({messages:[{id:'synthetic-wamid-media'}]}));
+ });
+ const receipt=await run({...data,bodyValues:['DEMO-1'],attachment:{name:'fixture.pdf',mimeType:'application/pdf',base64:bytes.toString('base64')}});
+ assert.equal(receipt.sent,true);assert.equal(mock.mock.callCount(),3);
+ const stored=(await db.collectionGroup('messages').where('wamid','==','synthetic-wamid-media').get()).docs[0].data();
+ assert.equal(stored.content.text,'Reference DEMO-1');assert.equal(stored.content.documentName,'fixture.pdf');assert.equal(stored.content.attachmentType,'document');
+ assert.equal(stored.content.base64,undefined);
+});
+test('missing, mismatched or invalid attachment rejected before upload; invoice template cannot bypass original queue',async t=>{
+ const mock=t.mock.method(globalThis,'fetch',async(url,init)=>{assert.notEqual(init?.method,'POST');return catalog({components:[{type:'HEADER',format:'DOCUMENT'},{type:'BODY',text:'Reference {{1}}'}]});});
+ const valid={...data,bodyValues:['REF']};
+ await assert.rejects(run(valid),{code:'failed-precondition'});
+ await assert.rejects(run({...valid,attachment:{name:'bad.pdf',mimeType:'application/pdf',base64:Buffer.from('not-a-pdf').toString('base64')}}),{code:'failed-precondition'});
+ await assert.rejects(run({...valid,attachment:{name:'x.png',mimeType:'image/png',base64:'YWJj'}}),{code:'failed-precondition'});
+ await assert.rejects(run({...valid,name:'wellwith_invoice_document'}),{code:'failed-precondition'});
+ assert.equal(mock.mock.callCount(),3);
+});
+test('invoice attachment selects only verified customer, queues original once, honors STOP and automatic deduplication',async()=>{
+ const {createHash}=await import('node:crypto');
+ const {FieldValue,Timestamp}=await import('firebase-admin/firestore');
+ const {company,fixture}=await import('./whatsappInvoicePrint.fixture.mjs');
+ const {recordInPersonInvoicePermission}=await import('../lib/whatsapp/invoiceInPersonPermission.js');
+ const {enqueueOriginalInvoice}=await import('../lib/whatsapp/invoiceOutboxRuntime.js');
+ const phone='999000111',n='9000021111',waId='91'+n,account='123456789',templateId='98765',hash=s=>createHash('sha256').update(s).digest('hex'),conversationId=hash(phone+':'+waId),enabledAt=Timestamp.fromMillis(Date.now()-60000);
+ await Promise.all([db.doc('businessSettings/invoice').set(company),db.doc('users/sale-staff').set({role:'cashier',status:'active'}),db.doc('customers/invoice-customer').set({name:'Fixture customer',status:'active',mobile:n,mobileNormalized:n}),db.doc('whatsappConversations/'+conversationId).set({phoneNumberId:phone,waId}),db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt}),db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt,templateId,templateName:'wellwith_invoice_document',templateLanguage:'en',templateBody:'Your WELLWITH invoice {{1}} is attached.'})]);
+ const stamp=FieldValue.serverTimestamp;
+ async function sale(id,num){await db.doc('sales/'+id).set({...fixture('store'),invoiceNo:'INV-2026-27/'+String(num).padStart(6,'0'),invoiceSequenceId:'store_2026_27',invoiceSequenceNumber:num,transactionChannel:'store',customerId:'invoice-customer',customerMobile:n,createdBy:'sale-staff',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp()});}
+ await sale('invoice-first',81);
+ const input={to:waId,conversationId,templateId,name:'wellwith_invoice_document',language:'en'};
+ const list=await run({...input,action:'listInvoiceAttachments'});assert.equal(list.invoices[0].id,'invoice-first');
+ const queue={...input,action:'queueInvoiceAttachment',saleId:'invoice-first'};
+ await assert.rejects(run(queue),{code:'failed-precondition'});
+ await assert.rejects(run({...queue,conversationId:'0'.repeat(64)}),{code:'invalid-argument'});
+ await assert.rejects(run({...queue,templateId:'other'}),{code:'failed-precondition'});
+ await recordInPersonInvoicePermission(db,'sale-staff',{saleId:'invoice-first',requestId:randomUUID(),priorRevision:0,attested:true});
+ const [manual,auto]=await Promise.all([run(queue),enqueueOriginalInvoice(db,'invoice-first')]);
+ assert.equal(Number(manual.queued)+Number(auto.queued),1);
+ assert.equal((await run(queue)).alreadyRecorded,true);
+ await sale('invoice-second',82);
+ await db.doc('whatsappInvoiceStops/'+conversationId).set({state:'stopped'});
+ await assert.rejects(run({...queue,saleId:'invoice-second'}),{code:'failed-precondition'});
+ assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,1);
+});
