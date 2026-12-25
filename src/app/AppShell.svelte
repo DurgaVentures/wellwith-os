@@ -157,7 +157,7 @@
     { key: 'admin', label: 'Super Admin', group: 'Administration' }
   ];
   const groups = ['Workspace', 'Communication', 'Sales & Customers', 'Online Store', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
-  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.filter(item => canAccessModule(currentRole, item.key)) : []);
+  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.map(item => currentRole==='cashier'&&item.key==='whatsapp'?{...item,key:'whatsappInbox' as ModuleKey}:item).filter(item => canAccessModule(currentRole, item.key)) : []);
 
   function selectModule(key: ModuleKey) {
     if (currentRole && canAccessModule(currentRole, key)) {
@@ -273,7 +273,7 @@
     };
     const handleModuleNavigation = (event: Event) => {
       const detail = (event as CustomEvent<{key?: ModuleKey; compact?: boolean}>).detail;
-      const key = detail?.key;
+      const key = detail?.key==='whatsapp'&&currentRole==='cashier'?'dashboard':detail?.key;
       if (key && currentRole && canAccessModule(currentRole, key)) {
         if (key === 'dashboard' && detail?.compact && active === 'whatsapp') returnToCompactDashboard();
         else selectModule(key);
