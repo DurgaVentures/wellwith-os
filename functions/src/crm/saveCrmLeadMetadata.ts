@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import { legacyLeadMetadataSnapshot, isLegacyLeadMetadataDigest } from './legacyLeadMetadataSnapshot.js';
 
 // Only existing lead metadata. No identity, attribution, assignment, stage,
 // customer record, follow-up, sales, or financial mutation is performed.
@@ -21,7 +22,7 @@ export const saveCrmLeadMetadata=onCall({
   const db=getFirestore(),actor=db.collection('users').doc(uid);
   if(!roleAllowed((await actor.get()).data()))throw new HttpsError('permission-denied','CRM access required.');
   const d=request.data;
-  if(!obj(d)||Object.keys(d).sort().join(',')!=='expectedVersion,leadId,patch,requestId'||!idOk(d.leadId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||typeof d.expectedVersion!=='string'||!/^\d+:\d{1,9}$/.test(d.expectedVersion)||!obj(d.patch))throw new HttpsError('invalid-argument','Invalid metadata correction request.');
+  if(!obj(d)||Object.keys(d).sort().join(',')!=='expectedVersion,leadId,patch,requestId'||!idOk(d.leadId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||typeof d.expectedVersion!=='string'||!(/^\d+:\d{1,9}$/.test(d.expectedVersion)||isLegacyLeadMetadataDigest(d.expectedVersion))||!obj(d.patch))throw new HttpsError('invalid-argument','Invalid metadata correction request.');
   const patch:Record<string,string>={};
   const keys=Object.keys(d.patch).sort();
   if(!keys.length||keys.length>Object.keys(limits).length)throw new HttpsError('invalid-argument','Select lead details to update.');
@@ -36,12 +37,17 @@ export const saveCrmLeadMetadata=onCall({
     const [a,l,r]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt)]);
     const person=a.data(),lead=l.data();
     if(!roleAllowed(person)||!lead||(!managers.has(person!.role)&&person!.role!=='cashier'&&lead.assignedToUid!==uid))throw new HttpsError('permission-denied','Lead not available to your assigned queue.');
+    const legacy=isLegacyLeadMetadataDigest(d.expectedVersion);
+    // Cashiers were not previously allowed to edit unversioned leads. Do not expand that scope.
+    if(legacy&&person!.role==='cashier')throw new HttpsError('permission-denied','Refresh this lead before editing its details.');
     if(r.exists){
       const prior=r.data()!;
       if(prior.uid!==uid||prior.digest!==digest)throw new HttpsError('already-exists','This request was already used with different details.');
       return {id:ref.id,replayed:true};
     }
-    if(versionOf(lead.updatedAt)!==d.expectedVersion)throw new HttpsError('failed-precondition','This lead changed. Refresh and review the details again.');
+    const snapshot=legacy&&lead.createdAt instanceof Timestamp?legacyLeadMetadataSnapshot(lead):null;
+    const currentVersion=legacy?(snapshot?'legacy-sha256:'+sha(snapshot):''):versionOf(lead.updatedAt);
+    if(currentVersion!==d.expectedVersion)throw new HttpsError('failed-precondition','This lead changed. Refresh and review the details again.');
     if(lead.createdAt===undefined||lead.createdBy===undefined||typeof lead.name!=='string'||!lead.name.length||typeof lead.mobile!=='string'||!/^\d{10}$/.test(lead.mobile)||!['new','contacted','follow_up','converted','lost'].includes(lead.stage)||typeof lead.estimatedValue!=='number'||!Number.isFinite(lead.estimatedValue)||lead.estimatedValue<0||(lead.stage==='lost'&&(typeof lead.lostReason!=='string'||!lead.lostReason.length)))throw new HttpsError('failed-precondition','Existing lead validation failed. Review the lead.');
     const campaignId=lead.campaignId??'';
     if(campaignId!==''){

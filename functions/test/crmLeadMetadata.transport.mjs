@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
+import {legacyLeadMetadataSnapshot} from '../lib/crm/legacyLeadMetadataSnapshot.js';
 import {initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
 import {getFirestore,Timestamp} from 'firebase-admin/firestore';
@@ -66,5 +67,22 @@ try{
  const changedOther=(await unrelated.get()).data();assert.equal(changedOther.notes,'Cashier operational note');
  assert.equal(changedOther.assignedToUid,original.assignedToUid);assert.equal(changedOther.latestInvoiceNo,original.latestInvoiceNo);
  deny(await call({...cashierPatch,requestId:randomUUID(),patch:{assignedToUid:'synthetic-cashier'}},cashier),'INVALID_ARGUMENT');
+ const legacy={...original};delete legacy.updatedAt;
+ const legacyRef=db.doc('leads/legacy-lead');await legacyRef.set(legacy);
+ const legacyVersion='legacy-sha256:'+createHash('sha256').update(legacyLeadMetadataSnapshot(legacy)).digest('hex');
+ const ld={leadId:'legacy-lead',requestId:randomUUID(),expectedVersion:legacyVersion,patch:{notes:'Legacy note'}};
+ deny(await call(ld,cashier),'PERMISSION_DENIED');deny(await call(ld,other),'PERMISSION_DENIED');deny(await call(ld,inactive),'PERMISSION_DENIED');
+ deny(await call({...ld,leadId:'unrelated'},manager),'FAILED_PRECONDITION');
+ await legacyRef.update({notes:'changed elsewhere'});deny(await call(ld,manager),'FAILED_PRECONDITION');
+ await legacyRef.update({notes:legacy.notes});await legacyRef.update({stage:'lost',lostReason:'Synthetic lost'});deny(await call(ld,manager),'FAILED_PRECONDITION');
+ await legacyRef.set(legacy);
+ deny(await call({...ld,patch:{mobile:'forbidden'}},manager),'INVALID_ARGUMENT');
+ const legacyResults=await Promise.all([call(ld,caller),call(ld,caller)]);assert.ok(legacyResults.every(x=>x.ok),JSON.stringify(legacyResults));
+ assert.equal(legacyResults.filter(x=>x.body.result.replayed).length,1);
+ const afterLegacy=(await legacyRef.get()).data();assert.deepEqual(afterLegacy,{...legacy,notes:'Legacy note',updatedAt:afterLegacy.updatedAt,updatedBy:'synthetic-assigned'});
+ deny(await call({...ld,requestId:randomUUID()},manager),'FAILED_PRECONDITION');
+ deny(await call({...ld,patch:{notes:'different'}},caller),'ALREADY_EXISTS');
+ const legacyBad=db.doc('leads/legacy-bad');await legacyBad.set({...legacy,createdAt:'bad'});
+ deny(await call({...ld,leadId:'legacy-bad',requestId:randomUUID()},manager),'FAILED_PRECONDITION');
  console.log((localHandler?'PASS local handler':'PASS registered HTTP')+' CRM lead metadata: authenticated scope, exact version and retry, revocation and reassignment, protected field preservation');
 }finally{await db.terminate();}
