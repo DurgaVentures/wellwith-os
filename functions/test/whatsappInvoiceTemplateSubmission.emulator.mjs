@@ -4,6 +4,7 @@ import {getFirestore} from 'firebase-admin/firestore';
 import {createInvoiceTemplateSubmissionProvider,invoiceTemplateSubmission,syntheticInvoiceTemplatePdf,INVOICE_TEMPLATE} from '../lib/whatsapp/invoiceTemplateSubmission.js';
 assert.equal(process.env.GCLOUD_PROJECT,'demo-wa-invoice-template-submission');
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');
+assert.equal(INVOICE_TEMPLATE.body,'Your WELLWITH invoice {{1}} is attached.\n\nThank you for shopping with WELLWITH!');
 const db=getFirestore(initializeApp({projectId:process.env.GCLOUD_PROJECT}));
 const owner='synthetic-owner',staff='synthetic-cashier',gate=db.doc('whatsappInvoiceConfig/invoiceTemplateSubmission');
 const matching={id:'123',...INVOICE_TEMPLATE,status:'PENDING',category:'UTILITY',parameter_format:'POSITIONAL',components:[{type:'HEADER',format:'DOCUMENT'},{type:'BODY',text:INVOICE_TEMPLATE.body}]};
