@@ -93,13 +93,13 @@
   let saving = $state(false);
   let checkoutOpen = $state(false);
   let invoiceConsentChoice=$state<{priorRevision:number}|null>(null);
-  type InvoicePermissionAttempt={saleId:string;requestId:string;priorRevision:number;attested:true};
+  type InvoicePermissionAttempt={saleId:string;requestId:string;priorRevision:number;attested:true;scope?:'single'};
   let invoicePermissionRetry=$state<InvoicePermissionAttempt|null>(null),invoicePermissionRetryBusy=$state(false);
   let invoicePermissionNotice=$state('');
   function invoicePermissionStorageKey(uid:string,saleId:string){return 'wellwith:invoice-consent:'+uid+':'+saleId;}
   function refreshInvoicePermissionRecovery(){
     invoicePermissionRetry=null;const uid=auth?.currentUser?.uid;if(!uid)return;
-    try{const prefix='wellwith:invoice-consent:'+uid+':';for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(!key?.startsWith(prefix))continue;const value=JSON.parse(localStorage.getItem(key)??'null') as InvoicePermissionAttempt|null;if(value&&value.saleId===key.slice(prefix.length)&&typeof value.requestId==='string'&&Number.isSafeInteger(value.priorRevision)&&value.attested===true){invoicePermissionRetry=value;break;}}}catch{/* Billing remains independent of delivery recovery. */}
+    try{const prefix='wellwith:invoice-consent:'+uid+':';for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(!key?.startsWith(prefix))continue;const value=JSON.parse(localStorage.getItem(key)??'null') as InvoicePermissionAttempt|null;if(value&&value.saleId===key.slice(prefix.length)&&typeof value.requestId==='string'&&Number.isSafeInteger(value.priorRevision)&&value.attested===true&&(value.scope===undefined||value.scope==='single')){invoicePermissionRetry=value;break;}}}catch{/* Billing remains independent of delivery recovery. */}
   }
   async function readInvoicePermission(customerId:string|null){
     if(!functions)throw Error('Invoice permission unavailable.');const r=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:'permissionStatus',input:{customerId}});return r.data;
@@ -109,7 +109,7 @@
     const key=invoicePermissionStorageKey(uid,attempt.saleId);
     try{localStorage.setItem(key,JSON.stringify(attempt));}catch{/* Exact attempt retained in memory for this screen. */}
     invoicePermissionRetry=attempt;invoicePermissionRetryBusy=true;
-    try{const r=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:'recordInPersonPermission',input:attempt});if((r.data as {recorded?:boolean})?.recorded!==true)throw Error('Permission not confirmed.');try{localStorage.removeItem(key);}catch{}invoicePermissionRetry=null;refreshInvoicePermissionRecovery();return ' WhatsApp invoice permission recorded; delivery is processed automatically if eligible.';}
+    try{const {scope,...input}=attempt;const r=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:scope==='single'?'recordInPersonInvoiceOnce':'recordInPersonPermission',input});if((r.data as {recorded?:boolean})?.recorded!==true)throw Error('Permission not confirmed.');try{localStorage.removeItem(key);}catch{}invoicePermissionRetry=null;refreshInvoicePermissionRecovery();return scope==='single'?' WhatsApp permission for this invoice only recorded; delivery is processed automatically if eligible.':' WhatsApp invoice permission recorded; delivery is processed automatically if eligible.';}
     catch(e){const code=String((e as {code?:unknown}|null)?.code??'');if(['functions/invalid-argument','functions/failed-precondition','functions/permission-denied'].includes(code)){try{localStorage.removeItem(key);}catch{}invoicePermissionRetry=null;refreshInvoicePermissionRecovery();return ' Sale recorded. WhatsApp invoice permission needs review: '+(e instanceof Error?e.message:'permission not recorded')+'. Do not bill again.';}return ' Sale recorded. WhatsApp invoice permission is not confirmed. Retry permission only, not the bill.';}
     finally{invoicePermissionRetryBusy=false;}
   }
@@ -2160,8 +2160,8 @@ authorized = true;
 
     // Capture only an explicit staff-recorded customer yes. This is NOT part
     // of sale/payment mutation and must never block or repeat the invoice.
-    const invoiceAttestation=invoiceConsentChoice&&!offlineSyncQueueId&&checkoutOpen&&!editingExistingInvoice&&!walkInSale&&!paymentIsUnpaid&&connectivityState==='online'&&selectedSaleDate===today&&['store','exhibition'].includes(channel)&&/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile))
-      ? {requestId:crypto.randomUUID(),priorRevision:invoiceConsentChoice.priorRevision,attested:true as const}:null;
+    const invoiceAttestation=invoiceConsentChoice&&!offlineSyncQueueId&&checkoutOpen&&!editingExistingInvoice&&!walkInSale&&!paymentIsUnpaid&&connectivityState==='online'&&selectedSaleDate===today&&['store','exhibition'].includes(channel)&&!!customerName.trim()&&/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile))
+      ? {requestId:crypto.randomUUID(),priorRevision:invoiceConsentChoice.priorRevision,attested:true as const,scope:'single' as const}:null;
     saving = true;
     try {
       // CRM-originated checkouts use a deterministic sale document ID. This is the
@@ -3248,10 +3248,16 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       </div>
       {#if error}<div class="pos-message error checkout-error">{error}</div>{/if}
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error">{invoiceEditError}</div>{/if}
-      {#if !editingExistingInvoice&&!walkInSale&&!paymentIsUnpaid&&connectivityState==='online'&&selectedSaleDate===today&&['store','exhibition'].includes(channel)&&/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile))}
-        {#key channel+':'+selectedCustomerId+':'+normalizeIndianMobile(customerMobile)}
-          <InvoiceConsentAtCheckout customerId={selectedCustomerId||null} read={readInvoicePermission} onChange={value=>invoiceConsentChoice=value}/>
-        {/key}
+      {#if !editingExistingInvoice&&['store','exhibition'].includes(channel)}
+        {#if walkInSale||!customerName.trim()||!(/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile)))}
+          <div class="checkout-wa-unavailable" role="status"><strong>WhatsApp invoice</strong><small>Add the customer's name and valid mobile number to enable WhatsApp invoice permission.</small></div>
+        {:else if paymentIsUnpaid||selectedSaleDate!==today||connectivityState!=='online'}
+          <div class="checkout-wa-unavailable" role="status"><strong>WhatsApp invoice</strong><small>{paymentIsUnpaid?'Available for fully paid bills.':selectedSaleDate!==today?'Available for today’s original invoice.':'Invoice permission unavailable while offline.'} You can complete billing normally.</small></div>
+        {:else}
+          {#key channel+':'+selectedCustomerId+':'+normalizeIndianMobile(customerMobile)}
+            <InvoiceConsentAtCheckout customerId={selectedCustomerId||null} read={readInvoicePermission} onChange={value=>invoiceConsentChoice=value}/>
+          {/key}
+        {/if}
       {/if}
       <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock atomically. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
@@ -3272,6 +3278,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 
 
 <style>
+  .checkout-wa-unavailable{display:grid;gap:3px;border:1px solid #dce9db;background:#f8faf7;border-radius:10px;padding:10px;color:#526656;font-size:12px}.checkout-wa-unavailable small{font-size:11px;color:#718071;line-height:1.4}
   .held-bills-panel{margin:0 0 14px;padding:12px;border:1px solid #dce8df;border-radius:13px;background:#f7faf7}.held-bills-heading{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;color:#244c34}.held-bills-heading span,.held-bills-panel small{color:#6e7c72;font-size:11px}.held-bill-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid #e4ece5}.held-bill-row>div:first-child{display:grid;gap:3px;min-width:0}.held-bill-row strong{font-size:12px}.held-bill-row small{overflow-wrap:anywhere}.held-bill-actions{display:flex;gap:5px;flex-shrink:0}.held-bill-actions button,.hold-bill-button{border:1px solid #cbdccf;border-radius:8px;background:#fff;color:#176b3d;padding:8px 11px;font-size:12px;font-weight:750}.held-bill-actions .held-bill-discard{color:#a33;border-color:#ead5d5}.hold-bill-button{width:100%;margin:8px 0 12px;background:#eff7f0}.held-bill-actions button:disabled,.hold-bill-button:disabled{opacity:.55}
   .pos-invoice-meta {
     display: grid !important;
