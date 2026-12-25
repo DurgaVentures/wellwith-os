@@ -150,6 +150,9 @@ jobs:
       - name: Test registered upcoming exhibition enable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-upcoming-exhibition --only auth,firestore,functions "GCLOUD_PROJECT=demo-upcoming-exhibition node functions/test/upcomingExhibitionEnable.transport.mjs"
 
+      - name: Test registered sequential unassigned CRM lead item in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-crm-auto-sequential --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-auto-sequential node functions/test/crmAutoAssignment.transport.mjs"
+
       - name: Test registered default CRM assignment in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-crm-default-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-default-transport node functions/test/crmDefaultAssignment.transport.mjs"
 
