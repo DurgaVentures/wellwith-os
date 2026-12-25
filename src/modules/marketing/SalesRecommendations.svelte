@@ -4,8 +4,9 @@
   import { auth, db, functions } from '../../services/firebase/client';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule } from '../../permissions/rbac';
+  import StoreQuantityOffers from './StoreQuantityOffers.svelte';
 
-  type Product = { id: string; name: string; sku: string; onlinePrice: number; status: string };
+  type Product = { id: string; name: string; sku: string; onlinePrice: number; minimumOnlinePrice:number; status: string };
   type Rule = { triggerProductId: string; recommendedProductId: string };
   type Campaign = {
     id: string; name: string; type: 'cross_sell' | 'up_sell'; rules: Rule[];
@@ -74,7 +75,7 @@
       ]);
       products = productSnapshot.docs.map(item => {
         const data = item.data();
-        return { id: item.id, name: String(data.name ?? ''), sku: String(data.sku ?? ''), onlinePrice: Number(data.onlinePrice ?? 0), status: String(data.status ?? '') };
+        return { id: item.id, name: String(data.name ?? ''), sku: String(data.sku ?? ''), onlinePrice: Number(data.onlinePrice ?? 0), minimumOnlinePrice:Number(data.minimumOnlinePrice??0), status: String(data.status ?? '') };
       }).sort((a, b) => a.name.localeCompare(b.name));
       const data = result.data as { campaigns: Campaign[] };
       campaigns = Array.isArray(data.campaigns) ? data.campaigns : [];
@@ -172,8 +173,8 @@
 <div class="page-heading">
   <div>
     <p class="eyebrow">ONLINE STORE · SALES GROWTH</p>
-    <h1>Cross-sell &amp; Up-sell</h1>
-    <p class="muted">Configure product recommendations shown immediately after a customer adds a product to their cart.</p>
+    <h1>Offers &amp; Promotions</h1>
+    <p class="muted">Manage quantity offers, complementary product recommendations and higher-value alternatives.</p>
   </div>
   <button class="secondary-action" onclick={load} disabled={loading}>Refresh</button>
 </div>
@@ -182,6 +183,7 @@
 {#if notice}<div class="message success-message">{notice}</div>{/if}
 
 {#if authorized}
+  <StoreQuantityOffers products={productOptions}/>
   <section class="panel recommendation-form">
     <div class="panel-heading">
       <div>
