@@ -4,6 +4,7 @@ import {getMessaging,type Message,type BatchResponse} from 'firebase-admin/messa
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {onDocumentUpdated} from 'firebase-functions/v2/firestore';
 import {callableCors} from '../config/cors.js';
+import {STORE_COMMUNICATION_COLLECTION,appOrderDeclined,appOffersDeclined} from './communicationPreferenceModel.js';
 const REGION='asia-south1',SERVICE_ACCOUNT='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const DEVICE=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -16,25 +17,28 @@ export const manageCustomerStorePush=onCall({cors:callableCors,region:REGION,ser
  if(action==='register'&&(typeof token!=='string'||token.length<40||token.length>4096||/\s/.test(token)||typeof marketing!=='boolean'))throw new HttpsError('invalid-argument','Invalid notification registration.');
  const db=getFirestore(),device=db.doc('customerStorePushDevices/'+hash(deviceId));
  return db.runTransaction(async tx=>{
-  const [credential,customer,d]=await Promise.all([tx.get(db.doc('customerStoreCredentials/'+customerId)),tx.get(db.doc('customers/'+customerId)),tx.get(device)]);
+  const [credential,customer,d,pref]=await Promise.all([tx.get(db.doc('customerStoreCredentials/'+customerId)),tx.get(db.doc('customers/'+customerId)),tx.get(device),tx.get(db.doc(STORE_COMMUNICATION_COLLECTION+'/'+customerId))]);
   if(credential.data()?.enabled!==true||credential.data()?.mustChangePin===true||!customer.exists||customer.data()?.status==='inactive')throw new HttpsError('permission-denied','Customer store access is disabled.');
   const prior=d.data(),owned=prior?.customerId===customerId&&prior?.uid===uid;
   const oldRef=typeof prior?.tokenHash==='string'&&/^[a-f0-9]{64}$/.test(prior.tokenHash)?db.doc('customerStorePushTokens/'+prior.tokenHash):null;
   const old=oldRef?await tx.get(oldRef):null;
   const oldBinding=old?.data();
   const active=owned&&prior?.enabled===true&&oldBinding?.enabled===true&&oldBinding?.customerId===customerId&&oldBinding?.uid===uid&&oldBinding?.bindingId===prior.bindingId;
-  if(action==='status')return {enabled:!!active,marketing:!!active&&oldBinding?.marketing===true,bindingId:active?prior.bindingId:''};
+  const declined=appOrderDeclined(pref.data(),customerId),offersDeclined=appOffersDeclined(pref.data(),customerId);
+  if(action==='status')return {enabled:!!active&&!declined,marketing:!!active&&!declined&&!offersDeclined&&oldBinding?.marketing===true,bindingId:active&&!declined?prior.bindingId:''};
   if(action==='unregister'){
    if(owned){tx.set(device,{enabled:false,updatedAt:FieldValue.serverTimestamp()},{merge:true});if(active&&oldRef)tx.set(oldRef,{enabled:false,updatedAt:FieldValue.serverTimestamp()},{merge:true});}
    return {enabled:false,marketing:false,bindingId:''};
   }
+  if(declined)throw new HttpsError('failed-precondition','Enable app notifications in your communication preferences first.');
+  const actualMarketing=marketing===true&&!offersDeclined;
   const tokenHash=hash(token),tokenRef=db.doc('customerStorePushTokens/'+tokenHash);
   const nextBinding=active&&oldRef?.id===tokenHash?String(prior.bindingId):randomUUID();
   // A physical device switching store accounts must never keep the previous account's token.
   if(oldRef&&oldRef.id!==tokenHash&&oldBinding?.bindingId===prior?.bindingId)tx.set(oldRef,{enabled:false,updatedAt:FieldValue.serverTimestamp()},{merge:true});
-  tx.set(tokenRef,{token,customerId,uid,deviceHash:device.id,bindingId:nextBinding,enabled:true,marketing,updatedAt:FieldValue.serverTimestamp()});
+  tx.set(tokenRef,{token,customerId,uid,deviceHash:device.id,bindingId:nextBinding,enabled:true,marketing:actualMarketing,updatedAt:FieldValue.serverTimestamp()});
   tx.set(device,{tokenHash,customerId,uid,bindingId:nextBinding,enabled:true,updatedAt:FieldValue.serverTimestamp()});
-  return {enabled:true,marketing,bindingId:nextBinding};
+  return {enabled:true,marketing:actualMarketing,bindingId:nextBinding};
  });
 });
 const statuses:Record<string,string>={paid_pending_stock_check:'Your payment is received. Open the store for order progress.',accepted:'Your WELLWITH order is accepted.',packed:'Your WELLWITH order is packed.',dispatched:'Your WELLWITH order is on its way.',delivered:'Your WELLWITH order has been delivered.'};
@@ -58,8 +62,8 @@ export async function dispatchCustomerNotice(db:Firestore,n:Notice,send:Send){
  const record=db.doc((n.type==='store_order_update'?'customerStoreOrders/':'customerSupportTickets/')+n.recordId);
  const tokensQuery=db.collection('customerStorePushTokens').where('customerId','==',n.customerId).where('enabled','==',true).limit(20);
  const selected=await db.runTransaction(async tx=>{
-  const [prior,latest,cred,customer,tokens]=await Promise.all([tx.get(outbox),tx.get(record),tx.get(db.doc('customerStoreCredentials/'+n.customerId)),tx.get(db.doc('customers/'+n.customerId)),tx.get(tokensQuery)]);
-  if(prior.exists||!sameNotice(n,latest.data())||cred.data()?.enabled!==true||cred.data()?.mustChangePin===true||!customer.exists||customer.data()?.status==='inactive')return [];
+  const [prior,latest,cred,customer,tokens,pref]=await Promise.all([tx.get(outbox),tx.get(record),tx.get(db.doc('customerStoreCredentials/'+n.customerId)),tx.get(db.doc('customers/'+n.customerId)),tx.get(tokensQuery),tx.get(db.doc(STORE_COMMUNICATION_COLLECTION+'/'+n.customerId))]);
+  if(prior.exists||appOrderDeclined(pref.data(),n.customerId)||!sameNotice(n,latest.data())||cred.data()?.enabled!==true||cred.data()?.mustChangePin===true||!customer.exists||customer.data()?.status==='inactive')return [];
   const candidates=tokens.docs.filter(d=>{const t=d.data();return typeof t.token==='string'&&t.token.length>=40&&typeof t.bindingId==='string'&&DEVICE.test(t.bindingId);}).map(d=>({id:d.id,token:String(d.data().token),bindingId:String(d.data().bindingId)}));
   if(!candidates.length)return [];
   // Claim before the external send. A provider timeout is ambiguous; do not retry blindly.
@@ -68,9 +72,9 @@ export async function dispatchCustomerNotice(db:Firestore,n:Notice,send:Send){
  });
  if(!selected.length)return {sent:0};
  try{
-  const [latest,cred,customer,...fresh]=await Promise.all([record.get(),db.doc('customerStoreCredentials/'+n.customerId).get(),db.doc('customers/'+n.customerId).get(),...selected.map(t=>db.doc('customerStorePushTokens/'+t.id).get())]);
+  const [latest,cred,customer,pref,...fresh]=await Promise.all([record.get(),db.doc('customerStoreCredentials/'+n.customerId).get(),db.doc('customers/'+n.customerId).get(),db.doc(STORE_COMMUNICATION_COLLECTION+'/'+n.customerId).get(),...selected.map(t=>db.doc('customerStorePushTokens/'+t.id).get())]);
   const current=selected.filter((t,i)=>{const v=fresh[i].data();return v?.enabled===true&&v.customerId===n.customerId&&v.bindingId===t.bindingId&&v.token===t.token;});
-  if(!sameNotice(n,latest.data())||cred.data()?.enabled!==true||cred.data()?.mustChangePin===true||!customer.exists||customer.data()?.status==='inactive'||!current.length){await outbox.update({state:'skipped',completedAt:FieldValue.serverTimestamp()});return {sent:0};}
+  if(appOrderDeclined(pref.data(),n.customerId)||!sameNotice(n,latest.data())||cred.data()?.enabled!==true||cred.data()?.mustChangePin===true||!customer.exists||customer.data()?.status==='inactive'||!current.length){await outbox.update({state:'skipped',completedAt:FieldValue.serverTimestamp()});return {sent:0};}
   const messages=current.map(t=>({token:t.token,data:{type:n.type,title:'WELLWITH Store',body:n.body,recordId:n.recordId,bindingId:t.bindingId},webpush:{headers:{TTL:'3600',Urgency:'normal'}}}));
   const result=await send(messages);
   await outbox.update({state:'completed',sentCount:result.successCount,failedCount:result.failureCount,completedAt:FieldValue.serverTimestamp()});
