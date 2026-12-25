@@ -7,6 +7,7 @@
   type Ticket = { id:string; ticketNumber:string; category:string; subject:string; status:string; createdAt:string; updatedAt:string; messages:Message[] };
   const categories = ['Order & delivery','Payment & refund','Product enquiry','Account & login','Other'];
   let tickets = $state<Ticket[]>([]);
+  let {initialTicketId=''}:{initialTicketId?:string}=$props();
   let selectedId = $state('');
   let category = $state('Order & delivery');
   let subject = $state('');
@@ -30,6 +31,7 @@
       const data=result.data as {tickets:Ticket[]};
       tickets=data.tickets??[];
       if(selectedId && !tickets.some(t=>t.id===selectedId)) selectedId='';
+      if(initialTicketId&&tickets.some(t=>t.id===initialTicketId)&&!selectedId)selectedId=initialTicketId;
     } catch(e) { error=e instanceof Error?e.message:'Unable to load your tickets.'; }
     finally { loading=false; }
   }
