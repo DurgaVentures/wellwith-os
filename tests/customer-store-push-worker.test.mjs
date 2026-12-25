@@ -1,0 +1,14 @@
+import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';import {readFileSync} from 'node:fs';
+test('customer worker shows only current binding, uses same-origin order link and preserves staff alerts',async()=>{
+ const handlers={},shown=[];let binding='current';
+ const self={registration:{scope:'https://store.wellwithkarnataka.in/',showNotification:async(title,options)=>shown.push({title,options})},location:{origin:'https://store.wellwithkarnataka.in'},addEventListener:(name,fn)=>handlers[name]=fn};
+ vm.runInNewContext(readFileSync(new URL('../public/sw.js',import.meta.url),'utf8'),{self,URL,caches:{open:async()=>({match:async()=>binding?{json:async()=>({bindingId:binding})}:null})}});
+ async function push(data){let work;handlers.push({data:{json:()=>({data})},waitUntil:p=>work=p});await work;}
+ await push({type:'store_order_update',bindingId:'other',recordId:'order1',body:'Packed'});
+ assert.equal(shown.length,0);
+ await push({type:'store_order_update',bindingId:'current',recordId:'order1',body:'Packed',url:'https://evil.test'});
+ assert.equal(shown.length,1);assert.equal(shown[0].title,'WELLWITH Store');
+ const u=new URL(shown[0].options.data.url);assert.equal(u.origin,self.location.origin);assert.equal(u.searchParams.get('storeView'),'orders');assert.equal(u.searchParams.get('recordId'),'order1');
+ binding='';await push({type:'store_support_reply',bindingId:'current',recordId:'ticket1',body:'New reply'});assert.equal(shown.length,1);
+ await push({type:'whatsapp_message',title:'New WhatsApp message',body:'Fixture',conversationId:'fixture'});assert.equal(shown.length,2);
+});
