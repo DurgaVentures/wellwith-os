@@ -130,7 +130,9 @@
   let templateValues = $state<string[]>([]);
   let attachmentInvoices = $state<{id:string;invoiceNo:string;issuedAt:string;state:string}[]>([]);
   let attachmentInvoiceId = $state('');
-  let invoiceReview = $state<{eligible:boolean;reviewVersion?:string;invoiceNo?:string;message?:string;stockPending?:boolean}|null>(null);
+  let invoiceReview = $state<{eligible:boolean;reviewVersion?:string;invoiceNo?:string;message?:string;stockPending?:boolean;reason?:string;permissionCapture?:{canRecord:boolean;revision?:number;reason?:string}}|null>(null);
+  let chatConsentMethod=$state(''),chatConsentAttested=$state(false),chatConsentBusy=$state(false);
+  let chatConsentRequestId='';
   let invoiceReviewLoading = $state(false);
   let invoiceReviewRevision=0;
   let attachmentLoading = $state(false);
@@ -142,9 +144,9 @@
     DOCUMENT:{accept:'application/pdf',label:'PDF document · up to 10 MB',max:10*1024*1024}
   };
   function resetTemplateDraft(){
-    templateDraftRevision++;selectedTemplate=null;templateFile=null;templateValues=[];attachmentInvoices=[];attachmentInvoiceId='';attachmentLoading=false;invoiceReview=null;invoiceReviewLoading=false;invoiceReviewRevision++;
+    templateDraftRevision++;selectedTemplate=null;templateFile=null;templateValues=[];attachmentInvoices=[];attachmentInvoiceId='';attachmentLoading=false;invoiceReview=null;invoiceReviewLoading=false;invoiceReviewRevision++;chatConsentMethod='';chatConsentAttested=false;chatConsentBusy=false;chatConsentRequestId='';
   }
-  function closeTemplatePicker(){if(sending)return;templateManagerOpen=false;resetTemplateDraft();}
+  function closeTemplatePicker(){if(sending||chatConsentBusy)return;templateManagerOpen=false;resetTemplateDraft();}
   async function prepareTemplate(item:WaTemplate){
     if(sending||!selected||!functions||!online||templateError||templateSendUncertain)return;
     if(!item.headerFormat && !item.bodyVariableCount && item.name!==invoiceTemplate){await useWhatsAppTemplate(item);return;}
@@ -163,7 +165,11 @@
   }
   async function reviewInvoiceSelection(event:Event){
     const saleId=(event.currentTarget as HTMLSelectElement).value;
+    await checkInvoiceAttachment(saleId);
+  }
+  async function checkInvoiceAttachment(saleId:string){
     attachmentInvoiceId=saleId;invoiceReview=null;templateSendError='';
+    chatConsentMethod='';chatConsentAttested=false;chatConsentRequestId='';
     const reviewRevision=++invoiceReviewRevision,draftRevision=templateDraftRevision,conversation=selected,item=selectedTemplate;
     invoiceReviewLoading=false;
     if(!saleId||!conversation||!item||!functions)return;
@@ -173,6 +179,38 @@
       if(reviewRevision===invoiceReviewRevision&&draftRevision===templateDraftRevision&&selected?.id===conversation.id)invoiceReview=result.data as typeof invoiceReview;
     }catch(e){if(reviewRevision===invoiceReviewRevision&&draftRevision===templateDraftRevision)templateSendError=readableError(e,'Unable to check invoice eligibility.');}
     finally{if(reviewRevision===invoiceReviewRevision&&draftRevision===templateDraftRevision)invoiceReviewLoading=false;}
+  }
+  async function recordChatInvoiceConsent(){
+    const conversation=selected,item=selectedTemplate,saleId=attachmentInvoiceId,review=invoiceReview,uid=currentUid,draftRevision=templateDraftRevision;
+    if(!functions||!conversation||!item||!saleId||chatConsentBusy||!chatConsentAttested||!['in_person','phone_call'].includes(chatConsentMethod)||
+       !review?.permissionCapture?.canRecord||!Number.isSafeInteger(review.permissionCapture.revision)||auth?.currentUser?.uid!==uid)return;
+    const method=chatConsentMethod,priorRevision=review.permissionCapture.revision;
+    if(!chatConsentRequestId)chatConsentRequestId=crypto.randomUUID();
+    const requestId=chatConsentRequestId;
+    chatConsentBusy=true;templateSendError='';
+    try{
+      const r=await httpsCallable(functions,'sendApprovedWhatsAppTemplate')({action:'recordInvoiceChatPermission',to:conversation.waId,conversationId:conversation.id,name:item.name,language:item.language,templateId:item.id,saleId,requestId,priorRevision,attested:true,method});
+      if((r.data as {recorded?:boolean}).recorded!==true)throw Error('Permission recording was not confirmed.');
+      if(draftRevision===templateDraftRevision&&selected?.id===conversation.id&&auth?.currentUser?.uid===uid)await checkInvoiceAttachment(saleId);
+    }catch(e){
+      if(draftRevision===templateDraftRevision&&selected?.id===conversation.id){
+        const detail=readableError(e,'Permission recording was not confirmed.');
+        // A lost response may have committed permission; check on the server.
+        await checkInvoiceAttachment(saleId);
+        if(!invoiceReview?.eligible)templateSendError=detail;
+      }
+    }finally{if(draftRevision===templateDraftRevision)chatConsentBusy=false;}
+  }
+  async function confirmAssignedTelecaller(){
+    const conversation=selected,saleId=attachmentInvoiceId;
+    if(!conversation?.assignedToUid||!functions||!['owner','super_admin','manager'].includes(currentRole)||chatConsentBusy)return;
+    chatConsentBusy=true;templateSendError='';
+    try{
+      await httpsCallable(functions,'manageWhatsAppInbox')({action:'assign',conversationId:conversation.id,assigneeUid:conversation.assignedToUid});
+      if(selected?.id===conversation.id&&attachmentInvoiceId===saleId)await checkInvoiceAttachment(saleId);
+      showNotice('Assigned telecaller authorization confirmed.');
+    }catch(e){templateSendError=readableError(e,'Unable to confirm the assigned telecaller.');}
+    finally{chatConsentBusy=false;}
   }
   function selectTemplateFile(event:Event){
     const input=event.currentTarget as HTMLInputElement, file=input.files?.[0],rule=acceptedMedia[selectedTemplate?.headerFormat??''];
@@ -832,7 +870,7 @@
     {#if templateManagerOpen}
       <div class="template-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeTemplatePicker(); }}>
         <section class="template-manager" role="dialog" aria-modal="true" aria-label="WhatsApp template manager">
-          <header class="template-manager-head"><div><h2>WhatsApp templates</h2><p>Approved templates available to send to this customer.</p></div><button type="button" class="template-close" onclick={closeTemplatePicker} disabled={sending} aria-label="Close">×</button></header>
+          <header class="template-manager-head"><div><h2>WhatsApp templates</h2><p>Approved templates available to send to this customer.</p></div><button type="button" class="template-close" onclick={closeTemplatePicker} disabled={sending||chatConsentBusy} aria-label="Close">×</button></header>
           <div class="template-list-head"><h3>Approved templates</h3><div class="template-sync-actions"><span class="template-sync-status" role="status" title="Meta template events refresh the list when connected; 30-second automatic checks remain as backup">{templateSyncLabel}</span><button type="button" onclick={() => void loadWhatsAppTemplates()} disabled={templateLoading || !online} aria-label="Refresh approved templates" title="Refresh now">↻</button></div></div>
           <div class="template-list">
             {#if templateSendError}<p class="template-send-error" role="alert">{templateSendError}</p>{/if}
@@ -840,7 +878,7 @@
             {#if templateLoading && !templateLoaded}<p>Loading templates…</p>
             {:else if selectedTemplate}
               <article class="template-attachment">
-                <button type="button" class="template-change" onclick={()=>{resetTemplateDraft();templateSendError='';}} disabled={sending}>← Choose another template</button>
+                <button type="button" class="template-change" onclick={()=>{resetTemplateDraft();templateSendError='';}} disabled={sending||chatConsentBusy}>← Choose another template</button>
                 <strong>{selectedTemplate.name}</strong><small>To: {selected?.customerName || selected?.waId} · +{selected?.waId}</small>
                 <p>{selectedTemplate.name===invoiceTemplate&&invoiceReview?.invoiceNo?selectedTemplate.body.replace('{{1}}',invoiceReview.invoiceNo):selectedTemplate.body}</p>
                 {#if selectedTemplate.name===invoiceTemplate}
@@ -848,7 +886,7 @@
                   {#if attachmentLoading}<p>Loading customer invoices…</p>
                   {:else if !attachmentInvoices.length}<p>No eligible recent paid invoices found for this verified customer.</p>
                   {:else}
-                    <select id="invoice-attachment" value={attachmentInvoiceId} onchange={reviewInvoiceSelection} disabled={sending}>
+                    <select id="invoice-attachment" value={attachmentInvoiceId} onchange={reviewInvoiceSelection} disabled={sending||chatConsentBusy}>
                       <option value="">Select invoice</option>
                       {#each attachmentInvoices as invoice (invoice.id)}<option value={invoice.id} disabled={invoice.state!=='available'}>{invoice.invoiceNo} · {invoice.state==='available'?'Check eligibility':invoice.state}</option>{/each}
                     </select>
@@ -856,6 +894,22 @@
                   {#if invoiceReviewLoading}<small role="status">Checking invoice and permission…</small>
                   {:else if invoiceReview?.eligible}<small role="status" style="color:#276333;font-weight:700">✓ PDF ready: {invoiceReview.invoiceNo}</small>{#if invoiceReview.stockPending}<small>Stock fulfilment is pending. Sharing the paid invoice does not change stock.</small>{/if}
                   {:else if invoiceReview?.message}<p class="template-send-error" role="alert">{invoiceReview.message}</p>{/if}
+                  {#if invoiceReview?.permissionCapture?.canRecord}
+                    <div class="invoice-consent-card">
+                      <strong>Record customer permission</strong>
+                      <small>Ask the customer whether WELLWITH may send invoice PDFs on this WhatsApp number for 90 days. No marketing; they can opt out using STOP.</small>
+                      <label for="invoice-consent-method">How did the customer agree?</label>
+                      <select id="invoice-consent-method" bind:value={chatConsentMethod} disabled={chatConsentBusy} onchange={()=>{chatConsentRequestId='';}}><option value="">Choose method</option><option value="in_person">In person</option><option value="phone_call">Phone call</option></select>
+                      <label class="invoice-consent-check"><input type="checkbox" bind:checked={chatConsentAttested} disabled={chatConsentBusy} />The customer explicitly said yes.</label>
+                      <button type="button" class="invoice-consent-record" disabled={!chatConsentMethod||!chatConsentAttested||chatConsentBusy||sending||!online} onclick={()=>void recordChatInvoiceConsent()}>{chatConsentBusy?'Recording…':'Record permission'}</button>
+                      <small>Recording permission does not send this invoice. Review and send it separately.</small>
+                      {#if ['owner','super_admin','manager'].includes(currentRole)&&selected?.assignedToUid&&staffMembers.some(m=>m.uid===selected?.assignedToUid&&m.role==='telecaller')}
+                        <button type="button" class="template-change" disabled={chatConsentBusy||sending||!online} onclick={()=>void confirmAssignedTelecaller()}>Confirm assigned telecaller</button>
+                      {/if}
+                    </div>
+                  {:else if invoiceReview?.permissionCapture?.reason==='access'}
+                    <small>Ask an owner or manager to record actual customer permission, or have them confirm your assignment to this conversation.</small>
+                  {/if}
                   <small>The selected bill is checked before sending. Permission, STOP and duplicate protection apply.</small>
                 {:else}
                   {#if acceptedMedia[selectedTemplate.headerFormat??'']}
@@ -867,7 +921,7 @@
                   {#if (selectedTemplate.bodyVariableCount??0)<0}<p>This variable format is not supported.</p>{/if}
                   {#each templateValues as _,i}<label for={'template-variable-'+i}>Variable {i+1}</label><input id={'template-variable-'+i} bind:value={templateValues[i]} maxlength="250" disabled={sending} placeholder={'Enter value '+(i+1)} />{/each}
                 {/if}
-                <button type="button" class="template-confirm" disabled={!templateReady||sending||templateSendUncertain||!online||!!templateError} onclick={()=>selectedTemplate&&void useWhatsAppTemplate(selectedTemplate,true)}>{sending?'Sending…':selectedTemplate.name===invoiceTemplate?'Attach & send invoice':'Send template'}</button>
+                <button type="button" class="template-confirm" disabled={!templateReady||sending||chatConsentBusy||templateSendUncertain||!online||!!templateError} onclick={()=>selectedTemplate&&void useWhatsAppTemplate(selectedTemplate,true)}>{sending?'Sending…':selectedTemplate.name===invoiceTemplate?'Attach & send invoice':'Send template'}</button>
               </article>
             {:else if !approvedTemplates.length}<p>No approved templates available.</p>
             {:else}{#each approvedTemplates as item (item.id || item.name)}
@@ -1050,6 +1104,7 @@
   .template-history-label{display:block;margin-top:3px;font-size:9px;line-height:1.3;color:#667765;font-style:italic}
   .template-send-error{margin:0;padding:8px 10px;border-radius:8px;background:#fdf0ed;color:#952e20;font-size:12px;line-height:1.35}
   .template-sync-actions{display:flex;align-items:center;gap:6px}.template-sync-status{font-size:10px;font-weight:650;color:#526553;white-space:nowrap}.template-list-head .template-sync-actions button{min-height:34px;min-width:34px;padding:3px 6px;font-size:16px}
+  .invoice-consent-card{display:grid;gap:9px;padding:11px;border:1px solid #d8e6d5;border-radius:10px;background:#f5f8f2;min-width:0}.invoice-consent-card strong{font-size:13px;color:#315238}.invoice-consent-card .invoice-consent-check{display:flex;align-items:center;gap:9px;line-height:1.4}.invoice-consent-card .invoice-consent-check input{width:20px;height:20px;flex:none;margin:0;accent-color:#315238}.invoice-consent-record{background:#315238;color:white;border:0;border-radius:9px;padding:11px;font-weight:700}.invoice-consent-record:disabled{opacity:.5}
   .template-attachment{display:grid;gap:10px;padding:12px;border:1px solid #e5ebe2;border-radius:10px;min-width:0}.template-attachment p{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font-size:13px}.template-attachment small{font-size:12px;color:#687468;overflow-wrap:anywhere}.template-attachment input,.template-attachment select{width:100%;min-width:0;box-sizing:border-box;font:inherit;padding:9px;border:1px solid #d9e5d8;border-radius:8px;background:#fff}.template-attachment label{font-size:12px;font-weight:700}.template-attachment .template-confirm{background:#315238;color:white;padding:12px;border:0;border-radius:9px;font-weight:700}.template-attachment .template-change{justify-self:start;background:transparent;border:0;color:#315238;font-weight:700;padding:5px}.template-attachment button:disabled{opacity:.5}
   .template-list{display:grid;gap:8px}.template-card{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;border:1px solid #e5ebe2;border-radius:10px;padding:11px}
   .template-card>div:first-child{min-width:0}.template-card strong{font-size:12px}.template-card small{display:block;color:#748071;font-size:10px;margin-top:3px}.template-card p{white-space:pre-wrap;line-height:1.4;color:#344536;font-size:12px;margin-top:7px}
