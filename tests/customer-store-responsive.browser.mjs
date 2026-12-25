@@ -8,7 +8,7 @@ const fixture={
   {id:'p1',sku:'PULP-01',name:'Sea Buckthorn Pulp',category:'Juice',description:'Fixture product description.',imageUrl:'',unit:'bottle',price:700,minimumOnlinePrice:650,retailPrice:800,isCustomerPrice:true,healthConcernTags:['general-nutrition']},
   {id:'p2',sku:'OIL-02',name:'Hair Oil',category:'Hair care',description:'Fixture oil.',imageUrl:'',unit:'bottle',price:350,minimumOnlinePrice:350,retailPrice:399}
  ],
- history:[{id:'hist1',invoiceNo:'EX-FIXTURE',date:'2026-12-22T12:00:00Z',total:700,status:'Completed',channel:'exhibition',purchaseLocation:'Fixture',items:[{name:'Sea Buckthorn Pulp',quantity:1,unitPrice:700,lineTotal:700}]}],
+ history:[{id:'hist1',invoiceNo:'EX-FIXTURE',date:'2026-12-22T12:00:00Z',total:700,status:'Completed',channel:'exhibition',purchaseLocation:'Fixture',items:[{name:'Sea Buckthorn Pulp',quantity:1,unitPrice:700,lineTotal:700,reorderProductId:'p1'}]}],
  orders:[{id:'ord1',invoiceNo:'ONL-FIXTURE',total:700,status:'delivered',paymentStatus:'paid',createdAt:'2026-12-22T13:00:00Z',items:[{productId:'p1',name:'Sea Buckthorn Pulp',quantity:1,unitPrice:700,lineTotal:700}]}],
  recentlyPurchasedProductIds:['p1']
 };
@@ -57,7 +57,8 @@ try{
   const nav=page.getByRole('navigation',{name:width<=760?'Mobile menu':'Customer menu'});
   await nav.getByRole('button',{name:/Orders/}).click();await page.getByText('EX-FIXTURE').waitFor();await fit('orders');
   await page.getByRole('button',{name:/View invoice/}).last().click();await page.getByText('Purchased items',{exact:true}).last().waitFor();
-  await page.getByRole('button',{name:/Buy again/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();assert.match(await page.locator('.payable').innerText(),/1,400/);await fit('quick reorder');
+  await page.locator('.customer-order-premium').first().getByRole('button',{name:/Buy again/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();assert.match(await page.locator('.payable').innerText(),/1,400/);await fit('quick reorder');
+  await nav.getByRole('button',{name:/Orders/}).click();await page.locator('.history-order-premium').getByRole('button',{name:/Buy again/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();assert.match(await page.locator('.payable').innerText(),/2,100/);await fit('historical reorder');
   await nav.getByRole('button',{name:'Account'}).click();await page.getByRole('heading',{name:'My profile'}).waitFor();await fit('profile');
   const other=width<=760?page.getByRole('navigation',{name:'More store options'}):nav;
   await other.getByRole('button',{name:'Support'}).click();await page.getByRole('heading',{name:'My support tickets'}).waitFor();await fit('support');

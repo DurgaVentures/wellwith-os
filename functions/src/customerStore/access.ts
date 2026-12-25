@@ -5,6 +5,7 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import {activeOffer,indiaOfferDate,repeatPurchaseUnitPrice,toPaise} from './quantityPricing.js';
 import {manageQuantityOffers,normalizedQuantityOffers,QUANTITY_CONFIG} from './quantityOfferAdmin.js';
+import {historicalReorderProductId} from './historyReorder.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -611,6 +612,7 @@ export const getCustomerStoreData = onCall(
         healthConcernTags: Array.isArray(p.healthConcernTags) ? p.healthConcernTags.map((tag: unknown) => String(tag)).filter(Boolean) : []
       };
     }).filter(p => p.price !== null).sort((a,b) => a.name.localeCompare(b.name));
+    const currentlySellableIds=new Set(products.map(product=>product.id));
     const history = recentSales.map(doc => {
       const sale = doc.data();
       return {
@@ -631,9 +633,11 @@ export const getCustomerStoreData = onCall(
           const lineTotal = Number.isFinite(explicitLineTotal) && explicitLineTotal > 0
             ? explicitLineTotal
             : unitPrice * quantity;
+          const reorderProductId=historicalReorderProductId(sale,item,currentlySellableIds);
           return {
             name: String(item.name ?? item.productName ?? 'Product'),
-            quantity, unitPrice, lineTotal
+            quantity, unitPrice, lineTotal,
+            ...(reorderProductId?{reorderProductId}:{})
           };
         }) : []
       };

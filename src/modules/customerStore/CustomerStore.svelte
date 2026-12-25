@@ -13,7 +13,7 @@
   type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; healthConcernTags?: string[]; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean; quantityOffer?:QuantityOffer|null };
   type Recommendation = { campaignId: string; type: 'cross_sell' | 'up_sell'; headline: string; message: string; ctaLabel: string; triggerProductId: string; recommendedProductId: string; product: Product };
   type SelectedCombo = { campaignId: string; triggerProductId: string; recommendedProductId: string };
-  type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
+  type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number; reorderProductId?:string }[] };
   type OnlineOrder = { id:string; invoiceNo?:string; total:number; status:string; paymentStatus:string; courier?:string; trackingNumber?:string; dispatchStatus?:string; createdAt:string; items:{productId:string;name:string;quantity:number;unitPrice?:number;lineTotal:number}[] };
   type RazorpayCheckout = { open: () => void; on: (event: string, callback: (data: any) => void) => void };
   type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayCheckout;
@@ -275,10 +275,12 @@
     recommendation = null;
     void recordRecommendationEvent(item, 'accepted');
   }
-  function reorderFromOrder(order:OnlineOrder) {
+  function reorderFromOrder(order:OnlineOrder) { reorderItems(order.items); }
+  function reorderFromHistory(invoice:History){reorderItems(invoice.items.map(item=>({productId:item.reorderProductId??'',quantity:item.quantity})));}
+  function reorderItems(items:{productId:string;quantity:number}[]) {
     const available=new Set(products.map(product=>product.id));
     let added=0, skipped=0;
-    for (const item of order.items) {
+    for (const item of items) {
       if(item.productId&&available.has(item.productId)&&Number.isInteger(item.quantity)&&item.quantity>0){
         const before=cart[item.productId]??0;
         changeQty(item.productId,item.quantity);
@@ -590,6 +592,7 @@
               <div class="premium-order-status-row"><span class:status-complete={h.status==='completed'} class:status-alert={['cancelled','voided','returned','rejected'].includes(h.status)} class="premium-order-status"><i></i>{historicalStatus(h.status)}</span><small class="premium-history-note">Historical invoice · No delivery tracking</small></div>
               <div class="premium-order-actions">
                 <button class="premium-invoice-button" aria-expanded={expandedInvoice===h.id} onclick={()=>expandedInvoice=expandedInvoice===h.id?null:h.id}>{expandedInvoice===h.id?'− Hide invoice':'＋ View invoice'}</button>
+                {#if h.items.some(item=>item.reorderProductId&&products.some(p=>p.id===item.reorderProductId))}<button class="premium-reorder-button" onclick={()=>reorderFromHistory(h)}>Buy again <span>↗</span></button>{/if}
               </div>
               {#if expandedInvoice===h.id}
                 <div class="invoice-details premium-invoice-details"><strong>Purchased items</strong>
