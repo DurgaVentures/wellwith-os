@@ -1,0 +1,29 @@
+name: Customer storefront responsive validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/customerStore/**'
+      - 'tests/customer-store-responsive.browser.mjs'
+      - '.github/workflows/customer-store-responsive-validation.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Test customer store in five viewport sizes (synthetic, no external traffic)
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node tests/customer-store-responsive.browser.mjs

@@ -125,4 +125,24 @@
   .knowledge-help button{flex:0 0 auto;padding:13px 15px;border-radius:7px;background:#344326;color:#fff;font-size:11px;font-weight:850}
   .knowledge-help button span{margin-left:14px}
   @media(max-width:700px){.knowledge-page{padding:16px 0 100px}.knowledge-hero{padding:28px 23px;border-radius:14px}.knowledge-hero h1{font-size:47px}.hero-mark{right:-9%;bottom:-48px;font-size:210px}.article-grid{grid-template-columns:1fr}.article-card{padding:17px}.knowledge-help{align-items:flex-start;flex-direction:column}.knowledge-help button{width:100%}}
+
+ .knowledge-page{padding:20px 0 30px;color:#17342b}
+ .knowledge-hero{padding:clamp(22px,4vw,42px);border-radius:20px;background:linear-gradient(120deg,#124d3c,#277c5d)}
+ .knowledge-hero .eyebrow{color:#d7f0dc}
+ .knowledge-hero h1{font:780 clamp(34px,5vw,56px)/1.08 Inter,ui-sans-serif,system-ui,sans-serif;letter-spacing:-1.5px;margin:9px 0 12px}
+ .knowledge-hero h1 em{color:#d7f0dc;font-weight:750}
+ .knowledge-hero>p{font-size:14px;color:#edf8ef}
+ .eyebrow,.article-topline{color:#536f5b;letter-spacing:1.2px}
+ .search-label input{font-size:16px;border-radius:12px;border-color:#dce7df;min-height:46px}
+ .category-tabs button{font-size:13px;min-height:40px;border-color:#dce7df;color:#53645c}
+ .category-tabs button.active{background:#17634b;border-color:#17634b;color:#fff}
+ .article-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+ .article-card{border:1px solid #dce7df;border-radius:16px;padding:20px;box-shadow:0 8px 25px #183c2710}
+ .article-card h3,.knowledge-heading h2,.knowledge-help h2{font:750 21px/1.25 Inter,ui-sans-serif,system-ui,sans-serif;color:#17342b;letter-spacing:-.45px;overflow-wrap:anywhere}
+ .article-summary,.article-body p{font-size:14px;color:#53645c}.article-topline small,.knowledge-heading>small{font-size:11px;color:#53645c}
+ .read-button{font-size:14px;min-height:44px;color:#17634b}
+ .article-body aside,.knowledge-disclaimer{background:#f5f8f4;border-color:#dce7df;color:#53645c;font-size:12px}
+ .knowledge-help{background:#e5f2ea;border-radius:16px}.knowledge-help p{font-size:13px;color:#53645c}.knowledge-help button{background:#17634b;min-height:44px;border-radius:12px;font-size:14px}
+ @media(max-width:1100px){.article-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+ @media(max-width:700px){.knowledge-page{padding:14px 0 20px}.article-grid{grid-template-columns:1fr}.knowledge-hero{padding:22px 18px}.knowledge-hero h1{font-size:34px}.article-card{padding:16px}}
 </style>
