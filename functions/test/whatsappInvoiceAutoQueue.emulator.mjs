@@ -34,11 +34,11 @@ test('POS one-invoice consent queues exactly today’s bill and never grants fut
   db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:2,phoneNumberId:phone,accountId:account,enabledAt,templateId,templateName:'invoice_pdf',templateLanguage:'en',templateBody:'Your WELLWITH invoice {{1}} is attached.'}),
   db.doc('users/other-cashier').set({role:'cashier',status:'active'})
  ]);
- async function bill(id,num,channel='store'){
+ async function bill(id,num,channel='store',more={}){
   const ref=db.doc('sales/'+id);
   await ref.set({...fixture(channel),channel,transactionChannel:channel,...(channel==='exhibition'?{exhibitionId:'fixture-event'}:{}),
    invoiceNo:(channel==='exhibition'?'EX-':'INV-')+'2026-27/'+String(num).padStart(6,'0'),invoiceSequenceId:channel+'_2026_27',invoiceSequenceNumber:num,
-   customerId:singleCustomer,customerMobile:mobile,createdBy:'cashier',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp()});
+   customerId:singleCustomer,customerMobile:mobile,createdBy:'cashier',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp(),...more});
   return ref.get();
  }
  const {inspectPosInvoiceDelivery}=await import('../lib/whatsapp/invoiceOutboxRuntime.js');
@@ -64,7 +64,10 @@ test('POS one-invoice consent queues exactly today’s bill and never grants fut
  await captureInvoiceAfterPermission.run({params:{receiptId:receipt.id},data:receipt});
  assert.equal((await outbox.doc('single-first').get()).data().state,'ready_for_delivery');
  assert.deepEqual(await inspectPosInvoiceDelivery(db,'diagnostic-owner',diagnostic),{state:'ready_for_delivery',reason:null});
- const second=await bill('single-second',102,'exhibition');
+ const second=await bill('single-second',102,'exhibition',{stockFulfilmentStatus:'shortage_pending',stockShortageLines:[{productId:'fixture',quantity:1}]});
+ const beforeStock=second.data().stockShortageLines;
+ const exhibitionDiagnostic={invoiceNo:'EX-2026-27/000102'};
+ assert.deepEqual(await inspectPosInvoiceDelivery(db,'diagnostic-owner',exhibitionDiagnostic),{state:'not_queued',reason:'permission'});
  await captureEligibleInvoice.run({params:{saleId:'single-second'},data:second});
  assert.equal((await outbox.doc('single-second').get()).exists,false);
  assert.equal((await db.runTransaction(tx=>permissionForInvoiceSale(db,tx,'single-second',Timestamp.now()))).eligible,false);
@@ -72,14 +75,24 @@ test('POS one-invoice consent queues exactly today’s bill and never grants fut
  await recordInPersonInvoicePermission(db,'cashier',secondReq,Timestamp.now(),true);
  const p2=(await db.doc('whatsappInvoiceSalePermissions/single-second').get()).data();
  const receipt2=await db.doc('whatsappInvoicePermissionReceipts/'+p2.evidenceId).get();
+ assert.deepEqual(await inspectPosInvoiceDelivery(db,'diagnostic-owner',exhibitionDiagnostic),{state:'not_queued',reason:'eligible-not-queued'});
+ assert.equal((await outbox.doc('single-second').get()).exists,false);
+ await captureInvoiceAfterPermission.run({params:{receiptId:receipt2.id},data:receipt2});
  await captureInvoiceAfterPermission.run({params:{receiptId:receipt2.id},data:receipt2});
  assert.equal((await outbox.doc('single-second').get()).exists,true);
+ assert.deepEqual(await inspectPosInvoiceDelivery(db,'diagnostic-owner',exhibitionDiagnostic),{state:'ready_for_delivery',reason:null});
+ const afterStock=(await second.ref.get()).data();assert.equal(afterStock.stockFulfilmentStatus,'shortage_pending');assert.deepEqual(afterStock.stockShortageLines,beforeStock);assert.equal(afterStock.total,105.21);assert.ok((await second.ref.get()).updateTime.isEqual(second.updateTime));
+ const unpaid=await bill('single-unpaid',104,'exhibition',{stockFulfilmentStatus:'shortage_pending',paymentStatus:'unpaid',paidAmount:0,balanceDue:105.21});
+ await captureEligibleInvoice.run({params:{saleId:unpaid.id},data:unpaid});
+ assert.deepEqual(await inspectPosInvoiceDelivery(db,'diagnostic-owner',{invoiceNo:'EX-2026-27/000104'}),{state:'not_queued',reason:'settlement-review'});
+ assert.equal((await outbox.doc(unpaid.id).get()).exists,false);
+ console.log('PASS paid stock-pending Exhibition original queued after exact consent; no stock or sale writes; unpaid pending blocked');
  const {claimInvoiceDispatch,markInvoiceSending}=await import('../lib/whatsapp/invoiceDispatchGuard.js');
  const claim=await claimInvoiceDispatch(db,'single-second');assert.ok(claim.ok);
  const stop=db.doc('whatsappInvoiceStops/'+createHash('sha256').update(phone+':'+waId).digest('hex'));
  await stop.set({kind:'withdrawal'});
  assert.equal((await markInvoiceSending(db,'single-second',claim.attemptId)).reason,'stop');
- const third=await bill('single-third',103);
+ const third=await bill('single-third',103,'store',{stockFulfilmentStatus:'shortage_pending'});
  await assert.rejects(recordInPersonInvoicePermission(db,'cashier',{saleId:third.id,requestId:randomUUID(),priorRevision:0,attested:true},Timestamp.now(),true),/Opt-out/);
  assert.equal((await outbox.doc('single-third').get()).exists,false);
  assert.equal((await db.doc('whatsappInvoicePermissions/'+singleCustomer).get()).exists,false);
