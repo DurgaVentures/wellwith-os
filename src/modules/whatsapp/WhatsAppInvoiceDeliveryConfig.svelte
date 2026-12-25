@@ -7,6 +7,31 @@
  let configuration=$state<Config|null>(null),templates=$state<Template[]>([]),picked=$state(''),confirmed=$state(false);
  let templateStatus=$state<'not_submitted'|'pending'|'approved'|'rejected'|'review'|'unconfirmed'|'upload_failed'|null>(null),submitting=$state(false),reviewedSample=$state(false);
  let loading=$state(true),loadingTemplates=$state(false),saving=$state(false),listed=$state(false),denied=$state(false),error=$state(''),notice=$state('');
+ let diagnosticInvoice=$state(''),diagnosticBusy=$state(false),diagnosticError=$state(''),diagnosticResult=$state<{state:string;reason:string|null}|null>(null);
+ const diagnosticStates:Record<string,string>={not_available:'Invoice unavailable',not_queued:'Not queued',ready_for_delivery:'Queued for delivery',claimed:'Preparing the PDF',sending:'Sending or awaiting confirmation',sent:'Accepted by WhatsApp',delivered:'Delivered',read:'Read by customer',held:'Held before sending',rejected:'Rejected by WhatsApp',uncertain:'Send outcome unknown',failed:'Delivery failed'};
+ const diagnosticReasons:Record<string,string>={
+  'invoice-not-found':'No invoice with this exact number was found.','duplicate-invoice-number':'Duplicate invoice number; review the billing record.',
+  'unsupported-channel':'This check applies to Store and Exhibition bills.','job-review':'The delivery record needs review.',
+  'delivery-disabled':'Automatic invoice delivery is paused or its template configuration needs review.',
+  'not-final':'The invoice is not a completed original.','edited-invoice':'The original invoice was edited.','issue-timestamp':'The original invoice issue timestamp needs review.',
+  'outside-delivery-window':'The invoice is outside the automatic delivery window.','sale-version':'The original sale version is unavailable.',
+  'stock-pending':'The sale is recorded but stock fulfilment is pending.','sale-updated':'The sale changed after creation; review the exact invoice.',
+  'sale-review':'The original sale or seller details need review.','issue-review':'The invoice sequence or issued seller details need review.',
+  'settlement-review':'Paid invoice totals or payment details need review.','projection-review':'The invoice PDF or GST snapshot needs review.',
+  'identity':'Customer mobile identity needs review.','permission':'No valid invoice permission was found.',
+  'stop':'The customer opted out. Do not resend.','disabled':'Invoice permission capture is disabled.',
+  'proof':'Permission evidence needs review.','not-prospective':'The recorded permission does not cover this bill.',
+  'original-reserved':'An original delivery reservation already exists. Do not resend.',
+  'already-recorded':'A delivery record has appeared. Check again.','eligible-not-queued':'Current checks pass, but no delivery job exists. The trigger needs review.',
+  'line':'The configured WhatsApp line does not match.','template':'The current approved template could not be verified.',
+  'pdf':'The PDF could not be generated.','upload':'The invoice PDF could not be uploaded to WhatsApp.'};
+ async function inspectInvoice(){
+  const invoiceNo=diagnosticInvoice.trim();if(!invoiceNo||diagnosticBusy)return;
+  diagnosticBusy=true;diagnosticError='';diagnosticResult=null;
+  try{const result=await call('invoiceDeliveryStatus',{invoiceNo}) as {state:string;reason:string|null};if(!result||!diagnosticStates[result.state])throw Error('Delivery status could not be confirmed.');diagnosticResult=result;}
+  catch{diagnosticError='Delivery status could not be checked. Verify the invoice number and try again.';}
+  finally{diagnosticBusy=false;}
+ }
  const selected=$derived(templates.find(t=>t.templateId===picked)??null);
  function isDenied(e:unknown){return /permission-denied|unauthenticated/.test(String((e as {code?:unknown}|null)?.code??''));}
  async function refresh(){loading=true;error='';try{configuration=await call('configuration',null) as Config;}
@@ -39,6 +64,14 @@
  {#if loading}<p role="status">Checking configuration…</p>{/if}
  {#if error}<p role="alert" class="error">{error}</p>{/if}{#if notice}<p role="status" class="success">{notice}</p>{/if}
  {#if configuration}
+ <div class="template-summary">
+  <strong>Check invoice delivery</strong>
+  <p>Look up a Store or Exhibition bill by its exact invoice number. This does not send or resend anything.</p>
+  <label>Invoice number<input type="text" bind:value={diagnosticInvoice} maxlength="100" placeholder="e.g. INV-2026-27/000001" disabled={diagnosticBusy} oninput={()=>{diagnosticResult=null;diagnosticError='';}}/></label>
+  <button type="button" class="secondary" disabled={diagnosticBusy||!diagnosticInvoice.trim()} onclick={()=>void inspectInvoice()}>{diagnosticBusy?'Checking…':'Check delivery status'}</button>
+  {#if diagnosticError}<p role="alert" class="error">{diagnosticError}</p>{/if}
+  {#if diagnosticResult}<div role="status"><strong>{diagnosticStates[diagnosticResult.state]}</strong>{#if diagnosticResult.reason}<p>{diagnosticReasons[diagnosticResult.reason]??'This delivery needs review.'}</p>{/if}{#if ['sending','uncertain','rejected','failed'].includes(diagnosticResult.state)}<p>Do not resend until the existing attempt is reconciled.</p>{/if}</div>{/if}
+ </div>
  <div class="rules"><span>✓ Invoice-only permission · 90 days</span><span>✓ STOP honored, duplicate sends blocked</span><span>✓ No past-bill sweep</span></div>
  {#if configuration.template}<div class="template-summary"><small>Configured utility template</small><strong>{configuration.template.name} · {configuration.template.language}</strong><p class="template-body">{configuration.template.body}</p></div>{/if}
  {#if configuration.enabled}
@@ -65,5 +98,5 @@
 </section>
 {/if}
 <style>
- .invoice-config{border:1px solid #dce6db;border-radius:14px;background:#fff;padding:13px;display:grid;gap:10px;min-width:0;color:#24382d}.invoice-config header{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.invoice-config h2{font-size:16px;margin:0;color:#233b2b}.invoice-config p{font-size:12px;line-height:1.45;margin:3px 0;color:#66796b}.badge{padding:5px 9px;border-radius:999px;background:#f4f1e8;color:#736035;font-size:11px;font-weight:700;white-space:nowrap}.badge.enabled{background:#e4f0e4;color:#285d36}.rules{display:grid;gap:4px;font-size:12px;color:#315c3b}.template-summary{border:1px solid #dce6db;padding:10px;border-radius:9px;background:#f8fbf7;min-width:0;overflow-wrap:anywhere}.template-summary small{display:block;font-size:10px;color:#607965}.template-summary strong{font-size:13px}.template-body{white-space:pre-line}.invoice-config label{display:grid;gap:5px;font-size:12px}.invoice-config select{border:1px solid #dce6db;border-radius:9px;padding:8px;min-width:0;width:100%;min-height:40px;font:inherit}.invoice-config button{min-height:40px;cursor:pointer;border-radius:9px;border:1px solid #dce6db;font:600 13px system-ui;padding:8px 12px}.primary{background:#315c3b;color:#fff}.secondary{background:#f3f7f2;color:#315c3b}.invoice-config button:disabled{opacity:.5;cursor:not-allowed}.invoice-config .confirm{display:flex;align-items:flex-start;gap:8px;line-height:1.4}.confirm input[type=checkbox]{appearance:auto;flex:0 0 17px;width:17px!important;height:17px!important;min-width:17px!important;min-height:17px!important;max-width:17px!important;max-height:17px!important;margin:1px 0 0!important;padding:0!important}.invoice-config .error{color:#a53024;background:#fff1ee;padding:8px;border-radius:8px}.invoice-config .success{color:#315c3b;background:#e9f3e9;padding:8px;border-radius:8px}
+ .invoice-config{border:1px solid #dce6db;border-radius:14px;background:#fff;padding:13px;display:grid;gap:10px;min-width:0;color:#24382d}.invoice-config header{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.invoice-config h2{font-size:16px;margin:0;color:#233b2b}.invoice-config p{font-size:12px;line-height:1.45;margin:3px 0;color:#66796b}.badge{padding:5px 9px;border-radius:999px;background:#f4f1e8;color:#736035;font-size:11px;font-weight:700;white-space:nowrap}.badge.enabled{background:#e4f0e4;color:#285d36}.rules{display:grid;gap:4px;font-size:12px;color:#315c3b}.template-summary{border:1px solid #dce6db;padding:10px;border-radius:9px;background:#f8fbf7;min-width:0;overflow-wrap:anywhere}.template-summary small{display:block;font-size:10px;color:#607965}.template-summary strong{font-size:13px}.template-body{white-space:pre-line}.invoice-config label{display:grid;gap:5px;font-size:12px}.invoice-config select,.invoice-config input[type=text]{border:1px solid #dce6db;border-radius:9px;padding:8px;min-width:0;width:100%;min-height:40px;font:inherit}.invoice-config button{min-height:40px;cursor:pointer;border-radius:9px;border:1px solid #dce6db;font:600 13px system-ui;padding:8px 12px}.primary{background:#315c3b;color:#fff}.secondary{background:#f3f7f2;color:#315c3b}.invoice-config button:disabled{opacity:.5;cursor:not-allowed}.invoice-config .confirm{display:flex;align-items:flex-start;gap:8px;line-height:1.4}.confirm input[type=checkbox]{appearance:auto;flex:0 0 17px;width:17px!important;height:17px!important;min-width:17px!important;min-height:17px!important;max-width:17px!important;max-height:17px!important;margin:1px 0 0!important;padding:0!important}.invoice-config .error{color:#a53024;background:#fff1ee;padding:8px;border-radius:8px}.invoice-config .success{color:#315c3b;background:#e9f3e9;padding:8px;border-radius:8px}
 </style>
