@@ -1222,4 +1222,14 @@
     .thread-head>.thread-identity{gap:4px}.thread-contact strong{font-size:14px}.thread-contact small{font-size:11px}
     .messages{padding:8px 9px}.bubble{max-width:86%}.bubble p{font-size:14px}
   }
+  /* A narrow desktop thread must not shrink the customer identity to zero.
+     Keep name/actions on row one and assignment/window on row two. */
+  @media(min-width:761px) and (max-width:1400px){
+    .thread-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:auto auto;gap:4px 7px;padding:7px 10px}
+    .thread-head>.thread-identity{grid-column:1;grid-row:1;min-width:0}
+    .thread-head>.sales-desk-trigger{grid-column:2;grid-row:1}
+    .thread-head>.context-trigger:not(.sales-desk-trigger){grid-column:3;grid-row:1}
+    .thread-head>select{grid-column:1;grid-row:2;width:100%;max-width:none;min-width:0;height:34px;padding:5px 8px}
+    .thread-head>.window-pill{grid-column:2/4;grid-row:2;white-space:nowrap;min-width:max-content}
+  }
 </style>
