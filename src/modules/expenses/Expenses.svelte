@@ -1,5 +1,6 @@
 <script lang="ts">
 import { httpsCallable } from 'firebase/functions';
+import { legacyExpenseReviewSnapshot, isLegacyExpenseReviewDigest } from '../../../functions/src/expenses/legacyExpenseReviewSnapshot';
 import { canAccessModule } from '../../permissions/rbac';
 import { observeComponentAuth } from '../../services/firebase/componentAuth';
 import { collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
@@ -7,7 +8,7 @@ import { auth, db, functions } from '../../services/firebase/client';
 type Unit='store'|'online'|'exhibition'|'administration'|'general';
 type Cat={id:string;businessUnit:Unit;category:string;subcategories:string[]};
 type EventOption={id:string;eventName:string;venue:string;city:string;startDate:string;endDate:string;status:string};
-type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string;reviewVersion:ReviewVersion|null};
+type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string;reviewVersion:ReviewVersion|null;reviewLegacySnapshot:string|null};
 type ReviewEvent={id:string;action:string;reason:string;previousStatus:string;newStatus:string;createdByName:string;createdAt:any};
 const units:{value:Unit;label:string}[]=[{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
@@ -42,14 +43,14 @@ type ReviewVersion={seconds:number;nanoseconds:number};
 const versionOf=(v:any):ReviewVersion|null=>v&&Number.isSafeInteger(v.seconds)&&Number.isInteger(v.nanoseconds)&&v.nanoseconds>=0&&v.nanoseconds<1000000000?{seconds:v.seconds,nanoseconds:v.nanoseconds}:null;
 type ExpenseCreateRequest={requestId:string;mode:'create';expenseId:'';expected:null;form:{date:string;unit:Unit;categoryId:string;subcategory:string;exhibitionId:string;description:string;amount:number;supplierInvoiceNo:string;paymentReference:string}};
 type ExpenseMetadataRequest={expenseId:string;requestId:string;expectedVersion:ReviewVersion;form:ExpenseCreateRequest['form']};
-type ExpenseReviewRequest={expenseId:string;requestId:string;action:'approved'|'rejected';reason:string;expectedVersion:ReviewVersion};
+type ExpenseReviewRequest={expenseId:string;requestId:string;action:'approved'|'rejected';reason:string;expectedVersion:ReviewVersion|string};
 type ExpenseRecovery={kind:'create';uid:string;payload:ExpenseCreateRequest}|{kind:'review';uid:string;payload:ExpenseReviewRequest}|{kind:'metadata';uid:string;payload:ExpenseMetadataRequest};
 let pendingExpense=$state<ExpenseRecovery|null>(null),expenseRecoveryBlocked=$state(false);
 const expenseKey=(uid:string)=>'wellwith-expense-recovery-v1:'+uid;
 function restoreExpense(uid:string){pendingExpense=null;expenseRecoveryBlocked=false;selectedEntry=null;showForm=false;editingId='';
  try{const raw=sessionStorage.getItem(expenseKey(uid));if(!raw)return;const p=JSON.parse(raw) as ExpenseRecovery;
   if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid recovery marker');
-  if(p.kind==='create'&&p.payload.mode==='create'&&p.payload.form&&typeof p.payload.form.amount==='number'||p.kind==='review'&&typeof p.payload.expenseId==='string'&&['approved','rejected'].includes(p.payload.action)&&!!versionOf(p.payload.expectedVersion)||p.kind==='metadata'&&typeof p.payload.expenseId==='string'&&!!versionOf(p.payload.expectedVersion)&&p.payload.form&&typeof p.payload.form.amount==='number')pendingExpense=p;else throw new Error('Invalid recovery payload');
+  if(p.kind==='create'&&p.payload.mode==='create'&&p.payload.form&&typeof p.payload.form.amount==='number'||p.kind==='review'&&typeof p.payload.expenseId==='string'&&['approved','rejected'].includes(p.payload.action)&&(!!versionOf(p.payload.expectedVersion)||isLegacyExpenseReviewDigest(p.payload.expectedVersion))||p.kind==='metadata'&&typeof p.payload.expenseId==='string'&&!!versionOf(p.payload.expectedVersion)&&p.payload.form&&typeof p.payload.form.amount==='number')pendingExpense=p;else throw new Error('Invalid recovery payload');
  }catch{expenseRecoveryBlocked=true;}
 }
 const mutationBlocked=()=>!!pendingExpense||expenseRecoveryBlocked||saving||reviewing;
@@ -78,8 +79,17 @@ async function reviewExpense(action:'approved'|'rejected'){
  if(action==='rejected'&&reason.length<5){error='Enter a rejection reason (at least 5 characters).';return;}
  if(action==='approved'&&!([entry.attachmentUrl,entry.supplierInvoiceNo,entry.paymentReference].some(v=>String(v??'').trim()))){error='Approval requires an attachment, supplier invoice number, or payment reference. Add supporting proof before approval.';return;}
  if(!['pending_review','awaiting_document','legacy_unreviewed'].includes(entry.reviewStatus)){error='This expense has already been reviewed. Refresh the register.';return;}
- if(entry.reviewVersion){if(!functions)return;await beginExpense({kind:'review',uid:auth.currentUser.uid,payload:{expenseId:entry.id,requestId:crypto.randomUUID(),action,reason:action==='rejected'?reason:'',expectedVersion:entry.reviewVersion}});return;}
- // Existing legacy unversioned review remains unchanged; no fallback after a callable attempt.
+ let exactReviewVersion:ReviewVersion|string|null=entry.reviewVersion;
+ if(!exactReviewVersion&&entry.reviewLegacySnapshot){
+  if(!functions||!auth?.currentUser)return;const uid=auth.currentUser.uid;reviewing=true;
+  try{const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(entry.reviewLegacySnapshot));exactReviewVersion='legacy-sha256:'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');}
+  catch{error='Unable to securely identify the legacy expense. No review was sent.';return;}
+  finally{reviewing=false;}
+  if(auth?.currentUser?.uid!==uid||selectedEntry?.id!==entry.id)return;
+ }
+ if(exactReviewVersion){if(!functions)return;await beginExpense({kind:'review',uid:auth.currentUser.uid,payload:{expenseId:entry.id,requestId:crypto.randomUUID(),action,reason:action==='rejected'?reason:'',expectedVersion:exactReviewVersion}});return;}
+ // Malformed older records without a safe review snapshot retain their existing path;
+ // never fall back after an attempted callable.
  reviewing=true;error='';notice='';
  try{
   const batch=writeBatch(db),historyRef=doc(collection(db,'expenseReviewHistory')),expenseRef=doc(db,'expenses',entry.id);
@@ -113,7 +123,7 @@ async function load(){
   }
   events=events.sort((a,b)=>b.startDate.localeCompare(a.startDate));
   cats=cs.docs.map(d=>({id:d.id,businessUnit:String(d.data().businessUnit??'general') as Unit,category:String(d.data().category??''),subcategories:Array.isArray(d.data().subcategories)?d.data().subcategories.map(String):[]})).filter(c=>c.category);
-  entries=es.docs.map(d=>{const v=d.data();return{id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??''),reviewVersion:versionOf(v.updatedAt??v.createdAt)};});
+  entries=es.docs.map(d=>{const v=d.data();return{id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??''),reviewVersion:versionOf(v.updatedAt??v.createdAt),reviewLegacySnapshot:legacyExpenseReviewSnapshot(v)};});
  }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load expenses.';}finally{loading=false;}
 }
 async function save(){
