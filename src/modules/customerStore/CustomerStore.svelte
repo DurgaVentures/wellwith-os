@@ -2,6 +2,7 @@
   import { onAuthStateChanged, signInWithCustomToken, signOut } from 'firebase/auth';
   import { onMount,tick } from 'svelte';
   import CustomerPushSettings from './CustomerPushSettings.svelte';
+  import CustomerPushInvite from './CustomerPushInvite.svelte';
   import {reconcileStorePushBinding,disableStorePush} from './customerPush';
   import { httpsCallable } from 'firebase/functions';
   import { auth, functions } from '../../services/firebase/client';
@@ -432,6 +433,7 @@
     <button class:active={view==='cart'} onclick={()=>view='cart'}>Cart <span>{cartItems.length}</span></button>
     <button class:active={view==='account'} onclick={()=>view='account'}>Account</button>
   </nav>
+  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid&&view!=='cart'&&view!=='account'}{#key auth.currentUser.uid}<CustomerPushInvite uid={auth.currentUser.uid} openProfile={()=>view='account'}/>{/key}{/if}
   {#if view==='home'}
     <div class="home-greeting-bar"><div><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div>{#if recentlyPurchasedProducts.length>0}<button class="primary" onclick={()=>view='shop'}>Shop all →</button>{/if}</div>
     {#if recentlyPurchasedProducts.length>0}
