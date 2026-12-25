@@ -7,7 +7,7 @@ import {configureInvoiceDelivery,invoiceDeliveryConfiguration} from './invoiceDe
 import {createGraphInvoiceProvider,listEligibleInvoiceTemplates} from './invoiceProvider.js';
 import {recordInPersonInvoicePermission} from './invoiceInPersonPermission.js';
 import {INVOICE_TEMPLATE,createInvoiceTemplateSubmissionProvider,invoiceTemplateSubmission} from './invoiceTemplateSubmission.js';
-import {inspectPosInvoiceDelivery} from './invoiceOutboxRuntime.js';
+import {inspectPosInvoiceDelivery,queueSalesRegisterInvoice} from './invoiceOutboxRuntime.js';
 import {INVOICE_PERMISSION_SCOPE} from './invoiceConsentIntake.js';
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const TOKEN=defineSecret('WHATSAPP_ACCESS_TOKEN'),PHONE=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
@@ -35,7 +35,7 @@ async function readStatus(db:Firestore,uid:string,customerId:unknown,now=Timesta
   return {available:true,state:grant.expiresAt.toMillis()>now.toMillis()?'recorded':'expired',revision:grant.revision,expiresAt:grant.expiresAt.toDate().toISOString()};
  },{readOnly:true});
 }
-const safeErrors=new Set(['Invalid invoice diagnostic request.','Invoice diagnostic access denied.','Invalid invoice configuration.','Review and confirm the invoice configuration.','WhatsApp line is unavailable.','Only active Owner or Super Admin can configure invoice delivery.','Choose a reviewed invoice template.','Invoice template review required.','Invoice template catalogue incomplete.','Invoice catalog incomplete.','Approved utility invoice template unavailable.','Invoice template components changed.','Invoice settings changed. Refresh and review.','A changed WhatsApp line requires separate review.','Invoice delivery is already paused.','Invalid invoice permission request.','Invoice permission access denied.','Record only an explicit customer agreement.','Request already used with different details.','Only your current completed in-person sale can record permission.','Invoice permission capture is disabled.','Verify the customer mobile identity.','Customer identity needs review.','Opt-out recorded; renewed permission requires separate review.','Existing permission needs review.','Permission changed. Refresh before recording.']);
+const safeErrors=new Set(['Invalid Sales Register invoice request.','Sales Register invoice access denied.','Invalid invoice diagnostic request.','Invoice diagnostic access denied.','Invalid invoice configuration.','Review and confirm the invoice configuration.','WhatsApp line is unavailable.','Only active Owner or Super Admin can configure invoice delivery.','Choose a reviewed invoice template.','Invoice template review required.','Invoice template catalogue incomplete.','Invoice catalog incomplete.','Approved utility invoice template unavailable.','Invoice template components changed.','Invoice settings changed. Refresh and review.','A changed WhatsApp line requires separate review.','Invoice delivery is already paused.','Invalid invoice permission request.','Invoice permission access denied.','Record only an explicit customer agreement.','Request already used with different details.','Only your current completed in-person sale can record permission.','Invoice permission capture is disabled.','Verify the customer mobile identity.','Customer identity needs review.','Opt-out recorded; renewed permission requires separate review.','Existing permission needs review.','Permission changed. Refresh before recording.']);
 /** Source-only callable, not registered. Staff can read summary of a selected
  * canonical customer and record a real yes for their own current completed
  * in-person invoice. Owner configuration uses only the existing Meta line. */
@@ -45,6 +45,7 @@ export const manageWhatsAppInvoiceDelivery=onCall({region:'asia-south1',serviceA
  const db=getFirestore();
  try{
   if(d.action==='invoiceDeliveryStatus')return await inspectPosInvoiceDelivery(db,uid,d.input);
+  if(d.action==='queueSalesRegisterInvoice')return await queueSalesRegisterInvoice(db,uid,d.input);
   if(d.action==='permissionStatus'){
    if(!d.input||typeof d.input!=='object'||Object.keys(d.input).join(',')!=='customerId')throw Error('Invalid invoice permission request.');
    return await readStatus(db,uid,d.input.customerId);

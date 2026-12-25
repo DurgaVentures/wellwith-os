@@ -34,6 +34,12 @@ try{
  assert.deepEqual(ok(await call('invoiceDeliveryStatus',{invoiceNo:'INV-DEMO'},m)),{state:'not_queued',reason:'delivery-disabled'});
  // Only intake is enabled in synthetic emulator. Never configure delivery,
  // never access Meta or any real credentials.
+ const register={saleId,invoiceNo:'INV-DEMO',customerId,mobile:n};
+ deny(await call('queueSalesRegisterInvoice',register),'UNAUTHENTICATED');
+ deny(await call('queueSalesRegisterInvoice',register,o),'PERMISSION_DENIED');
+ deny(await call('queueSalesRegisterInvoice',{...register,to:'different'},m),'FAILED_PRECONDITION');
+ assert.equal(ok(await call('queueSalesRegisterInvoice',{...register,mobile:'9000011236'},m)).reason,'invoice-changed');
+ assert.equal(ok(await call('queueSalesRegisterInvoice',register,t)).reason,'delivery-disabled');
  await db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,enabledAt:Timestamp.fromMillis(Date.now()-20000),phoneNumberId:phone,accountId:'123456790'});
  assert.equal(ok(await call('permissionStatus',{customerId},t)).state,'unrecorded');
  const req={saleId,requestId:randomUUID(),priorRevision:0,attested:true};
