@@ -12,11 +12,13 @@ const app = initializeApp({ projectId }),
   auth = getAuth(app);
 // Serve the actual onCall HTTP handler on loopback, isolated from unrelated background triggers.
 import express from 'express';
+import {manageInvoicePeriod} from '../lib/sales/manageInvoicePeriod.js';
 import { correctInvoice, returnCorrectedInvoice } from '../lib/sales/correctInvoice.js';
 const server = express()
   .use(express.json())
   .all('/demo-invoice/asia-south1/correctInvoice', correctInvoice)
   .all('/demo-invoice/asia-south1/returnCorrectedInvoice', returnCorrectedInvoice)
+  .all('/demo-invoice/asia-south1/manageInvoicePeriod',manageInvoicePeriod)
   .listen(5001, '127.0.0.1');
 try {
   async function token(uid, role) {
@@ -152,15 +154,33 @@ try {
   deny(await call(base, c), 'PERMISSION_DENIED');
   deny(await call(base, t), 'FAILED_PRECONDITION');
   const now = new Date(Date.now() + 19800000).toISOString().slice(0, 7);
-  const gate = {
-    status: 'open',
-    accountingOpen: true,
-    taxOpen: true,
-    returnsReconciled: true,
-    codReceivableVerified: true,
-  };
-  for (const period of new Set(['2026-06', now]))
-    await put('invoiceCorrectionPeriods/' + period, { ...gate, period });
+  endpoint='manageInvoicePeriod';
+  const owner=await token('period_owner','owner'),admin=await token('period_admin','super_admin');
+  const reviewMonth={action:'review',period:now};
+  for(const who of [t,c,admin])deny(await call(reviewMonth,who),'PERMISSION_DENIED');
+  deny(await call(reviewMonth),'UNAUTHENTICATED');
+  assert.equal((await ok(reviewMonth,owner)).open,false);
+  const opening={action:'open',version:'absent',period:now,taxOpen:true,accountingOpen:true,stock:false,cod:false,reason:'Synthetic finance verification'};
+  deny(await call({...opening,taxOpen:false},owner),'FAILED_PRECONDITION');
+  deny(await call({...opening,period:'2020-01'},owner),'FAILED_PRECONDITION');
+  deny(await call({...opening,period:'2099-12'},owner),'FAILED_PRECONDITION');
+  const opened=await ok(opening,owner);
+  assert.equal((await ok(opening,owner)).replayed,true);
+  const active=await ok(reviewMonth,owner);
+  assert.ok(active.open&&!active.stock&&!active.cod);
+  deny(await call({...opening,stock:true},owner),'ABORTED');
+  const closed=await ok({...opening,version:active.version,action:'close'},owner);
+  assert.equal((await ok(reviewMonth,owner)).open,false);
+  const record=await get('invoiceCorrectionPeriodHistory/'+closed.auditId);
+  assert.equal(record.before.auditId,opened.auditId);
+  assert.equal(record.actor,'period_owner');
+  assert.equal(record.after.status,'closed');
+  for(const period of new Set(['2026-06',now])){
+    const {version}=await ok({...reviewMonth,period},owner);
+    await ok({...opening,period,version,stock:true,cod:true,historical:true},owner);
+  }
+  endpoint='correctInvoice';
+  console.log('Owner period audit, open, close, replay and role assertions passed.');
   const line = { productId: 'tea', quantity: 1, saleUnit: 'pack', paise: 4200, free: false };
   const edit = {
     ...base,
