@@ -8,7 +8,7 @@ const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const ACCESS_TOKEN = defineSecret('WHATSAPP_ACCESS_TOKEN');
 const PHONE_NUMBER_ID = defineSecret('WHATSAPP_PHONE_NUMBER_ID');
-const STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']);
+const STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'marketing', 'telecaller', 'cashier']);
 const MAX_VIDEO = 16 * 1024 * 1024;
 const MAX_IMAGE = 5 * 1024 * 1024;
 const MAX_DOCUMENT = 100 * 1024 * 1024;
@@ -92,6 +92,7 @@ export const manageWhatsAppMedia = onCall(
     }
 
     if (action === 'delete') {
+      if((await db.collection('users').doc(staff.uid).get()).data()?.role==='cashier')throw new HttpsError('permission-denied','Cashiers cannot delete WhatsApp media.');
       const id = required(request.data?.mediaId, 'a media item ID', 128);
       const ref = collection.doc(id);
       const snap = await ref.get();
