@@ -103,7 +103,16 @@ try {
   const duplicateBody = await duplicate.json();
   assert.equal(duplicate.ok, true, JSON.stringify(duplicateBody));
   assert.equal(duplicateBody.result?.alreadyProcessed, true);
+  assert.equal(duplicateBody.result?.destinationBatchId, destinationId);
+  for(const change of [{quantity:3},{destination:'online'},{movementDate:'2026-12-22'},{note:'Different note'}]){
+    const mismatch=await call(ownerToken,{...payload,...change});const mismatchBody=await mismatch.json();
+    assert.equal(mismatch.ok,false);assert.equal(mismatchBody.error?.status,'ALREADY_EXISTS');
+  }
   assert.equal((await db.collection('inventoryMovements').where('sourceId', '==', transferId).get()).size, 2);
+  assert.equal((await db.collection('inventoryBatches').doc(batchId).get()).data()?.remainingQty,6);
+  await db.collection('users').doc(ownerUid).update({status:'inactive'});
+  await rejected(await call(ownerToken,payload),'revoked role on replay');
+  await db.collection('users').doc(ownerUid).update({status:'active'});
 
   await rejected(await call(ownerToken, { ...payload, transferId: `${transferId}-bad`, sourceBatchId: 'missing-batch' }), 'missing source');
   console.log('PASS: inventory callable auth, role/status, payload validation, warehouse constraints, atomic ledger/projection writes, and idempotent retry.');

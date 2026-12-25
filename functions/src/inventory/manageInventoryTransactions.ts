@@ -65,12 +65,17 @@ export const manageInventoryTransactions = onCall(
     const destinationMovementRef = db.collection('inventoryMovements').doc();
 
     return db.runTransaction(async tx => {
-      const existingTransfer = await tx.get(transferRef);
+      const [currentProfile, existingTransfer] = await Promise.all([tx.get(db.collection('users').doc(uid)),tx.get(transferRef)]);
+      const currentUser=currentProfile.data();
+      if(currentUser?.status!=='active'||!INVENTORY_ROLES.has(String(currentUser.role??'')))throw new HttpsError('permission-denied','Active inventory leadership access is required.');
       if (existingTransfer.exists) {
-        if (existingTransfer.data()?.createdBy === uid && existingTransfer.data()?.sourceBatchId === sourceBatchId) {
-          return { transferId, status: 'completed', alreadyProcessed: true };
+        const record=existingTransfer.data()!;
+        if (record.createdBy === uid && record.sourceBatchId === sourceBatchId && record.status === 'completed' &&
+            record.toWarehouse === destination && record.quantity === quantity && record.movementDate === movementDate &&
+            String(record.note??'') === note && typeof record.destinationBatchId === 'string' && record.destinationBatchId) {
+          return { transferId, destinationBatchId:record.destinationBatchId, quantity, status: 'completed', alreadyProcessed: true };
         }
-        throw new HttpsError('already-exists', 'This transfer request ID has already been used.');
+        throw new HttpsError('already-exists', 'This transfer request ID has already been used with different details. Review the ledger.');
       }
       const [sourceSnap, sourcePosSnap] = await Promise.all([tx.get(sourceRef), tx.get(sourcePosRef)]);
       if (!sourceSnap.exists || !sourcePosSnap.exists) throw new HttpsError('not-found', 'Source batch or POS stock projection is missing.');

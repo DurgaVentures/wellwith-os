@@ -1,0 +1,25 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore} from 'firebase-admin/firestore';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8787');
+const {manageInventoryTransactions}=await import('../lib/inventory/manageInventoryTransactions.js');
+initializeApp({projectId:'demo-warehouse-retry-'+randomUUID().slice(0,8)});
+const db=getFirestore();after(()=>db.terminate());
+for(const role of ['owner','cashier','inventory_manager'])await db.doc('users/'+role).set({role,status:'active'});
+const source=db.doc('inventoryBatches/source'),pos=db.doc('posStockBatches/source');
+const batch={productId:'synthetic',productName:'Synthetic product',sku:'SYN',batchNo:'SYN-B',remainingQty:10,quantityReceived:10,unitCost:10,status:'active',warehouseId:'store',warehouseType:'store',warehouseName:'Store Warehouse',expiryDate:'2099-12-31',receivedDate:'2026-12-24'};
+await source.set(batch);await pos.set(batch);
+const payload={action:'warehouse_transfer',transferId:'synthetic-request',sourceBatchId:'source',destination:'exhibition',quantity:4,movementDate:'2026-12-24',note:'Synthetic transfer'};
+const run=(data=payload,uid='owner')=>manageInventoryTransactions.run({data,auth:uid?{uid}:undefined});
+test('exact retry equals original result, changed payload denied, no duplicate stock',async()=>{
+ await assert.rejects(run(payload,''),{code:'unauthenticated'});await assert.rejects(run(payload,'cashier'),{code:'permission-denied'});
+ const results=await Promise.all([run(),run()]);assert.equal(results.filter(r=>!r.alreadyProcessed).length,1);assert.equal(results[0].destinationBatchId,results[1].destinationBatchId);
+ for(const change of [{quantity:3},{destination:'online'},{movementDate:'2026-12-23'},{note:'Different'}])await assert.rejects(run({...payload,...change}),{code:'already-exists'});
+ assert.equal((await source.get()).data().remainingQty,6);assert.equal((await pos.get()).data().remainingQty,6);
+ assert.equal((await db.doc('inventoryBatches/'+results[0].destinationBatchId).get()).data().remainingQty,4);
+ assert.equal((await db.collection('inventoryMovements').get()).size,2);assert.equal((await db.collection('warehouseTransfers').get()).size,1);
+ await db.doc('users/owner').update({status:'inactive'});await assert.rejects(run(),{code:'permission-denied'});
+ assert.equal((await source.get()).data().remainingQty,6);
+});
