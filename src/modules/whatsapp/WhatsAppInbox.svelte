@@ -130,6 +130,9 @@
   let templateValues = $state<string[]>([]);
   let attachmentInvoices = $state<{id:string;invoiceNo:string;issuedAt:string;state:string}[]>([]);
   let attachmentInvoiceId = $state('');
+  let invoiceReview = $state<{eligible:boolean;reviewVersion?:string;invoiceNo?:string;message?:string;stockPending?:boolean}|null>(null);
+  let invoiceReviewLoading = $state(false);
+  let invoiceReviewRevision=0;
   let attachmentLoading = $state(false);
   let templateDraftRevision=0;
   const invoiceTemplate = 'wellwith_invoice_document';
@@ -139,7 +142,7 @@
     DOCUMENT:{accept:'application/pdf',label:'PDF document · up to 10 MB',max:10*1024*1024}
   };
   function resetTemplateDraft(){
-    templateDraftRevision++;selectedTemplate=null;templateFile=null;templateValues=[];attachmentInvoices=[];attachmentInvoiceId='';attachmentLoading=false;
+    templateDraftRevision++;selectedTemplate=null;templateFile=null;templateValues=[];attachmentInvoices=[];attachmentInvoiceId='';attachmentLoading=false;invoiceReview=null;invoiceReviewLoading=false;invoiceReviewRevision++;
   }
   function closeTemplatePicker(){if(sending)return;templateManagerOpen=false;resetTemplateDraft();}
   async function prepareTemplate(item:WaTemplate){
@@ -158,6 +161,19 @@
       templateValues=Array.from({length:item.bodyVariableCount??0},()=> '');
     }
   }
+  async function reviewInvoiceSelection(event:Event){
+    const saleId=(event.currentTarget as HTMLSelectElement).value;
+    attachmentInvoiceId=saleId;invoiceReview=null;templateSendError='';
+    const reviewRevision=++invoiceReviewRevision,draftRevision=templateDraftRevision,conversation=selected,item=selectedTemplate;
+    invoiceReviewLoading=false;
+    if(!saleId||!conversation||!item||!functions)return;
+    invoiceReviewLoading=true;
+    try{
+      const result=await httpsCallable(functions,'sendApprovedWhatsAppTemplate')({action:'previewInvoiceAttachment',to:conversation.waId,conversationId:conversation.id,name:item.name,language:item.language,templateId:item.id,saleId});
+      if(reviewRevision===invoiceReviewRevision&&draftRevision===templateDraftRevision&&selected?.id===conversation.id)invoiceReview=result.data as typeof invoiceReview;
+    }catch(e){if(reviewRevision===invoiceReviewRevision&&draftRevision===templateDraftRevision)templateSendError=readableError(e,'Unable to check invoice eligibility.');}
+    finally{if(reviewRevision===invoiceReviewRevision&&draftRevision===templateDraftRevision)invoiceReviewLoading=false;}
+  }
   function selectTemplateFile(event:Event){
     const input=event.currentTarget as HTMLInputElement, file=input.files?.[0],rule=acceptedMedia[selectedTemplate?.headerFormat??''];
     templateFile=null;templateSendError='';
@@ -170,7 +186,7 @@
     return {name:file.name,mimeType:file.type,base64:encoded};
   }
   const templateReady=$derived(!!selectedTemplate&&(selectedTemplate.name===invoiceTemplate
-    ? !!attachmentInvoiceId&&!attachmentLoading
+    ? !!attachmentInvoiceId&&!attachmentLoading&&!invoiceReviewLoading&&invoiceReview?.eligible===true&&!!invoiceReview.reviewVersion
     : (selectedTemplate.bodyVariableCount??0)>=0&&templateValues.every(v=>v.trim())&&(!selectedTemplate.headerFormat||selectedTemplate.headerFormat==='TEXT'||!!templateFile&&!!acceptedMedia[selectedTemplate.headerFormat])));
   let templateLoading = $state(false);
   let templateLoaded = $state(false);
@@ -484,7 +500,7 @@
     try {
       const payload:Record<string,unknown>={to:conversation.waId,name:item.name,language:item.language};
       if(prepared&&item.name===invoiceTemplate){
-        Object.assign(payload,{action:'queueInvoiceAttachment',conversationId:conversation.id,templateId:item.id,saleId:attachmentInvoiceId});
+        Object.assign(payload,{action:'queueInvoiceAttachment',conversationId:conversation.id,templateId:item.id,saleId:attachmentInvoiceId,reviewVersion:invoiceReview?.reviewVersion});
       }else if(prepared){
         payload.bodyValues=[...templateValues];
         if(templateFile)payload.attachment=await readTemplateFile(templateFile);
@@ -514,6 +530,7 @@
       const code = String((e as {code?:string})?.code ?? '');
       const detail = readableError(e, 'Template could not be sent.');
       templateSendUncertain = !/invalid-argument|permission-denied|unauthenticated|failed-precondition|not-found/.test(code);
+      if(prepared&&item.name===invoiceTemplate&&!templateSendUncertain){invoiceReview=null;attachmentInvoiceId='';}
       templateSendError = templateSendUncertain
         ? 'Sending outcome not confirmed. Close this picker and check the conversation before trying again. (' + detail + ')'
         : detail;
@@ -825,18 +842,21 @@
               <article class="template-attachment">
                 <button type="button" class="template-change" onclick={()=>{resetTemplateDraft();templateSendError='';}} disabled={sending}>← Choose another template</button>
                 <strong>{selectedTemplate.name}</strong><small>To: {selected?.customerName || selected?.waId} · +{selected?.waId}</small>
-                <p>{selectedTemplate.body}</p>
+                <p>{selectedTemplate.name===invoiceTemplate&&invoiceReview?.invoiceNo?selectedTemplate.body.replace('{{1}}',invoiceReview.invoiceNo):selectedTemplate.body}</p>
                 {#if selectedTemplate.name===invoiceTemplate}
                   <label for="invoice-attachment">Attach invoice PDF</label>
                   {#if attachmentLoading}<p>Loading customer invoices…</p>
                   {:else if !attachmentInvoices.length}<p>No eligible recent paid invoices found for this verified customer.</p>
                   {:else}
-                    <select id="invoice-attachment" bind:value={attachmentInvoiceId} disabled={sending}>
+                    <select id="invoice-attachment" value={attachmentInvoiceId} onchange={reviewInvoiceSelection} disabled={sending}>
                       <option value="">Select invoice</option>
-                      {#each attachmentInvoices as invoice (invoice.id)}<option value={invoice.id} disabled={invoice.state!=='available'}>{invoice.invoiceNo} · {invoice.state==='available'?'Available':invoice.state}</option>{/each}
+                      {#each attachmentInvoices as invoice (invoice.id)}<option value={invoice.id} disabled={invoice.state!=='available'}>{invoice.invoiceNo} · {invoice.state==='available'?'Check eligibility':invoice.state}</option>{/each}
                     </select>
                   {/if}
-                  <small>The system attaches the original PDF and checks invoice permission, STOP and duplicate delivery before sending.</small>
+                  {#if invoiceReviewLoading}<small role="status">Checking invoice and permission…</small>
+                  {:else if invoiceReview?.eligible}<small role="status" style="color:#276333;font-weight:700">✓ PDF ready: {invoiceReview.invoiceNo}</small>{#if invoiceReview.stockPending}<small>Stock fulfilment is pending. Sharing the paid invoice does not change stock.</small>{/if}
+                  {:else if invoiceReview?.message}<p class="template-send-error" role="alert">{invoiceReview.message}</p>{/if}
+                  <small>The selected bill is checked before sending. Permission, STOP and duplicate protection apply.</small>
                 {:else}
                   {#if acceptedMedia[selectedTemplate.headerFormat??'']}
                     <label for="template-media-file">Attach {selectedTemplate.headerFormat?.toLowerCase()}</label>
