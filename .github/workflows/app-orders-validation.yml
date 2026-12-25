@@ -1,0 +1,29 @@
+name: App Orders responsive validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/customerStore/AppOrders.svelte'
+      - 'tests/app-orders-responsive.browser.mjs'
+      - '.github/workflows/app-orders-validation.yml'
+permissions:
+  contents: read
+jobs:
+  app-orders-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Synthetic browser order workflow
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/app-orders-responsive.browser.mjs
