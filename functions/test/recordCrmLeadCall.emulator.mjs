@@ -15,7 +15,7 @@ const input=(extra={})=>({leadId:'l1',requestId:randomUUID(),expectedStage:'new'
 const run=(d,uid='caller')=>recordCrmLeadCall.run({data:d,auth:uid?{uid,token:{}}:undefined});
 test('role and assignment; unauthorized attempts never modify lead or history',async()=>{
  await assert.rejects(run(input(),''),{code:'unauthenticated'});
- for(const uid of ['other','inactive','cashier','missing'])await assert.rejects(run(input(),uid),{code:'permission-denied'});
+ for(const uid of ['other','inactive','missing'])await assert.rejects(run(input(),uid),{code:'permission-denied'});
  assert.deepEqual((await lead.get()).data(),initial);
  assert.equal((await lead.collection('activities').get()).size,0);
 });
@@ -55,3 +55,5 @@ test('converted lead follow-up cannot be changed by a call activity',async()=>{
  await assert.rejects(run(input({leadId:'converted',expectedStage:'converted',outcome:'answered',nextFollowUpDate:'2099-01-03'})),{code:'failed-precondition'});
  assert.deepEqual((await ref.get()).data(),before);
 });
+
+test('active cashier may record a normal call on any lead; attribution stays unchanged',async()=>{const ref=db.doc('leads/cashier-call');await ref.set(initial);const result=await run(input({leadId:'cashier-call'}),'cashier');assert.equal(result.saved,true);const d=(await ref.get()).data();assert.equal(d.assignedToUid,'caller');assert.equal(d.estimatedValue,50);assert.equal(d.callCount,1);});

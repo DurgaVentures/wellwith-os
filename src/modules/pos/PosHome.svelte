@@ -2363,10 +2363,12 @@ authorized = true;
         // remain separate from the customer's original acquisition channel.
         if (appliedCrmLeadRef && appliedCrmLeadSnapshot?.exists()) {
           const crmLead = appliedCrmLeadSnapshot.data();
+          if(currentRole==='cashier'&&(!resolvedCustomerId||normalizeIndianMobile(String(crmLead.mobile??''))!==normalizedMobile||(crmLead.customerId&&crmLead.customerId!==resolvedCustomerId)))throw new Error('CRM lead and customer identity do not match. Review before billing.');
           if (!['converted', 'lost'].includes(String(crmLead.stage ?? ''))) {
             const convertedInvoices = Array.isArray(crmLead.convertedInvoiceNos) ? crmLead.convertedInvoiceNos.map(String) : [];
             tx.update(appliedCrmLeadRef, {
               stage:'converted', convertedAt:serverTimestamp(), convertedBy:auth!.currentUser!.uid,
+              ...(currentRole==='cashier'?{customerId:resolvedCustomerId}:{}),
               convertedInvoiceNos:convertedInvoices.includes(invoiceNo) ? convertedInvoices : [...convertedInvoices, invoiceNo],
               latestInvoiceNo:invoiceNo, updatedAt:serverTimestamp(), updatedBy:auth!.currentUser!.uid
             });

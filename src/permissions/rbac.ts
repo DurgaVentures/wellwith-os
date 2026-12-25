@@ -39,7 +39,7 @@ export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
   super_admin: 'Full application administration and protected system controls.',
   owner: 'Full business oversight and access to all operational and finance modules. Super Admin controls remain restricted.',
   manager: 'Day-to-day store operations, sales supervision, inventory, customer capture and campaign oversight.',
-  cashier: 'Point of Sale, sales register and receipt printing.',
+  cashier: 'Point of Sale, sales register, receipt printing, shared WhatsApp inbox and operational CRM leads.',
   inventory_manager: 'Product Master, stock, purchasing, supplier records and purchase returns.',
   accounts: 'Sales and supplier ledgers, expenses, books, GST and financial reports.',
   dispatch: 'Fulfilment and dispatch workspace with read-only inventory availability; no stock adjustments or cost/movement access.',
@@ -63,7 +63,7 @@ const roleModules: Record<AppRole, readonly ModuleKey[]> = {
     'customerLedger', 'customerReorders', 'products', 'productCategories', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',
     'fulfilment', 'expenses', 'expensesMaster', 'marketing', 'reports', 'crm', 'exhibition', 'wallet', 'holidayCalendar', 'announcements'
   ],
-  cashier: ['payslips', 'dashboard', 'exhibitionPriceGuide', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet', 'holidayCalendar', 'announcements'],
+  cashier: ['payslips', 'dashboard', 'crm', 'whatsappInbox', 'exhibitionPriceGuide', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'pos', 'sales', 'exhibitionAnalytics', 'gstInvoice', 'wallet', 'holidayCalendar', 'announcements'],
   inventory_manager: ['payslips', 
     'dashboard', 'pos', 'staffAttendance', 'leaveRequests', 'attendanceCorrections', 'exhibitionAnalytics', 'products', 'productCategories', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns', 'fulfilment', 'wallet', 'holidayCalendar', 'announcements'
   ],

@@ -651,7 +651,7 @@
       const role = String(profile.data().role ?? '');
       authorized = true; uid = auth.currentUser.uid; userRole = role; userName = String(profile.data().displayName ?? auth.currentUser.email ?? (role === 'telecaller' ? 'Team member' : uid));
       const isTelecaller = role === 'telecaller';
-      if (isTelecaller) {
+      if (isTelecaller || role==='cashier') {
         const targetDoc = await getDoc(doc(db,'crmDailyTargets',uid));
         dailyTargets = targetDoc.exists() ? {[uid]: { calls:Number(targetDoc.data().calls ?? 40), positive:Number(targetDoc.data().positive ?? 10), followUps:Number(targetDoc.data().followUps ?? 5), onlineOrders:Number(targetDoc.data().onlineOrders ?? 2) }} : {};
       } else {
@@ -663,7 +663,12 @@
         : query(collection(db,'leads'));
       const leadSnap = await getDocs(leadQuery);
       leads = leadSnap.docs.filter(d => !String(d.data().leadNo ?? '').startsWith('PS-')).map(d => mapLead(d.id,d.data())).sort((a,b) => timestampValue(b.createdAt) - timestampValue(a.createdAt) || b.leadNo.localeCompare(a.leadNo));
-      if (!isTelecaller) {
+      if (role==='cashier') {
+        const assignmentSnap=await getDoc(doc(db,'businessSettings','crmAssignment'));
+        readDefaultAssignment(assignmentSnap);assignableStaff=[];campaignOptions=[];
+        const customerSnap=await getDocs(collection(db,'customers'));
+        customers=customerSnap.docs.filter(d=>String(d.data().status??'active')==='active').map(d=>({id:d.id,name:String(d.data().name??''),mobile:String(d.data().mobile??'')}));
+      } else if (!isTelecaller) {
         const [assignmentSnap, staffSnap] = await Promise.all([
           getDoc(doc(db, 'businessSettings', 'crmAssignment')),
           getDocs(query(collection(db, 'users'), where('role', '==', 'telecaller'), where('status', '==', 'active'), limit(250)))
@@ -957,6 +962,18 @@
     const name=form.name.trim(); const mobile=normalizeIndianMobile(form.mobile); const alternateMobile=form.alternateMobile.trim()?normalizeIndianMobile(form.alternateMobile):'';
     const existingLead = editingId ? leads.find(l=>l.id===editingId) : undefined;
     const saveAccount=uid,saveLeadId=editingId;
+    // Cashiers can update operational metadata on all leads via the verified callable.
+    // Identity, campaign, stage corrections and reassignment stay protected.
+    if(userRole==='cashier'&&editingId){
+      const expectedVersion=metadataVersion(existingLead?.updatedAt);
+      if(!existingLead||!expectedVersion||!functions){error='Refresh this lead before editing its details.';return;}
+      const patch:Record<string,string>={};
+      for(const field of Object.keys(metadataLimits)){const value=String((form as unknown as Record<string,unknown>)[field]??'').trim();const old=String((existingLead as unknown as Record<string,unknown>)[field]??'');if(value!==old)patch[field]=value;}
+      if(!Object.keys(patch).length){closeForm();return;}
+      metadataPending={uid,payload:{leadId:editingId,expectedVersion,requestId:crypto.randomUUID(),patch}};
+      saving=true;error='';try{await submitMetadataCorrection();}finally{saving=false;}return;
+    }
+    if(userRole==='cashier'){form.stage='new';form.campaignId='';form.assignedTo=userName;form.assignedToUid=uid;}
     if (!name) { error='Enter the lead/customer name.'; return; }
     if (mobile.length !== 10) { error='Enter a valid 10-digit Indian mobile number.'; return; }
     if (alternateMobile && alternateMobile.length !== 10) { error='Alternate mobile must be a valid 10-digit number.'; return; }
@@ -1934,7 +1951,7 @@
       {/if}
     </div>
     {#if crmWorkspaceTab === 'leads'}
-      <div class="actions">{#if isManagerView}<button class="secondary" onclick={syncHistoricalPosSalesToLeads} disabled={posSalesSyncBusy || loading}>{posSalesSyncBusy ? 'Syncing POS customers…' : 'Sync past POS customers'}</button>{/if}{#if userRole === 'super_admin'}<button class="secondary" onclick={syncExhibitionConversions} disabled={exhibitionSyncBusy}>{exhibitionSyncBusy ? 'Syncing exhibition sales…' : 'Sync exhibition conversions'}</button>{/if}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button><button class="primary" onclick={openNew} disabled={!authorized}>＋ Add lead</button></div>
+      <div class="actions">{#if isManagerView}<button class="secondary" onclick={syncHistoricalPosSalesToLeads} disabled={posSalesSyncBusy || loading}>{posSalesSyncBusy ? 'Syncing POS customers…' : 'Sync past POS customers'}</button>{/if}{#if userRole === 'super_admin'}<button class="secondary" onclick={syncExhibitionConversions} disabled={exhibitionSyncBusy}>{exhibitionSyncBusy ? 'Syncing exhibition sales…' : 'Sync exhibition conversions'}</button>{/if}{#if userRole!=='cashier'}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button>{/if}<button class="primary" onclick={openNew} disabled={!authorized}>＋ Add lead</button></div>
     {/if}
   </div>
   {#if exhibitionSyncError}<div class="message error">{exhibitionSyncError}</div>{/if}
@@ -1946,7 +1963,7 @@
       activeTab={crmWorkspaceTab}
       dueCount={dueToday.length + overdueLeads.length}
       unassignedCount={managerUnassignedLeads.length}
-      showTelecaller={!isManagerView}
+      showTelecaller={!isManagerView&&userRole!=='cashier'}
       showManagement={isManagerView}
       onSelect={(tab) => crmWorkspaceTab = tab}
     />
@@ -2018,7 +2035,7 @@
       <label class="bulk-select-label"><input type="checkbox" checked={allVisibleSelected} onchange={(e)=>toggleVisibleLeadSelection((e.currentTarget as HTMLInputElement).checked)} /> Select all visible leads</label>
       <button class="secondary" onclick={openBulkAssignment} disabled={!selectedLeadIds.length || loadingAssignableStaff}>Assign selected</button>
       {#if isCorrectionManager}<button class="secondary" onclick={openBulkCorrection} disabled={!selectedLeadIds.length}>Correct selected data</button>{/if}
-      <button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button>
+      {#if userRole!=='cashier'}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button>{/if}
       <button class="text-button" onclick={()=>selectedLeadIds=[]} disabled={!selectedLeadIds.length}>Clear selection</button>
     </div>
   </details>
@@ -2486,12 +2503,12 @@
       {#if error}<p class="message error" role="alert">{error}</p>{:else if metadataPending}<p class="message" role="status">Previous correction is awaiting confirmation. Retry the exact saved details.</p>{/if}
       <div class="form-sections" inert={!!metadataPending || saving}>
         <section class="form-section"><div class="section-title"><span class="section-icon">01</span><div><h3>Customer details</h3><p>Who are you speaking with?</p></div></div><div class="form-grid">
-          <label>Customer / lead name <em>Required</em><input bind:value={form.name} maxlength="100" placeholder="Enter full name" autocomplete="name"/></label>
-          <label>Primary mobile <em>Required</em><input bind:value={form.mobile} inputmode="numeric" maxlength="15" placeholder="10-digit mobile number" autocomplete="tel"/></label>
-          <label>Alternate mobile <small>Optional</small><input bind:value={form.alternateMobile} inputmode="numeric" maxlength="15" placeholder="Backup contact number"/></label>
+          <label>Customer / lead name <em>Required</em><input bind:value={form.name} disabled={userRole==='cashier'&&!!editingId} maxlength="100" placeholder="Enter full name" autocomplete="name"/></label>
+          <label>Primary mobile <em>Required</em><input bind:value={form.mobile} disabled={userRole==='cashier'&&!!editingId} inputmode="numeric" maxlength="15" placeholder="10-digit mobile number" autocomplete="tel"/></label>
+          <label>Alternate mobile <small>Optional</small><input bind:value={form.alternateMobile} disabled={userRole==='cashier'&&!!editingId} inputmode="numeric" maxlength="15" placeholder="Backup contact number"/></label>
           <label>Email address <small>Optional</small><input type="email" bind:value={form.email} maxlength="120" placeholder="name@example.com" autocomplete="email"/></label>
-          <label>Customer type<select bind:value={form.customerType}><option value="retail">Retail customer</option><option value="online">Online / D2C</option><option value="b2b">B2B / Retailer</option></select></label>
-          <label>Link existing customer<select bind:value={form.customerId}><option value="">Not linked yet</option>{#each customers as c}<option value={c.id}>{c.name} · {c.mobile}</option>{/each}</select></label>
+          <label>Customer type<select bind:value={form.customerType} disabled={userRole==='cashier'&&!!editingId}><option value="retail">Retail customer</option><option value="online">Online / D2C</option><option value="b2b">B2B / Retailer</option></select></label>
+          <label>Link existing customer<select bind:value={form.customerId} disabled={userRole==='cashier'&&!!editingId}><option value="">Not linked yet</option>{#each customers as c}<option value={c.id}>{c.name} · {c.mobile}</option>{/each}</select></label>
         </div></section>
         <section class="form-section"><div class="section-title"><span class="section-icon">02</span><div><h3>Delivery address</h3><p>Complete this before creating an online bill for dispatch.</p></div></div><div class="form-grid">
           <label class="wide">Full delivery address<textarea bind:value={form.address} rows="2" maxlength="500" placeholder="House / flat, street, area and landmark" autocomplete="street-address"></textarea></label>
@@ -2500,10 +2517,10 @@
           <label>Post office<input bind:value={form.postOffice} maxlength="120" placeholder="Enter post office manually"/></label>
         </div></section>
         <section class="form-section"><div class="section-title"><span class="section-icon">03</span><div><h3>Lead qualification</h3><p>Track the enquiry and next action.</p></div></div><div class="form-grid">
-          <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<select bind:value={form.source}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>{#if userRole !== 'telecaller'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
-          <label>Pipeline stage<select bind:value={form.stage} disabled={editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<option value="converted" disabled>Converted · POS invoice linked</option>{/if}<option value="lost">Lost</option></select>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<small>Conversion is locked to the completed POS invoice.</small>{/if}</label><label>Priority<select bind:value={form.priority}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
-          {#if form.stage === 'lost'}<label>Reason for lost <em>Required</em><select bind:value={form.lostReason}><option value="">Select reason</option><option value="price">Price concern</option><option value="not_interested">Not interested</option><option value="competitor">Purchased competitor product</option><option value="no_response">Unable to reach</option><option value="invalid">Invalid enquiry</option><option value="other">Other</option></select></label>{/if}<label>Follow-up date<input type="date" bind:value={form.followUpDate} min={today()}/></label><label>Estimated order value <span class="input-prefix"><b>₹</b><input type="number" min="0" step="1" bind:value={form.estimatedValue} placeholder="0"/></span></label>
-          <label>Assigned telecaller<input bind:value={form.assignedTo} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
+          <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<select bind:value={form.source} disabled={userRole==='cashier'&&!!editingId}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>{#if userRole !== 'telecaller'&&userRole!=='cashier'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
+          <label>Pipeline stage<select bind:value={form.stage} disabled={userRole==='cashier'||(editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted')}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<option value="converted" disabled>Converted · POS invoice linked</option>{/if}<option value="lost">Lost</option></select>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<small>Conversion is locked to the completed POS invoice.</small>{/if}</label><label>Priority<select bind:value={form.priority} disabled={userRole==='cashier'&&!!editingId}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
+          {#if form.stage === 'lost'}<label>Reason for lost <em>Required</em><select bind:value={form.lostReason}><option value="">Select reason</option><option value="price">Price concern</option><option value="not_interested">Not interested</option><option value="competitor">Purchased competitor product</option><option value="no_response">Unable to reach</option><option value="invalid">Invalid enquiry</option><option value="other">Other</option></select></label>{/if}<label>Follow-up date<input type="date" bind:value={form.followUpDate} min={today()} disabled={userRole==='cashier'&&!!editingId}/></label><label>Estimated order value <span class="input-prefix"><b>₹</b><input type="number" min="0" step="1" bind:value={form.estimatedValue} disabled={userRole==='cashier'&&!!editingId} placeholder="0"/></span></label>
+          <label>Assigned telecaller<input bind:value={form.assignedTo} disabled={userRole==='cashier'} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'&&userRole!=='cashier'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
         </div></section>
       </div>
       <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving || !!metadataPending}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':metadataPending?'Retry saved correction':editingId?'Save changes':'Create lead'}</button></div>

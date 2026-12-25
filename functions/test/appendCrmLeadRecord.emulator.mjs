@@ -14,7 +14,7 @@ const comm=(extra={})=>({kind:'communication',leadId:'l1',requestId:randomUUID()
 const run=(data,uid='caller')=>appendCrmLeadRecord.run({data,auth:uid?{uid,token:{}}:undefined});
 test('role and assignment denial; no notes or records created',async()=>{
  await assert.rejects(run(note(),''),{code:'unauthenticated'});
- for(const uid of ['other','inactive','cashier','missing'])await assert.rejects(run(note(),uid),{code:'permission-denied'});
+ for(const uid of ['other','inactive','missing'])await assert.rejects(run(note(),uid),{code:'permission-denied'});
  await assert.rejects(run(note({leadId:'absent'}),'manager'),{code:'permission-denied'});
  assert.equal((await lead.collection('internalNotes').get()).size,0);
 });
@@ -42,3 +42,5 @@ test('deployment includes appendCrmLeadRecord',async()=>{
  const deploy=await readFile(new URL('../../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
  assert.match(deploy,/functions:appendCrmLeadRecord(?:,|\s)/);
 });
+
+test('active cashier may add an operational note to another assigned lead without altering ownership',async()=>{const result=await run(note(),'cashier');assert.ok(result.id);assert.equal((await lead.collection('internalNotes').doc(result.id).get()).data().createdBy,'cashier');assert.equal((await lead.get()).data().assignedToUid,'caller');});

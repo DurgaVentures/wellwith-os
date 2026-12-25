@@ -4,7 +4,7 @@ import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 const managers=new Set(['super_admin','owner','manager','marketing']);
 const types=new Set(['prepared','sent_manual','customer_replied']);
-const allowed=(p:any)=>p?.status==='active'&&(managers.has(p.role)||p.role==='telecaller');
+const allowed=(p:any)=>p?.status==='active'&&(managers.has(p.role)||p.role==='telecaller'||p.role==='cashier');
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
 // Append a private staff note or operator-entered WhatsApp history only; never send a message or assert API delivery.
 export const appendCrmLeadRecord=onCall(
@@ -21,7 +21,7 @@ export const appendCrmLeadRecord=onCall(
  return db.runTransaction(async tx=>{
   const [prof,lead,prior]=await Promise.all([tx.get(profileRef),tx.get(leadRef),tx.get(recordRef)]);
   const profile=prof.data(),data=lead.data();
-  if(!allowed(profile)||!data||(!managers.has(profile!.role)&&data.assignedToUid!==uid))throw new HttpsError('permission-denied','Lead not available to your assigned queue.');
+  if(!allowed(profile)||!data||(!managers.has(profile!.role)&&profile!.role!=='cashier'&&data.assignedToUid!==uid))throw new HttpsError('permission-denied','Lead not available to your assigned queue.');
   const actorName=String(profile?.displayName??request.auth?.token?.email??(profile?.role==='telecaller'?'Team member':uid));
   if(prior.exists){
    const record=prior.data()!;

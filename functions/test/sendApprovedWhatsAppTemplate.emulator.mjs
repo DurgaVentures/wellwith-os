@@ -26,7 +26,7 @@ test('approved template callable is included in the production function target l
 test('rejects unauthorized or invalid template sends without contacting Meta',async t=>{
  const mock=t.mock.method(globalThis,'fetch',async()=>{throw Error('Unexpected request');});
  await assert.rejects(run(data,''),{code:'unauthenticated'});
- for(const uid of ['missing','inactive','cashier']) await assert.rejects(run(data,uid),{code:'permission-denied'});
+ for(const uid of ['missing','inactive']) await assert.rejects(run(data,uid),{code:'permission-denied'});
  await assert.rejects(run({...data,name:'not a template'}),{code:'invalid-argument'});
  assert.equal(mock.mock.callCount(),0);
  assert.equal(await count(),0);
@@ -261,3 +261,5 @@ test('invoice picker lists historical and other-channel bills without extending 
  }
  assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,before);
 });
+
+test('cashier may send an approved existing template, not create a Meta template',async t=>{const {manageWhatsAppTemplates}=await import('../lib/whatsapp/inbox.js');const f=t.mock.method(globalThis,'fetch',async(url,init)=>init?.method!=='POST'?catalog():new Response(JSON.stringify({messages:[{id:'synthetic-cashier-send'}]})));await assert.rejects(manageWhatsAppTemplates.run({data:{action:'create'},auth:{uid:'cashier'}}),{code:'permission-denied'});assert.equal(f.mock.callCount(),0);const r=await run(data,'cashier');assert.equal(r.sent,true);assert.equal(f.mock.callCount(),2);});

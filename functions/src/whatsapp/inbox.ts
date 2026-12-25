@@ -15,7 +15,7 @@ const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const ACCESS_TOKEN = defineSecret('WHATSAPP_ACCESS_TOKEN');
 const PHONE_NUMBER_ID = defineSecret('WHATSAPP_PHONE_NUMBER_ID');
-const STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'marketing', 'telecaller']);
+const STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'marketing', 'telecaller', 'cashier']);
 
 function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex');
@@ -183,6 +183,7 @@ export const manageWhatsAppInbox = onCall(
         throw new HttpsError('permission-denied', 'Only the note author or Super Admin can change this note.');
       }
       if (action === 'deleteInternalNote') {
+        if(staff.role==='cashier')throw new HttpsError('permission-denied','Cashiers cannot delete WhatsApp notes.');
         await noteRef.delete();
         return { deleted: true };
       }
@@ -262,7 +263,8 @@ export const manageWhatsAppInbox = onCall(
 export const manageWhatsAppTemplates = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN] },
   async request => {
-    await requireWhatsAppStaff(request);
+    const staff = await requireWhatsAppStaff(request);
+    if(staff.role==='cashier'&&request.data?.action!=='list')throw new HttpsError('permission-denied','Cashiers may use existing approved templates, not manage templates.');
     const token = ACCESS_TOKEN.value();
     if (!token) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API access token is not configured.');
     const action = request.data?.action;
