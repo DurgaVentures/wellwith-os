@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {INVOICE_PERMISSION_SCOPE,INVOICE_PERMISSION_TEXT} from './invoiceConsentIntake.js';
+import {SINGLE_INVOICE_SCOPE,SINGLE_INVOICE_SOURCE} from './invoiceInPersonPermission.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -29,6 +30,27 @@ export async function permissionForInvoiceSale(db:Firestore,tx:Transaction,saleI
  if(matches.some(q=>q.docs.some(d=>d.id!==customerId)))return blocked('identity');
  const waId='91'+n,conversationId=hash(config.phoneNumberId+':'+waId);
  if((await tx.get(db.doc('whatsappInvoiceStops/'+conversationId))).exists)return blocked('stop');
+ // The explicit checkout-only proof is scoped to this invoice, not the
+ // customer. STOP and revocation override it, just like ongoing permission.
+ const single=await tx.get(db.doc('whatsappInvoiceSalePermissions/'+saleId));
+ if(single.exists){
+  const p=single.data()!;
+  if(grant?.state==='revoked'||grant?.revokedAt!=null)return blocked('stop');
+  if(p.scope!==SINGLE_INVOICE_SCOPE||p.source!==SINGLE_INVOICE_SOURCE||p.state!=='granted'||p.revokedAt!=null||
+    p.saleId!==saleId||p.customerId!==customerId||p.waId!==waId||p.conversationId!==conversationId||p.actor!==sale.createdBy||
+    !['store','exhibition'].includes(sale.channel)||p.revision!==1||p.attestationVersion!==1||p.activationVersion!==config.version||
+    !hex(p.evidenceId)||!(p.verifiedAt instanceof Timestamp)||!(p.recordedAt instanceof Timestamp)||!(p.expiresAt instanceof Timestamp)||
+    p.verifiedAt.toMillis()<issued.toMillis()||p.verifiedAt.toMillis()>p.recordedAt.toMillis()||p.recordedAt.toMillis()>now.toMillis()||
+    p.expiresAt.toMillis()!==issued.toMillis()+day||p.expiresAt.toMillis()<=now.toMillis()||
+    !single.createTime?.isEqual(single.updateTime!))return blocked('proof');
+  const evidence=await tx.get(db.doc('whatsappInvoicePermissionReceipts/'+p.evidenceId)),e=evidence.data();
+  if(!e||e.scope!==SINGLE_INVOICE_SCOPE||e.source!==SINGLE_INVOICE_SOURCE||e.attested!==true||e.saleId!==saleId||
+    e.customerId!==customerId||e.waId!==waId||e.conversationId!==conversationId||e.actor!==p.actor||e.revision!==1||
+    e.activationVersion!==config.version||e.attestationVersion!==1||!(e.verifiedAt instanceof Timestamp)||!e.verifiedAt.isEqual(p.verifiedAt)||
+    !(e.expiresAt instanceof Timestamp)||!e.expiresAt.isEqual(p.expiresAt)||!evidence.createTime?.isEqual(evidence.updateTime!)||
+    !evidence.createTime.isEqual(single.updateTime!))return blocked('proof');
+  return {eligible:true,customerId,waId,revision:1,permissionVersion:single.updateTime!} as const;
+ }
  if(!grant||grant.scope!==INVOICE_PERMISSION_SCOPE||grant.state!=='granted'||grant.revokedAt!=null||grant.customerId!==customerId||grant.waId!==waId||
     !Number.isSafeInteger(grant.revision)||grant.revision<1||!(grant.verifiedAt instanceof Timestamp)||!(grant.recordedAt instanceof Timestamp)||!(grant.expiresAt instanceof Timestamp)||
     grant.verifiedAt.toMillis()>grant.recordedAt.toMillis()||grant.recordedAt.toMillis()>now.toMillis()||grant.expiresAt.toMillis()!==grant.verifiedAt.toMillis()+90*day||
