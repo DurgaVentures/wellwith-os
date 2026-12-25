@@ -111,6 +111,51 @@
   let editingEmployeeId = $state('');
   let employeeForm = $state<EmployeeForm>(emptyEmployee());
   let attendanceForm = $state<AttendanceForm>(emptyAttendance());
+  type ManualAttendanceRequest=AttendanceForm&{requestId:string};
+  type PendingManualAttendance={uid:string;payload:ManualAttendanceRequest};
+  let manualAttendanceOwner=$state('');
+  let manualAttendancePending=$state<PendingManualAttendance|null>(null);
+  let manualAttendanceBlocked=$state(false);
+  const manualAttendanceKey=(uid:string)=>'wellwith-manual-attendance-v1:'+uid;
+  function restoreManualAttendance(uid:string){
+    manualAttendanceOwner=uid;manualAttendancePending=null;manualAttendanceBlocked=false;
+    attendanceForm=emptyAttendance();selectedAttendanceId='';
+    if(!uid)return;
+    try{
+      const raw=sessionStorage.getItem(manualAttendanceKey(uid));if(!raw)return;
+      const saved=JSON.parse(raw) as PendingManualAttendance,p=saved.payload;
+      if(saved.uid!==uid||!p||typeof p.employeeId!=='string'||!p.employeeId||
+        typeof p.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(p.date)||!attendanceStatuses.includes(p.status)||
+        typeof p.checkIn!=='string'||typeof p.checkOut!=='string'||typeof p.remarks!=='string'||
+        typeof p.requestId!=='string'||!/^[a-f0-9-]{36}$/i.test(p.requestId))throw new Error('Invalid saved attendance request.');
+      manualAttendancePending=saved;
+      attendanceForm={employeeId:p.employeeId,date:p.date,status:p.status,checkIn:p.checkIn,checkOut:p.checkOut,remarks:p.remarks};
+    }catch{manualAttendanceBlocked=true;}
+  }
+  function manualAttendanceLocked(){return !!manualAttendancePending||manualAttendanceBlocked;}
+  async function submitManualAttendance(){
+    const pending=manualAttendancePending? $state.snapshot(manualAttendancePending):null;
+    if(!pending||!functions||!authorized||auth?.currentUser?.uid!==pending.uid||manualAttendanceOwner!==pending.uid){
+      error='Reconnect the same authorized HR account to retry this attendance entry.';return;
+    }
+    try{
+      const response=await httpsCallable<ManualAttendanceRequest,{id:string;replayed:boolean}>(functions,'createManualAttendance')(pending.payload);
+      if(auth?.currentUser?.uid!==pending.uid||manualAttendanceOwner!==pending.uid)return;
+      if(response.data.id!==attendanceDocId(pending.payload.employeeId,pending.payload.date)||typeof response.data.replayed!=='boolean')throw new Error('Unconfirmed attendance result.');
+      sessionStorage.removeItem(manualAttendanceKey(pending.uid));manualAttendancePending=null;
+      payrollPreview=[];selectedAttendanceId='';attendanceForm=emptyAttendance();attendanceForm.employeeId=activeEmployees[0]?.id??'';
+      await load();if(auth?.currentUser?.uid===pending.uid&&manualAttendanceOwner===pending.uid)notice='Attendance saved.';
+    }catch(e){
+      if(auth?.currentUser?.uid!==pending.uid||manualAttendanceOwner!==pending.uid)return;
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/already-exists'].includes(code??'')){
+        // The callable checks the receipt first; a definite denial is not a reason to run a legacy write.
+        if(code==='functions/already-exists'){error='Saved request conflicts with an existing receipt. Contact HR administration; do not submit a different entry.';return;}
+        try{sessionStorage.removeItem(manualAttendanceKey(pending.uid));manualAttendancePending=null;await load();error=e instanceof Error?e.message:'Attendance was not saved. Review the latest register.';}
+        catch{error='Unable to clear the saved request. Retry unchanged.';}
+      }else error='Attendance result is unconfirmed. Retry this same saved entry.';
+    }
+  }
   let salaryPaymentForm = $state<SalaryPaymentForm>(emptySalaryPayment());
   let selectedAttendanceId = $state('');
   let payrollMonth = $state(monthNow());
@@ -181,11 +226,12 @@
     editingEmployeeId='';importingAuthUid=account.uid;showEmployeeForm=true;error='';notice='';
   }
   function openEditEmployee(e:Employee) { employeeForm={name:e.name,mobile:e.mobile,email:e.email,department:e.department,designation:e.designation,employmentType:e.employmentType,joiningDate:e.joiningDate,status:e.status,basicSalary:String(e.basicSalary),hra:String(e.hra),fixedAllowance:String(e.fixedAllowance),otherAllowance:String(e.otherAllowance),lunchAllowanceMinutes:String(e.lunchAllowanceMinutes??60),gpsRequired:e.gpsRequired!==false};editingEmployeeId=e.id;showEmployeeForm=true;error='';notice=''; }
-  function editAttendance(a:Attendance) { attendanceForm={employeeId:a.employeeId,date:a.date,status:a.status,checkIn:a.checkIn,checkOut:a.checkOut,remarks:a.remarks};selectedAttendanceId=a.id;error='';notice=''; }
+  function editAttendance(a:Attendance) { if(manualAttendanceLocked()||saving)return;attendanceForm={employeeId:a.employeeId,date:a.date,status:a.status,checkIn:a.checkIn,checkOut:a.checkOut,remarks:a.remarks};selectedAttendanceId=a.id;error='';notice=''; }
   function clearMessages() { error='';notice=''; }
 
   async function load() {
     loading=true; error='';
+    if(manualAttendanceOwner!==(auth?.currentUser?.uid??'')){authorized=false;restoreManualAttendance(auth?.currentUser?.uid??'');}
     if(geoOwner!==auth?.currentUser?.uid) {geoSnapshot=undefined;geoAttempt=null;geoOwner=auth?.currentUser?.uid??'';}
     if(!db || !auth?.currentUser) { authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return; }
     try {
@@ -367,7 +413,10 @@
 
   async function saveAttendance() {
     clearMessages();
-    if(!db||!auth?.currentUser||!authorized) { error='An active WELLWITH OS profile with access to this module is required.';return; }
+    if(saving||loading)return;
+    if(!db||!auth?.currentUser||!authorized||manualAttendanceOwner!==auth.currentUser.uid) { error='An active WELLWITH OS profile with access to this module is required.';return; }
+    if(manualAttendanceBlocked){error='Saved attendance recovery needs review; no new entry will be submitted.';return;}
+    if(manualAttendancePending){saving=true;try{await submitManualAttendance();}finally{saving=false;}return;}
     const employee=employees.find(e=>e.id===attendanceForm.employeeId);
     if(!employee) { error='Select an employee.';return; }
     if(!attendanceForm.date) { error='Select attendance date.';return; }
@@ -391,7 +440,13 @@ Enter the reason for this correction (minimum 8 characters):`,'Verified attendan
         batch.update(doc(db,'hrRecords',id),payload);
         batch.set(correctionRef,{recordType:'attendanceCorrection',attendanceId:id,employeeId:employee.id,employeeCode:employee.employeeCode,employeeName:employee.name,date:attendanceForm.date,oldStatus:existing.status,newStatus:attendanceForm.status,oldCheckIn:existing.checkIn??'',newCheckIn:attendanceForm.checkIn,oldCheckOut:existing.checkOut??'',newCheckOut:attendanceForm.checkOut,oldRemarks:existing.remarks??'',newRemarks:attendanceForm.remarks.trim(),reason:reason.trim(),createdAt:serverTimestamp(),createdBy:actorUid});
         await batch.commit();
-      } else await setDoc(doc(db,'hrRecords',id),{...payload,createdAt:serverTimestamp(),createdBy:actorUid});
+      } else {
+        if(!functions)throw new Error('Manual attendance service unavailable. Nothing was saved.');
+        const pending:PendingManualAttendance={uid:actorUid,payload:{employeeId:employee.id,date:attendanceForm.date,status:attendanceForm.status,checkIn:attendanceForm.checkIn,checkOut:attendanceForm.checkOut,remarks:attendanceForm.remarks.trim(),requestId:crypto.randomUUID()}};
+        sessionStorage.setItem(manualAttendanceKey(actorUid),JSON.stringify(pending));
+        manualAttendancePending=pending;
+        await submitManualAttendance();return;
+      }
       notice=`Attendance saved for ${employee.name} on ${fmtDate(attendanceForm.date)}.`;payrollPreview=[];selectedAttendanceId='';attendanceForm=emptyAttendance();attendanceForm.employeeId=employees.find(e=>e.status==='active')?.id??'';await load();
     } catch(e) { error=e instanceof Error?e.message:'Unable to save attendance.'; }
     finally { saving=false; }
@@ -843,20 +898,21 @@ Enter the reason for this correction (minimum 8 characters):`,'Verified attendan
   <section class="panel form-panel">
     <div class="panel-title"><div><h2>Mark or correct attendance</h2><p>One record per employee per date. Saved-record changes require a reason and create an immutable audit entry.</p></div></div>
     <div class="form-grid">
-      <label>Employee *<select bind:value={attendanceForm.employeeId}><option value="">Select employee</option>{#each activeEmployees as e}<option value={e.id}>{e.employeeCode} · {e.name}</option>{/each}</select></label>
-      <label>Date *<input type="date" bind:value={attendanceForm.date}/></label>
-      <label>Attendance status *<select bind:value={attendanceForm.status}>{#each attendanceStatuses as status}<option>{status}</option>{/each}</select></label>
-      <label>Check-in<input type="time" bind:value={attendanceForm.checkIn}/></label>
-      <label>Check-out<input type="time" bind:value={attendanceForm.checkOut}/></label>
-      <label>Remarks<input bind:value={attendanceForm.remarks} placeholder="Optional note"/></label>
+      <label>Employee *<select bind:value={attendanceForm.employeeId} disabled={saving||manualAttendanceLocked()}><option value="">Select employee</option>{#each activeEmployees as e}<option value={e.id}>{e.employeeCode} · {e.name}</option>{/each}</select></label>
+      <label>Date *<input type="date" bind:value={attendanceForm.date} disabled={saving||manualAttendanceLocked()}/></label>
+      <label>Attendance status *<select bind:value={attendanceForm.status} disabled={saving||manualAttendanceLocked()}>{#each attendanceStatuses as status}<option>{status}</option>{/each}</select></label>
+      <label>Check-in<input type="time" bind:value={attendanceForm.checkIn} disabled={saving||manualAttendanceLocked()}/></label>
+      <label>Check-out<input type="time" bind:value={attendanceForm.checkOut} disabled={saving||manualAttendanceLocked()}/></label>
+      <label>Remarks<input bind:value={attendanceForm.remarks} disabled={saving||manualAttendanceLocked()} placeholder="Optional note"/></label>
     </div>
-    <div class="form-actions"><button class="secondary" onclick={()=>{attendanceForm=emptyAttendance();attendanceForm.employeeId=activeEmployees[0]?.id??'';selectedAttendanceId='';}}>Clear</button><button class="primary" onclick={saveAttendance} disabled={saving||!activeEmployees.length}>{saving?'Saving…':'Save attendance'}</button></div>
+    {#if manualAttendanceBlocked}<p class="callout warning" role="alert">A saved attendance request needs review. Do not create a replacement entry.</p>{:else if manualAttendancePending}<p class="callout warning" role="status">Attendance submission is not yet confirmed. Retry the same entry before making another change.</p>{/if}
+    <div class="form-actions"><button class="secondary" disabled={saving||manualAttendanceLocked()} onclick={()=>{attendanceForm=emptyAttendance();attendanceForm.employeeId=activeEmployees[0]?.id??'';selectedAttendanceId='';}}>Clear</button><button class="primary" onclick={saveAttendance} disabled={saving||manualAttendanceBlocked||(!manualAttendancePending&&!activeEmployees.length)}>{saving?'Saving…':manualAttendancePending?'Retry same attendance':'Save attendance'}</button></div>
   </section>
   <section class="panel register-panel">
     <div class="panel-title"><div><h2>Attendance register</h2><p>Monthly employee attendance and punch-time history.</p></div><label class="inline-month">Month<input type="month" bind:value={payrollMonth} onchange={()=>{payrollPreview=[];attendanceReviewAcknowledged=false;attendanceReviewNote='';}}/></label></div>
     <div class="attendance-register-meta"><span>{attendanceForMonth.length} attendance record(s)</span><span>{new Set(attendanceForMonth.map(row=>row.employeeId)).size} employee(s) represented</span></div>
     <div class="table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Status</th><th>Check-in</th><th>Check-out</th><th>Remarks / audit</th><th></th></tr></thead><tbody>
-      {#each attendanceForMonth as a (a.id)}<tr><td>{fmtDate(a.date)}</td><td><b>{a.employeeName}</b><small>{a.employeeCode}</small></td><td><span class="status">{a.status}</span></td><td>{a.checkIn||'—'}</td><td>{a.checkOut||'—'}</td><td>{a.remarks||'—'}{#if attendanceCorrectionCounts[a.id]}<small>{attendanceCorrectionCounts[a.id]} audited correction(s)</small>{/if}</td><td><button class="text-button" onclick={()=>editAttendance(a)}>Edit</button></td></tr>
+      {#each attendanceForMonth as a (a.id)}<tr><td>{fmtDate(a.date)}</td><td><b>{a.employeeName}</b><small>{a.employeeCode}</small></td><td><span class="status">{a.status}</span></td><td>{a.checkIn||'—'}</td><td>{a.checkOut||'—'}</td><td>{a.remarks||'—'}{#if attendanceCorrectionCounts[a.id]}<small>{attendanceCorrectionCounts[a.id]} audited correction(s)</small>{/if}</td><td><button class="text-button" onclick={()=>editAttendance(a)} disabled={saving||manualAttendanceLocked()}>Edit</button></td></tr>
       {:else}<tr><td colspan="7" class="empty-cell">No attendance records for {payrollMonth}.</td></tr>{/each}
     </tbody></table></div>
   </section>
