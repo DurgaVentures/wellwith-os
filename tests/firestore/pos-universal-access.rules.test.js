@@ -75,6 +75,38 @@ describe('Cashier POS follow-up access', () => {
   });
 });
 
+describe('Owner-approved cashier all-lead access', () => {
+  it('allows the precise named Exhibition checkout reads, all CRM leads and their history without management writes', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      const db=ctx.firestore();
+      await setDoc(doc(db,'users','inactive_cashier'),{role:'cashier',status:'inactive'});
+      await setDoc(doc(db,'leads','pos_mobile_9999999999'),{source:'WhatsApp',stage:'new',assignedToUid:'staff_telecaller',createdBy:'staff_manager',name:'Synthetic',mobile:'9999999999'});
+      await setDoc(doc(db,'leads','other'),{source:'Instagram',stage:'new',assignedToUid:'staff_telecaller',createdBy:'staff_manager',name:'Synthetic other',mobile:'9999999998'});
+      await setDoc(doc(db,'leads','other','activities','call'),{type:'call'});
+      await setDoc(doc(db,'leads','other','internalNotes','note'),{text:'Synthetic'});
+      await setDoc(doc(db,'businessSettings','crmAssignment'),{enabled:false});
+    });
+    const {getDoc,getDocs,collection,deleteDoc}=await import('firebase/firestore');
+    const {assertFails,assertSucceeds}=await import('@firebase/rules-unit-testing');
+    const db=testEnv.authenticatedContext('staff_cashier').firestore();
+    await assertSucceeds(runTransaction(db,async tx=>{
+      assert.ok((await tx.get(doc(db,'customers','customer_1'))).exists());
+      assert.ok((await tx.get(doc(db,'leads','pos_mobile_9999999999'))).exists());
+      assert.ok((await tx.get(doc(db,'businessSettings','crmAssignment'))).exists());
+      assert.equal((await tx.get(doc(db,'leads','pos_mobile_9999999997'))).exists(),false);
+    }));
+    assert.equal((await assertSucceeds(getDocs(collection(db,'leads')))).size,2);
+    await assertSucceeds(getDoc(doc(db,'leads','other','activities','call')));
+    await assertSucceeds(getDoc(doc(db,'leads','other','internalNotes','note')));
+    await assertFails(updateDoc(doc(db,'leads','other'),{assignedToUid:'staff_cashier'}));
+    await assertFails(updateDoc(doc(db,'leads','other'),{stage:'converted'}));
+    await assertFails(deleteDoc(doc(db,'leads','other')));
+    await assertFails(updateDoc(doc(db,'businessSettings','crmAssignment'),{enabled:true}));
+    for(const uid of ['inactive_cashier','staff_inventory_manager']){
+      await assertFails(getDocs(collection(testEnv.authenticatedContext(uid).firestore(),'leads')));
+    }
+  });
+});
 describe('Universal staff POS access', () => {
   for (const role of staffRoles) {
     it(`${role} can read POS data and create a sequenced sale`, async () => {
