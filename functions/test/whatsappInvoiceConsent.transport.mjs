@@ -16,6 +16,10 @@ try{
  assert.equal(ok(await call('configuration',null,m)).enabled,false);
  deny(await call('configuration',null,t),'PERMISSION_DENIED');
  deny(await call('listInvoiceTemplates',null,t),'PERMISSION_DENIED');
+ deny(await call('invoiceTemplateStatus',null,t),'PERMISSION_DENIED');
+ deny(await call('submitInvoiceTemplate',{confirmed:true},t),'PERMISSION_DENIED');
+ deny(await call('submitInvoiceTemplate',{confirmed:false},m),'INVALID_ARGUMENT');
+ deny(await call('submitInvoiceTemplate',{confirmed:true}),'UNAUTHENTICATED');
  deny(await call('permissionStatus',{customerId:null}),'UNAUTHENTICATED');
  const n='9000011234',phone='123456789',customerId='fixture',saleId='fixture';
  await db.doc('customers/'+customerId).set({status:'active',name:'Fixture',mobile:n,mobileNormalized:n});
