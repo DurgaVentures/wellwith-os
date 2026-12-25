@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InvoicePeriod from './InvoicePeriod.svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, getDoc, getDocs, limit, orderBy, query, where, doc, runTransaction, serverTimestamp } from 'firebase/firestore';
@@ -826,6 +827,7 @@
 {#if transferError && !showTransferModal}<div class="sr-message error" role="alert">{transferError}</div>{/if}
 
 {#if authorized}
+  {#if invoiceRegisterRole==='owner'}<InvoicePeriod />{/if}
   <nav class="sales-channel-tabs" aria-label="Sales channels">
     {#each channelSummaries as tab (tab.id)}
       <button type="button" class:active={channelFilter === tab.id} aria-pressed={channelFilter === tab.id} onclick={() => channelFilter = tab.id}>
