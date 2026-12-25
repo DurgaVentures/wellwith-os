@@ -1,0 +1,673 @@
+import { createHash } from 'node:crypto';
+import {
+  FieldValue,
+  getFirestore,
+  type Firestore,
+  type Transaction,
+  type DocumentSnapshot,
+  type DocumentData,
+} from 'firebase-admin/firestore';
+import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { callableCors } from '../config/cors.js';
+
+const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+const version = (s: DocumentSnapshot) => hash([s.id, s.updateTime?.seconds, s.updateTime?.nanoseconds]);
+const stamp = FieldValue.serverTimestamp;
+const id = (s: unknown): s is string =>
+  typeof s === 'string' && /^[a-zA-Z0-9_-]{1,150}$/.test(s) && !/^__.*__$/.test(s);
+function requireState(value: unknown, message: string): asserts value {
+  if (!value) throw new HttpsError('failed-precondition', message);
+}
+function valid(value: unknown): asserts value {
+  if (!value) throw new HttpsError('invalid-argument', 'Check the correction fields, quantities and reason.');
+}
+function exact(data: any, fields: string) {
+  valid(
+    data &&
+      typeof data === 'object' &&
+      !Array.isArray(data) &&
+      Object.keys(data).sort().join(' ') === fields.split(' ').sort().join(' '),
+  );
+}
+const mobile = (s: string) => /^(?:0|\+?91[ -]?)?([6-9]\d{9})$/.exec(s)?.[1] ?? '';
+const today = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+const scale = 100000000;
+function units(n: number) {
+  const u = Math.round(n * scale);
+  requireState(
+    Number.isSafeInteger(u) && u >= 0 && u / scale === n,
+    'Stock precision requires inventory review.',
+  );
+  return u;
+}
+function money(n: number) {
+  const u = Math.round(n * 100);
+  requireState(
+    Number.isSafeInteger(u) && u >= 0 && u / 100 === n,
+    'Unexpected monetary precision. Review with accounts.',
+  );
+  return u;
+}
+type Line = { productId: string; quantity: number; saleUnit: 'piece' | 'pack'; paise: number; free: boolean };
+function original(i: DocumentData): Line {
+  return {
+    productId: i.productId,
+    quantity: i.quantity,
+    saleUnit: i.saleUnit ?? 'pack',
+    paise: money(i.unitPrice),
+    free: i.isFree === true || i.lineType === 'free_item',
+  };
+}
+function normalize(i: Line) {
+  exact(i, 'productId quantity saleUnit paise free');
+  valid(
+    id(i.productId) &&
+      Number.isSafeInteger(i.quantity) &&
+      i.quantity > 0 &&
+      i.quantity <= 100000 &&
+      ['pack', 'piece'].includes(i.saleUnit) &&
+      Number.isSafeInteger(i.paise) &&
+      i.paise >= 0 &&
+      i.paise <= 100000000 &&
+      i.free === (i.paise === 0),
+  );
+  return { productId: i.productId, quantity: i.quantity, saleUnit: i.saleUnit, paise: i.paise, free: i.free };
+}
+function stock(items: DocumentData[]) {
+  const result = new Map<string, number>();
+  for (const i of items) {
+    const n = units(i.stockQuantity ?? (i.saleUnit === 'piece' ? NaN : i.quantity));
+    requireState(
+      id(i.productId) && !result.has(i.productId) && n > 0,
+      'Duplicate or incomplete stock lines require inventory review.',
+    );
+    result.set(i.productId, n);
+  }
+  return result;
+}
+
+// Keep existing allocations where possible. Release in reverse FEFO, take additional units in FEFO order.
+async function planStock(
+  db: Firestore,
+  tx: Transaction,
+  saleId: string,
+  s: DocumentData,
+  items: DocumentData[],
+) {
+  const before = stock(s.items),
+    after = stock(items);
+  const products = [...new Set([...before.keys(), ...after.keys()])];
+  const changes: Array<{ batchId: string; b: DocumentData; delta: number; next: number }> = [];
+  if (products.every((p) => before.get(p) === after.get(p))) return changes;
+  const movements = await tx.get(
+    db.collection('inventoryMovements').where('sourceId', '==', saleId).limit(401),
+  );
+  requireState(movements.size <= 400, 'Long movement history requires inventory review.');
+  const allocations = new Map<string, { product: string; qty: number }>();
+  for (const snap of movements.docs) {
+    const m = snap.data();
+    const out = m.type === 'sales_out' && m.sourceType === 'pos_sale';
+    const edit =
+      m.type === 'physical_count_adjustment' &&
+      m.sourceType === 'pos_invoice_edit' &&
+      ['in', 'out'].includes(m.stockDirection);
+    requireState(
+      (out || edit) && m.referenceNo === s.invoiceNo && id(m.batchId) && id(m.productId) && m.quantity > 0,
+      'Unrecognized stock movement. Reconcile inventory first.',
+    );
+    const prior = allocations.get(m.batchId) ?? { product: m.productId, qty: 0 };
+    requireState(prior.product === m.productId, 'Conflicting batch identity.');
+    prior.qty += (edit && m.stockDirection === 'in' ? -1 : 1) * units(m.quantity);
+    allocations.set(m.batchId, prior);
+  }
+  for (const a of allocations.values())
+    requireState(
+      a.qty >= 0 && (!a.qty || before.has(a.product)),
+      'Unexpected reversal. Reconcile stock history.',
+    );
+  for (const product of products) {
+    const old = before.get(product) ?? 0;
+    let need = (after.get(product) ?? 0) - old;
+    const prior = [...allocations].filter(([, a]) => a.product === product && a.qty);
+    requireState(
+      prior.reduce((sum, [, a]) => sum + a.qty, 0) === old,
+      'Stock movements do not match original quantities.',
+    );
+    if (!need) continue;
+    const rows = await tx.get(db.collection('inventoryBatches').where('productId', '==', product).limit(101));
+    requireState(
+      rows.size <= 100 && prior.every(([key]) => rows.docs.some((b) => b.id === key)),
+      'Missing batch or too many batches. Review inventory.',
+    );
+    const sorted = rows.docs.sort(
+      (a, b) =>
+        String(a.get('expiryDate') || '9999').localeCompare(b.get('expiryDate') || '9999') ||
+        String(a.get('receivedDate') || '').localeCompare(b.get('receivedDate') || '') ||
+        a.id.localeCompare(b.id),
+    );
+    if (need < 0) sorted.reverse();
+    for (const row of sorted) {
+      if (!need) break;
+      const b = row.data(),
+        held = allocations.get(row.id)?.qty ?? 0;
+      if (need < 0 && !held) continue;
+      if (
+        need > 0 &&
+        (b.status !== 'active' ||
+          !b.remainingQty ||
+          (b.expiryDate && b.expiryDate < today()) ||
+          b.exhibitionId)
+      )
+        continue;
+      const projected = (await tx.get(db.doc('posStockBatches/' + row.id))).data();
+      requireState(
+        projected &&
+          ['productId', 'remainingQty', 'status', 'expiryDate', 'exhibitionId'].every(
+            (k) => projected[k] === b[k],
+          ) &&
+          ['active', 'depleted'].includes(b.status) &&
+          !b.exhibitionId &&
+          (!b.expiryDate || b.expiryDate >= today()),
+        'Batch is expired, reserved, or out of sync. Reconcile inventory.',
+      );
+      const current = units(b.remainingQty);
+      const delta = need < 0 ? Math.min(-need, held) : -Math.min(current, need);
+      const next = current + delta;
+      requireState(next >= 0 && next <= units(b.quantityReceived), 'Batch capacity mismatch.');
+      changes.push({ batchId: row.id, b, delta, next });
+      need += delta;
+    }
+    requireState(!need, 'Insufficient eligible FEFO stock. Resolve the shortage first.');
+  }
+  requireState(changes.length <= 100, 'Split this inventory review with management.');
+  return changes;
+}
+
+async function financialLines(db: Firestore, tx: Transaction, s: DocumentData, lines: Line[]) {
+  const gst = s.gstSnapshot,
+    place = gst?.placeOfSupplyStateCode;
+  requireState(
+    gst?.calculation === 'inclusive' &&
+      gst.sellerStateCode === '29' &&
+      /^\d{2}$/.test(place) &&
+      gst.grossValue === s.total &&
+      s.items.every(
+        (i: DocumentData) =>
+          (i.saleUnit ?? 'pack') === 'pack' &&
+          Number.isSafeInteger(i.quantity) &&
+          i.quantity > 0 &&
+          (i.stockQuantity ?? i.quantity) === i.quantity &&
+          money(i.lineTotal) === money(i.unitPrice) * i.quantity,
+      ) &&
+      (!s.customerStateCode || s.customerStateCode === place) &&
+      s.subtotal === s.total &&
+      s.items.reduce((n: number, i: DocumentData) => n + money(i.unitPrice) * i.quantity, 0) ===
+        money(s.total) &&
+      !s.discount &&
+      !s.discountAmount &&
+      !s.shippingCharge &&
+      !s.roundOff,
+    'Tax snapshot, adjustments or totals require accounts review.',
+  );
+  const local = place === '29';
+  const items: DocumentData[] = [];
+  let gross = 0,
+    tax = 0,
+    central = 0;
+  for (const i of lines) {
+    const p = (await tx.get(db.doc('products/' + i.productId))).data();
+    const prior = s.items.find((x: DocumentData) => x.productId === i.productId);
+    requireState(
+      p &&
+        p.status === 'active' &&
+        typeof p.name === 'string' &&
+        typeof p.sku === 'string' &&
+        Number.isFinite(p.purchaseCost) &&
+        p.purchaseCost >= 0 &&
+        Number.isFinite(p.gstRate) &&
+        p.gstRate >= 0 &&
+        p.gstRate <= 100 &&
+        (!prior || prior.gstRate === p.gstRate),
+      'Product unavailable or tax rate changed. Review the product master.',
+    );
+    requireState(
+      i.saleUnit === 'pack' && (!prior || prior.saleUnit !== 'piece'),
+      'Individual pieces require batch-level manual reconciliation.',
+    );
+    const amount = i.quantity * i.paise,
+      taxable = Math.round(amount / (1 + p.gstRate / 100)),
+      lineTax = amount - taxable,
+      cgst = local ? Math.round(lineTax / 2) : 0;
+    gross += amount;
+    tax += lineTax;
+    central += cgst;
+    const cost = prior?.costSnapshot?.unitCost ?? p.purchaseCost;
+    requireState(Number.isFinite(cost) && cost >= 0, 'Invalid historical cost.');
+    const price = s.channel === 'online' ? p.onlinePrice : s.channel === 'b2b' ? p.b2bPrice : p.retailPrice;
+    requireState(Number.isFinite(price) && price > 0, 'Check channel pricing in Product Master.');
+    items.push({
+      productId: i.productId,
+      productName: p.name,
+      sku: p.sku,
+      category: p.category ?? 'General',
+      subcategory: p.subcategory ?? '',
+      hsn: p.hsnCode ?? p.hsn ?? '',
+      saleUnit: 'pack',
+      quantity: i.quantity,
+      unit: p.unit ?? 'pcs',
+      piecesPerPack: null,
+      stockQuantity: i.quantity,
+      unitPrice: i.paise / 100,
+      masterUnitPrice: prior?.masterUnitPrice ?? price,
+      lineTotal: amount / 100,
+      lineType: i.free ? 'free_item' : 'sale',
+      isFree: i.free,
+      gstRate: p.gstRate,
+      costSnapshot: {
+        unitCost: cost,
+        lineCost: Math.round(cost * i.quantity * 100) / 100,
+        source: prior?.costSnapshot?.source ?? 'product_master_at_correction',
+      },
+      gstSnapshot: {
+        calculation: 'inclusive',
+        placeOfSupplyStateCode: place,
+        taxType: p.gstRate ? (local ? 'cgst_sgst' : 'igst') : 'none',
+        taxableValue: taxable / 100,
+        cgst: cgst / 100,
+        sgst: local ? (lineTax - cgst) / 100 : 0,
+        igst: local ? 0 : lineTax / 100,
+        totalTax: lineTax / 100,
+        grossValue: amount / 100,
+      },
+    });
+  }
+  requireState(gross > 0 && Number.isSafeInteger(gross), 'An unpaid bill needs a positive total.');
+  return {
+    items,
+    total: gross / 100,
+    subtotal: gross / 100,
+    balanceDue: gross / 100,
+    netBalanceDue: gross / 100,
+    gstSnapshot: {
+      version: 1,
+      calculation: 'inclusive',
+      sellerStateCode: '29',
+      placeOfSupplyStateCode: place,
+      taxType: tax ? (local ? 'cgst_sgst' : 'igst') : 'none',
+      taxableValue: (gross - tax) / 100,
+      cgst: central / 100,
+      sgst: local ? (tax - central) / 100 : 0,
+      igst: local ? 0 : tax / 100,
+      totalTax: tax / 100,
+      grossValue: gross / 100,
+      capturedAt: stamp(),
+    },
+  };
+}
+
+export const correctInvoice = onCall(
+  {
+    cors: callableCors,
+    region: 'asia-south1',
+    serviceAccount: 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',
+  },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError('unauthenticated', 'Sign in to edit an invoice.');
+    const d = request.data,
+      db = getFirestore();
+    valid(
+      d &&
+        id(d.saleId) &&
+        typeof d.invoiceNo === 'string' &&
+        d.invoiceNo.length <= 100 &&
+        ['review', 'save'].includes(d.action),
+    );
+    const review = d.action === 'review';
+    exact(
+      d,
+      review
+        ? 'action saleId invoiceNo'
+        : 'action saleId invoiceNo version name mobile alternate paymentMode dueDate lines reason',
+    );
+    const saleRef = db.doc('sales/' + d.saleId);
+    return db.runTransaction(async (tx) => {
+      const actor = (await tx.get(db.doc('users/' + uid))).data();
+      if (actor?.status !== 'active' || !['super_admin', 'owner', 'manager'].includes(actor.role))
+        throw new HttpsError('permission-denied', 'Management access required.');
+      const snap = await tx.get(saleRef),
+        s = snap.data();
+      requireState(
+        s &&
+          s.status === 'completed' &&
+          s.invoiceNo === d.invoiceNo &&
+          s.invoiceNo &&
+          ['store', 'b2b', 'online', 'exhibition'].includes(s.channel),
+        'Reopen the original completed POS invoice.',
+      );
+      if (review) return { version: version(snap) };
+      valid(
+        typeof d.version === 'string' &&
+          /^[a-f0-9]{64}$/.test(d.version) &&
+          typeof d.name === 'string' &&
+          d.name.trim() === d.name &&
+          d.name.length > 0 &&
+          d.name.length <= 120 &&
+          !/[\x00-\x1f<>]/.test(d.name) &&
+          typeof d.mobile === 'string' &&
+          typeof d.alternate === 'string' &&
+          typeof d.reason === 'string' &&
+          d.reason.trim().length >= 8 &&
+          d.reason.length <= 500 &&
+          typeof d.paymentMode === 'string' &&
+          typeof d.dueDate === 'string' &&
+          Array.isArray(d.lines) &&
+          d.lines.length &&
+          d.lines.length <= 50,
+      );
+      const lines: Line[] = d.lines.map(normalize);
+      valid(new Set(lines.map((i) => i.productId)).size === lines.length);
+      // Same content from either device has the same receipt. Different edits compete on the original updateTime.
+      const receiptId = hash([
+        uid,
+        d.saleId,
+        d.version,
+        d.name,
+        d.mobile,
+        d.alternate,
+        d.paymentMode,
+        d.dueDate,
+        lines,
+        d.reason,
+      ]);
+      const receipt = db.doc('invoiceCorrectionReceipts/' + receiptId);
+      const result = { saved: true, invoiceNo: s.invoiceNo, saleId: snap.id, receiptId };
+      if ((await tx.get(receipt)).exists) return result;
+      requireState(version(snap) === d.version, 'Invoice changed on another device. Reopen Sales Register.');
+      requireState(
+        !s.locked &&
+          !s.isLocked &&
+          !s.gstFiledAt &&
+          !s.taxFiledAt &&
+          !s.eInvoiceId &&
+          !s.irnNumber &&
+          !s.cancelledAt &&
+          !s.taxLocked &&
+          !s.gstFiled &&
+          !s.irn &&
+          !s.eInvoiceIrn &&
+          !s.eInvoice?.irn &&
+          !s.gstLocked &&
+          !s.periodClosed &&
+          !s.accountingLocked,
+        'This document is locked. Request a formal tax adjustment.',
+      );
+      requireState(
+        !s.orderId &&
+          !s.appOrderId &&
+          !s.sourceOrderId &&
+          !s.sourcePaymentId &&
+          s.source !== 'customer_store_order',
+        'Use the linked online order and refund workflow.',
+      );
+      requireState(Array.isArray(s.items) && s.items.length > 0, 'Incomplete original lines.');
+      const [returns, notes, receipts, journals, dispatch] = await Promise.all([
+        tx.get(db.collection('salesReturns').where('saleId', '==', snap.id).limit(1)),
+        tx.get(db.collection('customerCreditNotes').where('saleId', '==', snap.id).limit(1)),
+        tx.get(db.collection('customerReceipts').where('saleId', '==', snap.id).limit(1)),
+        tx.get(db.collection('journalEntries').where('saleId', '==', snap.id).limit(1)),
+        tx.get(db.doc('dispatchOrders/' + snap.id)),
+      ] as const);
+      requireState(
+        !s.lastSalesReturnId &&
+          !s.lastCreditNoteId &&
+          !(s.creditNoteAmount ?? 0) &&
+          returns.empty &&
+          notes.empty,
+        'Use Returns / Credit Note for adjusted invoices.',
+      );
+      const changed = hash(lines) !== hash(s.items.map(original));
+      const payment = d.paymentMode !== s.paymentMode || d.dueDate !== (s.dueDate ?? '');
+      const name = d.name !== s.customerName,
+        phone = d.mobile !== (s.customerMobile ?? '') || d.alternate !== (s.customerAlternateMobile ?? '');
+      requireState(name || phone || changed || payment, 'No changes to save.');
+      const patch: DocumentData = {};
+      if (name) patch.customerName = d.name;
+      if (phone) {
+        requireState(
+          !s.customerId && !s.sourceLeadId && !s.customerGstin,
+          'Use Customer Master identity correction for linked mobiles.',
+        );
+        for (const n of [d.mobile, d.alternate]) {
+          if (!n) continue;
+          valid(mobile(n) === n);
+          for (const field of ['mobileNormalized', 'mobile', 'alternateMobile']) {
+            const matches = await tx.get(
+              db
+                .collection('customers')
+                .where(field, 'in', [
+                  n,
+                  '91' + n,
+                  '+91' + n,
+                  '0' + n,
+                  '+91 ' + n,
+                  '+91-' + n,
+                  '91 ' + n,
+                  '91-' + n,
+                ])
+                .limit(1),
+            );
+            requireState(
+              matches.empty,
+              'This number belongs to an existing customer. Review identity in Customer Master.',
+            );
+          }
+        }
+        requireState(!s.customerMobile || d.mobile, 'Do not erase an existing contact.');
+        patch.customerMobile = d.mobile;
+        patch.customerAlternateMobile = d.alternate;
+      }
+      if (s.customerId) {
+        requireState(id(s.customerId), 'Invalid customer link.');
+        const customer = (await tx.get(db.doc('customers/' + s.customerId))).data();
+        const n = mobile(s.customerMobile);
+        requireState(
+          customer?.status === 'active' &&
+            n &&
+            mobile(customer.mobile) === n &&
+            customer.mobileNormalized === n,
+          'Verify the linked mobile in Customer Master.',
+        );
+        const matches = await tx.get(db.collection('customers').where('mobileNormalized', '==', n).limit(2));
+        requireState(matches.size === 1, 'Duplicate customer identity. Resolve in Customer Master.');
+        if (name)
+          requireState(
+            d.name === customer.name,
+            'Correct Customer Master first using Edit Customer Details, then enter that exact name here.',
+          );
+      }
+      if (s.sourceLeadId) {
+        requireState(id(s.sourceLeadId) && s.customerId, 'Review CRM conversion linkage.');
+        const lead = (await tx.get(db.doc('leads/' + s.sourceLeadId))).data();
+        requireState(
+          lead &&
+            lead.customerId === s.customerId &&
+            mobile(lead.mobile) === mobile(s.customerMobile) &&
+            (lead.latestInvoiceNo === s.invoiceNo || lead.convertedInvoiceNos?.includes(s.invoiceNo)),
+          'Review CRM attribution and customer identity first.',
+        );
+      }
+      if (name || phone)
+        requireState(!s.customerGstin && !s.gstin, 'Registered buyer details require formal GST correction.');
+      const financial = changed || payment;
+      if (financial) {
+        requireState(
+          s.paymentStatus === 'unpaid' &&
+            s.paidAmount === 0 &&
+            ['Credit', 'COD'].includes(s.paymentMode) &&
+            !s.lastReceiptId &&
+            receipts.empty &&
+            !s.paymentTerminal &&
+            !s.paymentId &&
+            !s.paymentReference &&
+            !s.paymentReceivedAt &&
+            !s.cashierShiftId &&
+            !s.settled &&
+            !s.accountingPosted &&
+            !s.ledgerEntryId &&
+            !s.postedAt &&
+            !s.paymentBreakdown &&
+            !s.settledAt &&
+            !s.settlementId &&
+            !s.journalEntryId &&
+            journals.empty &&
+            s.balanceDue === s.total &&
+            (s.netBalanceDue ?? s.total) === s.total,
+          'Payment or posting evidence exists. Use receipts, reversal or credit note.',
+        );
+        requireState(
+          !s.stockShortageLines?.length &&
+            !s.stockDeficitId &&
+            s.stockFulfilmentStatus !== 'shortage_pending' &&
+            !s.items.some((i: DocumentData) => i.stockFulfilment?.pendingQuantity),
+          'Resolve stock shortages before changing amounts.',
+        );
+        requireState(
+          !s.crmFollowUp &&
+            s.source !== 'crm' &&
+            !s.stockOverride &&
+            !s.sourceLeadId &&
+            s.channel !== 'exhibition',
+          'Use a formal adjustment for event inventory or attributed CRM amounts.',
+        );
+        requireState(
+          !s.customerGstin && !s.gstin && (!s.currency || s.currency === 'INR'),
+          'Registered buyer or currency requires accounts review.',
+        );
+      }
+      if (payment) {
+        requireState(
+          (d.paymentMode === 'COD' && s.channel === 'online' && !d.dueDate) ||
+            (d.paymentMode === 'Credit' &&
+              s.customerId &&
+              /^\d{4}-\d{2}-\d{2}$/.test(d.dueDate) &&
+              Number.isFinite(Date.parse(d.dueDate)) &&
+              new Date(d.dueDate).toISOString().slice(0, 10) === d.dueDate &&
+              d.dueDate >= s.saleDate),
+          'COD requires online delivery. Credit requires a linked customer and valid due date.',
+        );
+        const methods = (await tx.get(db.doc('businessSettings/invoice'))).get('paymentMethods');
+        requireState(
+          d.paymentMode !== 'Credit' || !methods?.length || methods.includes('Credit'),
+          'Credit is disabled in billing settings.',
+        );
+        Object.assign(patch, { paymentMode: d.paymentMode, dueDate: d.dueDate });
+      }
+      if (changed) Object.assign(patch, await financialLines(db, tx, s, lines));
+      const changes = changed ? await planStock(db, tx, snap.id, s, patch.items) : [];
+      const shipment = dispatch.data();
+      let dispatchChange: DocumentData | null = null;
+      if (shipment) {
+        requireState(
+          s.channel === 'online' &&
+            shipment.saleId === snap.id &&
+            shipment.status === 'pending' &&
+            !shipment.trackingNumber &&
+            !shipment.items &&
+            (!shipment.invoiceNo || shipment.invoiceNo === s.invoiceNo),
+          'Shipment already progressed or linked items exist. Review dispatch first.',
+        );
+        const after: DocumentData = {};
+        if (name) after.recipientName = d.name;
+        if (phone) after.recipientMobile = d.mobile;
+        if (financial) {
+          requireState(
+            (shipment.codAmount ?? 0) === (s.paymentMode === 'COD' ? s.total : 0) &&
+              !shipment.paymentMode &&
+              !shipment.codCollectedAt,
+            'Check COD evidence with dispatch.',
+          );
+          after.codAmount = d.paymentMode === 'COD' ? (patch.total ?? s.total) : 0;
+        }
+        dispatchChange = {
+          dispatchOrderId: snap.id,
+          before: {
+            status: shipment.status,
+            codAmount: shipment.codAmount ?? 0,
+            recipientName: shipment.recipientName ?? '',
+            recipientMobile: shipment.recipientMobile ?? '',
+          },
+          after: { status: shipment.status, ...after },
+        };
+        tx.update(dispatch.ref, {
+          ...after,
+          lastInvoiceEditHistoryId: receiptId,
+          updatedAt: stamp(),
+          updatedBy: uid,
+        });
+      }
+      const stockMovementIds: string[] = [];
+      for (const { batchId, b, delta, next } of changes) {
+        const ref = db.collection('inventoryMovements').doc();
+        stockMovementIds.push(ref.id);
+        const update = {
+          remainingQty: next / scale,
+          status: next ? 'active' : 'depleted',
+          lastMovementId: ref.id,
+          lastSaleId: snap.id,
+          updatedAt: stamp(),
+        };
+        tx.update(db.doc('inventoryBatches/' + batchId), { ...update, updatedBy: uid });
+        tx.update(db.doc('posStockBatches/' + batchId), update);
+        tx.create(ref, {
+          type: 'physical_count_adjustment',
+          channel: s.channel,
+          batchId,
+          productId: b.productId,
+          productName: b.productName ?? '',
+          sku: b.sku ?? '',
+          batchNo: b.batchNo ?? '',
+          quantity: Math.abs(delta) / scale,
+          stockDirection: delta > 0 ? 'in' : 'out',
+          movementDate: today(),
+          referenceNo: s.invoiceNo,
+          sourceType: 'pos_invoice_edit',
+          sourceId: snap.id,
+          sourceDocumentNo: s.invoiceNo,
+          editHistoryId: receiptId,
+          note: d.reason,
+          createdAt: stamp(),
+          createdBy: uid,
+        });
+      }
+      const before = Object.fromEntries(
+        [
+          ...Object.keys(patch),
+          'invoiceNo',
+          'customerId',
+          'sourceLeadId',
+          'lastEditHistoryId',
+          'updatedAt',
+          'paymentMode',
+          'paidAmount',
+          'saleDate',
+          'total',
+        ].map((k) => [k, s[k] ?? null]),
+      );
+      tx.create(db.doc('salesEditHistory/' + receiptId), {
+        saleId: snap.id,
+        invoiceNo: s.invoiceNo,
+        reason: d.reason,
+        before,
+        after: { ...before, ...patch, lastEditHistoryId: receiptId, updatedAt: stamp() },
+        stockMovementIds,
+        dispatchChange,
+        createdBy: uid,
+        createdAt: stamp(),
+      });
+      tx.update(saleRef, { ...patch, lastEditHistoryId: receiptId, updatedAt: stamp(), updatedBy: uid });
+      tx.create(receipt, { ...result, createdAt: stamp(), uid, version: d.version });
+      return result;
+    });
+  },
+);

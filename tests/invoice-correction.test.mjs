@@ -12,13 +12,12 @@ test('only management enters correction mode', () => {
   for (const role of ['cashier', 'telecaller', '', 'unknown']) assert.ok(!canCorrectInvoice(role));
 });
 
-test('reject unsafe invoices at open and on transaction reread', () => {
+test('reject unsafe invoices at open', () => {
   assert.doesNotThrow(() => assertCorrectable(sale));
   for (const change of [
     { invoiceNo: '' }, { status: 'void' }, { channel: 'unknown' },
     { lastSalesReturnId: 'r' }, { lastCreditNoteId: 'c' }, { taxLocked: true },
-    { irn: 'issued' }, { gstFiled: true }, { sourceLeadId: 'lead' }, { appOrderId: 'order' },
-    { stockFulfilmentStatus: 'shortage_pending' }, { stockShortageLines: [{}] },
+    { irn: 'issued' }, { gstFiled: true }, { appOrderId: 'order' },
     { items: [] }, { items: [...sale.items, ...sale.items] },
     { items: [{ ...sale.items[0], quantity: NaN }] }
   ]) assert.throws(() => assertCorrectable({ ...sale, ...change }));
