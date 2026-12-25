@@ -7,6 +7,7 @@
   } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
+  import { legacyLeadMetadataSnapshot } from '../../../functions/src/crm/legacyLeadMetadataSnapshot';
   import { canAccessModule } from '../../permissions/rbac';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import { findWhatsAppChat, inboxNumber } from '../whatsapp/callingDesk';
@@ -130,6 +131,11 @@
   type MetadataRequest={leadId:string;expectedVersion:string;requestId:string;patch:Record<string,string>};
   let metadataPending=$state<{uid:string;payload:MetadataRequest}|null>(null);
   const metadataVersion=(v:any)=>Number.isInteger(v?.seconds)&&Number.isInteger(v?.nanoseconds)?String(v.seconds)+':'+String(v.nanoseconds):'';
+  const legacyMetadataVersions=new Map<string,Promise<string>>();
+  let editingLegacyMetadataVersion:Promise<string>|null=null;
+  async function legacyMetadataDigest(snapshot:string):Promise<string>{
+    try{const raw=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(snapshot));return 'legacy-sha256:'+Array.from(new Uint8Array(raw),b=>b.toString(16).padStart(2,'0')).join('');}catch{return '';}
+  }
   function valueEqual(a:unknown,b:unknown):boolean {
     if(a===b)return true;
     if(Array.isArray(a)&&Array.isArray(b))return a.length===b.length&&a.every((x,i)=>typeof x==='string'&&x===b[i]);
@@ -662,6 +668,17 @@
         ? query(collection(db,'leads'), where('assignedToUid','==',uid))
         : query(collection(db,'leads'));
       const leadSnap = await getDocs(leadQuery);
+      legacyMetadataVersions.clear();
+      // Capture the server snapshot before opening the form, keeping only
+      // digest promises in memory. Cashier versionless edits remain disabled.
+      if(role!=='cashier'&&!leadSnap.metadata.fromCache&&auth.currentUser?.uid===uid){
+        for(const d of leadSnap.docs){
+          const raw=d.data();
+          if(String(raw.leadNo??'').startsWith('PS-'))continue;
+          const snapshot=legacyLeadMetadataSnapshot(raw);
+          if(snapshot!==null)legacyMetadataVersions.set(d.id,legacyMetadataDigest(snapshot));
+        }
+      }
       leads = leadSnap.docs.filter(d => !String(d.data().leadNo ?? '').startsWith('PS-')).map(d => mapLead(d.id,d.data())).sort((a,b) => timestampValue(b.createdAt) - timestampValue(a.createdAt) || b.leadNo.localeCompare(a.leadNo));
       if (role==='cashier') {
         const assignmentSnap=await getDoc(doc(db,'businessSettings','crmAssignment'));
@@ -920,7 +937,7 @@
 
   onMount(() => {
     if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
-    const stop = onAuthStateChanged(auth, user => { metadataPending=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);}});} });
+    const stop = onAuthStateChanged(auth, user => { metadataPending=null;legacyMetadataVersions.clear();editingLegacyMetadataVersion=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);}});} });
     return stop;
   });
 
@@ -936,7 +953,7 @@
     return { utmSource, utmMedium, utmCampaign, utmContent, utmTerm, campaignId };
   }
   function openNew() {
-    editingId=''; form=blank(); form.assignedTo=userName; form.assignedToUid=uid;
+    editingLegacyMetadataVersion=null; editingId=''; form=blank(); form.assignedTo=userName; form.assignedToUid=uid;
     const tracking = readUtmParams();
     form.utmSource=tracking.utmSource; form.utmMedium=tracking.utmMedium; form.utmCampaign=tracking.utmCampaign; form.utmContent=tracking.utmContent; form.utmTerm=tracking.utmTerm;
     const matched = campaignOptions.find(c => (tracking.campaignId && c.id===tracking.campaignId) || (tracking.utmCampaign && c.campaignCode.toLowerCase()===tracking.utmCampaign.toLowerCase()));
@@ -945,6 +962,7 @@
   }
   function openEdit(l: Lead) {
     editingId=l.id;
+    editingLegacyMetadataVersion=legacyMetadataVersions.get(l.id)??null;
     const { id, leadNo, createdAt, updatedAt, ...data } = l;
     void id; void leadNo; void createdAt; void updatedAt;
     form={...data}; formOpen=true; error=''; success='';
@@ -954,7 +972,7 @@
     form.pincode = input.value.replace(/\\D/g, '').slice(0, 6);
     form.postOffice = '';
   }
-  function closeForm() { if(metadataPending)return;formOpen=false; editingId=''; form=blank(); }
+  function closeForm() { if(metadataPending)return;editingLegacyMetadataVersion=null;formOpen=false; editingId=''; form=blank(); }
 
   async function saveLead() {
     if (!db || !uid || !authorized || saving) return;
@@ -1038,17 +1056,24 @@
       if(auth?.currentUser?.uid!==saveAccount||uid!==saveAccount||editingId!==saveLeadId)throw new Error('Account or lead changed. Review the details again.');
       if (editingId) {
         const editAccount=saveAccount,leadId=saveLeadId,expectedVersion=metadataVersion(existingLead?.updatedAt);
-        const possible=existingLead&&expectedVersion&&metadataCandidate(payload,existingLead);
+        const legacyVersion=editingLegacyMetadataVersion;
+        const possible=existingLead&&(expectedVersion||legacyVersion)&&metadataCandidate(payload,existingLead);
         if(possible){
           // Validate the raw Firestore fields, not merely their mapped defaults,
           // before deciding whether this edit is genuinely metadata-only.
           const live=await getDocFromServer(doc(db,'leads',leadId));
-          if(!live.exists()||metadataVersion(live.data().updatedAt)!==expectedVersion)throw new Error('This lead changed. Refresh and review the details again.');
+          if(!live.exists())throw new Error('This lead changed. Refresh and review the details again.');
+          let verifiedVersion=expectedVersion;
+          if(legacyVersion){
+            const snapshot=legacyLeadMetadataSnapshot(live.data());
+            verifiedVersion=await legacyVersion;
+            if(expectedVersion||snapshot===null||!verifiedVersion||(await legacyMetadataDigest(snapshot))!==verifiedVersion)throw new Error('This lead changed or could not be verified. Refresh and review the details again.');
+          }else if(metadataVersion(live.data().updatedAt)!==expectedVersion){throw new Error('This lead changed. Refresh and review the details again.');}
           if(auth?.currentUser?.uid!==editAccount||uid!==editAccount||editingId!==leadId)throw new Error('Account or lead changed. Review the details again.');
           const patch=metadataCandidate(payload,live.data());
           if(patch){
             if(!functions)throw new Error('CRM metadata service unavailable. No changes were saved.');
-            metadataPending={uid:editAccount,payload:{leadId,expectedVersion,requestId:crypto.randomUUID(),patch}};
+            metadataPending={uid:editAccount,payload:{leadId,expectedVersion:verifiedVersion,requestId:crypto.randomUUID(),patch}};
             await submitMetadataCorrection();
             return;
           }
