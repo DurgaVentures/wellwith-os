@@ -123,6 +123,46 @@
   let form = $state<LeadForm>(blank());
   let editingId = $state('');
   let formOpen = $state(false);
+  // Only route edits whose existing full save payload would leave every
+  // non-metadata field untouched. Legacy/malformed records stay on their
+  // existing path; an attempted callable is never retried as a direct write.
+  const metadataLimits:Record<string,number>={email:320,address:2000,city:200,state:200,pincode:6,postOffice:300,interest:1000,notes:5000};
+  type MetadataRequest={leadId:string;expectedVersion:string;requestId:string;patch:Record<string,string>};
+  let metadataPending=$state<{uid:string;payload:MetadataRequest}|null>(null);
+  const metadataVersion=(v:any)=>Number.isInteger(v?.seconds)&&Number.isInteger(v?.nanoseconds)?String(v.seconds)+':'+String(v.nanoseconds):'';
+  function valueEqual(a:unknown,b:unknown):boolean {
+    if(a===b)return true;
+    if(Array.isArray(a)&&Array.isArray(b))return a.length===b.length&&a.every((x,i)=>typeof x==='string'&&x===b[i]);
+    const av=metadataVersion(a),bv=metadataVersion(b);
+    return !!av&&av===bv;
+  }
+  function metadataCandidate(payload:DocumentData,base:Record<string,unknown>):Record<string,string>|null {
+    const patch:Record<string,string>={};
+    for(const [key,value] of Object.entries(payload)){
+      if(key==='updatedAt'||key==='updatedBy'||valueEqual(value,base[key]))continue;
+      if(!Object.hasOwn(metadataLimits,key)||typeof value!=='string'||value.length>metadataLimits[key])return null;
+      patch[key]=value;
+    }
+    return Object.keys(patch).length?patch:null;
+  }
+  function metadataDefinite(e:unknown):boolean {
+    return /^(?:functions\/)?(?:invalid-argument|permission-denied|unauthenticated|failed-precondition|already-exists|not-found)$/.test(String((e as {code?:string})?.code??''));
+  }
+  async function submitMetadataCorrection() {
+    const pending=metadataPending;
+    if(!pending||pending.uid!==uid||auth?.currentUser?.uid!==pending.uid||!functions)return;
+    try {
+      await httpsCallable(functions,'saveCrmLeadMetadata')(pending.payload);
+      if(metadataPending?.payload.requestId!==pending.payload.requestId||uid!==pending.uid||auth?.currentUser?.uid!==pending.uid)return;
+      metadataPending=null;success='Lead details updated.';closeForm();await load();
+    } catch(e) {
+      if(metadataPending?.payload.requestId!==pending.payload.requestId||uid!==pending.uid||auth?.currentUser?.uid!==pending.uid)return;
+      if(metadataDefinite(e))metadataPending=null;
+      error=metadataDefinite(e)?(e instanceof Error?e.message:'Lead correction rejected. Refresh and review.'):
+        'The saved lead correction is awaiting confirmation. Retry the same correction; do not edit until confirmed.';
+    }
+  }
+
   let loading = $state(true);
   let saving = $state(false);
   let authorized = $state(false);
@@ -851,7 +891,7 @@
 
   onMount(() => {
     if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
-    const stop = onAuthStateChanged(auth, user => { if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);}});} });
+    const stop = onAuthStateChanged(auth, user => { metadataPending=null;formOpen=false;editingId='';form=blank();if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);}});} });
     return stop;
   });
 
@@ -885,12 +925,14 @@
     form.pincode = input.value.replace(/\\D/g, '').slice(0, 6);
     form.postOffice = '';
   }
-  function closeForm() { formOpen=false; editingId=''; form=blank(); }
+  function closeForm() { if(metadataPending)return;formOpen=false; editingId=''; form=blank(); }
 
   async function saveLead() {
-    if (!db || !uid || !authorized) return;
+    if (!db || !uid || !authorized || saving) return;
+    if(metadataPending){saving=true;error='';try{await submitMetadataCorrection();}finally{saving=false;}return;}
     const name=form.name.trim(); const mobile=normalizeIndianMobile(form.mobile); const alternateMobile=form.alternateMobile.trim()?normalizeIndianMobile(form.alternateMobile):'';
     const existingLead = editingId ? leads.find(l=>l.id===editingId) : undefined;
+    const saveAccount=uid,saveLeadId=editingId;
     if (!name) { error='Enter the lead/customer name.'; return; }
     if (mobile.length !== 10) { error='Enter a valid 10-digit Indian mobile number.'; return; }
     if (alternateMobile && alternateMobile.length !== 10) { error='Alternate mobile must be a valid 10-digit number.'; return; }
@@ -952,7 +994,24 @@
         }
         payload.customerId = existingLead.customerId || resolvedCustomerId;
       }
+      if(auth?.currentUser?.uid!==saveAccount||uid!==saveAccount||editingId!==saveLeadId)throw new Error('Account or lead changed. Review the details again.');
       if (editingId) {
+        const editAccount=saveAccount,leadId=saveLeadId,expectedVersion=metadataVersion(existingLead?.updatedAt);
+        const possible=existingLead&&expectedVersion&&metadataCandidate(payload,existingLead);
+        if(possible){
+          // Validate the raw Firestore fields, not merely their mapped defaults,
+          // before deciding whether this edit is genuinely metadata-only.
+          const live=await getDocFromServer(doc(db,'leads',leadId));
+          if(!live.exists()||metadataVersion(live.data().updatedAt)!==expectedVersion)throw new Error('This lead changed. Refresh and review the details again.');
+          if(auth?.currentUser?.uid!==editAccount||uid!==editAccount||editingId!==leadId)throw new Error('Account or lead changed. Review the details again.');
+          const patch=metadataCandidate(payload,live.data());
+          if(patch){
+            if(!functions)throw new Error('CRM metadata service unavailable. No changes were saved.');
+            metadataPending={uid:editAccount,payload:{leadId,expectedVersion,requestId:crypto.randomUUID(),patch}};
+            await submitMetadataCorrection();
+            return;
+          }
+        }
         await updateDoc(doc(db,'leads',editingId),payload);
         success = existingLead?.stage === 'converted' ? 'Converted lead details updated.' : 'Lead updated.';
       } else {
@@ -2367,10 +2426,11 @@
 {/if}
 
 {#if formOpen}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)closeForm();}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !saving)closeForm();}}>
     <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="lead-form-title">
-      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{editingId?'Update lead':'Add new lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} aria-label="Close">×</button></div>
-      <div class="form-sections">
+      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{editingId?'Update lead':'Add new lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} aria-label="Close" disabled={!!metadataPending || saving}>×</button></div>
+      {#if error}<p class="message error" role="alert">{error}</p>{:else if metadataPending}<p class="message" role="status">Previous correction is awaiting confirmation. Retry the exact saved details.</p>{/if}
+      <div class="form-sections" inert={!!metadataPending || saving}>
         <section class="form-section"><div class="section-title"><span class="section-icon">01</span><div><h3>Customer details</h3><p>Who are you speaking with?</p></div></div><div class="form-grid">
           <label>Customer / lead name <em>Required</em><input bind:value={form.name} maxlength="100" placeholder="Enter full name" autocomplete="name"/></label>
           <label>Primary mobile <em>Required</em><input bind:value={form.mobile} inputmode="numeric" maxlength="15" placeholder="10-digit mobile number" autocomplete="tel"/></label>
@@ -2392,7 +2452,7 @@
           <label>Assigned telecaller<input bind:value={form.assignedTo} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
         </div></section>
       </div>
-      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':editingId?'Save changes':'Create lead'}</button></div>
+      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving || !!metadataPending}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':metadataPending?'Retry saved correction':editingId?'Save changes':'Create lead'}</button></div>
     </div>
   </div>
 {/if}
