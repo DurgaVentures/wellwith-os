@@ -9,11 +9,19 @@ const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const blocked=(reason:string)=>({ok:false,reason} as const);
 /** Re-read actual bill version, template config, original reservation, permission
  * proof and STOP. Caller must not call provider from inside a transaction. */
-async function guard(db:Firestore,tx:Transaction,saleId:string,now:Timestamp){
- const ref=db.doc('whatsappInvoiceOutbox/'+saleId);
- const [jobSnap,saleSnap,gateSnap,lineSnap]=await Promise.all([tx.get(ref),tx.get(db.doc('sales/'+saleId)),tx.get(db.doc('whatsappInvoiceConfig/delivery')),tx.get(db.doc('whatsappInvoiceConfig/intake'))]);
- const job=jobSnap.data(),sale=saleSnap.data(),gate=gateSnap.data(),line=lineSnap.data();
- if(!job||job.kind!=='original'||job.saleId!==saleId||!sale||sale.status!=='completed'||sale.cancelledAt||sale.lastEditHistoryId||
+async function guard(db:Firestore,tx:Transaction,jobId:string,now:Timestamp){
+ const ref=db.doc('whatsappInvoiceOutbox/'+jobId);
+ const [jobSnap,gateSnap,lineSnap]=await Promise.all([tx.get(ref),tx.get(db.doc('whatsappInvoiceConfig/delivery')),tx.get(db.doc('whatsappInvoiceConfig/intake'))]);
+ const job=jobSnap.data(),gate=gateSnap.data(),line=lineSnap.data();
+ if(!job||!id(job.saleId)||!(job.kind==='original'&&job.saleId===jobId||job.kind==='resend'&&job.jobId===jobId&&/^resend_[a-f0-9]{64}$/.test(jobId)))return blocked('sale-version');
+ const saleId=job.saleId,saleSnap=await tx.get(db.doc('sales/'+saleId)),sale=saleSnap.data();
+ if(job.kind==='resend'){
+  const o=(await tx.get(db.doc('whatsappInvoiceOutbox/'+saleId))).data();
+  if(o?.kind!=='original'||o.saleId!==saleId||o.invoiceNo!==job.invoiceNo||o.customerId!==job.customerId||
+     !['sent','delivered','read'].includes(o.state)||o.latestResendJobId!==jobId||o.modelDigest!==job.modelDigest||
+     !(o.saleVersion instanceof Timestamp)||!(job.saleVersion instanceof Timestamp)||!o.saleVersion.isEqual(job.saleVersion))return blocked('reservation');
+ }
+ if(!sale||sale.status!=='completed'||sale.cancelledAt||sale.lastEditHistoryId||
    !(job.saleVersion instanceof Timestamp)||!job.saleVersion.isEqual(saleSnap.updateTime!))return blocked('sale-version');
  if(gate?.enabled!==true||gate.version!==job.deliveryConfigVersion||gate.phoneNumberId!==line?.phoneNumberId||gate.accountId!==line?.accountId||
    gate.templateId!==job.templateId||gate.templateName!==job.templateName||gate.templateLanguage!==job.templateLanguage||gate.templateBody!==job.templateBody||
@@ -51,7 +59,7 @@ export async function markInvoiceSending(db:Firestore,saleId:string,attemptId:st
   if(g.job.state!=='claimed'||g.job.attemptId!==attemptId||!(g.job.leaseExpiresAt instanceof Timestamp)||g.job.leaseExpiresAt.toMillis()<=now.toMillis())return blocked('lease');
   const attemptRef=db.doc('whatsappInvoiceSendAttempts/'+attemptId);
   const existing=await tx.get(attemptRef);if(existing.exists)return blocked('attempt-reserved');
-  tx.create(attemptRef,{saleId,attemptId,phoneNumberId:g.phoneNumberId,accountId:g.template.accountId,recipientHash:hash(g.waId),createdAt:FieldValue.serverTimestamp()});
+  tx.create(attemptRef,{saleId:g.job.saleId,...(g.job.kind==='resend'?{jobId:saleId}:{}),attemptId,phoneNumberId:g.phoneNumberId,accountId:g.template.accountId,recipientHash:hash(g.waId),createdAt:FieldValue.serverTimestamp()});
   tx.update(g.ref,{state:'sending',sendingAt:FieldValue.serverTimestamp()});
   return {ok:true,waId:g.waId,template:g.template,phoneNumberId:g.phoneNumberId,invoiceNo:g.model.invoiceNo} as const;
  });
@@ -73,7 +81,7 @@ export async function recordInvoiceSendOutcome(db:Firestore,saleId:string,attemp
   if(!j||j.attemptId!==attemptId||j.state!=='sending')return false;
   if(result.status==='sent'){
    const attempt=(await tx.get(db.doc('whatsappInvoiceSendAttempts/'+attemptId))).data();
-   if(!attempt||attempt.saleId!==saleId||typeof attempt.phoneNumberId!=='string'||attempt.recipientHash!==hash(result.recipientId))return false;
+   if(!attempt||attempt.saleId!==j.saleId||(attempt.jobId??attempt.saleId)!==saleId||typeof attempt.phoneNumberId!=='string'||attempt.recipientHash!==hash(result.recipientId))return false;
    const link=db.doc('whatsappInvoiceProviderMessages/'+hash(attempt.phoneNumberId+':'+result.providerMessageId));
    const existing=await tx.get(link);if(existing.exists&&existing.data()?.attemptId!==attemptId)throw Error('Provider message identity conflict.');
    const chat=await prepareInvoiceChatLog(db,tx,j,attempt.phoneNumberId,result.recipientId,result.providerMessageId,'sent',Timestamp.now());
