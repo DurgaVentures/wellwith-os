@@ -1,4 +1,4 @@
-import {test,after} from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore} from 'firebase-admin/firestore';import {manageWhatsAppInbox} from '../lib/whatsapp/inbox.js';
+import {test,after} from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore} from 'firebase-admin/firestore';import {manageWhatsAppInbox,getWhatsAppInboundMedia} from '../lib/whatsapp/inbox.js';
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
 const db=getFirestore(initializeApp({projectId:'demo-wa-salesdesk'}));after(()=>db.terminate());
 const n='9000087777',waId='91'+n,phoneNumberId='callable-fixture',conversationId=createHash('sha256').update(phoneNumberId+':'+waId).digest('hex');
@@ -53,3 +53,19 @@ test('bound customer history includes every channel, old rows, unlinked requests
  const wrong=await run('context-owner',{action:'getCustomerContext',waId,conversationId:'f'.repeat(64)});
  assert.equal(wrong.identityStatus,'review');assert.equal(wrong.history,undefined);
 });
+
+test('bounded name-only resolution uses the existing identity and staff policy, never exposes a conflicting name',async()=>{
+ const args={action:'resolveCustomerNames',conversations:[{id:conversationId,waId}]};
+ for(const uid of [undefined,'context-inactive'])await assert.rejects(run(uid,args),/Sign in|role cannot/);
+ for(const uid of ['context-owner','context-telecaller','context-cashier']){
+  assert.deepEqual(await run(uid,args),{names:[{id:conversationId,waId,identityStatus:'verified',name:'Fixture customer'}]});
+ }
+ await duplicate.set({mobile:n,mobileNormalized:n,status:'active',name:'Conflicting name'});
+ const conflict=await run('context-owner',args);assert.deepEqual(conflict,{names:[{id:conversationId,waId,identityStatus:'review',name:''}]});
+ await duplicate.delete();
+ const mismatch=await run('context-owner',{...args,conversations:[{id:conversationId,waId:'919000087776'}]});
+ assert.equal(mismatch.names[0].name,'');assert.equal(mismatch.names[0].identityStatus,'review');
+ await assert.rejects(run('context-owner',{...args,conversations:Array(13).fill(args.conversations[0])}),/Invalid conversation name lookup/);
+});
+
+test('media endpoint denies unauthenticated and inactive profiles before touching provider credentials',async()=>{for(const uid of [undefined,'context-inactive'])await assert.rejects(getWhatsAppInboundMedia.run({auth:uid?{uid,token:{}}:undefined,data:{conversationId,messageId:'f'.repeat(64)}}),/Sign in|role cannot/);});

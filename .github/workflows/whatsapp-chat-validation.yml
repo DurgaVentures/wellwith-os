@@ -1,0 +1,30 @@
+name: WhatsApp chat visual validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/whatsapp/WhatsAppInbox.svelte'
+      - 'src/modules/whatsapp/WhatsAppInboundAttachment.svelte'
+      - 'tests/whatsapp-chat.browser.mjs'
+      - '.github/workflows/whatsapp-chat-validation.yml'
+permissions:
+  contents: read
+jobs:
+  chat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Synthetic incoming chat browser flow
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/whatsapp-chat.browser.mjs
