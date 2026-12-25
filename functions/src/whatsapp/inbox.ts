@@ -400,7 +400,7 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const token = ACCESS_TOKEN.value();
     const phoneNumberId = PHONE_NUMBER_ID.value();
     if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
-    if (request.data?.action === 'listInvoiceAttachments' || request.data?.action === 'queueInvoiceAttachment') {
+    if (request.data?.action === 'listInvoiceAttachments' || request.data?.action === 'queueInvoiceAttachment' || request.data?.action === 'previewInvoiceAttachment') {
       if (name !== INVOICE_TEMPLATE_NAME) throw new HttpsError('invalid-argument','Choose the invoice template.');
       return manualInvoiceAttachment(request.data,phoneNumberId);
     }
