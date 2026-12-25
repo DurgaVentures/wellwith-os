@@ -3,6 +3,7 @@
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
  import {receivedAttachment} from './messageDisplay';
+ import WhatsAppMessageLinks from './WhatsAppMessageLinks.svelte';
  let {conversationId,message}:{conversationId:string;message:{id:string;direction:string;type:string;content:Record<string,unknown>}}=$props();
  const attachment=$derived(receivedAttachment(message));
  let url=$state(''),filename=$state(''),mediaType=$state(''),busy=$state(false),error=$state('');
@@ -39,7 +40,7 @@
       {:else if attachment.available}<button class="attachment-action" onclick={()=>void load()} disabled={busy} aria-label={'View '+(attachment.fileName||attachment.label)}>{busy?'…':'View'}</button>{/if}
     </div>
     {#if url&&mediaType==='application/pdf'}<a href={url} target="_blank" rel="noopener noreferrer" class="pdf-view">Open PDF</a>{/if}
-    {#if attachment.caption}<p>{attachment.caption}</p>{/if}
+    {#if attachment.caption}<p><WhatsAppMessageLinks text={attachment.caption}/></p>{/if}
     {#if error}<small class="attachment-error" role="alert">{error}</small>
     {:else if !attachment.available}<small class="attachment-error">The original attachment reference is missing. Ask the sender to resend it.</small>{/if}
   </div>

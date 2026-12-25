@@ -6,8 +6,9 @@ const now=new Date().toISOString(), yesterday=new Date(Date.now()-30*3600000).to
 const conversations=[{id,waId:'919000000001',customerName:'919000000001',lastMessageAt:now,lastInboundAt:now,lastMessagePreview:'Photo',lastMessageDirection:'inbound',unreadCount:1,assignedToName:'',assignedToUid:'',status:'open'},{id:other,waId:'919000000002',customerName:'Other fixture',lastMessageAt:yesterday,lastInboundAt:yesterday,lastMessagePreview:'Old',unreadCount:0,assignedToName:'',status:'open'}];
 const messages=[
  {id:'c'.repeat(64),direction:'inbound',type:'image',content:{type:'image',mediaId:'100',mimeType:'image/png',caption:''},status:'received',messageAt:now,senderName:''},
- {id:'d'.repeat(64),direction:'inbound',type:'document',content:{type:'document',mediaId:'101',mimeType:'application/pdf',fileName:'Fixture.pdf',caption:''},status:'received',messageAt:now,senderName:''},
- {id:'e'.repeat(64),direction:'inbound',type:'audio',content:{type:'audio',mediaId:'',caption:''},status:'received',messageAt:now,senderName:''}
+ {id:'d'.repeat(64),direction:'inbound',type:'document',content:{type:'document',mediaId:'101',mimeType:'application/pdf',fileName:'Fixture.pdf',caption:'Caption: https://example.com/caption.'},status:'received',messageAt:now,senderName:''},
+ {id:'e'.repeat(64),direction:'inbound',type:'audio',content:{type:'audio',mediaId:'',caption:''},status:'received',messageAt:now,senderName:''},
+ {id:'f'.repeat(64),direction:'inbound',type:'text',content:{text:'Please visit (https://example.com/order?q=1&x=2).\nAlso www.example.org/path! javascript:alert(1) <img src=x onerror=alert(1)> https://user:pass@example.org/'},status:'received',messageAt:now,senderName:''}
 ];
 const mock=`const httpsCallable=(_:unknown,name:string)=>async (data:any)=>{const w=window as any;w.__calls.push({name,data});if(name==='manageWhatsAppInbox'){switch(data.action){case 'list':return {data:{conversations:w.__conversations}};case 'resolveCustomerNames':return {data:{names:data.conversations.map((c:any)=>({...c,identityStatus:'verified',name:'Registered fixture'}))}};case 'getCustomerContext':return {data:{identityStatus:data.conversationId===w.__conversations[0].id?'verified':'unmatched',customer:data.conversationId===w.__conversations[0].id?{id:'fixture',name:'Registered fixture',mobile:'9000000001'}:null,orders:[],history:[],ledger:{outstanding:0,customerCredit:0}}};case 'messages':return {data:{messages:data.conversationId===w.__conversations[0].id?w.__messages:[]}};case 'listStaff':return {data:{staff:[]}};default:return {data:{notes:[]}}}}if(name==='getWhatsAppInboundMedia'){if(data.messageId===w.__messages[0].id)return {data:{base64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR2sAAAAASUVORK5CYII=',mimeType:'image/png',fileName:'photo.png'}};return {data:{base64:'JVBERi1zeW50aGV0aWM=',mimeType:'application/pdf',fileName:'Fixture.pdf'}}}return {data:{templates:[]}};};`;
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5177,strictPort:true},plugins:[{name:'wa-chat-fixture',enforce:'pre',transform(source,id){
@@ -24,6 +25,15 @@ try{
   const row=p.locator('.conversation').filter({hasText:'Registered fixture'});await row.waitFor();await row.click();
   await p.locator('.thread-contact strong').getByText('Registered fixture',{exact:true}).waitFor();
   await p.getByRole('button',{name:'View Photo'}).waitFor();
+  const orderLink=p.getByRole('link',{name:'https://example.com/order?q=1&x=2',exact:true});
+  assert.equal(await orderLink.getAttribute('href'),'https://example.com/order?q=1&x=2');
+  assert.equal(await orderLink.getAttribute('target'),'_blank');
+  assert.equal(await orderLink.getAttribute('rel'),'noopener noreferrer');
+  assert.equal(await p.getByRole('link',{name:'www.example.org/path',exact:true}).getAttribute('href'),'https://www.example.org/path');
+  assert.equal(await p.getByRole('link',{name:'https://example.com/caption',exact:true}).getAttribute('href'),'https://example.com/caption');
+  assert.equal(await p.locator('.message-link-text a').count(),3);
+  assert.equal(await p.locator('.message-link-text img').count(),0);
+  assert.ok(await p.getByText('javascript:alert(1)',{exact:false}).isVisible());
   assert.ok(await p.getByText('Fixture.pdf',{exact:true}).isVisible());
   assert.ok(await p.getByText('The original attachment reference is missing.',{exact:false}).isVisible());
   await p.getByRole('button',{name:'View Photo'}).click();await p.locator('.incoming-attachment img').waitFor();
