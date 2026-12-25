@@ -101,12 +101,14 @@
     if(!items.length) return {taxable:round(fallbackTotal),tax:0,total:round(fallbackTotal)};
     return {taxable:round(taxable),tax:round(tax),total:round(taxable+tax)};
   }
+  // POS records both modes as unpaid. Only linked receipts identify a collection account.
+  const isReceivable = (mode:unknown) => ['credit','cod'].includes(String(mode??'').trim().toLowerCase());
   function buildOperationalEntries(data:{sales:Raw[];receipts:Raw[];creditNotes:Raw[];purchases:Raw[];supplierPayments:Raw[];debitNotes:Raw[];expenses:Raw[];movements:Raw[];batches:Raw[]}) {
     const out:Journal[]=[]; const warnings:string[]=[];
     const saleById=new Map(data.sales.map(s=>[s.id,s.data]));
     const batchById=new Map(data.batches.map(b=>[b.id,b.data]));
     const receiptBySale=new Map<string,number>();
-    for(const r of data.receipts){const v=r.data;const id=String(v.saleId??'');receiptBySale.set(id,round((receiptBySale.get(id)??0)+num(v.amount)));}
+
 
     // POS SALES: direct collections debit cash/bank; credit sales debit receivables.
     for(const row of data.sales){
@@ -116,7 +118,7 @@
       const split=saleSplit(items,total);
       const mode=String(v.paymentMode??'UPI');
       const lines:JournalLine[]=[];
-      if(mode.toLowerCase()==='credit') lines.push(makeLine('1100',total,0,'Customer invoice'));
+      if(isReceivable(mode)) lines.push(makeLine('1100',total,0,'Customer invoice'));
       else lines.push(bankLine(mode,total,'debit','POS collection'));
       lines.push(makeLine('4000',0,split.taxable,'Taxable sales'));
       if(split.tax>0) lines.push(makeLine('2100',0,split.tax,'Output GST'));
@@ -124,11 +126,21 @@
       pushEntry(out,warnings,{id:`sale-${row.id}`,entryNo:String(v.invoiceNo??row.id),date,reference:String(v.invoiceNo??row.id),description:`POS sale · ${String(v.channel??'store').toUpperCase()} · ${String(v.customerName??'Walk-in customer')}`,source:'POS sale',lines,createdAt:v.createdAt,manual:false});
     }
 
-    // CUSTOMER RECEIPTS against credit invoices.
+    // CUSTOMER RECEIPTS against Credit or COD invoices.
     for(const row of data.receipts){
       const v=row.data; const amount=num(v.amount); if(amount<=0) continue;
       const sale=saleById.get(String(v.saleId??''));
-      if(sale && String(sale.paymentMode??'').toLowerCase()!=='credit') continue;
+      if(sale && !isReceivable(sale.paymentMode)) continue;
+      if(String(sale?.paymentMode??'').trim().toLowerCase()==='cod' && (
+        sale?.status!=='completed' || !sale.customerId || v.customerId!==sale.customerId ||
+        (v.invoiceNo && v.invoiceNo!==sale.invoiceNo) ||
+        !['Cash','UPI','Card','Bank transfer','Cheque'].includes(v.paymentMode)
+      )){
+        warnings.push('COD receipt '+row.id+' requires customer, invoice or tender reconciliation.');
+        continue;
+      }
+      const id=String(v.saleId??'');
+      receiptBySale.set(id,round((receiptBySale.get(id)??0)+amount));
       const mode=String(v.paymentMode??'Bank transfer');
       const lines=[bankLine(mode,amount,'debit','Customer receipt'),makeLine('1100',0,amount,'Settle accounts receivable')];
       const date=dateValue(v.receiptDate,v.createdAt?dateValue(v.createdAt):today());
@@ -142,9 +154,10 @@
       const sale=saleById.get(saleId)??{};
       const total=num(sale.total);
       const mode=String(sale.paymentMode??'Credit').toLowerCase();
-      const initialAr=mode==='credit'?total:0;
-      const receiptTotal=mode==='credit'?(receiptBySale.get(saleId)??0):0;
+      const initialAr=isReceivable(mode)?total:0;
+      const receiptTotal=isReceivable(mode)?(receiptBySale.get(saleId)??0):0;
       const salePaid=num(sale.paidAmount);
+      // COD paidAmount mirrors receipts. Never book missing evidence as a second payment.
       const extraPaid=mode==='credit'?Math.max(0,round(salePaid-receiptTotal)):0;
       let arRemaining=Math.max(0,round(initialAr-receiptTotal-extraPaid));
       notes.sort((a,b)=>dateValue(a.data.returnDate).localeCompare(dateValue(b.data.returnDate)));
@@ -294,7 +307,7 @@
       const status=String(v.paymentStatus??'').toLowerCase();
       if(status && ((status==='paid'&&balance>0.02)||(status==='unpaid'&&paid>0.02)||(status==='partial'&&(paid<=0.02||balance<=0.02)))) issues.push({id:`payment-status-${row.id}`,severity:'warning',reference,customer,mode:mode||'—',detail:`Payment status is “${status}” but paid/balance amounts indicate a different state.`,amount:balance});
       if(receiptTotal>paid+0.02) issues.push({id:`payment-receipts-exceed-${row.id}`,severity:'error',reference,customer,mode:mode||'—',detail:`Linked customer receipts (${money(receiptTotal)}) exceed the sale's recorded paid amount (${money(paid)}).`,amount:receiptTotal-paid});
-      if(normalized==='credit' && Math.abs(receiptTotal-paid)>0.02 && (receiptTotal>0||paid>0)) issues.push({id:`payment-receipt-total-${row.id}`,severity:'warning',reference,customer,mode,detail:`Linked receipts total ${money(receiptTotal)} while the sale records ${money(paid)} paid. Check legacy opening payments or missing receipts.`,amount:Math.abs(receiptTotal-paid)});
+      if(isReceivable(normalized) && Math.abs(receiptTotal-paid)>0.009 && (receiptTotal>0||paid>0)) issues.push({id:`payment-receipt-total-${row.id}`,severity:'warning',reference,customer,mode,detail:`Linked receipts total ${money(receiptTotal)} while the sale records ${money(paid)} paid. Check legacy opening payments or missing receipts.`,amount:Math.abs(receiptTotal-paid)});
       if(creditNotes>total+0.02) issues.push({id:`payment-credit-note-${row.id}`,severity:'error',reference,customer,mode:mode||'—',detail:'Recorded credit-note amount exceeds the original invoice total.',amount:creditNotes-total});
       if(!mode) issues.push({id:`payment-mode-${row.id}`,severity:'warning',reference,customer,mode:'—',detail:'Completed sale has no payment mode recorded.',amount:total});
     }
