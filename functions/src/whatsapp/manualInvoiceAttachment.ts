@@ -5,6 +5,7 @@ import {enqueueOriginalInvoice} from './invoiceOutboxRuntime.js';
 import {INVOICE_TEMPLATE_NAME} from './manualTemplateMedia.js';
 import {createHash} from 'node:crypto';
 import {chatInvoicePermissionStatus,recordChatInvoicePermission} from './chatInvoicePermission.js';
+import {historyDate} from './customerOrderHistory.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const reasonMessages:Record<string,string>={
@@ -40,10 +41,20 @@ export async function manualInvoiceAttachment(input:any,phoneNumberId:string,sta
  const gate=(await db.doc('whatsappInvoiceConfig/delivery').get()).data();
  if(gate?.enabled!==true||gate.phoneNumberId!==phoneNumberId||gate.templateName!==INVOICE_TEMPLATE_NAME||gate.templateId!==input.templateId||gate.templateLanguage!==input.language)throw new HttpsError('failed-precondition','The approved invoice delivery configuration is not active.');
  if(input.action==='listInvoiceAttachments'){
-  const cutoff=Date.now()-86400000;
-  const sales=await db.collection('sales').where('customerId','==',customerId).limit(200).get();
-  const recent=sales.docs.filter(d=>{const s=d.data();return s.status==='completed'&&['store','exhibition'].includes(s.channel)&&s.paymentStatus==='paid'&&s.invoiceIssuedAt instanceof Timestamp&&s.invoiceIssuedAt.toMillis()>=cutoff&&s.invoiceIssuedAt.toMillis()>=gate.enabledAt.toMillis();}).sort((a,b)=>b.data().invoiceIssuedAt.toMillis()-a.data().invoiceIssuedAt.toMillis()).slice(0,30);
-  const invoices=await Promise.all(recent.map(async d=>{const s=d.data(),job=(await db.doc('whatsappInvoiceOutbox/'+d.id).get()).data();return {id:d.id,invoiceNo:String(s.invoiceNo??''),issuedAt:s.invoiceIssuedAt.toDate().toISOString(),state:job?String(job.state??'recorded'):'available',requiresReview:!job};}));
+  // Listing and transport eligibility are deliberately independent. Show all
+  // numbered bills for this verified customer, without broadening send gates.
+  const now=Date.now(),cutoff=now-86400000;
+  const sales=await db.collection('sales').where('customerId','==',customerId).get();
+  const numbered=sales.docs.filter(d=>typeof d.data().invoiceNo==='string'&&d.data().invoiceNo.trim());
+  const invoices=await Promise.all(numbered.map(async d=>{
+   const s=d.data();
+   const recent=s.status==='completed'&&['store','exhibition'].includes(s.channel)&&s.paymentStatus==='paid'&&s.invoiceIssuedAt instanceof Timestamp&&s.invoiceIssuedAt.toMillis()>=cutoff&&s.invoiceIssuedAt.toMillis()<=now&&s.invoiceIssuedAt.toMillis()>=gate.enabledAt.toMillis();
+   // Only potentially sendable originals require a second read. Historical
+   // rows remain visible without unnecessary outbox reads or send eligibility.
+   const job=recent?(await db.doc('whatsappInvoiceOutbox/'+d.id).get()).data():undefined;
+   return {id:d.id,invoiceNo:s.invoiceNo,issuedAt:historyDate(s.invoiceIssuedAt)||historyDate(s.createdAt)||historyDate(s.invoiceDate)||historyDate(s.date),channel:String(s.channel??s.transactionChannel??''),status:String(s.status??''),paymentStatus:String(s.paymentStatus??''),state:recent?(job?String(job.state??'recorded'):'available'):'history-only',requiresReview:recent&&!job};
+  }));
+  invoices.sort((a,b)=>b.issuedAt.localeCompare(a.issuedAt)||a.id.localeCompare(b.id));
   return {invoices};
  }
  if(!['queueInvoiceAttachment','previewInvoiceAttachment','recordInvoiceChatPermission'].includes(input.action)||!id(input.saleId))throw new HttpsError('invalid-argument','Choose a valid invoice.');

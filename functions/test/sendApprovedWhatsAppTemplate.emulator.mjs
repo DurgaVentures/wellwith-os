@@ -230,3 +230,34 @@ test('owner and manager can record real agreement in an unassigned verified conv
   assert.equal((await db.doc('whatsappInvoiceOutbox/'+saleId).get()).exists,false);
  }
 });
+
+
+test('invoice picker lists historical and other-channel bills without extending transport eligibility',async()=>{
+ const {createHash}=await import('node:crypto');
+ const {Timestamp}=await import('firebase-admin/firestore');
+ const {fixture}=await import('./whatsappInvoicePrint.fixture.mjs');
+ const phone='999000111',n='9000023333',waId='91'+n,account='123456789',templateId='98765',conversationId=createHash('sha256').update(phone+':'+waId).digest('hex'),customerId='invoice-history-fixture';
+ const now=Date.now(),issued=Timestamp.fromMillis(now-1000),old=Timestamp.fromMillis(now-2*86400000),enabledAt=Timestamp.fromMillis(now-60000);
+ await Promise.all([
+  db.doc('customers/'+customerId).set({name:'Synthetic history',status:'active',mobile:n,mobileNormalized:n}),
+  db.doc('whatsappConversations/'+conversationId).set({phoneNumberId:phone,waId}),
+  db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt}),
+  db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt,templateId,templateName:'wellwith_invoice_document',templateLanguage:'en',templateBody:'Your WELLWITH invoice {{1}} is attached.'})
+ ]);
+ const refs=[...Array.from({length:205},(_,i)=>({id:'history-old-'+i,date:old,channel:'store',paymentStatus:'paid'})),{id:'history-current',date:issued,channel:'exhibition',paymentStatus:'paid'},{id:'history-unpaid',date:issued,channel:'store',paymentStatus:'unpaid'},{id:'history-online',date:issued,channel:'online',paymentStatus:'paid'},{id:'history-b2b',date:issued,channel:'b2b',paymentStatus:'paid'}];
+ await Promise.all(refs.map(x=>db.doc('sales/'+x.id).set({...fixture('store'),customerId,customerMobile:n,invoiceNo:x.id,channel:x.channel,invoiceIssuedAt:x.date,createdAt:x.date,status:'completed',paymentStatus:x.paymentStatus})));
+ await db.doc('sales/history-foreign').set({customerId:'other-customer',invoiceNo:'PRIVATE',createdAt:issued});
+ const input={to:waId,conversationId,templateId,name:'wellwith_invoice_document',language:'en'};
+ const before=(await db.collection('whatsappInvoiceOutbox').get()).size;
+ const list=(await run({...input,action:'listInvoiceAttachments'})).invoices;
+ assert.equal(list.length,209);assert.equal(list.some(x=>x.id==='history-foreign'),false);
+ assert.equal(list.filter(x=>x.state==='available').length,1);
+ assert.equal(list.find(x=>x.id==='history-current').state,'available');
+ assert.ok(list.slice(4).every(x=>x.state==='history-only'));
+ for(const saleId of ['history-old-0','history-unpaid','history-online','history-b2b']){
+  const preview=await run({...input,action:'previewInvoiceAttachment',saleId});
+  assert.equal(preview.eligible,false);
+  await assert.rejects(run({...input,action:'queueInvoiceAttachment',saleId}),{code:'failed-precondition'});
+ }
+ assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,before);
+});

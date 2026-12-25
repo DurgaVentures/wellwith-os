@@ -50,7 +50,7 @@ jobs:
       - name: Test isolated Sales Desk identity, quote, retry and recovery
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/salesdesk.json"
-          firebase emulators:exec --config "$RUNNER_TEMP/salesdesk.json" --project demo-wa-salesdesk --only firestore "cd functions && node --test --test-concurrency=1 test/assistedOrderDraft.emulator.mjs test/assistedOrderQuote.emulator.mjs test/salesDeskCallable.emulator.mjs test/salesDeskIdentity.emulator.mjs"
+          firebase emulators:exec --config "$RUNNER_TEMP/salesdesk.json" --project demo-wa-salesdesk --only firestore "cd functions && node --test --test-concurrency=1 test/assistedOrderDraft.emulator.mjs test/assistedOrderQuote.emulator.mjs test/salesDeskCallable.emulator.mjs test/salesDeskIdentity.emulator.mjs test/customerContextIdentity.emulator.mjs test/customerContextCallable.emulator.mjs"
 
       - name: Test registered Sales Desk over authenticated Functions transport
         run: firebase emulators:exec --config firebase.json --project demo-wa-salesdesk-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-salesdesk-transport node functions/test/salesDesk.transport.mjs"

@@ -9,6 +9,7 @@ import { lookupInboxCustomer } from './customerContextIdentity.js';
 import { INVOICE_TEMPLATE_NAME, mediaHeaderFormat, bodySlots, readManualMedia, templateBodyParameters, uploadManualTemplateMedia } from './manualTemplateMedia.js';
 import { manualInvoiceAttachment } from './manualInvoiceAttachment.js';
 import { assignInvoicePermissionScope } from './chatInvoicePermission.js';
+import { buildCustomerOrderHistory } from './customerOrderHistory.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -90,9 +91,15 @@ export const manageWhatsAppInbox = onCall(
       const customer = identity.customer;
       const matchedCustomer = customer.data()!;
       const customerId = customer.id;
-      const [ordersSnap, salesSnap] = await Promise.all([
-        db.collection('customerStoreOrders').where('customerId', '==', customerId).limit(10).get(),
-        db.collection('sales').where('customerId', '==', customerId).limit(100).get()
+      // Expanded history is only available for the verified, persisted conversation.
+      // Keep the old response for legacy callers without a conversation ID.
+      const bound = typeof request.data?.conversationId === 'string';
+      const ordersQuery = db.collection('customerStoreOrders').where('customerId', '==', customerId);
+      const salesQuery = db.collection('sales').where('customerId', '==', customerId);
+      const [ordersSnap, salesSnap, reordersSnap] = await Promise.all([
+        (bound ? ordersQuery : ordersQuery.limit(10)).get(),
+        (bound ? salesQuery : salesQuery.limit(100)).get(),
+        bound ? db.collection('customerReorderOrders').where('customerId', '==', customerId).get() : Promise.resolve(null)
       ]);
       const orders = ordersSnap.docs.map(doc => {
         const data = doc.data();
@@ -101,8 +108,9 @@ export const manageWhatsAppInbox = onCall(
           createdAt: iso(data.createdAt) };
       }).sort((a,b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 8);
       const sales = salesSnap.docs.map(doc => doc.data()).filter(data => String(data.status ?? '').toLowerCase() === 'completed');
+      const history = bound ? buildCustomerOrderHistory(ordersSnap.docs, salesSnap.docs, reordersSnap?.docs ?? []) : undefined;
       return { identityStatus: identity.status, customer: { id: customerId, name: String(matchedCustomer.name ?? ''), mobile: String(matchedCustomer.mobile ?? rawPhone) },
-        orders, ledger: {
+        orders, ...(history ? {history} : {}), ledger: {
           outstanding: sales.reduce((sum, sale) => sum + Math.max(0, Number(sale.balanceDue ?? 0)), 0),
           customerCredit: sales.reduce((sum, sale) => sum + Math.max(0, Number(sale.customerCreditBalance ?? 0)), 0)
         } };
