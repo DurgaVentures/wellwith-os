@@ -141,6 +141,9 @@ jobs:
       - name: Test registered warehouse transfer exact-payload recovery
         run: firebase emulators:exec --config firebase.json --project demo-warehouse-retry-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-warehouse-retry-transport node functions/test/manageInventoryTransactions.emulator.mjs"
 
+      - name: Test registered single CRM reassignment in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-crm-single-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-single-transport node functions/test/crmSingleReassignment.transport.mjs"
+
       - name: Test registered default CRM assignment in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-crm-default-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-default-transport node functions/test/crmDefaultAssignment.transport.mjs"
 
