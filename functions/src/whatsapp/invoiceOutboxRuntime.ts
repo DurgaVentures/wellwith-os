@@ -57,11 +57,12 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
    sale.invoiceIssuedAt.toMillis()<gate.enabledAt.toMillis()||now.toMillis()-sale.invoiceIssuedAt.toMillis()>day?'outside-delivery-window':
    !saleSnap.updateTime?'sale-version':'';
   if(reviewReason)return no(manualReview||inspectOnly?reviewReason:'sale-review');
-  // Automatic delivery still requires an untouched fully fulfilled original. A
-  // staff-selected, paid, completed original may include subsequent operational
-  // updates or pending fulfilment, but must be reviewed at its exact current
-  // version, retain its issued tax snapshot, and pass all other gates below.
-  if(!manualReview&&sale.stockFulfilmentStatus==='shortage_pending')return no(inspectOnly?'stock-pending':'sale-review');
+  // Store/Exhibition may intentionally bill paid goods even when stock is
+  // pending. An invoice describes the issued sale, not a fulfilment or dispatch
+  // confirmation. Permit those current original POS invoices only; settlement,
+  // identity, exact tax/seller snapshot, consent, STOP, version and original
+  // reservation still apply. Other channels retain their previous stock gate.
+  if(!manualReview&&sale.stockFulfilmentStatus==='shortage_pending'&&!['store','exhibition'].includes(sale.channel))return no(inspectOnly?'stock-pending':'sale-review');
   if(!manualReview&&!saleSnap.createTime?.isEqual(saleSnap.updateTime!))return no(inspectOnly?'sale-updated':'sale-review');
   // Seller as at issue must be knowable: refuse if current config changed after the issue.
   if(!settings.updateTime||settings.updateTime.toMillis()>sale.invoiceIssuedAt.toMillis()||!numbered(sale,seller))return no('issue-review');
