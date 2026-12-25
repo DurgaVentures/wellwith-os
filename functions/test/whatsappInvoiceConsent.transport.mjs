@@ -40,5 +40,18 @@ try{
  assert.equal(ok(await call('permissionStatus',{customerId},t)).state,'opted_out');
  assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,0);assert.equal((await db.collection('whatsappInvoicePermissions').get()).size,1);
  assert.equal((await db.collection('whatsappInvoicePermissionReceipts').get()).size,1);
- console.log('PASS authenticated invoice consent transport: owner config scope, current own-bill explicit yes, exact replay, STOP, disabled delivery creates no outbox');
+ const singleCustomer='single-transport-fixture',singleSale='single-transport-sale',mobile='9000011235',issued=Timestamp.now();
+ await db.doc('customers/'+singleCustomer).set({status:'active',name:'Single invoice fixture',mobile,mobileNormalized:mobile});
+ await db.doc('sales/'+singleSale).set({createdBy:uid,status:'completed',channel:'store',invoiceNo:'INV-ONCE',invoiceIssuedAt:issued,createdAt:issued,customerId:singleCustomer,customerMobile:mobile,paymentStatus:'paid',paidAmount:100,total:100,balanceDue:0});
+ const oneReq={saleId:singleSale,requestId:randomUUID(),priorRevision:0,attested:true};
+ deny(await call('recordInPersonInvoiceOnce',oneReq),'UNAUTHENTICATED');
+ deny(await call('recordInPersonInvoiceOnce',oneReq,o),'FAILED_PRECONDITION');
+ deny(await call('recordInPersonInvoiceOnce',{...oneReq,attested:false},t),'FAILED_PRECONDITION');
+ assert.equal(ok(await call('recordInPersonInvoiceOnce',oneReq,t)).recorded,true);
+ assert.equal(ok(await call('recordInPersonInvoiceOnce',oneReq,t)).replayed,true);
+ assert.equal(ok(await call('permissionStatus',{customerId:singleCustomer},t)).state,'unrecorded');
+ assert.equal((await db.doc('whatsappInvoiceSalePermissions/'+singleSale).get()).data().scope,'invoice-single');
+ assert.equal((await db.doc('whatsappInvoicePermissions/'+singleCustomer).get()).exists,false);
+ assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,0);
+ console.log('PASS authenticated invoice consent transport: owner config scope, current own-bill explicit yes, exact replay, STOP, disabled delivery creates no outbox; single-invoice permission does not grant future bills');
 }finally{await db.terminate();}
