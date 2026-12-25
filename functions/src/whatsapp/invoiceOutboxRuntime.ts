@@ -33,7 +33,7 @@ const no=(reason:string)=>({queued:false,reason} as const);
  * requests, sender, payment action, historical scan, or production writes in tests.
  * Called only by verified sale-created event or staff evidence for that exact sale.
  */
-export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Timestamp.now()){
+export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Timestamp.now(),expected?:{waId:string;customerId:string;templateId:string;templateName:string;templateLanguage:string}){
  if(!id(saleId))return no('sale');
  return db.runTransaction(async tx=>{
   const [delivery,line,saleSnap,settings,existing]=await Promise.all([
@@ -46,6 +46,7 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
    !id(gate.templateId)||typeof gate.templateName!=='string'||!/^[a-z0-9_]{1,150}$/.test(gate.templateName)||
    typeof gate.templateLanguage!=='string'||!/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(gate.templateLanguage)||
    typeof gate.templateBody!=='string'||!/^[^{}]+\{\{1\}\}[^{}]+$/.test(gate.templateBody))return no('delivery-disabled');
+  if(expected&&(!['store','exhibition'].includes(sale?.channel)||sale?.customerId!==expected.customerId||gate.templateId!==expected.templateId||gate.templateName!==expected.templateName||gate.templateLanguage!==expected.templateLanguage||gate.phoneNumberId!==account?.phoneNumberId))return no('recipient-or-template');
   if(existing.exists)return {queued:false,reason:'already-recorded'} as const;
   if(!sale||!seller||sale.status!=='completed'||sale.stockFulfilmentStatus==='shortage_pending'||sale.lastEditHistoryId||sale.cancelledAt||
    !saleSnap.createTime?.isEqual(saleSnap.updateTime!)||!(sale.invoiceIssuedAt instanceof Timestamp)||!(sale.createdAt instanceof Timestamp)||
@@ -58,6 +59,7 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
   if(same.size!==1||same.docs[0].id!==saleId)return no('duplicate-invoice-number');
   const permission=await permissionForInvoiceSale(db,tx,saleId,now);
   if(!permission.eligible)return no(permission.reason);
+  if(expected&&(permission.waId!==expected.waId||permission.customerId!==expected.customerId))return no('recipient-or-template');
   // Freeze only seller fields needed for PDF reconstruction, never a live settings pointer.
   const sellerSnapshot=Object.fromEntries(['legalName','gstin','address','phone','stateCode','invoiceFooter'].map(k=>[k,seller[k]??'']));
   let modelDigest:string;

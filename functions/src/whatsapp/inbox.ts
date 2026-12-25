@@ -6,6 +6,8 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import { WHATSAPP_BUSINESS_ACCOUNT_ID } from './templateSync.js';
 import { lookupInboxCustomer } from './customerContextIdentity.js';
+import { INVOICE_TEMPLATE_NAME, mediaHeaderFormat, bodySlots, readManualMedia, templateBodyParameters, uploadManualTemplateMedia } from './manualTemplateMedia.js';
+import { manualInvoiceAttachment } from './manualInvoiceAttachment.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -297,6 +299,8 @@ export const manageWhatsAppTemplates = onCall(
         id: String(item.id ?? ''), name: String(item.name ?? ''), status: String(item.status ?? 'UNKNOWN'),
         category: String(item.category ?? ''), language: String(item.language ?? 'en'),
         body: String(item.components?.find((part: any) => part.type === 'BODY')?.text ?? ''),
+        headerFormat: mediaHeaderFormat(item.components),
+        bodyVariableCount: bodySlots(String(item.components?.find((part: any) => part.type === 'BODY')?.text ?? '')),
         rejectedReason: String(item.rejected_reason ?? '')
       })) };
     }
@@ -342,7 +346,7 @@ export const manageWhatsAppTemplates = onCall(
 );
 // Fetch the approved template definition from the configured WABA, not from
 // an untrusted browser or from a different WhatsApp Business Account.
-async function readApprovedTemplateSnapshot(name: string, language: string, token: string) {
+async function readApprovedTemplateSnapshot(name: string, language: string, token: string, input:any) {
   const lookup = new URL('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '/message_templates');
   lookup.searchParams.set('name', name);
   lookup.searchParams.set('fields', 'id,name,status,language,components');
@@ -364,24 +368,26 @@ async function readApprovedTemplateSnapshot(name: string, language: string, toke
     const value = components.find((part:any) => part?.type === kind)?.text;
     return typeof value === 'string' ? value.slice(0,4096) : '';
   };
-  const headerFormat = components.find((part:any) => part?.type === 'HEADER')?.format;
-  if (headerFormat && headerFormat !== 'TEXT') {
-    throw new HttpsError('failed-precondition', 'This template requires a media header. No message was sent.');
+  const headerFormat = mediaHeaderFormat(components);
+  if (headerFormat && !['TEXT','IMAGE','VIDEO','DOCUMENT'].includes(headerFormat)) {
+    throw new HttpsError('failed-precondition', 'This template header format is not supported. No message was sent.');
   }
   const header = componentText('HEADER'), body = componentText('BODY'), footer = componentText('FOOTER');
   const buttons = components.find((part:any) => part?.type === 'BUTTONS')?.buttons;
   const buttonLabels = Array.isArray(buttons) ? buttons.map((button:any) => typeof button?.text === 'string' ? button.text.slice(0,120) : '').filter(Boolean).slice(0,20) : [];
-  // This endpoint has no variable parameter contract yet. Do not guess or
-  // store unresolved tokens as if they were the actual personalized message.
-  if ([header,body,footer,...buttonLabels].some(text => /\{\{[^{}]+\}\}/.test(text))) {
-    throw new HttpsError('failed-precondition', 'This template requires variable values. Autofill is not enabled for this template yet. No message was sent.');
+  if ([header,footer,...buttonLabels].some(text => /\{\{[^{}]+\}\}/.test(text)) ||
+      (Array.isArray(buttons)&&buttons.some((button:any)=>/\{\{[^{}]+\}\}/.test(String(button?.url??''))||['COPY_CODE','OTP'].includes(button?.type)))) {
+    throw new HttpsError('failed-precondition', 'This template requires unsupported header or button variables. No message was sent.');
   }
-  return { templateId: String(template.id), header, body, footer, buttonLabels,
-    text: [header,body,footer].filter(Boolean).join('\n') };
+  const rendered=templateBodyParameters(body,input.bodyValues);
+  const media=readManualMedia(headerFormat,input.attachment);
+  return { templateId: String(template.id), header, body:rendered.body, footer, buttonLabels, media, bodyParameters:rendered.parameters,
+    text: [header,rendered.body,footer].filter(Boolean).join('\n') };
+
 }
 
 export const sendApprovedWhatsAppTemplate = onCall(
-  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID], memory: '512MiB', timeoutSeconds: 90 },
   async request => {
     await requireWhatsAppStaff(request);
     const rawTo = clean(request.data?.to, 'a recipient mobile number', 40);
@@ -394,19 +400,28 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const token = ACCESS_TOKEN.value();
     const phoneNumberId = PHONE_NUMBER_ID.value();
     if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
-    const snapshot = await readApprovedTemplateSnapshot(name, language, token);
+    if (request.data?.action === 'listInvoiceAttachments' || request.data?.action === 'queueInvoiceAttachment') {
+      if (name !== INVOICE_TEMPLATE_NAME) throw new HttpsError('invalid-argument','Choose the invoice template.');
+      return manualInvoiceAttachment(request.data,phoneNumberId);
+    }
+    const deliveryGate = (await getFirestore().doc('whatsappInvoiceConfig/delivery').get()).data();
+    if (name === INVOICE_TEMPLATE_NAME || name === deliveryGate?.templateName) throw new HttpsError('failed-precondition','Select the customer’s verified invoice instead of uploading a separate file.');
+    const snapshot = await readApprovedTemplateSnapshot(name, language, token, request.data);
+    const components:any[]=[];
+    if(snapshot.media)components.push({type:'header',parameters:[await uploadManualTemplateMedia(phoneNumberId,token,snapshot.media)]});
+    if(snapshot.bodyParameters.length)components.push({type:'body',parameters:snapshot.bodyParameters});
     let response: Response;
     try {
       response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: language } } })
+        body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: { name, language: { code: language }, ...(components.length?{components}:{}) } })
       });
     } catch {
       // A connection failure is not proof Meta did not accept the message.
       throw new HttpsError('unavailable', 'WhatsApp template submission could not be confirmed. Check the conversation before retrying.');
     }
     const result = await response.json().catch(() => ({})) as any;
-    if (!response.ok) throw new HttpsError('failed-precondition', String(result?.error?.message ?? 'Approved template could not be sent.'));
+    if (!response.ok) throw new HttpsError(response.status>=500?'unavailable':'failed-precondition', response.status>=500?'WhatsApp submission could not be confirmed. Check the conversation before retrying.':String(result?.error?.message ?? 'Approved template could not be sent.'));
     const wamid = String(result?.messages?.[0]?.id ?? '');
     if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
     const db = getFirestore();
@@ -419,7 +434,7 @@ export const sendApprovedWhatsAppTemplate = onCall(
       const conversation = await tx.get(conversationRef);
       tx.create(conversationRef.collection('messages').doc(messageId), {
         wamid, direction: 'outbound', type: 'template', content: { type: 'template', name, language, ...(snapshot.text ? { text: snapshot.text } : {}),
-          templateSnapshot: { templateId: snapshot.templateId, header: snapshot.header, body: snapshot.body, footer: snapshot.footer, buttonLabels: snapshot.buttonLabels } },
+          templateSnapshot: { templateId: snapshot.templateId, header: snapshot.header, body: snapshot.body, footer: snapshot.footer, buttonLabels: snapshot.buttonLabels }, ...(snapshot.media?{documentName:snapshot.media.name,attachmentType:snapshot.media.type}:{}) },
         status: 'sent', phoneNumberId, waId: to, messageAt: now, createdAt: FieldValue.serverTimestamp()
       });
       tx.set(conversationRef, { phoneNumberId, waId: to, unreadCount: conversation.data()?.unreadCount ?? 0,
