@@ -41,9 +41,14 @@ test('POS one-invoice consent queues exactly today’s bill and never grants fut
    customerId:singleCustomer,customerMobile:mobile,createdBy:'cashier',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp()});
   return ref.get();
  }
+ const {inspectPosInvoiceDelivery}=await import('../lib/whatsapp/invoiceOutboxRuntime.js');
+ await db.doc('users/diagnostic-owner').set({role:'owner',status:'active'});
  const first=await bill('single-first',101);
  await captureEligibleInvoice.run({params:{saleId:'single-first'},data:first});
  assert.equal((await outbox.doc('single-first').get()).exists,false);
+ const diagnostic={invoiceNo:'INV-2026-27/000101'};
+ await assert.rejects(inspectPosInvoiceDelivery(db,'cashier',diagnostic),/access denied/);
+ assert.deepEqual(await inspectPosInvoiceDelivery(db,'diagnostic-owner',diagnostic),{state:'not_queued',reason:'permission'});
  const req={saleId:'single-first',requestId:randomUUID(),priorRevision:0,attested:true};
  await assert.rejects(recordInPersonInvoicePermission(db,'other-cashier',req,Timestamp.now(),true),/your current/);
  await assert.rejects(recordInPersonInvoicePermission(db,'cashier',{...req,attested:false},Timestamp.now(),true),/explicit/);
@@ -53,9 +58,12 @@ test('POS one-invoice consent queues exactly today’s bill and never grants fut
  const p=(await db.doc('whatsappInvoiceSalePermissions/single-first').get()).data();
  assert.equal(p.scope,'invoice-single');assert.equal(p.saleId,'single-first');
  const receipt=await db.doc('whatsappInvoicePermissionReceipts/'+p.evidenceId).get();
+ assert.deepEqual(await inspectPosInvoiceDelivery(db,'diagnostic-owner',diagnostic),{state:'not_queued',reason:'eligible-not-queued'});
+ assert.equal((await outbox.doc('single-first').get()).exists,false);
  await captureInvoiceAfterPermission.run({params:{receiptId:receipt.id},data:receipt});
  await captureInvoiceAfterPermission.run({params:{receiptId:receipt.id},data:receipt});
  assert.equal((await outbox.doc('single-first').get()).data().state,'ready_for_delivery');
+ assert.deepEqual(await inspectPosInvoiceDelivery(db,'diagnostic-owner',diagnostic),{state:'ready_for_delivery',reason:null});
  const second=await bill('single-second',102,'exhibition');
  await captureEligibleInvoice.run({params:{saleId:'single-second'},data:second});
  assert.equal((await outbox.doc('single-second').get()).exists,false);

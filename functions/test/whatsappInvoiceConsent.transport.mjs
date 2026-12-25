@@ -15,6 +15,9 @@ function deny(r,code){assert.equal(r.ok,false,JSON.stringify(r.body));assert.equ
 try{
  const [t,m,o]=await Promise.all([token(uid,'cashier'),token(owner,'owner'),token(other,'cashier')]);
  assert.equal(ok(await call('configuration',null,m)).enabled,false);
+ deny(await call('invoiceDeliveryStatus',{invoiceNo:'INV-DEMO'}),'UNAUTHENTICATED');
+ deny(await call('invoiceDeliveryStatus',{invoiceNo:'INV-DEMO'},t),'PERMISSION_DENIED');
+ assert.deepEqual(ok(await call('invoiceDeliveryStatus',{invoiceNo:'INV-DEMO'},m)),{state:'not_available',reason:'invoice-not-found'});
  deny(await call('configuration',null,t),'PERMISSION_DENIED');
  deny(await call('listInvoiceTemplates',null,t),'PERMISSION_DENIED');
  deny(await call('invoiceTemplateStatus',null,t),'PERMISSION_DENIED');
@@ -28,6 +31,7 @@ try{
  await db.doc('customers/'+customerId).set({status:'active',name:'Fixture',mobile:n,mobileNormalized:n});
  await db.doc('sales/'+saleId).set({createdBy:uid,status:'completed',channel:'store',invoiceNo:'INV-DEMO',createdAt:Timestamp.now(),customerId,customerMobile:n});
  assert.equal(ok(await call('permissionStatus',{customerId},t)).available,false);
+ assert.deepEqual(ok(await call('invoiceDeliveryStatus',{invoiceNo:'INV-DEMO'},m)),{state:'not_queued',reason:'delivery-disabled'});
  // Only intake is enabled in synthetic emulator. Never configure delivery,
  // never access Meta or any real credentials.
  await db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,enabledAt:Timestamp.fromMillis(Date.now()-20000),phoneNumberId:phone,accountId:'123456790'});
