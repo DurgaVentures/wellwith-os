@@ -116,7 +116,9 @@ self.addEventListener('fetch', event => {
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
       try {
-        const response = await fetch(request);
+        // A navigation must revalidate the HTML shell instead of reusing a stale
+        // browser HTTP-cache entry. Keep Cache Storage only for offline fallback.
+        const response = await fetch(request, { cache: 'no-store' });
         if (response.ok) {
           const cache = await caches.open(CACHE_NAME);
           await cache.put(APP_SHELL, response.clone());
