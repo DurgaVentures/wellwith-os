@@ -77,6 +77,7 @@
   }
   function closeConversation() {
     clearNotice();
+    templateManagerOpen=false;resetTemplateDraft();
     conversationGeneration++;
     unsubscribeThread?.(); unsubscribeThread = null;
     closeSalesDesk(); contextOpen=false; contextRequest++; contextLoading=false; contextError=''; noteDraft='';
@@ -122,8 +123,55 @@
   }
   let selectedTags = $state<string[]>([]);
   let customerContext = $state<CustomerContext | null>(null);
-  type WaTemplate = { id:string; name:string; status:string; category:string; language:string; body:string; rejectedReason:string };
+  type WaTemplate = { id:string; name:string; status:string; category:string; language:string; body:string; rejectedReason:string; headerFormat?:string; bodyVariableCount?:number };
   let templateManagerOpen = $state(false);
+  let selectedTemplate = $state<WaTemplate|null>(null);
+  let templateFile = $state<File|null>(null);
+  let templateValues = $state<string[]>([]);
+  let attachmentInvoices = $state<{id:string;invoiceNo:string;issuedAt:string;state:string}[]>([]);
+  let attachmentInvoiceId = $state('');
+  let attachmentLoading = $state(false);
+  let templateDraftRevision=0;
+  const invoiceTemplate = 'wellwith_invoice_document';
+  const acceptedMedia:Record<string,{accept:string;label:string;max:number}>={
+    IMAGE:{accept:'image/jpeg,image/png',label:'Photo · JPG/PNG · up to 5 MB',max:5*1024*1024},
+    VIDEO:{accept:'video/mp4,video/3gpp',label:'Video · MP4/3GP · up to 16 MB',max:16*1024*1024},
+    DOCUMENT:{accept:'application/pdf',label:'PDF document · up to 10 MB',max:10*1024*1024}
+  };
+  function resetTemplateDraft(){
+    templateDraftRevision++;selectedTemplate=null;templateFile=null;templateValues=[];attachmentInvoices=[];attachmentInvoiceId='';attachmentLoading=false;
+  }
+  function closeTemplatePicker(){if(sending)return;templateManagerOpen=false;resetTemplateDraft();}
+  async function prepareTemplate(item:WaTemplate){
+    if(sending||!selected||!functions||!online||templateError||templateSendUncertain)return;
+    if(!item.headerFormat && !item.bodyVariableCount && item.name!==invoiceTemplate){await useWhatsAppTemplate(item);return;}
+    resetTemplateDraft();templateSendError='';selectedTemplate=item;
+    if(item.name===invoiceTemplate){
+      attachmentLoading=true;
+      const revision=templateDraftRevision,conversation=selected;
+      try{
+        const result=await httpsCallable(functions,'sendApprovedWhatsAppTemplate')({action:'listInvoiceAttachments',to:conversation.waId,conversationId:conversation.id,name:item.name,language:item.language,templateId:item.id});
+        if(revision===templateDraftRevision&&selected?.id===conversation.id)attachmentInvoices=(result.data as {invoices?:typeof attachmentInvoices}).invoices??[];
+      }catch(e){if(revision===templateDraftRevision)templateSendError=readableError(e,'Unable to load invoices.');}
+      finally{if(revision===templateDraftRevision)attachmentLoading=false;}
+    }else if((item.bodyVariableCount??0)>=0){
+      templateValues=Array.from({length:item.bodyVariableCount??0},()=> '');
+    }
+  }
+  function selectTemplateFile(event:Event){
+    const input=event.currentTarget as HTMLInputElement, file=input.files?.[0],rule=acceptedMedia[selectedTemplate?.headerFormat??''];
+    templateFile=null;templateSendError='';
+    if(!file)return;
+    if(!rule||file.size<=0||file.size>rule.max||!rule.accept.split(',').includes(file.type)){templateSendError='Select a supported file of the required type and size.';input.value='';return;}
+    templateFile=file;
+  }
+  async function readTemplateFile(file:File){
+    const encoded=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Unable to read the selected file.'));reader.onload=()=>resolve(String(reader.result).split(',')[1]??'');reader.readAsDataURL(file);});
+    return {name:file.name,mimeType:file.type,base64:encoded};
+  }
+  const templateReady=$derived(!!selectedTemplate&&(selectedTemplate.name===invoiceTemplate
+    ? !!attachmentInvoiceId&&!attachmentLoading
+    : (selectedTemplate.bodyVariableCount??0)>=0&&templateValues.every(v=>v.trim())&&(!selectedTemplate.headerFormat||selectedTemplate.headerFormat==='TEXT'||!!templateFile&&!!acceptedMedia[selectedTemplate.headerFormat])));
   let templateLoading = $state(false);
   let templateLoaded = $state(false);
   let templateError = $state('');
@@ -411,7 +459,7 @@
   }
   function sendTemplate() {
     if (!selected) return;
-    templateManagerOpen = true;
+    resetTemplateDraft();templateManagerOpen = true;
     templateSendError = ''; templateSendUncertain = false;
     // Warmed on inbox entry. A fresh cached list is immediately usable; stale
     // data refreshes quietly rather than blanking the existing template cards.
@@ -428,16 +476,34 @@
     } catch (e) { error = readableError(e, 'Template could not be submitted.'); }
     finally { templateSaving = false; }
   }
-  async function useWhatsAppTemplate(item: WaTemplate) {
+  async function useWhatsAppTemplate(item: WaTemplate, prepared=false) {
     if (!functions || !selected || sending || templateSendUncertain || !online || templateError || item.status !== 'APPROVED' || !approvedTemplates.some(current => current.id === item.id && current.name === item.name && current.language === item.language)) return;
-    const conversation = selected;
+    const conversation = selected,uid=currentUid,revision=templateDraftRevision;
+    if(prepared&&(!templateReady||selectedTemplate?.id!==item.id))return;
     sending = true; error = ''; clearNotice(); templateSendError = '';
     try {
-      const result = await httpsCallable(functions, 'sendApprovedWhatsAppTemplate')({ to: conversation.waId, name: item.name, language: item.language });
+      const payload:Record<string,unknown>={to:conversation.waId,name:item.name,language:item.language};
+      if(prepared&&item.name===invoiceTemplate){
+        Object.assign(payload,{action:'queueInvoiceAttachment',conversationId:conversation.id,templateId:item.id,saleId:attachmentInvoiceId});
+      }else if(prepared){
+        payload.bodyValues=[...templateValues];
+        if(templateFile)payload.attachment=await readTemplateFile(templateFile);
+      }
+      if(selected?.id!==conversation.id||currentUid!==uid||auth?.currentUser?.uid!==uid||revision!==templateDraftRevision)return;
+      const result = await httpsCallable(functions, 'sendApprovedWhatsAppTemplate',{timeout:90_000})(payload);
+      if(prepared&&item.name===invoiceTemplate){
+        const receipt=result.data as {queued?:boolean;alreadyRecorded?:boolean};
+        if(!receipt.queued&&!receipt.alreadyRecorded)throw Error('Invoice queue outcome not confirmed.');
+        if(selected?.id===conversation.id){
+          templateManagerOpen=false;resetTemplateDraft();
+          showNotice(receipt.queued?'Invoice PDF queued for delivery.':'Invoice delivery already recorded. No duplicate was sent.');
+        }
+        return;
+      }
       const receipt = result.data as { sent?:boolean; wamid?:string; logged?:boolean; warning?:string };
       if (!receipt?.sent || !receipt.wamid) throw new Error('WhatsApp did not confirm the submission.');
       if (selected?.id === conversation.id) {
-        templateManagerOpen = false;
+        templateManagerOpen = false;resetTemplateDraft();
         await openConversation(conversation);
         if (selected?.id === conversation.id) {
           if (receipt.warning) error = receipt.warning;
@@ -540,7 +606,7 @@
     const generation = ++conversationGeneration;
     selected = item; clearNotice(); error = ''; notes = []; selectedTags = item.tags ?? [];
     threadSynced = false; threadFailure = ''; threadRetryAt = 0;
-    if (changed) { closeSalesDesk(); contextOpen=false; contextRequest++; contextError=''; noteDraft=''; messages = []; customerContext = null; draft = ''; }
+    if (changed) { templateManagerOpen=false;resetTemplateDraft();closeSalesDesk(); contextOpen=false; contextRequest++; contextError=''; noteDraft=''; messages = []; customerContext = null; draft = ''; }
     followingLatest = true; threadLoading = !messages.length;
     const requestedRevision = messageRevision;
     watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.id,item.waId);
@@ -610,7 +676,7 @@
   }
   function messageDisplayText(message: Message): string {
     if (message.type === 'template') {
-      if (typeof message.content.text === 'string' && message.content.text.trim()) return message.content.text;
+      if (typeof message.content.text === 'string' && message.content.text.trim()) return message.content.text + (message.content.attachmentType&&message.content.documentName?'\n[Attached '+String(message.content.documentName)+']':'');
       const preview = legacyTemplatePreview(message);
       const name = String(message.content.name ?? '').trim();
       return preview || (name ? 'Template: ' + name : 'WhatsApp template');
@@ -747,18 +813,46 @@
     </main>
     {#if salesDeskOpen&&selected&&canOpenSalesDesk}<dialog class="wa-sales-desk-dialog" bind:this={salesDeskDialog} aria-label="WhatsApp Sales Desk" oncancel={event=>event.preventDefault()}>{#key selected.id}<WhatsAppSalesDesk conversationId={selected.id} actorUid={currentUid} call={salesDeskCall} back={closeSalesDesk}/>{/key}</dialog>{/if}
     {#if templateManagerOpen}
-      <div class="template-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) templateManagerOpen = false; }}>
+      <div class="template-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeTemplatePicker(); }}>
         <section class="template-manager" role="dialog" aria-modal="true" aria-label="WhatsApp template manager">
-          <header class="template-manager-head"><div><h2>WhatsApp templates</h2><p>Approved templates available to send to this customer.</p></div><button type="button" class="template-close" onclick={() => templateManagerOpen = false} aria-label="Close">×</button></header>
+          <header class="template-manager-head"><div><h2>WhatsApp templates</h2><p>Approved templates available to send to this customer.</p></div><button type="button" class="template-close" onclick={closeTemplatePicker} disabled={sending} aria-label="Close">×</button></header>
           <div class="template-list-head"><h3>Approved templates</h3><div class="template-sync-actions"><span class="template-sync-status" role="status" title="Meta template events refresh the list when connected; 30-second automatic checks remain as backup">{templateSyncLabel}</span><button type="button" onclick={() => void loadWhatsAppTemplates()} disabled={templateLoading || !online} aria-label="Refresh approved templates" title="Refresh now">↻</button></div></div>
           <div class="template-list">
             {#if templateSendError}<p class="template-send-error" role="alert">{templateSendError}</p>{/if}
             {#if templateError}<p class="template-rejection" role="status">{templateError} Retrying automatically while open.</p>{/if}
             {#if templateLoading && !templateLoaded}<p>Loading templates…</p>
+            {:else if selectedTemplate}
+              <article class="template-attachment">
+                <button type="button" class="template-change" onclick={()=>{resetTemplateDraft();templateSendError='';}} disabled={sending}>← Choose another template</button>
+                <strong>{selectedTemplate.name}</strong><small>To: {selected?.customerName || selected?.waId} · +{selected?.waId}</small>
+                <p>{selectedTemplate.body}</p>
+                {#if selectedTemplate.name===invoiceTemplate}
+                  <label for="invoice-attachment">Attach invoice PDF</label>
+                  {#if attachmentLoading}<p>Loading customer invoices…</p>
+                  {:else if !attachmentInvoices.length}<p>No eligible recent paid invoices found for this verified customer.</p>
+                  {:else}
+                    <select id="invoice-attachment" bind:value={attachmentInvoiceId} disabled={sending}>
+                      <option value="">Select invoice</option>
+                      {#each attachmentInvoices as invoice (invoice.id)}<option value={invoice.id} disabled={invoice.state!=='available'}>{invoice.invoiceNo} · {invoice.state==='available'?'Available':invoice.state}</option>{/each}
+                    </select>
+                  {/if}
+                  <small>The system attaches the original PDF and checks invoice permission, STOP and duplicate delivery before sending.</small>
+                {:else}
+                  {#if acceptedMedia[selectedTemplate.headerFormat??'']}
+                    <label for="template-media-file">Attach {selectedTemplate.headerFormat?.toLowerCase()}</label>
+                    <input id="template-media-file" type="file" accept={acceptedMedia[selectedTemplate.headerFormat??''].accept} onchange={selectTemplateFile} disabled={sending} />
+                    <small>{acceptedMedia[selectedTemplate.headerFormat??''].label}</small>
+                    {#if templateFile}<small>Selected: {templateFile.name}</small>{/if}
+                  {:else if selectedTemplate.headerFormat && selectedTemplate.headerFormat!=='TEXT'}<p>This header format is not supported.</p>{/if}
+                  {#if (selectedTemplate.bodyVariableCount??0)<0}<p>This variable format is not supported.</p>{/if}
+                  {#each templateValues as _,i}<label for={'template-variable-'+i}>Variable {i+1}</label><input id={'template-variable-'+i} bind:value={templateValues[i]} maxlength="250" disabled={sending} placeholder={'Enter value '+(i+1)} />{/each}
+                {/if}
+                <button type="button" class="template-confirm" disabled={!templateReady||sending||templateSendUncertain||!online||!!templateError} onclick={()=>selectedTemplate&&void useWhatsAppTemplate(selectedTemplate,true)}>{sending?'Sending…':selectedTemplate.name===invoiceTemplate?'Attach & send invoice':'Send template'}</button>
+              </article>
             {:else if !approvedTemplates.length}<p>No approved templates available.</p>
             {:else}{#each approvedTemplates as item (item.id || item.name)}
               <article class="template-card"><div><strong>{item.name}</strong><small>{item.category} · {item.language}</small><p>{item.body}</p></div>
-                <div class="template-card-actions"><span class:approved={item.status === 'APPROVED'} class:rejected={item.status === 'REJECTED'}>{item.status}</span><button type="button" onclick={() => void useWhatsAppTemplate(item)} disabled={item.status !== 'APPROVED' || sending || templateSendUncertain || !online || !!templateError}>Use</button></div></article>
+                <div class="template-card-actions"><span class:approved={item.status === 'APPROVED'} class:rejected={item.status === 'REJECTED'}>{item.status}</span><button type="button" onclick={() => void prepareTemplate(item)} disabled={item.status !== 'APPROVED' || sending || templateSendUncertain || !online || !!templateError}>{item.name===invoiceTemplate?'Attach invoice':item.headerFormat&&item.headerFormat!=='TEXT'?'Attach & use':'Use'}</button></div></article>
             {/each}{/if}
           </div>
         </section>
@@ -936,6 +1030,7 @@
   .template-history-label{display:block;margin-top:3px;font-size:9px;line-height:1.3;color:#667765;font-style:italic}
   .template-send-error{margin:0;padding:8px 10px;border-radius:8px;background:#fdf0ed;color:#952e20;font-size:12px;line-height:1.35}
   .template-sync-actions{display:flex;align-items:center;gap:6px}.template-sync-status{font-size:10px;font-weight:650;color:#526553;white-space:nowrap}.template-list-head .template-sync-actions button{min-height:34px;min-width:34px;padding:3px 6px;font-size:16px}
+  .template-attachment{display:grid;gap:10px;padding:12px;border:1px solid #e5ebe2;border-radius:10px;min-width:0}.template-attachment p{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font-size:13px}.template-attachment small{font-size:12px;color:#687468;overflow-wrap:anywhere}.template-attachment input,.template-attachment select{width:100%;min-width:0;box-sizing:border-box;font:inherit;padding:9px;border:1px solid #d9e5d8;border-radius:8px;background:#fff}.template-attachment label{font-size:12px;font-weight:700}.template-attachment .template-confirm{background:#315238;color:white;padding:12px;border:0;border-radius:9px;font-weight:700}.template-attachment .template-change{justify-self:start;background:transparent;border:0;color:#315238;font-weight:700;padding:5px}.template-attachment button:disabled{opacity:.5}
   .template-list{display:grid;gap:8px}.template-card{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;border:1px solid #e5ebe2;border-radius:10px;padding:11px}
   .template-card>div:first-child{min-width:0}.template-card strong{font-size:12px}.template-card small{display:block;color:#748071;font-size:10px;margin-top:3px}.template-card p{white-space:pre-wrap;line-height:1.4;color:#344536;font-size:12px;margin-top:7px}
   .template-card-actions{display:grid;justify-items:end;gap:8px;flex:none}.template-card-actions span{font-size:10px;font-weight:700;background:#f1f3ef;color:#697468;border-radius:20px;padding:5px 8px}.template-card-actions span.approved{background:#e8f4e5;color:#276333}.template-card-actions span.rejected{background:#fff0ed;color:#a33}
