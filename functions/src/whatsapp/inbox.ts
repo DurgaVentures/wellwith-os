@@ -6,6 +6,7 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import { WHATSAPP_BUSINESS_ACCOUNT_ID } from './templateSync.js';
 import { lookupInboxCustomer } from './customerContextIdentity.js';
+import {getBoundInboundMedia,retrieveInboundMedia} from './inboundMedia.js';
 import { INVOICE_TEMPLATE_NAME, mediaHeaderFormat, bodySlots, readManualMedia, templateBodyParameters, uploadManualTemplateMedia } from './manualTemplateMedia.js';
 import { manualInvoiceAttachment } from './manualInvoiceAttachment.js';
 import { assignInvoicePermissionScope } from './chatInvoicePermission.js';
@@ -83,6 +84,16 @@ export const manageWhatsAppInbox = onCall(
           };
         }).reverse()
       };
+    }
+    if (action === 'resolveCustomerNames') {
+      const entries=request.data?.conversations;
+      if(!Array.isArray(entries)||entries.length<1||entries.length>12||entries.some(x=>!x||typeof x.id!=='string'||! /^[a-f0-9]{64}$/.test(x.id)||typeof x.waId!=='string'||x.waId.length>40))throw new HttpsError('invalid-argument','Invalid conversation name lookup.');
+      if(new Set(entries.map(x=>x.id)).size!==entries.length)throw new HttpsError('invalid-argument','Duplicate conversation lookup.');
+      const names=await Promise.all(entries.map(async x=>{
+        const identity=await lookupInboxCustomer(db,x.waId,x.id);
+        return {id:x.id,waId:x.waId,identityStatus:identity.status,name:identity.customer?String(identity.customer.data()?.name??'').trim().slice(0,120):''};
+      }));
+      return {names};
     }
     if (action === 'getCustomerContext') {
       const rawPhone = clean(request.data?.waId, 'a customer mobile number', 40);
@@ -518,3 +529,15 @@ export const sendWhatsAppMessage = onCall(
   }
 );
 
+
+/** On demand only. The provider token and download address never leave the server. */
+export const getWhatsAppInboundMedia=onCall(
+ {cors:callableCors,region:REGION,serviceAccount:SERVICE_ACCOUNT,secrets:[ACCESS_TOKEN,PHONE_NUMBER_ID],memory:'512MiB',timeoutSeconds:90,concurrency:2},
+ async request=>{
+  await requireWhatsAppStaff(request);
+  const phoneId=PHONE_NUMBER_ID.value().trim(),token=ACCESS_TOKEN.value();
+  if(!phoneId||!token)throw new HttpsError('failed-precondition','WhatsApp media service is not configured.');
+  const stored=await getBoundInboundMedia(getFirestore(),request.data?.conversationId,request.data?.messageId,phoneId);
+  return retrieveInboundMedia(stored,phoneId,token);
+ }
+);

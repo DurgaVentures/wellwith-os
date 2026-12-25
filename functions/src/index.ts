@@ -13,6 +13,7 @@ import { syncCustomerOrderDispatchStatus } from './customerStore/syncDispatchSta
 import { createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSupportTicket, manageCustomerSupportTickets } from './customerStore/supportTickets.js';
 import { whatsappWebhook } from './whatsapp/webhook.js';
 import { manageWhatsAppInbox, sendWhatsAppMessage, sendApprovedWhatsAppTemplate, manageWhatsAppTemplates } from './whatsapp/inbox.js';
+export {getWhatsAppInboundMedia} from './whatsapp/inbox.js';
 import { manageWhatsAppInvoiceDelivery } from './whatsapp/invoiceConsentCallable.js';
 import { captureEligibleInvoice, captureInvoiceAfterPermission } from './whatsapp/invoiceAutoQueue.js';
 import { dispatchQueuedWhatsAppInvoice } from './whatsapp/invoiceDeliveryWorker.js';
