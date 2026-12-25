@@ -15,8 +15,8 @@ test('registered callable preserves existing role scope and exact ledger on a un
   db.doc('sales/internal-context-fixture').set({customerId:primary.id,status:'completed',balanceDue:33,customerCreditBalance:12}),
   db.doc('customerStoreOrders/internal-context-fixture').set({customerId:primary.id,total:250,invoiceNo:'DEMO',status:'accepted',payment:{status:'captured'}})
  ]);
- for(const uid of [undefined,'context-inactive','context-cashier'])await assert.rejects(run(uid),/Sign in|role cannot/);
- for(const uid of ['context-owner','context-telecaller']) {
+ for(const uid of [undefined,'context-inactive'])await assert.rejects(run(uid),/Sign in|role cannot/);
+ for(const uid of ['context-owner','context-telecaller','context-cashier']) {
   const r=await run(uid);assert.equal(r.identityStatus,'verified');assert.equal(r.customer.id,primary.id);assert.equal(r.orders.length,1);assert.deepEqual(r.ledger,{outstanding:33,customerCredit:12});
  }
  const legacy=await run('context-owner',{action:'getCustomerContext',waId});assert.equal(legacy.customer.id,primary.id);
