@@ -48,6 +48,7 @@ export const manageWhatsAppInvoiceDelivery=onCall({region:'asia-south1',serviceA
    return await readStatus(db,uid,d.input.customerId);
   }
   if(d.action==='recordInPersonPermission')return await recordInPersonInvoicePermission(db,uid,d.input);
+  if(d.action==='recordInPersonInvoiceOnce')return await recordInPersonInvoicePermission(db,uid,d.input,Timestamp.now(),true);
   if(d.action==='configuration'){
    if(d.input!==null)throw Error('Invalid invoice configuration.');return await invoiceDeliveryConfiguration(db,uid);
   }
