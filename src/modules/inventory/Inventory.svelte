@@ -70,6 +70,28 @@
   let showStockTransfer = $state(false);
   let stockTransferForm = $state({batchId:'',destination:'exhibition',quantity:'',movementDate:new Date().toISOString().slice(0,10),note:''});
 
+  type ManualIssuePayload={requestId:string;productId:string;quantity:number;movementDate:string;channel:string;referenceNo:string;note:string};
+  let pendingManualIssue=$state<{uid:string;payload:ManualIssuePayload}|null>(null);
+  let issueRecoveryBlocked=$state(false);
+  const issueKey=(uid:string)=>'wellwith:manual-stock-issue:'+uid;
+  function exposeManualIssueRetry(){
+    if(!pendingManualIssue)return;
+    const p=pendingManualIssue.payload;
+    issueForm={productId:p.productId,quantity:p.quantity,movementDate:p.movementDate,channel:p.channel,referenceNo:p.referenceNo,note:p.note};
+    setInventoryPanel('issue');
+  }
+  function restoreManualIssue(uid:string){
+    if(pendingManualIssue?.uid===uid)return;
+    pendingManualIssue=null;issueRecoveryBlocked=false;
+    try{
+      const raw=sessionStorage.getItem(issueKey(uid));if(!raw)return;
+      const p=JSON.parse(raw);
+      const v=p?.payload;
+      if(p.uid!==uid||!v||typeof v.requestId!=='string'||!v.requestId||typeof v.productId!=='string'||!v.productId||!Number.isSafeInteger(v.quantity)||v.quantity<=0||typeof v.movementDate!=='string'||!['store','b2b','online'].includes(v.channel)||typeof v.referenceNo!=='string'||typeof v.note!=='string')throw new Error('Invalid issue recovery');
+      pendingManualIssue={uid,payload:v};exposeManualIssueRetry();
+    }catch{issueRecoveryBlocked=true;error='Stock issue recovery is unavailable. Review the ledger before another issue.';}
+  }
+  function clearManualIssue(uid:string){sessionStorage.removeItem(issueKey(uid));pendingManualIssue=null;issueRecoveryBlocked=false;}
   let currentRole = $state('');
   const canReconcileRto = $derived(['super_admin','owner','manager','inventory_manager'].includes(currentRole));
   let loading = $state(true);
@@ -311,6 +333,7 @@
       authorized = true;
       restorePendingCount(auth.currentUser.uid);
       if(canReconcileRto)restoreWarehouseTransfer(auth.currentUser.uid);else{pendingWarehouseTransfer=null;transferRecoveryBlocked=false;showStockTransfer=false;}
+      if(['super_admin','owner','manager'].includes(currentRole))restoreManualIssue(auth.currentUser.uid);else{pendingManualIssue=null;issueRecoveryBlocked=false;}
       if (['super_admin','owner','manager'].includes(currentRole)) {
         const countSnap = await getDocs(query(collection(db!, 'inventoryCounts'), where('status', '==', 'submitted')));
         pendingStockCounts = countSnap.docs.map(d => ({id:d.id,countDate:String(d.data().countDate??''),createdBy:String(d.data().createdBy??''),remarks:String(d.data().remarks??''),lines:Array.isArray(d.data().lines)?d.data().lines:[]}));
@@ -434,6 +457,7 @@
   function openWarehouseTransfer(batch:Batch) {
     error='';notice='';
     if(stockTransferSaving)return;
+    if(pendingManualIssue){exposeManualIssueRetry();error='Resolve the pending stock issue before a transfer.';return;}
     if(pendingWarehouseTransfer){exposeWarehouseRetry();error='Retry the previous transfer before starting another one.';return;}
     if(transferRecoveryBlocked){error='Warehouse transfer recovery is unavailable. Review the ledger.';return;}
     stockTransferForm={batchId:batch.id,destination:warehouseKey(batch)==='store'?'exhibition':'store',quantity:String(batch.remainingQty),movementDate:today,note:''};
@@ -442,7 +466,7 @@
   async function transferWarehouseStock() {
     error='';notice='';
     if(!db||!functions||!auth?.currentUser||!canReconcileRto||stockTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
-    if(transferRecoveryBlocked){error='Warehouse transfer recovery is unavailable. Review the ledger before another transfer.';return;}
+    if(transferRecoveryBlocked||pendingManualIssue){error='Resolve the pending stock operation before another transfer.';return;}
     const uid=auth.currentUser.uid;
     let pending=pendingWarehouseTransfer;
     const recovering=Boolean(pending);
@@ -646,65 +670,46 @@
   }
 
   function openIssue() {
+    if(issuing)return;
+    if(pendingManualIssue){exposeManualIssueRetry();return;}
+    if(!['super_admin','owner','manager'].includes(currentRole)){error='An active management role is required for manual stock issue.';return;}
+    if(pendingWarehouseTransfer||issueRecoveryBlocked){error='Resolve the pending stock operation before another issue.';return;}
     setInventoryPanel('issue');
-    error = ''; notice = '';
-    issueForm = { productId: products[0]?.id ?? '', quantity: 1, movementDate: today, channel: 'store', referenceNo: '', note: '' };
-    showIssue = true;
+    error='';notice='';
+    issueForm={productId:products[0]?.id??'',quantity:1,movementDate:today,channel:'store',referenceNo:'',note:''};showIssue=true;
   }
-
   async function issueStock() {
-    error = ''; notice = '';
-    if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS profile with access to this module is required.'; return; }
-    const product = products.find(p => p.id === issueForm.productId);
-    const qty = Number(issueForm.quantity);
-    if (!product) { error = 'Select a product.'; return; }
-    if (!Number.isInteger(qty) || qty <= 0) { error = 'Quantity must be a whole number greater than zero.'; return; }
-    if (!issueForm.movementDate) { error = 'Movement date is required.'; return; }
-    const candidates = batches.filter(b => b.productId === product.id && b.remainingQty > 0 && b.status === 'active' && (!b.expiryDate || b.expiryDate >= issueForm.movementDate))
-      .sort((a,b) => (a.expiryDate || '9999-12-31').localeCompare(b.expiryDate || '9999-12-31') || a.receivedDate.localeCompare(b.receivedDate));
-    const available = candidates.reduce((sum,b) => sum + b.remainingQty, 0);
-    if (available < qty) { error = `Insufficient saleable stock. Available: ${available} ${product.unit}. Expired batches are excluded.`; return; }
-    issuing = true;
-    try {
-      const refs = candidates.map(b => ({ batch: b, ref: doc(db!, 'inventoryBatches', b.id) }));
-      const movementRefs = candidates.map(() => doc(collection(db!, 'inventoryMovements')));
-      await runTransaction(db!, async (tx) => {
-        const snapshots = [];
-        for (const item of refs) snapshots.push(await tx.get(item.ref));
-        let remaining = qty;
-        const updates: { index: number; take: number; current: number }[] = [];
-        for (let i = 0; i < refs.length && remaining > 0; i++) {
-          const snap = snapshots[i];
-          if (!snap.exists()) continue;
-          const data = snap.data();
-          const current = Number(data.remainingQty ?? 0);
-          const expiry = String(data.expiryDate ?? '');
-          if (current <= 0 || (expiry && expiry < issueForm.movementDate)) continue;
-          const take = Math.min(current, remaining);
-          updates.push({ index: i, take, current });
-          remaining -= take;
-        }
-        if (remaining > 0) throw new Error('Stock changed during this operation. Refresh Inventory and try again.');
-        for (const update of updates) {
-          const item = refs[update.index];
-          const snap = snapshots[update.index];
-          const nextQty = update.current - update.take;
-          tx.update(item.ref, { remainingQty: nextQty, status: nextQty <= 0 ? 'depleted' : 'active', lastMovementId: movementRefs[update.index].id, updatedAt: serverTimestamp(), updatedBy: auth!.currentUser!.uid });
-          tx.set(doc(db!, 'posStockBatches', item.batch.id), { productId:product.id, productName:product.name, sku:product.sku, batchNo:item.batch.batchNo, expiryDate:item.batch.expiryDate, receivedDate:item.batch.receivedDate, remainingQty:nextQty, status:nextQty<=0?'depleted':'active', lastMovementId:movementRefs[update.index].id, updatedAt:serverTimestamp() }, { merge:true });
-          tx.set(movementRefs[update.index], {
-            type: 'manual_issue', channel: issueForm.channel, batchId: item.batch.id, productId: product.id,
-            productName: product.name, sku: product.sku, batchNo: String(snap.data()?.batchNo ?? item.batch.batchNo),
-            quantity: update.take, movementDate: issueForm.movementDate, referenceNo: issueForm.referenceNo.trim(), sourceType:'manual_stock_issue', sourceId:movementRefs[update.index].id, sourceDocumentNo:issueForm.referenceNo.trim(),
-            note: issueForm.note.trim() || `Stock issued through ${issueForm.channel.toUpperCase()}`,
-            createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
-          });
-        }
-      });
-      setInventoryPanel('');
-      notice = `Issued ${qty} ${product.unit} of ${product.name} using FEFO batch allocation.`;
-      await loadData();
-    } catch (e) { error = e instanceof Error ? e.message : 'Could not issue stock.'; }
-    finally { issuing = false; }
+    error='';notice='';
+    if(!db||!functions||!auth?.currentUser||!authorized||issuing||!['super_admin','owner','manager'].includes(currentRole)){error='An active management role is required for manual stock issue.';return;}
+    if(issueRecoveryBlocked||pendingWarehouseTransfer){error='Resolve the pending stock operation before another issue.';return;}
+    const uid=auth.currentUser.uid;
+    let pending=pendingManualIssue;
+    const recovering=Boolean(pending);
+    if(pending&&pending.uid!==uid){error='The original operator must recover this stock issue.';return;}
+    if(!pending){
+      const product=products.find(p=>p.id===issueForm.productId),qty=Number(issueForm.quantity);
+      if(!product){error='Select a product.';return;}
+      if(!Number.isSafeInteger(qty)||qty<=0){error='Quantity must be a whole number greater than zero.';return;}
+      if(!issueForm.movementDate){error='Movement date is required.';return;}
+      const available=batches.filter(b=>b.productId===product.id&&b.remainingQty>0&&b.status==='active'&&(!b.expiryDate||b.expiryDate>=issueForm.movementDate)).reduce((sum,b)=>sum+b.remainingQty,0);
+      if(available<qty){error=`Insufficient saleable stock. Available: ${available} ${product.unit}. Expired batches are excluded.`;return;}
+      pending={uid,payload:{requestId:crypto.randomUUID(),productId:product.id,quantity:qty,movementDate:issueForm.movementDate,channel:issueForm.channel,referenceNo:issueForm.referenceNo.trim(),note:issueForm.note.trim()}};
+      try{sessionStorage.setItem(issueKey(uid),JSON.stringify(pending));pendingManualIssue=pending;}
+      catch{issueRecoveryBlocked=true;error='Stock issue not submitted: recovery storage unavailable.';return;}
+    }
+    issuing=true;
+    try{
+      const r=await httpsCallable<ManualIssuePayload,{issued:boolean;replayed:boolean;quantity:number;productName:string;requestId:string}>(functions,'issueManualStock')(pending.payload);
+      if(auth?.currentUser?.uid!==uid)return;
+      if(!r.data.issued||r.data.requestId!==pending.payload.requestId||r.data.quantity!==pending.payload.quantity)throw new Error('Stock issue outcome not confirmed.');
+      clearManualIssue(uid);setInventoryPanel('');notice=`Issued ${r.data.quantity} units of ${r.data.productName} using FEFO batch allocation.`;await loadData();
+    }catch(e){
+      if(auth?.currentUser?.uid!==uid)return;
+      const code=(e as {code?:string})?.code??'';
+      if(['functions/failed-precondition','functions/not-found','functions/resource-exhausted'].includes(code)||(!recovering&&code==='functions/invalid-argument')){
+        try{clearManualIssue(uid);error=e instanceof Error?e.message:'Stock issue not applied. Refresh inventory.';}catch{error='Unable to clear recovery state. Retry the same issue.';}
+      }else error='Stock issue outcome not confirmed. Retry the exact saved request; do not create another issue.';
+    }finally{issuing=false;}
   }
 
 
@@ -795,7 +800,7 @@
     }finally{stockCountSaving=false;}
   }
 
-  if (auth) observeComponentAuth(auth, () => { if(pendingCountAction&&pendingCountAction.uid!==auth?.currentUser?.uid)pendingCountAction=null;if(pendingWarehouseTransfer&&pendingWarehouseTransfer.uid!==auth?.currentUser?.uid){pendingWarehouseTransfer=null;showStockTransfer=false;transferRecoveryBlocked=false;} void loadData(); });
+  if (auth) observeComponentAuth(auth, () => { if(pendingCountAction&&pendingCountAction.uid!==auth?.currentUser?.uid)pendingCountAction=null;if(pendingWarehouseTransfer&&pendingWarehouseTransfer.uid!==auth?.currentUser?.uid){pendingWarehouseTransfer=null;showStockTransfer=false;transferRecoveryBlocked=false;}if(pendingManualIssue&&pendingManualIssue.uid!==auth?.currentUser?.uid){pendingManualIssue=null;issueRecoveryBlocked=false;} void loadData(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   import './Inventory.css';
 </script>
@@ -807,7 +812,7 @@
     {#if !isReadOnlyStockViewer}<button class:active={activeInventoryPanel==='warehouses'} onclick={()=>{setInventoryPanel('warehouses');warehouseFilter='store';}}>Warehouses</button>{/if}
     {#if !isReadOnlyStockViewer}
       <button class:active={activeInventoryPanel==='receive'} onclick={openReceive} disabled={!authorized || products.length===0}>＋ Receive</button>
-      <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0}>− Issue</button>
+      <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0 || !['super_admin','owner','manager'].includes(currentRole)}>− Issue</button>
       <button class:active={activeInventoryPanel==='reorder'} onclick={()=>toggleInventoryPanel('reorder')}>Reorder</button>
       {#if ['super_admin','owner','manager','inventory_manager','accounts'].includes(currentRole)}
         <button class:active={activeInventoryPanel==='intelligence'} onclick={()=>void loadStockIntelligence()} disabled={!authorized || loading}>Intelligence</button>
@@ -821,6 +826,7 @@
   </div>
 </div>
 
+{#if authorized && pendingManualIssue}<div class="panel"><p>One stock issue outcome is unconfirmed. Retry the saved request before creating another.</p><button class="secondary-action" onclick={exposeManualIssueRetry} disabled={issuing}>Review pending issue</button></div>{/if}
 {#if authorized && canReconcileRto && pendingWarehouseTransfer}<div class="panel"><p>One warehouse transfer outcome is unconfirmed. Retry the saved request before creating another.</p><button class="secondary-action" onclick={exposeWarehouseRetry} disabled={stockTransferSaving}>Review pending transfer</button></div>{/if}
 {#if authorized && canReconcileRto && !isReadOnlyStockViewer}
 <section class="panel">
@@ -1066,15 +1072,15 @@
   <section class="panel receive-panel">
     <div class="panel-title"><div><h2>Issue stock</h2><p>Stock is deducted from earliest-expiry eligible batches first (FEFO).</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close</button></div>
     <div class="inventory-form-grid">
-      <label><span>Product *</span><select bind:value={issueForm.productId}><option value="">Select product</option>{#each products as p}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
-      <label><span>Quantity to issue *</span><input type="number" min="1" step="1" bind:value={issueForm.quantity} /></label>
-      <label><span>Issue date *</span><input type="date" bind:value={issueForm.movementDate} /></label>
-      <label><span>Sales channel *</span><select bind:value={issueForm.channel}><option value="store">Store</option><option value="b2b">B2B</option><option value="online">Online / D2C</option></select></label>
-      <label><span>Invoice / reference number</span><input bind:value={issueForm.referenceNo} placeholder="Invoice number" /></label>
-      <label><span>Note</span><input bind:value={issueForm.note} placeholder="Optional reason / note" /></label>
+      <label><span>Product *</span><select bind:value={issueForm.productId} disabled={issuing||!!pendingManualIssue}><option value="">Select product</option>{#each products as p}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
+      <label><span>Quantity to issue *</span><input type="number" min="1" step="1" bind:value={issueForm.quantity} disabled={issuing||!!pendingManualIssue} /></label>
+      <label><span>Issue date *</span><input type="date" bind:value={issueForm.movementDate} disabled={issuing||!!pendingManualIssue} /></label>
+      <label><span>Sales channel *</span><select bind:value={issueForm.channel} disabled={issuing||!!pendingManualIssue}><option value="store">Store</option><option value="b2b">B2B</option><option value="online">Online / D2C</option></select></label>
+      <label><span>Invoice / reference number</span><input bind:value={issueForm.referenceNo} disabled={issuing||!!pendingManualIssue} placeholder="Invoice number" /></label>
+      <label><span>Note</span><input bind:value={issueForm.note} disabled={issuing||!!pendingManualIssue} placeholder="Optional reason / note" /></label>
     </div>
     <p class="form-hint">Expired stock is excluded. If the requested quantity spans multiple batches, each deduction is recorded separately in movement history. This is a manual issue workflow and is not yet connected to POS invoices.</p>
-    <div class="form-actions"><button class="secondary-action" onclick={()=>setInventoryPanel('')}>Cancel</button><button class="primary-action" onclick={issueStock} disabled={issuing}>{issuing ? 'Issuing…' : 'Confirm stock issue'}</button></div>
+    <div class="form-actions"><button class="secondary-action" onclick={()=>setInventoryPanel('')} disabled={issuing||!!pendingManualIssue}>Cancel</button><button class="primary-action" onclick={issueStock} disabled={issuing||issueRecoveryBlocked}>{issuing ? 'Issuing…' : pendingManualIssue?'Retry saved issue':'Confirm stock issue'}</button></div>
   </section>
 {/if}
 
