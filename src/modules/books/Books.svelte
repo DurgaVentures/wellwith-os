@@ -103,11 +103,27 @@
   }
   // POS records both modes as unpaid. Only linked receipts identify a collection account.
   const isReceivable = (mode:unknown) => ['credit','cod'].includes(String(mode??'').trim().toLowerCase());
+  // Only a correctly paired cancellation movement may reverse an original sale stock-out.
+  function cancellationPairs(sales:Raw[],movements:Raw[]){
+    const saleById=new Map(sales.map(r=>[r.id,r.data]));
+    const originalById=new Map(movements.filter(r=>r.data.type==='sales_out').map(r=>[r.id,r.data]));
+    const valid=new Map<string,string>(),counts=new Map<string,number>();
+    for(const r of movements){
+      const v=r.data;if(v.type!=='invoice_cancel_reversal'||v.sourceType!=='invoice_cancel')continue;
+      const o=originalById.get(String(v.reversalOfMovementId??'')),s=saleById.get(String(v.sourceId??''));
+      if(!o||!s||s.status!=='cancelled'||s.cancellationId!==v.sourceId||v.cancellationId!==v.sourceId||o.sourceId!==v.sourceId||o.sourceType!=='pos_sale'||o.referenceNo!==v.referenceNo||s.invoiceNo!==v.referenceNo||o.batchId!==v.batchId||o.productId!==v.productId||Number(o.quantity)!==Number(v.quantity)||!(Number(v.quantity)>0)||(o.unitCost!=null&&Number(o.unitCost)!==Number(v.unitCost)))continue;
+      const key=String(v.reversalOfMovementId);counts.set(key,(counts.get(key)??0)+1);valid.set(r.id,key);
+    }
+    for(const [rev,original] of valid)if(counts.get(original)!==1)valid.delete(rev);
+    return valid;
+  }
+
   function buildOperationalEntries(data:{sales:Raw[];receipts:Raw[];creditNotes:Raw[];purchases:Raw[];supplierPayments:Raw[];debitNotes:Raw[];expenses:Raw[];movements:Raw[];batches:Raw[]}) {
     const out:Journal[]=[]; const warnings:string[]=[];
     const saleById=new Map(data.sales.map(s=>[s.id,s.data]));
     const batchById=new Map(data.batches.map(b=>[b.id,b.data]));
     const receiptBySale=new Map<string,number>();
+    const cancelledMovements=cancellationPairs(data.sales,data.movements);
 
 
     // POS SALES: direct collections debit cash/bank; credit sales debit receivables.
@@ -235,11 +251,13 @@
           continue;
         }
       }
-      if(!adjusted&&type!=='sales_out'&&type!=='customer_return_in') continue;
+      const cancellation=type==='invoice_cancel_reversal';
+      if(cancellation&&!cancelledMovements.has(row.id)){warnings.push('Review unmatched invoice cancellation movement '+row.id);continue;}
+      if(!adjusted&&!cancellation&&type!=='sales_out'&&type!=='customer_return_in') continue;
       const batch=batchById.get(String(v.batchId??''))??{};
       const quantity=num(v.quantity); const cost=num(v.unitCost)||num(batch.unitCost);
       if(quantity<=0||cost<=0) continue;
-      const value=round(quantity*cost); const isReturn=type==='customer_return_in'||(adjusted&&v.stockDirection==='in');
+      const value=round(quantity*cost); const isReturn=type==='customer_return_in'||cancellation||(adjusted&&v.stockDirection==='in');
       const lines=isReturn
         ? [makeLine('1200',value,0,'Resalable customer return to inventory'),makeLine('5000',0,value,'Reverse cost of goods sold')]
         : [makeLine('5000',value,0,'Cost of goods sold – batch cost'),makeLine('1200',0,value,'Reduce inventory asset')];
@@ -252,6 +270,7 @@
   function buildReconciliationIssues(data:{sales:Raw[];receipts:Raw[];creditNotes:Raw[];movements:Raw[]}) {
     const issues:ReconciliationIssue[]=[];
     const completed=data.sales.filter(r=>String(r.data.status??'completed')==='completed');
+    const cancelledOriginals=new Set(cancellationPairs(data.sales,data.movements).values());
     const saleByInvoice=new Map<string,Raw[]>();
     const saleById=new Map(data.sales.map(r=>[r.id,r]));
     for(const sale of completed){
@@ -263,7 +282,7 @@
     for(const row of data.movements){
       const v=row.data; if(String(v.type??'')!=='sales_out') continue;
       const invoice=String(v.referenceNo??'').trim();
-      if(!invoice||!saleByInvoice.has(invoice)) issues.push({id:`orphan-movement-${row.id}`,severity:'error',area:'Stock movement',reference:invoice||row.id,detail:'Sales stock-out movement does not match a completed POS invoice.'});
+      if(!cancelledOriginals.has(row.id)&&(!invoice||!saleByInvoice.has(invoice))) issues.push({id:`orphan-movement-${row.id}`,severity:'error',area:'Stock movement',reference:invoice||row.id,detail:'Sales stock-out movement does not match a completed POS invoice.'});
       const qty=num(v.quantity);
       if(!String(v.batchId??'').trim()||!String(v.productId??'').trim()||qty<=0) issues.push({id:`incomplete-movement-${row.id}`,severity:'error',area:'Stock movement',reference:invoice||row.id,detail:'Sales stock-out is missing a batch ID, product ID or positive quantity.'});
     }

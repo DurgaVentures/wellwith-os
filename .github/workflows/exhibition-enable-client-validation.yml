@@ -1,0 +1,24 @@
+name: Legacy exhibition activation client validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/customers/ExhibitionDesk.svelte'
+      - 'src/modules/customers/exhibitionEnableVersion.ts'
+      - 'tests/exhibition-enable-version.test.mjs'
+      - '.github/workflows/exhibition-enable-client-validation.yml'
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --experimental-strip-types --test tests/exhibition-enable-version.test.mjs

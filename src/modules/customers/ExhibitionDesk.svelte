@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { exhibitionEnableVersion } from './exhibitionEnableVersion';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, query, where, setDoc, addDoc, updateDoc, serverTimestamp, orderBy, limit } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
@@ -6,7 +7,7 @@
   import { canAccessModule } from '../../permissions/rbac';
 
   type Product = { id: string; name: string; sku: string; unit: string; status: string };
-  type ExhibitionEvent = { id: string; eventName: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string; status: string; isPosConfig?: boolean; stockReconciliation?: Record<string, unknown>; updatedAt?:unknown; closedAt?:unknown; closedBy?:unknown };
+  type ExhibitionEvent = { id: string; eventName: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string; status: string; isPosConfig?: boolean; stockReconciliation?: Record<string, unknown>; updatedAt?:unknown; createdAt?:unknown; closedAt?:unknown; closedBy?:unknown };
   type SaleLine = { productId?: string; sku?: string; productName?: string; quantity?: number };
   type SaleRecord = { id:string; exhibitionId?:string; exhibitionName?:string; channel?:string; status?:string; saleDate?:string; createdAt?:any; items?:SaleLine[] };
   type PurchaseReceipt = { id:string; exhibitionId?:string; exhibitionName?:string; productId?:string; quantity?:number; receivedDate?:string; createdAt?:any };
@@ -30,9 +31,8 @@
   type EnableRequest={eventId:string;expectedStatus:string;expectedVersion:string;requestId:string};
   let pendingEnable=$state<{uid:string;request:EnableRequest}|null>(null);
   let eventLocked=$derived(Boolean(pendingEvent||pendingEnable));
-  const versionOf=(v:any)=>Number.isInteger(v?.seconds)&&Number.isInteger(v?.nanoseconds)?String(v.seconds)+':'+String(v.nanoseconds):'';
   function upcomingEnableEligible(event:ExhibitionEvent){
-    return eventDisplayStatus(event)==='Upcoming'&&['closed','draft','planned','upcoming'].includes(event.status)&&!!versionOf(event.updatedAt)&&event.stockReconciliation===undefined&&event.closedAt===undefined&&event.closedBy===undefined;
+    return eventDisplayStatus(event)==='Upcoming'&&['closed','draft','planned','upcoming'].includes(event.status)&&!!exhibitionEnableVersion(event)&&event.stockReconciliation===undefined&&event.closedAt===undefined&&event.closedBy===undefined;
   }
   async function retryEnable(){
     const saved=pendingEnable;
@@ -269,7 +269,7 @@
     if (status === 'closed') { openExhibitionClose(event); return; }
     if(upcomingEnableEligible(event)){
       if(!functions){error='Exhibition enable service unavailable. No change was saved.';return;}
-      pendingEnable={uid:auth.currentUser.uid,request:{eventId:event.id,expectedStatus:event.status,expectedVersion:versionOf(event.updatedAt),requestId:crypto.randomUUID()}};
+      pendingEnable={uid:auth.currentUser.uid,request:{eventId:event.id,expectedStatus:event.status,expectedVersion:exhibitionEnableVersion(event),requestId:crypto.randomUUID()}};
       await retryEnable();return;
     }
     // Other event states and legacy unversioned records keep their current

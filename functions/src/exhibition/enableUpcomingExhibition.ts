@@ -8,6 +8,12 @@ const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 const idOk=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 const versionOf=(v:unknown)=>v instanceof Timestamp?String(v.seconds)+':'+String(v.nanoseconds):'';
+// Legacy events with no update timestamp may use their original immutable
+// creation timestamp as a distinct compare-and-set token. No closed event
+// or record with an invalid explicit update version is admitted by this path.
+const legacyUpcoming=new Set(['draft','planned','upcoming']);
+function enableVersion(e:any){const updated=versionOf(e?.updatedAt);if(updated)return updated;
+ const created=versionOf(e?.createdAt);return e?.updatedAt===undefined&&legacyUpcoming.has(e?.status)&&created?'created:'+created:'';}
 function validDate(v:unknown):v is string {
   if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;
   const parsed=new Date(v+'T00:00:00Z');return Number.isFinite(parsed.valueOf())&&parsed.toISOString().slice(0,10)===v;
@@ -17,7 +23,7 @@ function indiaDate(){
   const pick=(key:string)=>parts.find(p=>p.type===key)?.value??'';
   return pick('year')+'-'+pick('month')+'-'+pick('day');
 }
-// Existing "Enable for start date" for a future, versioned event only.
+// Existing "Enable for start date" for a future event with an exact timestamp token only.
 // Never opens a completed event, closes stock reconciliation, edits POS,
 // changes actual stock or creates sales. Current event closing remains separate.
 export const enableUpcomingExhibition=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async request=>{
@@ -25,7 +31,7 @@ export const enableUpcomingExhibition=onCall({cors:callableCors,region:'asia-sou
   const db=getFirestore(),profile=db.collection('users').doc(uid);
   if(!allowed((await profile.get()).data()))throw new HttpsError('permission-denied','Management access required.');
   const d=request.data;
-  if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='eventId,expectedStatus,expectedVersion,requestId'||!idOk(d.eventId)||!['closed','draft','planned','upcoming'].includes(d.expectedStatus)||typeof d.expectedVersion!=='string'||!/^\d+:\d{1,9}$/.test(d.expectedVersion)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId))throw new HttpsError('invalid-argument','Invalid exhibition enable request.');
+  if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='eventId,expectedStatus,expectedVersion,requestId'||!idOk(d.eventId)||!['closed','draft','planned','upcoming'].includes(d.expectedStatus)||typeof d.expectedVersion!=='string'||!/^(?:created:)?\d+:\d{1,9}$/.test(d.expectedVersion)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId))throw new HttpsError('invalid-argument','Invalid exhibition enable request.');
   const ref=db.collection('exhibitionEvents').doc(d.eventId),receipt=db.collection('exhibitionEnableRequests').doc(hash(uid+':'+d.requestId.toLowerCase()));
   const digest=hash(JSON.stringify({eventId:d.eventId,expectedStatus:d.expectedStatus,expectedVersion:d.expectedVersion}));
   return db.runTransaction(async tx=>{
@@ -37,7 +43,7 @@ export const enableUpcomingExhibition=onCall({cors:callableCors,region:'asia-sou
       return {id:ref.id,replayed:true};
     }
     const e=event.data(),today=indiaDate();
-    if(!e||e.isPosConfig===true||e.status!==d.expectedStatus||versionOf(e.updatedAt)!==d.expectedVersion||!validDate(e.startDate)||!validDate(e.endDate)||e.startDate<=today||e.endDate<e.startDate||e.stockReconciliation!==undefined||e.closedAt!==undefined||e.closedBy!==undefined)throw new HttpsError('failed-precondition','Only an unchanged upcoming exhibition without closing records can be enabled here. Refresh and review.');
+    if(!e||e.isPosConfig===true||e.status!==d.expectedStatus||enableVersion(e)!==d.expectedVersion||!validDate(e.startDate)||!validDate(e.endDate)||e.startDate<=today||e.endDate<e.startDate||e.stockReconciliation!==undefined||e.closedAt!==undefined||e.closedBy!==undefined)throw new HttpsError('failed-precondition','Only an unchanged upcoming exhibition without closing records can be enabled here. Refresh and review.');
     const daily=e.dailySalesTarget===undefined?0:e.dailySalesTarget;
     if(typeof daily!=='number'||!Number.isFinite(daily)||daily<0||daily>100000000)throw new HttpsError('failed-precondition','Existing exhibition target is invalid.');
     const stamp=FieldValue.serverTimestamp();
