@@ -1,15 +1,8 @@
 import {createHash} from 'node:crypto';
-export const STORE_COMMUNICATION_VERSION=1;
+import {STORE_COMMUNICATION_VERSION,type StoreCommunicationChoices} from './communicationPreferenceWording.js';
+export {STORE_COMMUNICATION_VERSION,COMMUNICATION_WORDING,type StoreCommunicationChoices} from './communicationPreferenceWording.js';
 export const STORE_COMMUNICATION_SOURCE='customer-store-in-app';
 export const STORE_COMMUNICATION_COLLECTION='customerStoreCommunicationPreferences';
-export const COMMUNICATION_WORDING={
- appOrder:'I agree to receive WELLWITH order, payment, delivery and support notifications on app devices I enable.',
- appOffers:'I agree to receive WELLWITH offers and reorder reminders on app devices I enable.',
- whatsappService:'I agree to receive future WELLWITH invoice, order, delivery and support messages on my registered WhatsApp number, subject to number verification and valid sending permission.',
- whatsappOffers:'I agree to receive WELLWITH offers and reorder reminders on my registered WhatsApp number, subject to number verification and valid sending permission.',
- duration:'My choices remain in effect until I change or withdraw them. I can decline any choice and still shop.'
-} as const;
-export type StoreCommunicationChoices={appOrder:boolean;appOffers:boolean;whatsappService:boolean;whatsappOffers:boolean};
 export const noStoreCommunication=():StoreCommunicationChoices=>({appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});
 export function preferenceMobile(value:unknown):string{
  if(typeof value!=='string')return '';
