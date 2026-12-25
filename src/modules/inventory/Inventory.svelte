@@ -45,6 +45,28 @@
   let warehouseTransferSaving = $state(false);
   let warehouseTransferResult = $state('');
   let stockTransferSaving = $state(false);
+  type TransferPayload={action:'warehouse_transfer';transferId:string;sourceBatchId:string;destination:string;quantity:number;movementDate:string;note:string};
+  let pendingWarehouseTransfer=$state<{uid:string;payload:TransferPayload}|null>(null);
+  let transferRecoveryBlocked=$state(false);
+  const transferKey=(uid:string)=>'wellwith:warehouse-transfer:'+uid;
+  function exposeWarehouseRetry(){
+    if(!pendingWarehouseTransfer)return;
+    const p=pendingWarehouseTransfer.payload;
+    stockTransferForm={batchId:p.sourceBatchId,destination:p.destination,quantity:String(p.quantity),movementDate:p.movementDate,note:p.note};
+    activeInventoryPanel='warehouses';showStockTransfer=true;
+  }
+  function restoreWarehouseTransfer(uid:string){
+    if(pendingWarehouseTransfer?.uid===uid)return;
+    pendingWarehouseTransfer=null;transferRecoveryBlocked=false;showStockTransfer=false;
+    try{
+      const raw=sessionStorage.getItem(transferKey(uid));if(!raw)return;
+      const parsed=JSON.parse(raw),p=parsed?.payload;
+      if(parsed.uid!==uid||!p||p.action!=='warehouse_transfer'||typeof p.transferId!=='string'||!p.transferId||typeof p.sourceBatchId!=='string'||!p.sourceBatchId||!['store','exhibition','online'].includes(p.destination)||!Number.isSafeInteger(p.quantity)||p.quantity<=0||typeof p.movementDate!=='string'||typeof p.note!=='string')throw new Error('Invalid recovery marker');
+      pendingWarehouseTransfer={uid,payload:p};exposeWarehouseRetry();
+    }catch{transferRecoveryBlocked=true;error='Warehouse transfer recovery is unavailable. Review the ledger before another transfer.';}
+  }
+  function clearWarehouseTransfer(uid:string){sessionStorage.removeItem(transferKey(uid));pendingWarehouseTransfer=null;transferRecoveryBlocked=false;}
+
   let showStockTransfer = $state(false);
   let stockTransferForm = $state({batchId:'',destination:'exhibition',quantity:'',movementDate:new Date().toISOString().slice(0,10),note:''});
 
@@ -288,6 +310,7 @@
       currentRole = String(profile.data().role ?? '');
       authorized = true;
       restorePendingCount(auth.currentUser.uid);
+      if(canReconcileRto)restoreWarehouseTransfer(auth.currentUser.uid);else{pendingWarehouseTransfer=null;transferRecoveryBlocked=false;showStockTransfer=false;}
       if (['super_admin','owner','manager'].includes(currentRole)) {
         const countSnap = await getDocs(query(collection(db!, 'inventoryCounts'), where('status', '==', 'submitted')));
         pendingStockCounts = countSnap.docs.map(d => ({id:d.id,countDate:String(d.data().countDate??''),createdBy:String(d.data().createdBy??''),remarks:String(d.data().remarks??''),lines:Array.isArray(d.data().lines)?d.data().lines:[]}));
@@ -410,30 +433,52 @@
   }
   function openWarehouseTransfer(batch:Batch) {
     error='';notice='';
+    if(stockTransferSaving)return;
+    if(pendingWarehouseTransfer){exposeWarehouseRetry();error='Retry the previous transfer before starting another one.';return;}
+    if(transferRecoveryBlocked){error='Warehouse transfer recovery is unavailable. Review the ledger.';return;}
     stockTransferForm={batchId:batch.id,destination:warehouseKey(batch)==='store'?'exhibition':'store',quantity:String(batch.remainingQty),movementDate:today,note:''};
     showStockTransfer=true;
   }
   async function transferWarehouseStock() {
     error='';notice='';
     if(!db||!functions||!auth?.currentUser||!canReconcileRto||stockTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
-    const selected=batches.find(b=>b.id===stockTransferForm.batchId);
-    const destination=stockTransferForm.destination;
-    const quantity=Number(stockTransferForm.quantity);
-    const names:Record<string,string>={store:'Store Warehouse',exhibition:'Exhibition Warehouse',online:'Online Orders Warehouse'};
-    if(!selected||!['store','exhibition','online'].includes(destination)){error='Select a valid source batch and destination warehouse.';return;}
-    if(warehouseKey(selected)==='unassigned'){error='Assign this legacy batch to a warehouse before transferring it.';return;}
-    if(warehouseKey(selected)===destination){error='Source and destination warehouses must be different.';return;}
-    if(!Number.isFinite(quantity)||quantity<=0||quantity>selected.remainingQty||!Number.isInteger(quantity)){error='Enter a whole quantity greater than zero and no more than '+selected.remainingQty+'.';return;}
-    if(!stockTransferForm.movementDate){error='Transfer date is required.';return;}
+    if(transferRecoveryBlocked){error='Warehouse transfer recovery is unavailable. Review the ledger before another transfer.';return;}
+    const uid=auth.currentUser.uid;
+    let pending=pendingWarehouseTransfer;
+    const recovering=Boolean(pending);
+    if(pending&&pending.uid!==uid){error='Sign in as the original operator to recover this transfer.';return;}
+    if(!pending){
+      const selected=batches.find(b=>b.id===stockTransferForm.batchId);
+      const destination=stockTransferForm.destination,quantity=Number(stockTransferForm.quantity);
+      if(!selected||!['store','exhibition','online'].includes(destination)){error='Select a valid source batch and destination warehouse.';return;}
+      if(warehouseKey(selected)==='unassigned'){error='Assign this legacy batch to a warehouse before transferring it.';return;}
+      if(warehouseKey(selected)===destination){error='Source and destination warehouses must be different.';return;}
+      if(!Number.isFinite(quantity)||quantity<=0||quantity>selected.remainingQty||!Number.isInteger(quantity)){error='Enter a whole quantity greater than zero and no more than '+selected.remainingQty+'.';return;}
+      if(!stockTransferForm.movementDate){error='Transfer date is required.';return;}
+      const payload:TransferPayload={action:'warehouse_transfer',transferId:doc(collection(db,'warehouseTransfers')).id,sourceBatchId:selected.id,destination,quantity,movementDate:stockTransferForm.movementDate,note:stockTransferForm.note.trim()};
+      pending={uid,payload};
+      try{sessionStorage.setItem(transferKey(uid),JSON.stringify(pending));pendingWarehouseTransfer=pending;}
+      catch{transferRecoveryBlocked=true;error='Unable to save recovery state. No transfer was submitted.';return;}
+    }
     stockTransferSaving=true;
     try {
-      const transferId=doc(collection(db,'warehouseTransfers')).id;
-      const manageInventory=httpsCallable(functions,'manageInventoryTransactions');
-      await manageInventory({action:'warehouse_transfer',transferId,sourceBatchId:selected.id,destination,quantity,movementDate:stockTransferForm.movementDate,note:stockTransferForm.note.trim()});
-      notice='Transferred '+quantity+' '+(products.find(p=>p.id===selected.productId)?.unit??'units')+' of '+selected.productName+' from '+(selected.warehouseName||warehouseKey(selected))+' to '+names[destination]+'.';
+      const p=pending.payload;
+      const r=await httpsCallable<TransferPayload,{transferId:string;status:string;quantity?:number;destinationBatchId?:string;alreadyProcessed?:boolean}>(functions,'manageInventoryTransactions')(p);
+      if(auth?.currentUser?.uid!==uid)return;
+      if(r.data.transferId!==p.transferId||r.data.status!=='completed')throw new Error('Transfer outcome not confirmed.');
+      const names:Record<string,string>={store:'Store Warehouse',exhibition:'Exhibition Warehouse',online:'Online Orders Warehouse'};
+      const selected=batches.find(b=>b.id===p.sourceBatchId);
+      clearWarehouseTransfer(uid);
+      notice='Transferred '+p.quantity+' units'+(selected?' of '+selected.productName:'')+' to '+names[p.destination]+'.';
       showStockTransfer=false;await loadData();
-    }catch(e){error=e instanceof Error?e.message:'Warehouse transfer failed. No transfer should be assumed until the ledger is refreshed.';}
-    finally{stockTransferSaving=false;}
+    }catch(e){
+      if(auth?.currentUser?.uid!==uid)return;
+      const code=(e as {code?:string})?.code??'';
+      if(['functions/failed-precondition','functions/not-found'].includes(code)||(!recovering&&code==='functions/invalid-argument')){
+        try{clearWarehouseTransfer(uid);error=e instanceof Error?e.message:'No transfer recorded for this request. Refresh stock.';}
+        catch{error='Unable to clear recovery state. Retry the same request.';}
+      }else error='Warehouse transfer outcome not confirmed. Retry this exact saved request; do not create another transfer.';
+    }finally{stockTransferSaving=false;}
   }
 
   async function openRtoReconciliation(order:RtoOrder) {
@@ -750,7 +795,7 @@
     }finally{stockCountSaving=false;}
   }
 
-  if (auth) observeComponentAuth(auth, () => { if(pendingCountAction&&pendingCountAction.uid!==auth?.currentUser?.uid)pendingCountAction=null; void loadData(); });
+  if (auth) observeComponentAuth(auth, () => { if(pendingCountAction&&pendingCountAction.uid!==auth?.currentUser?.uid)pendingCountAction=null;if(pendingWarehouseTransfer&&pendingWarehouseTransfer.uid!==auth?.currentUser?.uid){pendingWarehouseTransfer=null;showStockTransfer=false;transferRecoveryBlocked=false;} void loadData(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   import './Inventory.css';
 </script>
@@ -776,6 +821,7 @@
   </div>
 </div>
 
+{#if authorized && canReconcileRto && pendingWarehouseTransfer}<div class="panel"><p>One warehouse transfer outcome is unconfirmed. Retry the saved request before creating another.</p><button class="secondary-action" onclick={exposeWarehouseRetry} disabled={stockTransferSaving}>Review pending transfer</button></div>{/if}
 {#if authorized && canReconcileRto && !isReadOnlyStockViewer}
 <section class="panel">
   <div class="panel-title"><div><h2>Legacy stock → Exhibition Warehouse</h2><p>Assign already-received, unassigned GRN stock without creating a purchase or changing quantities.</p></div><span class="status-pill">{legacyExhibitionCandidates.length} batches · {legacyExhibitionUnits} units</span></div>
@@ -842,17 +888,17 @@
   <div class="table-footer">Showing {warehouseBatchRows.length} batches · Batch ledger source: Firestore inventoryBatches.</div>
   {#if showStockTransfer}
     <div class="warehouse-transfer-form">
-      <div class="intelligence-section-head"><div><h3>Transfer stock between warehouses</h3><p>Stock moves as a linked batch split. Original batch, expiry, supplier and unit cost are preserved.</p></div><button class="text-button" onclick={()=>showStockTransfer=false}>Close</button></div>
+      <div class="intelligence-section-head"><div><h3>Transfer stock between warehouses</h3><p>Stock moves as a linked batch split. Original batch, expiry, supplier and unit cost are preserved.</p></div><button class="text-button" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving||!!pendingWarehouseTransfer}>Close</button></div>
       <div class="inventory-form-grid">
         <label><span>Product / batch</span><input value={selectedProduct?.name??batches.find(b=>b.id===stockTransferForm.batchId)?.productName??''} disabled /></label>
         <label><span>Available in source</span><input value={String(batches.find(b=>b.id===stockTransferForm.batchId)?.remainingQty??0)} disabled /></label>
-        <label><span>Destination warehouse *</span><select bind:value={stockTransferForm.destination}><option value="store">Store Warehouse</option><option value="exhibition">Exhibition Warehouse</option><option value="online">Online Orders Warehouse</option></select></label>
-        <label><span>Quantity to transfer *</span><input type="number" min="1" step="1" bind:value={stockTransferForm.quantity} /></label>
-        <label><span>Transfer date *</span><input type="date" bind:value={stockTransferForm.movementDate} /></label>
-        <label><span>Reason / note</span><input bind:value={stockTransferForm.note} placeholder="Optional transfer note" /></label>
+        <label><span>Destination warehouse *</span><select bind:value={stockTransferForm.destination} disabled={stockTransferSaving||!!pendingWarehouseTransfer}><option value="store">Store Warehouse</option><option value="exhibition">Exhibition Warehouse</option><option value="online">Online Orders Warehouse</option></select></label>
+        <label><span>Quantity to transfer *</span><input type="number" min="1" step="1" bind:value={stockTransferForm.quantity} disabled={stockTransferSaving||!!pendingWarehouseTransfer} /></label>
+        <label><span>Transfer date *</span><input type="date" bind:value={stockTransferForm.movementDate} disabled={stockTransferSaving||!!pendingWarehouseTransfer} /></label>
+        <label><span>Reason / note</span><input bind:value={stockTransferForm.note} disabled={stockTransferSaving||!!pendingWarehouseTransfer} placeholder="Optional transfer note" /></label>
       </div>
       <p class="form-hint">The source batch will decrease and a linked batch will be created in the destination warehouse. Total company stock remains unchanged. This action is recorded in stock history.</p>
-      <div class="actions"><button class="primary-action" onclick={transferWarehouseStock} disabled={stockTransferSaving}>{stockTransferSaving?'Transferring…':'Confirm stock transfer'}</button><button class="secondary-action" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving}>Cancel</button></div>
+      <div class="actions"><button class="primary-action" onclick={transferWarehouseStock} disabled={stockTransferSaving||transferRecoveryBlocked}>{stockTransferSaving?'Transferring…':pendingWarehouseTransfer?'Retry saved transfer':'Confirm stock transfer'}</button><button class="secondary-action" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving||!!pendingWarehouseTransfer}>Cancel</button></div>
     </div>
   {/if}
   <div class="intelligence-section"><div class="intelligence-section-head"><div><h3>Product-wise warehouse comparison</h3><p>Available, non-expired quantities across all warehouse assignments.</p></div></div>
