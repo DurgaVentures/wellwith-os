@@ -21,3 +21,58 @@ test('new sale event disabled by default; same-sale permission event stages firs
  assert.equal((await db.collection('whatsappInvoiceOriginals').get()).size,2);
  for(const d of (await outbox.get()).docs)assert.equal(d.data().state,'ready_for_delivery');
 });
+
+
+test('POS one-invoice consent queues exactly today’s bill and never grants future sends',async()=>{
+ const {createHash}=await import('node:crypto');
+ const {permissionForInvoiceSale}=await import('../lib/whatsapp/invoicePermissionForSale.js');
+ const singleCustomer='single-fixture',mobile='9000025555',waId='91'+mobile;
+ const phone='123456789',account='123456790',templateId='123456791',enabledAt=Timestamp.fromMillis(Date.now()-60000);
+ await Promise.all([
+  db.doc('customers/'+singleCustomer).set({name:'Single bill fixture',status:'active',mobile,mobileNormalized:mobile}),
+  db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:2,phoneNumberId:phone,accountId:account,enabledAt}),
+  db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:2,phoneNumberId:phone,accountId:account,enabledAt,templateId,templateName:'invoice_pdf',templateLanguage:'en',templateBody:'Your WELLWITH invoice {{1}} is attached.'}),
+  db.doc('users/other-cashier').set({role:'cashier',status:'active'})
+ ]);
+ async function bill(id,num,channel='store'){
+  const ref=db.doc('sales/'+id);
+  await ref.set({...fixture(channel),channel,transactionChannel:channel,...(channel==='exhibition'?{exhibitionId:'fixture-event'}:{}),
+   invoiceNo:(channel==='exhibition'?'EX-':'INV-')+'2026-27/'+String(num).padStart(6,'0'),invoiceSequenceId:channel+'_2026_27',invoiceSequenceNumber:num,
+   customerId:singleCustomer,customerMobile:mobile,createdBy:'cashier',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp()});
+  return ref.get();
+ }
+ const first=await bill('single-first',101);
+ await captureEligibleInvoice.run({params:{saleId:'single-first'},data:first});
+ assert.equal((await outbox.doc('single-first').get()).exists,false);
+ const req={saleId:'single-first',requestId:randomUUID(),priorRevision:0,attested:true};
+ await assert.rejects(recordInPersonInvoicePermission(db,'other-cashier',req,Timestamp.now(),true),/your current/);
+ await assert.rejects(recordInPersonInvoicePermission(db,'cashier',{...req,attested:false},Timestamp.now(),true),/explicit/);
+ const a=await recordInPersonInvoicePermission(db,'cashier',req,Timestamp.now(),true);
+ assert.equal(a.recorded,true);assert.equal((await db.doc('whatsappInvoicePermissions/'+singleCustomer).get()).exists,false);
+ const replay=await recordInPersonInvoicePermission(db,'cashier',req,Timestamp.now(),true);assert.equal(replay.replayed,true);
+ const p=(await db.doc('whatsappInvoiceSalePermissions/single-first').get()).data();
+ assert.equal(p.scope,'invoice-single');assert.equal(p.saleId,'single-first');
+ const receipt=await db.doc('whatsappInvoicePermissionReceipts/'+p.evidenceId).get();
+ await captureInvoiceAfterPermission.run({params:{receiptId:receipt.id},data:receipt});
+ await captureInvoiceAfterPermission.run({params:{receiptId:receipt.id},data:receipt});
+ assert.equal((await outbox.doc('single-first').get()).data().state,'ready_for_delivery');
+ const second=await bill('single-second',102,'exhibition');
+ await captureEligibleInvoice.run({params:{saleId:'single-second'},data:second});
+ assert.equal((await outbox.doc('single-second').get()).exists,false);
+ assert.equal((await db.runTransaction(tx=>permissionForInvoiceSale(db,tx,'single-second',Timestamp.now()))).eligible,false);
+ const secondReq={saleId:'single-second',requestId:randomUUID(),priorRevision:0,attested:true};
+ await recordInPersonInvoicePermission(db,'cashier',secondReq,Timestamp.now(),true);
+ const p2=(await db.doc('whatsappInvoiceSalePermissions/single-second').get()).data();
+ const receipt2=await db.doc('whatsappInvoicePermissionReceipts/'+p2.evidenceId).get();
+ await captureInvoiceAfterPermission.run({params:{receiptId:receipt2.id},data:receipt2});
+ assert.equal((await outbox.doc('single-second').get()).exists,true);
+ const {claimInvoiceDispatch,markInvoiceSending}=await import('../lib/whatsapp/invoiceDispatchGuard.js');
+ const claim=await claimInvoiceDispatch(db,'single-second');assert.ok(claim.ok);
+ const stop=db.doc('whatsappInvoiceStops/'+createHash('sha256').update(phone+':'+waId).digest('hex'));
+ await stop.set({kind:'withdrawal'});
+ assert.equal((await markInvoiceSending(db,'single-second',claim.attemptId)).reason,'stop');
+ const third=await bill('single-third',103);
+ await assert.rejects(recordInPersonInvoicePermission(db,'cashier',{saleId:third.id,requestId:randomUUID(),priorRevision:0,attested:true},Timestamp.now(),true),/Opt-out/);
+ assert.equal((await outbox.doc('single-third').get()).exists,false);
+ assert.equal((await db.doc('whatsappInvoicePermissions/'+singleCustomer).get()).exists,false);
+});
