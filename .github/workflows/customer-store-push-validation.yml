@@ -5,6 +5,7 @@ on:
     paths:
       - 'functions/src/customerStore/customerPush.ts'
       - 'functions/src/customerStore/communicationPreferenceModel.ts'
+      - 'functions/src/customerStore/communicationPreferenceWording.ts'
       - 'functions/src/customerStore/communicationPreferences.ts'
       - 'functions/test/customerCommunicationPreferences.emulator.mjs'
       - 'src/modules/customerStore/customerPush.ts'
