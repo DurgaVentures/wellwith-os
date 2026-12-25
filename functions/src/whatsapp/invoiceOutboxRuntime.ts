@@ -5,6 +5,9 @@ import {invoicePrintModel} from './invoicePrintModel.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const day=86400000;
+const resendId=(v:unknown):v is string=>typeof v==='string'&&/^resend_[a-f0-9]{64}$/.test(v);
+const successful=(v:unknown)=>['sent','delivered','read'].includes(String(v));
+const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(v);
 const posMobile=(v:unknown)=>typeof v==='string'?/^(?:0|\+?91[ -]?)?([6-9]\d{9})$/.exec(v.trim())?.[1]??'':'';
 type RegisterInvoiceRequest={actor:string;invoiceNo:string;customerId:string;mobile:string};
 const prefixes:Record<string,string>={store:'INV-',online:'ONL-',exhibition:'EX-',b2b:'B2B-'};
@@ -56,6 +59,12 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
     const job=existing.data();
     if(job?.kind!=='original'||job.saleId!==saleId||job.invoiceNo!==sale.invoiceNo||job.customerId!==register.customerId)return no('job-review');
     const states=['ready_for_delivery','claimed','sending','sent','delivered','read','held','rejected','uncertain','failed'];
+    if(job.latestResendJobId!==undefined){
+     if(!resendId(job.latestResendJobId))return no('job-review');
+     const latest=(await tx.get(db.doc('whatsappInvoiceOutbox/'+job.latestResendJobId))).data();
+     if(latest?.kind!=='resend'||latest.jobId!==job.latestResendJobId||latest.saleId!==saleId||latest.customerId!==register.customerId||latest.invoiceNo!==sale.invoiceNo)return no('job-review');
+     return {queued:false,reason:'already-recorded',state:states.includes(latest.state)?String(latest.state):'review',resend:true} as const;
+    }
     return {queued:false,reason:'already-recorded',state:states.includes(job.state)?String(job.state):'review'} as const;
    }
   }
@@ -152,4 +161,54 @@ export async function queueSalesRegisterInvoice(db:Firestore,uid:string,input:un
  if(!id(d.saleId)||!id(d.customerId)||typeof d.invoiceNo!=='string'||!d.invoiceNo||d.invoiceNo.length>100||!/^[A-Za-z0-9_\/-]+$/.test(d.invoiceNo)||
     typeof d.mobile!=='string'||! /^[6-9]\d{9}$/.test(d.mobile))throw Error('Invalid Sales Register invoice request.');
  return enqueueOriginalInvoice(db,d.saleId,now,undefined,false,{actor:uid,invoiceNo:d.invoiceNo,customerId:d.customerId,mobile:d.mobile});
+}
+
+/** Intentional repeat of an already accepted original. Separate durable job
+ * per explicit click, never rewrite prior attempts or grant new consent.
+ * The original coordinates concurrent requests; unknown provider outcomes
+ * still block further sends until reconciled by signed status. */
+export async function queueSalesRegisterResend(db:Firestore,uid:string,input:unknown,now=Timestamp.now()){
+ if(!id(uid)||!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).sort().join(',')!=='customerId,invoiceNo,mobile,requestId,saleId')throw Error('Invalid Sales Register invoice request.');
+ const d=input as Record<string,unknown>;
+ if(!id(d.saleId)||!id(d.customerId)||typeof d.invoiceNo!=='string'||!d.invoiceNo||d.invoiceNo.length>100||!/^[A-Za-z0-9_\/-]+$/.test(d.invoiceNo)||
+    typeof d.mobile!=='string'||! /^[6-9]\d{9}$/.test(d.mobile)||!uuid(d.requestId))throw Error('Invalid Sales Register invoice request.');
+ const saleId=d.saleId,customerId=d.customerId,invoiceNo=d.invoiceNo,mobile=d.mobile,requestId=d.requestId.toLowerCase();
+ const jobId='resend_'+hash(uid+':'+saleId+':'+requestId),jobRef=db.doc('whatsappInvoiceOutbox/'+jobId),originalRef=db.doc('whatsappInvoiceOutbox/'+saleId);
+ return db.runTransaction(async tx=>{
+  const [staff,saleSnap,originalSnap,jobSnap,gateSnap,lineSnap]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.doc('sales/'+saleId)),
+   tx.get(originalRef),tx.get(jobRef),tx.get(db.doc('whatsappInvoiceConfig/delivery')),tx.get(db.doc('whatsappInvoiceConfig/intake'))]);
+  const p=staff.data(),sale=saleSnap.data(),original=originalSnap.data(),gate=gateSnap.data(),line=lineSnap.data(),job=jobSnap.data();
+  if(p?.status!=='active'||!['owner','super_admin','manager','cashier'].includes(p.role)||(p.role==='cashier'&&sale?.createdBy!==uid))throw Error('Sales Register invoice access denied.');
+  if(!sale||!['store','exhibition'].includes(sale.channel)||sale.invoiceNo!==invoiceNo||sale.customerId!==customerId||posMobile(sale.customerMobile)!==mobile)return no('invoice-changed');
+  if(jobSnap.exists){
+   if(job?.kind!=='resend'||job.jobId!==jobId||job.saleId!==saleId||job.invoiceNo!==invoiceNo||job.customerId!==customerId||job.registerRequestedBy!==uid)return no('job-review');
+   return {queued:false,reason:'already-recorded',state:String(job.state),resend:true} as const;
+  }
+  if(!original||original.kind!=='original'||original.saleId!==saleId||original.invoiceNo!==invoiceNo||original.customerId!==customerId||
+    !successful(original.state)||typeof original.providerMessageId!=='string'||!/^wamid\.[^\s/]{1,506}$/.test(original.providerMessageId))return no('original-not-sent');
+  if(original.latestResendJobId!==undefined){
+   if(!resendId(original.latestResendJobId))return no('job-review');
+   const last=(await tx.get(db.doc('whatsappInvoiceOutbox/'+original.latestResendJobId))).data();
+   if(last?.kind!=='resend'||last.jobId!==original.latestResendJobId||last.saleId!==saleId||last.invoiceNo!==invoiceNo||last.customerId!==customerId)return no('job-review');
+   if(!successful(last.state))return {queued:false,reason:'resend-pending',state:String(last.state),resend:true} as const;
+  }
+  if(sale.status!=='completed'||sale.cancelledAt||sale.lastEditHistoryId||!(original.saleVersion instanceof Timestamp)||!original.saleVersion.isEqual(saleSnap.updateTime!)||!settled(sale))return no('invoice-changed');
+  if(gate?.enabled!==true||!Number.isSafeInteger(gate.version)||gate.version<1||gate.phoneNumberId!==line?.phoneNumberId||gate.accountId!==line?.accountId||
+    !id(gate.templateId)||gate.templateId!==original.templateId||gate.templateName!==original.templateName||gate.templateLanguage!==original.templateLanguage||gate.templateBody!==original.templateBody)return no('delivery-disabled');
+  const lock=(await tx.get(db.doc('whatsappInvoiceOriginals/'+hash(invoiceNo)))).data();
+  if(lock?.saleId!==saleId||lock.kind!=='original')return no('original-reserved');
+  const same=await tx.get(db.collection('sales').where('invoiceNo','==',invoiceNo).limit(2));
+  if(same.size!==1||same.docs[0].id!==saleId)return no('duplicate-invoice-number');
+  const permission=await permissionForInvoiceSale(db,tx,saleId,now);
+  if(!permission.eligible)return no(permission.reason);
+  if(permission.customerId!==customerId||permission.waId!=='91'+mobile)return no('identity');
+  try{if(hash(JSON.stringify(invoicePrintModel(sale,original.sellerSnapshot)))!==original.modelDigest)return no('projection-review');}catch{return no('projection-review');}
+  tx.create(jobRef,{kind:'resend',jobId,saleId,invoiceNo,customerId,state:'ready_for_delivery',saleVersion:original.saleVersion,
+   modelDigest:original.modelDigest,sellerSnapshot:original.sellerSnapshot,sellerVersion:original.sellerVersion,
+   permissionVersion:permission.permissionVersion,permissionRevision:permission.revision,deliveryConfigVersion:gate.version,
+   templateId:gate.templateId,templateName:gate.templateName,templateLanguage:gate.templateLanguage,templateBody:gate.templateBody,
+   registerRequestedBy:uid,createdAt:FieldValue.serverTimestamp()});
+  tx.update(originalRef,{latestResendJobId:jobId});
+  return {queued:true,reason:'staged',resend:true} as const;
+ });
 }

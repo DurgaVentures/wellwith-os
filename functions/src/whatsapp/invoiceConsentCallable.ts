@@ -7,7 +7,7 @@ import {configureInvoiceDelivery,invoiceDeliveryConfiguration} from './invoiceDe
 import {createGraphInvoiceProvider,listEligibleInvoiceTemplates} from './invoiceProvider.js';
 import {recordInPersonInvoicePermission} from './invoiceInPersonPermission.js';
 import {INVOICE_TEMPLATE,createInvoiceTemplateSubmissionProvider,invoiceTemplateSubmission} from './invoiceTemplateSubmission.js';
-import {inspectPosInvoiceDelivery,queueSalesRegisterInvoice} from './invoiceOutboxRuntime.js';
+import {inspectPosInvoiceDelivery,queueSalesRegisterInvoice,queueSalesRegisterResend} from './invoiceOutboxRuntime.js';
 import {INVOICE_PERMISSION_SCOPE} from './invoiceConsentIntake.js';
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const TOKEN=defineSecret('WHATSAPP_ACCESS_TOKEN'),PHONE=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
@@ -46,6 +46,7 @@ export const manageWhatsAppInvoiceDelivery=onCall({region:'asia-south1',serviceA
  try{
   if(d.action==='invoiceDeliveryStatus')return await inspectPosInvoiceDelivery(db,uid,d.input);
   if(d.action==='queueSalesRegisterInvoice')return await queueSalesRegisterInvoice(db,uid,d.input);
+  if(d.action==='queueSalesRegisterResend')return await queueSalesRegisterResend(db,uid,d.input);
   if(d.action==='permissionStatus'){
    if(!d.input||typeof d.input!=='object'||Object.keys(d.input).join(',')!=='customerId')throw Error('Invalid invoice permission request.');
    return await readStatus(db,uid,d.input.customerId);

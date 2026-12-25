@@ -13,7 +13,7 @@ export const dispatchQueuedWhatsAppInvoice=onDocumentCreated({
  secrets:[ACCESS_TOKEN,PHONE_NUMBER_ID],timeoutSeconds:180,retry:true,maxInstances:3,
 },async event=>{
  const saleId=event.params.saleId,job=event.data?.data();
- if(!job||job.kind!=='original'||job.state!=='ready_for_delivery'||job.saleId!==saleId)return;
+ if(!job||job.state!=='ready_for_delivery'||!(job.kind==='original'&&job.saleId===saleId||job.kind==='resend'&&job.jobId===saleId&&/^resend_[a-f0-9]{64}$/.test(saleId)))return;
  const provider=createGraphInvoiceProvider(ACCESS_TOKEN.value(),PHONE_NUMBER_ID.value().trim());
  await deliverQueuedInvoice(getFirestore(),saleId,provider);
 });

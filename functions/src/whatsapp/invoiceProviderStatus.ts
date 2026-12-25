@@ -26,8 +26,11 @@ export async function captureInvoiceProviderStatus(db:Firestore,tx:Transaction,a
  const attemptSnap=await tx.get(db.doc('whatsappInvoiceSendAttempts/'+attemptId)),attempt=attemptSnap.data();
  if(!attempt||attempt.attemptId!==attemptId||attempt.phoneNumberId!==phoneNumberId||attempt.accountId!==accountId||
    attempt.recipientHash!==hash(recipient)||!id(attempt.saleId)||!attemptSnap.createTime||at.toMillis()<attemptSnap.createTime.toMillis()-300000)return false;
- const ref=db.doc('whatsappInvoiceOutbox/'+attempt.saleId),job=(await tx.get(ref)).data();
- if(!job||job.attemptId!==attemptId||job.kind!=='original'||(job.providerMessageId&&job.providerMessageId!==wamid)||
+ const jobId=attempt.jobId??attempt.saleId;
+ if(!id(jobId))return false;
+ const ref=db.doc('whatsappInvoiceOutbox/'+jobId),job=(await tx.get(ref)).data();
+ if(!job||job.attemptId!==attemptId||job.saleId!==attempt.saleId||
+    !(job.kind==='original'&&jobId===attempt.saleId||job.kind==='resend'&&job.jobId===jobId&&/^resend_[a-f0-9]{64}$/.test(jobId))||(job.providerMessageId&&job.providerMessageId!==wamid)||
    !['sending','sent','uncertain','rejected','delivered','read','failed'].includes(job.state))return false;
  if(job.state==='read'||(job.state==='delivered'&&state!=='read')||(job.state==='failed'&&!['delivered','read'].includes(String(state)))||job.state===state)return false;
  const chat=await prepareInvoiceChatLog(db,tx,job,phoneNumberId,recipient,wamid,String(state),at);

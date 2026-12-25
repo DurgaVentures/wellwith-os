@@ -71,23 +71,25 @@
   let canEditInvoices = $state(false);
   let canDeleteInvoices = $state(false);
   let invoiceRegisterRole = $state('');
-  let waInvoiceResults = $state<Record<string,{busy:boolean;message:string;state?:string}>>({});
+  let waInvoiceResults = $state<Record<string,{busy:boolean;message:string;state?:string;requestId?:string}>>({});
+  const canResend=(state?:string)=>['sent','delivered','read'].includes(state||'');
   function canSendRegisterInvoice(sale:Sale){
     return authorized&&!loading&&(['owner','super_admin','manager'].includes(invoiceRegisterRole)||
       (invoiceRegisterRole==='cashier'&&sale.createdBy===auth?.currentUser?.uid))&&
       sale.status==='completed'&&['store','exhibition'].includes(sale.channel)&&!!sale.customerId&&
       /^[6-9]\d{9}$/.test(normalizeIndianMobile(sale.customerMobile||''));
   }
-  function registerInvoiceMessage(result:{queued?:boolean;reason?:string;state?:string}){
-    if(result.queued)return 'Queued for WhatsApp delivery.';
-    if(result.reason==='already-recorded'){
-      if(result.state==='sent')return 'WhatsApp invoice sent. No duplicate sent.';
-      if(result.state==='delivered'||result.state==='read')return 'WhatsApp invoice delivered. No duplicate sent.';
-      if(['ready_for_delivery','claimed','sending'].includes(result.state||''))return 'Invoice already queued or sending.';
-      return 'Existing delivery needs review. No duplicate sent.';
+  function registerInvoiceMessage(result:{queued?:boolean;reason?:string;state?:string;resend?:boolean}){
+    if(result.queued)return result.resend?'Another copy queued.':'Queued for WhatsApp delivery.';
+    if(result.reason==='already-recorded'||result.reason==='resend-pending'){
+      if(result.state==='sent')return 'Sent · resend available';
+      if(result.state==='delivered'||result.state==='read')return 'Delivered · resend available';
+      if(['ready_for_delivery','claimed','sending'].includes(result.state||''))return 'Queued or sending.';
+      return 'Delivery needs review.';
     }
     const reasons:Record<string,string>={
-      'permission':'Invoice permission not recorded. Ask the customer first.',
+      'permission':'Invoice permission not recorded or expired.',
+      'original-not-sent':'Original delivery must be confirmed first.',
       'proof':'Invoice permission needs review.',
       'stop':'Customer opted out. No invoice sent.',
       'identity':'Customer mobile identity needs review.',
@@ -107,14 +109,16 @@
     if(!canSendRegisterInvoice(sale)||!functions||waInvoiceResults[sale.id]?.busy)return;
     const uid=auth?.currentUser?.uid,mobile=normalizeIndianMobile(sale.customerMobile||'');
     if(!uid||!sale.customerId)return;
-    waInvoiceResults[sale.id]={busy:true,message:''};
+    const previous=waInvoiceResults[sale.id],requestId=previous?.requestId||(canResend(previous?.state)?crypto.randomUUID():undefined);
+    waInvoiceResults[sale.id]={busy:true,message:'',requestId};
     try{
-      const result=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:'queueSalesRegisterInvoice',input:{saleId:sale.id,invoiceNo:sale.invoiceNo,customerId:sale.customerId,mobile}});
+      const result=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:requestId?'queueSalesRegisterResend':'queueSalesRegisterInvoice',input:{saleId:sale.id,invoiceNo:sale.invoiceNo,customerId:sale.customerId,mobile,...(requestId?{requestId}:{})}});
       if(auth?.currentUser?.uid!==uid)return;
-      const data=result.data as {queued?:boolean;reason?:string;state?:string};
+      const data=result.data as {queued?:boolean;reason?:string;state?:string;resend?:boolean};
       waInvoiceResults[sale.id]={busy:false,message:registerInvoiceMessage(data),state:data.queued?'ready_for_delivery':data.state};
     }catch{
-      if(auth?.currentUser?.uid===uid)waInvoiceResults[sale.id]={busy:false,message:'Delivery not confirmed. Check again; duplicate protection remains active.'};
+      // An uncertain response retries the same resend request, not a new copy.
+      if(auth?.currentUser?.uid===uid)waInvoiceResults[sale.id]={busy:false,requestId,message:'Not confirmed. Check again.'};
     }
   }
   let showDeleteConfirm = $state(false);
@@ -802,7 +806,7 @@
 {#snippet registerWhatsApp(sale:Sale)}
   {#if canSendRegisterInvoice(sale)}
     <div class="register-wa-action">
-      <button type="button" class="register-wa-button" title="Send this invoice PDF using WhatsApp Cloud API" aria-label={'WhatsApp invoice '+sale.invoiceNo} disabled={waInvoiceResults[sale.id]?.busy} onclick={()=>void sendRegisterInvoice(sale)}>{waInvoiceResults[sale.id]?.busy?'Checking…':waInvoiceResults[sale.id]?.state?'Check WhatsApp':'WhatsApp'}</button>
+      <button type="button" class="register-wa-button" title="Send or explicitly resend the same invoice PDF using WhatsApp Cloud API" aria-label={(canResend(waInvoiceResults[sale.id]?.state)?'Resend WhatsApp invoice ':'WhatsApp invoice ')+sale.invoiceNo} disabled={waInvoiceResults[sale.id]?.busy} onclick={()=>void sendRegisterInvoice(sale)}>{waInvoiceResults[sale.id]?.busy?'Checking…':waInvoiceResults[sale.id]?.requestId?'Check':canResend(waInvoiceResults[sale.id]?.state)?'Resend':waInvoiceResults[sale.id]?.state?'Check':'WhatsApp'}</button>
       {#if waInvoiceResults[sale.id]?.message}<small class="register-wa-status" role="status">{waInvoiceResults[sale.id].message}</small>{/if}
     </div>
   {/if}
