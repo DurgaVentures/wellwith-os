@@ -162,6 +162,7 @@
   type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
   let activeExhibition = $state<ActiveExhibition | null>(null);
   let exhibitionSelectionError = $state('');
+  import { assertCorrectable, canCorrectInvoice } from '../sales/invoiceCorrection';
   let editingExistingInvoice = $state(false);
   let invoiceEditSale = $state<Record<string, any> | null>(null);
   let invoiceEditExhibition = $state<ActiveExhibition | null>(null);
@@ -357,7 +358,7 @@
 
   async function syncQueuedOfflineOrders() {
     const syncingUid = auth?.currentUser?.uid;
-    if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice || hasPendingStoreCash() || heldPending()) return;
+    if (invoiceEdit || offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice || hasPendingStoreCash() || heldPending()) return;
     offlineSyncRunnerActive = true;
     try {
       const queue = await getOfflineOrderQueue();
@@ -522,6 +523,11 @@
     || !['credit', 'cod'].includes(String(invoiceEditSale.paymentMode ?? '').toLowerCase())
   ) : false);
   function openCheckout() {
+    if (editingExistingInvoice && invoiceEditReason.trim().length < 8) {
+      invoiceEditError = 'Enter a correction reason of at least 8 characters.';
+      document.querySelector<HTMLTextAreaElement>('.invoice-edit-reason textarea')?.focus();
+      return;
+    }
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     error = '';
     paymentConfirmed = false;
@@ -597,14 +603,16 @@
     let active = true;
     void (async () => {
       if (!db || !auth?.currentUser) throw new Error('Sign in before editing an invoice.');
-      const saleSnapshot = await getDoc(doc(db, 'sales', String(incoming.id)));
+      if (!authorized || !canCorrectInvoice(currentRole)) throw Error('Your role cannot correct invoices.');
+      const uid = auth.currentUser.uid;
+      const saleSnapshot = await getDocFromServer(doc(db, 'sales', String(incoming.id)));
       if (!active) return;
       if (!saleSnapshot.exists()) throw new Error('The selected invoice no longer exists. Refresh Sales Register.');
       const sale = { ...saleSnapshot.data(), id: saleSnapshot.id } as Record<string, any>;
-      if (!authorized || !['super_admin', 'owner', 'manager'].includes(currentRole)) throw new Error('Your role cannot correct invoices.');
-      if (String(sale.status ?? '') !== 'completed') throw new Error('Only completed invoices can be edited.');
-      if (Number(sale.creditNoteAmount ?? 0) > 0 || sale.lastCreditNoteId || sale.lastSalesReturnId) throw new Error('This invoice has a return or credit-note adjustment. Use the formal adjustment workflow instead.');
-
+      if (uid !== auth.currentUser?.uid || sale.invoiceNo !== incoming.invoiceNo)
+        throw Error('Account or invoice changed. Reopen Sales Register.');
+      assertCorrectable(sale);
+      selectedSaleDate = String(sale.saleDate ?? '');
       invoiceEditSale = sale;
       editingExistingInvoice = true;
       channel = (['store', 'b2b', 'online', 'exhibition'].includes(String(sale.channel)) ? sale.channel : 'store') as Channel;
@@ -721,7 +729,7 @@
     const firestore = db;
     if (!sale || !firestore || !auth?.currentUser || invoiceEditSaving) return;
     const uid = auth.currentUser.uid;
-    if (!['super_admin', 'owner', 'manager'].includes(currentRole)) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
+    if (!authorized || !canCorrectInvoice(currentRole)) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
     if (!['store', 'b2b', 'online', 'exhibition'].includes(channel)) { invoiceEditError = 'Select a valid sales channel.'; return; }
     if (invoiceEditReason.trim().length < 8) { invoiceEditError = 'Enter a correction reason of at least 8 characters.'; return; }
     if (!customerName.trim()) { invoiceEditError = 'Customer name is required.'; return; }
@@ -890,6 +898,13 @@
         if (!freshSaleSnapshot.exists()) throw new Error('Invoice no longer exists. Refresh Sales Register.');
         billingStep = 'validating the original invoice version';
         const current = freshSaleSnapshot.data();
+        assertCorrectable(current);
+        if (current.saleDate !== sale.saleDate || current.invoiceSequenceId !== sale.invoiceSequenceId ||
+            current.invoiceSequenceNumber !== sale.invoiceSequenceNumber || current.lastReceiptId !== sale.lastReceiptId ||
+            current.paymentStatus !== sale.paymentStatus || current.paidAmount !== sale.paidAmount ||
+            current.paymentMode !== sale.paymentMode || current.customerId !== sale.customerId ||
+            current.total !== sale.total || invoiceLineSignature(current.items) !== invoiceLineSignature(sale.items))
+          throw Error('Invoice changed. Reopen Sales Register before correcting it.');
         if (String(current.invoiceNo ?? '') !== String(sale.invoiceNo) || String(current.status ?? '') !== 'completed') throw new Error('Only the original completed invoice can be edited.');
         if (Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId) throw new Error('This invoice has an existing credit note or return balance. Use the Returns / Credit Note workflow instead of editing it.');
         const versionValue = (value: any) => value && typeof value.toMillis === 'function' ? value.toMillis() : value == null ? '' : String(value);
@@ -2088,6 +2103,7 @@ authorized = true;
   }
 
   async function completeSaleInternal() {
+    if (invoiceEdit || editingExistingInvoice || invoiceEditSaving) return;
     if(heldPending()){error='Confirm the saved held-bill request first.';return;}
 
     let billingStep = 'validating bill';
@@ -2657,7 +2673,13 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 <div class="pos-home-module">
 {#if pendingHeld}<div class="pos-message error" role="status">Held bill awaiting confirmation. <button type="button" onclick={submitHeld} disabled={holdingBill||saving||loading||!authorized||connectivityState!=='online'}>{holdingBill?'Checking…':'Retry same held bill'}</button>{#if error}<p>{error}</p>{/if}</div>{/if}
 {#if heldRecoveryBlocked}<div class="pos-message error" role="alert">Saved held-bill recovery marker unavailable. Check with the team before recreating or billing this cart.</div>{/if}
-<div class="pos-page" inert={!!pendingHeld||heldRecoveryBlocked}>
+{#if invoiceEdit}
+  <div class="pos-message" role="status">
+    {invoiceEditError || 'Opening invoice ' + invoiceEdit.invoiceNo + '…'}
+    <button type="button" onclick={onInvoiceEditSaved}>Back to Sales Register</button>
+  </div>
+{/if}
+<div class="pos-page" hidden={!!invoiceEdit} inert={!!invoiceEdit || !!pendingHeld||heldRecoveryBlocked}>
   <div class="pos-heading-row">
     <div class="pos-title"><span class="pos-title-icon" aria-hidden="true">▣</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick billing'}</small></h1></div></div>
     <div class="pos-heading-meta"><span class="catalogue-status">{loading ? 'Loading…' : `${products.length} ${products.length===1?'product':'products'}`}</span>
@@ -2677,7 +2699,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 {#if isExhibitionOverstockBilling()}<div class="pos-message warning"><strong>Exhibition temporary stock override active through {exhibitionOverstockEndDate}.</strong> All products can be billed beyond available stock. Only available physical stock will be deducted; any balance is recorded as pending fulfilment on the invoice.</div>{/if}
 
 {#if editingExistingInvoice && invoiceEditSale}
-<div class="pos-message success invoice-edit-mode-banner"><strong>Editing {invoiceEditSale.invoiceNo}</strong> · This is the original POS bill. Product, quantity and price changes will reconcile stock against the original FEFO batches. Invoice number and payment evidence are never replaced.</div>
+<div class="pos-message success invoice-edit-mode-banner"><strong>Editing Invoice {invoiceEditSale.invoiceNo}</strong> <button type="button" disabled={invoiceEditSaving} onclick={cancelExistingInvoiceEdit}>Cancel editing</button> · {invoiceEditPaid ? 'Paid invoice. Items and prices are locked.' : 'Stock changes use the original batches.'} Invoice number and payment evidence are never replaced.</div>
 {/if}
 <div class="pos-channel-bar panel">
   <div class="channel-field"><span class="compact-channel-label">Channel</span>
@@ -2707,9 +2729,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           <small>Preserved permanently during this correction</small>
         </div>
         <div class="invoice-preview-pair">
-          <span>Next number in selected channel</span>
-          <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
-          <small>{invoicePreviewError || 'Preview only · this correction will not reserve or consume this number'}</small>
+          <span>Original sale date</span>
+          <strong>{selectedSaleDate || 'Unavailable'}</strong>
+          <small>Locked with the issued invoice number</small>
         </div>
       </div>
     {/if}
@@ -3043,6 +3065,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div class="cart-total"><span>Total</span><strong>{money(subtotal)}</strong></div>
     {/if}
     {#if editingExistingInvoice}
+      {#if invoiceEditError}<div role="alert">{invoiceEditError}</div>{/if}
       <label class="invoice-edit-reason">Reason for correction *
         <textarea bind:value={invoiceEditReason} rows="3" placeholder="Explain why this original invoice needs correction (minimum 8 characters)"></textarea>
       </label>
