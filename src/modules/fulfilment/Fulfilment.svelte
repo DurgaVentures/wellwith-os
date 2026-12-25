@@ -1,6 +1,6 @@
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
@@ -34,6 +34,53 @@
   let loading = $state(true); let saving = $state(false); let authorized = $state(false);
   let error = $state(''); let notice = $state(''); let search = $state(''); let filter = $state('all');
   let selected = $state<Sale | null>(null); let draft = $state<DispatchRecord | null>(null);
+  type DispatchDetails=Pick<DispatchRecord,'recipientName'|'recipientMobile'|'addressLine'|'city'|'state'|'pincode'|'postOffice'|'courier'|'trackingNumber'|'status'|'codAmount'|'shippingCharge'|'notes'|'rtoReason'|'rtoStatus'|'rtoTrackingNumber'|'rtoReceivedCondition'|'rtoStockDisposition'|'rtoRemarks'>;
+  type DispatchRequest={saleId:string;requestId:string;expectedVersion:string|null;details:DispatchDetails};
+  type PendingDispatch={uid:string;invoiceNo:string;payload:DispatchRequest};
+  let draftVersion=$state<string|null|undefined>(undefined);
+  let dispatchOwner=$state('');
+  let dispatchPending=$state<PendingDispatch|null>(null);
+  let dispatchRecoveryBlocked=$state(false);
+  const dispatchKey=(uid:string)=>'wellwith-dispatch-v1:'+uid;
+  function dispatchVersion(value:unknown):string|null{
+    const v=value as {seconds?:unknown;nanoseconds?:unknown}|null;
+    return v&&Number.isSafeInteger(v.seconds)&&Number.isInteger(v.nanoseconds)?String(v.seconds)+':'+String(v.nanoseconds):null;
+  }
+  function restoreDispatch(uid:string){
+    dispatchOwner=uid;dispatchPending=null;dispatchRecoveryBlocked=false;selected=null;draft=null;draftVersion=undefined;
+    if(!uid)return;
+    try{
+      const raw=sessionStorage.getItem(dispatchKey(uid));if(!raw)return;
+      const item=JSON.parse(raw) as PendingDispatch,p=item.payload;
+      if(item.uid!==uid||typeof item.invoiceNo!=='string'||!p||typeof p.saleId!=='string'||!p.saleId||
+        typeof p.requestId!=='string'||!/^[a-f0-9-]{36}$/i.test(p.requestId)||
+        (p.expectedVersion!==null&&(typeof p.expectedVersion!=='string'||!/^\d{1,12}:\d{1,9}$/.test(p.expectedVersion)))||
+        !p.details||typeof p.details!=='object'||!statuses.some(s=>s.value===p.details.status))throw new Error('Invalid saved dispatch request.');
+      dispatchPending=item;
+    }catch{dispatchRecoveryBlocked=true;}
+  }
+  async function retryDispatch(){
+    if(saving||loading||!authorized||isTelecaller||!functions||!dispatchPending)return;
+    const pending=$state.snapshot(dispatchPending);
+    if(auth?.currentUser?.uid!==pending.uid||currentUid!==pending.uid||dispatchOwner!==pending.uid){error='Reconnect the same authorized account to confirm this shipment.';return;}
+    saving=true;error='';notice='';
+    try{
+      const response=await httpsCallable<DispatchRequest,{saleId:string;replayed:boolean;historyId:string|null;incentiveCredited:boolean}>(functions,'saveDispatchRecord')(pending.payload);
+      if(auth?.currentUser?.uid!==pending.uid||dispatchOwner!==pending.uid)return;
+      if(response.data.saleId!==pending.payload.saleId||typeof response.data.replayed!=='boolean'||typeof response.data.incentiveCredited!=='boolean')throw new Error('Unconfirmed dispatch result.');
+      sessionStorage.removeItem(dispatchKey(pending.uid));dispatchPending=null;closeOrder();
+      await load();
+      if(auth?.currentUser?.uid===pending.uid&&dispatchOwner===pending.uid)notice=response.data.incentiveCredited?'Dispatch saved. ₹35 incentive recorded for '+pending.invoiceNo+'.':'Dispatch details saved for '+pending.invoiceNo+'.';
+    }catch(e){
+      if(auth?.currentUser?.uid!==pending.uid||dispatchOwner!==pending.uid)return;
+      const code=(e as {code?:string})?.code;
+      if(code==='functions/invalid-argument'||code==='functions/failed-precondition'){
+        try{sessionStorage.removeItem(dispatchKey(pending.uid));dispatchPending=null;closeOrder();await load();if(auth?.currentUser?.uid===pending.uid)error=e instanceof Error?e.message:'Dispatch not saved. Review the latest record.';}
+        catch{error='Could not clear the saved request. Retry the same submission.';}
+      }else if(code==='functions/already-exists')error='The saved dispatch request conflicts with an existing receipt. Ask an administrator to review it; do not submit a replacement.';
+      else error='Dispatch result is unconfirmed. Retry the same saved submission.';
+    }finally{saving=false;}
+  }
   let cameraOpen = $state(false); let cameraError = $state(''); let videoElement = $state<HTMLVideoElement>(); let cameraStream: MediaStream | null = null; let scanActive = false;
   const pendingPreparations=new Map<string,{requestId:string;message:string;uid:string}>();
   const activePreparations=new Set<string>();
@@ -124,6 +171,7 @@
   async function load() {
     loading = true; error = ''; notice = '';
     const firestore = db; const user = auth?.currentUser;
+    if(dispatchOwner!==(user?.uid??'')){authorized=false;currentUid='';currentRole=null;restoreDispatch(user?.uid??'');stopCameraScan();}
     if (!firestore || !user) { authorized = false; loading = false; error = 'Sign in with an active Dispatch, Manager, Owner or Super Admin account.'; return; }
     try {
       const profile = await getDoc(doc(firestore, 'users', user.uid));
@@ -201,8 +249,10 @@
   }
 
   function openOrder(sale: Sale) {
+    if(dispatchPending||dispatchRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==dispatchOwner)return;
     selected = sale;
     const existing = records[sale.id];
+    draftVersion=existing?(dispatchVersion(existing.updatedAt)??undefined):null;
     draft = existing ? { ...existing } : {
       id:sale.id, saleId:sale.id, invoiceNo:sale.invoiceNo, recipientName:sale.customerName,
       recipientMobile:sale.customerMobile, addressLine:sale.shippingAddress || sale.customerAddress,
@@ -309,89 +359,32 @@
     printWindow.document.close();
   }
 
-  function closeOrder() { stopCameraScan(); selected = null; draft = null; }
+  function closeOrder() { stopCameraScan(); selected = null; draft = null; draftVersion=undefined; }
 
   async function saveDispatch() {
-    if (isTelecaller || !db || !draft || !selected || !currentUid || saving) return;
-    error=''; notice='';
+    if(isTelecaller||!db||!draft||!selected||!currentUid||saving||loading||!authorized||auth?.currentUser?.uid!==currentUid||dispatchOwner!==currentUid)return;
+    if(dispatchRecoveryBlocked){error='A saved dispatch request needs review before this shipment can be edited.';return;}
+    if(dispatchPending){await retryDispatch();return;}
+    error='';notice='';
+    if(!functions){error='Dispatch service unavailable. Nothing was saved.';return;}
+    if(draftVersion===undefined){error='This dispatch record has no valid version. Refresh and ask an administrator to review it.';return;}
     if (!draft.recipientName.trim() || !draft.recipientMobile.trim() || !draft.addressLine.trim() || !draft.city.trim() || !draft.state.trim() || !/^\d{6}$/.test(draft.pincode.trim())) {
       error='Complete recipient name, mobile, address, city, state and 6-digit PIN code.'; return;
     }
-    if (draft.trackingNumber.trim() && !draft.courier.trim()) { error='Select or enter the courier before adding a tracking number.'; return; }
-    if (draft.codAmount < 0 || draft.shippingCharge < 0) { error='COD amount and shipping charge cannot be negative.'; return; }
-    if (draft.status === 'returned' && !draft.rtoReason.trim()) { error='Enter the RTO reason before saving a returned shipment.'; return; }
-    if (['received','inspected','closed'].includes(draft.rtoStatus) && (!draft.rtoReceivedCondition || !draft.rtoStockDisposition)) { error='Record the returned parcel condition and stock disposition before marking this RTO stage complete.'; return; }
-    saving=true;
-    try {
-      const ref=doc(db,'dispatchOrders',selected.id); const previousStatus = records[selected.id]?.status ?? '';
-      const existingRecord = records[selected.id];
-      const exists=Boolean(existingRecord);
-      const rtoChanged = Boolean(existingRecord) && (existingRecord.rtoReason !== draft.rtoReason || existingRecord.rtoStatus !== draft.rtoStatus || existingRecord.rtoTrackingNumber !== draft.rtoTrackingNumber || existingRecord.rtoReceivedCondition !== draft.rtoReceivedCondition || existingRecord.rtoStockDisposition !== draft.rtoStockDisposition || existingRecord.rtoRemarks !== draft.rtoRemarks);
-      const nextStatus = draft.status;
-      const statusChanged = !exists || previousStatus !== nextStatus || rtoChanged;
-      const historyRef = statusChanged ? doc(collection(db,'dispatchOrders',selected.id,'statusHistory')) : null;
-      const walletRef = nextStatus === 'dispatched' && previousStatus !== 'dispatched'
-        ? doc(db,'staffWalletTransactions',`dispatch_${selected.id}`) : null;
-      const dispatchPayload = {
-        saleId:selected.id, invoiceNo:selected.invoiceNo, recipientName:draft.recipientName.trim(), recipientMobile:draft.recipientMobile.trim(),
-        addressLine:draft.addressLine.trim(), city:draft.city.trim(), state:draft.state.trim(), pincode:draft.pincode.trim(),
-        postOffice:draft.postOffice.trim(),
-        courier:draft.courier.trim(), trackingNumber:draft.trackingNumber.trim(), status:draft.status,
-        codAmount:Number(draft.codAmount||0), shippingCharge:Number(draft.shippingCharge||0), notes:draft.notes.trim(),
-        rtoReason:draft.rtoReason.trim(), rtoStatus:draft.status === 'returned' ? draft.rtoStatus : (draft.rtoStatus || 'not_started'),
-        rtoTrackingNumber:draft.rtoTrackingNumber.trim(), rtoReceivedCondition:draft.rtoReceivedCondition,
-        rtoStockDisposition:draft.rtoStockDisposition, rtoRemarks:draft.rtoRemarks.trim(),
-        ...(draft.status === 'returned' ? { rtoUpdatedAt:serverTimestamp() } : {}),
-        ...(exists ? {} : { createdAt:serverTimestamp(), createdBy:currentUid }), updatedAt:serverTimestamp(), updatedBy:currentUid
-      };
-      await runTransaction(db, async (transaction) => {
-        const walletSnapshot = walletRef ? await transaction.get(walletRef) : null;
-        const saleSnapshot = nextStatus === 'delivered' ? await transaction.get(doc(db!,'sales',selected!.id)) : null;
-        const assignmentSnapshot = nextStatus === 'delivered' ? await transaction.get(doc(db!,'businessSettings','crmAssignment')) : null;
-        transaction.set(ref, dispatchPayload, { merge:true });
-        if (historyRef) transaction.set(historyRef, {
-          eventType:'status', status:nextStatus, previousStatus:previousStatus || null,
-          ...(rtoChanged ? { message:`RTO update · ${draft!.rtoStatus} · ${draft!.rtoReason}` } : {}),
-          ...(draft!.status === 'returned' ? { rtoStatus:draft!.rtoStatus, rtoReason:draft!.rtoReason.trim() } : {}),
-          actorUid:currentUid, actorName:auth?.currentUser?.displayName || auth?.currentUser?.email || 'Dispatch team',
-          createdAt:serverTimestamp(), invoiceNo:selected!.invoiceNo,
-          courier:draft!.courier.trim(), trackingNumber:draft!.trackingNumber.trim()
-        });
-        if (nextStatus === 'delivered' && saleSnapshot?.exists() && !saleSnapshot.data().crmFollowUp) {
-          const sale = saleSnapshot.data();
-          if (String(sale.channel ?? '') === 'online' && String(sale.status ?? '') === 'completed') {
-            const assignment = assignmentSnapshot?.exists() ? assignmentSnapshot.data() : {};
-            const useDefault = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid.trim();
-            transaction.update(doc(db!,'sales',selected!.id), {
-              crmFollowUp: {
-                sourceChannel:'online', dueAt:Timestamp.fromMillis(Date.now() + 48 * 60 * 60 * 1000),
-                deliveredAt:serverTimestamp(), deliveredBy:currentUid, status:'pending',
-                assignedToUid:useDefault ? String(assignment.defaultAssigneeUid) : currentUid,
-                assignedToName:useDefault ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (auth?.currentUser?.displayName || 'Dispatch Team'),
-                productSummary:Array.isArray(sale.items) ? sale.items.map((item:any)=>String(item.productName ?? '')).filter(Boolean).join(', ').slice(0,500) : '',
-                saleTotal:Number(sale.total ?? 0), createdAt:serverTimestamp(), createdBy:currentUid, callHistory:[]
-              },
-              updatedAt:serverTimestamp(), updatedBy:currentUid
-            });
-          }
-        }
-        if (walletRef && walletSnapshot && !walletSnapshot.exists() && historyRef) {
-          transaction.set(walletRef, {
-            staffUid:currentUid,
-            staffName:auth?.currentUser?.displayName || auth?.currentUser?.email || 'Dispatch team',
-            type:'credit', amount:35, source:'dispatch', sourceId:selected!.id,
-            invoiceNo:selected!.invoiceNo, historyEventId:historyRef.id,
-            description:`Dispatch incentive · ${selected!.invoiceNo}`,
-            createdBy:currentUid, createdAt:serverTimestamp()
-          });
-        }
-      });
-      notice = walletRef && nextStatus === 'dispatched' && previousStatus !== 'dispatched'
-        ? `Dispatch details saved. ₹35 incentive credited to your staff wallet for ${selected.invoiceNo}.`
-        : `Dispatch details saved for ${selected.invoiceNo}.`;
-      closeOrder(); await load();
-    } catch(e) { error=e instanceof Error?e.message:'Unable to save dispatch details.'; }
-    finally { saving=false; }
+    if(draft.trackingNumber.trim()&&!draft.courier.trim()){error='Select or enter the courier before adding a tracking number.';return;}
+    if(!Number.isFinite(Number(draft.codAmount))||!Number.isFinite(Number(draft.shippingCharge))||draft.codAmount<0||draft.shippingCharge<0){error='COD amount and shipping charge must be nonnegative numbers.';return;}
+    if(draft.status==='returned'&&!draft.rtoReason.trim()){error='Enter the RTO reason before saving a returned shipment.';return;}
+    if(['received','inspected','closed'].includes(draft.rtoStatus)&&(!draft.rtoReceivedCondition||!draft.rtoStockDisposition)){error='Record the returned parcel condition and stock disposition first.';return;}
+    const details:DispatchDetails={
+      recipientName:draft.recipientName.trim(),recipientMobile:draft.recipientMobile.trim(),addressLine:draft.addressLine.trim(),
+      city:draft.city.trim(),state:draft.state.trim(),pincode:draft.pincode.trim(),postOffice:draft.postOffice.trim(),
+      courier:draft.courier.trim(),trackingNumber:draft.trackingNumber.trim(),status:draft.status,codAmount:Number(draft.codAmount||0),shippingCharge:Number(draft.shippingCharge||0),notes:draft.notes.trim(),
+      rtoReason:draft.rtoReason.trim(),rtoStatus:draft.rtoStatus||'not_started',rtoTrackingNumber:draft.rtoTrackingNumber.trim(),
+      rtoReceivedCondition:draft.rtoReceivedCondition,rtoStockDisposition:draft.rtoStockDisposition,rtoRemarks:draft.rtoRemarks.trim()
+    };
+    const pending:PendingDispatch={uid:currentUid,invoiceNo:selected.invoiceNo,payload:{saleId:selected.id,requestId:crypto.randomUUID(),expectedVersion:draftVersion,details}};
+    try{sessionStorage.setItem(dispatchKey(currentUid),JSON.stringify(pending));dispatchPending=pending;stopCameraScan();await retryDispatch();}
+    catch{error='Unable to preserve the dispatch request before submitting. Nothing was saved.';}
   }
 
   if (auth) observeComponentAuth(auth, () => { void load(); });
@@ -406,6 +399,8 @@
 {#if error}<div class="message error">{error}</div>{/if}
 {#if notice}<div class="message success">{notice}</div>{/if}
 {#if authorized}
+  {#if dispatchRecoveryBlocked}<div class="message error" role="alert">A saved dispatch submission needs review before another shipment can be edited.</div>
+  {:else if dispatchPending&&!isTelecaller}<div class="message" role="status"><span>Unconfirmed dispatch submission for {dispatchPending.invoiceNo}. Retry unchanged before editing another shipment.</span> <button class="primary" onclick={retryDispatch} disabled={saving||loading}>{saving?'Confirming…':'Retry same dispatch'}</button></div>{/if}
   <div class="metrics">
     <div><span>Online orders</span><strong>{queued.length}</strong></div>
     <div><span>Pending / packed</span><strong>{pendingCount}</strong></div>
@@ -420,7 +415,7 @@
     {:else}
       <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Mobile</th>{#if !isTelecaller}<th>PIN / Post office</th><th>Order value</th><th>Payment</th>{/if}<th>Dispatch status</th><th>RTO status</th><th>Courier / Tracking</th>{#if isTelecaller}<th>Customer update</th>{:else}<th></th>{/if}</tr></thead><tbody>
         {#each filtered as s (s.id)}
-          <tr><td><strong>{s.invoiceNo}</strong></td><td>{dateLabel(s)}</td><td>{s.customerName||'—'}</td><td>{s.customerMobile||'—'}</td>{#if !isTelecaller}<td>{records[s.id]?.pincode||s.shippingPincode||'—'} · {records[s.id]?.postOffice||s.shippingPostOffice||'—'}</td><td>{money(s.total)}</td><td>{s.paymentMode||'—'}</td>{/if}<td><span class="status" class:done={displayStatus(s)==='delivered'}>{statuses.find(x=>x.value===displayStatus(s))?.label??displayStatus(s)}</span></td><td>{displayStatus(s)==='returned' ? (records[s.id]?.rtoStatus || 'Not started').replaceAll('_',' ') : '—'}</td><td>{records[s.id]?.courier||'—'}{#if records[s.id]?.trackingNumber}<br/><strong>{records[s.id].trackingNumber}</strong><br/><button class="tracking-copy" type="button" onclick={() => copyTrackingNumber(s)}>Copy tracking number</button>{#if trackingUrl(s)}<br/><a class="tracking-link" href={trackingUrl(s)} target="_blank" rel="noreferrer">Open courier tracking ↗</a>{/if}{/if}</td>{#if isTelecaller}<td>{#if whatsAppUrl(s)}<a class="action" href={whatsAppUrl(s)} target="_blank" rel="noreferrer" onclick={() => { void recordWhatsAppPrepared(s); }}>WhatsApp</a>{:else}—{/if}</td>{:else}<td><button class="action" onclick={()=>openOrder(s)}>{records[s.id]?'Manage':'Prepare'}</button></td>{/if}</tr>
+          <tr><td><strong>{s.invoiceNo}</strong></td><td>{dateLabel(s)}</td><td>{s.customerName||'—'}</td><td>{s.customerMobile||'—'}</td>{#if !isTelecaller}<td>{records[s.id]?.pincode||s.shippingPincode||'—'} · {records[s.id]?.postOffice||s.shippingPostOffice||'—'}</td><td>{money(s.total)}</td><td>{s.paymentMode||'—'}</td>{/if}<td><span class="status" class:done={displayStatus(s)==='delivered'}>{statuses.find(x=>x.value===displayStatus(s))?.label??displayStatus(s)}</span></td><td>{displayStatus(s)==='returned' ? (records[s.id]?.rtoStatus || 'Not started').replaceAll('_',' ') : '—'}</td><td>{records[s.id]?.courier||'—'}{#if records[s.id]?.trackingNumber}<br/><strong>{records[s.id].trackingNumber}</strong><br/><button class="tracking-copy" type="button" onclick={() => copyTrackingNumber(s)}>Copy tracking number</button>{#if trackingUrl(s)}<br/><a class="tracking-link" href={trackingUrl(s)} target="_blank" rel="noreferrer">Open courier tracking ↗</a>{/if}{/if}</td>{#if isTelecaller}<td>{#if whatsAppUrl(s)}<a class="action" href={whatsAppUrl(s)} target="_blank" rel="noreferrer" onclick={() => { void recordWhatsAppPrepared(s); }}>WhatsApp</a>{:else}—{/if}</td>{:else}<td><button class="action" onclick={()=>openOrder(s)} disabled={!!dispatchPending||dispatchRecoveryBlocked||saving||loading}>{records[s.id]?'Manage':'Prepare'}</button></td>{/if}</tr>
         {/each}
       </tbody></table></div>
       <div class="dispatch-mobile-cards" aria-label="Online dispatch orders">
@@ -435,7 +430,7 @@
               <div class="dispatch-card-meta"><span>{records[s.id]?.pincode||s.shippingPincode||'—'} · {records[s.id]?.postOffice||s.shippingPostOffice||'—'}</span><strong>{money(s.total)}</strong></div>
               <div class="dispatch-card-meta"><span>{s.paymentMode||'Payment not specified'}</span><span>{displayStatus(s)==='returned' ? `RTO: ${(records[s.id]?.rtoStatus || 'Not started').replaceAll('_',' ')}` : 'No RTO'}</span></div>
               <div class="dispatch-card-tracking">{#if records[s.id]?.trackingNumber}<span>{records[s.id]?.courier||'Courier'} · {records[s.id].trackingNumber}</span><button class="tracking-copy" type="button" onclick={() => copyTrackingNumber(s)}>Copy</button>{:else}<span class="muted">Tracking number not added</span>{/if}</div>
-              <button class="action dispatch-card-action" onclick={()=>openOrder(s)}>{records[s.id]?'Manage shipment':'Prepare shipment'}</button>
+              <button class="action dispatch-card-action" onclick={()=>openOrder(s)} disabled={!!dispatchPending||dispatchRecoveryBlocked||saving||loading}>{records[s.id]?'Manage shipment':'Prepare shipment'}</button>
             {:else}
               <div class="dispatch-card-tracking">{#if records[s.id]?.trackingNumber}<span>{records[s.id]?.courier||'Courier'} · {records[s.id].trackingNumber}</span><button class="tracking-copy" type="button" onclick={() => copyTrackingNumber(s)}>Copy</button>{:else}<span class="muted">Tracking not available</span>{/if}</div>
               {#if whatsAppUrl(s)}<a class="action dispatch-card-action" href={whatsAppUrl(s)} target="_blank" rel="noreferrer" onclick={() => { void recordWhatsAppPrepared(s); }}>WhatsApp customer</a>{/if}
@@ -467,31 +462,32 @@
     <dialog open class="drawer" aria-label="Dispatch order details">
       <div class="drawer-head"><div><p class="eyebrow">SHIPMENT WORKSPACE</p><h2>{selected.invoiceNo}</h2><p class="muted">{selected.customerName} · {money(selected.total)}</p></div><button class="close" onclick={closeOrder}>Close</button></div>
       <div class="form-grid">
-        <label>Recipient name *<input bind:value={draft.recipientName}/></label>
-        <label>Mobile number *<input bind:value={draft.recipientMobile}/></label>
-        <label class="wide">Full address *<textarea rows="2" bind:value={draft.addressLine}></textarea></label>
-        <label>City *<input bind:value={draft.city}/></label><label>State *<input bind:value={draft.state}/></label>
-        <label>PIN code *<input maxlength="6" inputmode="numeric" value={draft.pincode} oninput={handleDispatchPinInput}/></label>
-        <label>Area / locality (optional)<input bind:value={draft.postOffice} placeholder="Neighbourhood or delivery locality"/></label>
-        <label>Dispatch status<select bind:value={draft.status}>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></label>
-        <label>Courier / service<input bind:value={draft.courier} placeholder="Enter courier / service name"/></label>
-        <label class="wide">Tracking / Consignment number<input bind:value={draft.trackingNumber} placeholder="Scan or enter courier tracking number"/><span class="field-help">A USB/Bluetooth 2D scanner works here like a keyboard. Click the camera option to scan with a supported mobile browser.</span></label>
-        <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan}>▣ Scan with camera</button><button type="button" class="secondary" onclick={printParcelLabel} disabled={draft.status === 'pending' || draft.status === 'cancelled' || draft.status === 'returned'}>Download / Print A5 India Post label</button></div>
+        {#if dispatchPending}<p class="wide message" role="status">Submission is unconfirmed. Retry the same saved details below.</p>{/if}
+        <label>Recipient name *<input bind:value={draft.recipientName} disabled={saving||!!dispatchPending}/></label>
+        <label>Mobile number *<input bind:value={draft.recipientMobile} disabled={saving||!!dispatchPending}/></label>
+        <label class="wide">Full address *<textarea rows="2" bind:value={draft.addressLine} disabled={saving||!!dispatchPending}></textarea></label>
+        <label>City *<input bind:value={draft.city} disabled={saving||!!dispatchPending}/></label><label>State *<input bind:value={draft.state} disabled={saving||!!dispatchPending}/></label>
+        <label>PIN code *<input maxlength="6" inputmode="numeric" value={draft.pincode} disabled={saving||!!dispatchPending} oninput={handleDispatchPinInput}/></label>
+        <label>Area / locality (optional)<input bind:value={draft.postOffice} disabled={saving||!!dispatchPending} placeholder="Neighbourhood or delivery locality"/></label>
+        <label>Dispatch status<select bind:value={draft.status} disabled={saving||!!dispatchPending}>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></label>
+        <label>Courier / service<input bind:value={draft.courier} disabled={saving||!!dispatchPending} placeholder="Enter courier / service name"/></label>
+        <label class="wide">Tracking / Consignment number<input bind:value={draft.trackingNumber} disabled={saving||!!dispatchPending} placeholder="Scan or enter courier tracking number"/><span class="field-help">A USB/Bluetooth 2D scanner works here like a keyboard. Click the camera option to scan with a supported mobile browser.</span></label>
+        <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan} disabled={saving||!!dispatchPending}>▣ Scan with camera</button><button type="button" class="secondary" onclick={printParcelLabel} disabled={saving||!!dispatchPending||draft.status === 'pending' || draft.status === 'cancelled' || draft.status === 'returned'}>Download / Print A5 India Post label</button></div>
         {#if cameraError}<p class="camera-error wide">{cameraError}</p>{/if}
         {#if cameraOpen}<div class="camera-panel wide"><video bind:this={videoElement} playsinline muted></video><div><span>Align the consignment barcode or QR code inside the camera view.</span><button type="button" class="close" onclick={stopCameraScan}>Stop camera</button></div></div>{/if}
-        <label>COD amount (₹)<input type="number" min="0" step="0.01" bind:value={draft.codAmount}/></label>
-        <label>Shipping charge (₹)<input type="number" min="0" step="0.01" bind:value={draft.shippingCharge}/></label>
-        <label class="wide">Dispatch notes<textarea rows="2" bind:value={draft.notes} placeholder="Packing instructions, delivery remarks…"></textarea></label>
+        <label>COD amount (₹)<input type="number" min="0" step="0.01" bind:value={draft.codAmount} disabled={saving||!!dispatchPending}/></label>
+        <label>Shipping charge (₹)<input type="number" min="0" step="0.01" bind:value={draft.shippingCharge} disabled={saving||!!dispatchPending}/></label>
+        <label class="wide">Dispatch notes<textarea rows="2" bind:value={draft.notes} disabled={saving||!!dispatchPending} placeholder="Packing instructions, delivery remarks…"></textarea></label>
         {#if draft.status === 'returned' || draft.rtoStatus !== 'not_started'}
           <div class="wide rto-panel">
             <div class="rto-heading"><strong>Return to Origin (RTO) management</strong><span>Record return progress and stock inspection. This does not automatically change inventory.</span></div>
             <div class="form-grid rto-grid">
-              <label>RTO reason *<select bind:value={draft.rtoReason}><option value="">Select reason</option><option value="customer_unavailable">Customer unavailable</option><option value="customer_refused">Customer refused</option><option value="address_incomplete">Incomplete / incorrect address</option><option value="delivery_attempt_failed">Delivery attempts failed</option><option value="cod_not_paid">COD not paid</option><option value="undelivered_return">Undelivered – returned by courier</option><option value="other">Other</option></select></label>
-              <label>Return shipment status<select bind:value={draft.rtoStatus}><option value="not_started">Not started</option><option value="initiated">RTO initiated</option><option value="in_transit">Returning to sender</option><option value="received">Received at store</option><option value="inspected">Inspected</option><option value="closed">Closed</option></select></label>
-              <label>Return tracking / AWB<input bind:value={draft.rtoTrackingNumber} placeholder="Return consignment number" /></label>
-              <label>Parcel condition on receipt<select bind:value={draft.rtoReceivedCondition}><option value="">Not inspected</option><option value="sealed_intact">Sealed and intact</option><option value="opened_intact">Opened, products intact</option><option value="damaged">Damaged</option><option value="missing_items">Items missing</option></select></label>
-              <label>Stock disposition<select bind:value={draft.rtoStockDisposition}><option value="">Not decided</option><option value="restock_after_check">Restock after quality check</option><option value="quarantine">Quarantine for inspection</option><option value="damaged_writeoff">Damaged – hold for write-off review</option><option value="missing_items_review">Missing items – reconciliation required</option></select></label>
-              <label class="wide">RTO remarks<textarea rows="2" bind:value={draft.rtoRemarks} placeholder="Courier remarks, inspection notes, reconciliation details…"></textarea></label>
+              <label>RTO reason *<select bind:value={draft.rtoReason} disabled={saving||!!dispatchPending}><option value="">Select reason</option><option value="customer_unavailable">Customer unavailable</option><option value="customer_refused">Customer refused</option><option value="address_incomplete">Incomplete / incorrect address</option><option value="delivery_attempt_failed">Delivery attempts failed</option><option value="cod_not_paid">COD not paid</option><option value="undelivered_return">Undelivered – returned by courier</option><option value="other">Other</option></select></label>
+              <label>Return shipment status<select bind:value={draft.rtoStatus} disabled={saving||!!dispatchPending}><option value="not_started">Not started</option><option value="initiated">RTO initiated</option><option value="in_transit">Returning to sender</option><option value="received">Received at store</option><option value="inspected">Inspected</option><option value="closed">Closed</option></select></label>
+              <label>Return tracking / AWB<input bind:value={draft.rtoTrackingNumber} disabled={saving||!!dispatchPending} placeholder="Return consignment number" /></label>
+              <label>Parcel condition on receipt<select bind:value={draft.rtoReceivedCondition} disabled={saving||!!dispatchPending}><option value="">Not inspected</option><option value="sealed_intact">Sealed and intact</option><option value="opened_intact">Opened, products intact</option><option value="damaged">Damaged</option><option value="missing_items">Items missing</option></select></label>
+              <label>Stock disposition<select bind:value={draft.rtoStockDisposition} disabled={saving||!!dispatchPending}><option value="">Not decided</option><option value="restock_after_check">Restock after quality check</option><option value="quarantine">Quarantine for inspection</option><option value="damaged_writeoff">Damaged – hold for write-off review</option><option value="missing_items_review">Missing items – reconciliation required</option></select></label>
+              <label class="wide">RTO remarks<textarea rows="2" bind:value={draft.rtoRemarks} disabled={saving||!!dispatchPending} placeholder="Courier remarks, inspection notes, reconciliation details…"></textarea></label>
             </div>
             <p class="rto-warning">Important: RTO receipt and stock disposition are recorded here only. Inventory quantities are not adjusted automatically; complete a separate verified stock receipt / adjustment.</p>
           </div>
@@ -509,7 +505,7 @@
         </div>
         <div class="label-bottom"><span>Order / Invoice: {selected.invoiceNo}</span><strong>CONSIGNMENT NO.: {draft.trackingNumber || 'TO BE ENTERED AFTER BOOKING'}</strong></div>
       </section>
-      <div class="drawer-foot"><span class="hint">This updates the separate dispatch record; the original sales invoice and stock movements remain unchanged.</span><button class="primary" onclick={saveDispatch} disabled={saving}>{saving?'Saving…':'Save dispatch details'}</button></div>
+      <div class="drawer-foot"><span class="hint">This updates the separate dispatch record; the original sales invoice and stock movements remain unchanged.</span><button class="primary" onclick={saveDispatch} disabled={saving||dispatchRecoveryBlocked||loading}>{saving?'Saving…':dispatchPending?'Retry same dispatch':'Save dispatch details'}</button></div>
     </dialog>
   </div>
 {/if}
