@@ -804,10 +804,23 @@
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
 </script>
 
+{#snippet srIcon(name:string)}
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    {#if name==='refresh'}<path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/>
+    {:else if name==='search'}<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>
+    {:else if name==='filter'}<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="white"/><circle cx="16" cy="12" r="2" fill="white"/><circle cx="10" cy="17" r="2" fill="white"/>
+    {:else if name==='receipt'}<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3ZM9 7h6M9 11h6M9 15h4"/>
+    {:else if name==='edit'}<path d="m4 20 4-.8L20 7l-3-3L5 16l-1 4ZM15 6l3 3"/>
+    {:else if name==='chat'}<path d="M20 11a8 8 0 0 1-8 8c-1.4 0-2.7-.3-3.8-.9L4 20l1.8-4.2A8 8 0 1 1 20 11Z"/><path d="M9 9h6M9 13h4"/>
+    {:else if name==='person'}<circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/>
+    {:else if name==='close'}<path d="m6 6 12 12M18 6 6 18"/>
+    {:else}<path d="m9 6 6 6-6 6"/>{/if}
+  </svg>
+{/snippet}
 {#snippet registerWhatsApp(sale:Sale)}
   {#if canSendRegisterInvoice(sale)}
     <div class="register-wa-action">
-      <button type="button" class="register-wa-button" title="Send or explicitly resend the same invoice PDF using WhatsApp Cloud API" aria-label={(canResend(waInvoiceResults[sale.id]?.state)?'Resend WhatsApp invoice ':'WhatsApp invoice ')+sale.invoiceNo} disabled={waInvoiceResults[sale.id]?.busy} onclick={()=>void sendRegisterInvoice(sale)}>{waInvoiceResults[sale.id]?.busy?'Checking…':waInvoiceResults[sale.id]?.requestId?'Check':canResend(waInvoiceResults[sale.id]?.state)?'Resend':waInvoiceResults[sale.id]?.state?'Check':'WhatsApp'}</button>
+      <button type="button" class="register-wa-button" title="Send or explicitly resend the same invoice PDF using WhatsApp Cloud API" aria-label={(canResend(waInvoiceResults[sale.id]?.state)?'Resend WhatsApp invoice ':'WhatsApp invoice ')+sale.invoiceNo} disabled={waInvoiceResults[sale.id]?.busy} onclick={()=>void sendRegisterInvoice(sale)}>{@render srIcon('chat')}<span>{waInvoiceResults[sale.id]?.busy?'Checking…':waInvoiceResults[sale.id]?.requestId?'Check':canResend(waInvoiceResults[sale.id]?.state)?'Resend':waInvoiceResults[sale.id]?.state?'Check':'WhatsApp'}</span></button>
       {#if waInvoiceResults[sale.id]?.message}<small class="register-wa-status" role="status">{waInvoiceResults[sale.id].message}</small>{/if}
     </div>
   {/if}
@@ -816,9 +829,9 @@
 {#if pendingName}<div class="sr-message error" role="status">Customer name correction awaiting confirmation. <button class="invoice-edit-button" onclick={submitName} disabled={savingCustomerProfile||loading||!canManageCustomerProfiles}>Retry same name correction</button>{#if customerProfileError}<p>{customerProfileError}</p>{/if}</div>{/if}
 {#if nameRecoveryBlocked}<div class="sr-message error" role="alert">Name correction recovery unavailable. No customer profile changes can be sent from this tab.</div>{/if}
 {#if customerProfileNotice&&!showDetails}<div class="sr-message success" role="status">{customerProfileNotice}</div>{/if}
-<div class="page-heading">
+<div class="page-heading sr-page-heading">
   <div><p class="eyebrow">SALES & CUSTOMERS</p><h1>Sales Register</h1><p class="muted">Search invoices, review completed sales and export filtered records.</p></div>
-  <button class="refresh-button" onclick={loadSales} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</button>
+  <button class="refresh-button sr-refresh" onclick={loadSales} disabled={loading} aria-label="Refresh sales register" title="Refresh sales register">{@render srIcon('refresh')}<span>{loading ? 'Loading…' : 'Refresh'}</span></button>
 </div>
 
 {#if error}<div class="sr-message error">{error}</div>{/if}
@@ -836,6 +849,10 @@
       </button>
     {/each}
   </nav>
+  <details class="sr-mobile-summary">
+    <summary><span class="sr-summary-label">Sales value <small>{filteredSales.length} invoices</small></span><strong>{money(totalSales)}</strong><span class="sr-summary-arrow">{@render srIcon('chevron')}</span></summary>
+    <div class="sr-summary-expanded"><div>Completed <b>{completedCount}</b></div><div>Units sold <b>{totalUnits}</b></div><div>Invoices shown <b>{filteredSales.length}</b></div></div>
+  </details>
   <div class="sr-metrics">
     <div class="sr-metric"><span>Invoices shown</span><strong>{filteredSales.length}</strong></div>
     <div class="sr-metric"><span>Completed invoices</span><strong>{completedCount}</strong></div>
@@ -843,22 +860,22 @@
     <div class="sr-metric"><span>Sales value</span><strong>{money(totalSales)}</strong></div>
   </div>
 
-  <section class="sr-panel">
+  <section class="sr-panel" class:sr-transfer-visible={showMobileFilters || selectedStoreSales.length > 0}>
     {#if canEditInvoices && eligibleStoreSales.length > 0}
-      <div class="bulk-transfer-toolbar">
+      <details class="sr-transfer-options" class:sr-transfer-revealed={showMobileFilters || selectedStoreSales.length > 0}><summary>Transfer to Exhibition <span>{selectedStoreSales.length} selected</span></summary><div class="bulk-transfer-toolbar">
         <label><input type="checkbox" checked={eligibleStoreSales.length > 0 && eligibleStoreSales.every(sale => selectedTransferIds.includes(sale.id))} onchange={(event) => toggleVisibleStoreSales(event.currentTarget.checked)} /> Select visible completed Store invoices ({eligibleStoreSales.length})</label>
         <span>{selectedStoreSales.length} selected</span>
         <button class="invoice-edit-button" onclick={openBulkTransfer} disabled={!selectedStoreSales.length || transferringInvoices}>Transfer selected to Exhibition</button>
-      </div>
+      </div></details>
     {/if}
 
+    <div class="sr-search-row"><label class="sr-search-field">{@render srIcon('search')}<input aria-label="Search sales" bind:value={searchText} placeholder="Find invoice or customer" /></label>
     <button class="sr-mobile-filter-toggle" aria-expanded={showMobileFilters} onclick={() => showMobileFilters = !showMobileFilters}>
-      <span>⌕</span> Filters {#if [channelFilter, paymentFilter, statusFilter].some(value => value !== 'all') || fromDate || toDate}<i class="sr-filter-active-dot"></i>{/if}
-      <span class="sr-filter-chevron">{showMobileFilters ? '−' : '+'}</span>
-    </button>
+      {@render srIcon('filter')} <span>Filters</span> {#if [channelFilter, paymentFilter, statusFilter].some(value => value !== 'all') || fromDate || toDate}<i class="sr-filter-active-dot"></i>{/if}
+      <span class="sr-filter-chevron" aria-hidden="true">{showMobileFilters ? '−' : '+'}</span>
+    </button></div>
     <div class:sr-filters-expanded={showMobileFilters} class="sr-filter-area">
     <div class="sr-toolbar">
-      <input aria-label="Search sales" bind:value={searchText} placeholder="Search invoice, customer, mobile, product or SKU…" />
       <select aria-label="Sales channel" bind:value={channelFilter}><option value="all">All channels</option><option value="store">Store</option><option value="b2b">B2B</option><option value="online">Online</option><option value="exhibition">Exhibition</option></select>
       <select aria-label="Payment mode" bind:value={paymentFilter}><option value="all">All payments</option><option>UPI</option><option>Cash</option><option>Card</option><option>Bank transfer</option></select>
       <select aria-label="Status" bind:value={statusFilter}><option value="all">All statuses</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="refunded">Refunded</option></select>
@@ -905,9 +922,11 @@
           <div class="sr-mobile-sale-wrap">{#if canEditInvoices && sale.channel === 'store' && sale.status === 'completed'}<input aria-label="Select invoice for Exhibition transfer" type="checkbox" checked={selectedTransferIds.includes(sale.id)} onchange={(event) => toggleTransferSelection(sale.id, event.currentTarget.checked)} />{/if}<button class="sr-mobile-sale-row" onclick={() => openDetails(sale)}>
             <span class="sr-mobile-sale-main">
               <strong>{sale.invoiceNo}</strong>
-              <small>{sale.customerName || 'Walk-in customer'}{sale.saleDate ? ` · ${displayDate(sale)}` : ''}</small>
+              <small>{sale.customerName || 'Walk-in customer'}</small>
+              <small class="sr-mobile-date">{displayDate(sale)} · {sale.paymentMode}</small>
+              <span class="sr-row-tags"><span class="channel-pill">{sale.channel}</span><span class:status-complete={sale.status === 'completed'} class="status-pill">{sale.status}</span></span>
             </span>
-            <strong class="sr-mobile-sale-amount">{money(sale.total)}</strong>
+            <span class="sr-mobile-sale-end"><strong class="sr-mobile-sale-amount">{money(sale.total)}</strong>{@render srIcon('chevron')}</span>
           </button>{@render registerWhatsApp(sale)}</div>
         {/each}
       </div>
@@ -934,11 +953,15 @@
 
 
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
-    <dialog class="sr-drawer" open aria-label="Sale details">
-      <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button" onclick={closeDetails}>Close</button></div>
-      <div class="sale-detail-summary"><div><span>Customer (invoice snapshot)</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Invoice status</span><strong class="sale-status">{selectedSale.status}</strong></div><div><span>Mobile</span><strong>{selectedSale.customerMobile || 'Not provided'}</strong></div><div><span>Sales channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Payment mode</span><strong>{selectedSale.paymentMode}</strong></div></div>
+    <dialog class="sr-drawer sr-invoice-detail" open aria-label="Sale details">
+      <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button sr-icon-close" onclick={closeDetails} aria-label="Close invoice details" title="Close">{@render srIcon('close')}<span>Close</span></button></div>
+      <div class="sale-detail-summary">
+        <div class="sr-detail-person"><span>Customer</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong><small>{selectedSale.customerMobile || 'No mobile number'}</small></div>
+        <div class="sr-detail-amount"><span>Invoice total</span><strong>{money(selectedSale.total)}</strong></div>
+        <div class="sr-detail-tags"><span class="status-pill" class:status-complete={selectedSale.status === 'completed'}>{selectedSale.status}</span><span class="channel-pill">{selectedSale.channel}</span><span class="channel-pill">{selectedSale.paymentMode}</span></div>
+      </div>
       {#if customerProfileNotice}<div class="sr-message success">{customerProfileNotice}</div>{/if}
-      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>View Bill ↗</button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked}>✎ Edit Customer Details</button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>
+      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>{@render srIcon('receipt')}<span>View bill</span></button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked} aria-label="Edit Customer Details" title="Edit Customer Details">{@render srIcon('person')}<span>Customer</span></button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>{@render srIcon('edit')}<span>Edit in POS</span></button>{/if}</div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
         <section class="terminal-detail" aria-label="Card terminal payment details">
           <div class="terminal-detail-head"><div><p class="eyebrow">CARD PAYMENT TRACE</p><h3>Terminal details</h3></div><span class="terminal-status">{selectedSale.paymentTerminal?.integrationStatus === 'manual_terminal_confirmation' ? 'Manual terminal confirmation' : selectedSale.paymentTerminal ? 'Recorded' : 'No terminal details'}</span></div>
@@ -957,12 +980,18 @@
           {/if}
         </section>
       {/if}
-      <h3>Items</h3>
-      <div class="sr-table-wrap"><table class="sr-table detail-table"><thead><tr><th>Product</th><th>SKU</th><th>Qty</th><th>Unit price</th><th>Line total</th></tr></thead><tbody>
+      <h3 class="sr-items-heading">Items <span>{selectedSale.items.length}</span></h3>
+      <div class="sr-table-wrap sr-detail-items-table"><table class="sr-table detail-table"><thead><tr><th>Product</th><th>SKU</th><th>Qty</th><th>Unit price</th><th>Line total</th></tr></thead><tbody>
         {#each selectedSale.items as item, i (`${item.productId}-${i}`)}<tr><td>{item.productName}</td><td>{item.sku}</td><td>{item.quantity} {item.unit}</td><td>{money(Number(item.unitPrice ?? 0))}</td><td class="amount">{money(Number(item.lineTotal ?? 0))}</td></tr>{/each}
       </tbody></table></div>
+      <div class="sr-mobile-detail-items" aria-label="Invoice items">
+        {#each selectedSale.items as item,i (`${item.productId}-${i}`)}
+          <div class="sr-detail-item"><span><strong>{item.productName || item.sku || 'Product'}</strong><small>{item.quantity} {item.unit || ''} × {money(Number(item.unitPrice ?? 0))}{item.sku?' · '+item.sku:''}</small></span><b>{money(Number(item.lineTotal ?? 0))}</b></div>
+        {/each}
+      </div>
+      {#if !selectedSale.items.length}<p class="sr-empty-items">No item lines recorded.</p>{/if}
       <div class="drawer-total"><span>Total</span><strong>{money(selectedSale.total)}</strong></div>
-      <p class="drawer-note">Permanent deletion is restricted to unpaid Credit/COD invoices with fully traceable stock movements and no linked payment, return, credit-note, CRM or dispatch records. The invoice number is never reused.</p>
+      {#if canDeleteInvoices && selectedSale.status === 'completed'}<details class="sr-more-actions"><summary>More actions</summary><p class="drawer-note">Permanent deletion is restricted to unpaid Credit/COD invoices with fully traceable stock movements and no linked payment, return, credit-note, CRM or dispatch records. The invoice number is never reused.</p><button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button></details>{/if}
     </dialog>
   </div>
 {/if}
@@ -1053,5 +1082,195 @@ display:flex;justify-content:flex-end;margin:10px 0}
   .invoice-edit-warning{display:grid;gap:4px;padding:10px;border-radius:8px;background:#fff6e9;color:#76521e;font-size:10px;line-height:1.45}
   .invoice-edit-actions{display:flex;justify-content:flex-end;gap:8px}
   .bulk-transfer-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 12px;margin-bottom:12px;border:1px solid #dfe8df;border-radius:9px;background:#f8fbf8;font-size:11px;color:#526458}.bulk-transfer-toolbar label{display:flex;align-items:center;gap:7px}.bulk-transfer-toolbar span{font-weight:700}.bulk-transfer-toolbar button{margin-left:auto}.sr-transfer-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px 0}.sr-transfer-summary span,.sr-transfer-summary strong{display:block}.sr-transfer-summary span{font-size:10px;color:#849087;margin-bottom:4px}.sr-transfer-summary strong{font-size:12px;color:#2c3b31}.sr-transfer-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid #e4eae4;border-radius:8px;background:#f8faf7;font:11px/1.8 ui-monospace,monospace;color:#344239}.sr-transfer-warning{padding:11px;border-radius:8px;background:#fff6e9;color:#76521e;font-size:10px;line-height:1.5}.sr-transfer-dialog{max-width:680px}.sr-mobile-sale-wrap{display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid #edf0ec}.sr-mobile-sale-wrap .sr-mobile-sale-row{border-bottom:0}
+
+
+  /* Modern register: one search, compact channel navigation, visible invoice detail items. */
+  .sr-page-heading{margin-bottom:14px;gap:10px}
+  .sr-page-heading h1{font-size:26px;line-height:1.15}
+  .sr-refresh,.register-wa-button,.invoice-edit-button,.sr-icon-close{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+  .sr-refresh svg,.register-wa-button svg,.invoice-edit-button svg,.sr-icon-close svg{flex:none}
+  .sr-refresh{min-height:40px;border-radius:12px;font-size:13px}
+  .sales-channel-tabs{gap:6px;margin-bottom:10px;padding:5px;border-radius:14px;background:#f1f5f1}
+  .sales-channel-tabs>button{border-radius:10px;min-height:56px}
+  .sales-channel-tab-copy strong{font-size:13px}
+  .sales-channel-tab-copy small,.sales-channel-tab-meta small{font-size:11px;color:#587064}
+  .sales-channel-tab-meta b{font-size:14px;font-variant-numeric:tabular-nums}
+  .sr-metrics{gap:10px;margin-bottom:12px}
+  .sr-metric{padding:12px 14px;border-radius:12px}
+  .sr-metric span{font-size:12px;color:#526858}
+  .sr-metric strong{margin-top:5px;font-size:22px;font-variant-numeric:tabular-nums}
+  .sr-mobile-summary{display:none}
+  .sr-panel{border-radius:14px;padding:14px}
+  .sr-search-row{display:flex;gap:8px;margin-bottom:9px;align-items:center}
+  .sr-search-field{display:flex;align-items:center;gap:8px;min-width:0;flex:1;padding:0 12px;border:1px solid #d9e5dc;border-radius:11px;background:#f8fbf9;color:#426451}
+  .sr-search-field input{flex:1;min-width:0;min-height:44px;width:100%;border:0;outline:0;background:none;padding:10px 0;font-size:14px;color:#203c2b}
+  .sr-search-field:focus-within{border-color:#4c8060;box-shadow:0 0 0 2px #a3c5ad44}
+  .sr-toolbar:not(.sr-dates){grid-template-columns:repeat(3,minmax(0,1fr))}
+  .sr-toolbar select,.sr-toolbar input{min-height:42px;font-size:13px;border-radius:10px}
+  .sr-dates label{font-size:12px}
+  .sr-transfer-options{border:1px solid #e0e8e1;border-radius:10px;margin-bottom:9px;background:#f8faf8}
+  .sr-transfer-options summary{cursor:pointer;padding:8px 12px;color:#365b45;font-size:12px;font-weight:700;list-style:none}
+  .sr-transfer-options summary::-webkit-details-marker{display:none}
+  .sr-transfer-options summary::before{content:"›";display:inline-block;margin-right:6px}
+  .sr-transfer-options[open] summary::before{transform:rotate(90deg)}
+  .sr-transfer-options summary span{float:right;font-weight:500;color:#53695a}
+  .sr-transfer-options .bulk-transfer-toolbar{border:0;margin-bottom:0;padding:8px 12px;font-size:12px}
+  .sr-table th,.sr-table td{padding:10px 8px;font-size:12px;color:#33483a}
+  .sr-table th{font-size:11px;color:#52695a}
+  .sr-table tbody tr:hover{background:#f6faf7}
+  .sr-table td small{font-size:11px;color:#587064}
+  .channel-pill,.status-pill{font-size:11px;line-height:1.2;padding:4px 8px;text-transform:capitalize;font-weight:650}
+  .status-complete{color:#23623c;background:#e4f3e8}
+  .register-wa-button{font-size:12px;border-radius:10px;padding:7px 10px;min-height:40px}
+  .view-button{min-height:40px;font-size:12px;border-radius:10px}
+  .sr-footnote{font-size:12px;color:#587064}
+  .sr-invoice-detail{padding:20px 22px;border:0;box-shadow:-10px 0 36px #18372a30}
+  .sr-invoice-detail .drawer-head{align-items:flex-start;padding-bottom:12px;gap:10px}
+  .sr-invoice-detail .drawer-head h2{font-size:20px;line-height:1.2;overflow-wrap:anywhere}
+  .sr-icon-close{min-height:44px;border-radius:10px;font-size:12px}
+  .sr-invoice-detail .sale-detail-summary{grid-template-columns:minmax(0,1fr) auto;gap:9px;padding:14px 0}
+  .sr-detail-person small{font-size:12px;color:#526858}
+  .sr-invoice-detail .sale-detail-summary span{font-size:11px;color:#526858}
+  .sr-invoice-detail .sale-detail-summary strong{font-size:15px}
+  .sr-invoice-detail .sr-detail-amount{justify-items:end;text-align:right}
+  .sr-invoice-detail .sr-detail-amount strong{font-size:22px;font-variant-numeric:tabular-nums}
+  .sr-invoice-detail .sr-detail-tags{display:flex;align-items:center;gap:5px;flex-wrap:wrap;grid-column:1/-1}
+  .sr-invoice-detail .sr-detail-tags .status-complete{color:#23623c}
+  .sr-invoice-detail .sale-detail-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:12px 0}
+  .sr-invoice-detail .sale-detail-actions button{width:100%;min-width:0;min-height:44px;font-size:12px;border-radius:10px;padding:8px;white-space:normal}
+  .sr-invoice-detail .sale-detail-actions .invoice-edit-button:not(.view-bill-button){background:#fff;color:#315d45;border-color:#c7d8cb}
+  .sr-invoice-detail .register-wa-action{align-items:stretch}
+  .sr-items-heading{display:flex;gap:7px;align-items:center}
+  .sr-items-heading span{font-size:11px;background:#e8eee9;color:#40604c;border-radius:12px;padding:3px 7px}
+  .sr-mobile-detail-items{display:none}
+  .sr-empty-items{font-size:13px;color:#526858}
+  .sr-more-actions{margin-top:13px;border:1px solid #e4eae4;border-radius:10px;padding:10px 12px}
+  .sr-more-actions summary{font-size:13px;font-weight:650;color:#506257;cursor:pointer}
+  .sr-more-actions .invoice-delete-button{margin-top:6px}
+  @media(max-width:1000px){
+    .sr-page-heading{flex-wrap:nowrap;align-items:center;margin-bottom:9px}
+    .sr-page-heading h1{font-size:21px;line-height:1.2}
+    .sr-page-heading .eyebrow,.sr-page-heading .muted{display:none}
+    .sr-refresh{width:44px;height:44px;min-width:44px;padding:0}
+    .sr-refresh span{display:none}
+    .sales-channel-tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin-bottom:8px;padding:3px;background:none;border:0;overscroll-behavior-x:contain}
+    .sales-channel-tabs::-webkit-scrollbar{display:none}
+    .sales-channel-tabs>button{flex:0 0 auto;min-height:40px;gap:5px;padding:7px 10px;border:1px solid #dfe8e0;background:#fff;white-space:nowrap}
+    .sales-channel-tabs>button.active{background:#e4f1e7;border-color:#8bac95;color:#244d35}
+    .sales-channel-tab-copy strong{font-size:12px}
+    .sales-channel-tab-copy small,.sales-channel-tab-meta small{display:none}
+    .sales-channel-tab-meta b{font-size:11px}
+    .sr-metrics{display:none}
+    .sr-mobile-summary{display:block;margin-bottom:9px;border:1px solid #dfe8e0;border-radius:12px;background:#fff}
+    .sr-mobile-summary summary{display:flex;align-items:center;gap:10px;padding:9px 12px;min-height:48px;cursor:pointer;list-style:none}
+    .sr-mobile-summary summary::-webkit-details-marker{display:none}
+    .sr-summary-label{flex:1;font-size:11px;color:#526858}
+    .sr-summary-label small{display:block;font-size:12px;font-weight:650;color:#263a2d;margin-top:2px}
+    .sr-mobile-summary strong{font-size:18px;font-weight:800;white-space:nowrap;letter-spacing:-.025em;font-variant-numeric:tabular-nums}
+    .sr-summary-arrow{display:flex;align-items:center;color:#537261}
+    .sr-mobile-summary[open] .sr-summary-arrow{transform:rotate(90deg)}
+    .sr-summary-expanded{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;padding:9px 12px;border-top:1px solid #e4ebe4;font-size:11px;color:#526858}
+    .sr-summary-expanded b{display:block;font-size:14px;margin-top:3px;color:#263a2d}
+    .sr-panel{padding:8px;border-radius:12px}
+    .sr-transfer-options:not(.sr-transfer-revealed){display:none}
+    .sr-search-row{margin-bottom:8px;gap:6px}
+    .sr-search-field{padding:0 9px}
+    .sr-search-field input{font-size:16px;min-height:44px}
+    .sr-mobile-filter-toggle{display:flex;width:auto;min-width:44px;flex:none;min-height:44px;margin:0;padding:7px 10px;gap:5px;font-size:12px;border-radius:10px}
+    .sr-filter-chevron{display:none}
+    .sr-filter-area{display:none}
+    .sr-filter-area.sr-filters-expanded{display:block}
+    .sr-toolbar:not(.sr-dates){grid-template-columns:1fr 1fr}
+    .sr-toolbar select,.sr-toolbar input{font-size:16px;min-height:44px;padding:8px}
+    .sr-dates{grid-template-columns:1fr 1fr}
+    .sr-dates .subtle-button,.sr-dates .export-button{min-height:44px;font-size:12px}
+    .sr-mobile-sales-list{display:grid;gap:0;border-radius:10px}
+    .sr-panel > .sr-table-wrap{display:none}
+    .sr-mobile-sale-wrap{padding:7px 8px;gap:6px;min-height:76px}
+    .sr-mobile-sale-wrap input[type=checkbox]{flex:none;width:20px;height:20px;margin:0;accent-color:#315d45}
+    .sr-mobile-sale-row{flex:1;min-width:0;gap:6px;padding:3px 0;min-height:64px}
+    .sr-mobile-sale-main{gap:3px;flex:1}
+    .sr-mobile-sale-main strong{font-size:13px;line-height:1.3}
+    .sr-mobile-sale-main small{font-size:12px;color:#526858;line-height:1.3}
+    .sr-mobile-sale-main .sr-mobile-date{font-size:10px}
+    .sr-row-tags{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+    .sr-row-tags .channel-pill,.sr-row-tags .status-pill{font-size:10px;padding:3px 5px}
+    .sr-mobile-sale-end{flex:none;display:flex;align-items:center;gap:3px}
+    .sr-mobile-sale-amount{font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
+    .sr-mobile-sale-end svg{width:12px;color:#658271}
+    .sr-mobile-sale-wrap .register-wa-action{max-width:30%}
+    .sr-mobile-sale-wrap .register-wa-button{min-height:44px;font-size:11px;padding:6px}
+    .sr-mobile-sale-wrap .register-wa-button svg{width:16px}
+    .sr-mobile-sale-wrap .register-wa-button span{max-width:62px;overflow:hidden;text-overflow:ellipsis}
+    .sr-mobile-sale-wrap .register-wa-status{font-size:10px}
+    .sr-invoice-detail{max-width:calc(100vw - 12px);width:100%;height:calc(100dvh - env(safe-area-inset-bottom,0px) - 12px);max-height:calc(100dvh - env(safe-area-inset-bottom,0px) - 12px);margin:6px auto;padding:14px;border-radius:16px;overflow-y:auto}
+    .sr-overlay:has(.sr-invoice-detail){z-index:25}
+    .sr-invoice-detail .drawer-head{gap:8px;padding-bottom:10px}
+    .sr-invoice-detail .drawer-head h2{font-size:18px}
+    .sr-invoice-detail .drawer-head .eyebrow{font-size:10px;margin-bottom:4px}
+    .sr-invoice-detail .drawer-head .muted{font-size:12px;margin-top:5px}
+    .sr-invoice-detail .sr-icon-close{width:44px;height:44px;padding:0;min-width:44px}
+    .sr-invoice-detail .sr-icon-close span{display:none}
+    .sr-invoice-detail .sale-detail-summary{padding:10px 0;gap:8px}
+    .sr-invoice-detail .sr-detail-amount strong{font-size:19px}
+    .sr-invoice-detail .sale-detail-summary strong{line-height:1.3}
+    .sr-invoice-detail .sale-detail-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:12px 0 9px}
+    .sr-invoice-detail .sale-detail-actions button{min-height:44px;gap:6px}
+    .sr-invoice-detail .sr-detail-items-table{display:none}
+    .sr-mobile-detail-items{display:grid;border:1px solid #e3ebe3;border-radius:11px;padding:0 10px;background:#fff}
+    .sr-detail-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid #e8eee8}
+    .sr-detail-item:last-child{border-bottom:0}
+    .sr-detail-item>span{min-width:0;display:grid;gap:3px}
+    .sr-detail-item strong{font-size:13px;color:#273d30;overflow-wrap:anywhere;line-height:1.3}
+    .sr-detail-item small{font-size:12px;color:#526858;line-height:1.4;overflow-wrap:anywhere}
+    .sr-detail-item b{font-size:14px;white-space:nowrap;color:#253d2e}
+    .sr-invoice-detail .drawer-total{margin-top:10px;padding:10px 0;font-size:13px}
+    .sr-invoice-detail .sr-more-actions{margin-top:8px}
+    .sr-invoice-detail .sr-more-actions summary{min-height:32px;display:list-item}
+  }
+  @media(max-width:360px){
+    .sr-mobile-sale-wrap .register-wa-button span{display:none}
+    .sr-mobile-sale-wrap .register-wa-button{min-width:44px}
+    .sr-mobile-sale-end svg{display:none}
+    .sr-mobile-sale-amount{font-size:13px}
+  }
+
+
+  /* Keep the desktop register action-first, not dashboard-heavy. */
+  .sr-page-heading .eyebrow,.sr-page-heading .muted{display:none}
+  .sr-page-heading{margin-bottom:12px}
+  .sr-page-heading h1{font-size:24px}
+  .sales-channel-tabs>button{min-height:48px;padding:8px 11px}
+  .sales-channel-tab-copy small{display:none}
+  .sr-metrics{display:none}
+  .sr-mobile-summary{display:block;margin-bottom:10px;border:1px solid #dfe8e0;border-radius:12px;background:#fff}
+  .sr-mobile-summary summary{display:flex;align-items:center;gap:12px;padding:9px 13px;min-height:48px;cursor:pointer;list-style:none}
+  .sr-mobile-summary summary::-webkit-details-marker{display:none}
+  .sr-summary-label{flex:1;font-size:12px;color:#526858}
+  .sr-summary-label small{display:block;font-size:12px;font-weight:650;color:#263a2d;margin-top:2px}
+  .sr-mobile-summary strong{font-size:20px;font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .sr-summary-arrow{display:flex;align-items:center;color:#537261}
+  .sr-mobile-summary[open] .sr-summary-arrow{transform:rotate(90deg)}
+  .sr-summary-expanded{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:10px 13px;border-top:1px solid #e4ebe4;font-size:12px;color:#526858}
+  .sr-summary-expanded b{display:block;font-size:15px;margin-top:3px;color:#263a2d}
+  .sr-mobile-filter-toggle{display:inline-flex;align-items:center;gap:7px;width:auto;min-height:44px;padding:9px 13px;border:1px solid #d9e5dc;border-radius:11px;background:#f8fbf9;color:#315d45;font-size:13px;font-weight:700}
+  .sr-filter-area{display:none}
+  .sr-filter-area.sr-filters-expanded{display:block}
+  .sr-transfer-options:not(.sr-transfer-revealed){display:none}
+  @media(min-width:1001px){
+    .sr-panel:not(.sr-transfer-visible) > .sr-table-wrap th:first-child,
+    .sr-panel:not(.sr-transfer-visible) > .sr-table-wrap td:first-child{display:none}
+    .sr-panel > .sr-table-wrap .sr-table{white-space:normal}
+    .sr-panel > .sr-table-wrap .sr-table td:nth-child(2),.sr-panel > .sr-table-wrap .sr-table td:nth-child(8){white-space:nowrap}
+    .sr-panel > .sr-table-wrap .sr-table th,.sr-panel > .sr-table-wrap .sr-table td{padding:9px 7px}
+    .sr-panel > .sr-table-wrap .register-row-actions{flex-wrap:nowrap;gap:5px}
+    .sr-panel > .sr-table-wrap .register-wa-button{white-space:nowrap}
+  }
+  @media(min-width:1001px) and (max-width:1450px){
+    .sr-panel > .sr-table-wrap .sr-table th:nth-child(7),.sr-panel > .sr-table-wrap .sr-table td:nth-child(7){display:none}
+    .sr-panel > .sr-table-wrap .register-wa-button span{display:none}
+    .sr-panel > .sr-table-wrap .register-wa-button{width:40px;height:40px;padding:5px}
+  }
+  @media(max-width:1000px){.sr-mobile-summary strong{font-size:18px}.sr-mobile-filter-toggle{padding:7px 10px;font-size:12px}}
 
 </style>
