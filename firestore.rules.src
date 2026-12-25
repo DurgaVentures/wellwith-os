@@ -311,7 +311,7 @@ service cloud.firestore {
         && stockMovementAfter().createdBy == request.auth.uid
         && (
           (isInventoryLeadership()
-            && stockMovementAfter().type in ['manual_issue','supplier_return','customer_return_in','sales_out','physical_count_adjustment','warehouse_assignment','warehouse_transfer_out'])
+            && stockMovementAfter().type in ['supplier_return','customer_return_in','sales_out','physical_count_adjustment','warehouse_assignment','warehouse_transfer_out'])
           || (request.resource.data.remainingQty > resource.data.remainingQty
             && request.resource.data.status == 'active'
             && validGoodsReceiptPosIncrement(batchId))
@@ -462,9 +462,9 @@ service cloud.firestore {
                 && saleAfter().createdBy == request.auth.uid
               )
               ||
-              // Manual stock issue is restricted to management and inventory roles.
+              // Physical count adjustment keeps its existing management validation.
               (
-                movementAfter().type in ['manual_issue','physical_count_adjustment']
+                movementAfter().type == 'physical_count_adjustment'
                 && isManagementTeam()
                 && movementAfter().quantity == resource.data.remainingQty - request.resource.data.remainingQty
               )
@@ -606,7 +606,7 @@ service cloud.firestore {
       }
       allow read: if isInventoryAccountsLeadership();
       allow create: if isAllActiveStaff()
-        && ((isInventoryLeadership() && request.resource.data.type != 'invoice_delete_reversal')
+        && ((isInventoryLeadership() && !(request.resource.data.type in ['invoice_delete_reversal','manual_issue']))
           || request.resource.data.type == 'sales_out'
           || (isAccounts() && request.resource.data.type == 'customer_return_quarantine')
           || validInvoiceDeleteReversalMovement(movementId));
