@@ -2,11 +2,12 @@
  import {onDestroy} from 'svelte';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
- import {receivedAttachment} from './messageDisplay';
+ import {receivedAttachment,sentTemplateDocument} from './messageDisplay';
  import WhatsAppMessageLinks from './WhatsAppMessageLinks.svelte';
  let {conversationId,message}:{conversationId:string;message:{id:string;direction:string;type:string;content:Record<string,unknown>}}=$props();
- const attachment=$derived(receivedAttachment(message));
+ const attachment=$derived(receivedAttachment(message)??sentTemplateDocument(message));
  let url=$state(''),filename=$state(''),mediaType=$state(''),busy=$state(false),error=$state('');
+ let source=$state('');
  let disposed=false;
  let generation=0;
  onDestroy(()=>{disposed=true;generation++;if(url)URL.revokeObjectURL(url);});
@@ -15,14 +16,14 @@
   const uid=auth.currentUser.uid;const turn=++generation;
   busy=true;error='';
   try{
-   const result=await httpsCallable(functions,'getWhatsAppInboundMedia',{timeout:90000})({conversationId,messageId:message.id});
+   const result=await httpsCallable(functions,'getWhatsAppInboundMedia',{timeout:90000})({conversationId,messageId:message.id,...(message.direction==='outbound'?{direction:'outbound'}:{})});
    if(disposed||turn!==generation||auth?.currentUser?.uid!==uid)return;
-   const data=result.data as {base64?:string;mimeType?:string;fileName?:string};
+   const data=result.data as {base64?:string;mimeType?:string;fileName?:string;source?:string};
    if(typeof data.base64!=='string'||data.base64.length>28*1024*1024||typeof data.mimeType!=='string'||typeof data.fileName!=='string')throw new Error('Invalid attachment response.');
    const binary=atob(data.base64), bytes=new Uint8Array(binary.length);
    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
    if(url)URL.revokeObjectURL(url);
-   mediaType=data.mimeType;filename=data.fileName;
+   mediaType=data.mimeType;filename=data.fileName;source=data.source??'';
    url=URL.createObjectURL(new Blob([bytes],{type:mediaType}));
   }catch(e){if(!disposed&&turn===generation&&auth?.currentUser?.uid===uid)error=e instanceof Error?e.message.replace(/^FirebaseError:\s*/,''):'Unable to retrieve attachment.';}
   finally{if(!disposed&&turn===generation)busy=false;}
@@ -40,9 +41,10 @@
       {:else if attachment.available}<button class="attachment-action" onclick={()=>void load()} disabled={busy} aria-label={'View '+(attachment.fileName||attachment.label)}>{busy?'…':'View'}</button>{/if}
     </div>
     {#if url&&mediaType==='application/pdf'}<a href={url} target="_blank" rel="noopener noreferrer" class="pdf-view">Open PDF</a>{/if}
+    {#if source==='verified-copy'}<small class="attachment-meta">Verified invoice copy · original file reference unavailable</small>{/if}
     {#if attachment.caption}<p><WhatsAppMessageLinks text={attachment.caption}/></p>{/if}
     {#if error}<small class="attachment-error" role="alert">{error}</small>
-    {:else if !attachment.available}<small class="attachment-error">The original attachment reference is missing. Ask the sender to resend it.</small>{/if}
+    {:else if !attachment.available}<small class="attachment-error">{message.direction==='outbound'?'The original sent attachment was not retained.':'The original attachment reference is missing. Ask the sender to resend it.'}</small>{/if}
   </div>
 {/if}
 <style>

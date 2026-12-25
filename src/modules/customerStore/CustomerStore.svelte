@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onAuthStateChanged, signInWithCustomToken, signOut } from 'firebase/auth';
-  import { onMount } from 'svelte';
+  import { onMount,tick } from 'svelte';
+  import CustomerPushSettings from './CustomerPushSettings.svelte';
+  import CustomerPushInvite from './CustomerPushInvite.svelte';
+  import {reconcileStorePushBinding,disableStorePush} from './customerPush';
   import { httpsCallable } from 'firebase/functions';
   import { auth, functions } from '../../services/firebase/client';
   import CustomerSupport from './CustomerSupport.svelte';
@@ -43,6 +46,7 @@
   function openProduct(product: Product) { selectedProductId = product.id; view = 'product'; window.scrollTo({ top: 0, behavior: 'instant' }); }
   function backToProducts() { view = 'shop'; selectedProductId = null; }
   let expandedInvoice = $state<string | null>(null);
+  let pushTicketId=$state('');
   let orderFilter = $state<'all'|'processing'|'dispatched'|'delivered'|'history'>('all');
   let cart = $state<Record<string, number>>({});
   let recommendation = $state<Recommendation | null>(null);
@@ -86,6 +90,7 @@
   onMount(() => {
     if (!auth) return;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      await reconcileStorePushBinding(user?.uid??'');
       if (!user || customerName) return;
       busy = true;
       error = '';
@@ -173,6 +178,15 @@
     customerName=data.customer.name; mobile=data.customer.mobile??''; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
     editingDelivery = !(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim());
     products=data.products; history=data.history; onlineOrders=data.orders??[]; recentlyPurchasedProductIds=data.recentlyPurchasedProductIds??[];
+    const url=new URL(window.location.href),pushView=url.searchParams.get('storeView'),recordId=url.searchParams.get('recordId')??'';
+    if(pushView==='orders'||pushView==='tickets'){
+      view=pushView;
+      if(/^[A-Za-z0-9_-]{1,128}$/.test(recordId)){
+       if(pushView==='orders'&&onlineOrders.some(o=>o.id===recordId)){expandedInvoice=recordId;orderFilter='all';void tick().then(()=>document.getElementById('store-order-'+recordId)?.scrollIntoView({block:'center'}));}
+       if(pushView==='tickets')pushTicketId=recordId;
+      }
+      url.searchParams.delete('storeView');url.searchParams.delete('recordId');window.history.replaceState({},'',url.toString());
+    }
   }
   async function updatePin() {
     error=''; notice='';
@@ -355,7 +369,7 @@
   }
   async function logout() {
     error=''; notice=''; busy=true;
-    try { if(auth) await signOut(auth); }
+    try { try{await disableStorePush();}catch{/* Local notification binding is cleared even when offline. */} if(auth) await signOut(auth); }
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
     products=[];history=[];onlineOrders=[];cart={};selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
@@ -419,6 +433,7 @@
     <button class:active={view==='cart'} onclick={()=>view='cart'}>Cart <span>{cartItems.length}</span></button>
     <button class:active={view==='account'} onclick={()=>view='account'}>Account</button>
   </nav>
+  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid&&view!=='cart'&&view!=='account'}{#key auth.currentUser.uid}<CustomerPushInvite uid={auth.currentUser.uid} openProfile={()=>view='account'}/>{/key}{/if}
   {#if view==='home'}
     <div class="home-greeting-bar"><div><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div>{#if recentlyPurchasedProducts.length>0}<button class="primary" onclick={()=>view='shop'}>Shop all →</button>{/if}</div>
     {#if recentlyPurchasedProducts.length>0}
@@ -517,7 +532,7 @@
     {:else}
       <section class="orders-list orders-list-premium">
         {#each onlineOrders.filter(matchesOnlineOrderFilter) as o}
-          <article class="customer-order customer-order-premium">
+          <article class="customer-order customer-order-premium" id={"store-order-"+o.id}>
             <div class="premium-order-top">
               <div class="premium-order-reference"><span class="orders-eyebrow">ONLINE ORDER</span><strong>{o.invoiceNo||'Order #'+o.id.slice(0,8).toUpperCase()}</strong><small>{o.createdAt?new Date(o.createdAt).toLocaleDateString('en-IN',{day:'2-digit',month:'long',year:'numeric'}):'Date unavailable'}</small></div>
               <div class="premium-order-amount"><strong>{fmt(o.total)}</strong><small>{o.items.length} {o.items.length===1?'item':'items'}</small></div>
@@ -602,11 +617,12 @@
       </aside></div>
     {/if}
     {:else if view==='tickets'}
-    <CustomerSupport />
+    <CustomerSupport initialTicketId={pushTicketId}/>
    {:else if view==='learn'}
     <KnowledgeCentre />
   {:else}
     <section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>
+    <CustomerPushSettings/>
     <section class="profile-layout">
       <article class="profile-card">
         <div class="profile-card-heading"><div class="account-avatar">{customerName.slice(0,1).toUpperCase()}</div><div><span class="profile-kicker">WELLWITH CUSTOMER</span><h2>{customerName}</h2></div></div>
