@@ -5,8 +5,9 @@
   import { auth, functions } from '../../services/firebase/client';
   import CustomerSupport from './CustomerSupport.svelte';
   import KnowledgeCentre from './KnowledgeCentre.svelte';
+  import {activeOffer,indiaOfferDate,quantityPrice,toPaise,type QuantityOffer} from '../../../functions/src/customerStore/quantityPricing';
 
-  type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; healthConcernTags?: string[]; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean };
+  type Product = { id: string; sku: string; name: string; category: string; description: string; imageUrl: string; unit: string; price: number; healthConcernTags?: string[]; regularPrice?: number; previousPurchasePrice?: number | null; minimumOnlinePrice?: number; retailPrice?: number; isCustomerPrice?: boolean; isFeatured?: boolean; quantityOffer?:QuantityOffer|null };
   type Recommendation = { campaignId: string; type: 'cross_sell' | 'up_sell'; headline: string; message: string; ctaLabel: string; triggerProductId: string; recommendedProductId: string; product: Product };
   type SelectedCombo = { campaignId: string; triggerProductId: string; recommendedProductId: string };
   type History = { id: string; invoiceNo: string; date: string; total: number; status: string; channel: string; purchaseLocation: string; items: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
@@ -65,9 +66,13 @@
   const cartItems = $derived(products.filter(p => (cart[p.id] ?? 0) > 0));
   const recentlyPurchasedProducts = $derived(recentlyPurchasedProductIds.map(id => products.find(p => p.id === id)).filter((p): p is Product => Boolean(p)).slice(0,4));
   const isComboProduct = (productId: string) => Boolean(selectedCombo && [selectedCombo.triggerProductId, selectedCombo.recommendedProductId].includes(productId) && (cart[productId] ?? 0) > 0);
-  const cartUnitPrice = (product: Product) => isComboProduct(product.id) ? Number(product.minimumOnlinePrice ?? 0) : product.price;
-  const displayUnitPrice = (product: Product) => isComboProduct(product.id) ? Number(product.minimumOnlinePrice ?? 0) : product.price;
-  const total = $derived(cartItems.reduce((sum,p)=>sum+cartUnitPrice(p)*(cart[p.id]??0),0));
+  const eligibleOffer=(p:Product)=>!isComboProduct(p.id)?activeOffer(p.quantityOffer,indiaOfferDate(),toPaise(p.minimumOnlinePrice)):null;
+  const quantityQuote=(p:Product,qty=cart[p.id]??1)=>quantityPrice(toPaise(p.price),toPaise(p.minimumOnlinePrice),Math.max(1,qty),eligibleOffer(p));
+  const nextOffer=(p:Product)=>eligibleOffer(p)?.tiers.find(t=>t.minQuantity>(cart[p.id]??1)&&t.unitPricePaise<toPaise(p.price));
+  const cartUnitPrice = (p:Product) => isComboProduct(p.id) ? Number(p.minimumOnlinePrice ?? 0) : quantityQuote(p).promotion?quantityQuote(p).unitPricePaise/100:p.price;
+  const displayUnitPrice = cartUnitPrice;
+  const totalPaise=$derived(cartItems.reduce((sum,p)=>sum+Math.round(cartUnitPrice(p)*100)*(cart[p.id]??0),0));
+  const total=$derived(totalPaise/100);
   const cartQuantity = $derived(cartItems.reduce((sum,p)=>sum+(cart[p.id]??0),0));
   const categories = $derived(['All', ...Array.from(new Set(products.map(p=>p.category).filter(Boolean))).sort((a,b)=>a.localeCompare(b))]);
   const filtered = $derived(products
@@ -311,7 +316,7 @@
     try {
       await loadRazorpay();
       const create=httpsCallable(functions,'createCustomerCheckoutOrder');
-      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),comboSelection:selectedCombo,addressLine:address.trim(),city:city.trim(),state:stateName.trim(),pincode:pinCode,deliveryName:deliveryName.trim()});
+      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),comboSelection:selectedCombo,expectedAmountPaise:totalPaise,addressLine:address.trim(),city:city.trim(),state:stateName.trim(),pincode:pinCode,deliveryName:deliveryName.trim()});
       const order=result.data as {internalOrderId:string;razorpayOrderId:string;amount:number;currency:string;keyId:string;customerName:string;customerMobile:string};
       const Razorpay=getRazorpay();
       if (!Razorpay) throw new Error('Razorpay Checkout did not initialize. Please try again.');
@@ -463,7 +468,7 @@
     <section class="catalog">
       {#if filtered.length===0}<div class="shop-empty"><strong>No products found</strong><span>Try another search or category.</span><button onclick={()=>{query='';selectedCategory='All';}}>Clear filters</button></div>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card compact-product">
         <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}</button>
-        <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{isComboProduct(p.id) ? 'Combo price' : p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>
+        <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.retailPrice && p.retailPrice > p.price}<del>MRP {fmt(p.retailPrice)}</del>{/if}<strong><span>{isComboProduct(p.id) ? 'Combo price' : quantityQuote(p).promotion?'Quantity offer':p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>{#if nextOffer(p)}<span class="quantity-offer-badge">Buy {nextOffer(p)?.minQuantity}+ · {fmt((nextOffer(p)?.unitPricePaise??0)/100)} each</span>{:else if quantityQuote(p).promotion}<span class="quantity-offer-badge">Quantity offer applied</span>{/if}
         {#if (cart[p.id]??0)>0}
           <div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
         {:else}
@@ -482,6 +487,7 @@
           <h1>{selectedProduct.name}</h1>
           <p class="product-detail-description">{selectedProduct.description || 'Discover this WELLWITH product.'}</p>
           <div class="product-detail-price">{#if selectedProduct.retailPrice && selectedProduct.retailPrice > selectedProduct.price}<del>MRP {fmt(selectedProduct.retailPrice)}</del>{/if}<strong>{fmt(displayUnitPrice(selectedProduct))} <small>/ {selectedProduct.unit}</small></strong><span>{isComboProduct(selectedProduct.id) ? 'Combo price' : selectedProduct.isCustomerPrice ? 'Your price' : 'Selling price'}</span></div>
+          {#if eligibleOffer(selectedProduct)?.tiers.some(t=>t.unitPricePaise<toPaise(selectedProduct!.price))}<section class="quantity-offer-detail" aria-label="Quantity offers"><strong>Buy more, save more</strong>{#each eligibleOffer(selectedProduct)?.tiers??[] as tier (tier.minQuantity)}{#if tier.unitPricePaise<toPaise(selectedProduct.price)}<div><span>{tier.minQuantity}+ units</span><b>{fmt(tier.unitPricePaise/100)} each</b></div>{/if}{/each}{#if quantityQuote(selectedProduct).promotion}<small>Quantity offer applied to your selected quantity.</small>{/if}</section>{/if}
           <div class="product-detail-actions">{#if (cart[selectedProduct.id]??0)>0}<div class="quantity"><button onclick={()=>changeQty(selectedProduct.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[selectedProduct.id]}</b><button onclick={()=>changeQty(selectedProduct.id,1)} aria-label="Increase quantity">+</button></div>{:else}<button class="primary" onclick={()=>addProductToCart(selectedProduct.id)}>＋ Add to cart</button>{/if}</div>
         </div>
       </section>
@@ -582,7 +588,7 @@
       <div class="checkout-layout cart-editorial-layout"><section class="cart-items cart-editorial-items">
         <div class="cart-section-heading"><div><span class="cart-eyebrow">THE GOOD STUFF</span><h2>Selected for you</h2></div><span>{cartItems.length} {cartItems.length===1?'product':'products'}</span></div>
         {#each cartItems as p}
-          <article class="cart-product cart-product-editorial"><div class="cart-product-art">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}</div><div class="cart-product-info"><span class="cart-product-category">{p.category || 'WELLWITH COLLECTION'}</span><strong>{p.name}</strong><small>{isComboProduct(p.id) ? 'Special combo price · ' : ''}{fmt(cartUnitPrice(p))} / {p.unit}</small><div class="cart-product-controls"><div class="quantity cart-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div><button class="cart-remove" onclick={()=>changeQty(p.id,-(cart[p.id]??0))}>Remove</button></div></div><b class="cart-product-subtotal">{fmt(cartUnitPrice(p)*cart[p.id])}</b></article>
+          <article class="cart-product cart-product-editorial"><div class="cart-product-art">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}</div><div class="cart-product-info"><span class="cart-product-category">{p.category || 'WELLWITH COLLECTION'}</span><strong>{p.name}</strong><small>{isComboProduct(p.id) ? 'Special combo price · ' : quantityQuote(p).promotion?'Quantity offer · ':''}{fmt(cartUnitPrice(p))} / {p.unit}</small><div class="cart-product-controls"><div class="quantity cart-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div><button class="cart-remove" onclick={()=>changeQty(p.id,-(cart[p.id]??0))}>Remove</button></div></div><b class="cart-product-subtotal">{fmt(cartUnitPrice(p)*cart[p.id])}</b></article>
         {/each}
         <button class="cart-back-shop" onclick={()=>view='shop'}>＋ Add more products</button>
       </section>
@@ -987,5 +993,7 @@
   .delivery-heading{display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px}.delivery-heading h3{font-size:15px;margin:0}
   .saved-delivery-card{border:1px solid #dce5d9;border-radius:12px;padding:10px 12px;background:#f7faf4;font-size:13px}.saved-delivery-card p{margin:4px 0;color:#5c6b55}
   @media(max-width:760px){.store-secondary-menu{display:flex;gap:7px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px}.store-secondary-menu button{background:transparent;border:0;border-radius:7px;color:#64705b;font-size:11px;padding:5px 7px}.store-secondary-menu button.active{background:#e7efdf;color:#344326;font-weight:700}.header-signout{display:none}.home-greeting-bar{margin:5px 0 6px}.home-shop-strip{padding:12px}.home-shop-strip h2{font-size:15px}.home-shop-strip p{font-size:11px}.home-shop-strip button{font-size:11px;padding:8px}.mobile-nav button small b{color:#344326}.store-shell:has(.sticky-cart){padding-bottom:calc(150px + env(safe-area-inset-bottom))}}
+  .quantity-offer-badge{display:inline-block;color:#315d45;background:#e8f3e9;padding:5px 8px;border-radius:7px;font-size:11px;font-weight:700;margin:3px 0 7px;line-height:1.3}
+  .quantity-offer-detail{display:grid;gap:7px;padding:12px;background:#edf6ed;border:1px solid #d5e6d5;border-radius:10px;margin:10px 0;color:#315d45}.quantity-offer-detail>div{display:flex;justify-content:space-between;gap:10px;font-size:13px}.quantity-offer-detail small{font-size:11px;color:#426b4c}
 </style>
 

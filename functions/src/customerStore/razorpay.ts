@@ -103,9 +103,11 @@ export const createCustomerCheckoutOrder = onCall(
       }
       comboRule = { campaignId, triggerProductId, recommendedProductId };
     }
-    const items = await priceCustomerCart(db,customerId,customer,productSnaps,quantities,comboRule);
+    const items = await priceCustomerCart(db,customerId,customer,productSnaps,quantities,comboRule,undefined,true);
     const amount = items.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0);
     if (!Number.isSafeInteger(amount) || amount < 100 || amount > 100000000) throw new HttpsError('failed-precondition', 'Order total is outside the supported payment range.');
+    const expectedAmount=request.data?.expectedAmountPaise;
+    if((expectedAmount!==undefined&&(!Number.isSafeInteger(expectedAmount)||expectedAmount!==amount))||(expectedAmount===undefined&&items.some(item=>item.pricingBasis==='quantity_offer')))throw new HttpsError('failed-precondition','Cart pricing changed. Refresh the store and review your total before paying.');
 
     const orderRef = db.collection('customerStoreOrders').doc();
     const gatewayOrder = await api('orders', 'POST', {
