@@ -1308,6 +1308,13 @@ display:flex;justify-content:flex-end;margin:10px 0}
   @media(max-width:1000px){.sr-mobile-filter-toggle{padding:7px 10px;font-size:12px}}
 
 
+  /* Desktop shell used overflow-x:hidden, which creates a non-scrolling sticky ancestor.
+     Clip horizontal overflow without a scroll container, only while this register is mounted. */
+  @media(min-width:651px){
+    :global(html:has(.sr-kpi-strip)),
+    :global(body:has(.sr-kpi-strip)),
+    :global(#app:has(.sr-kpi-strip)){overflow-x:clip;overflow-y:visible}
+  }
   /* Pinned period summary. Uses the verified India calendar window, not list pages. */
   .sales-channel-tabs{margin-bottom:9px}
   .sales-channel-tabs>button{justify-content:center;min-height:40px}
@@ -1337,7 +1344,7 @@ display:flex;justify-content:flex-end;margin:10px 0}
     .sales-channel-tabs{display:flex;overflow-x:auto;gap:6px;margin-bottom:8px}
     .sales-channel-tabs>button{flex:1 0 auto;min-height:40px;padding:7px 9px}
     .sales-channel-tabs strong{font-size:12px}
-    .sr-kpi-strip{top:66px;padding:12px 7px;z-index:3}
+    .sr-kpi-strip{top:70px;padding:12px 7px;z-index:3}
     .sr-kpi-strip>div{padding:0 7px;gap:5px}
     .sr-kpi-strip strong{font-size:clamp(15px,4.7vw,23px)}
     .sr-kpi-strip span,.sr-kpi-strip small{font-size:10px}
