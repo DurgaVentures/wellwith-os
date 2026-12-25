@@ -6,6 +6,7 @@ import {callableCors} from '../config/cors.js';
 import {configureInvoiceDelivery,invoiceDeliveryConfiguration} from './invoiceDeliveryConfig.js';
 import {createGraphInvoiceProvider,listEligibleInvoiceTemplates} from './invoiceProvider.js';
 import {recordInPersonInvoicePermission} from './invoiceInPersonPermission.js';
+import {createInvoiceTemplateSubmissionProvider,invoiceTemplateSubmission} from './invoiceTemplateSubmission.js';
 import {INVOICE_PERMISSION_SCOPE} from './invoiceConsentIntake.js';
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const TOKEN=defineSecret('WHATSAPP_ACCESS_TOKEN'),PHONE=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
@@ -53,6 +54,11 @@ export const manageWhatsAppInvoiceDelivery=onCall({region:'asia-south1',serviceA
   if(d.action==='listInvoiceTemplates'){
    if(d.input!==null)throw Error('Invalid invoice configuration.');await invoiceDeliveryConfiguration(db,uid);
    return {templates:await listEligibleInvoiceTemplates(TOKEN.value())};
+  }
+  if(d.action==='invoiceTemplateStatus'||d.action==='submitInvoiceTemplate'){
+   if(d.action==='invoiceTemplateStatus'?d.input!==null:(!d.input||typeof d.input!=='object'||Array.isArray(d.input)||Object.keys(d.input).join(',')!=='confirmed'||d.input.confirmed!==true))throw new HttpsError('invalid-argument','Review and confirm the sample invoice template first.');
+   await invoiceDeliveryConfiguration(db,uid);
+   return await invoiceTemplateSubmission(db,uid,d.action==='submitInvoiceTemplate',createInvoiceTemplateSubmissionProvider(TOKEN.value()));
   }
   if(d.action==='configure'){
    // Verify owner before accessing existing provider secrets.

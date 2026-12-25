@@ -4,6 +4,7 @@
  type Config={enabled:boolean;version:number;intakeEnabled:boolean;template:Template|null};
  let {call}:{call:(action:string,input:unknown)=>Promise<unknown>}=$props();
  let configuration=$state<Config|null>(null),templates=$state<Template[]>([]),picked=$state(''),confirmed=$state(false);
+ let templateStatus=$state<'not_submitted'|'pending'|'approved'|'rejected'|'review'|'unconfirmed'|'upload_failed'|null>(null),submitting=$state(false),reviewedSample=$state(false);
  let loading=$state(true),loadingTemplates=$state(false),saving=$state(false),listed=$state(false),denied=$state(false),error=$state(''),notice=$state('');
  const selected=$derived(templates.find(t=>t.templateId===picked)??null);
  function isDenied(e:unknown){return /permission-denied|unauthenticated/.test(String((e as {code?:unknown}|null)?.code??''));}
@@ -11,6 +12,19 @@
  catch(e){if(isDenied(e))denied=true;else error='Invoice delivery settings are unavailable.';}finally{loading=false;}}
  async function list(){loadingTemplates=true;error='';notice='';confirmed=false;try{const r=await call('listInvoiceTemplates',null) as {templates:Template[]};templates=r.templates??[];listed=true;picked='';}
  catch(e){error=e instanceof Error?e.message:'Unable to verify approved templates.';}finally{loadingTemplates=false;}}
+ async function templateRequest(submit:boolean){
+  if(submitting||saving||(submit&&!reviewedSample))return;
+  submitting=true;error='';notice='';
+  try{
+   const response=await call(submit?'submitInvoiceTemplate':'invoiceTemplateStatus',submit?{confirmed:true}:null) as {state:typeof templateStatus};
+   templateStatus=response.state;reviewedSample=false;
+   if(response.state==='approved'){notice='Invoice template approved by Meta. Choose it below.';await list();}
+   else if(response.state==='pending')notice='Invoice template submitted and waiting for Meta approval.';
+   else if(response.state==='unconfirmed')notice='No approval result yet. Check the status before attempting another submission.';
+   else if(response.state==='upload_failed')error='The sample document could not be uploaded. No template was submitted by this attempt.';
+   else if(response.state==='rejected'||response.state==='review')error='Meta template requires review. No new template was created.';
+  }catch(e){error=e instanceof Error?e.message:'Unable to confirm the template status.';}finally{submitting=false;}
+ }
  async function change(enabled:boolean){
   if(!configuration||saving||(enabled&&(!selected||!confirmed)))return;saving=true;error='';notice='';
   try{const result=await call('configure',{enabled,confirmed:true,expectedVersion:configuration.version,...(enabled?{template:selected}:{} )}) as {enabled:boolean;version:number;intakeEnabled:boolean};if(result.enabled!==enabled||!Number.isSafeInteger(result.version))throw Error('Setting outcome not confirmed.');configuration={enabled:result.enabled,version:result.version,intakeEnabled:result.intakeEnabled,template:enabled?selected:configuration.template};confirmed=false;notice=enabled?'Automatic invoices enabled for future eligible bills.':'Delivery paused. STOP and consent are still recorded.';await refresh();}
@@ -31,7 +45,13 @@
  {:else}
   <button type="button" class="secondary" disabled={loadingTemplates||saving} onclick={()=>void list()}>{loadingTemplates?'Checking approval…':'Find approved invoice templates'}</button>
   {#if listed&&!templates.length}
-   <div class="template-summary"><strong>No compatible approved template</strong><p>Use a UTILITY template with a DOCUMENT header and a single invoice-number body parameter.</p><p><b>Suggested body:</b> {"Your WELLWITH invoice {{1}} is attached."}</p></div>
+   <div class="template-summary"><strong>No compatible approved template</strong><p>Use a UTILITY template with a DOCUMENT header and a single invoice-number body parameter.</p><p><b>Template:</b> wellwith_invoice_document · English</p><p><b>Body:</b> {"Your WELLWITH invoice {{1}} is attached."}</p><p>A fictional PDF sample and invoice number will be submitted to Meta; no customer data or message will be sent.</p></div>
+   {#if templateStatus}<p role="status">Template status: {templateStatus.replaceAll('_',' ')}</p>{/if}
+   <button type="button" class="secondary" onclick={()=>void templateRequest(false)} disabled={submitting||saving}>{submitting?'Checking…':'Check invoice template status'}</button>
+   {#if templateStatus===null||templateStatus==='not_submitted'||templateStatus==='upload_failed'}
+    <label class="confirm"><input type="checkbox" bind:checked={reviewedSample} disabled={submitting}/><span>Submit this utility document template for Meta approval.</span></label>
+    <button type="button" class="primary" onclick={()=>void templateRequest(true)} disabled={!reviewedSample||submitting||saving}>{submitting?'Submitting…':'Submit invoice template for approval'}</button>
+   {/if}
   {:else if templates.length}
    <label>Approved invoice template<select bind:value={picked} onchange={()=>confirmed=false}><option value="">Choose template</option>{#each templates as t (t.templateId)}<option value={t.templateId}>{t.name} · {t.language}</option>{/each}</select></label>
    {#if selected}<div class="template-summary"><small>Document header · invoice number in body</small><strong>{selected.name}</strong><p>{selected.body}</p></div>
