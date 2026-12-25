@@ -70,6 +70,53 @@
   let showMobileFilters = $state(false);
   let canEditInvoices = $state(false);
   let canDeleteInvoices = $state(false);
+  let invoiceRegisterRole = $state('');
+  let waInvoiceResults = $state<Record<string,{busy:boolean;message:string;state?:string}>>({});
+  function canSendRegisterInvoice(sale:Sale){
+    return authorized&&!loading&&(['owner','super_admin','manager'].includes(invoiceRegisterRole)||
+      (invoiceRegisterRole==='cashier'&&sale.createdBy===auth?.currentUser?.uid))&&
+      sale.status==='completed'&&['store','exhibition'].includes(sale.channel)&&!!sale.customerId&&
+      /^[6-9]\d{9}$/.test(normalizeIndianMobile(sale.customerMobile||''));
+  }
+  function registerInvoiceMessage(result:{queued?:boolean;reason?:string;state?:string}){
+    if(result.queued)return 'Queued for WhatsApp delivery.';
+    if(result.reason==='already-recorded'){
+      if(result.state==='sent')return 'WhatsApp invoice sent. No duplicate sent.';
+      if(result.state==='delivered'||result.state==='read')return 'WhatsApp invoice delivered. No duplicate sent.';
+      if(['ready_for_delivery','claimed','sending'].includes(result.state||''))return 'Invoice already queued or sending.';
+      return 'Existing delivery needs review. No duplicate sent.';
+    }
+    const reasons:Record<string,string>={
+      'permission':'Invoice permission not recorded. Ask the customer first.',
+      'proof':'Invoice permission needs review.',
+      'stop':'Customer opted out. No invoice sent.',
+      'identity':'Customer mobile identity needs review.',
+      'invoice-changed':'Invoice details changed. Refresh and review.',
+      'delivery-disabled':'Automatic invoice delivery is disabled.',
+      'outside-delivery-window':'Older invoice requires separate review.',
+      'settlement-review':'Only fully paid eligible invoices can be sent.',
+      'original-reserved':'Original invoice already reserved. No duplicate sent.',
+      'sale-updated':'Invoice has changed and requires separate review.',
+      'edited-invoice':'Edited invoice requires separate review.',
+      'not-final':'Invoice must be completed.',
+      'disabled':'Invoice permission is disabled or not valid for this sale.'
+    };
+    return reasons[result.reason||'']||'Invoice needs review. No message queued.';
+  }
+  async function sendRegisterInvoice(sale:Sale){
+    if(!canSendRegisterInvoice(sale)||!functions||waInvoiceResults[sale.id]?.busy)return;
+    const uid=auth?.currentUser?.uid,mobile=normalizeIndianMobile(sale.customerMobile||'');
+    if(!uid||!sale.customerId)return;
+    waInvoiceResults[sale.id]={busy:true,message:''};
+    try{
+      const result=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:'queueSalesRegisterInvoice',input:{saleId:sale.id,invoiceNo:sale.invoiceNo,customerId:sale.customerId,mobile}});
+      if(auth?.currentUser?.uid!==uid)return;
+      const data=result.data as {queued?:boolean;reason?:string;state?:string};
+      waInvoiceResults[sale.id]={busy:false,message:registerInvoiceMessage(data),state:data.queued?'ready_for_delivery':data.state};
+    }catch{
+      if(auth?.currentUser?.uid===uid)waInvoiceResults[sale.id]={busy:false,message:'Delivery not confirmed. Check again; duplicate protection remains active.'};
+    }
+  }
   let showDeleteConfirm = $state(false);
   let deleteReason = $state('');
   let deletingInvoice = $state(false);
@@ -316,6 +363,7 @@
     loading = true; error = '';
     canEditInvoices = false;
     canDeleteInvoices = false;
+    invoiceRegisterRole = '';
     if (!db || !auth?.currentUser) {
       authorized = false; loading = false; error = 'Sign in with an active WELLWITH OS account assigned to the Sales Register.'; return;
     }
@@ -332,6 +380,7 @@
       canEditInvoices = ['super_admin', 'owner', 'manager', 'cashier'].includes(role);
       canManageCustomerProfiles = ['super_admin', 'owner', 'manager'].includes(role);
       canDeleteInvoices = role === 'super_admin';
+      invoiceRegisterRole = role;
       const [snapshot, invoiceConfig] = await Promise.all([
         Promise.race([
           getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'desc'), limit(500))),
@@ -746,9 +795,18 @@
     document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
   }
 
-  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid)restoreName(uid);else{pendingName=null;nameRecoveryBlocked=false;}void loadSales(); });
+  if (auth) observeComponentAuth(auth, () => {waInvoiceResults={};const uid=auth?.currentUser?.uid;if(uid)restoreName(uid);else{pendingName=null;nameRecoveryBlocked=false;}void loadSales(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
 </script>
+
+{#snippet registerWhatsApp(sale:Sale)}
+  {#if canSendRegisterInvoice(sale)}
+    <div class="register-wa-action">
+      <button type="button" class="register-wa-button" title="Send this invoice PDF using WhatsApp Cloud API" aria-label={'WhatsApp invoice '+sale.invoiceNo} disabled={waInvoiceResults[sale.id]?.busy} onclick={()=>void sendRegisterInvoice(sale)}>{waInvoiceResults[sale.id]?.busy?'Checking…':waInvoiceResults[sale.id]?.state?'Check WhatsApp':'WhatsApp'}</button>
+      {#if waInvoiceResults[sale.id]?.message}<small class="register-wa-status" role="status">{waInvoiceResults[sale.id].message}</small>{/if}
+    </div>
+  {/if}
+{/snippet}
 
 {#if pendingName}<div class="sr-message error" role="status">Customer name correction awaiting confirmation. <button class="invoice-edit-button" onclick={submitName} disabled={savingCustomerProfile||loading||!canManageCustomerProfiles}>Retry same name correction</button>{#if customerProfileError}<p>{customerProfileError}</p>{/if}</div>{/if}
 {#if nameRecoveryBlocked}<div class="sr-message error" role="alert">Name correction recovery unavailable. No customer profile changes can be sent from this tab.</div>{/if}
@@ -830,7 +888,7 @@
                 <td data-label="Units">{sale.items.reduce((n, item) => n + Number(item.quantity ?? 0), 0)}</td>
                 <td data-label="Total" class="amount">{money(sale.total)}</td>
                 <td data-label="Status"><span class:status-complete={sale.status === 'completed'} class="status-pill">{sale.status}</span></td>
-                <td data-label="Action"><button class="view-button" onclick={() => openDetails(sale)}>View</button></td>
+                <td data-label="Action"><div class="register-row-actions"><button class="view-button" onclick={() => openDetails(sale)}>View</button>{@render registerWhatsApp(sale)}</div></td>
               </tr>
             {/each}
           </tbody>
@@ -844,7 +902,7 @@
               <small>{sale.customerName || 'Walk-in customer'}{sale.saleDate ? ` · ${displayDate(sale)}` : ''}</small>
             </span>
             <strong class="sr-mobile-sale-amount">{money(sale.total)}</strong>
-          </button></div>
+          </button>{@render registerWhatsApp(sale)}</div>
         {/each}
       </div>
       <div class="sr-footnote">Showing {filteredSales.length} of up to 500 most recent Firestore sales records.</div>
@@ -874,7 +932,7 @@
       <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button" onclick={closeDetails}>Close</button></div>
       <div class="sale-detail-summary"><div><span>Customer (invoice snapshot)</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Invoice status</span><strong class="sale-status">{selectedSale.status}</strong></div><div><span>Mobile</span><strong>{selectedSale.customerMobile || 'Not provided'}</strong></div><div><span>Sales channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Payment mode</span><strong>{selectedSale.paymentMode}</strong></div></div>
       {#if customerProfileNotice}<div class="sr-message success">{customerProfileNotice}</div>{/if}
-      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>View Bill ↗</button>{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked}>✎ Edit Customer Details</button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>
+      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={selectedSale.status !== 'completed'}>View Bill ↗</button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked}>✎ Edit Customer Details</button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>✎ Edit in POS</button>{/if}{#if canDeleteInvoices && selectedSale.status === 'completed'}<button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button>{/if}</div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
         <section class="terminal-detail" aria-label="Card terminal payment details">
           <div class="terminal-detail-head"><div><p class="eyebrow">CARD PAYMENT TRACE</p><h3>Terminal details</h3></div><span class="terminal-status">{selectedSale.paymentTerminal?.integrationStatus === 'manual_terminal_confirmation' ? 'Manual terminal confirmation' : selectedSale.paymentTerminal ? 'Recorded' : 'No terminal details'}</span></div>
@@ -930,6 +988,14 @@
 {/if}
 
 <style>
+  .register-row-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .register-wa-action{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
+  .register-wa-button{border:1px solid #b9e4ca;background:#e9f8ef;color:#136b37;font-size:11px;font-weight:700;border-radius:8px;padding:8px 10px;white-space:nowrap;cursor:pointer;min-height:34px}
+  .register-wa-button:disabled{opacity:.55;cursor:wait}
+  .register-wa-status{max-width:180px;white-space:normal;overflow-wrap:anywhere;font-size:10px;color:#526458;line-height:1.4}
+  .sr-mobile-sale-wrap .register-wa-action{flex:0 0 auto;max-width:40%}
+  .sr-mobile-sale-wrap .register-wa-button{min-height:40px;padding:7px}
+
   .terminal-detail{margin:8px 0 18px;padding:14px;border:1px solid #e4eae4;border-radius:10px;background:#f8faf7}.terminal-detail-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}.terminal-detail-head h3{margin:2px 0 0}.terminal-status{display:inline-flex;padding:5px 8px;border-radius:20px;background:#eaf2eb;color:#315d45;font-size:9px;font-weight:700}.terminal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.terminal-grid span,.terminal-grid strong{display:block}.terminal-grid span{font-size:9px;color:#849087;margin-bottom:4px}.terminal-grid strong{font-size:11px;color:#2c3b31;overflow-wrap:anywhere}.terminal-ref{user-select:text}.terminal-disclaimer{margin:12px 0 0;padding-top:9px;border-top:1px solid #e5ebe4;color:#7a857d;font-size:9px;line-height:1.5}
   .invoice-delete-button{border:1px solid #e5b9b9;background:#fff4f4;color:#9b2c2c;border-radius:8px;padding:9px 12px;font-size:11px;font-weight:700;cursor:pointer}.invoice-delete-button:disabled{opacity:.55;cursor:not-allowed}.delete-reason-label{display:grid;gap:7px;margin:18px 0;font-size:11px;font-weight:700;color:#526158}.delete-reason-label textarea{width:100%;border:1px solid #dce5dc;border-radius:8px;padding:10px;font:inherit;font-size:12px;resize:vertical}.sr-delete-dialog{max-width:640px}.sr-delete-dialog>p{font-size:12px;line-height:1.6;color:#647168}
   .refresh-button,.export-button,.subtle-button,.view-button,.close-button{border:1px solid #e4eae4;border-radius:8px;background:#fff;color:#315d45;padding:10px 13px;font-size:11px;font-weight:700}.refresh-button:disabled,.export-button:disabled{opacity:.5;cursor:not-allowed}
