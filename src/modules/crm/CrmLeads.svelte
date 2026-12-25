@@ -213,6 +213,22 @@
   let reassignmentReason = $state('');
   let loadingAssignableStaff = $state(false);
   let savingReassignment = $state(false);
+  type SingleAssignmentRequest={requestId:string;mode:'single';assigneeUid:string;reason:string;targets:{id:string;previousUid:string;previousName:string}[]};
+  type PendingSingleAssignment={uid:string;payload:SingleAssignmentRequest};
+  let pendingSingleAssignment=$state<PendingSingleAssignment|null>(null);
+  let singleAssignmentBlocked=$state(false);
+  const singleAssignmentKey=(account:string)=>'wellwith-crm-single-assignment-v1:'+account;
+  function restoreSingleAssignment(account:string){
+    pendingSingleAssignment=null;singleAssignmentBlocked=false;
+    try{
+      const raw=sessionStorage.getItem(singleAssignmentKey(account));if(!raw)return;
+      const record=JSON.parse(raw) as PendingSingleAssignment;const r=record.payload,t=r?.targets?.[0];
+      if(record.uid!==account||r?.mode!=='single'||typeof r.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(r.requestId)||typeof r.assigneeUid!=='string'||!r.assigneeUid||typeof r.reason!=='string'||r.reason.length<3||r.reason.length>500||r.targets.length!==1||!t||typeof t.id!=='string'||typeof t.previousUid!=='string'||typeof t.previousName!=='string')throw new Error('Invalid transfer marker');
+      pendingSingleAssignment=record;
+    }catch{singleAssignmentBlocked=true;}
+  }
+  function clearSingleAssignment(account:string){sessionStorage.removeItem(singleAssignmentKey(account));pendingSingleAssignment=null;}
+
   let selectedLeadIds = $state<string[]>([]);
   let bulkAssignOpen = $state(false);
   let bulkAssignUid = $state('');
@@ -818,7 +834,7 @@
 
   onMount(() => {
     if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
-    const stop = onAuthStateChanged(auth, user => { if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; error='Sign in to access CRM.'; } else void load(); });
+    const stop = onAuthStateChanged(auth, user => { if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;reassignLeadTarget=null;void load().then(()=>{if(auth?.currentUser?.uid===user.uid)restoreSingleAssignment(user.uid);});} });
     return stop;
   });
 
@@ -1461,6 +1477,7 @@
 
   async function reassignLead(l: Lead) {
     if (!isManagerView || !db) return;
+    if(pendingSingleAssignment||singleAssignmentBlocked){error='Resolve the saved single transfer before starting another.';return;}
     error = ''; success = ''; loadingAssignableStaff = true;
     assignableStaff = [];
     try {
@@ -1488,37 +1505,34 @@
   }
 
   async function confirmReassignment() {
-    if (!db || !uid || !reassignLeadTarget || !selectedStaffUid || reassignmentReason.trim().length < 3) return;
-    savingReassignment = true; error = '';
-    try {
-      const selectedStaff = assignableStaff.find(staff => staff.uid === selectedStaffUid);
-      if (!selectedStaff) throw new Error('Select an active telecaller from the list.');
-      const leadRef = doc(db, 'leads', reassignLeadTarget.id);
-      const historyRef = doc(collection(leadRef, 'assignmentHistory'));
-      const batch = writeBatch(db);
-      batch.update(leadRef, {
-        assignedToUid: selectedStaff.uid,
-        assignedTo: selectedStaff.name,
-        lastAssignmentHistoryId: historyRef.id,
-        updatedAt: serverTimestamp(),
-        updatedBy: uid
-      });
-      batch.set(historyRef, {
-        previousAssignedToUid: reassignLeadTarget.assignedToUid || '',
-        previousAssignedTo: reassignLeadTarget.assignedTo || '',
-        newAssignedToUid: selectedStaff.uid,
-        newAssignedTo: selectedStaff.name,
-        reason: reassignmentReason.trim(),
-        changedBy: uid,
-        changedByName: userName,
-        changedAt: serverTimestamp()
-      });
-      await batch.commit();
-      success = `Lead ${reassignLeadTarget.leadNo} reassigned. Transfer history recorded.`;
-      reassignLeadTarget = null;
-      await load();
-    } catch (e) { error = firebaseErrorMessage(e, 'Unable to reassign lead.'); }
-    finally { savingReassignment = false; }
+    if(savingReassignment||singleAssignmentBlocked)return;
+    if(pendingSingleAssignment){await submitSingleAssignment();return;}
+    if(!functions||!uid||auth?.currentUser?.uid!==uid||!isManagerView||!reassignLeadTarget||!selectedStaffUid||reassignmentReason.trim().length<3)return;
+    const staff=assignableStaff.find(s=>s.uid===selectedStaffUid);
+    if(!staff||staff.uid===reassignLeadTarget.assignedToUid){error='Select a different active telecaller.';return;}
+    const lead=reassignLeadTarget;
+    const marker:PendingSingleAssignment={uid,payload:{requestId:crypto.randomUUID(),mode:'single',assigneeUid:staff.uid,reason:reassignmentReason.trim(),targets:[{id:lead.id,previousUid:lead.assignedToUid||'',previousName:lead.assignedTo||''}]}};
+    try{sessionStorage.setItem(singleAssignmentKey(uid),JSON.stringify(marker));pendingSingleAssignment=marker;}catch{error='Cannot safely save the transfer request in this tab. No transfer was sent.';return;}
+    await submitSingleAssignment();
+  }
+  async function submitSingleAssignment(){
+    const marker=pendingSingleAssignment;
+    if(!marker||savingReassignment||singleAssignmentBlocked||!functions||!uid||auth?.currentUser?.uid!==uid||uid!==marker.uid||!isManagerView)return;
+    const payload=$state.snapshot(marker.payload);
+    savingReassignment=true;error='';success='';
+    try{
+      const result=await httpsCallable<SingleAssignmentRequest,{count:number;replayed:boolean}>(functions,'reassignSingleCrmLead')(payload);
+      if(result.data.count!==1)throw new Error('Transfer not confirmed.');
+      if(auth?.currentUser?.uid!==marker.uid)return;
+      clearSingleAssignment(marker.uid);reassignLeadTarget=null;success='Lead reassigned. Transfer history recorded.';await load();
+    }catch(e){
+      if(auth?.currentUser?.uid!==marker.uid)return;
+      const code=(e as {code?:string})?.code;
+      if(['functions/invalid-argument','functions/failed-precondition','functions/not-found'].includes(code??'')){
+        try{clearSingleAssignment(marker.uid);reassignLeadTarget=null;await load();}catch{singleAssignmentBlocked=true;}
+        error=firebaseErrorMessage(e,'Transfer was not applied. Refresh and review.');
+      }else error='Transfer outcome not confirmed. Retry the same saved request.';
+    }finally{savingReassignment=false;}
   }
 
   function toggleLeadSelection(leadId: string, checked: boolean) {
@@ -1568,6 +1582,7 @@
   }
 
   async function openBulkAssignment() {
+    if(pendingSingleAssignment||singleAssignmentBlocked){error='Resolve the saved single transfer before starting another.';return;}
     if (!isManagerView || !db || !selectedLeadIds.length) return;
     error = ''; success = ''; loadingAssignableStaff = true; assignableStaff = [];
     try {
@@ -1580,6 +1595,7 @@
   }
 
   async function confirmBulkAssignment() {
+    if(pendingSingleAssignment||singleAssignmentBlocked){error='Resolve the saved single transfer before starting another.';return;}
     if (!db || !uid || !isManagerView || !bulkAssignUid || bulkAssignReason.trim().length < 3 || !selectedLeadIds.length || savingBulkAssignment) return;
     if (selectedLeadIds.length > 200) { error = 'Select no more than 200 leads per bulk transfer so each transfer and audit record fits safely in one Firestore batch.'; return; }
     const staff = assignableStaff.find(s => s.uid === bulkAssignUid);
@@ -1825,6 +1841,7 @@
 {/if}
 
 {#if error}<div class="message error">{error}</div>{/if}{#if success}<div class="message success">{success}</div>{/if}
+{#if pendingSingleAssignment && isManagerView}<div class="message">A lead transfer is awaiting confirmation. <button class="secondary compact" onclick={submitSingleAssignment} disabled={savingReassignment}>Retry saved transfer</button></div>{:else if singleAssignmentBlocked}<div class="message error">A saved transfer could not be read. Review the lead history before retrying.</div>{/if}
 {#if loading}<div class="panel empty">Loading CRM records…</div>{:else if !authorized}<div class="panel empty">CRM access is unavailable. Check your active profile and Firestore permissions.</div>{:else}
   <div class:crm-view-hidden={crmWorkspaceTab!=='leads'}>
   {#if isManagerView}
@@ -2241,13 +2258,13 @@
 {/if}
 
 {#if reassignLeadTarget}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingReassignment)reassignLeadTarget=null;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingReassignment && !pendingSingleAssignment)reassignLeadTarget=null;}}>
     <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="reassign-title">
-      <div class="modal-head"><div><p class="eyebrow">LEAD OWNERSHIP</p><h2 id="reassign-title">Reassign · {reassignLeadTarget.leadNo}</h2><p class="form-intro">Choose an active telecaller. Firebase UID is handled automatically.</p></div><button class="icon-button" onclick={()=>reassignLeadTarget=null} aria-label="Close" disabled={savingReassignment}>×</button></div>
+      <div class="modal-head"><div><p class="eyebrow">LEAD OWNERSHIP</p><h2 id="reassign-title">Reassign · {reassignLeadTarget.leadNo}</h2><p class="form-intro">Choose an active telecaller. Firebase UID is handled automatically.</p></div><button class="icon-button" onclick={()=>reassignLeadTarget=null} aria-label="Close" disabled={savingReassignment || !!pendingSingleAssignment}>×</button></div>
       {#if loadingAssignableStaff}<div class="empty">Loading active telecallers…</div>{:else if !assignableStaff.length}<div class="empty">No active telecallers available.</div>{:else}
-        <div class="form-grid"><label class="wide">Assign to<select bind:value={selectedStaffUid}><option value="" disabled>Select a telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid} disabled={staff.uid===reassignLeadTarget.assignedToUid}>{staff.name}{staff.email?` · ${staff.email}`:''}{staff.uid===reassignLeadTarget.assignedToUid?' (Current owner)':''}</option>{/each}</select></label><label class="wide">Reason for reassignment <em>Required</em><textarea bind:value={reassignmentReason} rows="3" maxlength="500" placeholder="Explain why this lead is being transferred…"></textarea></label></div>
+        <div class="form-grid"><label class="wide">Assign to<select bind:value={selectedStaffUid} disabled={!!pendingSingleAssignment || savingReassignment}><option value="" disabled>Select a telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid} disabled={staff.uid===reassignLeadTarget.assignedToUid}>{staff.name}{staff.email?` · ${staff.email}`:''}{staff.uid===reassignLeadTarget.assignedToUid?' (Current owner)':''}</option>{/each}</select></label><label class="wide">Reason for reassignment <em>Required</em><textarea bind:value={reassignmentReason} disabled={!!pendingSingleAssignment || savingReassignment} rows="3" maxlength="500" placeholder="Explain why this lead is being transferred…"></textarea></label></div>
       {/if}
-      <div class="modal-foot"><span class="muted">Transfer history will be recorded.</span><button class="secondary" onclick={()=>reassignLeadTarget=null} disabled={savingReassignment}>Cancel</button><button class="primary" onclick={confirmReassignment} disabled={savingReassignment || loadingAssignableStaff || !selectedStaffUid || reassignmentReason.trim().length<3}>{savingReassignment?'Saving…':'Confirm reassignment'}</button></div>
+      <div class="modal-foot"><span class="muted">Transfer history will be recorded.</span><button class="secondary" onclick={()=>reassignLeadTarget=null} disabled={savingReassignment || !!pendingSingleAssignment}>Cancel</button><button class="primary" onclick={confirmReassignment} disabled={savingReassignment || loadingAssignableStaff || !selectedStaffUid || reassignmentReason.trim().length<3}>{savingReassignment?'Saving…':pendingSingleAssignment?'Retry same transfer':'Confirm reassignment'}</button></div>
     </div>
   </div>
 {/if}
