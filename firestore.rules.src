@@ -1201,7 +1201,7 @@ service cloud.firestore {
           ? paid - revisedTotal : 0;
 
         let changed = getChangedKeys();
-        return changed
+        return legacyReturnAllowed(resource.data) && changed
           .hasOnly([
             'creditNoteAmount',
             'balanceDue',
@@ -1406,6 +1406,13 @@ service cloud.firestore {
     // CUSTOMER CREDIT NOTES
     // ==========================================
 
+    function legacyReturnAllowed(s) {
+      return s.get('adjustedStock',false) == false
+        && s.get('stockShortageLines',[]).size() == 0
+        && s.get('stockDeficitId','') == ''
+        && s.get('stockFulfilmentStatus','') != 'shortage_pending';
+    }
+
     match /customerCreditNotes/{creditNoteId} {
     
 
@@ -1416,6 +1423,7 @@ service cloud.firestore {
       allow create: if (isManagementTeam()
           || (isAccounts() && request.resource.data.restockStatus == 'quarantined'))
         && request.resource.data.saleId is string
+        && legacyReturnAllowed(get(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data)
         && request.resource.data.saleReturnId is string
         && request.resource.data.batchId is string
         && request.resource.data.quantity is number
@@ -1452,6 +1460,7 @@ service cloud.firestore {
           || validAccountsQuarantinedReturn()
         )
         && request.resource.data.saleId is string
+        && legacyReturnAllowed(get(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data)
         && request.resource.data.invoiceNo is string
         && request.resource.data.originalMovementId == progressId
         && request.resource.data.sourceQuantity is number
@@ -1470,6 +1479,7 @@ service cloud.firestore {
           || validAccountsQuarantinedReturn()
         )
 
+        && legacyReturnAllowed(get(/databases/$(database)/documents/sales/$(resource.data.saleId)).data)
         && getChangedKeys()
           .hasOnly([
             'returnedQty',
@@ -1602,6 +1612,7 @@ service cloud.firestore {
       allow create: if (isManagementTeam()
           || (isAccounts() && request.resource.data.restockStatus == 'quarantined'))
         && request.resource.data.saleId is string
+        && legacyReturnAllowed(get(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data)
         && request.resource.data.invoiceNo is string
         && request.resource.data.sourceMovementId is string
         && request.resource.data.batchId is string

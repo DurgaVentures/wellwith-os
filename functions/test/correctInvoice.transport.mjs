@@ -12,10 +12,11 @@ const app = initializeApp({ projectId }),
   auth = getAuth(app);
 // Serve the actual onCall HTTP handler on loopback, isolated from unrelated background triggers.
 import express from 'express';
-import { correctInvoice } from '../lib/sales/correctInvoice.js';
+import { correctInvoice, returnCorrectedInvoice } from '../lib/sales/correctInvoice.js';
 const server = express()
   .use(express.json())
   .all('/demo-invoice/asia-south1/correctInvoice', correctInvoice)
+  .all('/demo-invoice/asia-south1/returnCorrectedInvoice', returnCorrectedInvoice)
   .listen(5001, '127.0.0.1');
 try {
   async function token(uid, role) {
@@ -37,10 +38,11 @@ try {
     assert.ok(r.ok && idToken);
     return idToken;
   }
+  let endpoint='correctInvoice';
   async function call(data, token) {
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
-    const r = await fetch('http://127.0.0.1:5001/' + projectId + '/asia-south1/correctInvoice', {
+    const r = await fetch('http://127.0.0.1:5001/' + projectId + '/asia-south1/'+endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify({ data }),
@@ -228,6 +230,10 @@ try {
     journalEntries: 0,
   }))
     assert.equal((await db.collection(table).get()).size, n);
+  if(process.env.RETURN_TEST==='1'){
+    endpoint='returnCorrectedInvoice';
+    await (await import('./correctedReturns.mjs')).run({base,ok,deny,get,put,call,c,t,ref,db,updated,token});
+  }else{
   const revert = {
     ...edit,
     version: (await ok(base)).version,
@@ -302,6 +308,7 @@ try {
     await db.doc('customers/customer').delete();
     await seed();
     await import('./correctInvoice.browser.mjs');
+  }
   }
 } finally {
   server.close();

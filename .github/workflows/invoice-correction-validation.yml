@@ -3,7 +3,7 @@ on:
   push:
     branches: [codex/invoice-468-server, codex/invoice-468-client, codex/invoice-468-rules]
   pull_request:
-    branches: [main, codex/invoice-468-server, codex/invoice-468-client]
+    branches: [main, codex/invoice-468-server, codex/invoice-468-client, codex/invoice-468-rules]
     paths:
       - 'functions/src/sales/correctInvoice.ts'
       - 'functions/test/correctInvoice.*'
@@ -41,6 +41,8 @@ jobs:
             npm run build
           fi
           node_modules/.bin/firebase emulators:exec --project demo-invoice --only auth,firestore 'node functions/test/correctInvoice.transport.mjs'
+      - run: node --test tests/books-adjusted-stock.test.mjs
+      - run: node_modules/.bin/firebase emulators:exec --project demo-invoice --only auth,firestore 'RETURN_TEST=1 node functions/test/correctInvoice.transport.mjs'
       - run: npm run rules:check
       - name: Verify original invoice, transfer and sequence boundaries
         run: node_modules/.bin/firebase emulators:exec --project demo-invoice --only firestore 'node --test --test-concurrency=1 tests/firestore/invoice-edit.rules.test.js tests/firestore/invoice-sequence.rules.test.js tests/firestore/pos-invoice-atomicity.rules.test.js'
