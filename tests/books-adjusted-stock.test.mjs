@@ -25,3 +25,13 @@ test('COGS includes releases, additional issues and saleable partial returns exa
  assert.equal(net('5000'),20);assert.equal(net('1200'),-20);
  assert.ok(warnings.some(w=>w.includes('unmatched invoice stock')));
 });
+
+test('void invoice keeps original movement and matched reversal balances the inventory cost',()=>{
+ const sale={status:'cancelled',cancellationId:'s'};
+ const out={id:'out',data:{type:'sales_out',sourceType:'pos_sale',sourceId:'s',referenceNo:'I1',productId:'p',batchId:'b',quantity:2,unitCost:10}};
+ const reversal={id:'void',data:{type:'invoice_cancel_reversal',sourceType:'invoice_cancel',sourceId:'s',referenceNo:'I1',productId:'p',batchId:'b',quantity:2,unitCost:10,reversalOfMovementId:'out',cancellationId:'s'}};
+ let result=ledger(sale,[],0,{movements:[out,reversal],batches:[{id:'b',data:{productId:'p',unitCost:10}}]});
+ assert.equal(result.net('5000'),0);assert.equal(result.net('1200'),0);assert.equal(result.net('4000'),0);
+ result=ledger(sale,[],0,{movements:[out,{...reversal,data:{...reversal.data,quantity:3}}],batches:[{id:'b',data:{productId:'p',unitCost:10}}]});
+ assert.equal(result.net('5000'),20);assert.ok(result.warnings.some(w=>w.includes('unmatched invoice cancellation')));
+});
