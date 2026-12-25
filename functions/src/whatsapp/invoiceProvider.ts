@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {type Firestore} from 'firebase-admin/firestore';
 import {claimInvoiceDispatch,markInvoiceSending,recordInvoicePreSendHold,recordInvoiceSendOutcome} from './invoiceDispatchGuard.js';
 import {renderInvoicePdf} from './invoicePdfRenderer.js';
@@ -79,7 +80,7 @@ export async function deliverQueuedInvoice(db:Firestore,saleId:string,provider:I
  let pdf:Buffer;try{pdf=await render(claim.model);}catch{return hold('pdf');}
  let mediaId:string;try{mediaId=await provider.upload(pdf);if(!/^\d{1,40}$/.test(mediaId))return hold('upload');}catch{return hold('upload');}
  try{validateInvoiceTemplate(claim.template,await provider.catalogue(claim.template));}catch{return hold('template');}
- const go=await markInvoiceSending(db,saleId,claim.attemptId);
+ const go=await markInvoiceSending(db,saleId,claim.attemptId,undefined,{mediaId,sha256:createHash('sha256').update(pdf).digest('hex')});
  if(!go.ok)return hold('permission');
  // No network access inside the transaction. If a crash occurs here, the
  // sending state is terminal for automatic retry; reconcile before resending.
