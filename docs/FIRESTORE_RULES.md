@@ -204,3 +204,13 @@ check passed. The new review-only artifact is 87,016 bytes (361 bytes larger
 than the prior review draft for the narrower authorization, still 34,630 bytes
 or 28.47% below the verified live 121,646-byte artifact). This is source size,
 not compiled size. No production rules merge or release has occurred.
+
+After CRM default assignment backend #430 and client #431 were verified live,
+a repository-wide caller audit found no remaining browser writes to
+businessSettings/crmAssignment. Historical CRM import, dispatch and POS
+continue to read it. Remove only that singleton's direct owner/root and
+manager write paths and unused validation; preserve all staff reads and other
+ordinary business settings. Both targeted cases and the full 238/238 isolated
+emulator regression passed; generated artifact check passed. The resulting
+review-only generated source is 86,461 bytes, 35,185 bytes (28.92%) below the
+verified live artifact of 121,646 bytes. No production rules merge or release.

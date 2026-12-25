@@ -1541,19 +1541,9 @@ service cloud.firestore {
     match /businessSettings/{settingId} {
       allow get: if isAllActiveStaff();
       allow list: if false;
-      function validCrmAssignmentSetting() {
-        let uid = request.resource.data.defaultAssigneeUid;
-        let userPath = /databases/$(database)/documents/users/$(uid);
-        let user = uid == '' ? {} : get(userPath).data;
-        return request.resource.data.keys().hasOnly(['enabled', 'defaultAssigneeUid', 'defaultAssigneeName', 'updatedAt', 'updatedBy'])
-          && request.resource.data.enabled is bool
-          && uid is string
-          && request.resource.data.defaultAssigneeName is string
-          && isUpdatedByCaller()
-          && (uid == '' || (user.role == 'telecaller' && user.status == 'active'));
-      }
-      allow create, update: if (settingId != 'warehouseLocations' && settingId != 'invoice' && hasAnyRole(['super_admin', 'owner']))
-        || (settingId == 'crmAssignment' && hasAnyRole(['manager']) && validCrmAssignmentSetting());
+      // CRM assignment configuration is callable-only after the verified client cutover.
+      allow create, update: if settingId != 'warehouseLocations' && settingId != 'invoice'
+        && settingId != 'crmAssignment' && hasAnyRole(['super_admin', 'owner']);
 
     }
 
