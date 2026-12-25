@@ -14,11 +14,12 @@ try {
   await p.addInitScript(()=>{window.__enableCalls=[];window.__reads=0;window.__unsupported=new URLSearchParams(location.search).has('unsupported');window.__enabled=new URLSearchParams(location.search).has('enabled');});
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:5187/?uid=fixture-one');
-  const invite=p.getByRole('region',{name:'Notification invitation'});await invite.waitFor();
+  const invite=p.getByRole('dialog',{name:'Stay updated on your orders'});await invite.waitFor();
+  assert.ok(await p.locator('dialog:modal').isVisible());
   assert.equal(await p.getByRole('checkbox').isChecked(),false);
   assert.deepEqual(await p.evaluate(()=>window.__enableCalls),[]);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
-  await p.getByRole('button',{name:'Not now'}).click();await invite.waitFor({state:'detached'});
+  await p.getByRole('button',{name:'No thanks'}).click();await invite.waitFor({state:'detached'});
   await p.reload();await p.waitForTimeout(300);assert.equal(await invite.count(),0);
   await p.goto('http://127.0.0.1:5187/?uid=fixture-two');await invite.waitFor();
   await p.getByRole('button',{name:'Enable notifications'}).click();await invite.waitFor({state:'detached'});
@@ -29,6 +30,7 @@ try {
   await p.goto('http://127.0.0.1:5187/?uid=fixture-four&enabled=1');await p.waitForTimeout(500);assert.equal(await invite.count(),0);assert.deepEqual(await p.evaluate(()=>window.__enableCalls),[]);
   await p.goto('http://127.0.0.1:5187/?uid=fixture-five&unsupported=1');await invite.waitFor();
   assert.equal(await p.getByRole('button',{name:'Enable notifications'}).count(),0);await p.getByRole('button',{name:'Notification settings'}).click();assert.equal(await p.evaluate(()=>window.__profile),true);
+  await p.goto('http://127.0.0.1:5187/?uid=fixture-six');await invite.waitFor();await p.keyboard.press('Escape');await invite.waitFor({state:'detached'});assert.deepEqual(await p.evaluate(()=>window.__enableCalls),[]);
   console.log(width+'px: explicit tap only, optional offers, per-account dismissal, registered and unsupported paths passed');await p.close();
  }
 }finally{await browser.close();await vite.close();}
