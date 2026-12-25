@@ -65,7 +65,7 @@ beforeEach(async () => {
   });
 });
 
-async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false, staleVersion = false, changePaymentMode = false, changePaidAmount = false, customerLinking = false, linkCustomerId = 'customer_1', changeSalesChannel = false } = {}) {
+async function editInvoice(db, { actor = 'manager_test', paid = false, stockDelta = 1, includeAudit = true, paidMetadataOnly = false, changeInvoiceNo = false, staleVersion = false, changePaymentMode = false, changePaidAmount = false, customerLinking = false, linkCustomerId = 'customer_1', changeSalesChannel = false } = {}) {
   const saleRef = doc(db, 'sales', 'sale_test');
   const auditRef = doc(db, 'salesEditHistory', 'edit_1');
   const inventoryRef = doc(db, 'inventoryBatches', 'batch_1');
@@ -98,7 +98,7 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
       ...(changePaidAmount ? { paidAmount: 50 } : {}),
       gstSnapshot: paidMetadataOnly ? current.gstSnapshot : { version: 1, calculation: 'inclusive', placeOfSupplyStateCode: '29', taxableValue: 85.71, cgst: 2.14, sgst: 2.15, igst: 0, totalTax: 4.29, grossValue: 90 },
       ...(changeInvoiceNo ? { invoiceNo: 'INV-2026-27/999999' } : {}),
-      paymentMode: paid ? 'UPI' : 'Credit', dueDate: paid ? '' : '2026-12-31',
+      dueDate: paid ? '' : '2026-12-31',
       shippingAddress: '', shippingCity: '', shippingState: '', shippingPincode: '', shippingPostOffice: '',
       exhibitionId: '', exhibitionName: '', exhibitionVenue: '', exhibitionCity: '',
       exhibitionState: '', exhibitionPincode: '', exhibitionStartDate: '', exhibitionEndDate: ''
@@ -108,13 +108,13 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
       tx.set(auditRef, {
         saleId: 'sale_test', invoiceNo, reason: 'Correct wrong invoice quantity',
         before, after: { ...after, lastEditHistoryId: auditRef.id },
-        stockMovementIds, createdBy: 'manager_test'
+        stockMovementIds, createdBy: actor
       });
     }
     tx.update(saleRef, {
       ...after,
       ...(paid ? {} : { balanceDue: revisedTotal, netBalanceDue: revisedTotal, paymentStatus: 'unpaid' }),
-      lastEditHistoryId: auditRef.id, updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+      lastEditHistoryId: auditRef.id, updatedAt: nextUpdatedAt, updatedBy: actor
     });
     if (stockDelta !== 0) {
       const nextQty = Number(inventorySnap.data().remainingQty) + stockDelta;
@@ -127,12 +127,12 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
         movementDate: '2026-12-06', referenceNo: invoiceNo,
         sourceType: 'pos_invoice_edit', sourceId: 'sale_test',
         sourceDocumentNo: invoiceNo, editHistoryId: auditRef.id,
-        note: 'Invoice correction', createdAt: nextUpdatedAt, createdBy: 'manager_test'
+        note: 'Invoice correction', createdAt: nextUpdatedAt, createdBy: actor
       });
       tx.update(inventoryRef, {
         remainingQty: nextQty, status: nextQty <= 0 ? 'depleted' : 'active',
         lastMovementId: movementRef.id, lastSaleId: 'sale_test',
-        updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+        updatedAt: nextUpdatedAt, updatedBy: actor
       });
       tx.update(posRef, {
         remainingQty: nextQty, status: nextQty <= 0 ? 'depleted' : 'active',
@@ -143,14 +143,14 @@ async function editInvoice(db, { paid = false, stockDelta = 1, includeAudit = tr
 }
 
 describe('Full POS invoice editing rules', () => {
-  it('allows a manager to correct an unpaid invoice with matching audit and stock restoration atomically', async () => {
+  it('rejects direct client writes for a manager to correct an unpaid invoice with matching audit and stock restoration atomically', async () => {
     const db = testEnv.authenticatedContext('manager_test').firestore();
-    await assertSucceeds(editInvoice(db, { stockDelta: 1 }));
+    await assertFails(editInvoice(db, { stockDelta: 1 }));
   });
 
-  it('allows an audited additional stock deduction for an increased quantity', async () => {
+  it('rejects direct client writes for an audited additional stock deduction for an increased quantity', async () => {
     const db = testEnv.authenticatedContext('manager_test').firestore();
-    await assertSucceeds(editInvoice(db, { stockDelta: -1 }));
+    await assertFails(editInvoice(db, { stockDelta: -1 }));
   });
 
   it('rejects invoice edits without the append-only correction audit', async () => {
@@ -160,15 +160,16 @@ describe('Full POS invoice editing rules', () => {
 
   it('rejects a cashier attempting to use the management-only invoice edit path', async () => {
     const db = testEnv.authenticatedContext('cashier_test').firestore();
-    await assertFails(editInvoice(db, { stockDelta: 1 }));
+    await assertFails(editInvoice(db, { actor:'cashier_test',stockDelta:0 }));
+    await assertFails(getDoc(doc(db,'salesEditHistory','edit_1')));
   });
 
-  it('allows customer and delivery metadata corrections on a paid invoice without changing payment or tax evidence', async () => {
+  it('rejects direct client writes for customer and delivery metadata corrections on a paid invoice without changing payment or tax evidence', async () => {
     await testEnv.withSecurityRulesDisabled(async ctx => {
       await setDoc(doc(ctx.firestore(), 'sales', 'sale_test'), originalSale(true));
     });
     const db = testEnv.authenticatedContext('manager_test').firestore();
-    await assertSucceeds(editInvoice(db, { paid: true, stockDelta: 0, paidMetadataOnly: true }));
+    await assertFails(editInvoice(db, { paid: true, stockDelta: 0, paidMetadataOnly: true }));
   });
   it('blocks payment-method and paid-amount changes without a receipt/refund adjustment', async () => {
     const db = testEnv.authenticatedContext('manager_test').firestore();
@@ -182,39 +183,39 @@ describe('Full POS invoice editing rules', () => {
     await assertFails(editInvoice(db, { stockDelta: 0, staleVersion: true }));
   });
 
-  it('allows a sales-channel correction while preserving the original invoice number and sequence', async () => {
+  it('rejects direct client writes for a sales-channel correction while preserving the original invoice number and sequence', async () => {
     await testEnv.withSecurityRulesDisabled(async ctx => {
       await setDoc(doc(ctx.firestore(), 'invoiceSequences', 'store_2026_27'), { lastNumber: 31 });
     });
     const db = testEnv.authenticatedContext('manager_test').firestore();
-    await assertSucceeds(editInvoice(db, { stockDelta: 0, changeSalesChannel: true }));
+    await assertFails(editInvoice(db, { stockDelta: 0, changeSalesChannel: true }));
     const updated = await getDoc(doc(db, 'sales', 'sale_test'));
     const sequence = await getDoc(doc(db, 'invoiceSequences', 'store_2026_27'));
-    assert.equal(updated.data()?.channel, 'online');
-    assert.equal(updated.data()?.transactionChannel, 'online');
+    assert.equal(updated.data()?.channel, 'store');
+    assert.equal(updated.data()?.transactionChannel, 'store');
     assert.equal(updated.data()?.invoiceNo, invoiceNo);
     assert.equal(updated.data()?.invoiceSequenceNumber, 31);
     assert.equal(sequence.data()?.lastNumber, 31);
   });
 
-  it('allows a manager to transfer a Store invoice to Exhibition with a new EX sequence and append-only audit', async () => {
+  async function transferStore({actor='manager_test',extra={},counter=true,forged='',paid=false,original={}}={}) {
     await testEnv.withSecurityRulesDisabled(async ctx => {
       const db = ctx.firestore();
-      await setDoc(doc(db, 'sales', 'sale_test'), originalSale(false));
+      await setDoc(doc(db, 'sales', 'sale_test'), {...originalSale(paid),...original});
       await setDoc(doc(db, 'invoiceSequences', 'exhibition_2026_27'), {
         series: 'exhibition', financialYear: '2026-27', lastNumber: 4,
         lastInvoiceNo: 'EX-2026-27/000004', lastSaleId: 'previous_sale'
       });
     });
-    const db = testEnv.authenticatedContext('manager_test').firestore();
-    await assertSucceeds(runTransaction(db, async tx => {
+    const db = testEnv.authenticatedContext(actor).firestore();
+    return runTransaction(db, async tx => {
       const saleRef = doc(db, 'sales', 'sale_test');
       const sequenceRef = doc(db, 'invoiceSequences', 'exhibition_2026_27');
       const auditRef = doc(collection(db, 'salesEditHistory'));
       const [saleSnap, sequenceSnap] = await Promise.all([tx.get(saleRef), tx.get(sequenceRef)]);
       const current = saleSnap.data();
       const nextNumber = Number(sequenceSnap.data().lastNumber) + 1;
-      const nextInvoiceNo = 'EX-2026-27/' + String(nextNumber).padStart(6, '0');
+      const nextInvoiceNo = forged || 'EX-2026-27/' + String(nextNumber).padStart(6, '0');
       const after = {
         channel: 'exhibition', transactionChannel: 'exhibition',
         invoiceNo: nextInvoiceNo, invoiceSequenceId: 'exhibition_2026_27',
@@ -237,17 +238,21 @@ describe('Full POS invoice editing rules', () => {
           ...after, total: current.total, items: current.items,
           customerId: current.customerId ?? null, lastEditHistoryId: auditRef.id
         },
-        stockMovementIds: [], createdAt: nextUpdatedAt, createdBy: 'manager_test'
+        stockMovementIds: [], createdAt: nextUpdatedAt, createdBy: actor
       });
       tx.update(saleRef, {
-        ...after, lastEditHistoryId: auditRef.id,
-        updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+        ...after, ...extra, lastEditHistoryId: auditRef.id,
+        updatedAt: nextUpdatedAt, updatedBy: actor
       });
-      tx.update(sequenceRef, {
+      if (counter) tx.update(sequenceRef, {
         lastNumber: nextNumber, lastInvoiceNo: nextInvoiceNo,
-        lastSaleId: 'sale_test', updatedAt: nextUpdatedAt, updatedBy: 'manager_test'
+        lastSaleId: 'sale_test', updatedAt: nextUpdatedAt, updatedBy: actor
       });
-    }));
+    });
+  }
+  it('preserves management Store to Exhibition transfer with paired counter and audit',async()=>{
+    await assertSucceeds(transferStore());
+    const db=testEnv.authenticatedContext('manager_test').firestore();
     const updated = await getDoc(doc(db, 'sales', 'sale_test'));
     const sequence = await getDoc(doc(db, 'invoiceSequences', 'exhibition_2026_27'));
     assert.equal(updated.data()?.channel, 'exhibition');
@@ -256,11 +261,40 @@ describe('Full POS invoice editing rules', () => {
     assert.equal(sequence.data()?.lastNumber, 5);
   });
 
+
+  it('preserves the prior cashier transfer write boundary without granting corrections',async()=>{
+    await assertSucceeds(transferStore({actor:'cashier_test'}));
+  });
+  it('preserves paid transfer evidence and rejects locked or delivered originals',async()=>{
+    await assertSucceeds(transferStore({paid:true}));
+    const db=testEnv.authenticatedContext('manager_test').firestore();
+    const updated=(await getDoc(doc(db,'sales','sale_test'))).data();
+    assert.equal(updated.paidAmount,100);
+    assert.equal(updated.paymentMode,'UPI');
+    await assertFails(transferStore({original:{taxLocked:true}}));
+    await testEnv.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),'whatsappInvoiceOutbox','sale_test'),{status:'sent'}));
+    await assertFails(transferStore());
+  });
+  it('rejects bypass via transfer plus contact, price, date, or payment changes',async()=>{
+    for(const extra of [{customerName:'Changed'},{total:90},{saleDate:'2026-11-01'},{paymentMode:'COD'}])
+      await assertFails(transferStore({extra}));
+  });
+  it('rejects an unpaired sequence and a forged number',async()=>{
+    await assertFails(transferStore({counter:false}));
+    await assertFails(transferStore({forged:'EX-2026-27/000099'}));
+  });
+  it('rejects unpaired audit, correction movements, receipt and period forgery',async()=>{
+    const db=testEnv.authenticatedContext('manager_test').firestore();
+    await assertFails(setDoc(doc(db,'salesEditHistory','fake'),{transferType:'store_to_exhibition',saleId:'sale_test',invoiceNo,createdBy:'manager_test',before:{},after:{},reason:'Fake transfer'}));
+    await assertFails(setDoc(doc(db,'inventoryMovements','fake'),{type:'physical_count_adjustment',sourceType:'pos_invoice_edit'}));
+    for(const table of ['invoiceCorrectionPeriods','invoiceCorrectionReceipts'])
+      await assertFails(setDoc(doc(db,table,'fake'),{status:'open'}));
+  });
   it('never allows an invoice edit to change the issued invoice number', async () => {
     const db = testEnv.authenticatedContext('manager_test').firestore();
     await assertFails(editInvoice(db, { stockDelta: 0, changeInvoiceNo: true }));
   });
-  it('allows an unpaid walk-in invoice to link once to an existing Customer Master record', async () => {
+  it('rejects direct client writes for an unpaid walk-in invoice to link once to an existing Customer Master record', async () => {
     await testEnv.withSecurityRulesDisabled(async ctx => {
       const db = ctx.firestore();
       await setDoc(doc(db, 'sales', 'sale_test'), originalSale(false, null));
@@ -270,7 +304,7 @@ describe('Full POS invoice editing rules', () => {
       });
     });
     const db = testEnv.authenticatedContext('manager_test').firestore();
-    await assertSucceeds(editInvoice(db, { stockDelta: 0, customerLinking: true, linkCustomerId: 'customer_1' }));
+    await assertFails(editInvoice(db, { stockDelta: 0, customerLinking: true, linkCustomerId: 'customer_1' }));
   });
 
   it('does not allow reassigning an invoice already linked to a Customer Master record', async () => {
@@ -297,7 +331,7 @@ describe('Full POS invoice editing rules', () => {
     await assertFails(editInvoice(db, { paid: true, stockDelta: 0, paidMetadataOnly: true, customerLinking: true, linkCustomerId: 'customer_1' }));
   });
 
-  it('allows an online delivery correction only when the dispatch update is linked to the same invoice audit', async () => {
+  it('rejects direct client writes for an online delivery correction only when the dispatch update is linked to the same invoice audit', async () => {
     await testEnv.withSecurityRulesDisabled(async ctx => {
       const db = ctx.firestore();
       await setDoc(doc(db, 'sales', 'sale_test'), {
@@ -317,7 +351,7 @@ describe('Full POS invoice editing rules', () => {
     const saleRef = doc(db, 'sales', 'sale_test');
     const dispatchRef = doc(db, 'dispatchOrders', 'sale_test');
     const auditRef = doc(db, 'salesEditHistory', 'edit_dispatch');
-    await assertSucceeds(runTransaction(db, async tx => {
+    await assertFails(runTransaction(db, async tx => {
       const [saleSnap, dispatchSnap] = await Promise.all([tx.get(saleRef), tx.get(dispatchRef)]);
       const current = saleSnap.data();
       const dispatch = dispatchSnap.data();
