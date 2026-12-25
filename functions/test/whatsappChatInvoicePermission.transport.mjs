@@ -1,0 +1,46 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,randomUUID} from 'node:crypto';
+import {getFirestore,FieldValue,Timestamp} from 'firebase-admin/firestore';
+import {company,fixture} from './whatsappInvoicePrint.fixture.mjs';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18495');
+assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:19495');
+assert.equal(process.env.GCLOUD_PROJECT,'demo-wa-chat-permission-http');
+process.env.WHATSAPP_ACCESS_TOKEN='synthetic-not-real';
+process.env.WHATSAPP_PHONE_NUMBER_ID='999000111';
+const {sendApprovedWhatsAppTemplate,manageWhatsAppInbox}=await import('../lib/index.js');
+const {default:express}=await import('express');
+const db=getFirestore();after(()=>db.terminate());
+const hash=s=>createHash('sha256').update(s).digest('hex');
+test('registered authenticated chat invoice permission transport enforces manager assignment and both consent and STOP',async t=>{
+ const api=express();api.use(express.json());
+ api.post('/sendApprovedWhatsAppTemplate',sendApprovedWhatsAppTemplate);
+ api.post('/manageWhatsAppInbox',manageWhatsAppInbox);
+ const server=await new Promise((resolve,reject)=>{const l=api.listen(15495,'127.0.0.1',()=>resolve(l));l.once('error',reject);});t.after(()=>server.close());
+ async function person(role){const r=await fetch('http://127.0.0.1:19495/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({returnSecureToken:true})});const {localId,idToken}=await r.json();assert.ok(localId&&idToken);await db.doc('users/'+localId).set({role,status:'active'});return {uid:localId,token:idToken};}
+ const manager=await person('manager'),caller=await person('telecaller'),other=await person('telecaller');
+ const n='9000054321',waId='91'+n,phone='999000111',account='123456789',templateId='98765',conversationId=hash(phone+':'+waId),customerId='fixture-customer',saleId='fixture-bill';
+ const enabledAt=Timestamp.fromMillis(Date.now()-60000);
+ await Promise.all([db.doc('businessSettings/invoice').set(company),db.doc('customers/'+customerId).set({name:'Synthetic customer',mobile:n,mobileNormalized:n,status:'active'}),db.doc('whatsappConversations/'+conversationId).set({waId,phoneNumberId:phone}),db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,enabledAt,accountId:account,phoneNumberId:phone}),db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:1,enabledAt,accountId:account,phoneNumberId:phone,templateId,templateName:'wellwith_invoice_document',templateLanguage:'en',templateBody:'Your WELLWITH invoice {{1}} is attached.'})]);
+ await db.doc('sales/'+saleId).set({...fixture('store'),invoiceNo:'INV-2026-27/000131',invoiceSequenceId:'store_2026_27',invoiceSequenceNumber:131,transactionChannel:'store',customerId,customerMobile:n,createdBy:'cashier',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:FieldValue.serverTimestamp(),invoiceIssuedAt:FieldValue.serverTimestamp()});
+ async function call(name,data,who){const r=await fetch('http://127.0.0.1:15495/'+name,{method:'POST',headers:{'Content-Type':'application/json',...(who?{Authorization:'Bearer '+who.token}:{})},body:JSON.stringify({data})});return {status:r.status,body:await r.json()};}
+ const input={to:waId,conversationId,templateId,name:'wellwith_invoice_document',language:'en',saleId};
+ const record={...input,action:'recordInvoiceChatPermission',priorRevision:0,requestId:randomUUID(),attested:true,method:'phone_call'};
+ const send=(d,who)=>call('sendApprovedWhatsAppTemplate',d,who),assign=(who,assigneeUid)=>call('manageWhatsAppInbox',{action:'assign',conversationId,assigneeUid},who);
+ const deny=(r,status)=>assert.equal(r.body.error?.status,status,JSON.stringify(r.body));
+ deny(await send(record),'UNAUTHENTICATED');
+ deny(await send(record,caller),'PERMISSION_DENIED');
+ assert.equal((await assign(caller,caller.uid)).body.result.assigned,true);
+ deny(await send(record,caller),'PERMISSION_DENIED');
+ assert.equal((await assign(manager,caller.uid)).body.result.assigned,true);
+ deny(await send(record,other),'PERMISSION_DENIED');deny(await send({...record,attested:false},caller),'FAILED_PRECONDITION');
+ const checked=await send({...input,action:'previewInvoiceAttachment'},caller);assert.equal(checked.body.result.permissionCapture.canRecord,true);
+ assert.equal((await send(record,caller)).body.result.recorded,true);
+ assert.equal((await send(record,caller)).body.result.replayed,true);
+ assert.equal((await db.doc('whatsappInvoiceOutbox/'+saleId).get()).exists,false);
+ const ready=(await send({...input,action:'previewInvoiceAttachment'},caller)).body.result;assert.ok(ready.eligible&&ready.reviewVersion);
+ await db.doc('whatsappInvoiceStops/'+conversationId).set({kind:'withdrawal'});
+ deny(await send({...input,action:'queueInvoiceAttachment',reviewVersion:ready.reviewVersion},caller),'FAILED_PRECONDITION');
+ assert.equal((await db.doc('whatsappInvoiceOutbox/'+saleId).get()).exists,false);
+ console.log('PASS native registered callable Auth verification, manager-assigned scope, exact consent, no auto send, STOP before queue');
+});

@@ -3,7 +3,7 @@ assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
 test('unchanged production rules deny all direct access to invoice automation server records',async()=>{
  const e=await initializeTestEnvironment({projectId:'demo-wa-invoice-rules',firestore:{host:'127.0.0.1',port:18511,rules:readFileSync(new URL('../../firestore.rules',import.meta.url),'utf8')}});
  const roles=['super_admin','owner','manager','telecaller','marketing','cashier','dispatch','hr','inventory_manager','accounts'];
- const paths=['whatsappInvoiceConfig','whatsappInvoicePermissions','whatsappInvoicePermissionReceipts','whatsappInvoiceIntake','whatsappInvoiceStops','whatsappInvoiceOutbox','whatsappInvoiceOriginals','whatsappInvoiceSendAttempts','whatsappInvoiceProviderMessages'];
+ const paths=['whatsappInvoiceConfig','whatsappInvoicePermissions','whatsappInvoicePermissionReceipts','whatsappInvoiceIntake','whatsappInvoiceStops','whatsappInvoiceOutbox','whatsappInvoiceOriginals','whatsappInvoiceSendAttempts','whatsappInvoiceProviderMessages','whatsappInvoicePermissionAssignments'];
  try{
   await e.withSecurityRulesDisabled(async c=>{const db=c.firestore();await Promise.all([...roles.map(role=>setDoc(doc(db,'users',role),{status:'active',role})),...paths.map(path=>setDoc(doc(db,path,'fixture'),{state:'fixture'})),setDoc(doc(db,'whatsappInvoicePermissions/fixture/history/1'),{state:'granted'})]);});
   for(const c of [...roles.map(role=>e.authenticatedContext(role,{role})),e.authenticatedContext('fixture-customer',{role:'customer',customerId:'fixture'}),e.unauthenticatedContext()]){
