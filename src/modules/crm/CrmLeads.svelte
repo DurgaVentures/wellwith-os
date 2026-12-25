@@ -291,6 +291,30 @@
   function saveBulkMarker(record:PendingBulkAssignment){sessionStorage.setItem(bulkAssignmentKey(record.uid),JSON.stringify(record));pendingBulkAssignment=record;}
   function clearBulkMarker(account:string){sessionStorage.removeItem(bulkAssignmentKey(account));pendingBulkAssignment=null;}
 
+  type AutoAssignmentTarget={id:string;leadNo:string;requestId:string};
+  type AutoAssignmentStaff={uid:string;name:string;load:number};
+  type PendingAutoAssignment={uid:string;targets:AutoAssignmentTarget[];staff:AutoAssignmentStaff[];next:number;completed:number;skipped:number;inFlightUid:string};
+  let pendingAutoAssignment=$state<PendingAutoAssignment|null>(null);
+  let autoAssignmentBlocked=$state(false);
+  const autoAssignmentKey=(account:string)=>'wellwith-crm-auto-assignment-v1:'+account;
+  const validAutoId=(v:unknown)=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
+  function saveAutoMarker(task:PendingAutoAssignment){sessionStorage.setItem(autoAssignmentKey(task.uid),JSON.stringify(task));pendingAutoAssignment=task;}
+  function clearAutoMarker(account:string){sessionStorage.removeItem(autoAssignmentKey(account));pendingAutoAssignment=null;}
+  function restoreAutoAssignment(account:string){
+    pendingAutoAssignment=null;autoAssignmentBlocked=false;
+    try{
+      const raw=sessionStorage.getItem(autoAssignmentKey(account));if(!raw)return;
+      const task=JSON.parse(raw) as PendingAutoAssignment;
+      if(task.uid!==account||!Array.isArray(task.targets)||!task.targets.length||task.targets.length>200||!Array.isArray(task.staff)||!task.staff.length||task.staff.length>250||
+        !Number.isSafeInteger(task.next)||task.next<0||task.next>task.targets.length||!Number.isSafeInteger(task.completed)||!Number.isSafeInteger(task.skipped)||task.completed<0||task.skipped<0||task.completed+task.skipped!==task.next||
+        task.targets.some(t=>!t||!validAutoId(t.id)||typeof t.leadNo!=='string'||typeof t.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(t.requestId))||
+        new Set(task.targets.map(t=>t.id)).size!==task.targets.length||new Set(task.targets.map(t=>t.requestId)).size!==task.targets.length||
+        task.staff.some(x=>!x||!validAutoId(x.uid)||typeof x.name!=='string'||!Number.isSafeInteger(x.load)||x.load<0)||new Set(task.staff.map(x=>x.uid)).size!==task.staff.length||
+        typeof task.inFlightUid!=='string'||(task.inFlightUid!==''&&(task.next>=task.targets.length||!task.staff.some(x=>x.uid===task.inFlightUid))))throw new Error('Invalid saved distribution');
+      pendingAutoAssignment=task;
+    }catch{autoAssignmentBlocked=true;}
+  }
+
   // V5.31: controlled, manager-only bulk lead data correction.
   let bulkCorrectionOpen = $state(false);
   let bulkCorrectionPreviewed = $state(false);
@@ -891,7 +915,7 @@
 
   onMount(() => {
     if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
-    const stop = onAuthStateChanged(auth, user => { metadataPending=null;formOpen=false;editingId='';form=blank();if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);}});} });
+    const stop = onAuthStateChanged(auth, user => { metadataPending=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);}});} });
     return stop;
   });
 
@@ -1553,7 +1577,7 @@
 
   async function reassignLead(l: Lead) {
     if (!isManagerView || !db) return;
-    if(pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment){error='Resolve the saved transfer before starting another.';return;}
+    if(pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment){error='Resolve the saved transfer before starting another.';return;}
     error = ''; success = ''; loadingAssignableStaff = true;
     assignableStaff = [];
     try {
@@ -1581,7 +1605,7 @@
   }
 
   async function confirmReassignment() {
-    if(savingReassignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment)return;
+    if(pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||savingReassignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment)return;
     if(pendingSingleAssignment){await submitSingleAssignment();return;}
     if(!functions||!uid||auth?.currentUser?.uid!==uid||!isManagerView||!reassignLeadTarget||!selectedStaffUid||reassignmentReason.trim().length<3)return;
     const staff=assignableStaff.find(s=>s.uid===selectedStaffUid);
@@ -1593,7 +1617,7 @@
   }
   async function submitSingleAssignment(){
     const marker=pendingSingleAssignment;
-    if(!marker||savingReassignment||singleAssignmentBlocked||!functions||!uid||auth?.currentUser?.uid!==uid||uid!==marker.uid||!isManagerView)return;
+    if(!marker||pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||savingReassignment||singleAssignmentBlocked||!functions||!uid||auth?.currentUser?.uid!==uid||uid!==marker.uid||!isManagerView)return;
     const payload=$state.snapshot(marker.payload);
     savingReassignment=true;error='';success='';
     try{
@@ -1624,41 +1648,70 @@
       : selectedLeadIds.filter(id => !visibleIds.includes(id));
   }
 
-  // Distribute the general unassigned queue to the least-loaded active telecaller.
-  // Each lead and its immutable assignment-history record are committed atomically.
+  // Existing snapshot workload and target order, with per-item callable receipts.
+  // A fresh assigned/closed/missing lead is skipped; a definite error stops
+  // at the same prefix as before. No all-or-none batch, no new queue scan.
   async function autoDistributeUnassignedLeads() {
-    if (!db || !uid || !isManagerView || autoDistributing) return;
-    const targets = [...managerUnassignedLeads].sort((a,b) => (a.priority === 'high' ? 0 : a.priority === 'normal' ? 1 : 2) - (b.priority === 'high' ? 0 : b.priority === 'normal' ? 1 : 2) || String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')));
-    if (!targets.length) { success = 'There are no unassigned open leads to distribute.'; return; }
-    if (targets.length > 200) { error = 'There are more than 200 unassigned leads. Distribute the queue in smaller batches by assigning some leads manually first.'; return; }
-    autoDistributing = true; error = ''; success = '';
-    try {
-      const staffSnap = await getDocs(query(collection(db, 'users'), where('role', '==', 'telecaller'), where('status', '==', 'active'), limit(250)));
-      const staff = staffSnap.docs.map(d => ({ uid:d.id, name:String(d.data().displayName || d.data().name || d.data().email || 'Telecaller') })).sort((a,b)=>a.name.localeCompare(b.name));
-      if (!staff.length) throw new Error('No active telecallers found. Check staff role and active status.');
-      const workload = new Map(staff.map(person => [person.uid, leads.filter(l => l.assignedToUid === person.uid && !['converted','lost'].includes(l.stage)).length]));
-      let completed = 0; let skipped = 0;
-      for (const lead of targets) {
-        const assignee = [...staff].sort((a,b)=>(workload.get(a.uid) ?? 0)-(workload.get(b.uid) ?? 0) || a.name.localeCompare(b.name))[0];
-        const leadRef = doc(db, 'leads', lead.id);
-        const historyRef = doc(collection(leadRef, 'assignmentHistory'));
-        const assigned = await runTransaction(db, async (tx) => {
-          const fresh = await tx.get(leadRef);
-          if (!fresh.exists() || fresh.data().assignedToUid || ['converted','lost'].includes(String(fresh.data().stage ?? 'new'))) return false;
-          tx.update(leadRef, { assignedToUid:assignee.uid, assignedTo:assignee.name, lastAssignmentHistoryId:historyRef.id, updatedAt:serverTimestamp(), updatedBy:uid });
-          tx.set(historyRef, { previousAssignedToUid:'', previousAssignedTo:'', newAssignedToUid:assignee.uid, newAssignedTo:assignee.name, reason:'Automatic workload-balanced distribution from unassigned queue', changedBy:uid, changedByName:userName, changedAt:serverTimestamp() });
-          return true;
-        });
-        if (assigned) { workload.set(assignee.uid, (workload.get(assignee.uid) ?? 0) + 1); completed++; } else skipped++;
+    if(!db||!functions||!uid||auth?.currentUser?.uid!==uid||!isManagerView||autoDistributing||autoAssignmentBlocked||pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment||savingReassignment)return;
+    if(pendingAutoAssignment){await resumeAutoAssignment();return;}
+    const owner=uid;
+    const targets=[...managerUnassignedLeads].sort((a,b)=>(a.priority==='high'?0:a.priority==='normal'?1:2)-(b.priority==='high'?0:b.priority==='normal'?1:2)||String(a.createdAt??'').localeCompare(String(b.createdAt??'')));
+    if(!targets.length){success='There are no unassigned open leads to distribute.';return;}
+    if(targets.length>200){error='There are more than 200 unassigned leads. Distribute the queue in smaller batches by assigning some leads manually first.';return;}
+    autoDistributing=true;error='';success='';
+    try{
+      const staffSnap=await getDocs(query(collection(db,'users'),where('role','==','telecaller'),where('status','==','active'),limit(250)));
+      if(auth?.currentUser?.uid!==owner||uid!==owner)return;
+      const staff=staffSnap.docs.map(d=>({uid:d.id,name:String(d.data().displayName||d.data().name||d.data().email||'Telecaller'),load:leads.filter(l=>l.assignedToUid===d.id&&!['converted','lost'].includes(l.stage)).length})).sort((a,b)=>a.name.localeCompare(b.name));
+      if(!staff.length)throw new Error('No active telecallers found. Check staff role and active status.');
+      const task:PendingAutoAssignment={uid:owner,targets:targets.map(l=>({id:l.id,leadNo:l.leadNo,requestId:crypto.randomUUID()})),staff,next:0,completed:0,skipped:0,inFlightUid:''};
+      saveAutoMarker(task);
+    }catch(e){if(auth?.currentUser?.uid===owner)error=firebaseErrorMessage(e,'Unable to prepare automatic distribution. No assignments were sent.');return;}
+    finally{autoDistributing=false;}
+    await resumeAutoAssignment();
+  }
+  async function resumeAutoAssignment(){
+    const saved=pendingAutoAssignment;
+    if(!saved||autoAssignmentBlocked||autoDistributing||pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment||savingReassignment||!functions||!uid||auth?.currentUser?.uid!==uid||saved.uid!==uid||!isManagerView)return;
+    const task=$state.snapshot(saved);
+    const callable=httpsCallable<{leadId:string;assigneeUid:string;requestId:string},{assigned:boolean;replayed:boolean}>(functions,'assignUnassignedCrmLead');
+    autoDistributing=true;error='';success='';
+    try{
+      while(task.next<task.targets.length){
+        if(auth?.currentUser?.uid!==task.uid)return;
+        const target=task.targets[task.next];
+        if(!task.inFlightUid){
+          task.inFlightUid=[...task.staff].sort((a,b)=>a.load-b.load||a.name.localeCompare(b.name))[0].uid;
+          try{saveAutoMarker(task);}catch{error='Cannot safely save distribution progress. No next assignment was sent.';return;}
+        }
+        try{
+          const result=await callable({leadId:target.id,assigneeUid:task.inFlightUid,requestId:target.requestId});
+          if(typeof result.data?.assigned!=='boolean')throw new Error('Assignment not confirmed.');
+          if(auth?.currentUser?.uid!==task.uid)return;
+          const advanced:PendingAutoAssignment={...task,staff:task.staff.map(x=>({...x,load:x.uid===task.inFlightUid&&result.data.assigned?x.load+1:x.load})),next:task.next+1,completed:task.completed+(result.data.assigned?1:0),skipped:task.skipped+(result.data.assigned?0:1),inFlightUid:''};
+          try{saveAutoMarker(advanced);}catch{error='Assignment outcome confirmed but progress was not saved. Retry the same saved request.';return;}
+          Object.assign(task,advanced);
+        }catch(e){
+          if(auth?.currentUser?.uid!==task.uid)return;
+          const code=String((e as {code?:string})?.code??'');
+          await load();if(auth?.currentUser?.uid!==task.uid)return;
+          if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists'].includes(code)){
+            try{clearAutoMarker(task.uid);}catch{autoAssignmentBlocked=true;}
+            error='Distribution stopped at '+target.leadNo+'. '+task.completed+' assigned, '+task.skipped+' skipped. '+firebaseErrorMessage(e,'Review the remaining queue.');
+          }else{error='Distribution outcome not confirmed at '+target.leadNo+'. '+task.completed+' assigned, '+task.skipped+' skipped. Retry the saved request.';}
+          return;
+        }
       }
-      success = `${completed} unassigned lead${completed===1?'':'s'} distributed across ${staff.length} active telecaller${staff.length===1?'':'s'}${skipped ? `; ${skipped} already assigned or closed leads were skipped` : ''}.`;
-      await load();
-    } catch (e) { error = firebaseErrorMessage(e, 'Automatic distribution stopped. Some earlier assignments may have succeeded; refresh and verify before retrying.'); await load(); }
-    finally { autoDistributing = false; }
+      if(auth?.currentUser?.uid!==task.uid)return;
+      try{clearAutoMarker(task.uid);}catch{autoAssignmentBlocked=true;error='Distribution confirmed but saved marker could not be cleared. Review the assignment history.';return;}
+      showAutoAssignPreview=false;
+      await load();if(auth?.currentUser?.uid!==task.uid)return;
+      success=task.completed+' unassigned lead'+(task.completed===1?'':'s')+' distributed across '+task.staff.length+' active telecaller'+(task.staff.length===1?'':'s')+(task.skipped?'; '+task.skipped+' already assigned or closed leads were skipped':'')+'.';
+    }finally{autoDistributing=false;}
   }
 
   async function openBulkAssignment() {
-    if(pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingReassignment){error='Resolve the saved transfer before starting another.';return;}
+    if(pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingReassignment){error='Resolve the saved transfer before starting another.';return;}
     if (!isManagerView || !db || !selectedLeadIds.length) return;
     error = ''; success = ''; loadingAssignableStaff = true; assignableStaff = [];
     try {
@@ -1671,7 +1724,7 @@
   }
 
   async function confirmBulkAssignment(){
-    if(savingBulkAssignment||bulkAssignmentBlocked||pendingSingleAssignment||singleAssignmentBlocked||savingReassignment)return;
+    if(pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||savingBulkAssignment||bulkAssignmentBlocked||pendingSingleAssignment||singleAssignmentBlocked||savingReassignment)return;
     if(pendingBulkAssignment){await resumeBulkAssignment();return;}
     if(!functions||!uid||auth?.currentUser?.uid!==uid||!isManagerView||!bulkAssignUid||bulkAssignReason.trim().length<3||!selectedLeadIds.length)return;
     if(selectedLeadIds.length>200){error='Select no more than 200 leads per operation.';return;}
@@ -1687,7 +1740,7 @@
   }
   async function resumeBulkAssignment(){
     const saved=pendingBulkAssignment;
-    if(!saved||bulkAssignmentBlocked||savingBulkAssignment||savingReassignment||pendingSingleAssignment||singleAssignmentBlocked||!functions||!uid||auth?.currentUser?.uid!==uid||uid!==saved.uid||!isManagerView)return;
+    if(!saved||pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||bulkAssignmentBlocked||savingBulkAssignment||savingReassignment||pendingSingleAssignment||singleAssignmentBlocked||!functions||!uid||auth?.currentUser?.uid!==uid||uid!==saved.uid||!isManagerView)return;
     const task=$state.snapshot(saved);
     const caller=httpsCallable<SingleAssignmentRequest,{count:number;replayed:boolean}>(functions,'reassignSingleCrmLead');
     savingBulkAssignment=true;error='';success='';
@@ -1928,6 +1981,7 @@
 {/if}
 
 {#if error}<div class="message error">{error}</div>{/if}{#if success}<div class="message success">{success}</div>{/if}
+{#if pendingAutoAssignment && isManagerView}<div class="message">Automatic distribution is awaiting confirmation ({pendingAutoAssignment.completed} assigned, {pendingAutoAssignment.skipped} skipped). <button class="secondary compact" onclick={resumeAutoAssignment} disabled={autoDistributing}>Retry saved distribution</button></div>{:else if autoAssignmentBlocked}<div class="message error">A saved distribution could not be read. Review assignment history before retrying.</div>{/if}
 {#if pendingBulkAssignment && isManagerView}<div class="message">A bulk transfer is awaiting confirmation ({pendingBulkAssignment.next} of {pendingBulkAssignment.targets.length} confirmed). <button class="secondary compact" onclick={resumeBulkAssignment} disabled={savingBulkAssignment}>Retry saved bulk transfer</button></div>{:else if bulkAssignmentBlocked}<div class="message error">A saved bulk transfer could not be read. Review assignment history before retrying.</div>{/if}
 {#if pendingSingleAssignment && isManagerView}<div class="message">A lead transfer is awaiting confirmation. <button class="secondary compact" onclick={submitSingleAssignment} disabled={savingReassignment}>Retry saved transfer</button></div>{:else if singleAssignmentBlocked}<div class="message error">A saved transfer could not be read. Review the lead history before retrying.</div>{/if}
 {#if loading}<div class="panel empty">Loading CRM records…</div>{:else if !authorized}<div class="panel empty">CRM access is unavailable. Check your active profile and Firestore permissions.</div>{:else}
@@ -2136,14 +2190,14 @@
 
   {#if crmWorkspaceTab==='team' && isManagerView}
     <section class="crm-section-workspace">
-      <div class="crm-section-heading"><div><p class="eyebrow">TEAM OPERATIONS</p><h2>Team & assignment</h2><p class="muted">Review capacity, resolve unassigned enquiries and transfer ownership with an audit reason.</p></div><button class="primary" onclick={()=>showAutoAssignPreview=!showAutoAssignPreview} disabled={!managerUnassignedLeads.length || autoDistributing}>{showAutoAssignPreview?'Close preview':'Preview auto-assignment'}</button></div>
+      <div class="crm-section-heading"><div><p class="eyebrow">TEAM OPERATIONS</p><h2>Team & assignment</h2><p class="muted">Review capacity, resolve unassigned enquiries and transfer ownership with an audit reason.</p></div><button class="primary" onclick={()=>showAutoAssignPreview=!showAutoAssignPreview} disabled={!managerUnassignedLeads.length || autoDistributing || !!pendingAutoAssignment || autoAssignmentBlocked || !!pendingSingleAssignment || !!pendingBulkAssignment || singleAssignmentBlocked || bulkAssignmentBlocked}>{showAutoAssignPreview?'Close preview':'Preview auto-assignment'}</button></div>
       <div class="crm-workspace-kpis"><div><small>Unassigned open leads</small><strong>{managerUnassignedLeads.length}</strong></div><div><small>Active telecallers</small><strong>{telecallerPerformance.length}</strong></div><div><small>Assigned open leads</small><strong>{teamAssignedTotal}</strong></div><div><small>Average workload</small><strong>{teamAverageLoad}</strong></div></div>
       <section class="panel crm-team-panel team-capacity-strip"><div><span>Lowest current load</span><strong>{telecallerPerformance.length ? teamLowestLoad : '—'}</strong></div><div><span>Highest current load</span><strong>{telecallerPerformance.length ? teamHighestLoad : '—'}</strong></div><div><span>Distribution method</span><strong>Least open leads first</strong></div></section>
       {#if showAutoAssignPreview}
         <section class="panel crm-assignment-preview" aria-live="polite">
           <div><p class="eyebrow">ASSIGNMENT PREVIEW</p><h3>Distribute {managerUnassignedLeads.length} unassigned leads?</h3><p class="muted">The system will read active telecaller profiles, then assign each still-unassigned open lead to the currently lowest workload. High-priority leads are processed first. Every successful assignment receives an assignment-history record.</p></div>
           <div class="crm-assignment-preview-stats"><span><strong>{telecallerPerformance.length}</strong> telecallers with visible workload activity</span><span><strong>{managerUnassignedLeads.length}</strong> leads eligible for distribution</span></div>
-          <div class="crm-assignment-preview-actions"><button class="secondary" onclick={()=>showAutoAssignPreview=false} disabled={autoDistributing}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing}>{autoDistributing?'Assigning…':'Confirm distribution'}</button></div>
+          <div class="crm-assignment-preview-actions"><button class="secondary" onclick={()=>showAutoAssignPreview=false} disabled={autoDistributing}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing || !!pendingAutoAssignment || autoAssignmentBlocked}>{autoDistributing?'Assigning…':'Confirm distribution'}</button></div>
         </section>
       {/if}
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p></div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment||!['super_admin','owner','manager'].includes(userRole)}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
