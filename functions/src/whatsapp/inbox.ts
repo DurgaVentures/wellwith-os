@@ -8,6 +8,7 @@ import { WHATSAPP_BUSINESS_ACCOUNT_ID } from './templateSync.js';
 import { lookupInboxCustomer } from './customerContextIdentity.js';
 import { INVOICE_TEMPLATE_NAME, mediaHeaderFormat, bodySlots, readManualMedia, templateBodyParameters, uploadManualTemplateMedia } from './manualTemplateMedia.js';
 import { manualInvoiceAttachment } from './manualInvoiceAttachment.js';
+import { assignInvoicePermissionScope } from './chatInvoicePermission.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -184,16 +185,7 @@ export const manageWhatsAppInbox = onCall(
     if (action === 'assign') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
       const assigneeUid = clean(request.data?.assigneeUid, 'a staff member', 128);
-      const assignee = (await db.collection('users').doc(assigneeUid).get()).data();
-      if (assignee?.status !== 'active' || !STAFF_ROLES.has(String(assignee.role ?? ''))) {
-        throw new HttpsError('invalid-argument', 'Choose an active WhatsApp staff member.');
-      }
-      await db.collection('whatsappConversations').doc(conversationId).set({
-        assignedToUid: assigneeUid,
-        assignedToName: String(assignee.displayName ?? assignee.name ?? 'WELLWITH Staff'),
-        assignedAt: FieldValue.serverTimestamp()
-      }, { merge: true });
-      return { assigned: true };
+      return await assignInvoicePermissionScope(db,staff.uid,conversationId,assigneeUid);
     }
     if (action === 'markRead') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
@@ -389,7 +381,7 @@ async function readApprovedTemplateSnapshot(name: string, language: string, toke
 export const sendApprovedWhatsAppTemplate = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID], memory: '512MiB', timeoutSeconds: 90 },
   async request => {
-    await requireWhatsAppStaff(request);
+    const staff = await requireWhatsAppStaff(request);
     const rawTo = clean(request.data?.to, 'a recipient mobile number', 40);
     const to = rawTo.replace(/[^0-9]/g, '');
     const name = clean(request.data?.name, 'an approved template name', 128);
@@ -400,9 +392,9 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const token = ACCESS_TOKEN.value();
     const phoneNumberId = PHONE_NUMBER_ID.value();
     if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
-    if (request.data?.action === 'listInvoiceAttachments' || request.data?.action === 'queueInvoiceAttachment' || request.data?.action === 'previewInvoiceAttachment') {
+    if (request.data?.action === 'listInvoiceAttachments' || request.data?.action === 'queueInvoiceAttachment' || request.data?.action === 'previewInvoiceAttachment' || request.data?.action === 'recordInvoiceChatPermission') {
       if (name !== INVOICE_TEMPLATE_NAME) throw new HttpsError('invalid-argument','Choose the invoice template.');
-      return manualInvoiceAttachment(request.data,phoneNumberId);
+      return manualInvoiceAttachment(request.data,phoneNumberId,staff.uid);
     }
     const deliveryGate = (await getFirestore().doc('whatsappInvoiceConfig/delivery').get()).data();
     if (name === INVOICE_TEMPLATE_NAME || name === deliveryGate?.templateName) throw new HttpsError('failed-precondition','Select the customer’s verified invoice instead of uploading a separate file.');

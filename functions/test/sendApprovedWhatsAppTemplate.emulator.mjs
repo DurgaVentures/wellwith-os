@@ -146,3 +146,87 @@ test('invoice attachment selects only verified customer, queues original once, h
  await assert.rejects(run({...third,reviewVersion:thirdReview.reviewVersion}),{code:'failed-precondition'});
  assert.equal((await db.collection('whatsappInvoiceOutbox').get()).size,2);
 });
+
+test('audited chat consent: owner/manager and manager-assigned telecaller only; actual yes, exact identity, STOP, no auto-send at capture',async()=>{
+ const {createHash}=await import('node:crypto');
+ const {FieldValue,Timestamp}=await import('firebase-admin/firestore');
+ const {company,fixture}=await import('./whatsappInvoicePrint.fixture.mjs');
+ const {manageWhatsAppInbox}=await import('../lib/whatsapp/inbox.js');
+ const {captureInvoiceAfterPermission}=await import('../lib/whatsapp/invoiceAutoQueue.js');
+ const {enqueueOriginalInvoice}=await import('../lib/whatsapp/invoiceOutboxRuntime.js');
+ const {permissionForInvoiceSale}=await import('../lib/whatsapp/invoicePermissionForSale.js');
+ const hash=s=>createHash('sha256').update(s).digest('hex');
+ const phone='999000111',n='9000022222',waId='91'+n,account='123456789',templateId='98765',conversationId=hash(phone+':'+waId);
+ const enabledAt=Timestamp.fromMillis(Date.now()-60000),stamp=FieldValue.serverTimestamp;
+ const customerId='chat-consent-fixture',saleId='chat-consent-first';
+ await Promise.all([
+  db.doc('businessSettings/invoice').set(company),
+  db.doc('users/chat-owner').set({role:'owner',status:'active'}),
+  db.doc('users/chat-manager').set({role:'manager',status:'active'}),
+  db.doc('users/chat-caller').set({role:'telecaller',status:'active'}),
+  db.doc('users/chat-other').set({role:'telecaller',status:'active'}),
+  db.doc('customers/'+customerId).set({status:'active',mobile:n,mobileNormalized:n,name:'Synthetic consent customer'}),
+  db.doc('whatsappConversations/'+conversationId).set({phoneNumberId:phone,waId}),
+  db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt}),
+  db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:1,phoneNumberId:phone,accountId:account,enabledAt,templateId,templateName:'wellwith_invoice_document',templateLanguage:'en',templateBody:'Your WELLWITH invoice {{1}} is attached.'})]);
+ async function sale(id,num){await db.doc('sales/'+id).set({...fixture('store'),invoiceNo:'INV-2026-27/'+String(num).padStart(6,'0'),invoiceSequenceId:'store_2026_27',invoiceSequenceNumber:num,transactionChannel:'store',customerId,customerMobile:n,createdBy:'sale-staff',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp()});}
+ await sale(saleId,91);
+ const input={to:waId,conversationId,templateId,name:'wellwith_invoice_document',language:'en',saleId};
+ const preview={...input,action:'previewInvoiceAttachment'};
+ const record={...input,action:'recordInvoiceChatPermission',priorRevision:0,requestId:randomUUID(),attested:true,method:'phone_call'};
+ const assign=(uid,assigneeUid)=>manageWhatsAppInbox.run({auth:{uid},data:{action:'assign',conversationId,assigneeUid}});
+ const grant=db.doc('whatsappInvoicePermissions/'+customerId);
+ assert.equal((await run(preview,'chat-owner')).permissionCapture.canRecord,true);
+ assert.equal((await run(preview,'chat-manager')).permissionCapture.canRecord,true);
+ assert.equal((await run(preview,'chat-caller')).permissionCapture.canRecord,false);
+ await assert.rejects(run(record,'chat-caller'),{code:'permission-denied'});
+ await assert.rejects(run(record,'sender'),{code:'permission-denied'});
+ await assert.rejects(run({...record,attested:false},'chat-owner'),{code:'failed-precondition'});
+ await assert.rejects(run({...record,method:'guessed'},'chat-owner'),{code:'failed-precondition'});
+ await assign('chat-caller','chat-caller');
+ assert.equal((await run(preview,'chat-caller')).permissionCapture.canRecord,false);
+ await assert.rejects(run(record,'chat-caller'),{code:'permission-denied'});
+ await assign('chat-manager','chat-caller');
+ assert.equal((await run(preview,'chat-caller')).permissionCapture.canRecord,true);
+ assert.equal((await run(preview,'chat-other')).permissionCapture.canRecord,false);
+ await assign('chat-caller','chat-caller'); // a self-assignment invalidates the trusted assignment timestamp
+ await assert.rejects(run(record,'chat-caller'),{code:'permission-denied'});
+ await assign('chat-owner','chat-caller');
+ await assert.rejects(run({...record,priorRevision:1},'chat-caller'),{code:'failed-precondition'});
+ await assert.rejects(run({...record,saleId:'invoice-first'},'chat-caller'),{code:'failed-precondition'});
+ assert.equal((await grant.get()).exists,false);
+ const result=await run(record,'chat-caller');assert.equal(result.recorded,true);assert.equal(result.revision,1);
+ const replay=await run(record,'chat-caller');assert.equal(replay.replayed,true);
+ await assert.rejects(run({...record,method:'in_person'},'chat-caller'),{code:'failed-precondition'});
+ const g=(await grant.get()).data();assert.equal(g.source,'staff-chat-attestation');assert.equal(g.actor,'chat-caller');assert.equal(g.actorRole,'telecaller');assert.equal(g.verbalMethod,'phone_call');assert.equal(g.waId,waId);assert.equal(g.assignment.authorizedByUid,'chat-owner');assert.equal(g.expiresAt.toMillis()-g.verifiedAt.toMillis(),90*86400000);
+ const receipt=await db.doc('whatsappInvoicePermissionReceipts/'+g.evidenceId).get();
+ await captureInvoiceAfterPermission.run({params:{receiptId:receipt.id},data:receipt});
+ assert.equal((await db.doc('whatsappInvoiceOutbox/'+saleId).get()).exists,false);
+ const ready=await run(preview,'chat-caller');assert.equal(ready.eligible,true);
+ const send=await run({...input,action:'queueInvoiceAttachment',reviewVersion:ready.reviewVersion},'chat-caller');assert.equal(send.queued,true);
+ assert.equal((await run({...input,action:'queueInvoiceAttachment',reviewVersion:ready.reviewVersion},'chat-caller')).alreadyRecorded,true);
+ await sale('chat-consent-future',92);
+ assert.equal((await enqueueOriginalInvoice(db,'chat-consent-future')).queued,true);
+ await sale('chat-consent-stop',93);await db.doc('whatsappInvoiceStops/'+conversationId).set({state:'stopped'});
+ const stopped=await run({...preview,saleId:'chat-consent-stop'},'chat-caller');assert.equal(stopped.reason,'stop');
+ await assert.rejects(run({...record,saleId:'chat-consent-stop',requestId:randomUUID(),priorRevision:1},'chat-owner'),{code:'failed-precondition'});
+ assert.equal((await db.doc('whatsappInvoiceOutbox/chat-consent-stop').get()).exists,false);
+ const stoppedProof=await db.runTransaction(tx=>permissionForInvoiceSale(db,tx,'chat-consent-future',Timestamp.now()));assert.equal(stoppedProof.reason,'stop');
+});
+test('owner and manager can record real agreement in an unassigned verified conversation without sending',async()=>{
+ const {createHash}=await import('node:crypto');
+ const {FieldValue,Timestamp}=await import('firebase-admin/firestore');
+ const {fixture}=await import('./whatsappInvoicePrint.fixture.mjs');
+ const hash=s=>createHash('sha256').update(s).digest('hex'),phone='999000111',stamp=FieldValue.serverTimestamp;
+ for(const [actor,suffix] of [['chat-owner','4'],['chat-manager','5']]){
+  const n='900002222'+suffix,waId='91'+n,conversationId=hash(phone+':'+waId),customerId='chat-direct-'+suffix,saleId='chat-direct-sale-'+suffix,num=100+Number(suffix);
+  await Promise.all([db.doc('customers/'+customerId).set({status:'active',mobile:n,mobileNormalized:n,name:'Synthetic consent customer'}),db.doc('whatsappConversations/'+conversationId).set({phoneNumberId:phone,waId})]);
+  await db.doc('sales/'+saleId).set({...fixture('store'),invoiceNo:'INV-2026-27/'+String(num).padStart(6,'0'),invoiceSequenceId:'store_2026_27',invoiceSequenceNumber:num,transactionChannel:'store',customerId,customerMobile:n,createdBy:'sale-staff',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp()});
+  const input={to:waId,conversationId,templateId:'98765',name:'wellwith_invoice_document',language:'en',saleId};
+  const record={...input,action:'recordInvoiceChatPermission',priorRevision:0,requestId:randomUUID(),attested:true,method:'in_person'};
+  assert.equal((await run(record,actor)).recorded,true);
+  const grant=(await db.doc('whatsappInvoicePermissions/'+customerId).get()).data();assert.equal(grant.actor,actor);assert.equal(grant.assignment,null);
+  assert.equal((await run({...input,action:'previewInvoiceAttachment'},actor)).eligible,true);
+  assert.equal((await db.doc('whatsappInvoiceOutbox/'+saleId).get()).exists,false);
+ }
+});

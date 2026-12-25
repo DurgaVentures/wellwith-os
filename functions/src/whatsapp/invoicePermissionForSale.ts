@@ -50,6 +50,30 @@ export async function permissionForInvoiceSale(db:Firestore,tx:Transaction,saleI
   // that sale, not arbitrary past sales. All later bills must follow an existing grant.
   if(grant.recordedAt.toMillis()>issued.toMillis()&&(grant.saleId!==saleId||grant.verifiedAt.toMillis()<issued.toMillis()||
     grant.verifiedAt.toMillis()-issued.toMillis()>day))return blocked('not-prospective');
+ }else if(grant.source==='staff-chat-attestation'){
+  if(!hex(grant.evidenceId)||!id(grant.saleId)||!id(grant.actor)||grant.conversationId!==conversationId||
+    grant.activationVersion!==config.version||grant.attestationVersion!==1||
+    !['super_admin','owner','manager','telecaller'].includes(grant.actorRole)||!['in_person','phone_call'].includes(grant.verbalMethod))return blocked('proof');
+  const [proof,attestationSale]=await Promise.all([tx.get(db.doc('whatsappInvoicePermissionReceipts/'+grant.evidenceId)),tx.get(db.doc('sales/'+grant.saleId))]);
+  const p=proof.data(),as=attestationSale.data();
+  if(!p||p.attested!==true||p.source!=='staff-chat-attestation'||p.scope!==INVOICE_PERMISSION_SCOPE||
+    p.actor!==grant.actor||p.actorRole!==grant.actorRole||p.verbalMethod!==grant.verbalMethod||
+    p.waId!==waId||p.conversationId!==conversationId||p.saleId!==grant.saleId||p.customerId!==customerId||
+    p.revision!==grant.revision||p.attestationVersion!==1||p.activationVersion!==config.version||
+    !(p.verifiedAt instanceof Timestamp)||!p.verifiedAt.isEqual(grant.verifiedAt)||
+    !proof.createTime?.isEqual(proof.updateTime!)||!proof.createTime.isEqual(g.updateTime!)||
+    !as||as.customerId!==customerId||mobile(as.customerMobile)!==n||!['store','exhibition'].includes(as.channel)||as.status!=='completed')return blocked('proof');
+  if(grant.actorRole==='telecaller'){
+   const a=grant.assignment,b=p.assignment;
+   if(!a||!b||!id(a.authorizedByUid)||!['super_admin','owner','manager'].includes(a.authorizedByRole)||
+      a.authorizedByUid!==b.authorizedByUid||a.authorizedByRole!==b.authorizedByRole||
+      !(a.assignedAt instanceof Timestamp)||!(b.assignedAt instanceof Timestamp)||!a.assignedAt.isEqual(b.assignedAt)||
+      a.assignedAt.toMillis()>grant.verifiedAt.toMillis())return blocked('proof');
+  }else if(grant.assignment!==null||p.assignment!==null)return blocked('proof');
+  // Only the explicitly selected first bill may predate consent, within 24h.
+  // All future invoices are subject to the ordinary prospective gate.
+  if(grant.recordedAt.toMillis()>issued.toMillis()&&(grant.saleId!==saleId||grant.verifiedAt.toMillis()<issued.toMillis()||
+     grant.verifiedAt.toMillis()-issued.toMillis()>day))return blocked('not-prospective');
  }else if(grant.source==='signed-webhook'){
   if(!hex(grant.messageId)||grant.recordedAt.toMillis()>issued.toMillis())return blocked('not-prospective');
   const [receipt,message]=await Promise.all([tx.get(db.doc('whatsappInvoiceIntake/'+grant.messageId)),tx.get(db.doc('whatsappConversations/'+conversationId+'/messages/'+grant.messageId))]);

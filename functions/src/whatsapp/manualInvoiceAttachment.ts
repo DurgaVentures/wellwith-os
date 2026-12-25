@@ -4,6 +4,7 @@ import {lookupInboxCustomer} from './customerContextIdentity.js';
 import {enqueueOriginalInvoice} from './invoiceOutboxRuntime.js';
 import {INVOICE_TEMPLATE_NAME} from './manualTemplateMedia.js';
 import {createHash} from 'node:crypto';
+import {chatInvoicePermissionStatus,recordChatInvoicePermission} from './chatInvoicePermission.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const reasonMessages:Record<string,string>={
@@ -30,7 +31,7 @@ const reasonMessages:Record<string,string>={
  'original-reserved':'An original invoice delivery is already reserved. No duplicate will be sent.'
 };
 const reasonText=(reason:string)=>reasonMessages[reason]??'This invoice needs review before delivery.';
-export async function manualInvoiceAttachment(input:any,phoneNumberId:string){
+export async function manualInvoiceAttachment(input:any,phoneNumberId:string,staffUid:string){
  const db=getFirestore(),to=String(input.to??'');
  if(!/^91[6-9]\d{9}$/.test(to)||input.conversationId!==hash(phoneNumberId+':'+to))throw new HttpsError('invalid-argument','Open the current customer chat again.');
  const identity=await lookupInboxCustomer(db,to,input.conversationId);
@@ -45,15 +46,20 @@ export async function manualInvoiceAttachment(input:any,phoneNumberId:string){
   const invoices=await Promise.all(recent.map(async d=>{const s=d.data(),job=(await db.doc('whatsappInvoiceOutbox/'+d.id).get()).data();return {id:d.id,invoiceNo:String(s.invoiceNo??''),issuedAt:s.invoiceIssuedAt.toDate().toISOString(),state:job?String(job.state??'recorded'):'available',requiresReview:!job};}));
   return {invoices};
  }
- if(!['queueInvoiceAttachment','previewInvoiceAttachment'].includes(input.action)||!id(input.saleId))throw new HttpsError('invalid-argument','Choose a valid invoice.');
+ if(!['queueInvoiceAttachment','previewInvoiceAttachment','recordInvoiceChatPermission'].includes(input.action)||!id(input.saleId))throw new HttpsError('invalid-argument','Choose a valid invoice.');
  if(input.reviewVersion!==undefined&&!/^[a-f0-9]{64}$/.test(String(input.reviewVersion)))throw new HttpsError('invalid-argument','Check the selected invoice again.');
+ const context={conversationId:input.conversationId,waId:to,customerId,saleId:input.saleId,phoneNumberId,templateId:input.templateId,templateLanguage:input.language};
+ if(input.action==='recordInvoiceChatPermission'){
+  return recordChatInvoicePermission(db,staffUid,context,{requestId:input.requestId,priorRevision:input.priorRevision,attested:input.attested,method:input.method});
+ }
  const preview=input.action==='previewInvoiceAttachment';
  // Authorization and exact recipient must hold within the same transaction that
  // reserves the original. The ordinary worker retains consent, STOP and retry checks.
  const result=await enqueueOriginalInvoice(db,input.saleId,Timestamp.now(),{customerId,waId:to,templateId:input.templateId,templateName:INVOICE_TEMPLATE_NAME,templateLanguage:input.language,...(preview?{preview:true}:{reviewVersion:input.reviewVersion})});
  if(preview){
   if(result.reason==='review-ready'&&'reviewVersion' in result&&'invoiceNo' in result&&'stockPending' in result)return {eligible:true,reviewVersion:result.reviewVersion,invoiceNo:result.invoiceNo,stockPending:result.stockPending};
-  return {eligible:false,reason:result.reason,message:reasonText(result.reason)};
+  const permissionCapture=result.reason==='permission'?await chatInvoicePermissionStatus(db,staffUid,context):undefined;
+  return {eligible:false,reason:result.reason,message:reasonText(result.reason),...(permissionCapture?{permissionCapture}:{})};
  }
  if(!result.queued){
   if(['already-recorded','original-reserved'].includes(result.reason))return {queued:false,alreadyRecorded:true};
