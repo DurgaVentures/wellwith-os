@@ -15,14 +15,25 @@
  function choose(){onChange(checked&&status?.available&&['unrecorded','expired'].includes(status.state)?{priorRevision:status.revision}:null);}
  onMount(()=>{void refresh();return()=>{generation++;onChange(null);};});
 </script>
-{#if !loading&&status?.available&&status.state==='recorded'}
- <div class="invoice-consent-info" role="status"><span class="dot"></span> WhatsApp invoice permission on file · no need to ask again.</div>
-{:else if !loading&&status?.available&&['unrecorded','expired'].includes(status.state)}
- <label class="invoice-consent-option"><input type="checkbox" bind:checked onchange={choose}/><span><strong>Send invoice PDF on WhatsApp</strong><small>Tick only after the customer agrees to receive WELLWITH invoices for 90 days. No marketing.</small></span></label>
-{:else if !loading&&status?.state==='opted_out'}
- <div class="invoice-consent-info muted" role="status">WhatsApp invoice opted out. Complete billing normally.</div>
-{/if}
+<section class="invoice-consent-panel" aria-label="WhatsApp invoice permission">
+ {#if loading}
+  <div class="invoice-consent-info muted" role="status">Checking WhatsApp invoice permission…</div>
+ {:else if status?.available&&status.state==='recorded'}
+  <div class="invoice-consent-info" role="status"><span class="dot"></span><span><strong>WhatsApp invoice permission on file</strong><small>Customer has already agreed to receive invoices. Eligible bills are sent automatically.</small></span></div>
+ {:else if status?.available&&['unrecorded','expired'].includes(status.state)}
+  <label class="invoice-consent-option"><input type="checkbox" bind:checked onchange={choose}/><span><strong>Send this invoice on WhatsApp</strong><small>Tick only after the customer agrees to receive this bill on their WhatsApp number. This does not subscribe them to future bills or marketing.</small></span></label>
+ {:else if status?.state==='opted_out'}
+  <div class="invoice-consent-info muted" role="status">WhatsApp invoices opted out. Complete billing normally.</div>
+ {:else if status?.state==='review'}
+  <div class="invoice-consent-info muted" role="status">Verify the customer’s saved mobile number in Customer Master before sending an invoice.</div>
+ {:else if status?.state==='disabled'}
+  <div class="invoice-consent-info muted" role="status">WhatsApp invoice delivery is paused. Complete billing normally.</div>
+ {:else}
+  <div class="invoice-consent-info muted" role="status">Could not check WhatsApp invoice permission. Billing can continue.</div><button type="button" class="invoice-consent-retry" onclick={()=>void refresh()}>Retry permission check</button>
+ {/if}
+</section>
 <style>
+ .invoice-consent-panel{min-width:0;display:grid;gap:4px}.invoice-consent-info>span:last-child{display:grid;gap:3px}.invoice-consent-info small{display:block}.invoice-consent-retry{justify-self:start;border:1px solid #dce9db;border-radius:8px;background:#fff;color:#315238;padding:6px 8px;font-size:11px}
  .invoice-consent-option{display:flex;gap:9px;align-items:flex-start;background:#f5faf5;border:1px solid #dce9db;border-radius:10px;padding:10px;cursor:pointer}
  .invoice-consent-option input[type=checkbox]{appearance:auto;flex:0 0 18px;width:18px!important;height:18px!important;min-width:18px!important;min-height:18px!important;max-width:18px!important;max-height:18px!important;margin:2px 0 0!important;padding:0!important;accent-color:#315c3b}
  .invoice-consent-option span{display:grid;gap:3px;min-width:0}.invoice-consent-option strong{font-size:12px;color:#315238}.invoice-consent-option small,.invoice-consent-info{font-size:11px;color:#5d715e;line-height:1.4}
