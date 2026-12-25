@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
   import { functions } from '../../services/firebase/client';
 
@@ -22,6 +23,9 @@
   let orders = $state<AppOrder[]>([]);
   let activeStage = $state<Stage>('new');
   let selectedId = $state('');
+  let mobileDetail = $state(false);
+  let listElement: HTMLElement;
+  let detailElement: HTMLElement;
   let search = $state('');
   let loading = $state(true);
   let saving = $state(false);
@@ -37,7 +41,8 @@
   }));
   const money=(v:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(v||0);
   const date=(v:string)=>v?new Date(v).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'Time unavailable';
-  const count=(status:string)=>status==='prebookings'?orders.filter(o=>o.procurementStatus==='pending').length:orders.filter(o=>o.status===status).length;
+  const stageCounts=$derived(Object.fromEntries(stages.map(stage=>[stage.key,orders.filter(o=>stage.key==='all'||(stage.key==='new'?['paid_pending_stock_check','contact_customer'].includes(o.status):stage.key==='prebookings'?o.procurementStatus==='pending':o.status===stage.key)).length])));
+  const stageLabel=$derived(stages.find(s=>s.key===activeStage)?.label??'All orders');
   const nextAction=(status:string) => status==='paid_pending_stock_check'||status==='contact_customer'?'Accept order'
     :status==='accepted'?'Move to Ready to Pack':status==='ready_to_pack'?'Mark Packed'
     :status==='packed'?'Mark Dispatched':status==='dispatched'?'Mark Delivered':'';
@@ -52,8 +57,8 @@
       const call=httpsCallable(functions,'manageOnlineOrders');
       const result=await call({action:'list'});
       const data=result.data as {orders:AppOrder[]};
-      orders=(data.orders??[]).filter(o=>o.orderType==='paid_online_order' && o.paymentStatus==='captured');
-      if(!orders.some(o=>o.id===selectedId)) selectedId=filtered[0]?.id??orders[0]?.id??'';
+      orders=(data.orders??[]).filter(o=>o.orderType==='paid_online_order' && o.paymentStatus==='captured').sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0));
+      if(!orders.some(o=>o.id===selectedId)) {selectedId=filtered[0]?.id??''; staffNote=filtered[0]?.staffNote??''; mobileDetail=false;}
     } catch(e) { error=e instanceof Error?e.message:'Unable to load app orders.'; }
     finally { loading=false; }
   }
@@ -137,46 +142,53 @@
     window.setTimeout(()=>URL.revokeObjectURL(url),30000);
     notice='PDF generated. If it opens in preview, use Share → Save to Files.';
   }
-  function choose(order:AppOrder) { selectedId=order.id; staffNote=order.staffNote??''; }
+  function changeStage(stage:Stage){if(saving)return;activeStage=stage;selectedId='';staffNote='';mobileDetail=false;}
+  function clearSelection(){if(saving)return;selectedId='';staffNote='';mobileDetail=false;}
+  async function choose(order:AppOrder) { if(saving)return; selectedId=order.id; staffNote=order.staffNote??''; mobileDetail=true; await tick(); if(window.matchMedia('(max-width:1000px)').matches){detailElement?.scrollIntoView({block:'start'});detailElement?.querySelector<HTMLElement>('.back-order')?.focus({preventScroll:true});} }
+  async function backToOrders(){mobileDetail=false;await tick();listElement?.scrollIntoView({block:'start'});const row=Array.from(listElement?.querySelectorAll<HTMLElement>('.order')??[]).find(el=>el.dataset.orderId===selectedId);row?.focus({preventScroll:true});}
   void load();
 </script>
 
 <svelte:head><title>App Orders · WELLWITH OS</title></svelte:head>
-<div class="heading">
-  <div><p class="eyebrow">ONLINE STORE OPERATIONS</p><h1>App Orders</h1><p class="muted">Prepaid online orders only. Accept creates the ONL invoice after payment and stock verification.</p></div>
-  <button class="refresh" onclick={()=>void load()} disabled={loading}>↻ Refresh</button>
+<div class="orders-workspace" class:mobile-detail={mobileDetail&&!!selected}>
+<div class="order-overview">
+  <div class="heading">
+    <div><p class="eyebrow">ONLINE STORE</p><h1>App Orders</h1></div>
+    <button class="refresh" onclick={()=>void load()} disabled={loading||saving} aria-label="Refresh app orders" title="Refresh app orders">{@render icon('refresh')}</button>
+  </div>
+  <nav class="stage-rail" aria-label="Order stages">
+    {#each stages as stage (stage.key)}
+      <button type="button" class:active={activeStage===stage.key} class:attention={stage.key==='prebookings'&&stageCounts[stage.key]>0} aria-pressed={activeStage===stage.key} aria-label={stage.label+' '+(loading?'':stageCounts[stage.key])} disabled={saving} onclick={()=>changeStage(stage.key)}>
+        <span>{stage.label}</span><b>{loading?'–':stageCounts[stage.key]}</b>
+      </button>
+    {/each}
+  </nav>
+  <div class="toolbar">
+    <label class="order-search">{@render icon('search')}<input aria-label="Search app orders" placeholder="Search customer, mobile or order" bind:value={search} oninput={clearSelection} disabled={saving}/></label>
+    {#if search}<button class="search-clear" onclick={()=>{search='';clearSelection();}} disabled={saving} aria-label="Clear order search">{@render icon('close')}</button>{/if}
+  </div>
 </div>
-{#if error}<div class="alert error">{error}</div>{/if}
-{#if notice}<div class="alert success">{notice}</div>{/if}
-<div class="summary">
-  <div><span>New</span><strong>{count('paid_pending_stock_check')+count('contact_customer')}</strong></div>
-  <div><span>Pre-bookings</span><strong>{count('prebookings')}</strong></div>
-  <div><span>Accepted</span><strong>{count('accepted')}</strong></div>
-  <div><span>Ready to pack</span><strong>{count('ready_to_pack')}</strong></div>
-  <div><span>Packed</span><strong>{count('packed')}</strong></div>
-  <div><span>Dispatched</span><strong>{count('dispatched')}</strong></div>
-  <div><span>Delivered</span><strong>{count('delivered')}</strong></div>
-</div>
-<div class="toolbar">
-  <div class="tabs">{#each stages as stage}<button class:active={activeStage===stage.key} onclick={()=>activeStage=stage.key}>{stage.label}{#if stage.key==='new'} <b>{count('paid_pending_stock_check')+count('contact_customer')}</b>{:else if stage.key==='prebookings'} <b>{count('prebookings')}</b>{/if}</button>{/each}</div>
-  <input aria-label="Search app orders" placeholder="Search customer, mobile or order…" bind:value={search}/>
-</div>
+{#if error}<div class="alert error" role="alert">{error}</div>{/if}
+{#if notice}<div class="alert success" role="status">{notice}</div>{/if}
 <div class="layout">
-  <section class="list">
-    <div class="list-head"><strong>{filtered.length} order(s)</strong><span>Prepaid orders · Razorpay captured</span></div>
-    {#if loading}<p class="empty">Loading app orders…</p>
-    {:else if !filtered.length}<p class="empty">No orders in this stage.</p>
+  <section class="list" aria-label="App order list" bind:this={listElement}>
+    <div class="list-head"><strong>{stageLabel} <span class="list-count">{loading?'–':filtered.length}</span></strong><span class="paid-caption">{@render icon('check')} Razorpay captured</span></div>
+    {#if loading}<div class="empty" role="status">Loading app orders…</div>
+    {:else if !filtered.length}<div class="empty">{@render icon('inbox')}<strong>{search?'No matching orders':'No orders in this stage'}</strong><small>{search?'Try another search.':'Select another stage to see its orders.'}</small>{#if activeStage!=='all'}<button class="secondary" onclick={()=>changeStage('all')} disabled={saving}>View all orders</button>{/if}</div>
     {:else}
-      {#each filtered as order}
-        <button class="order" class:selected={selectedId===order.id} onclick={()=>choose(order)}>
-          <span class="top"><strong>{order.customerName||'Customer'}</strong><small>{date(order.createdAt)}</small></span>
-          <span class="sub"><span>+91 {order.customerMobile}</span><b>{money(order.total)}</b></span>
-          <span class="chips"><i class="paid">PAID · RAZORPAY</i><i>{labels[order.status]??order.status}</i>{#if order.procurementStatus==='pending'}<i class="prebook">PRE-BOOKING</i>{/if}</span>
+      {#each filtered as order (order.id)}
+        <button type="button" class="order" class:selected={selectedId===order.id} data-order-id={order.id} aria-label={'Open order '+(order.customerName||'Customer')+' '+order.id} disabled={saving} onclick={()=>void choose(order)}>
+          <span class="order-avatar" aria-hidden="true">{(order.customerName||'C').slice(0,1).toUpperCase()}</span>
+          <span class="order-content"><span class="top"><strong>{order.customerName||'Customer'}</strong><b>{money(order.total)}</b></span>
+          <span class="sub"><span>+91 {order.customerMobile}</span><small>{date(order.createdAt)}</small></span>
+          <span class="chips"><i class="paid">PAID</i><i>{labels[order.status]??order.status}</i>{#if order.procurementStatus==='pending'}<i class="prebook">PRE-BOOKING</i>{/if}</span></span>
+          <span class="order-chevron" aria-hidden="true">{@render icon('chevron')}</span>
         </button>
       {/each}
     {/if}
   </section>
-  <section class="detail">
+  <section class="detail" aria-label="Order details" bind:this={detailElement}>
+    <button class="back-order" onclick={()=>void backToOrders()} disabled={saving}>{@render icon('back')} Back to orders</button>
     {#if !selected}<div class="empty">Select an app order to view details.</div>
     {:else}
       <div class="detail-head"><div><p class="eyebrow">ORDER DETAILS</p><h2>{selected.customerName||'Customer order'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><span class="status">{labels[selected.status]??selected.status}</span></div>
@@ -221,7 +233,82 @@
     {/if}
   </section>
 </div>
+</div>
+
+{#snippet icon(name:string)}
+<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{#if name==='refresh'}<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>{:else if name==='search'}<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>{:else if name==='check'}<path d="m5 12 4 4L19 6"/>{:else if name==='back'}<path d="m10 5-7 7 7 7M3 12h18"/>{:else if name==='close'}<path d="m6 6 12 12M18 6 6 18"/>{:else if name==='chevron'}<path d="m9 5 7 7-7 7"/>{:else}<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 12h5l2 3h4l2-3h5"/>{/if}</svg>
+{/snippet}
 
 <style>
-  .heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}.eyebrow{font-size:10px;letter-spacing:2px;font-weight:800;color:#8a865e;margin:0 0 7px}.heading h1{font-size:28px;margin:0}.muted{color:#788071;font-size:13px;margin:6px 0}.refresh,.secondary,.quiet,.primary{border:0;border-radius:8px;padding:10px 14px;font-weight:700;font-size:12px;cursor:pointer}.refresh,.secondary,.quiet{background:#edf0e8;color:#344326}.primary{background:#344326;color:#fff}.summary{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:18px 0}.summary>div{background:#fff;border:1px solid #e7e9e0;border-radius:10px;padding:12px}.summary span,.summary strong{display:block}.summary span{font-size:11px;color:#788071}.summary strong{font-size:22px;color:#344326;margin-top:5px}.toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:12px 0;flex-wrap:wrap}.tabs{display:flex;gap:5px;flex-wrap:wrap}.tabs button{background:#f1f2ed;border:1px solid #e5e8df;color:#58614f;border-radius:20px;padding:8px 11px;font-size:11px;cursor:pointer}.tabs button.active{background:#344326;color:#fff;border-color:#344326}.tabs b{font-size:10px}.toolbar input{border:1px solid #dfe2d8;border-radius:8px;padding:10px;min-width:230px}.layout{display:grid;grid-template-columns:minmax(290px,.85fr) minmax(0,1.5fr);gap:14px;align-items:start}.list,.detail{background:#fff;border:1px solid #e7e9e0;border-radius:12px;padding:15px;min-width:0}.list-head{display:flex;justify-content:space-between;font-size:12px;color:#65705b;margin-bottom:8px}.list-head span{font-size:10px}.order{display:block;text-align:left;width:100%;background:#fff;border:1px solid #eceee8;border-radius:9px;padding:12px;margin-top:8px;color:#273426;cursor:pointer}.order.selected{border-color:#758765;background:#f7f8f2}.top,.sub{display:flex;justify-content:space-between;gap:8px;align-items:center}.top small,.sub span{font-size:10px;color:#788071}.sub{margin-top:7px;font-size:12px}.chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px}.chips i,.status{font-style:normal;display:inline-block;background:#f0f1eb;color:#536049;border-radius:20px;padding:4px 8px;font-size:10px;font-weight:700}.chips .paid{background:#e8f1df;color:#315b27}.chips .prebook{background:#fff0d8;color:#87520b}.procurement{margin:14px 0;padding:13px;border:1px solid #ead5ad;background:#fffaf0;border-radius:10px}.proc-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;font-size:13px}.proc-head small,.proc-line small{display:block;color:#7b745f;font-size:11px;margin-top:4px}.proc-head>span{white-space:nowrap;font-size:11px;font-weight:800;color:#87520b}.proc-line{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid #f0e4cf;font-size:12px}.proc-line b{color:#87520b;white-space:nowrap}.procurement>button{margin-top:12px}.procurement>p{font-size:11px;line-height:1.45;color:#786e5b;margin:9px 0 0}.procurement-done{padding:12px;background:#edf4e9;color:#315b27;border-radius:8px;font-size:12px;margin:14px 0}.detail-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border-bottom:1px solid #edf0e9;padding-bottom:12px}.detail-head h2{font-size:20px;margin:0}.payment{display:flex;justify-content:space-between;align-items:center;background:#edf4e9;border:1px solid #d9e7d2;border-radius:9px;padding:12px;margin:14px 0;color:#315b27}.payment strong span,.payment small{display:block;font-size:11px}.payment strong{font-size:18px}.payment small{color:#58734f}.detail h3{font-size:13px;margin:18px 0 8px}.item{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid #f0f1ed;padding:10px 0;font-size:12px}.item small{display:block;color:#7d8576;font-size:11px;margin-top:4px}.address{margin:15px 0;background:#f7f8f4;border-radius:8px;padding:12px;font-size:12px}.address p{margin:5px 0 0;white-space:pre-wrap}.detail label{display:block;font-size:12px;font-weight:700}.detail textarea{width:100%;margin-top:7px;padding:10px;border:1px solid #dfe2d8;border-radius:8px;font:inherit;resize:vertical}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.footnote{font-size:11px;color:#7d8576;line-height:1.5;margin-top:14px}.empty{padding:28px 10px;text-align:center;color:#818979;font-size:13px}.complete{font-size:12px;color:#55704d}.alert{padding:11px 14px;border-radius:8px;margin:12px 0;font-size:13px}.error{background:#fcebea;color:#9b302b}.success{background:#edf4e9;color:#385a32}@media(max-width:900px){.summary{grid-template-columns:repeat(3,1fr)}.layout{grid-template-columns:1fr}}@media(max-width:520px){.summary{grid-template-columns:repeat(2,1fr)}.heading{flex-direction:column}.toolbar input{width:100%}}
+  .orders-workspace{min-width:0;color:#23372a}
+  .heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:0 0 10px}
+  .eyebrow{font-size:10px;letter-spacing:.12em;font-weight:700;color:#6a806d;margin:0 0 3px}
+  .heading h1{font:800 clamp(21px,2.6vw,28px)/1.2 Manrope,system-ui,sans-serif;letter-spacing:-.035em;margin:0}
+  .muted{color:#627469;font-size:12px;margin:5px 0;overflow-wrap:anywhere}
+  .refresh,.search-clear,.back-order,.secondary,.quiet,.primary{border:1px solid #dce8df;border-radius:10px;padding:10px 13px;font-weight:700;font-size:12px;cursor:pointer;min-height:44px}
+  .refresh,.search-clear{display:grid;place-items:center;padding:0;width:44px;flex:0 0 44px;background:#fff;color:#315d45}
+  .secondary,.quiet,.back-order{background:#f1f6f1;color:#315d45}
+  .primary{background:#315d45;color:#fff;border-color:#315d45}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #59866c;outline-offset:2px}
+  .stage-rail{display:flex;align-items:stretch;gap:5px;padding:6px;border-radius:13px;background:#16382d;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;max-width:100%;margin-bottom:9px}
+  .stage-rail button{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:4px;min-width:76px;flex:1 0 auto;min-height:58px;padding:6px 10px;border:1px solid transparent;border-radius:9px;background:transparent;color:#d9eadd;text-align:left;white-space:nowrap}
+  .stage-rail button span{font-size:11px;line-height:1.2;font-weight:650}
+  .stage-rail button b{font:750 21px/1.05 ui-monospace,SFMono-Regular,Consolas,monospace;color:#b7ffb1;font-variant-numeric:tabular-nums}
+  .stage-rail button.attention b{color:#ffd48a}
+  .stage-rail button.active{background:#2e5845;border-color:#7ca78b}
+  .toolbar{display:flex;gap:6px;align-items:center;margin:0 0 10px;min-width:0}
+  .order-search{width:100%;display:flex;align-items:center;gap:8px;border:1px solid #dce8df;border-radius:11px;padding:0 11px;background:#fff;color:#64806b;min-width:0}
+  .order-search input{min-width:0;width:100%;border:0;background:transparent;min-height:44px;padding:8px 0;font-size:14px}
+  .order-search:focus-within{outline:2px solid #7da48a}
+  .order-search input:focus-visible{outline:0}
+  .layout{display:grid;grid-template-columns:minmax(300px,.85fr) minmax(0,1.3fr);gap:14px;align-items:start}
+  .list,.detail{background:#fff;border:1px solid #dfe8df;border-radius:13px;padding:13px;min-width:0;scroll-margin-top:76px}
+  .list-head{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:13px;color:#314b38;padding:2px 0 8px;border-bottom:1px solid #eef2ed}
+  .list-count{font-size:11px;border-radius:12px;padding:3px 6px;background:#e9f2e9;margin-left:3px;color:#426b4c}
+  .paid-caption{font-size:10px;color:#56745e;display:flex;gap:3px;align-items:center}
+  .paid-caption svg{width:13px;height:13px}
+  .order{display:flex;align-items:center;gap:9px;text-align:left;width:100%;background:#fff;border:0;border-bottom:1px solid #e9efe9;padding:11px 4px;color:#26392b;min-width:0;cursor:pointer}
+  .order:last-child{border-bottom:0}
+  .order.selected{background:#f3f8f2;box-shadow:inset 3px 0 #5e8e69}
+  .order-avatar{display:grid;place-items:center;width:32px;height:32px;flex:0 0 32px;border-radius:10px;background:#e9f1e8;color:#416b4d;font-weight:750}
+  .order-content{flex:1;min-width:0}
+  .top,.sub{display:flex;justify-content:space-between;gap:6px;align-items:flex-start}
+  .top strong{font-size:14px;overflow-wrap:anywhere}
+  .top b{white-space:nowrap;font-size:14px;font-variant-numeric:tabular-nums}
+  .sub{margin-top:5px;align-items:flex-start}
+  .sub small,.sub span{font-size:10px;line-height:1.3;color:#627469;overflow-wrap:anywhere}
+  .sub small{text-align:right}
+  .order-chevron{flex:0 0 15px;color:#65846c;display:flex}
+  .order-chevron svg{width:15px;height:15px}
+  .chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+  .chips i,.status{font-style:normal;display:inline-block;background:#eef3ef;color:#4c6653;border-radius:12px;padding:4px 7px;font-size:10px;font-weight:700;overflow-wrap:anywhere}
+  .chips .paid{background:#e4f3e5;color:#316b40}.chips .prebook{background:#fff0d8;color:#87520b}
+  .detail-head{display:flex;justify-content:space-between;gap:8px;align-items:flex-start;border-bottom:1px solid #edf0e9;padding-bottom:10px}
+  .detail-head h2{font-size:19px;line-height:1.2;margin:0;overflow-wrap:anywhere}
+  .detail-head>div{min-width:0}.detail-head .status{max-width:45%;text-align:right}
+  .payment{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#edf5ed;border:1px solid #dceadd;border-radius:10px;padding:10px;margin:9px 0;color:#315b3b}
+  .payment strong{font-size:16px;min-width:0;overflow-wrap:anywhere}.payment strong span,.payment small{display:block;font-size:11px}.payment small{color:#58735e;text-align:right}
+  .detail h3{font-size:13px;margin:13px 0 4px}
+  .item{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid #eef2ed;padding:8px 0;font-size:12px}
+  .item>div,.proc-line>div{min-width:0;overflow-wrap:anywhere}.item b{white-space:nowrap}
+  .item small{display:block;color:#66786b;font-size:11px;margin-top:4px}
+  .address{margin:10px 0;background:#f5f8f4;border-radius:10px;padding:10px;font-size:12px}.address p{margin:5px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+  .detail label{display:block;font-size:12px;font-weight:700}.detail textarea{width:100%;margin-top:6px;padding:9px;border:1px solid #dce8df;border-radius:9px;font:inherit;resize:vertical}
+  .actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}.actions .primary{flex:1}
+  .footnote{font-size:11px;color:#65776a;line-height:1.5;margin-top:10px}
+  .procurement{margin:10px 0;padding:11px;border:1px solid #ead5ad;background:#fffaf0;border-radius:10px}.proc-head{display:flex;justify-content:space-between;gap:7px;align-items:flex-start;font-size:12px}.proc-head>span{font-size:11px;font-weight:800;color:#87520b;text-align:right}.proc-head small,.proc-line small{display:block;color:#7b745f;font-size:11px;margin-top:4px}.proc-line{display:flex;justify-content:space-between;gap:7px;padding:8px 0;border-bottom:1px solid #f0e4cf;font-size:12px}.proc-line b{color:#87520b;white-space:nowrap}.procurement>button{margin-top:9px}.procurement>p{font-size:11px;line-height:1.45;color:#786e5b;margin:7px 0 0}.procurement-done{padding:10px;background:#edf4e9;color:#315b27;border-radius:8px;font-size:12px;margin:10px 0}
+  .empty{display:flex;flex-direction:column;align-items:center;gap:5px;padding:24px 8px;text-align:center;color:#627469;font-size:13px}.empty>svg{width:25px;height:25px;color:#728e79}.empty small{font-size:11px}.empty button{margin-top:5px}.complete{font-size:12px;color:#55704d}
+  .alert{padding:9px 11px;border-radius:9px;margin:8px 0;font-size:12px;overflow-wrap:anywhere}.error{background:#fcebea;color:#9b302b}.success{background:#edf4e9;color:#385a32}
+  .back-order{display:none}
+  @media(max-width:1000px){
+    .layout{display:block}.list{padding:9px 10px}.detail{display:none;padding:13px}
+    .mobile-detail .order-overview,.mobile-detail .list{display:none}.mobile-detail .detail{display:block}
+    .back-order{display:inline-flex;align-items:center;gap:7px;margin-bottom:11px}
+    .stage-rail button{min-width:72px;min-height:55px;padding:6px 9px}.stage-rail button span{font-size:10px}.stage-rail button b{font-size:19px}
+    .order-search input{font-size:16px}
+    .order.selected{background:#fff;box-shadow:none}
+    .actions .primary{flex-basis:100%}
+  }
+  @media(max-width:380px){.order-avatar{width:27px;height:27px;flex-basis:27px}.order{gap:6px}.top strong,.top b{font-size:13px}.sub small,.sub span{font-size:9px}.list-head{font-size:12px}.paid-caption{font-size:9px}}
 </style>

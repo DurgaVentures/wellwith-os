@@ -1,0 +1,54 @@
+// Synthetic App Orders visual regression. No Firebase connections or production operations.
+import assert from 'node:assert/strict';
+import {createServer} from 'vite';
+import {svelte} from '@sveltejs/vite-plugin-svelte';
+import {chromium} from 'playwright-core';
+const base={customerId:'fixture',customerMobile:'9999900000',items:[{productId:'p',sku:'FIX',name:'Fixture product',quantity:2,unitPrice:100,lineTotal:200,gstRate:5}],total:200,deliveryAddress:'Synthetic address, Bengaluru',paymentStatus:'captured',paymentMethod:'upi',orderType:'paid_online_order',staffNote:'',createdAt:'2026-12-25T04:00:00Z'};
+const fixtures=[
+ {...base,id:'new-1',customerName:'New customer',status:'paid_pending_stock_check',createdAt:'2026-12-25T05:00:00Z'},
+ {...base,id:'contact-1',customerName:'Contact customer',status:'contact_customer'},
+ {...base,id:'pre-1',customerName:'Prebook customer',status:'accepted',procurementStatus:'pending',invoiceNo:'ONL-FIXTURE-1',procurementShortfalls:[{productId:'p',productName:'Fixture product',sku:'FIX',orderedQuantity:2,allocatedQuantity:1,pendingQuantity:1}]},
+ {...base,id:'ready-1',customerName:'Ready customer',status:'ready_to_pack',invoiceNo:'ONL-FIXTURE-2'},
+ {...base,id:'delivered-1',customerName:'Delivered customer',status:'delivered',invoiceNo:'ONL-FIXTURE-3',trackingNumber:'SYNTHETIC'},
+ {...base,id:'unpaid-1',customerName:'Unpaid excluded',status:'paid_pending_stock_check',paymentStatus:'pending'}
+];
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5176,strictPort:true},plugins:[{name:'app-orders-isolated',enforce:'pre',transform(source,id){
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Orders from './modules/customerStore/AppOrders.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';document.getElementById('app').innerHTML='<div class="app-frame"><aside class="sidebar"></aside><main class="main-area"><header class="topbar">WELLWITH OS</header><section class="page-content" id="fixture"></section></main></div>';mount(Orders,{target:document.getElementById('fixture')});`;
+ if(id.endsWith('/modules/customerStore/AppOrders.svelte'))return source.replace("import { httpsCallable } from 'firebase/functions';","const httpsCallable=(_:unknown,name:string)=>async (data:any)=>{ (window as any).__calls.push({name,data}); if(name==='manageOnlineOrders'&&data.action==='list')return {data:{orders:structuredClone((window as any).__orders)}}; if(name==='acceptPaidOnlineOrder'){const order=(window as any).__orders.find((o:any)=>o.id===data.orderId);order.status='accepted';order.invoiceNo='ONL-SYNTHETIC';return {data:{invoiceNo:'ONL-SYNTHETIC'}};} throw new Error('Unexpected synthetic mutation');};").replace("import { functions } from '../../services/firebase/client';","const functions={};");
+}},svelte()]});
+await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+try{
+ for(const width of [320,390,768,1280]){
+  const p=await browser.newPage({viewport:{width,height:844}});
+  await p.addInitScript(orders=>{window.__orders=orders;window.__calls=[];},fixtures);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:5176/');
+  const list=p.getByRole('region',{name:'App order list'}),detail=p.getByRole('region',{name:'Order details'}),stages=p.getByRole('navigation',{name:'Order stages'});
+  const rows=list.locator('.order');await rows.first().waitFor();
+  assert.equal(await rows.count(),2);
+  assert.match(await rows.first().innerText(),/New customer/);
+  const box=await rows.first().boundingBox();assert.ok(box&&box.y<420,'first order begins too low at '+width+'px: '+box?.y);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'horizontal overflow '+width);
+  if(width<=1000)assert.equal(await detail.isVisible(),false);
+  await stages.getByRole('button',{name:'Pre-bookings 1',exact:true}).click();assert.equal(await rows.count(),1);
+  await rows.first().click();assert.ok(await detail.isVisible());
+  assert.ok(await detail.getByText('Warehouse pre-booking',{exact:true}).isVisible());
+  assert.ok(await detail.getByRole('button',{name:'Use other stock & move to Ready to Pack'}).isDisabled());
+  if(width<=1000){assert.equal(await list.isVisible(),false);await detail.getByRole('button',{name:'Back to orders'}).click();assert.ok(await list.isVisible());}
+  await stages.getByRole('button',{name:'All orders 5',exact:true}).click();assert.equal(await rows.count(),5);
+  await p.getByRole('textbox',{name:'Search app orders'}).fill('Delivered customer');assert.equal(await rows.count(),1);
+  await rows.first().click();assert.ok(await detail.getByRole('button',{name:'Download A5 India Post PDF'}).isVisible());assert.ok(await detail.getByText('SYNTHETIC',{exact:true}).isVisible());
+  if(width<=1000)await detail.getByRole('button',{name:'Back to orders'}).click();
+  await p.getByRole('button',{name:'Clear order search'}).click();
+  await stages.getByRole('button',{name:'New 2',exact:true}).click();
+  await rows.first().click();
+  await detail.locator('textarea').fill('Synthetic acceptance note');
+  await detail.getByRole('button',{name:'Accept & Generate ONL Invoice'}).click();
+  await detail.getByText('ONL-SYNTHETIC',{exact:true}).waitFor();
+  const calls=await p.evaluate(()=>window.__calls);
+  assert.deepEqual(calls.filter(c=>c.name==='acceptPaidOnlineOrder'),[{name:'acceptPaidOnlineOrder',data:{orderId:'new-1',staffNote:'Synthetic acceptance note'}}]);
+  assert.ok(calls.every(c=>c.name==='acceptPaidOnlineOrder'||(c.name==='manageOnlineOrders'&&c.data.action==='list')));
+  console.log(width+'px: compact stages, search, mobile back, stock guard, existing action payload and overflow verified');
+  await p.close();
+ }
+}finally{await browser.close();await vite.close();}
