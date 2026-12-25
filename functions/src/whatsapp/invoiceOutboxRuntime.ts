@@ -5,6 +5,8 @@ import {invoicePrintModel} from './invoicePrintModel.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const day=86400000;
+const posMobile=(v:unknown)=>typeof v==='string'?/^(?:0|\+?91[ -]?)?([6-9]\d{9})$/.exec(v.trim())?.[1]??'':'';
+type RegisterInvoiceRequest={actor:string;invoiceNo:string;customerId:string;mobile:string};
 const prefixes:Record<string,string>={store:'INV-',online:'ONL-',exhibition:'EX-',b2b:'B2B-'};
 function numbered(s:DocumentData,seller:DocumentData){
  if(!Object.hasOwn(prefixes,s.channel)||s.channel!==s.transactionChannel||(s.channel==='exhibition'&&!id(s.exhibitionId))||
@@ -33,7 +35,7 @@ const no=(reason:string)=>({queued:false,reason} as const);
  * requests, sender, payment action, historical scan, or production writes in tests.
  * Called only by verified sale-created event or staff evidence for that exact sale.
  */
-export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Timestamp.now(),expected?:{waId:string;customerId:string;templateId:string;templateName:string;templateLanguage:string;preview?:boolean;reviewVersion?:string},inspectOnly=false){
+export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Timestamp.now(),expected?:{waId:string;customerId:string;templateId:string;templateName:string;templateLanguage:string;preview?:boolean;reviewVersion?:string},inspectOnly=false,register?:RegisterInvoiceRequest){
  if(!id(saleId))return no('sale');
  const manualReview=!!expected&&(expected.preview===true||/^[a-f0-9]{64}$/.test(expected.reviewVersion??''));
  return db.runTransaction(async tx=>{
@@ -42,6 +44,21 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
    tx.get(db.doc('sales/'+saleId)),tx.get(db.doc('businessSettings/invoice')),tx.get(db.doc('whatsappInvoiceOutbox/'+saleId))
   ]);
   const gate=delivery.data(),account=line.data(),sale=saleSnap.data(),seller=settings.data();
+  // Exact register action: authorize against current server-side staff and
+  // the actual invoice snapshot, in the same transaction as the reservation.
+  if(register){
+   const p=(await tx.get(db.doc('users/'+register.actor))).data();
+   if(p?.status!=='active'||!['owner','super_admin','manager','cashier'].includes(p.role)||
+     (p.role==='cashier'&&sale?.createdBy!==register.actor))throw Error('Sales Register invoice access denied.');
+   if(!sale||!['store','exhibition'].includes(sale.channel)||sale.invoiceNo!==register.invoiceNo||
+      sale.customerId!==register.customerId||posMobile(sale.customerMobile)!==register.mobile)return no('invoice-changed');
+   if(existing.exists){
+    const job=existing.data();
+    if(job?.kind!=='original'||job.saleId!==saleId||job.invoiceNo!==sale.invoiceNo||job.customerId!==register.customerId)return no('job-review');
+    const states=['ready_for_delivery','claimed','sending','sent','delivered','read','held','rejected','uncertain','failed'];
+    return {queued:false,reason:'already-recorded',state:states.includes(job.state)?String(job.state):'review'} as const;
+   }
+  }
   if(gate?.enabled!==true||!Number.isSafeInteger(gate.version)||gate.version<1||!(gate.enabledAt instanceof Timestamp)||
    !id(gate.phoneNumberId)||!id(gate.accountId)||gate.phoneNumberId!==account?.phoneNumberId||gate.accountId!==account?.accountId||
    !id(gate.templateId)||typeof gate.templateName!=='string'||!/^[a-z0-9_]{1,150}$/.test(gate.templateName)||
@@ -56,14 +73,14 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
    !sale.invoiceIssuedAt.isEqual(sale.createdAt)||sale.invoiceIssuedAt.toMillis()>now.toMillis()?'issue-timestamp':
    sale.invoiceIssuedAt.toMillis()<gate.enabledAt.toMillis()||now.toMillis()-sale.invoiceIssuedAt.toMillis()>day?'outside-delivery-window':
    !saleSnap.updateTime?'sale-version':'';
-  if(reviewReason)return no(manualReview||inspectOnly?reviewReason:'sale-review');
+  if(reviewReason)return no(manualReview||inspectOnly||register?reviewReason:'sale-review');
   // Store/Exhibition may intentionally bill paid goods even when stock is
   // pending. An invoice describes the issued sale, not a fulfilment or dispatch
   // confirmation. Permit those current original POS invoices only; settlement,
   // identity, exact tax/seller snapshot, consent, STOP, version and original
   // reservation still apply. Other channels retain their previous stock gate.
   if(!manualReview&&sale.stockFulfilmentStatus==='shortage_pending'&&!['store','exhibition'].includes(sale.channel))return no(inspectOnly?'stock-pending':'sale-review');
-  if(!manualReview&&!saleSnap.createTime?.isEqual(saleSnap.updateTime!))return no(inspectOnly?'sale-updated':'sale-review');
+  if(!manualReview&&!saleSnap.createTime?.isEqual(saleSnap.updateTime!))return no(inspectOnly||register?'sale-updated':'sale-review');
   // Seller as at issue must be knowable: refuse if current config changed after the issue.
   if(!settings.updateTime||settings.updateTime.toMillis()>sale.invoiceIssuedAt.toMillis()||!numbered(sale,seller))return no('issue-review');
   if(!settled(sale)||!await onlineAccepted(db,tx,saleId,sale))return no('settlement-review');
@@ -92,7 +109,7 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
   tx.create(existing.ref,{kind:'original',state:'ready_for_delivery',saleId,invoiceNo:sale.invoiceNo,saleVersion:saleSnap.updateTime,modelDigest,
     sellerSnapshot,sellerVersion:settings.updateTime,...(manualReview?{manualReviewed:true}:{}),permissionVersion:permission.permissionVersion,permissionRevision:permission.revision,
     customerId:permission.customerId,deliveryConfigVersion:gate.version,templateId:gate.templateId,templateName:gate.templateName,
-    templateLanguage:gate.templateLanguage,templateBody:gate.templateBody,createdAt:FieldValue.serverTimestamp()});
+    templateLanguage:gate.templateLanguage,templateBody:gate.templateBody,...(register?{registerRequestedBy:register.actor}:{}),createdAt:FieldValue.serverTimestamp()});
   return {queued:true,reason:'staged'} as const;
  },inspectOnly?{readOnly:true}:undefined);
 }
@@ -125,4 +142,14 @@ export async function inspectPosInvoiceDelivery(db:Firestore,uid:string,input:un
  if(!found.saleId)return {state:'not_available',reason:'invoice-not-found'};
  const decision=await enqueueOriginalInvoice(db,found.saleId,now,undefined,true);
  return {state:'not_queued',reason:decision.reason};
+}
+
+/** One-click original delivery only. No permission grant, recipient override,
+ * historical resend, sale mutation or external network request. */
+export async function queueSalesRegisterInvoice(db:Firestore,uid:string,input:unknown,now=Timestamp.now()){
+ if(!id(uid)||!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).sort().join(',')!=='customerId,invoiceNo,mobile,saleId')throw Error('Invalid Sales Register invoice request.');
+ const d=input as Record<string,unknown>;
+ if(!id(d.saleId)||!id(d.customerId)||typeof d.invoiceNo!=='string'||!d.invoiceNo||d.invoiceNo.length>100||!/^[A-Za-z0-9_\/-]+$/.test(d.invoiceNo)||
+    typeof d.mobile!=='string'||! /^[6-9]\d{9}$/.test(d.mobile))throw Error('Invalid Sales Register invoice request.');
+ return enqueueOriginalInvoice(db,d.saleId,now,undefined,false,{actor:uid,invoiceNo:d.invoiceNo,customerId:d.customerId,mobile:d.mobile});
 }
