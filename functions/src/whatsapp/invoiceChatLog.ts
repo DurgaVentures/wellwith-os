@@ -11,12 +11,12 @@ export async function prepareInvoiceChatLog(db:Firestore,tx:Transaction,job:Docu
  const [c,m]=await Promise.all([tx.get(conversation),tx.get(message)]);
  const previous=c.data()?.lastMessageAt as Timestamp|undefined;
  const text=job.templateBody.replace('{{1}}',job.invoiceNo)+'\n[Invoice PDF attached]';
- const old=m.data();
+ const old=m.data(),jobId=job.jobId??job.saleId;
  // Preserve another feature's original message if provider ID unexpectedly overlaps.
- if(m.exists&&old?.invoiceOutboxId!==job.saleId)return ()=>{};
+ if(m.exists&&old?.invoiceOutboxId!==jobId)return ()=>{};
  return ()=>{
   if(m.exists)tx.update(message,{status:state,statusAt,updatedAt:FieldValue.serverTimestamp()});
-  else tx.create(message,{wamid,direction:'outbound',type:'template',content:{type:'template',name:job.templateName,language:job.templateLanguage,text,documentName:'WELLWITH-'+job.invoiceNo.replace(/[^A-Za-z0-9_.-]/g,'-')+'.pdf'},invoiceOutboxId:job.saleId,status:state,statusAt,phoneNumberId,waId:recipient,messageAt:job.sendingAt,createdAt:FieldValue.serverTimestamp()});
+  else tx.create(message,{wamid,direction:'outbound',type:'template',content:{type:'template',name:job.templateName,language:job.templateLanguage,text,documentName:'WELLWITH-'+job.invoiceNo.replace(/[^A-Za-z0-9_.-]/g,'-')+'.pdf'},invoiceOutboxId:jobId,status:state,statusAt,phoneNumberId,waId:recipient,messageAt:job.sendingAt,createdAt:FieldValue.serverTimestamp()});
   // Late status receipts must not pull an old invoice to the bottom of chat.
   if(!m.exists)tx.set(conversation,{phoneNumberId,waId:recipient,unreadCount:c.data()?.unreadCount??0,updatedAt:FieldValue.serverTimestamp(),
    ...(!previous||job.sendingAt.toMillis()>=previous.toMillis()?{lastMessageAt:job.sendingAt,lastMessagePreview:text.slice(0,180),lastMessageDirection:'outbound'}:{})},{merge:true});
