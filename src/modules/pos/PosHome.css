@@ -1539,3 +1539,13 @@
  .pos-home-module .pos-page .cart-panel .cart-tax-row{padding:4px 0}
  .pos-home-module .pos-page .cart-panel .cart-payment-options button{min-height:36px}
 }
+
+/* New bills use the mobile drawer. Corrections need the shared cart and reason field. */
+@media (max-width: 760px) {
+  .pos-home-module .pos-page .cart-panel.correcting {
+    display: block;
+    position: static;
+    scroll-margin-top: 80px;
+    margin-bottom: 150px;
+  }
+}
