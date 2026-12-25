@@ -3157,7 +3157,6 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         {:else}
           <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
         {/if}
-        {@render invoiceConsentPanel()}
         <p class="mobile-payment-hint">Confirming records the sale and deducts stock. No automatic payment verification is connected.</p>
         {#if error}<div class="pos-message error mobile-checkout-error">{error}</div>{/if}
       </div>
@@ -3173,6 +3172,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           {offlineQueueSaving ? 'Saving to queue…' : 'Save order to offline queue'}
         </button>
       {/if}
+      {@render invoiceConsentPanel()}
       <button class="primary-button" onclick={completeSale}
         disabled={saving || loading || !authorized || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
         {saving ? 'Saving sale…' : 'Confirm & complete sale'} <span>· {money(subtotal)}</span>
