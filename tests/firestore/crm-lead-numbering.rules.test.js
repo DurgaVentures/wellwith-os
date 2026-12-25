@@ -68,6 +68,17 @@ describe('Permanent CRM lead numbering', () => {
     await assertFails(setDoc(doc(db, 'leads', 'pos_mobile_9876543210'), payload));
   });
 
+  it('allows cashier to create an ordinary new lead in the approved default queue, not assign arbitrary staff or create converted leads',async()=>{
+    const uid='cashier_1';
+    await testEnv.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore();await setDoc(doc(db,'users',uid),{role:'cashier',status:'active'});});
+    const db=testEnv.authenticatedContext(uid).firestore(),seq=doc(db,'invoiceSequences','crm_leads_permanent');
+    await assertSucceeds(setDoc(seq,initialSequence(uid)));
+    await assertSucceeds(updateDoc(seq,{lastNumber:1,updatedAt:serverTimestamp(),updatedBy:uid}));
+    await assertSucceeds(setDoc(doc(db,'leads','cashier_manual'),leadPayload(uid,'LD-000001')));
+    await assertFails(setDoc(doc(db,'leads','other_assignee'),{...leadPayload(uid,'LD-000002'),assignedToUid:'someone_else'}));
+    await assertFails(setDoc(doc(db,'leads','forged_conversion'),{...leadPayload(uid,'LD-000003'),stage:'converted'}));
+  });
+
   it('allows sequence initialization, number allocation, and first lead creation in the application workflow', async () => {
     const uid = 'owner_1';
     const db = testEnv.authenticatedContext(uid).firestore();

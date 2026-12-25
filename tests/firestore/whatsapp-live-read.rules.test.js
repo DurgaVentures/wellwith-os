@@ -4,8 +4,8 @@ import {initializeTestEnvironment,assertFails,assertSucceeds} from '@firebase/ru
 import { collection, doc, getDocs, getDoc, limit, orderBy, query, setDoc, updateDoc, Timestamp } from 'firebase/firestore';
 
 let env;
-const permitted=['super_admin','owner','manager','marketing','telecaller'];
-const rejected=['cashier','dispatch','accounts','inventory_manager','hr','inactive','missing'];
+const permitted=['super_admin','owner','manager','marketing','telecaller','cashier'];
+const rejected=['dispatch','accounts','inventory_manager','hr','inactive','missing'];
 before(async()=>{
   env=await initializeTestEnvironment({projectId:'demo-whatsapp-live-read',firestore:{rules:fs.readFileSync(new URL('../../firestore.rules',import.meta.url),'utf8'),host:'127.0.0.1',port:8080}});
   await env.clearFirestore();
