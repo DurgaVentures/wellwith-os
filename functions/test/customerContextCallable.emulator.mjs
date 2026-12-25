@@ -25,3 +25,31 @@ test('registered callable preserves existing role scope and exact ledger on a un
  await duplicate.delete();
  const bad=await run('context-owner',{action:'getCustomerContext',waId,conversationId:'f'.repeat(64)});assert.equal(bad.identityStatus,'review');assert.equal(bad.customer,null);
 });
+
+
+test('bound customer history includes every channel, old rows, unlinked requests and exact customer only',async()=>{
+ const {Timestamp}=await import('firebase-admin/firestore');
+ const n='9000087778',waId='91'+n,conversationId=createHash('sha256').update(phoneNumberId+':'+waId).digest('hex'),customerId='history-customer';
+ const date=i=>Timestamp.fromMillis(1700000000000+i*1000);
+ await Promise.all([
+  db.doc('customers/'+customerId).set({mobile:n,mobileNormalized:n,status:'active',name:'History fixture'}),
+  db.doc('whatsappConversations/'+conversationId).set({waId,phoneNumberId}),
+  ...Array.from({length:105},(_,i)=>db.doc('sales/history-'+i).set({customerId,channel:['store','online','exhibition','b2b'][i%4],invoiceNo:'H-'+i,total:10,createdAt:date(i),status:'completed',balanceDue:1,...(i===1?{source:'customer_store_order',sourceOrderId:'history-app-linked'}:{})})),
+  ...Array.from({length:12},(_,i)=>db.doc('customerStoreOrders/history-app-'+i).set({customerId,total:20,createdAt:date(200+i),status:'new',payment:{status:'created'}})),
+  db.doc('customerStoreOrders/history-app-linked').set({customerId,total:10,saleId:'history-1',createdAt:date(1)}),
+  db.doc('customerReorderOrders/history-reorder').set({customerId,total:30,createdAt:date(300),status:'pending_review',source:'whatsapp_staff'}),
+  db.doc('sales/history-legacy').set({customerId,invoiceNo:'LEGACY',channel:'store',total:5,date:'2020-01-01',status:'completed'}),
+  db.doc('sales/history-other').set({customerId:'someone-else',invoiceNo:'PRIVATE',total:999,createdAt:date(400)})
+ ]);
+ const result=await run('context-owner',{action:'getCustomerContext',waId,conversationId});
+ assert.equal(result.history.length,119);
+ assert.equal(result.history[0].id,'history-reorder');
+ assert.equal(result.history.at(-1).id,'history-legacy');
+ assert.equal(result.history.filter(x=>x.kind==='sale').length,106);
+ for(const channel of ['store','online','exhibition','b2b','whatsapp'])assert.ok(result.history.some(x=>x.channel===channel));
+ assert.equal(result.history.some(x=>['history-other','history-app-linked'].includes(x.id)),false);
+ assert.equal(result.ledger.outstanding,105);
+ assert.equal((await run('context-owner',{action:'getCustomerContext',waId})).history,undefined);
+ const wrong=await run('context-owner',{action:'getCustomerContext',waId,conversationId:'f'.repeat(64)});
+ assert.equal(wrong.identityStatus,'review');assert.equal(wrong.history,undefined);
+});
