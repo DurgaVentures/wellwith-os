@@ -4,7 +4,7 @@ import {HttpsError} from 'firebase-functions/v2/https';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 const META_APP_ID='29570161746008651'; // existing configured public Meta app reference
 const graph='https://graph.facebook.com/v27.0/';
-export const INVOICE_TEMPLATE={name:'wellwith_invoice_document',language:'en',body:'Your WELLWITH invoice {{1}} is attached.'} as const;
+export const INVOICE_TEMPLATE={name:'wellwith_invoice_document',language:'en',body:'Your WELLWITH invoice {{1}} is attached.\n\nThank you for shopping with WELLWITH!'} as const;
 type CatalogueEntry={id?:unknown;name?:unknown;language?:unknown;status?:unknown;category?:unknown;parameter_format?:unknown;components?:{type?:unknown;format?:unknown;text?:unknown}[]};
 type Result={state:'not_submitted'|'pending'|'approved'|'rejected'|'review'|'unconfirmed'|'upload_failed';name:string;language:string};
 const result=(state:Result['state']):Result=>({state,name:INVOICE_TEMPLATE.name,language:INVOICE_TEMPLATE.language});
