@@ -7,8 +7,8 @@
   let installed = $state(false);
   let busy = $state(false);
   let message = $state('');
-  let campaign = '';
-  let source = 'exhibition';
+  let campaign = $state('');
+  let source = $state('exhibition');
 
   const storeUrl = () => {
     const url = new URL('/', window.location.origin);
