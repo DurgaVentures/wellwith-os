@@ -6,7 +6,7 @@ import { callableCors } from '../config/cors.js';
 // Only existing lead metadata. No identity, attribution, assignment, stage,
 // customer record, follow-up, sales, or financial mutation is performed.
 const managers = new Set(['super_admin','owner','manager','marketing']);
-const roleAllowed = (p:any) => p?.status === 'active' && (managers.has(p.role) || p.role === 'telecaller');
+const roleAllowed = (p:any) => p?.status === 'active' && (managers.has(p.role) || p.role === 'telecaller' || p.role === 'cashier');
 const idOk=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex');
 const limits:Record<string,number>={email:320,address:2000,city:200,state:200,pincode:6,postOffice:300,interest:1000,notes:5000};
@@ -35,7 +35,7 @@ export const saveCrmLeadMetadata=onCall({
   return db.runTransaction(async tx=>{
     const [a,l,r]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt)]);
     const person=a.data(),lead=l.data();
-    if(!roleAllowed(person)||!lead||(!managers.has(person!.role)&&lead.assignedToUid!==uid))throw new HttpsError('permission-denied','Lead not available to your assigned queue.');
+    if(!roleAllowed(person)||!lead||(!managers.has(person!.role)&&person!.role!=='cashier'&&lead.assignedToUid!==uid))throw new HttpsError('permission-denied','Lead not available to your assigned queue.');
     if(r.exists){
       const prior=r.data()!;
       if(prior.uid!==uid||prior.digest!==digest)throw new HttpsError('already-exists','This request was already used with different details.');
