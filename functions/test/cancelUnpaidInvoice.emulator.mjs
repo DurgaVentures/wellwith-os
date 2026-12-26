@@ -29,3 +29,15 @@ test('authorized, atomic, exactly once void preserves number and original items 
  const closed=await setup('000008');await period.update({taxOpen:false});await assert.rejects(executeInvoiceCancellation(db,'admin',closed.d,day),/Owner must verify/);
  assert.equal((await db.collection('invoiceCancellationAudits').get()).size,1);
 });
+
+test('opening stock closed source cannot be revived by unpaid invoice cancellation',async()=>{
+ await period.update({taxOpen:true});const f=await setup('000009');
+ for(const col of ['inventoryBatches','posStockBatches']){
+  await db.doc(col+'/'+f.batch).update({openingStockClosedId:'opening-test'});
+  await assert.rejects(executeInvoiceCancellation(db,'admin',f.d,day),/opening-stock cutover/);
+  assert.equal((await f.sale.get()).data().status,'completed');
+  assert.equal((await f.sale.get()).data().balanceDue,100);
+  assert.equal((await db.doc('inventoryBatches/'+f.batch).get()).data().remainingQty,8);
+  assert.equal((await db.collection('inventoryMovements').where('sourceId','==',f.d.saleId).get()).size,1);
+ }
+});
