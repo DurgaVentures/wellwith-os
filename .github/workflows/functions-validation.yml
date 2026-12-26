@@ -178,6 +178,8 @@ jobs:
       - name: Test registered unused-category deletion in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-category-delete-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-category-delete-transport node functions/test/categoryDelete.transport.mjs"
 
+      - name: Test registered existing invoice sequence advance in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-sequence-advance --only auth,firestore,functions "GCLOUD_PROJECT=demo-sequence-advance node functions/test/invoiceSequenceAdvance.transport.mjs"
       - name: Test registered versioned business settings in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-business-settings-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-business-settings-transport node functions/test/businessInvoiceSettings.transport.mjs"
 
