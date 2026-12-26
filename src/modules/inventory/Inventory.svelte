@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { canAccessModule } from '../../permissions/rbac';
+  import { canAccessModule, isInventoryProjectionViewer } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
     addDoc, collection, doc, getDoc, getDocs, query, where, runTransaction, serverTimestamp, writeBatch, updateDoc
@@ -99,7 +99,7 @@
   let authorized = $state(false);
   let isTelecaller = $state(false);
   let isDispatch = $state(false);
-  const isReadOnlyStockViewer = $derived(isTelecaller || isDispatch);
+  const isReadOnlyStockViewer = $derived(isInventoryProjectionViewer(currentRole));
   let error = $state('');
   let notice = $state('');
   let search = $state('');
@@ -331,7 +331,7 @@
       isDispatch = profile.data().role === 'dispatch';
       currentRole = String(profile.data().role ?? '');
       authorized = true;
-      restorePendingCount(auth.currentUser.uid);
+      if (!isReadOnlyStockViewer) restorePendingCount(auth.currentUser.uid);
       if(canReconcileRto)restoreWarehouseTransfer(auth.currentUser.uid);else{pendingWarehouseTransfer=null;transferRecoveryBlocked=false;showStockTransfer=false;}
       if(['super_admin','owner','manager'].includes(currentRole))restoreManualIssue(auth.currentUser.uid);else{pendingManualIssue=null;issueRecoveryBlocked=false;}
       if (['super_admin','owner','manager'].includes(currentRole)) {
@@ -343,7 +343,7 @@
         const v = d.data();
         return {
           id: d.id, sku: String(v.sku ?? ''), name: String(v.name ?? ''),
-          unit: String(v.unit ?? 'pcs'), purchaseCost: Number(v.purchaseCost ?? 0),
+          unit: String(v.unit ?? 'pcs'), purchaseCost: isReadOnlyStockViewer ? 0 : Number(v.purchaseCost ?? 0),
           reorderLevel: Number(v.reorderLevel ?? 0), batchTracking: v.batchTracking !== false,
           expiryTracking: v.expiryTracking === true, status: String(v.status ?? 'active')
         };
@@ -360,7 +360,7 @@
             sku: String(v.sku ?? ''), batchNo: String(v.batchNo ?? ''), mfgDate: '',
             expiryDate: String(v.expiryDate ?? ''), receivedDate: String(v.receivedDate ?? ''),
             supplier: '', referenceNo: '', quantityReceived: 0, remainingQty: Number(v.remainingQty ?? 0),
-            unitCost: 0, status: String(v.status ?? 'active')
+            unitCost: 0, status: String(v.status ?? 'active'), warehouseId:String(v.warehouseId??''), warehouseType:String(v.warehouseType??''), warehouseName:String(v.warehouseName??'')
           };
         }).sort((a,b) => (a.expiryDate || '9999').localeCompare(b.expiryDate || '9999'));
         suppliers = [];
@@ -806,10 +806,10 @@
 </script>
 <div class="inventory-module">
 <div class="page-heading inventory-heading">
-  <div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Inventory</h1><p class="muted">{isDispatch ? 'Read-only stock availability for dispatch planning. Stock adjustments and financial details are restricted.' : isTelecaller ? 'Read-only stock availability for customer enquiries and online orders.' : 'Batch-wise stock, inward receipts and expiry visibility.'}</p></div>
+  <div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Inventory</h1><p class="muted">{isDispatch ? 'Read-only stock availability for dispatch planning. Stock adjustments and financial details are restricted.' : isTelecaller ? 'Read-only stock availability for customer enquiries and online orders.' : isReadOnlyStockViewer ? 'Read-only warehouse stock, batch and expiry availability.' : 'Batch-wise stock, inward receipts and expiry visibility.'}</p></div>
   <div class="inventory-nav" aria-label="Inventory sections">
     <button class:active={activeInventoryPanel===''} onclick={()=>setInventoryPanel('')}>Stock</button>
-    {#if !isReadOnlyStockViewer}<button class:active={activeInventoryPanel==='warehouses'} onclick={()=>{setInventoryPanel('warehouses');warehouseFilter='store';}}>Warehouses</button>{/if}
+    <button class:active={activeInventoryPanel==='warehouses'} onclick={()=>{setInventoryPanel('warehouses');warehouseFilter='store';}}>Warehouses</button>
     {#if !isReadOnlyStockViewer}
       <button class:active={activeInventoryPanel==='receive'} onclick={openReceive} disabled={!authorized || products.length===0}>＋ Receive</button>
       <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0 || !['super_admin','owner','manager'].includes(currentRole)}>− Issue</button>
@@ -865,7 +865,7 @@
     </div>{/if}
   </section>
 {/if}
-{#if activeInventoryPanel==='warehouses' && authorized && !isReadOnlyStockViewer}
+{#if activeInventoryPanel==='warehouses' && authorized}
 <section class="panel warehouse-stock-panel">
   <div class="panel-title"><div><h2>Warehouse stock</h2><p>Live batch balances by assigned warehouse. This is a read-only view; it does not move or adjust stock.</p></div><button class="secondary-action" onclick={loadData}>Refresh</button></div>
   <div class="warehouse-tabs" role="tablist" aria-label="Warehouse stock">
@@ -876,7 +876,7 @@
   </div>
   <div class="warehouse-kpis">
     <div><span>Available units</span><strong>{warehouseTotals[warehouseFilter].units}</strong></div>
-    <div><span>Stock value at cost</span><strong>₹{warehouseTotals[warehouseFilter].value.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>
+    {#if !isReadOnlyStockViewer}<div><span>Stock value at cost</span><strong>₹{warehouseTotals[warehouseFilter].value.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
     <div><span>Active batch records</span><strong>{warehouseTotals[warehouseFilter].batches}</strong></div>
     <div><span>Expired units</span><strong>{warehouseTotals[warehouseFilter].expiredUnits}</strong></div>
   </div>
@@ -885,14 +885,14 @@
   {#if warehouseBatchRows.length===0}
     <div class="empty-state">No remaining batches are assigned to this warehouse.</div>
   {:else}
-    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th><th>Unit cost</th><th>Stock value</th><th>Status</th><th>Action</th></tr></thead><tbody>
+    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th>{#if !isReadOnlyStockViewer}<th>Unit cost</th><th>Stock value</th>{/if}<th>Status</th>{#if canReconcileRto}<th>Action</th>{/if}</tr></thead><tbody>
       {#each warehouseBatchRows as b (b.id)}
-        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td><td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td><td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td><td><button class="secondary-action" onclick={()=>openWarehouseTransfer(b)} disabled={batchStatus(b)==='expired'||b.remainingQty<=0}>Transfer</button></td></tr>
+        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td>{#if !isReadOnlyStockViewer}<td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td>{/if}<td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td>{#if canReconcileRto}<td><button class="secondary-action" onclick={()=>openWarehouseTransfer(b)} disabled={batchStatus(b)==='expired'||b.remainingQty<=0}>Transfer</button></td>{/if}</tr>
       {/each}
     </tbody></table></div>
   {/if}
-  <div class="table-footer">Showing {warehouseBatchRows.length} batches · Batch ledger source: Firestore inventoryBatches.</div>
-  {#if showStockTransfer}
+  <div class="table-footer">Showing {warehouseBatchRows.length} batches · {isReadOnlyStockViewer ? 'Stock availability projection' : 'Batch ledger source: Firestore inventoryBatches'}.</div>
+  {#if showStockTransfer && canReconcileRto}
     <div class="warehouse-transfer-form">
       <div class="intelligence-section-head"><div><h3>Transfer stock between warehouses</h3><p>Stock moves as a linked batch split. Original batch, expiry, supplier and unit cost are preserved.</p></div><button class="text-button" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving||!!pendingWarehouseTransfer}>Close</button></div>
       <div class="inventory-form-grid">
