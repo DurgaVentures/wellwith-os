@@ -100,3 +100,5 @@ export { saveCrmLeadMetadata, reassignSingleCrmLead, assignUnassignedCrmLead, is
 export { correctInvoice, returnCorrectedInvoice } from './sales/correctInvoice.js';
 export { manageInvoicePeriod } from './sales/manageInvoicePeriod.js';
 export { cancelUnpaidInvoice } from './sales/cancelUnpaidInvoice.js';
+
+export {advanceExistingInvoiceSequence} from './pos/advanceExistingInvoiceSequence.js';
