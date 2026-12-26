@@ -17,13 +17,25 @@
     id: string; productId: string; productName: string; sku: string; batchNo: string;
     mfgDate: string; expiryDate: string; receivedDate: string; supplier: string;
     referenceNo: string; quantityReceived: number; remainingQty: number; unitCost: number;
-    status: string; warehouseId?:string; warehouseType?:string; warehouseName?:string;
+    status: string; warehouseId?:string; warehouseType?:string; warehouseName?:string; exhibitionId?:string; openingStockClosed?:boolean;
     purchaseInvoiceId?:string; purchaseNo?:string; supplierInvoiceNo?:string; goodsReceiptId?:string; receiptNo?:string;
   };
 
   let products = $state<Product[]>([]);
   let suppliers = $state<SupplierOption[]>([]);
   let batches = $state<Batch[]>([]);
+  let warehouseMaster=$state<Record<string,any>>({});
+  function manualIssueWarehouse(channel:string):string|null{
+    const gate=warehouseMaster.channelIsolation;
+    if(gate===undefined)return null;
+    if(!gate||typeof gate!=='object'||Array.isArray(gate)||gate.version!==1||gate.status!=='active')throw new Error('Warehouse isolation configuration requires review.');
+    const target=channel==='b2b'?gate.b2bWarehouse:channel;
+    if(!['store','online','exhibition'].includes(target))throw new Error('Warehouse policy is not yet configured for this issue.');
+    const loc=warehouseMaster.locations?.[target];if(loc?.id!==target||loc?.type!==target||loc?.status!=='active')throw new Error('Required warehouse is inactive or needs review.');
+    return target;
+  }
+  const legacyReceiveBlocked=()=>warehouseMaster.channelIsolation!==undefined;
+  const legacyReceiveMessage='Warehouse isolation is active. Use Purchases for new supplier bills, or ask Inventory management for approved stock adjustments; legacy unassigned Receive is disabled.';
   let movements = $state<Movement[]>([]);
   let intelligenceSales = $state<IntelligenceSale[]>([]);
   let intelligencePurchases = $state<IntelligencePurchase[]>([]);
@@ -34,7 +46,7 @@
   type IntelligenceSale = { id:string; invoiceNo:string; saleDate:string; status:string; items:IntelligenceSaleItem[] };
   type IntelligencePurchaseItem = { productId?:string; unitCost?:number; quantity?:number };
   type IntelligencePurchase = { id:string; invoiceDate:string; supplierId:string; supplierName:string; status:string; items:IntelligencePurchaseItem[] };
-  type PosStockProjection = { id:string; productId:string; batchNo:string; remainingQty:number; status:string };
+  type PosStockProjection = { id:string; productId:string; batchNo:string; remainingQty:number; status:string; warehouseId?:string; warehouseType?:string; expiryDate?:string; exhibitionId?:string; openingStockClosed?:boolean };
   let posStockProjection = $state<PosStockProjection[]>([]);
   type RtoOrder = { id:string; saleId:string; invoiceNo:string; recipientName:string; rtoReason:string; rtoStatus:string; rtoReceivedCondition:string; rtoStockDisposition:string };
   type RtoAllocation = { movement:Movement; batch:Batch|null; remaining:number };
@@ -328,6 +340,7 @@
       }
       currentRole = String(profile.data().role ?? '');
       authorized = true;
+      warehouseMaster=(await getDoc(doc(db!,'businessSettings','warehouseLocations'))).data()??{};
       if (!isReadOnlyStockViewer) restorePendingCount(auth.currentUser.uid);
       if(canReconcileRto)restoreWarehouseTransfer(auth.currentUser.uid);else{pendingWarehouseTransfer=null;transferRecoveryBlocked=false;showStockTransfer=false;}
       if(['super_admin','owner','manager'].includes(currentRole))restoreManualIssue(auth.currentUser.uid);else{pendingManualIssue=null;issueRecoveryBlocked=false;}
@@ -357,7 +370,7 @@
             sku: String(v.sku ?? ''), batchNo: String(v.batchNo ?? ''), mfgDate: '',
             expiryDate: String(v.expiryDate ?? ''), receivedDate: String(v.receivedDate ?? ''),
             supplier: '', referenceNo: '', quantityReceived: 0, remainingQty: Number(v.remainingQty ?? 0),
-            unitCost: 0, status: String(v.status ?? 'active'), warehouseId:String(v.warehouseId??''), warehouseType:String(v.warehouseType??''), warehouseName:String(v.warehouseName??'')
+            unitCost: 0, status: String(v.status ?? 'active'), warehouseId:String(v.warehouseId??''), warehouseType:String(v.warehouseType??''), warehouseName:String(v.warehouseName??''),exhibitionId:String(v.exhibitionId??''),openingStockClosed:'openingStockClosedId' in v
           };
         }).sort((a,b) => (a.expiryDate || '9999').localeCompare(b.expiryDate || '9999'));
         suppliers = [];
@@ -382,13 +395,13 @@
             status: String(v.status ?? 'active'), warehouseId:String(v.warehouseId??''), warehouseType:String(v.warehouseType??''),
             warehouseName:String(v.warehouseName??''), purchaseInvoiceId:String(v.purchaseInvoiceId??''),
             purchaseNo:String(v.purchaseNo??''), supplierInvoiceNo:String(v.supplierInvoiceNo??''),
-            goodsReceiptId:String(v.goodsReceiptId??''), receiptNo:String(v.receiptNo??'')
+            goodsReceiptId:String(v.goodsReceiptId??''), receiptNo:String(v.receiptNo??''),exhibitionId:String(v.exhibitionId??''),openingStockClosed:'openingStockClosedId' in v
           };
         }).sort((a,b) => (a.expiryDate || '9999').localeCompare(b.expiryDate || '9999'));
         // Reconciliation is deliberately read-only. Missing or orphaned POS
         // projections must be reviewed against source records before repair.
         const posStockSnap = await getDocs(collection(db!, 'posStockBatches'));
-        posStockProjection = posStockSnap.docs.map(d => { const v=d.data(); return {id:d.id,productId:String(v.productId??''),batchNo:String(v.batchNo??''),remainingQty:Number(v.remainingQty??0),status:String(v.status??'')}; });
+        posStockProjection = posStockSnap.docs.map(d => { const v=d.data(); return {id:d.id,productId:String(v.productId??''),batchNo:String(v.batchNo??''),remainingQty:Number(v.remainingQty??0),status:String(v.status??''),warehouseId:String(v.warehouseId??''),warehouseType:String(v.warehouseType??''),expiryDate:String(v.expiryDate??''),exhibitionId:String(v.exhibitionId??''),openingStockClosed:'openingStockClosedId' in v}; });
         movements = movementSnap.docs.map(d => { const v = d.data(); return { id: d.id, type: String(v.type ?? ''), batchId:String(v.batchId ?? ''), productId:String(v.productId ?? ''), productName: String(v.productName ?? ''), sku: String(v.sku ?? ''), batchNo: String(v.batchNo ?? ''), quantity: Number(v.quantity ?? 0), movementDate: String(v.movementDate ?? ''), referenceNo: String(v.referenceNo ?? ''), sourceType:String(v.sourceType??''), sourceId:String(v.sourceId??''), sourceDocumentNo:String(v.sourceDocumentNo??''), note: String(v.note ?? '') , createdBy: String(v.createdBy ?? '') }; }).sort((a,b) => b.movementDate.localeCompare(a.movementDate));
       }
       if (['super_admin','owner','manager','inventory_manager'].includes(String(profile.data().role))) {
@@ -547,6 +560,7 @@
         const [dispatchSnap,sourceSnap,batchSnap,posSnap,progressSnap]=await Promise.all([tx.get(dispatchRef),tx.get(sourceRef),tx.get(batchRef),tx.get(posRef),tx.get(progressRef)]);
         if(!dispatchSnap.exists()||!sourceSnap.exists()||!batchSnap.exists()||!posSnap.exists())throw new Error('The RTO order, original sale movement or stock batch is missing. Refresh and retry.');
         const dispatch=dispatchSnap.data(), source=sourceSnap.data(), batch=batchSnap.data();
+        if(rtoDraft.disposition==='saleable'&&('openingStockClosedId' in batch||'openingStockClosedId' in posSnap.data()))throw new Error('Original stock was closed during opening-stock cutover. Use quarantine or ask Inventory to review a new receiving batch. Nothing was posted.');
         if(String(dispatch.status??'')!=='returned'||!['received','inspected','closed'].includes(String(dispatch.rtoStatus??'')))throw new Error('RTO must be marked Returned and Received at store or later before inventory reconciliation.');
         if(String(dispatch.rtoReceivedCondition??'')!==rto.rtoReceivedCondition)throw new Error('RTO inspection details changed. Refresh the RTO record.');
         if(String(source.type??'')!=='sales_out'||String(source.referenceNo??'')!==rto.invoiceNo||String(source.batchId??'')!==allocationBatch.id)throw new Error('Original stock-out allocation could not be verified.');
@@ -606,6 +620,7 @@
   function toggleInventoryPanel(panel: string) { setInventoryPanel(activeInventoryPanel === panel ? '' : panel); }
 
   function openReceive() {
+    if(legacyReceiveBlocked()){error=legacyReceiveMessage;return;}
     setInventoryPanel('receive');
     error = ''; notice = '';
     const p = products.find(p => p.id === form.productId) ?? products[0];
@@ -619,6 +634,7 @@
 
   async function receiveStock() {
     error = ''; notice = '';
+    if(legacyReceiveBlocked()){error=legacyReceiveMessage;return;}
     if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS profile with access to this module is required.'; return; }
     const p = products.find(p => p.id === form.productId);
     if (!p) { error = 'Select a product.'; return; }
@@ -634,6 +650,8 @@
     }
     saving = true;
     try {
+      warehouseMaster=(await getDoc(doc(db!,'businessSettings','warehouseLocations'))).data()??{};
+      if(legacyReceiveBlocked())throw new Error(legacyReceiveMessage);
       const batchRef = doc(collection(db!, 'inventoryBatches'));
       const movementRef = doc(collection(db!, 'inventoryMovements'));
       const writes = writeBatch(db);
@@ -689,7 +707,13 @@
       if(!product){error='Select a product.';return;}
       if(!Number.isSafeInteger(qty)||qty<=0){error='Quantity must be a whole number greater than zero.';return;}
       if(!issueForm.movementDate){error='Movement date is required.';return;}
-      const available=batches.filter(b=>b.productId===product.id&&b.remainingQty>0&&b.status==='active'&&(!b.expiryDate||b.expiryDate>=issueForm.movementDate)).reduce((sum,b)=>sum+b.remainingQty,0);
+      let target:string|null;try{target=manualIssueWarehouse(issueForm.channel);}catch(e){error=e instanceof Error?e.message:'Warehouse policy requires review.';return;}
+      const available=batches.filter(b=>{
+        if(b.productId!==product.id||b.remainingQty<=0||b.status!=='active'||b.expiryDate&&b.expiryDate<issueForm.movementDate)return false;
+        if(!target)return true;
+        const p=posStockProjection.find(x=>x.id===b.id);
+        return b.warehouseId===target&&b.warehouseType===target&&!b.exhibitionId&&!b.openingStockClosed&&p?.warehouseId===target&&p.warehouseType===target&&p.productId===b.productId&&p.status==='active'&&p.expiryDate===b.expiryDate&&p.remainingQty===b.remainingQty&&!p.exhibitionId&&!p.openingStockClosed;
+      }).reduce((sum,b)=>sum+b.remainingQty,0);
       if(available<qty){error=`Insufficient saleable stock. Available: ${available} ${product.unit}. Expired batches are excluded.`;return;}
       pending={uid,payload:{requestId:crypto.randomUUID(),productId:product.id,quantity:qty,movementDate:issueForm.movementDate,channel:issueForm.channel,referenceNo:issueForm.referenceNo.trim(),note:issueForm.note.trim()}};
       try{sessionStorage.setItem(issueKey(uid),JSON.stringify(pending));pendingManualIssue=pending;}

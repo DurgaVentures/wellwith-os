@@ -46,6 +46,7 @@ export const approveInventoryCount=onCall(
     if(b.productId!==line.productId||p.productId!==line.productId||String(b.batchNo??'')!==String(line.batchNo??'')||String(p.batchNo??'')!==String(line.batchNo??''))deny('Batch/product identity mismatch. No stock was changed.');
     if(String(b.warehouseId??'')!==String(p.warehouseId??'')||String(b.warehouseType??'')!==String(p.warehouseType??'')||String(b.expiryDate??'')!==String(p.expiryDate??'')||String(b.status??'')!==String(p.status??''))deny('Inventory and POS batch status, expiry or warehouse assignment differs. No stock was changed.');
     if(line.variance!==0&&!['active','depleted'].includes(String(b.status??'')))deny('Non-saleable batch requires a separate reviewed correction.');
+    if(line.variance>0&&(Object.hasOwn(b,'openingStockClosedId')||Object.hasOwn(p,'openingStockClosedId')))deny('Original stock was closed during opening-stock cutover. Count current stock batches instead; nothing posted.');
     if(b.remainingQty!==line.expectedQty||p.remainingQty!==line.expectedQty)deny('Physical count is stale or inventory and POS differ. Refresh and recount before approval.');
     if(line.variance!==0&&movement.exists)deny('A movement already exists for this count and batch. Review before retrying.');
    }

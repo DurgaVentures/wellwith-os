@@ -173,6 +173,7 @@
         if(alreadyReturned+qty>originalQty)throw new Error(`Only ${Math.max(0,originalQty-alreadyReturned)} units remain returnable from this batch allocation.`);
         if(String(b.productId??'')!==String(source.productId??''))throw new Error('Selected inventory batch does not match the original sale item.');
         const nowQty=Number(b.remainingQty??0);
+        if(disposition==='restock'){const mirror=(await tx.get(doc(db!,'posStockBatches',batchRef.id))).data();if(!mirror||'openingStockClosedId' in b||'openingStockClosedId' in mirror)throw new Error('Original stock was closed during opening-stock cutover. Choose quarantine or ask Inventory to review a new receiving batch. Nothing has been posted.');}
         if(disposition==='restock'&&b.expiryDate&&String(b.expiryDate)<today)throw new Error('This batch is now expired. It cannot be restocked for sale.');
         const productId=String(source.productId??'');
         const originalProductValue=Math.round(sale.items
