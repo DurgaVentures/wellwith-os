@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {tick,untrack} from 'svelte';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
  type Warehouse='store'|'exhibition'|'online';
@@ -33,13 +34,19 @@
  const duplicate=(row:Input)=>!!row.productId&&!!row.batchNo.trim()&&entries.filter(r=>r.warehouse===row.warehouse&&r.productId===row.productId&&r.batchNo.trim().toLowerCase()===row.batchNo.trim().toLowerCase()).length>1;
  const fieldsComplete=(r:Input)=>products.some(p=>p.id===r.productId)&&quantityOk(r.quantity)&&costOk(r.unitCost)&&!!r.batchNo.trim()&&monthOk(r.mfgMonth)&&monthOk(r.expiryMonth)&&r.mfgMonth<=r.expiryMonth;
  const complete=(r:Input)=>fieldsComplete(r)&&!duplicate(r);
+ const emptyRow=(r:Input)=>![r.productId,r.quantity,r.unitCost,r.batchNo,r.mfgMonth,r.expiryMonth].some(v=>v.trim());
+ const activeEntry=$derived(visibleEntries.find(x=>x.index===activeIndex));
  const completed=$derived(visibleEntries.filter(x=>complete(x.row)).length);
  const suggested=(id:string)=>products.find(p=>p.id===id)?.purchaseCost;
  const blocked=$derived(recoveryBlocked||!!pending||saving||done);
  function changed(){previewed=null;serverTotals=null;notice='';reviewed=false;legacyReviewed=false;reviewedWarehouses={...reviewedWarehouses,[warehouse]:false};}
- function add(){if(blocked)return;activeIndex=entries.length;entries=[...entries,{warehouse,productId:'',quantity:'',unitCost:'',batchNo:'',mfgMonth:'',expiryMonth:''}];changed();}
- function selectWarehouse(w:Warehouse){warehouse=w;activeIndex=-1;}
- function remove(index:number){if(blocked)return;const row=entries[index];if(row&&[row.productId,row.quantity,row.unitCost,row.batchNo,row.mfgMonth,row.expiryMonth].some(Boolean)&&!confirm('Remove this draft batch?'))return;entries=entries.filter((_,i)=>i!==index);activeIndex=-1;changed();}
+ let productSelect:HTMLSelectElement|undefined=$state();
+ async function focusProduct(){await tick();productSelect?.focus({preventScroll:true});productSelect?.scrollIntoView({block:'nearest'});}
+ function edit(index:number){if(blocked)return;activeIndex=index;void focusProduct();}
+ function add(){if(blocked)return;const empty=visibleEntries.find(x=>emptyRow(x.row));if(empty){edit(empty.index);return;}activeIndex=entries.length;entries=[...entries,{warehouse,productId:'',quantity:'',unitCost:'',batchNo:'',mfgMonth:'',expiryMonth:''}];changed();void focusProduct();}
+ function saveBatch(next=false){if(blocked||!activeEntry||!complete(activeEntry.row))return;activeIndex=-1;if(next)add();}
+ function selectWarehouse(w:Warehouse){warehouse=w;activeIndex=entries.findIndex(r=>r.warehouse===w&&!complete(r));}
+ function remove(index:number){if(blocked)return;const row=entries[index];if(row&&!emptyRow(row)&&!confirm('Remove this draft batch?'))return;entries=entries.filter((_,i)=>i!==index);activeIndex=activeIndex===index?-1:activeIndex>index?activeIndex-1:activeIndex;changed();}
  function useSuggested(row:Input){const n=suggested(row.productId);if(!row.unitCost.trim()&&typeof n==='number'&&Number.isFinite(n)&&n>=0){row.unitCost=String(Math.round(n*100)/100);changed();}}
  function restore(){
    const uid=auth?.currentUser?.uid;if(!uid)return;
@@ -48,6 +55,7 @@
     if(saved){const d=JSON.parse(saved);if(d.uid!==uid||!Array.isArray(d.entries)||!d.entries.every((r:any)=>['store','exhibition','online'].includes(r.warehouse)&&['productId','quantity','unitCost','batchNo','mfgMonth','expiryMonth'].every(k=>typeof r[k]==='string')))throw Error('Invalid draft');entries=d.entries;if(typeof d.note==='string')note=d.note;}
     const confirmed=sessionStorage.getItem(confirmedKey(uid));if(confirmed){const r=JSON.parse(confirmed);if(r.uid===uid&&r.recorded===true&&typeof r.openingId==='string'){done=true;notice='Opening stock recorded: '+displayQty(r.after)+' units · ₹'+money(r.valuePaise/100);restored=true;return;}}
     const raw=sessionStorage.getItem(key(uid));if(raw){const p=JSON.parse(raw);if(p.uid!==uid||p.payload?.action!=='post'||typeof p.payload.requestId!=='string'||!Array.isArray(p.payload.existing)||!Array.isArray(p.payload.newBatches))throw Error('Invalid pending request');pending=p;note=p.payload.note;entries=p.payload.newBatches.map((x:any)=>({warehouse:x.warehouse,productId:x.productId,batchNo:x.batchNo,mfgMonth:x.mfgDate.slice(0,7),expiryMonth:x.expiryDate.slice(0,7),quantity:String(x.quantity),unitCost:String(x.unitCost)}));error='Previous opening result unconfirmed. Retry the exact saved request.';}
+    untrack(()=>{if(!pending)activeIndex=entries.findIndex(r=>r.warehouse===warehouse&&!complete(r));});
     restored=true;
    }catch{recoveryBlocked=true;error='Could not read the saved draft. Existing browser data is retained; do not clear it.';}
  }
@@ -101,26 +109,37 @@
  <div><span>Counted</span><strong>{displayQty(totals[warehouse].quantity)}</strong><small>units</small></div>
  <div><span>Value</span><strong>₹{money(totals[warehouse].value)}</strong></div>
  </div>
- <div class="entry-head"><div><h3>{labels[warehouse]} batches</h3><small>{completed} of {visibleEntries.length} ready</small></div><button class="add-button" disabled={blocked} onclick={add}>+ Add batch</button></div>
- {#if !visibleEntries.length}<div class="empty-batches"><span>No batches entered</span><small>Add a product and its physically counted batch.</small></div>{/if}
- {#each visibleEntries as {row,index},i}
- {#if fieldsComplete(row)&&activeIndex!==index}
-  <article class="batch-card"><div class="batch-summary"><strong>{products.find(p=>p.id===row.productId)?.name??row.productId}</strong><small>Batch {row.batchNo} · Exp {row.expiryMonth}</small><span>{displayQty(Number(row.quantity))} units × ₹{money(Number(row.unitCost))}</span><strong class="batch-value">₹{money(Number(row.quantity)*Number(row.unitCost))}</strong>{#if duplicate(row)}<small class="error">Duplicate batch</small>{/if}</div><div class="batch-actions"><button disabled={blocked} onclick={()=>activeIndex=index}>Edit batch</button><button class="remove" disabled={blocked} onclick={()=>remove(index)}>Delete</button></div></article>
- {:else}
+ <div class="entry-head"><div><h3>{labels[warehouse]} batches</h3><small>{completed} of {visibleEntries.length} ready · draft only</small></div><button class="add-button" disabled={blocked} onclick={add}>+ Add batch</button></div>
+ {#if activeEntry&&!blocked}
+  {@const {row,index}=activeEntry}
   <article class="entry">
-   <div class="entry-title"><strong>Batch {i+1}</strong><button class="remove" disabled={blocked} onclick={()=>remove(index)}>Remove</button></div>
-   <label class="wide">Product<select aria-label="Product" bind:value={row.productId} disabled={blocked} onchange={changed}><option value="">Select product</option>{#each products as p (p.id)}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
-   <label>Actual quantity<input aria-label={'Actual quantity '+(i+1)} type="text" inputmode="decimal" bind:value={row.quantity} disabled={blocked} oninput={changed}/></label>
+   <div class="entry-title"><strong>Batch {visibleEntries.findIndex(x=>x.index===index)+1}</strong><button class="remove" disabled={blocked} onclick={()=>remove(index)}>Remove</button></div>
+   <label class="wide">Product<select aria-label="Product" bind:this={productSelect} bind:value={row.productId} disabled={blocked} onchange={changed}><option value="">Select product</option>{#each products as p (p.id)}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
+   <label>Actual quantity<input aria-label={'Actual quantity '+(visibleEntries.findIndex(x=>x.index===index)+1)} type="text" inputmode="decimal" bind:value={row.quantity} disabled={blocked} oninput={changed}/></label>
    <label>Purchase cost per unit (₹)<input type="text" inputmode="decimal" bind:value={row.unitCost} disabled={blocked} oninput={changed}/>{#if !row.unitCost.trim()&&typeof suggested(row.productId)==='number'}<button class="suggest-cost" disabled={blocked} onclick={()=>useSuggested(row)}>Use master ₹{money(suggested(row.productId)??0)}</button>{/if}</label>
    <label class="wide">Batch number<input aria-label="Actual batch number" bind:value={row.batchNo} disabled={blocked} oninput={changed}/></label>
-   <label>Manufacturing month &amp; year<input type="month" bind:value={row.mfgMonth} disabled={blocked} onchange={changed}/></label>
-   <label>Expiry month &amp; year<input type="month" bind:value={row.expiryMonth} disabled={blocked} onchange={changed}/></label>
+   <label class="month-field">Manufacturing month &amp; year<input type="month" bind:value={row.mfgMonth} disabled={blocked} onchange={changed}/></label>
+   <label class="month-field">Expiry month &amp; year<input type="month" bind:value={row.expiryMonth} disabled={blocked} onchange={changed}/></label>
    {#if duplicate(row)}<p class="error wide" role="alert">This product and batch already occur in {labels[warehouse]}. Edit the original row or remove the duplicate.</p>{/if}
-   <button class="done-button wide" disabled={blocked||!complete(row)} onclick={()=>activeIndex=-1}>Save batch</button>
+   <div class="editor-actions wide"><button disabled={blocked||!complete(row)} onclick={()=>saveBatch()}>Save batch</button><button class="done-button" disabled={blocked||!complete(row)} onclick={()=>saveBatch(true)}>Save &amp; add next</button></div>
   </article>
  {/if}
+ {#if !visibleEntries.length}<div class="empty-batches"><span>No batches entered</span><small>Add a product and its physically counted batch.</small></div>{/if}
+ {#if visibleEntries.some(x=>x.index!==activeIndex)||blocked}
+ <div class="batch-list" aria-label="Draft batches">
+ {#each visibleEntries as {row,index},i}
+ {#if index!==activeIndex||blocked}
+ <article class="batch-card">
+  <div class="batch-summary"><strong>{products.find(p=>p.id===row.productId)?.name||row.productId||'Batch '+(i+1)}</strong>
+  <small>{row.batchNo?'Batch '+row.batchNo:'No batch number'}{row.expiryMonth?' · Exp '+row.expiryMonth:''}</small>
+  <span>{quantityOk(row.quantity)?displayQty(Number(row.quantity))+' units':'Quantity missing'}{costOk(row.unitCost)?' × ₹'+money(Number(row.unitCost)):''}</span>
+  {#if complete(row)}<strong class="batch-value">₹{money(Number(row.quantity)*Number(row.unitCost))}</strong>{:else}<small class="incomplete">{duplicate(row)?'Duplicate batch':'Incomplete draft'}</small>{/if}
+  </div><div class="batch-actions"><button disabled={blocked} onclick={()=>edit(index)}>Edit batch</button><button class="remove" disabled={blocked} onclick={()=>remove(index)}>Delete</button></div>
+ </article>
+ {/if}
  {/each}
- {#if visibleEntries.length}<button class="add-button add-bottom" disabled={blocked} onclick={add}>+ Add another batch</button>{/if}
+ </div>
+ {/if}
  <label class="confirm"><input type="checkbox" bind:checked={reviewedWarehouses[warehouse]} disabled={blocked} onchange={()=>{previewed=null;reviewed=false;}}/> I counted every physical batch in {labels[warehouse]} and confirm omitted products are zero.</label>
  <details class="old-review"><summary>Existing stock review <span>{existing.length} batches</span></summary>
  {#each existing as b (b.id)}<p>{b.productName} · {b.batchNo||'No batch'} · {displayQty(b.remainingQty)} units · ₹{money(b.unitCost)}</p>{/each}
@@ -160,12 +179,17 @@
  .entry-head h3{font-size:16px}
  .entry-head small{display:block}
  .add-button,.done-button{background:var(--green);color:white;border-color:var(--green);font-weight:650;white-space:nowrap}
- .add-bottom{justify-self:stretch}
+ .batch-list{display:grid;gap:6px;min-width:0}
+ .editor-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:6px}
+ .editor-actions button{white-space:normal;min-width:0;font-size:13px}
+ .incomplete{color:#805418;font-weight:650}
  .empty-batches{padding:18px;text-align:center;border:1px dashed #bacbc0;border-radius:10px;display:grid;gap:4px}
  .entry{border:1px solid var(--line);border-radius:12px;padding:10px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
  .wide,.entry-title{grid-column:1/-1}
  label{display:grid;gap:4px;font-size:12px;font-weight:600;min-width:0}
- label input,select{width:100%;min-width:0;box-sizing:border-box;border:1px solid #b5c9bb;border-radius:9px;min-height:44px;padding:8px;background:transparent;color:inherit;font:inherit;font-size:15px}
+ label input,select{width:100%;min-width:0;box-sizing:border-box;border:1px solid #b5c9bb;border-radius:9px;min-height:44px;padding:8px;background:transparent;color:inherit;font:inherit;font-size:16px;max-width:100%}
+ .month-field input{appearance:none;-webkit-appearance:none;display:block;text-align:left}
+ .month-field input::-webkit-date-and-time-value{text-align:left;min-width:0;max-width:100%}
  .confirm{display:flex;align-items:flex-start;gap:8px;font-weight:500}.confirm input{flex:none;width:20px;min-height:20px;margin:0;}
  .suggest-cost{font-size:11px;min-height:36px;padding:5px}
  .batch-card{border:1px solid var(--line);border-radius:12px;padding:10px}
@@ -184,5 +208,6 @@
  .draft-footer>div{min-width:0;display:grid;gap:3px}
  .draft-footer strong{font-size:13px;color:var(--green)}
  .posting-disabled{font-size:11px;white-space:normal}
+ @media(max-width:640px){.month-field{grid-column:1/-1}.month-field input{width:100%;max-width:100%;min-width:0}.batch-actions{display:flex;align-items:center;gap:4px}.batch-actions button{padding:5px;min-width:44px}.batch-card{padding:8px}}
  @media(max-width:360px){.opening-panel{padding:9px;gap:9px}.entry{grid-template-columns:minmax(0,1fr)}.summary>div{padding:6px}.summary strong{font-size:15px}.draft-footer{display:grid}.warehouse-choice button{padding:5px}.warehouse-choice button strong{font-size:12px}}
 </style>

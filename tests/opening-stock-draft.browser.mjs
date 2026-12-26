@@ -9,7 +9,7 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:51
 }},svelte()]});
 await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
- for(const width of [320,390,1280]){
+ for(const width of [320,390,768,1280]){
  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(20000);
  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
  await p.goto('http://127.0.0.1:5179/');
@@ -55,6 +55,49 @@ try{
  assert.equal(await p.locator('.batch-card').count(),1);
  console.log(width+'px: separate warehouses, persisted draft, separate account, completed batch card, duplicate warning, posting disabled');
  await p.close();
+ }
+ // A previous draft can contain several unfinished forms. Keep every row, but only edit one.
+ for(const width of [320,390,768,1280]){
+  const p=await browser.newPage({viewport:{width,height:844}});
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:5179/');
+  const draft={uid:'fixture',entries:[
+   {warehouse:'store',productId:'p',quantity:'1.25000000',unitCost:'80.250',batchNo:'PARTIAL-1',mfgMonth:'',expiryMonth:''},
+   {warehouse:'store',productId:'p',quantity:'2',unitCost:'',batchNo:'PARTIAL-2',mfgMonth:'',expiryMonth:''},
+   {warehouse:'store',productId:'',quantity:'',unitCost:'',batchNo:'',mfgMonth:'',expiryMonth:''}
+  ],note:'Earlier unfinished draft'};
+  await p.evaluate(d=>sessionStorage.setItem('wellwith:opening-stock-draft:fixture',JSON.stringify(d)),draft);
+  await p.reload();await p.locator('.entry').waitFor();
+  assert.equal(await p.locator('.entry').count(),1);
+  assert.equal(await p.locator('.batch-card').count(),2);
+  assert.deepEqual(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture'))),draft);
+  await p.getByRole('button',{name:'+ Add batch'}).click();await p.getByRole('button',{name:'+ Add batch'}).click();
+  assert.equal(await p.locator('.entry').count(),1);
+  assert.equal(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture')).entries.length),3);
+  await p.getByRole('combobox',{name:'Product',exact:true}).selectOption('p');
+  await p.getByLabel('Actual quantity 3').fill('3');
+  await p.getByLabel('Purchase cost per unit (₹)').fill('90');
+  await p.getByLabel('Actual batch number').fill('NEW');
+  await p.getByLabel('Manufacturing month & year').fill('2025-01');
+  await p.getByLabel('Expiry month & year').fill('2099-12');
+  const editorY=await p.locator('.entry').evaluate(e=>e.getBoundingClientRect().top+scrollY);
+  const mfg=await p.getByLabel('Manufacturing month & year').boundingBox(), expiry=await p.getByLabel('Expiry month & year').boundingBox();
+  if(width<=640)assert.ok(expiry.y>=mfg.y+mfg.height,'native months overlap '+width);
+  await p.getByRole('button',{name:'Save & add next'}).click();
+  assert.equal(await p.locator('.entry').count(),1);
+  assert.equal(await p.locator('.batch-card').count(),3);
+  assert.ok(Math.abs(await p.locator('.entry').evaluate(e=>e.getBoundingClientRect().top+scrollY)-editorY)<2,'editor moved vertically '+width);
+  assert.equal(await p.getByRole('combobox',{name:'Product',exact:true}).inputValue(),'');
+  await p.waitForFunction(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture')).entries.length===4);
+  const saved=await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture')));
+  assert.deepEqual(saved.entries.slice(0,2),draft.entries.slice(0,2));
+  assert.deepEqual(saved.entries[2],{warehouse:'store',productId:'p',quantity:'3',unitCost:'90',batchNo:'NEW',mfgMonth:'2025-01',expiryMonth:'2099-12'});
+  assert.equal(await p.evaluate(()=>window.__openingCalls?.length??0),0);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'editor overflow '+width);
+  await p.reload();await p.locator('.entry').waitFor();assert.equal(await p.locator('.entry').count(),1);
+  assert.deepEqual(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture'))),saved);
+  console.log(width+'px: one stable editor, native month fields, reused blank row, incomplete draft retention, no posting');
+  await p.close();
  }
  const preserved=await browser.newPage({viewport:{width:390,height:844}});
  await preserved.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
