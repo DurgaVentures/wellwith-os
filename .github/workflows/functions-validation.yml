@@ -130,6 +130,9 @@ jobs:
       - name: Test registered warehouse master callable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-warehouse-master-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-warehouse-master-transport node functions/test/warehouseMaster.transport.mjs"
 
+      - name: Test registered opening stock callable in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-opening-stock-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-opening-stock-transport node functions/test/recordOpeningStock.transport.mjs"
+
       - name: Test registered purchase return callable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-purchase-return-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-purchase-return-transport node functions/test/purchaseReturn.transport.mjs"
 
