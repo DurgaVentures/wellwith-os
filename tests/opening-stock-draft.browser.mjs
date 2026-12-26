@@ -121,7 +121,7 @@ try{
   await p.getByRole('button',{name:'Review & check stock'}).click();
   const review=p.getByRole('region',{name:'Opening stock review'});
   assert.equal(await review.locator('.review-total').count(),3);
-  for(const name of ['Store','Exhibition','Online'])assert.ok(await review.getByText(name,{exact:true}).isVisible());
+  for(const name of ['Store','Exhibition','Online'])assert.ok(await review.locator('.review-total').getByText(name,{exact:true}).isVisible());
   assert.ok(await review.getByText('1 omitted products',{exact:true}).isVisible());
   assert.ok(await review.getByText(/any omitted product or empty warehouse is actually zero/).isVisible());
   assert.ok(await review.getByRole('button',{name:'Confirm opening stock'}).isDisabled());
