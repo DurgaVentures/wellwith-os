@@ -82,13 +82,13 @@ try{
  await p.getByRole('alert').waitFor();
  assert.equal(await p.getByRole('button',{name:'Events',exact:true}).count(),0);
  await p.goto('http://127.0.0.1:5183/?settings');
- await p.getByLabel('Settings section').selectOption('exhibition');
+ await p.getByLabel('Settings section',{exact:true}).selectOption('exhibition');
  assert.equal(await p.getByLabel('Exhibition name *').count(),0);
  assert.equal(await p.getByText('Enable this exhibition for POS billing',{exact:true}).count(),0);
  await p.getByRole('button',{name:'Open Exhibition workspace'}).click();
  assert.equal(await p.evaluate(()=>window.__nav),'exhibition');
  await p.goto('http://127.0.0.1:5183/?settings&invalidLegacy');
- await p.getByLabel('Settings section').selectOption('billing');
+ await p.getByLabel('Settings section',{exact:true}).selectOption('billing');
  await p.getByLabel('Invoice footer / thank-you message').fill('Synthetic independent settings save');
  await p.getByRole('button',{name:'Save changes',exact:true}).click();
  await p.waitForFunction(()=>!!window.__settingsSave);
