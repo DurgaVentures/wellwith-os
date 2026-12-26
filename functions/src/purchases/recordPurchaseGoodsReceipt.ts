@@ -3,6 +3,7 @@ import {FieldValue,getFirestore,type Transaction,type DocumentData} from 'fireba
 import {HttpsError,onCall,type CallableRequest} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 const roles=new Set(['super_admin','owner','manager','inventory_manager']);
+export const MAX_PURCHASE_RECEIPT_LINES=60;
 const warehouses:Record<string,string>={store:'Store Warehouse',online:'Online Warehouse',exhibition:'Exhibition Warehouse'};
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 const idOk=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
@@ -22,7 +23,7 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
  const db=getFirestore(),profileRef=db.collection('users').doc(uid);
  if(!allowed((await profileRef.get()).data()))throw new HttpsError('permission-denied','Inventory leadership required.');
  const d=request.data;
- if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='invoiceId,lines,receivedDate,requestId,warehouseId'||!idOk(d.invoiceId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!Object.hasOwn(warehouses,d.warehouseId)||!date(d.receivedDate)||!Array.isArray(d.lines)||d.lines.length<1||d.lines.length>20)throw new HttpsError('invalid-argument','Check invoice, warehouse, receipt date and 1–20 lines.');
+ if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='invoiceId,lines,receivedDate,requestId,warehouseId'||!idOk(d.invoiceId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!Object.hasOwn(warehouses,d.warehouseId)||!date(d.receivedDate)||!Array.isArray(d.lines)||d.lines.length<1||d.lines.length>MAX_PURCHASE_RECEIPT_LINES)throw new HttpsError('invalid-argument','Check invoice, warehouse, receipt date and 1–60 lines.');
  const lines:InputLine[]=d.lines.map((v:any)=>{
   if(!v||typeof v!=='object'||Array.isArray(v)||!['batchNo,expectedProductId,expiryDate,lineIndex,mfgDate,note,quantity','batchNo,damagedQty,expectedProductId,expiryDate,lineIndex,mfgDate,note,quantity'].includes(Object.keys(v).sort().join(','))||!whole(v.lineIndex)||!idOk(v.expectedProductId)||typeof v.batchNo!=='string'||!v.batchNo.trim()||v.batchNo.trim().length>100||!whole(v.quantity)||v.quantity<1||(Object.hasOwn(v,'damagedQty')&&(!whole(v.damagedQty)||v.damagedQty>v.quantity))||typeof v.note!=='string'||v.note.trim().length>1000||(v.mfgDate!==''&&!date(v.mfgDate))||(v.expiryDate!==''&&!date(v.expiryDate))||(v.mfgDate&&v.expiryDate&&v.expiryDate<v.mfgDate))throw new HttpsError('invalid-argument','Check manufacturer batch, dates and whole receipt quantity.');
   return {lineIndex:v.lineIndex,expectedProductId:v.expectedProductId,batchNo:v.batchNo.trim(),mfgDate:v.mfgDate,expiryDate:v.expiryDate,quantity:v.quantity,note:v.note.trim(),...(v.damagedQty?{damagedQty:v.damagedQty}:{})};

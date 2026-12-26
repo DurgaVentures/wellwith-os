@@ -99,5 +99,18 @@ try{const inv=await token('inventory_manager'),acct=await token('accounts'),cash
  const tiny={...inclusive.invoice,requestId:randomUUID(),supplierInvoiceNo:'INCLUSIVE-ROUNDING',items:[{productId:'p1',quantity:1,unitCost:0.03,gstRate:18,rateIncludesGst:true}]};
  const tr=await call('recordManualPurchaseInvoice',tiny,inv);assert.ok(tr.ok);assert.equal((await db.doc('purchaseInvoices/'+tr.body.result.id).get()).get('totalAmount'),0.03);
  console.log('PASS inclusive GST: 112 x Rs400 = Rs44800, tax-exclusive stock cost, damaged units excluded, exact retry; small gross amount exact');
+ const largeItems=Array.from({length:60},()=>({productId:'p1',quantity:2,unitCost:10,gstRate:0}));
+ const largeLines=largeItems.map((_,lineIndex)=>({lineIndex,expectedProductId:'p1',batchNo:'LARGE-'+lineIndex,mfgDate:'',expiryDate:'',quantity:2,note:'',damagedQty:lineIndex===20?1:0}));
+ const large={invoice:{...input,requestId:randomUUID(),supplierInvoiceNo:'LARGE-60',items:largeItems},receipt:{warehouseId:'store',receivedDate:grn.receivedDate,lines:largeLines}};
+ const beforeLarge=(await db.collection('purchaseInvoices').get()).size,receiptCount=(await db.collection('purchaseGoodsReceipts').get()).size,movementCount=(await db.collection('inventoryMovements').get()).size;
+ const excess={invoice:{...large.invoice,items:[...largeItems,largeItems[0]]},receipt:{...large.receipt,lines:[...largeLines,{...largeLines[0],lineIndex:60,batchNo:'LARGE-60'}]}};
+ deny(await call('recordPurchaseInvoiceWithStock',excess,inv),'INVALID_ARGUMENT');assert.equal((await db.collection('purchaseInvoices').get()).size,beforeLarge);
+ const bulk=await call('recordPurchaseInvoiceWithStock',large,inv);assert.ok(bulk.ok,JSON.stringify(bulk.body));const br=bulk.body.result;assert.equal(br.lines.length,60);assert.equal(br.lines[20].saleableQty,1);
+ const bulkBill=(await db.doc('purchaseInvoices/'+br.id).get()).data();assert.equal(bulkBill.items.length,60);assert.equal(bulkBill.totalAmount,1200);assert.equal(bulkBill.netBalanceDue,1200);
+ assert.equal((await db.collection('purchaseInvoices').get()).size,beforeLarge+1);assert.equal((await db.collection('purchaseGoodsReceipts').get()).size,receiptCount+60);assert.equal((await db.collection('inventoryMovements').get()).size,movementCount+60);
+ for(const line of br.lines){const batch=await db.doc('inventoryBatches/'+line.batchId).get(),mirror=await db.doc('posStockBatches/'+line.batchId).get();assert.equal(batch.get('remainingQty'),line.saleableQty);assert.equal(mirror.get('remainingQty'),line.saleableQty);}
+ const replayBulk=await call('recordPurchaseInvoiceWithStock',large,inv);assert.ok(replayBulk.ok);assert.equal(replayBulk.body.result.replayed,true);assert.equal((await db.collection('inventoryMovements').get()).size,movementCount+60);
+ assert.equal((await db.collection('supplierPayments').get()).size,0);
+ console.log('PASS 60-line atomic purchase, including line 21 damage: one invoice, all goods receipts and stock mirrors, retry safe and 61 rejected');
  console.log('PASS registered Purchases: existing roles, canonical payable, exact correction and receipt replay, one stock posting, no payment');
 }finally{await db.terminate();}

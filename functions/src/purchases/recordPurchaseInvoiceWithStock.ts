@@ -3,7 +3,7 @@ import {FieldValue,getFirestore,type DocumentData} from 'firebase-admin/firestor
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 import {prepareManualPurchaseInvoice} from './recordManualPurchaseInvoice.js';
-import {postPurchaseGoodsReceipt} from './recordPurchaseGoodsReceipt.js';
+import {postPurchaseGoodsReceipt,MAX_PURCHASE_RECEIPT_LINES} from './recordPurchaseGoodsReceipt.js';
 const roles=new Set(['super_admin','owner','manager','inventory_manager']);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -14,7 +14,7 @@ export const recordPurchaseInvoiceWithStock=onCall({cors:callableCors,region:'as
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
  const db=getFirestore(),actor=db.collection('users').doc(uid),d=request.data;
  if(!allowed((await actor.get()).data()))throw new HttpsError('permission-denied','Inventory leadership required.');
- if(!object(d)||Object.keys(d).sort().join(',')!=='invoice,receipt'||!object(d.invoice)||!object(d.receipt)||Object.keys(d.receipt).sort().join(',')!=='lines,receivedDate,warehouseId'||typeof d.invoice.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.invoice.requestId)||!Array.isArray(d.invoice.items)||!Array.isArray(d.receipt.lines)||d.invoice.items.length<1||d.invoice.items.length>20||d.receipt.lines.length!==d.invoice.items.length)throw new HttpsError('invalid-argument','Enter a complete purchase bill and batch details for every line (maximum 20).');
+ if(!object(d)||Object.keys(d).sort().join(',')!=='invoice,receipt'||!object(d.invoice)||!object(d.receipt)||Object.keys(d.receipt).sort().join(',')!=='lines,receivedDate,warehouseId'||typeof d.invoice.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.invoice.requestId)||!Array.isArray(d.invoice.items)||!Array.isArray(d.receipt.lines)||d.invoice.items.length<1||d.invoice.items.length>MAX_PURCHASE_RECEIPT_LINES||d.receipt.lines.length!==d.invoice.items.length)throw new HttpsError('invalid-argument','Enter a complete purchase bill and batch details for every line (maximum 60).');
  const indices=new Set<number>();
  const validDate=(v:any)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
  const localDate=new Date(Date.now()+19800000).toISOString().slice(0,10);
