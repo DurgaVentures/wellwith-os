@@ -51,7 +51,7 @@ export const recordOpeningStock=onCall({region:'asia-south1',cors:callableCors,s
   const [a,m,...prior]=await Promise.all([tx.get(actor),tx.get(master),...['all',...Object.keys(warehouses)].map(w=>tx.get(db.doc('openingStockBalances/'+digest([w]))))]);
   if(!eligible(a.data()))throw new HttpsError('permission-denied','Owner or Super Admin only.');
   if(prior.some(x=>x.exists))fail('An opening balance already exists. No setup change made.');
-  const data=m.data();if(!data||data.channelIsolation!==undefined)fail('Warehouse setup changed or is already active. No setup change made.');
+  const data=m.data();if(!data||data.channelIsolation!==undefined)return fail('Warehouse setup changed or is already active. No setup change made.');
   for(const w of Object.keys(warehouses)){const location=data.locations?.[w];if(location?.id!==w||location?.type!==w||location?.status!=='active')fail('Initialize and activate all three standard warehouses first.');}
   if(data.channelIsolationReview!==undefined){
    if(validPreparedReview(data.channelIsolationReview)&&data.channelIsolationReview.reviewedBy===uid)return {prepared:true,replayed:true};
