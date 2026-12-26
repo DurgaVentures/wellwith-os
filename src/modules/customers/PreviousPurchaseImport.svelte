@@ -1,8 +1,8 @@
 <script lang="ts">
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
- type Row={sourceId:string;invoiceNo:string;date:string;mobile:string;name:string;productCode:string;productName:string;quantity:number;paidQuantity:number;paidAmountPaise:number;segment:'retail'|'b2b';kind:'purchase'|'free'|'credit_note'};
- type Preview={ready:boolean;digest:string|null;issues:{sourceId:string;reason:string}[];rows:number;newCustomers:number;alreadyImported:number;matches:{sourceId:string;productName:string;unitPricePaise:number|null}[]};
+ type Row={sourceId:string;invoiceNo:string;date:string;mobile:string;name:string;productCode:string;productName:string;quantity:number;paidQuantity:number;paidAmountPaise:number;segment:'retail'|'b2b';sourceChannel:'store'|'online'|'b2b'|'exhibition';fullyPaid:boolean;kind:'purchase'|'free'|'credit_note'};
+ type Preview={ready:boolean;digest:string|null;issues:{sourceId:string;reason:string}[];rows:number;newCustomers:number;alreadyImported:number;matches:{sourceId:string;productName:string;unitPricePaise:number|null;fullyPaid:boolean;sourceChannel:string}[]};
  let {refresh}:{refresh:()=>Promise<void>}=$props();
  let chunks=$state<Row[][]>([]),previews=$state<Preview[]>([]),busy=$state(false),message=$state(''),error=$state(''),committed=$state(0),fileName=$state('');
  const count=$derived(chunks.reduce((n,r)=>n+r.length,0));
@@ -59,7 +59,7 @@
  {#if previews.length}
  <p>{previews.reduce((n,p)=>n+p.rows,0)} matched · {previews.reduce((n,p)=>n+p.alreadyImported,0)} already imported · {previews.reduce((n,p)=>n+p.newCustomers,0)} new customer matches</p>
  {#each previews.flatMap(p=>p.issues) as issue}<p class="error">{issue.sourceId}: {issue.reason}</p>{/each}
- <details><summary>Matched products and paid unit prices</summary>{#each previews.flatMap(p=>p.matches) as m}<p>{m.sourceId} · {m.productName} · {m.unitPricePaise===null?'No paid price':'₹'+(m.unitPricePaise/100).toFixed(2)}</p>{/each}</details>
+ <details><summary>Matched products and paid unit prices</summary>{#each previews.flatMap(p=>p.matches) as m}<p>{m.sourceId} · {m.productName} · {m.unitPricePaise===null?'No paid price':'₹'+(m.unitPricePaise/100).toFixed(2)} · {m.sourceChannel.toUpperCase()} · {m.fullyPaid?'Fully paid':'Not fully paid'}</p>{/each}</details>
  <button type="button" onclick={commit} disabled={busy||!ready}>Confirm historical import</button>
  {/if}
  {#if message}<p role="status">{message}</p>{/if}{#if error}<p class="error" role="alert">{error}</p>{/if}
