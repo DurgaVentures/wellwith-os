@@ -778,20 +778,20 @@
       customerProfileError = e instanceof Error ? e.message : 'Unable to update the customer profile.';
     } finally { savingCustomerProfile = false; }
   }
-  type DateReview={version:string;saleDate:string;issueDate:string;earliestDate:string;latestDate:string;invoiceNo:string};
-  type DateRequest={action:'dateSave';saleId:string;invoiceNo:string;version:string;saleDate:string;reason:string;actualSaleConfirmed:true};
+  type DateReview={version:string;saleDate:string;issueDate:string;earliestDate:string;latestDate:string;invoiceNo:string;periodAuditId:string};
+  type DateRequest={action:'dateSave';saleId:string;invoiceNo:string;version:string;originalSaleDate:string;saleDate:string;periodAuditId:string;reason:string;actualSaleConfirmed:true;ownerAuthorized:true};
   let showDateCorrection=$state(false), dateCorrectionBusy=$state(false), dateCorrectionError=$state(''), dateCorrectionNotice=$state('');
-  let dateReview=$state<DateReview|null>(null), newSaleDate=$state(''), dateCorrectionReason=$state(''), actualSaleConfirmed=$state(false), pendingDateRequest=$state<DateRequest|null>(null);
-  const canCorrectSaleDate=(sale:Sale)=>['super_admin','owner'].includes(invoiceRegisterRole)&&sale.status==='completed'&&sale.channel==='store'&&['upi','card'].includes(sale.paymentMode.toLowerCase())&&!wasDateDifferent(sale);
+  let dateReview=$state<DateReview|null>(null), newSaleDate=$state(''), dateCorrectionReason=$state(''), actualSaleConfirmed=$state(false), ownerAuthorized=$state(false), pendingDateRequest=$state<DateRequest|null>(null);
+  const canCorrectSaleDate=(sale:Sale)=>invoiceRegisterRole==='owner'&&sale.status==='completed'&&sale.channel==='store'&&['upi','card'].includes(sale.paymentMode.toLowerCase())&&!wasDateDifferent(sale);
   async function openDateCorrection(){
     const sale=selectedSale, uid=auth?.currentUser?.uid;
     if(!sale||!uid||!functions||!canCorrectSaleDate(sale)||dateCorrectionBusy)return;
     showDateCorrection=true;dateCorrectionBusy=true;dateCorrectionError='';dateReview=null;pendingDateRequest=null;
-    newSaleDate=sale.saleDate;dateCorrectionReason='';actualSaleConfirmed=false;
+    newSaleDate=sale.saleDate;dateCorrectionReason='';actualSaleConfirmed=false;ownerAuthorized=false;
     try {
       const response=(await httpsCallable(functions,'correctInvoice')({action:'dateReview',saleId:sale.id,invoiceNo:sale.invoiceNo})).data as DateReview;
       if(auth?.currentUser?.uid!==uid||selectedSale?.id!==sale.id||!showDateCorrection)return;
-      if(response.invoiceNo!==sale.invoiceNo||!response.version||response.saleDate!==sale.saleDate)throw Error('Invoice changed. Refresh the sales register.');
+      if(response.invoiceNo!==sale.invoiceNo||!response.version||!response.periodAuditId||response.saleDate!==sale.saleDate)throw Error('Invoice changed. Refresh the sales register.');
       dateReview=response;newSaleDate=response.saleDate;
     }catch(e){if(auth?.currentUser?.uid===uid&&selectedSale?.id===sale.id)dateCorrectionError=e instanceof Error?e.message:'Could not review actual sale date.';}
     finally{dateCorrectionBusy=false;}
@@ -800,8 +800,8 @@
   async function saveDateCorrection(){
     const sale=selectedSale,uid=auth?.currentUser?.uid;
     if(!sale||!uid||!functions||!dateReview||dateCorrectionBusy)return;
-    if(!pendingDateRequest&&(!actualSaleConfirmed||dateCorrectionReason.trim().length<12||newSaleDate===dateReview.saleDate||newSaleDate<dateReview.earliestDate||newSaleDate>dateReview.latestDate)){dateCorrectionError='Choose a different true sale date and attest the reason (12+ characters).';return;}
-    const payload=pendingDateRequest||{action:'dateSave' as const,saleId:sale.id,invoiceNo:sale.invoiceNo,version:dateReview.version,saleDate:newSaleDate,reason:dateCorrectionReason.trim(),actualSaleConfirmed:true as const};
+    if(!pendingDateRequest&&(!actualSaleConfirmed||!ownerAuthorized||dateCorrectionReason.trim().length<12||newSaleDate===dateReview.saleDate||newSaleDate<dateReview.earliestDate||newSaleDate>dateReview.latestDate)){dateCorrectionError='Choose a different true sale date and attest the reason (12+ characters).';return;}
+    const payload=pendingDateRequest||{action:'dateSave' as const,saleId:sale.id,invoiceNo:sale.invoiceNo,version:dateReview.version,originalSaleDate:dateReview.saleDate,saleDate:newSaleDate,periodAuditId:dateReview.periodAuditId,reason:dateCorrectionReason.trim(),actualSaleConfirmed:true as const,ownerAuthorized:true as const};
     pendingDateRequest=payload;dateCorrectionBusy=true;dateCorrectionError='';
     try{
       const result=(await httpsCallable(functions,'correctInvoice')(payload)).data as {saved:boolean;saleDate:string;invoiceNo:string};
@@ -1089,7 +1089,8 @@
         <label class="delete-reason-label">Correct actual sale date<input aria-label="Correct actual sale date" type="date" bind:value={newSaleDate} min={dateReview.earliestDate} max={dateReview.latestDate} disabled={dateCorrectionBusy||!!pendingDateRequest}/></label>
         <label class="delete-reason-label">Correction reason<textarea rows="3" maxlength="500" bind:value={dateCorrectionReason} disabled={dateCorrectionBusy||!!pendingDateRequest} placeholder="Explain when the sale actually took place and why the original date was wrong."></textarea></label>
         <label><input type="checkbox" bind:checked={actualSaleConfirmed} disabled={dateCorrectionBusy||!!pendingDateRequest}/> I confirm this is the actual date of the sale, not a change to the invoice's issue or payment date.</label>
-        <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeDateCorrection} disabled={dateCorrectionBusy}>Cancel</button><button class="invoice-edit-button" onclick={saveDateCorrection} disabled={dateCorrectionBusy||(!pendingDateRequest&&(!actualSaleConfirmed||newSaleDate===dateReview.saleDate||dateCorrectionReason.trim().length<12))}>{dateCorrectionBusy?'Checking and saving…':pendingDateRequest?'Retry same correction':'Confirm date correction'}</button></div>
+        <label><input type="checkbox" bind:checked={ownerAuthorized} disabled={dateCorrectionBusy||!!pendingDateRequest}/> As Owner, I authorize only this invoice and these dates in the verified open accounting and GST period. No other correction is enabled.</label>
+        <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeDateCorrection} disabled={dateCorrectionBusy}>Cancel</button><button class="invoice-edit-button" onclick={saveDateCorrection} disabled={dateCorrectionBusy||(!pendingDateRequest&&(!actualSaleConfirmed||!ownerAuthorized||newSaleDate===dateReview.saleDate||dateCorrectionReason.trim().length<12))}>{dateCorrectionBusy?'Checking and saving…':pendingDateRequest?'Retry same correction':'Confirm date correction'}</button></div>
       {:else if dateCorrectionBusy}<p role="status">Checking eligibility and accounting period…</p>{/if}
       {#if dateCorrectionError}<div class="sr-message error" role="alert">{dateCorrectionError}</div>{/if}
     </dialog>

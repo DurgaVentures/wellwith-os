@@ -13,7 +13,7 @@ assert.equal(process.env.GCLOUD_PROJECT,'demo-sales-kpi');
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');
 assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');
 const app=initializeApp({projectId:'demo-sales-kpi'}),db=getFirestore(app),auth=getAuth(app);
-for(const role of ['super_admin','cashier']){
+for(const role of ['super_admin','cashier','owner']){
   await auth.createUser({uid:role,email:role+'@example.test',password:'synthetic-password'});
   await db.doc('users/'+role).set({role,status:'active',name:'Synthetic '+role});
 }
@@ -24,7 +24,7 @@ for(let start=0;start<502;start+=250){const batch=db.batch();for(let i=start;i<M
 const day=[['store',100,'Cash',100,0],['exhibition',200,'UPI',200,0],['online',300,'Split',300,0],['exhibition',500,'COD',0,500],['b2b',50,'Bank transfer',50,0]];
 for(const [i,[channel,total,paymentMode,paidAmount,balanceDue]] of day.entries()){await db.doc('sales/today'+i).set({...base,invoiceNo:'CURRENT/'+i,saleDate:w.today,createdAt:new Date(Date.now()-i*1000),channel,total,subtotal:total,paymentMode,paidAmount,balanceDue,paymentStatus:paidAmount===0?'unpaid':'paid',...(paymentMode==='Split'?{paymentBreakdown:[{method:'Cash',amount:100},{method:'Card',amount:200}]}:{})});}
 await db.doc('sales/cancelled').set({...base,invoiceNo:'CANCELLED',saleDate:w.today,createdAt:new Date(),status:'cancelled',total:888});
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5175,strictPort:true},plugins:[{name:'sales-metrics-emulator',enforce:'pre',transform(source,id){if(id.endsWith('/AppShell.svelte'))return source.replace("$state('dashboard')","$state('sales')");if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(Shell,{target:document.getElementById('app')});`;if(id.endsWith('/services/firebase/client.ts'))return `import {initializeApp} from 'firebase/app';import {getAuth,connectAuthEmulator,signInWithEmailAndPassword} from 'firebase/auth';import {getFirestore,connectFirestoreEmulator} from 'firebase/firestore';import {getFunctions,connectFunctionsEmulator} from 'firebase/functions';export const app=initializeApp({projectId:'demo-sales-kpi',apiKey:'demo-key'}),db=getFirestore(app),auth=getAuth(app),functions=getFunctions(app,'asia-south1'),hasConfig=true;connectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});connectFirestoreEmulator(db,'127.0.0.1',8080);connectFunctionsEmulator(functions,'127.0.0.1',5001);await signInWithEmailAndPassword(auth,(location.search.includes('cashier')?'cashier':'super_admin')+'@example.test','synthetic-password');`; }},svelte()]});
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5175,strictPort:true},plugins:[{name:'sales-metrics-emulator',enforce:'pre',transform(source,id){if(id.endsWith('/AppShell.svelte'))return source.replace("$state('dashboard')","$state('sales')");if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(Shell,{target:document.getElementById('app')});`;if(id.endsWith('/services/firebase/client.ts'))return `import {initializeApp} from 'firebase/app';import {getAuth,connectAuthEmulator,signInWithEmailAndPassword} from 'firebase/auth';import {getFirestore,connectFirestoreEmulator} from 'firebase/firestore';import {getFunctions,connectFunctionsEmulator} from 'firebase/functions';export const app=initializeApp({projectId:'demo-sales-kpi',apiKey:'demo-key'}),db=getFirestore(app),auth=getAuth(app),functions=getFunctions(app,'asia-south1'),hasConfig=true;connectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});connectFirestoreEmulator(db,'127.0.0.1',8080);connectFunctionsEmulator(functions,'127.0.0.1',5001);await signInWithEmailAndPassword(auth,(location.search.includes('cashier')?'cashier':location.search.includes('owner')?'owner':'super_admin')+'@example.test','synthetic-password');`; }},svelte()]});
 await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
  const firstDay=w.monthStart===w.today;
@@ -65,25 +65,34 @@ try{
    const issue=Timestamp.now(),priorDay=new Date(Date.parse(w.today)-86400000).toISOString().slice(0,10);
    await db.doc('sales/date-correction-fixture').set({...base,invoiceNo:'DATE/FIXTURE',saleDate:w.today,invoiceIssueDate:w.today,createdAt:issue,invoiceIssuedAt:issue,transactionChannel:'store',paymentMode:'UPI'});
    await db.doc('inventoryMovements/date-fixture').set({productId:'fixture',batchId:'fixture',type:'sales_out',sourceType:'pos_sale',sourceId:'date-correction-fixture',referenceNo:'DATE/FIXTURE',movementDate:w.today,quantity:1,createdAt:issue});
-   await db.doc('invoiceCorrectionRelease/current').set({enabled:true});
-   await db.doc('invoiceCorrectionPeriods/'+w.today.slice(0,7)).set({period:w.today.slice(0,7),status:'open',taxOpen:true,accountingOpen:true});
+   const disabledRelease={enabled:false,booksReady:false,adjustedReturnsReady:false};
+   await db.doc('invoiceCorrectionRelease/current').set(disabledRelease);
+   const period=w.today.slice(0,7),auditId='1'.repeat(64);
+   const gate={period,status:'open',taxOpen:true,accountingOpen:true,auditId,updatedBy:'owner'};
+   await db.doc('invoiceCorrectionPeriods/'+period).set(gate);
+   await db.doc('invoiceCorrectionPeriodHistory/'+auditId).set({actor:'owner',after:gate,reason:'Synthetic open accounting and GST period'});
    const {correctInvoice}=await import('../functions/lib/sales/correctInvoice.js');
    const express=requireFunctions('express');
    const transport=express().use(express.json()).all('/demo-sales-kpi/asia-south1/correctInvoice',correctInvoice).listen(5001,'127.0.0.1');
    try {
      const p=await browser.newPage({viewport:{width:390,height:844}});p.setDefaultTimeout(25000);
      await p.route('**/*',r=>['localhost','127.0.0.1'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
-     await p.goto('http://localhost:5175/?super_admin');
+     await p.goto('http://localhost:5175/?owner');
      await p.getByRole('button',{name:/^DATE\/FIXTURE /}).click();
      await p.getByText('More actions',{exact:true}).click();
      await p.getByRole('button',{name:'Correct actual sale date',exact:true}).click();
      const modal=p.getByRole('dialog',{name:'Correct actual sale date'});
      await modal.getByLabel('Correct actual sale date').fill(priorDay);
      await modal.getByLabel('Correction reason').fill('Synthetic business date correction');
-     await modal.getByRole('checkbox').check();
+     await modal.getByLabel(/I confirm this is the actual date/).check();
+     assert.equal(await modal.getByRole('button',{name:'Confirm date correction'}).isEnabled(),false);
+     await modal.getByLabel(/As Owner, I authorize only/).check();
      await modal.getByRole('button',{name:'Confirm date correction'}).click();
      await p.getByText(/Actual sale date corrected on DATE\/FIXTURE/).waitFor();
-     assert.equal((await db.doc('sales/date-correction-fixture').get()).data().saleDate,priorDay);
+     const corrected=(await db.doc('sales/date-correction-fixture').get()).data();
+     assert.equal(corrected.saleDate,priorDay);
+     assert.deepEqual((await db.doc('invoiceCorrectionRelease/current').get()).data(),disabledRelease);
+     assert.equal((await db.doc('invoiceDateCorrectionApprovals/'+corrected.saleDateCorrectionId).get()).data().consumed,true);
      await p.getByRole('button',{name:/^DATE\/FIXTURE /}).click();
      const detail=p.getByRole('dialog',{name:'Sale details'});
      assert.match(await detail.innerText(),/actual sale/);assert.match(await detail.innerText(),/Recorded \/ issued/);
