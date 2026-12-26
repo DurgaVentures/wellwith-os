@@ -27,10 +27,10 @@ try{
  await p.goto('http://127.0.0.1:5181/');
  await p.getByRole('button',{name:/Manual invoice/}).click();
  const form=p.locator('.manual-invoice-form');
- await form.getByLabel('Supplier *',{exact:true}).selectOption('s');
+ await form.locator('.manual-invoice-grid select').nth(0).selectOption('s');
  await form.getByLabel('Supplier invoice number *').fill('SYN-1');
- await form.getByLabel('Warehouse').selectOption('exhibition');
- await form.getByLabel('Product *').selectOption('p');
+ await form.locator('.manual-invoice-grid select').nth(2).selectOption('exhibition');
+ await form.locator('.manual-line select').first().selectOption('p');
  await form.getByLabel('Qty',{exact:true}).fill('10');
  await form.getByLabel('Rate (₹)').fill('100');
  await form.getByLabel('GST %').fill('10');
