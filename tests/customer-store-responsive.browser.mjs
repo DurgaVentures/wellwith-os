@@ -17,7 +17,7 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:51
  resolveId(id){if(id==='firebase/auth'||id==='firebase/functions')return '\0fixture:'+id;},
  load(id){
   if(id==='\0fixture:firebase/auth')return `export function onAuthStateChanged(auth,cb){queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}export async function signInWithCustomToken(auth){auth.currentUser={uid:'fixture'};}export async function signOut(auth){auth.currentUser=null;}`;
-  if(id==='\0fixture:firebase/functions')return `const fixture=${JSON.stringify(fixture)};export const httpsCallable=(_,name)=>async(args)=>{window.__calls.push({name,args});if(name==='checkCustomerStoreMobile')return {data:{registered:true,pinConfigured:true}};if(name==='customerStoreLogin')return {data:{customToken:'fixture',mustChangePin:false}};if(name==='getCustomerStoreData')return {data:fixture};if(name==='manageCustomerStoreCommunicationPreferences'){const empty={appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false};if(args.action==='save')window.__choice={version:1,revision:(window.__choice?.revision??0)+1,recorded:true,choices:args.choices,whatsappVerification:'separate_verification_required'};return {data:window.__choice??{version:1,revision:0,recorded:false,choices:empty,whatsappVerification:'separate_verification_required'}};}if(name==='getCustomerStoreRecommendation')return {data:{recommendation:null}};if(name==='createCustomerCheckoutOrder')return {data:{internalOrderId:'fixture',razorpayOrderId:'order_fixture',amount:70000,currency:'INR',keyId:'fixture',customerName:'Fixture Shopper',customerMobile:'9999990000'}};return {data:{tickets:[]}};};`;
+  if(id==='\0fixture:firebase/functions')return `const fixture=${JSON.stringify(fixture)};export const httpsCallable=(_,name)=>async(args)=>{window.__calls.push({name,args});if(name==='checkCustomerStoreMobile')return {data:{registered:true,pinConfigured:true}};if(name==='customerStoreLogin')return {data:{customToken:'fixture',mustChangePin:false}};if(name==='getCustomerStoreData')return {data:fixture};if(name==='manageCustomerStoreCommunicationPreferences'){const empty={appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false};if(args.action==='save'){if(window.__preferenceSaveFailure==='before')throw new Error('Fixture connection interrupted');window.__choice={version:1,revision:(window.__choice?.revision??0)+1,recorded:true,choices:args.choices,whatsappVerification:'separate_verification_required'};if(window.__preferenceSaveFailure==='after')throw new Error('Fixture response lost');}return {data:window.__choice??{version:1,revision:0,recorded:false,choices:empty,whatsappVerification:'separate_verification_required'}};}if(name==='getCustomerStoreRecommendation')return {data:{recommendation:null}};if(name==='createCustomerCheckoutOrder')return {data:{internalOrderId:'fixture',razorpayOrderId:'order_fixture',amount:70000,currency:'INR',keyId:'fixture',customerName:'Fixture Shopper',customerMobile:'9999990000'}};return {data:{tickets:[]}};};`;
  },
  transform(_,id){
   if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import App from './app/App.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(App,{target:document.getElementById('app')});`;
@@ -71,6 +71,38 @@ try{
   await page.getByRole('navigation',{name:'Policies'}).getByRole('link',{name:'Shipping & Delivery'}).click();await page.locator('.policy-document h2').waitFor();assert.match(await page.locator('.policy-document h2').innerText(),/Shipping/);await fit('shipping policy');
   await page.goto('http://127.0.0.1:5188/install?store=1&source=exhibition&campaign=fixture');await page.getByRole('link',{name:/Continue to WELLWITH store/}).waitFor();await fit('install');await page.waitForFunction(()=>document.querySelector('a.continue')?.getAttribute('href')?.includes('campaign=fixture'));assert.match(await page.getByRole('link',{name:/Continue to WELLWITH store/}).getAttribute('href'),/source=exhibition.*campaign=fixture/);
   console.log(width+'px: PIN, catalogue search, product, cart, synthetic checkout, all-channel history, profile, support, learn, quick reorder, health discovery, policy and install passed');
+  await page.close();
+ }
+
+ // Mobile touch recovery after a failed save or lost response. Neither exit
+ // assumes that an uncertain server request did or did not commit.
+ for(const failure of ['before','after']){
+  const page=await browser.newPage({viewport:{width:390,height:850},hasTouch:true,isMobile:true});
+  page.setDefaultTimeout(20000);
+  await page.addInitScript(mode=>{window.__calls=[];window.__preferenceSaveFailure=mode;},failure);
+  await page.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
+  await page.goto('http://127.0.0.1:5188/?store=1&signedin=1');
+  const dialog=page.getByRole('dialog',{name:'Choose how we keep in touch'});await dialog.waitFor();
+  if(failure==='after')await dialog.getByRole('checkbox',{name:/Invoices and order updates/}).check();
+  await dialog.getByRole('button',{name:failure==='after'?'Save choices':'No thanks, turn off all',exact:true}).tap();
+  await dialog.getByRole('alert').waitFor();
+  const writes=await page.evaluate(()=>window.__calls.filter(c=>c.name==='manageCustomerStoreCommunicationPreferences'&&c.args.action==='save').length);
+  assert.equal(writes,1);
+  const choiceBefore=await page.evaluate(()=>window.__choice??null);
+  await dialog.getByRole('button',{name:'Continue shopping for now'}).tap();
+  await dialog.waitFor({state:'detached'});
+  assert.equal(await page.evaluate(()=>window.__calls.filter(c=>c.name==='manageCustomerStoreCommunicationPreferences'&&c.args.action==='save').length),writes);
+  assert.deepEqual(await page.evaluate(()=>window.__choice??null),choiceBefore);
+  await page.getByRole('button',{name:'Search for a product'}).click();
+  await page.getByRole('textbox',{name:'Search products'}).fill('pulp sea');
+  await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).click();
+  await page.getByRole('button',{name:'Add to cart'}).click();
+  await page.getByRole('button',{name:/View cart/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();
+  assert.equal(await page.evaluate(()=>window.__calls.some(c=>['createCustomerCheckoutOrder','verifyCustomerCheckoutPayment'].includes(c.name))),false);
+  await page.getByRole('navigation',{name:'Mobile menu'}).getByRole('button',{name:'Account'}).click();
+  const prefs=page.getByRole('region',{name:'Communication preferences'});await prefs.getByRole('checkbox',{name:/Invoices and order updates/}).waitFor();
+  assert.equal(await prefs.getByRole('checkbox',{name:/Invoices and order updates/}).isChecked(),failure==='after');
+  console.log('390px touch: '+failure+' preference save failure; local defer, checkout reachable, server preference unchanged by defer and profile authoritative');
   await page.close();
  }
 }finally{await browser.close();await vite.close();}
