@@ -90,7 +90,7 @@ try{
  await p.goto('http://127.0.0.1:5183/?settings&invalidLegacy');
  await p.getByLabel('Settings section',{exact:true}).selectOption('billing');
  await p.getByLabel('Invoice footer / thank-you message').fill('Synthetic independent settings save');
- await p.getByRole('button',{name:'Save changes',exact:true}).click();
+ await p.locator('.head-actions').getByRole('button',{name:'Save changes',exact:true}).click();
  await p.waitForFunction(()=>!!window.__settingsSave);
  assert.ok(!Object.hasOwn(await p.evaluate(()=>window.__settingsSave.config),'activeExhibition'));
  console.log('390px: cashier price/performance permissions, inventory manager performance only, telecaller denied, Settings handoff and unrelated save omits invalid legacy event');
