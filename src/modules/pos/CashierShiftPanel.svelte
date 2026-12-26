@@ -5,7 +5,7 @@
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import StaffCounterExpenses from '../expenses/StaffCounterExpenses.svelte';
-  import type { CounterClosingSummary } from '../../../functions/src/pos/cashierClosingSummary';
+  import type { CounterClosingSummary } from '../../../functions/src/pos/closingPayments';
   import { canAccessModule } from '../../permissions/rbac';
 
   let { onShiftAccessChange = () => {} }: { onShiftAccessChange?: (ready: boolean, shiftId?: string) => void } = $props();

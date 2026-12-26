@@ -39,3 +39,9 @@ export function directPaidParts(sale:Record<string,any>):{parts:PaidPart[];issue
  const method=canonicalTender(mode);
  return method?{parts:[{method,paise:paid}],issue:null}:{parts:[],issue:'Unknown payment method'};
 }
+
+// Shared DTO, intentionally free of server SDK imports.
+export type CounterTenderTotals={cash:number;upi:number;card:number;bank:number};
+export type CounterClosingSummary={version:1;shiftId:string;date:string;shiftStartedAt:number;openingCashPaise:number;
+ shift:CounterTenderTotals;today:CounterTenderTotals;pettyCashPaise:number;pettyCount:number;todayPettyCashPaise:number;expectedCashPaise:number;
+ otherCashMovements:number;unresolvedPayments:number;businessDayChanged:boolean;reviewDigest:string;asOf:number};

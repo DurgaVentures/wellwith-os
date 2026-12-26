@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {getFirestore,Timestamp,type Firestore,type Transaction,type QueryDocumentSnapshot} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
-import {canonicalTender,directPaidParts,moneyPaise,type PaidPart,type TenderMethod} from './closingPayments.js';
+import {canonicalTender,directPaidParts,moneyPaise,type PaidPart,type TenderMethod,type CounterClosingSummary,type CounterTenderTotals} from './closingPayments.js';
 const config={cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'} as const;
 const roles=new Set(['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller']);
 export const activeStaff=(p:any)=>p?.status==='active'&&roles.has(p.role);
@@ -13,7 +13,7 @@ const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('h
 function dateInIndia(ms:number){return new Date(ms+19800000).toISOString().slice(0,10);}
 export const indiaDayStart=(ms:number)=>Date.parse(dateInIndia(ms)+'T00:00:00+05:30');
 function millis(value:any){return typeof value?.toMillis==='function'?value.toMillis():typeof value==='string'?Date.parse(value):NaN;}
-type Totals={cash:number;upi:number;card:number;bank:number};
+type Totals=CounterTenderTotals;
 const blank=():Totals=>({cash:0,upi:0,card:0,bank:0});
 function add(target:Totals,parts:PaidPart[]){
  for(const part of parts){const key=part.method==='Cash'?'cash':part.method==='UPI'?'upi':part.method==='Card'?'card':'bank';target[key]+=part.paise;}
@@ -25,9 +25,6 @@ function onlyCashJournal(d:any){
 }
 function storeSale(s:any){return String(s?.channel??s?.transactionChannel??'').trim().toLowerCase()==='store';}
 function relevant(d:QueryDocumentSnapshot){return [d.ref.path,d.updateTime.seconds,d.updateTime.nanoseconds];}
-export type CounterClosingSummary={version:1;shiftId:string;date:string;shiftStartedAt:number;openingCashPaise:number;
- shift:Totals;today:Totals;pettyCashPaise:number;pettyCount:number;todayPettyCashPaise:number;expectedCashPaise:number;
- otherCashMovements:number;unresolvedPayments:number;businessDayChanged:boolean;reviewDigest:string;asOf:number};
 // Snapshot of the currently open shared Store counter. All tender figures are in paise.
 // Bank/UPI/Card receipts are not cash revenue or bank settlement; petty is counted once.
 export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shiftId:string,shift:Record<string,any>,now:number):Promise<CounterClosingSummary>{

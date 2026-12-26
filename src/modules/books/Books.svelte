@@ -1,6 +1,6 @@
 <script lang="ts">
   import { directPaidParts } from '../../../functions/src/pos/closingPayments';
-  import type { CounterClosingSummary } from '../../../functions/src/pos/cashierClosingSummary';
+  import type { CounterClosingSummary } from '../../../functions/src/pos/closingPayments';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
