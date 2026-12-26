@@ -104,7 +104,7 @@ export const recordOpeningStock=onCall({region:'asia-south1',cors:callableCors,s
     if(location?.id!==x.warehouse||location?.type!==x.warehouse||location?.status!=='active')fail('Warehouse is not active.');
     if(p?.status!=='active'||typeof p.name!=='string'||typeof p.sku!=='string'||x.expiryDate<date||x.mfgDate>date)fail('Missing stock needs an active product and valid non-expired dates.');
     const same=(b:any)=>b.productId===x.productId&&b.warehouseId===x.warehouse&&typeof b.batchNo==='string'&&normalize(b.batchNo)===normalize(x.batchNo);
-    if(inv.docs.some(s=>s.id===ids[i]||(same(s.data())&&s.get('openingStockClosedId')!==openingKey))||pos.docs.some(s=>s.id===ids[i]||(same(s.data())&&s.get('openingStockClosedId')!==openingKey)))fail('Batch already recorded or received: '+p.name+' / '+x.batchNo+'. Do not add it twice.');
+    if(inv.docs.some(s=>s.id===ids[i]||(same(s.data())&&s.get('openingStockClosedId')!==openingKey))||pos.docs.some(s=>s.id===ids[i]||(same(s.data())&&s.get('openingStockClosedId')!==openingKey)))fail('Batch already recorded or received: '+p!.name+' / '+x.batchNo+'. Do not add it twice.');
     for(const s of inv.docs.filter(s=>same(s.data()))){const mirror=mirrorMap.get(s.id);if(s.get('remainingQty')!==0||mirror?.remainingQty!==0||mirror?.openingStockClosedId!==openingKey)fail('Historical batch or mirror requires review.');}
     for(const s of pos.docs.filter(s=>same(s.data())))if(!inv.docs.some(b=>b.id===s.id))fail('Orphan stock mirror requires review.');
     totals[x.warehouse].quantityUnits+=Math.round(x.quantity*scale);totals[x.warehouse].valuePaise+=Math.round(x.quantity*Math.round(x.unitCost*100));
