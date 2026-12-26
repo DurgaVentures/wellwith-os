@@ -74,7 +74,10 @@
    <p class="lead">Choose only what you want. WhatsApp delivery requires separate verification; app alerts require device permission.</p>
    {@render fields()}
    {#if error}<p class="communication-error" role="alert">{error} <button type="button" class="text" onclick={()=>void load()} disabled={busy}>Reload choices</button></p>{/if}
-   <div class="communication-actions"><button type="button" class="primary" disabled={busy} onclick={()=>void save()}>{busy?'Saving…':'Save choices'}</button><button type="button" class="secondary" disabled={busy} onclick={()=>void save(true)}>No thanks, turn off all</button></div>
+   <div class="communication-actions"><button type="button" class="primary" disabled={busy} onclick={()=>void save()}>{busy?'Saving…':'Save choices'}</button><button type="button" class="secondary" disabled={busy} onclick={()=>void save(true)}>No thanks, turn off all</button>
+    {#if error}<button type="button" class="secondary" disabled={busy} onclick={later}>Continue shopping for now</button>{/if}
+   </div>
+   {#if error}<p class="choice-note">If a save was not confirmed, you can review your current choices in Account. Continuing does not submit another request.</p>{/if}
   </div>
  </dialog>
 {:else if profile}
