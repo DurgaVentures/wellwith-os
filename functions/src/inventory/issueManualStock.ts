@@ -1,3 +1,4 @@
+import {channelWarehouse,canonicalWarehousePair} from './channelWarehouse.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
@@ -24,9 +25,12 @@ export const issueManualStock=onCall({cors:callableCors,region:'asia-south1',ser
   if(prior.exists){const p=prior.data()!;if(p.uid!==uid||p.fingerprint!==fingerprint)throw new HttpsError('already-exists','This issue request was used for different details.');return {issued:true,replayed:true,quantity:p.quantity,productName:p.productName,requestId:d.requestId};}
   const item=product.data();
   if(!item||item.status!=='active'||typeof item.name!=='string'||!item.name.trim())throw new HttpsError('failed-precondition','Product is no longer active.');
+  const master=(await tx.get(db.doc('businessSettings/warehouseLocations'))).data();
+  const requiredWarehouse=channelWarehouse(master,d.channel);
   const query=await tx.get(batches.where('productId','==',d.productId).where('status','==','active').limit(201));
   if(query.size>200)throw new HttpsError('resource-exhausted','Too many active batches for one manual issue. Review Inventory.');
   const candidates=query.docs.map(doc=>({doc,record:doc.data()})).filter(x=>{
+   if(requiredWarehouse&&(x.record.warehouseId!==requiredWarehouse||x.record.warehouseType!==requiredWarehouse||x.record.exhibitionId||Object.hasOwn(x.record,'openingStockClosedId')))return false;
    const q=scaled(x.record.remainingQty);
    if(q===null)throw new HttpsError('failed-precondition','Invalid stock precision in batch '+x.doc.id);
    if(q===0)return false;
@@ -44,6 +48,7 @@ export const issueManualStock=onCall({cors:callableCors,region:'asia-south1',ser
   const projections=await Promise.all(allocations.map(a=>tx.get(db.collection('posStockBatches').doc(a.doc.id))));
   for(let i=0;i<allocations.length;i++){
    const a=allocations[i],p=projections[i].data(),r=a.record;
+   if(requiredWarehouse&&!canonicalWarehousePair(r,p,requiredWarehouse))throw new HttpsError('failed-precondition','The selected warehouse stock mirror requires review. Nothing was issued.');
    if(!p||p.productId!==d.productId||scaled(p.remainingQty)!==scaled(r.remainingQty)||p.status!==r.status||String(p.batchNo??'')!==String(r.batchNo??'')||String(p.expiryDate??'')!==String(r.expiryDate??'')||String(p.warehouseType??p.warehouseId??'')!==String(r.warehouseType??r.warehouseId??''))throw new HttpsError('failed-precondition','Inventory and POS projection do not match for batch '+a.doc.id+'.');
   }
   const stamp=FieldValue.serverTimestamp(),movementIds:string[]=[];

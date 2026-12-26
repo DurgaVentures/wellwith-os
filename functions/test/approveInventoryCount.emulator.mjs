@@ -67,3 +67,13 @@ test('production deploy target contains callable',()=>{
  const workflow=fs.readFileSync(new URL('../../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
  assert.match(workflow,/firebase deploy --only[^\n]*functions:approveInventoryCount(?:,|\s)/);
 });
+
+test('opening-stock closed batch blocks count surplus atomically, including one-sided marker',async()=>{
+ const f=await fixture('opening');for(const col of ['inventoryBatches','posStockBatches']){
+  await db.doc(col+'/'+f.b).update({openingStockClosedId:'opening-test'});
+  await assert.rejects(run(f.id),/opening-stock cutover/);
+  assert.equal(await quantity('inventoryBatches',f.a),10);
+  assert.equal(await quantity('inventoryBatches',f.b),5);
+  assert.equal((await db.doc('inventoryCounts/'+f.id).get()).data().status,'submitted');
+ }
+});

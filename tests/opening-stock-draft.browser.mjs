@@ -3,12 +3,13 @@ import {createServer} from 'vite';
 import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5179,strictPort:true},plugins:[{name:'opening-stock-fixture',enforce:'pre',transform(source,id){
- if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Opening from './modules/inventory/OpeningStock.svelte';import './styles/global.css';mount(Opening,{target:document.getElementById('app'),props:{products:[{id:'p',name:'Synthetic bottle',sku:'B',purchaseCost:100}],batches:[{id:'old',productId:'p',warehouseId:'',warehouseType:'',remainingQty:0.66666667,unitCost:75,batchNo:'L1',expiryDate:'2099-12-31',status:'active',productName:'Synthetic bottle'}],reload:async()=>{}}});`;
- if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:location.search.includes('other')?'other':'fixture'}},functions=null;`;
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Opening from './modules/inventory/OpeningStock.svelte';import './styles/global.css';mount(Opening,{target:document.getElementById('app'),props:{products:[{id:'p',name:'Synthetic bottle',sku:'B',purchaseCost:100}],batches:[{id:'old',productId:'p',warehouseId:'',warehouseType:'',remainingQty:0.66666667,unitCost:75,batchNo:'L1',expiryDate:'2099-12-31',status:'active',productName:'Synthetic bottle'},{id:'old-store',productId:'oldp',warehouseId:'store',warehouseType:'store',remainingQty:3,unitCost:50,batchNo:'OLD',expiryDate:'2099-12-31',status:'active',productName:'Omitted bottle'}],reload:async()=>{}}});`;
+ if(id.endsWith('/OpeningStock.svelte'))return source.replace("import {httpsCallable} from 'firebase/functions';",`const httpsCallable=()=>async (data:any)=>{const w=window as any;(w.__openingCalls??=[]).push(data);if(data.action==='preview'&&location.search.includes('blocked'))return {data:{recorded:false,ready:false,reason:'Fixture release blocker'}};if(data.action==='post'&&w.__failPostOnce){w.__failPostOnce=false;throw Error('Fixture response lost');}return {data:data.action==='preview'?{recorded:false,ready:true,reviewDigest:'a'.repeat(64),policy:{b2bWarehouse:'disabled',quantityOfferWarehouse:'online'},warehouseTotals:{store:{quantity:6.5,valuePaise:52163},online:{quantity:0,valuePaise:0},exhibition:{quantity:0,valuePaise:0}},closedHistoricalBatches:1,after:6.5,valuePaise:52163}:{recorded:true,warehouse:'all',openingId:'fixture-opening',after:6.5,valuePaise:52163}};};`);
+ if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:location.search.includes('other')?'other':'fixture'}},functions={};`;
 }},svelte()]});
 await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
- for(const width of [320,390,1280]){
+ for(const width of [320,390,768,1280]){
  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(20000);
  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
  await p.goto('http://127.0.0.1:5179/');
@@ -38,8 +39,11 @@ try{
  assert.equal(await p.getByLabel('Expiry month & year').inputValue(),'2099-12');
  await p.getByRole('button',{name:'Exhibition',exact:true}).click();
  assert.equal(await p.getByLabel('Actual quantity 1').inputValue(),'2');
- assert.ok(await p.getByRole('button',{name:'Posting not yet enabled'}).isDisabled());
- await p.getByText('Existing stock review',{exact:false}).first().click();assert.ok(await p.getByText('1 legacy/unassigned batches').isVisible());
+ await p.getByRole('button',{name:'Review & check stock'}).click();
+ assert.ok(await p.getByRole('button',{name:'Confirm opening stock'}).isDisabled());
+ assert.ok(await p.getByRole('button',{name:/I reviewed all three counts/}).isDisabled());
+ assert.equal(await p.evaluate(()=>window.__openingCalls?.length??0),0);
+ await p.getByText('Existing stock review',{exact:false}).first().click();assert.ok(await p.getByText('1 legacy/unassigned batches',{exact:true}).isVisible());
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'horizontal overflow at '+width);
  await p.goto('http://127.0.0.1:5179/?other');
  assert.equal(await p.getByLabel('Actual quantity 1').count(),0);
@@ -55,4 +59,120 @@ try{
  console.log(width+'px: separate warehouses, persisted draft, separate account, completed batch card, duplicate warning, posting disabled');
  await p.close();
  }
+ // A previous draft can contain several unfinished forms. Keep every row, but only edit one.
+ for(const width of [320,390,768,1280]){
+  const p=await browser.newPage({viewport:{width,height:844}});
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:5179/');
+  const draft={uid:'fixture',entries:[
+   {warehouse:'store',productId:'p',quantity:'1.25000000',unitCost:'80.250',batchNo:'PARTIAL-1',mfgMonth:'',expiryMonth:''},
+   {warehouse:'store',productId:'p',quantity:'2',unitCost:'',batchNo:'PARTIAL-2',mfgMonth:'',expiryMonth:''},
+   {warehouse:'store',productId:'',quantity:'',unitCost:'',batchNo:'',mfgMonth:'',expiryMonth:''}
+  ],note:'Earlier unfinished draft'};
+  await p.evaluate(d=>sessionStorage.setItem('wellwith:opening-stock-draft:fixture',JSON.stringify(d)),draft);
+  await p.reload();await p.locator('.entry').waitFor();
+  assert.equal(await p.locator('.entry').count(),1);
+  assert.equal(await p.locator('.batch-card').count(),2);
+  assert.deepEqual(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture'))),draft);
+  await p.getByRole('button',{name:'+ Add batch'}).click();await p.getByRole('button',{name:'+ Add batch'}).click();
+  assert.equal(await p.locator('.entry').count(),1);
+  assert.equal(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture')).entries.length),3);
+  await p.getByRole('combobox',{name:'Product',exact:true}).selectOption('p');
+  await p.getByLabel('Actual quantity 3').fill('3');
+  await p.getByLabel('Purchase cost per unit (₹)').fill('90');
+  await p.getByLabel('Actual batch number').fill('NEW');
+  await p.getByLabel('Manufacturing month & year').fill('2025-01');
+  await p.getByLabel('Expiry month & year').fill('2099-12');
+  const editorY=await p.locator('.entry').evaluate(e=>e.getBoundingClientRect().top+scrollY);
+  const mfg=await p.getByLabel('Manufacturing month & year').boundingBox(), expiry=await p.getByLabel('Expiry month & year').boundingBox();
+  if(width<=640)assert.ok(expiry.y>=mfg.y+mfg.height,'native months overlap '+width);
+  await p.getByRole('button',{name:'Save & add next'}).click();
+  assert.equal(await p.locator('.entry').count(),1);
+  assert.equal(await p.locator('.batch-card').count(),3);
+  assert.ok(Math.abs(await p.locator('.entry').evaluate(e=>e.getBoundingClientRect().top+scrollY)-editorY)<2,'editor moved vertically '+width);
+  assert.equal(await p.getByRole('combobox',{name:'Product',exact:true}).inputValue(),'');
+  await p.waitForFunction(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture')).entries.length===4);
+  const saved=await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture')));
+  assert.deepEqual(saved.entries.slice(0,2),draft.entries.slice(0,2));
+  assert.deepEqual(saved.entries[2],{warehouse:'store',productId:'p',quantity:'3',unitCost:'90',batchNo:'NEW',mfgMonth:'2025-01',expiryMonth:'2099-12'});
+  assert.equal(await p.evaluate(()=>window.__openingCalls?.length??0),0);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'editor overflow '+width);
+  await p.reload();await p.locator('.entry').waitFor();assert.equal(await p.locator('.entry').count(),1);
+  assert.deepEqual(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture'))),saved);
+  console.log(width+'px: one stable editor, native month fields, reused blank row, incomplete draft retention, no posting');
+  await p.close();
+ }
+ const preserved=await browser.newPage({viewport:{width:390,height:844}});
+ await preserved.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await preserved.goto('http://127.0.0.1:5179/');
+ const earlier={uid:'fixture',entries:[{warehouse:'store',productId:'p',quantity:'1.25000000',unitCost:'80.250',batchNo:'OLD-SCHEMA',mfgMonth:'2025-01',expiryMonth:'2099-12'}],note:'Earlier opening draft'};
+ await preserved.evaluate(d=>sessionStorage.setItem('wellwith:opening-stock-draft:fixture',JSON.stringify(d)),earlier);await preserved.reload();
+ await preserved.getByRole('button',{name:'Edit batch'}).click();
+ assert.equal(await preserved.getByLabel('Actual quantity 1').inputValue(),'1.25000000');assert.equal(await preserved.getByLabel('Purchase cost per unit (₹)').inputValue(),'80.250');assert.equal(await preserved.getByLabel('Actual batch number').inputValue(),'OLD-SCHEMA');
+ assert.deepEqual(await preserved.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture'))),earlier);await preserved.close();
+ // Review and posting are independent actions. Check all viewports and never post in layout checks.
+ for(const width of [320,390,768,1280]){
+  const p=await browser.newPage({viewport:{width,height:844}});
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:5179/');
+  const d={uid:'fixture',entries:[{warehouse:'store',productId:'p',quantity:'6.5',unitCost:'80.25',batchNo:'SYN-1',mfgMonth:'2025-01',expiryMonth:'2099-12'}],note:'Opening inventory from physical count'};
+  await p.evaluate(v=>sessionStorage.setItem('wellwith:opening-stock-draft:fixture',JSON.stringify(v)),d);await p.reload();
+  assert.equal(await p.getByRole('checkbox').count(),0);
+  await p.getByRole('button',{name:'Review & check stock'}).click();
+  const review=p.getByRole('region',{name:'Opening stock review'});
+  assert.equal(await review.locator('.review-total').count(),3);
+  for(const name of ['Store','Exhibition','Online'])assert.ok(await review.locator('.review-total').getByText(name,{exact:true}).isVisible());
+  assert.ok(await review.getByText('1 omitted products',{exact:true}).isVisible());
+  assert.ok(await review.getByText(/any omitted product or empty warehouse is actually zero/).isVisible());
+  assert.ok(await review.getByRole('button',{name:'Confirm opening stock'}).isDisabled());
+  assert.equal(await p.evaluate(()=>window.__openingCalls?.length??0),0);
+  await review.getByText('Existing stock review',{exact:false}).click();
+  assert.ok(await review.getByText(/Omitted, will become zero: Omitted bottle/).isVisible());
+  assert.ok(await review.getByText('1 legacy/unassigned batches',{exact:true}).isVisible());
+  await review.getByRole('button',{name:/I reviewed all three counts/}).click();
+  await p.getByText(/Server preview checked/).waitFor();
+  assert.deepEqual(await p.evaluate(()=>window.__openingCalls.map(c=>c.action)),['preview']);
+  assert.ok(await review.getByRole('button',{name:'Confirm opening stock'}).isEnabled());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'review overflow '+width);
+  await p.getByRole('button',{name:'Edit batch'}).click();
+  await p.getByLabel('Actual quantity 1').fill('7');
+  assert.ok(await review.getByRole('button',{name:'Confirm opening stock'}).isDisabled());
+  assert.ok(await review.getByRole('button',{name:/I reviewed all three counts/}).isEnabled());
+  assert.deepEqual(await p.evaluate(()=>window.__openingCalls.map(c=>c.action)),['preview']);
+  console.log(width+'px: one review, all warehouses/zero/legacy summary, preview only, edit invalidation, no post');
+  await p.close();
+ }
+ const p=await browser.newPage({viewport:{width:390,height:844}});
+ await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await p.goto('http://127.0.0.1:5179/?blocked');
+ const counted={uid:'fixture',entries:[{warehouse:'store',productId:'p',quantity:'6.5',unitCost:'80.25',batchNo:'SYN-1',mfgMonth:'2025-01',expiryMonth:'2099-12'}],note:'Opening inventory from physical count'};
+ await p.evaluate(v=>sessionStorage.setItem('wellwith:opening-stock-draft:fixture',JSON.stringify(v)),counted);await p.reload();
+ await p.getByRole('button',{name:'Review & check stock'}).click();
+ await p.getByRole('button',{name:/I reviewed all three counts/}).click();
+ await p.getByText('Fixture release blocker',{exact:true}).waitFor();
+ assert.ok(await p.getByRole('button',{name:'Confirm opening stock'}).isDisabled());
+ assert.deepEqual(await p.evaluate(()=>window.__openingCalls.map(c=>c.action)),['preview']);
+ await p.goto('http://127.0.0.1:5179/');
+ await p.getByRole('button',{name:'Review & check stock'}).click();
+ await p.getByRole('button',{name:/I reviewed all three counts/}).click();
+ await p.getByText(/Server preview checked/).waitFor();
+ const preview=await p.evaluate(()=>window.__openingCalls[0]);
+ await p.evaluate(()=>window.__failPostOnce=true);
+ await p.getByRole('button',{name:'Confirm opening stock'}).click();
+ await p.getByText(/Opening stock result is not confirmed/).waitFor();
+ const firstPost=await p.evaluate(()=>window.__openingCalls[1]);
+ assert.equal(preview.requestId,firstPost.requestId);assert.equal(firstPost.reviewDigest,'a'.repeat(64));
+ assert.equal(firstPost.existing[0].expectedQty,0.66666667);assert.equal(firstPost.newBatches[0].unitCost,80.25);
+ assert.deepEqual(firstPost,{...preview,action:'post',reviewDigest:'a'.repeat(64)});
+ await p.reload();
+ assert.ok(await p.getByRole('button',{name:'Retry saved opening stock'}).isEnabled());
+ await p.getByRole('button',{name:'Retry saved opening stock'}).click();
+ await p.getByText(/Opening stock recorded:/).waitFor();
+ assert.deepEqual(await p.evaluate(()=>window.__openingCalls),[firstPost]);
+ assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith:opening-stock-draft:fixture')),null);
+ await p.reload();await p.getByText(/Opening stock recorded:/).waitFor();
+ assert.equal(await p.getByRole('button',{name:'Confirm opening stock'}).count(),0);
+ assert.equal(await p.getByRole('button',{name:'Retry saved opening stock'}).count(),0);
+ await p.close();
+ console.log('390px: server blocker disables confirm; explicit read-only preview; same-payload post and exact uncertain-result retry; retained confirmed result');
 }finally{await browser.close();await vite.close();}
