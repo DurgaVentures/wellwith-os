@@ -104,3 +104,28 @@ test('combined warehouse replacement and duplicate-safe concurrent request; pres
  await assert.rejects(run({...input(),requestId:randomUUID()}),{code:'failed-precondition'});
  await assert.rejects(run({...p,note:'different'}),{code:'already-exists'});
 });
+
+test('supplement omitted physical batches without resetting original stock or financial history',async()=>{
+ const original=await db.doc('businessSettings/warehouseLocations').get(),openingId=original.get('channelIsolation.openingStockId'),opening=db.doc('openingStockBalances/'+openingId),before=(await opening.get()).data();
+ const invBefore=(await db.collection('inventoryBatches').get()).docs.map(d=>[d.id,d.data()]);
+ const req={...input(),requestId:randomUUID(),action:'supplementPreview',reviewDigest:null,existing:[],acknowledgements:[],note:'Omitted physical batch',newBatches:[{warehouse:'exhibition',productId:'q',batchNo:'MISSING',mfgDate:'2020-01-01',expiryDate:'2099-12-31',quantity:3,unitCost:4.5}]};
+ await assert.rejects(run({action:'supplementStatus'},'cashier'),{code:'permission-denied'});
+ assert.equal((await run({action:'supplementStatus'})).available,true);
+ await assert.rejects(run(req,'cashier'),{code:'permission-denied'});
+ const preview=await run(req);assert.equal(preview.recorded,false);assert.equal(preview.after,3);assert.equal(preview.valuePaise,1350);assert.equal(preview.warehouseTotals.exhibition.quantity,3);
+ assert.equal((await opening.collection('supplements').get()).size,0);
+ const post={...req,action:'supplementPost',reviewDigest:preview.reviewDigest};
+ await assert.rejects(run({...post,newBatches:[{...req.newBatches[0],quantity:4}]}),{code:'failed-precondition'});
+ await db.doc('sales/new-shortage').set({stockFulfilmentStatus:'shortage_pending',stockShortageLines:[{productId:'q',quantity:1}]});
+ await assert.rejects(run(post),{code:'failed-precondition'});await db.doc('sales/new-shortage').delete();
+ const replay=await Promise.all([run(post),run(post)]);assert.equal(replay.filter(r=>!r.replayed).length,1);assert.equal(replay[0].supplement,true);
+ assert.deepEqual((await opening.get()).data(),before);assert.deepEqual((await original.ref.get()).data(),original.data());
+ for(const [id,b] of invBefore)assert.deepEqual((await db.doc('inventoryBatches/'+id).get()).data(),b);
+ const newBatch=(await db.collection('inventoryBatches').where('batchNo','==','MISSING').get()).docs[0];
+ assert.equal(newBatch.get('remainingQty'),3);assert.equal(newBatch.get('unitCost'),4.5);assert.equal(newBatch.get('openingStockId'),openingId);
+ assert.equal((await db.doc('posStockBatches/'+newBatch.id).get()).get('remainingQty'),3);
+ await assert.rejects(run({...req,requestId:randomUUID()}),{code:'failed-precondition'});
+ await assert.rejects(run({...req,requestId:randomUUID(),newBatches:[{...req.newBatches[0],warehouse:'store',productId:'p',batchNo:'b1'}]}),{code:'failed-precondition'});
+ await assert.rejects(run({...req,requestId:randomUUID(),existing:input().existing}),{code:'invalid-argument'});
+ assert.equal((await opening.collection('supplements').get()).size,1);assert.equal((await db.collection('purchaseInvoices').get()).size,0);assert.equal((await db.collection('supplierPayments').get()).size,0);
+});
