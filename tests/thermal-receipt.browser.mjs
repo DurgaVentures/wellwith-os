@@ -7,7 +7,7 @@ const html=thermalReceiptHtml(fixture);
 const plan=thermalReceiptImageLines(fixture,(text,size)=>Array.from(text).length*size/2);const all=plan.filter(x=>x.text!==undefined).map(x=>x.text).join('');for(const value of ['VeryLongUnbrokenProductNameThatMustWrapWithoutTruncation Kannada ಕನ್ನಡ fixture','Synthetic <Customer>','Rs. 341.00','Rs. 20.50','HSN: 21069099','DURGA VENTURES'])assert.ok(all.includes(value),value);
 assert.ok(html.includes('&lt;Customer&gt;'));assert.ok(!html.includes('<Customer>'));
 const source=readFileSync(new URL('../src/modules/sales/SalesRegister.svelte',import.meta.url),'utf8');
-for(const expected of ['id="bill-print"','id="bill-thermal"','id="bill-pdf"','id="bill-whatsapp-pdf"','thermalReceiptHtml({title,invoiceNo:sale.invoiceNo','rows,taxableTotal,cgstTotal,sgstTotal,igstTotal,total,sameState','receipt.print()'])assert.ok(source.includes(expected),expected);
+for(const expected of ['id="bill-print"','id="bill-thermal"','id="bill-pdf"','id="bill-whatsapp-pdf"','const thermalData={title,invoiceNo:sale.invoiceNo','rows,taxableTotal,cgstTotal,sgstTotal,igstTotal,total,sameState','receipt.print()'])assert.ok(source.includes(expected),expected);
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
  for(const width of [219,320,390,768,1280]){

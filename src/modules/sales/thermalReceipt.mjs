@@ -1,8 +1,17 @@
 // Receipt uses the completed invoice's already-calculated rows and totals.
 // A normal browser print dialog selects the paired 58 mm printer/paper; CSS cannot select a device.
-const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/** @typedef {{index:number,name:string,sku:string,hsn:string,qty:number,unit:string,rate:number,gst:number,taxable:number,cgst:number,sgst:number,igst:number,gross:number}} ReceiptRow */
+/** @typedef {{title:string,invoiceNo:string,date:string,channel:string,legalName:string,address:string,gstin:string,phone?:string,customerName:string,customerAddress:string,mobile:string,customerGstin?:string,placeOfSupply:string,paymentMode:string,footer:string,rows:ReceiptRow[],taxableTotal:number,cgstTotal:number,sgstTotal:number,igstTotal:number,total:number,sameState:boolean}} ReceiptData */
+/** @typedef {{rule:true}|{rule?:false,text:string,size:number,bold:boolean,center:boolean}} ImageLine */
+/** @type {Record<string,string>} */
+const htmlEscapes={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+/** @param {unknown} value */
+const escape=value=>String(value??'').replace(/[&<>"']/g,c=>htmlEscapes[c]??c);
+/** @param {number} value */
 const fmt=value=>'Rs. '+new Intl.NumberFormat('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(value));
+/** @param {unknown} label @param {unknown} value */
 const line=(label,value,cls='')=>'<div class="line '+cls+'"><span>'+escape(label)+'</span><strong>'+escape(value)+'</strong></div>';
+/** @param {ReceiptData} invoice */
 export function thermalReceiptHtml({title,invoiceNo,date,channel,legalName,address,gstin,phone,customerName,customerAddress,mobile,customerGstin,placeOfSupply,paymentMode,footer,rows,taxableTotal,cgstTotal,sgstTotal,igstTotal,total,sameState}){
  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>58 mm receipt - ${escape(invoiceNo)}</title>
  <style>*{box-sizing:border-box}html,body{margin:0;background:#fff;color:#000;font:11px/1.35 Arial,sans-serif}.toolbar{padding:10px;text-align:center;font-size:12px}.toolbar button{font:inherit;font-weight:bold;padding:10px;border:1px solid #222;background:#fff;color:#000;border-radius:5px}.receipt{width:48mm;max-width:100%;margin:auto;padding:0 0 2mm;overflow-wrap:anywhere}.receipt p{margin:2px 0}.head{text-align:center;border-bottom:1px dashed #000;padding-bottom:4px}.head h1{font-size:15px;line-height:1.15;margin:0 0 3px}.title{font-size:12px;margin:6px 0 3px;text-align:center}.meta{padding:4px 0;border-bottom:1px dashed #000}.item{padding:5px 0;border-bottom:1px dotted #000;break-inside:avoid}.item-name{font-weight:700}.line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:4px;align-items:start}.line strong{text-align:right;overflow-wrap:anywhere}.small{font-size:10px}.totals{padding:4px 0}.grand{border-top:1px solid #000;padding-top:4px;font-size:13px}.foot{border-top:1px dashed #000;padding-top:4px}.sign{text-align:center;margin-top:8px}.toolbar p{max-width:320px;margin:5px auto}.toolbar button:focus-visible{outline:2px solid #000}
@@ -17,8 +26,11 @@ export function thermalReceiptHtml({title,invoiceNo,date,channel,legalName,addre
 
 // Full-width 384-dot image for 203 dpi / 48 mm effective print area.
 // Never truncate: reject an oversized receipt and retain the HTML print option.
+/** @param {ReceiptData} data @param {(text:string,size:number,bold:boolean)=>number} measure */
 export function thermalReceiptImageLines(data,measure,maxWidth=360){
+ /** @type {ImageLine[]} */
  const lines=[];
+ /** @param {unknown} text */
  const wrap=(text,size=22,bold=false,center=false)=>{
   const input=String(text??'');
   if(typeof Intl.Segmenter!=='function'&&/[^\x00-\x7f]/.test(input))throw Error('This browser cannot reliably wrap this receipt language. Use Print 58 mm instead.');
@@ -35,6 +47,7 @@ export function thermalReceiptImageLines(data,measure,maxWidth=360){
   emit();
  };
  const rule=()=>lines.push({rule:true});
+ /** @param {unknown} label @param {unknown} value */
  const item=(label,value,size=22,bold=false)=>wrap(label+': '+String(value??''),size,bold);
  wrap(data.legalName,28,true,true);
  wrap(data.address,21,false,true);item('GSTIN',data.gstin,21);if(data.phone)item('Phone',data.phone,21);
@@ -54,11 +67,14 @@ export function thermalReceiptImageLines(data,measure,maxWidth=360){
  rule();item('Invoice total',fmt(data.total),27,true);rule();item('Payment mode',data.paymentMode);wrap(data.footer,21);wrap('For '+data.legalName,21,true,true);wrap('Authorised Signatory',21,false,true);
  return lines;
 }
+/** @param {ReceiptData} data @param {Document} doc @returns {Promise<Blob>} */
 export async function createThermalReceiptPng(data,doc){
  const canvas=doc.createElement('canvas');canvas.width=384;
  const ctx=canvas.getContext('2d');if(!ctx)throw Error('Receipt image is unavailable on this browser.');
+ /** @param {number} size @param {boolean} bold */
  const setFont=(size,bold)=>{ctx.font=(bold?'700 ':'400 ')+size+'px Arial, sans-serif';};
  const lines=thermalReceiptImageLines(data,(text,size,bold)=>{setFont(size,bold);return ctx.measureText(text).width;});
+ /** @param {ImageLine} l */
  const lineHeight=l=>l.rule?12:Math.ceil(l.size*1.35);
  const height=24+lines.reduce((n,l)=>n+lineHeight(l),0);
  if(height>4096)throw Error('This receipt is too long for a reliable phone image. Use Print 58 mm instead; no items were removed.');
