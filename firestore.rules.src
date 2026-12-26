@@ -285,6 +285,7 @@ service cloud.firestore {
         ])
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
+        && (request.resource.data.remainingQty <= resource.data.remainingQty || !('openingStockClosedId' in resource.data))
         && request.resource.data.lastMovementId is string
                 && stockMovementAfter().batchId == batchId
         && stockMovementAfter().createdBy == request.auth.uid
@@ -406,6 +407,7 @@ service cloud.firestore {
         ])
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
+        && (request.resource.data.remainingQty <= resource.data.remainingQty || !('openingStockClosedId' in resource.data))
         && isUpdatedByCaller()
         && existsAfter(/databases/$(database)/documents/posStockBatches/$(batchId))
         && posStockAfter().remainingQty == request.resource.data.remainingQty

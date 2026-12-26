@@ -39,3 +39,16 @@ it('gated legacy invoice stock adjustments denied but normal physical count adju
  b.update(doc(db,'posStockBatches','batch'),{remainingQty:3,status:'active',lastMovementId:id,updatedAt:serverTimestamp()});return b.commit();}
  await assertFails(adjust('invoice-adjust','pos_invoice_edit'));await assertSucceeds(adjust('normal-count','physical_count'));
 });
+
+it('opening-closed batches cannot be revived even before final isolation activation; ordinary new physical counts still work',async()=>{
+ await seed('store','store',undefined,'manager');
+ const db=env.authenticatedContext('actor').firestore();
+ async function add(id){const b=writeBatch(db);b.set(doc(db,'inventoryMovements',id),{type:'physical_count_adjustment',sourceType:'physical_count',quantity:1,createdBy:'actor',batchId:'batch'});
+ b.update(doc(db,'inventoryBatches','batch'),{remainingQty:5,status:'active',lastMovementId:id,updatedBy:'actor',updatedAt:serverTimestamp()});
+ b.update(doc(db,'posStockBatches','batch'),{remainingQty:5,status:'active',lastMovementId:id,updatedAt:serverTimestamp()});return b.commit();}
+ await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),'inventoryBatches','batch'),{openingStockClosedId:'opening-synthetic'},{merge:true}));
+ await assertFails(add('primary-closed'));
+ await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),'posStockBatches','batch'),{openingStockClosedId:'opening-synthetic'},{merge:true}));
+ await assertFails(add('both-closed'));
+ await env.withSecurityRulesDisabled(async ctx=>assert.equal((await getDoc(doc(ctx.firestore(),'inventoryBatches','batch'))).data().remainingQty,4));
+});
