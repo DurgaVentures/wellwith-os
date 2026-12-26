@@ -48,6 +48,30 @@ test('legacy POS configuration without state uses the same Karnataka default as 
  const d=input({action:'import',event:third});const r=await run(d);
  assert.equal((await db.doc('exhibitionEvents/'+r.id).get()).data().state,'Karnataka');
 });
+test('different staff and request IDs cannot create the same normalized event, including closed records',async()=>{
+ const second={...event,eventName:'Shared concurrent event',startDate:'2027-01-03',endDate:'2027-01-05'};
+ const [a,b]=await Promise.all([run(input({event:second}),'owner'),run(input({event:{...second,eventName:' SHARED CONCURRENT EVENT '}}),'manager')]);
+ assert.equal(a.id,b.id);assert.equal([a,b].filter(x=>x.created).length,1);
+ await db.doc('exhibitionEvents/'+a.id).update({status:'closed'});
+ const closed=await run(input({event:second}),'owner');assert.equal(closed.id,a.id);assert.equal(closed.created,false);
+ assert.equal((await db.doc('exhibitionEvents/'+a.id).get()).data().status,'closed');
+ const different=await run(input({event:{...second,endDate:'2027-01-06'}}));assert.equal(different.created,true);assert.notEqual(different.id,a.id);
+});
+test('ordinary create cannot bypass import of exact unmatched legacy configuration; old unindexed duplicate is preserved',async()=>{
+ const unindexed={...event,eventName:'Existing old event',startDate:'2027-01-08',endDate:'2027-01-09',status:'closed'};
+ await db.doc('exhibitionEvents/preexisting').set(unindexed);
+ const {status,...fields}=unindexed;
+ const old=await run(input({event:fields}));assert.equal(old.id,'preexisting');assert.equal(old.created,false);
+ assert.deepEqual((await db.doc('exhibitionEvents/preexisting').get()).data(),unindexed);
+ const legacy={...event,eventName:'Unmatched legacy',startDate:'2027-01-10',endDate:'2027-01-11'};
+ const {eventName,...rest}=legacy;
+ const active={enabled:true,name:eventName,...rest};
+ await db.doc('businessSettings/invoice').set({activeExhibition:active});
+ await assert.rejects(run(input({event:legacy})),{code:'failed-precondition'});
+ const imported=await run(input({action:'import',event:legacy}));assert.equal(imported.created,true);
+ assert.equal((await run(input({event:legacy}))).id,imported.id);
+ assert.deepEqual((await db.doc('businessSettings/invoice').get()).data().activeExhibition,active);
+});
 test('deployment includes createExhibitionEvent',async()=>{
  const {readFile}=await import('node:fs/promises');
  const deploy=await readFile(new URL('../../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');

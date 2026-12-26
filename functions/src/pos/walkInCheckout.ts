@@ -453,6 +453,12 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
             legacy.startDate <= today &&
             today <= legacy.endDate,
         );
+        // A canonical event with the same identity controls the lifecycle irrespective of status.
+        // Query by start date only (single-field index), normalize name in memory, and fail closed if ambiguous.
+        const imported = (await tx.get(db.collection('exhibitionEvents').where('startDate', '==', legacy.startDate).limit(51))).docs;
+        current(imported.length <= 50);
+        const legacyName = String(legacy.name ?? '').trim().toLowerCase();
+        current(!imported.some(d => String(d.get('eventName') ?? '').trim().toLowerCase() === legacyName && d.get('endDate') === legacy.endDate));
         e = {
           eventName: legacy.name,
           venue: legacy.venue,

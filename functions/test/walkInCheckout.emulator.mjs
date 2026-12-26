@@ -567,6 +567,18 @@ test('legacy exhibition fallback is disabled by a current event and supports nex
   const data = { ...exhibition(), customer, eventId: '', saleDate: tomorrow };
   await assert.rejects(run(data), { code: 'failed-precondition' });
   await db.doc('exhibitionEvents/show').update({ status: 'closed' });
+  // Even with no currently active canonical event, an imported event owns its lifecycle.
+  await set('exhibitionEvents/importedLegacy', { status:'closed', eventName:'  LEGACY  ', startDate:today, endDate:today, state:'Kerala' });
+  const snapshot = async () => Promise.all(['sales','invoiceSequences','posCheckoutReceipts','inventoryBatches','posStockBatches','inventoryMovements','customers','leads'].map(async c => (await db.collection(c).get()).docs.map(d=>[d.id,d.data()])));
+  const before = await snapshot();
+  await assert.rejects(run(data), {code:'failed-precondition'});
+  assert.deepEqual(await snapshot(), before);
+  await db.doc('exhibitionEvents/importedLegacy').update({status:'planned'});
+  await assert.rejects(run(data), {code:'failed-precondition'});
+  assert.deepEqual(await snapshot(), before);
+  // An unrelated canonical event (same name/start date but different end date)
+  // must not retire a genuine unmatched legacy event.
+  await db.doc('exhibitionEvents/importedLegacy').update({status:'closed', endDate:tomorrow});
   const result = await run(data);
   assert.equal(result.warning, undefined);
   const sale = await read('sales/' + result.saleId);

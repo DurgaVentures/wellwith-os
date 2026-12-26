@@ -35,17 +35,32 @@ export const createExhibitionEvent=onCall(
    return {id:ref.id,created:true,replayed:true};
   }
   let event=supplied;
+  const settings=await tx.get(db.collection('businessSettings').doc('invoice'));
+  const active=settings.data()?.activeExhibition;
   if(d.action==='import'){
-   const settings=await tx.get(db.collection('businessSettings').doc('invoice'));
-   const active=settings.data()?.activeExhibition;
    if(active?.enabled!==true)throw new HttpsError('failed-precondition','No current POS exhibition available to import.');
    event=fields({eventName:active.name,venue:active.venue??'',city:active.city??'',state:active.state??'Karnataka',pincode:active.pincode??'',startDate:active.startDate,endDate:active.endDate});
    if(Object.keys(supplied).some(k=>event![k as keyof typeof supplied]!==supplied[k as keyof typeof supplied]))throw new HttpsError('failed-precondition','POS exhibition changed. Refresh before importing.');
-   // Existing records may have random IDs; match the current UI's case-insensitive name and dates.
-   const matches=await tx.get(db.collection('exhibitionEvents').where('startDate','==',event.startDate));
-   const duplicate=matches.docs.find(x=>String(x.data().eventName??'').trim().toLowerCase()===event!.eventName.toLowerCase()&&x.data().endDate===event!.endDate);
-   if(duplicate)return {id:duplicate.id,created:false,replayed:true};
   }
+  // Both creation paths share one transaction lock for the normalized identity.
+  // Keep old random IDs and request retries intact; no historical event is rewritten.
+  const normalizedName=event.eventName.trim().toLowerCase();
+  const identity=[normalizedName,event.startDate,event.endDate];
+  const lockRef=db.collection('exhibitionEventIdentityLocks').doc(hash(JSON.stringify(identity)));
+  const lock=await tx.get(lockRef);
+  const matches=await tx.get(db.collection('exhibitionEvents').where('startDate','==',event.startDate).limit(101));
+  if(matches.size>100)throw new HttpsError('failed-precondition','Too many events share this start date. Review the exhibition list before creating another.');
+  const duplicates=matches.docs.filter(x=>String(x.data().eventName??'').trim().toLowerCase()===normalizedName&&x.data().endDate===event.endDate);
+  if(duplicates.length>1)throw new HttpsError('failed-precondition','More than one existing exhibition has this identity. Review the existing events first.');
+  if(lock.exists){
+   const locked=lock.data();
+   if(duplicates.length!==1||locked?.eventId!==duplicates[0].id||JSON.stringify(locked?.identity)!==JSON.stringify(identity))
+    throw new HttpsError('failed-precondition','Exhibition identity requires management review.');
+  }
+  if(duplicates.length===1)return {id:duplicates[0].id,created:false,replayed:true};
+  if(d.action==='create'&&active?.enabled===true&&String(active.name??'').trim().toLowerCase()===normalizedName&&active.startDate===event.startDate&&active.endDate===event.endDate)
+   throw new HttpsError('failed-precondition','This exhibition already exists in legacy POS settings. Import it from Exhibition Management.');
+  tx.create(lockRef,{identity,eventId:ref.id,createdAt:FieldValue.serverTimestamp()});
   tx.create(ref,{...event!,status:'active',creationAction:d.action,...(d.action==='import'?{migratedFrom:'businessSettings/invoice.activeExhibition'}:{}),createdAt:FieldValue.serverTimestamp(),createdBy:uid,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
   return {id:ref.id,created:true,replayed:false};
  });
