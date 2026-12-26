@@ -1,10 +1,12 @@
 <script lang="ts">
- import {auth} from '../../services/firebase/client';
+ import {httpsCallable} from 'firebase/functions';
+ import {auth,functions} from '../../services/firebase/client';
  type Warehouse='store'|'exhibition'|'online';
  type Product={id:string;name:string;sku:string;purchaseCost:number};
  type Batch={id:string;productId:string;warehouseId?:string;warehouseType?:string;remainingQty:number;unitCost:number;batchNo:string;expiryDate:string;status:string;productName:string};
  type Input={warehouse:Warehouse;productId:string;quantity:string;unitCost:string;batchNo:string;mfgMonth:string;expiryMonth:string};
- let {products,batches}:{products:Product[];batches:Batch[];reload:()=>Promise<void>}=$props();
+ type Payload={requestId:string;warehouse:'all';action:'preview'|'post';reviewDigest:string|null;existing:{id:string;productId:string;expectedQty:number;expectedCost:number;batchNo:string;expiryDate:string;countedQty:number;warehouseId:string;warehouseType:string}[];newBatches:{warehouse:Warehouse;productId:string;quantity:number;unitCost:number;batchNo:string;mfgDate:string;expiryDate:string}[];note:string};
+ let {products,batches,reload}:{products:Product[];batches:Batch[];reload:()=>Promise<void>}=$props();
  const labels:Record<Warehouse,string>={store:'Store',exhibition:'Exhibition',online:'Online'};
  const displayQty=(n:number)=>n.toLocaleString('en-IN',{maximumFractionDigits:3});
  const money=(n:number)=>n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -12,9 +14,15 @@
  const costOk=(s:string)=>!!s.trim()&&Number.isFinite(Number(s))&&Number(s)>=0&&Math.abs(Number(s)*100-Math.round(Number(s)*100))<0.00001;
  const monthOk=(s:string)=>/^\d{4}-(0[1-9]|1[0-2])$/.test(s);
  let warehouse=$state<Warehouse>('store'),entries=$state<Input[]>([]),note=$state('Opening inventory from physical count');
- let error=$state(''),notice=$state(''),recoveryBlocked=$state(false),restored=$state(false),activeIndex=$state(-1),pending=$state(false);
+ let error=$state(''),notice=$state(''),recoveryBlocked=$state(false),restored=$state(false),activeIndex=$state(-1),saving=$state(false),done=$state(false),reviewed=$state(false),legacyReviewed=$state(false),reviewedWarehouses=$state<Record<Warehouse,boolean>>({store:false,exhibition:false,online:false});
+ let pending=$state<{uid:string;payload:Payload}|null>(null),previewed=$state<Payload|null>(null),serverTotals=$state<null|Record<Warehouse,{quantity:number;valuePaise:number}>>(null);
+ const everyWarehouse=$derived(Object.values(reviewedWarehouses).every(Boolean));
+ const allExisting=$derived(batches.filter(b=>b.remainingQty>=0));
+ const historicalZero=$derived(allExisting.filter(b=>b.remainingQty===0).length);
+ const monthEnd=(s:string)=>new Date(Date.UTC(Number(s.slice(0,4)),Number(s.slice(5,7)),0)).toISOString().slice(0,10);
  const draftKey=(uid:string)=>'wellwith:opening-stock-draft:'+uid;
- const requestKey=(uid:string)=>'wellwith:opening-stock:'+uid;
+ const key=(uid:string)=>'wellwith:opening-stock:'+uid;
+ const confirmedKey=(uid:string)=>'wellwith:opening-stock-confirmed:'+uid;
  const visibleEntries=$derived(entries.map((row,index)=>({row,index})).filter(x=>x.row.warehouse===warehouse));
  const oldRows=$derived(batches.filter(b=>b.remainingQty>0));
  const existing=$derived(oldRows.filter(b=>b.warehouseId===warehouse&&b.warehouseType===warehouse));
@@ -27,26 +35,64 @@
  const complete=(r:Input)=>fieldsComplete(r)&&!duplicate(r);
  const completed=$derived(visibleEntries.filter(x=>complete(x.row)).length);
  const suggested=(id:string)=>products.find(p=>p.id===id)?.purchaseCost;
- const blocked=$derived(recoveryBlocked||pending);
- function add(){if(blocked)return;activeIndex=entries.length;entries=[...entries,{warehouse,productId:'',quantity:'',unitCost:'',batchNo:'',mfgMonth:'',expiryMonth:''}];}
+ const blocked=$derived(recoveryBlocked||!!pending||saving||done);
+ function changed(){previewed=null;serverTotals=null;notice='';reviewed=false;legacyReviewed=false;reviewedWarehouses={...reviewedWarehouses,[warehouse]:false};}
+ function add(){if(blocked)return;activeIndex=entries.length;entries=[...entries,{warehouse,productId:'',quantity:'',unitCost:'',batchNo:'',mfgMonth:'',expiryMonth:''}];changed();}
  function selectWarehouse(w:Warehouse){warehouse=w;activeIndex=-1;}
- function remove(index:number){if(blocked)return;const row=entries[index];if(row&&[row.productId,row.quantity,row.unitCost,row.batchNo,row.mfgMonth,row.expiryMonth].some(Boolean)&&!confirm('Remove this draft batch?'))return;entries=entries.filter((_,i)=>i!==index);activeIndex=-1;}
- function useSuggested(row:Input){const n=suggested(row.productId);if(!row.unitCost.trim()&&typeof n==='number'&&Number.isFinite(n)&&n>=0)row.unitCost=String(Math.round(n*100)/100);}
+ function remove(index:number){if(blocked)return;const row=entries[index];if(row&&[row.productId,row.quantity,row.unitCost,row.batchNo,row.mfgMonth,row.expiryMonth].some(Boolean)&&!confirm('Remove this draft batch?'))return;entries=entries.filter((_,i)=>i!==index);activeIndex=-1;changed();}
+ function useSuggested(row:Input){const n=suggested(row.productId);if(!row.unitCost.trim()&&typeof n==='number'&&Number.isFinite(n)&&n>=0){row.unitCost=String(Math.round(n*100)/100);changed();}}
  function restore(){
    const uid=auth?.currentUser?.uid;if(!uid)return;
    try{
     const saved=sessionStorage.getItem(draftKey(uid));
     if(saved){const d=JSON.parse(saved);if(d.uid!==uid||!Array.isArray(d.entries)||!d.entries.every((r:any)=>['store','exhibition','online'].includes(r.warehouse)&&['productId','quantity','unitCost','batchNo','mfgMonth','expiryMonth'].every(k=>typeof r[k]==='string')))throw Error('Invalid draft');entries=d.entries;if(typeof d.note==='string')note=d.note;}
-    if(sessionStorage.getItem(requestKey(uid))){pending=true;error='An earlier opening request must be reviewed before editing. Your saved draft is retained.';}
+    const confirmed=sessionStorage.getItem(confirmedKey(uid));if(confirmed){const r=JSON.parse(confirmed);if(r.uid===uid&&r.recorded===true&&typeof r.openingId==='string'){done=true;notice='Opening stock recorded: '+displayQty(r.after)+' units · ₹'+money(r.valuePaise/100);restored=true;return;}}
+    const raw=sessionStorage.getItem(key(uid));if(raw){const p=JSON.parse(raw);if(p.uid!==uid||p.payload?.action!=='post'||typeof p.payload.requestId!=='string'||!Array.isArray(p.payload.existing)||!Array.isArray(p.payload.newBatches))throw Error('Invalid pending request');pending=p;note=p.payload.note;entries=p.payload.newBatches.map((x:any)=>({warehouse:x.warehouse,productId:x.productId,batchNo:x.batchNo,mfgMonth:x.mfgDate.slice(0,7),expiryMonth:x.expiryDate.slice(0,7),quantity:String(x.quantity),unitCost:String(x.unitCost)}));error='Previous opening result unconfirmed. Retry the exact saved request.';}
     restored=true;
    }catch{recoveryBlocked=true;error='Could not read the saved draft. Existing browser data is retained; do not clear it.';}
  }
  $effect(()=>{restore();});
- $effect(()=>{const uid=auth?.currentUser?.uid;if(!uid||!restored||blocked)return;try{sessionStorage.setItem(draftKey(uid),JSON.stringify({uid,entries:entries.map(r=>({...r})),note}));notice='Saved in this tab';}catch{recoveryBlocked=true;error='Unable to save draft safely. Keep this page open.';}});
+ $effect(()=>{const uid=auth?.currentUser?.uid;if(!uid||!restored||blocked)return;try{sessionStorage.setItem(draftKey(uid),JSON.stringify({uid,entries:entries.map(r=>({...r})),note}));if(!previewed)notice='Saved in this tab';}catch{recoveryBlocked=true;error='Unable to save draft safely. Keep this page open.';}});
+ function buildPayload():Payload|null{
+   if(!everyWarehouse||!legacyReviewed){error='Review all three warehouses and the old legacy source records first.';return null;}
+   if(entries.some(r=>!complete(r))){error='Enter the product, positive quantity (up to eight decimals in stock units), actual unit cost, batch number and manufacturing/expiry months on every row. Remove unused rows.';return null;}
+   const payload:Payload={requestId:crypto.randomUUID(),warehouse:'all',action:'preview',reviewDigest:null,existing:allExisting.map(b=>({id:b.id,productId:b.productId,expectedQty:b.remainingQty,expectedCost:b.unitCost,batchNo:b.batchNo,expiryDate:b.expiryDate,countedQty:0,warehouseId:b.warehouseId??'',warehouseType:b.warehouseType??''})),newBatches:entries.map(r=>({warehouse:r.warehouse,productId:r.productId,batchNo:r.batchNo.trim(),mfgDate:r.mfgMonth+'-01',expiryDate:monthEnd(r.expiryMonth),quantity:Number(r.quantity),unitCost:Number(r.unitCost)})),note:note.trim()};return payload;
+ }
+ async function previewStock(){
+  if(saving||recoveryBlocked||!auth?.currentUser||!functions||pending)return;
+  const uid=auth.currentUser.uid;error='';notice='';previewed=null;serverTotals=null;reviewed=false;
+  const payload=buildPayload();if(!payload)return;
+  saving=true;
+  try{const r=(await httpsCallable<Payload,{recorded:boolean;ready:boolean;reason?:string;reviewDigest?:string;policy?:{b2bWarehouse:string;quantityOfferWarehouse:string};after:number;valuePaise:number;closedHistoricalBatches:number;warehouseTotals:Record<Warehouse,{quantity:number;valuePaise:number}>}>(functions,'recordOpeningStock')(payload)).data;
+   if(auth?.currentUser?.uid!==uid)return;
+   if(r?.recorded!==false)throw Error('Opening preview not confirmed.');
+   if(!r.ready||!r.reviewDigest||!r.policy){error=r.reason||'Opening release review pending.';return;}
+   const policyLabel=(v:string)=>v==='disabled'?'Disabled':labels[v as Warehouse]??v;
+   serverTotals=r.warehouseTotals;previewed={...payload,action:'post',reviewDigest:r.reviewDigest};notice='Server preview checked '+r.closedHistoricalBatches+' old batches; '+displayQty(r.after)+' new units, ₹'+money(r.valuePaise/100)+'. B2B: '+policyLabel(r.policy.b2bWarehouse)+'; ₹652 offer: '+policyLabel(r.policy.quantityOfferWarehouse)+'. No stock posted yet.';
+  }catch(e){error=e instanceof Error?e.message:'Opening preview needs review.';}finally{saving=false;}
+ }
+ async function submit(){
+  if(saving||recoveryBlocked||!auth?.currentUser||!functions)return;
+  const uid=auth.currentUser.uid;error='';notice='';
+  if(!pending){
+   if(!reviewed||!everyWarehouse||!legacyReviewed||!previewed){error='Complete the server preview and confirm all warehouse counts.';return;}
+   const payload=$state.snapshot(previewed);
+   try{const p={uid,payload};sessionStorage.setItem(key(uid),JSON.stringify(p));pending=p;}catch{recoveryBlocked=true;error='Could not save recovery request. No stock was sent.';return;}
+  }
+  const p=pending;if(!p||p.uid!==uid)return;saving=true;
+  try{const r=(await httpsCallable<Payload,{recorded:boolean;warehouse:'all';after:number;valuePaise:number;openingId:string}>(functions,'recordOpeningStock')(p.payload)).data;
+   if(!r?.recorded||r.warehouse!==p.payload.warehouse||typeof r.openingId!=='string')throw Error('Opening result not confirmed');
+   if(auth?.currentUser?.uid!==uid)return;
+   sessionStorage.setItem(confirmedKey(uid),JSON.stringify({...r,uid}));sessionStorage.removeItem(key(uid));pending=null;sessionStorage.removeItem(draftKey(uid));done=true;previewed=null;reviewed=false;notice='Opening stock recorded: '+r.after+' units, ₹'+(r.valuePaise/100).toFixed(2)+'.';await reload();
+  }catch(e){const code=(e as {code?:string})?.code??'';
+   if(['functions/failed-precondition','functions/invalid-argument','functions/permission-denied'].includes(code)){try{sessionStorage.removeItem(key(uid));pending=null;reviewed=false;previewed=null;error=e instanceof Error?e.message:'Opening stock not recorded.';}catch{recoveryBlocked=true;error='Recovery storage unavailable.';}}
+   else error='Opening stock result is not confirmed. Retry the same saved request; do not start another.';
+  }finally{saving=false;}
+ }
 </script>
 <section class="opening-panel">
- <header class="opening-head"><div><p class="eyebrow">INVENTORY</p><h2>Opening stock</h2></div><span class="draft-badge">Draft only</span></header>
- <p class="opening-help">Enter physical stock by warehouse. No stock is posted yet.</p>
+ <header class="opening-head"><div><p class="eyebrow">INVENTORY</p><h2>Opening stock</h2></div><span class="draft-badge">{done?'Recorded':'Opening count'}</span></header>
+ <p class="opening-help">Enter physical stock by warehouse. Preview first, then post all balances together.</p>
  <div class="warehouse-choice" aria-label="Warehouse">
  {#each Object.entries(labels) as [w,label]}<button class:chosen={warehouse===w} aria-pressed={warehouse===w} aria-label={label} disabled={blocked} onclick={()=>selectWarehouse(w as Warehouse)}><strong>{label}</strong><small>{totals[w as Warehouse].rows} batches</small><span>{displayQty(totals[w as Warehouse].quantity)} units</span></button>{/each}
  </div>
@@ -63,26 +109,32 @@
  {:else}
   <article class="entry">
    <div class="entry-title"><strong>Batch {i+1}</strong><button class="remove" disabled={blocked} onclick={()=>remove(index)}>Remove</button></div>
-   <label class="wide">Product<select aria-label="Product" bind:value={row.productId} disabled={blocked}><option value="">Select product</option>{#each products as p (p.id)}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
-   <label>Actual quantity<input aria-label={'Actual quantity '+(i+1)} type="text" inputmode="decimal" bind:value={row.quantity} disabled={blocked}/></label>
-   <label>Purchase cost per unit (₹)<input type="text" inputmode="decimal" bind:value={row.unitCost} disabled={blocked}/>{#if !row.unitCost.trim()&&typeof suggested(row.productId)==='number'}<button class="suggest-cost" disabled={blocked} onclick={()=>useSuggested(row)}>Use master ₹{money(suggested(row.productId)??0)}</button>{/if}</label>
-   <label class="wide">Batch number<input aria-label="Actual batch number" bind:value={row.batchNo} disabled={blocked}/></label>
-   <label>Manufacturing month &amp; year<input type="month" bind:value={row.mfgMonth} disabled={blocked}/></label>
-   <label>Expiry month &amp; year<input type="month" bind:value={row.expiryMonth} disabled={blocked}/></label>
+   <label class="wide">Product<select aria-label="Product" bind:value={row.productId} disabled={blocked} onchange={changed}><option value="">Select product</option>{#each products as p (p.id)}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
+   <label>Actual quantity<input aria-label={'Actual quantity '+(i+1)} type="text" inputmode="decimal" bind:value={row.quantity} disabled={blocked} oninput={changed}/></label>
+   <label>Purchase cost per unit (₹)<input type="text" inputmode="decimal" bind:value={row.unitCost} disabled={blocked} oninput={changed}/>{#if !row.unitCost.trim()&&typeof suggested(row.productId)==='number'}<button class="suggest-cost" disabled={blocked} onclick={()=>useSuggested(row)}>Use master ₹{money(suggested(row.productId)??0)}</button>{/if}</label>
+   <label class="wide">Batch number<input aria-label="Actual batch number" bind:value={row.batchNo} disabled={blocked} oninput={changed}/></label>
+   <label>Manufacturing month &amp; year<input type="month" bind:value={row.mfgMonth} disabled={blocked} onchange={changed}/></label>
+   <label>Expiry month &amp; year<input type="month" bind:value={row.expiryMonth} disabled={blocked} onchange={changed}/></label>
    {#if duplicate(row)}<p class="error wide" role="alert">This product and batch already occur in {labels[warehouse]}. Edit the original row or remove the duplicate.</p>{/if}
    <button class="done-button wide" disabled={blocked||!complete(row)} onclick={()=>activeIndex=-1}>Save batch</button>
   </article>
  {/if}
  {/each}
  {#if visibleEntries.length}<button class="add-button add-bottom" disabled={blocked} onclick={add}>+ Add another batch</button>{/if}
+ <label class="confirm"><input type="checkbox" bind:checked={reviewedWarehouses[warehouse]} disabled={blocked} onchange={()=>{previewed=null;reviewed=false;}}/> I counted every physical batch in {labels[warehouse]} and confirm omitted products are zero.</label>
  <details class="old-review"><summary>Existing stock review <span>{existing.length} batches</span></summary>
  {#each existing as b (b.id)}<p>{b.productName} · {b.batchNo||'No batch'} · {displayQty(b.remainingQty)} units · ₹{money(b.unitCost)}</p>{/each}
  {#if omitted.length}<p>{omitted.length} existing products are not yet entered. If omitted at final posting, they will become zero.</p>{/if}
  {#if unresolved.length}<details><summary>{unresolved.length} legacy/unassigned batches</summary>{#each unresolved as b (b.id)}<p>{b.productName} · {b.batchNo} · {displayQty(b.remainingQty)} units · {b.warehouseId||'unassigned'} / {b.warehouseType||'unassigned'}</p>{/each}</details>{/if}
  <p>Old balances will be closed and audited only after the final posting review.</p>
- <label>Opening reason<input bind:value={note} disabled={blocked}/></label>
+ <p>{historicalZero} historical zero-balance batches will be marked closed without changing their quantities or cost.</p><label>Opening reason<input bind:value={note} disabled={blocked} oninput={changed}/></label>
  </details>
- <div class="draft-footer"><div><strong role="status">{notice||'Preparing draft'}</strong><small>Keep this tab open. Refresh is safe, but closing the tab or clearing browser data can remove your draft.</small></div><button class="posting-disabled" disabled>Posting not yet enabled</button></div>
+ <label class="confirm"><input type="checkbox" bind:checked={legacyReviewed} disabled={blocked} onchange={()=>{previewed=null;reviewed=false;}}/> I reviewed the old legacy/unassigned records and understand old balances close without guessing a warehouse.</label>
+ <button class="done-button" disabled={blocked||!everyWarehouse||!legacyReviewed} onclick={previewStock}>Check opening stock (no changes)</button>
+ {#if previewed&&serverTotals}<div class="summary" aria-label="Server verified warehouse totals">{#each Object.entries(labels) as [w,label]}<div><span>{label} verified</span><strong>{displayQty(serverTotals[w as Warehouse].quantity)} units</strong><small>₹{money(serverTotals[w as Warehouse].valuePaise/100)}</small></div>{/each}</div>{/if}
+ <label class="confirm"><input type="checkbox" bind:checked={reviewed} disabled={blocked||!previewed}/> Confirm all actual quantities and costs. Replace the old balances across all three warehouses.</label>
+ <button class="add-button" disabled={saving||recoveryBlocked||done||(!pending&&(!reviewed||!previewed||!everyWarehouse||!legacyReviewed))} onclick={submit}>{saving?'Checking…':pending?'Retry saved opening stock':'Post all opening stock'}</button>
+ <div class="draft-footer"><div><strong role="status">{notice||'Draft saved in this tab'}</strong><small>Keep this tab open. Refresh is safe, but closing the tab or clearing browser data can remove your draft.</small></div></div>
  {#if error}<p class="error" role="alert">{error}</p>{/if}
 </section>
 <style>
@@ -114,6 +166,7 @@
  .wide,.entry-title{grid-column:1/-1}
  label{display:grid;gap:4px;font-size:12px;font-weight:600;min-width:0}
  label input,select{width:100%;min-width:0;box-sizing:border-box;border:1px solid #b5c9bb;border-radius:9px;min-height:44px;padding:8px;background:transparent;color:inherit;font:inherit;font-size:15px}
+ .confirm{display:flex;align-items:flex-start;gap:8px;font-weight:500}.confirm input{flex:none;width:20px;min-height:20px;margin:0;}
  .suggest-cost{font-size:11px;min-height:36px;padding:5px}
  .batch-card{border:1px solid var(--line);border-radius:12px;padding:10px}
  .batch-summary{display:grid;gap:3px;min-width:0}
