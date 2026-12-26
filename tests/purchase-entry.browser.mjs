@@ -74,15 +74,19 @@ try{
   await f.getByLabel('Product *').selectOption('p');await f.getByLabel('Billed qty').fill('5');await f.getByLabel('Received qty').fill('0');
   assert.equal(await f.getByLabel('Batch number *').count(),0);await f.getByRole('button',{name:'Save & add next'}).click();
   assert.equal(await f.locator('.manual-line').count(),1);assert.equal(await f.locator('.purchase-item').count(),1);
-  await f.getByLabel('Product *').selectOption('p');await f.getByLabel('Billed qty').fill('3');await f.getByLabel('Batch number *').fill('B-2');
+  await f.getByLabel('Product *').selectOption('p');await f.getByLabel('Billed qty').fill('112');await f.getByLabel('Rate type').selectOption('inclusive');await f.getByLabel('Rate (₹)').fill('400');await f.getByLabel('GST %').fill('5');assert.match(await f.locator('.entry-metrics').innerText(),/44,800\.00/);assert.match(await f.locator('.manual-total').innerText(),/45,300\.00/);await f.getByLabel('Batch number *').fill('B-2');
   await f.getByLabel('Manufactured · month/year').fill('2025-01');await f.getByLabel('Expiry · month/year').fill('2099-12');
   assert.ok(await f.getByRole('button',{name:'Save item'}).isEnabled());
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'purchase overflow '+width);
   await f.getByRole('button',{name:'Save item'}).click();assert.equal(await f.locator('.purchase-item').count(),2);
-  await page.reload();await page.getByRole('button',{name:/New purchase/}).click();assert.equal(await f.locator('.purchase-item').count(),2);
+  await page.reload();await page.getByRole('button',{name:/New purchase/}).click();assert.equal(await f.locator('.purchase-item').count(),2);await f.getByRole('button',{name:'Edit',exact:true}).nth(1).click();assert.equal(await f.getByLabel('Rate type').inputValue(),'inclusive');assert.equal(await f.getByLabel('Rate (₹)').inputValue(),'400');await f.getByRole('button',{name:'Save item'}).click();
   await f.getByRole('button',{name:'Edit',exact:true}).first().click();assert.equal(await f.getByLabel('Received qty').inputValue(),'0');
   await f.getByRole('button',{name:'← Bills'}).click();await page.getByRole('button',{name:/Pending stock/}).click();
   await page.getByRole('button',{name:'Receive remaining',exact:true}).first().click();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'remaining receipt overflow '+width);
   assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').length),0);await page.close();console.log(width+'px: one editor, zero receipt, saved cards, draft restore, pending receiving, no overflow or posting');
  }
+ const inc=await browser.newPage({viewport:{width:390,height:844}});inc.setDefaultTimeout(20000);
+ await inc.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await inc.goto('http://127.0.0.1:5181/');await inc.getByRole('button',{name:/New purchase/}).click();
+ const fi=inc.locator('.new-purchase');await fi.getByLabel('Supplier *').selectOption('s');await fi.getByLabel('Supplier invoice number *').fill('GST-INCLUSIVE');await fi.getByLabel('Product *').selectOption('p');await fi.getByLabel('Billed qty').fill('112');await fi.getByLabel('Rate type').selectOption('inclusive');await fi.getByLabel('Rate (₹)').fill('400');await fi.getByLabel('GST %').fill('5');await fi.getByLabel('Damaged').fill('1');await fi.getByLabel('Batch number *').fill('INC');await fi.getByLabel('Manufactured · month/year').fill('2025-01');await fi.getByLabel('Expiry · month/year').fill('2099-12');assert.match(await fi.locator('.manual-total').innerText(),/44,800\.00/);await fi.getByRole('button',{name:'Save purchase & stock'}).click();await inc.getByText('Purchase outcome not confirmed.',{exact:false}).waitFor();const call=await inc.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls'))[0]);assert.deepEqual(call.payload.invoice.items,[{productId:'p',quantity:112,unitCost:400,gstRate:5,rateIncludesGst:true}]);await inc.close();console.log('Inclusive GST browser: Rs44800 exact, original selected rate preserved in secure payload.');
 }finally{await browser.close();await vite.close();}

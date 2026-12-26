@@ -12,7 +12,7 @@ function date(v:unknown):v is string{
  const d=new Date(v+'T00:00:00Z');return Number.isFinite(d.valueOf())&&d.toISOString().slice(0,10)===v;
 }
 function amount(v:number){if(!Number.isSafeInteger(v)||v<0)throw new HttpsError('invalid-argument','Invoice amount is outside the supported range.');return v;}
-type Line={productId:string;quantity:number;unitCost:number;gstRate:number};
+type Line={productId:string;quantity:number;unitCost:number;gstRate:number;rateIncludesGst?:boolean};
 // Existing procurement manual supplier payable creation; no physical stock receipt or payment initiation.
 export async function prepareManualPurchaseInvoice(request:CallableRequest<any>, combined?:{tx:Transaction;defer:(invoice:DocumentData,write:()=>void)=>void}){
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
@@ -21,8 +21,8 @@ export async function prepareManualPurchaseInvoice(request:CallableRequest<any>,
  const d=request.data;
  if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='dueDate,invoiceDate,items,notes,requestId,supplierId,supplierInvoiceNo,taxType'||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!validId(d.supplierId)||typeof d.supplierInvoiceNo!=='string'||d.supplierInvoiceNo.trim().length<1||d.supplierInvoiceNo.trim().length>120||!normalize(d.supplierInvoiceNo)||!date(d.invoiceDate)||!date(d.dueDate)||d.dueDate<d.invoiceDate||!['same','inter'].includes(d.taxType)||typeof d.notes!=='string'||d.notes.trim().length>2000||!Array.isArray(d.items)||d.items.length<1||d.items.length>100)throw new HttpsError('invalid-argument','Check supplier invoice number, dates, tax type and lines.');
  const lines:Line[]=d.items.map((l:any)=>{
-  if(!l||typeof l!=='object'||Array.isArray(l)||Object.keys(l).sort().join(',')!=='gstRate,productId,quantity,unitCost'||!validId(l.productId)||typeof l.quantity!=='number'||!Number.isSafeInteger(l.quantity)||l.quantity<=0||typeof l.unitCost!=='number'||!Number.isFinite(l.unitCost)||l.unitCost<0||typeof l.gstRate!=='number'||!Number.isFinite(l.gstRate)||l.gstRate<0||l.gstRate>100)throw new HttpsError('invalid-argument','Choose a product, whole positive quantity, non-negative cost and GST rate from 0–100.');
-  return {productId:l.productId,quantity:l.quantity,unitCost:l.unitCost,gstRate:l.gstRate};
+  if(!l||typeof l!=='object'||Array.isArray(l)||!['gstRate,productId,quantity,unitCost','gstRate,productId,quantity,rateIncludesGst,unitCost'].includes(Object.keys(l).sort().join(','))||(Object.hasOwn(l,'rateIncludesGst')&&typeof l.rateIncludesGst!=='boolean')||!validId(l.productId)||typeof l.quantity!=='number'||!Number.isSafeInteger(l.quantity)||l.quantity<=0||typeof l.unitCost!=='number'||!Number.isFinite(l.unitCost)||l.unitCost<0||typeof l.gstRate!=='number'||!Number.isFinite(l.gstRate)||l.gstRate<0||l.gstRate>100)throw new HttpsError('invalid-argument','Choose a product, whole positive quantity, non-negative cost and GST rate from 0–100.');
+  return {productId:l.productId,quantity:l.quantity,unitCost:l.unitCost,gstRate:l.gstRate,...(l.rateIncludesGst===true?{rateIncludesGst:true}:{})};
  });
  const invoiceNo=d.supplierInvoiceNo.trim(),normalized=normalize(invoiceNo),notes=d.notes.trim();
  const id='supplier-invoice-'+hash(d.supplierId+':'+normalized),requestId=hash(uid+':'+d.requestId.toLowerCase());
@@ -45,9 +45,13 @@ export async function prepareManualPurchaseInvoice(request:CallableRequest<any>,
   const items=lines.map(l=>{
    const p=products.get(l.productId);
    if(!p||String(p.status??'active')!=='active'||typeof p.name!=='string'||!p.name.trim())throw new HttpsError('failed-precondition','One product is no longer active.');
-   const taxable=amount(Math.round(l.quantity*l.unitCost*100)),tax=amount(Math.round(taxable*l.gstRate/100));
+   const enteredTotal=amount(Math.round(l.quantity*l.unitCost*100));
+   const taxable=l.rateIncludesGst?amount(Math.round(enteredTotal*100/(100+l.gstRate))):enteredTotal;
+   const tax=l.rateIncludesGst?amount(enteredTotal-taxable):amount(Math.round(taxable*l.gstRate/100));
+   // Inclusive prices are gross amounts; the immutable stock-cost lot remains the net taxable cost.
+   const netUnitCost=l.rateIncludesGst?taxable/(100*l.quantity):l.unitCost;
    taxablePaise=amount(taxablePaise+taxable);taxPaise=amount(taxPaise+tax);
-   return {...l,productName:p.name,sku:String(p.sku??''),hsn:'',unit:String(p.unit??'pcs'),taxableValue:taxable/100,taxAmount:tax/100,lineTotal:amount(taxable+tax)/100};
+   return {...l,unitCost:netUnitCost,...(l.rateIncludesGst?{enteredUnitRate:l.unitCost}:{}),productName:p.name,sku:String(p.sku??''),hsn:'',unit:String(p.unit??'pcs'),taxableValue:taxable/100,taxAmount:tax/100,lineTotal:amount(taxable+tax)/100};
   });
   const total=amount(taxablePaise+taxPaise);
   if(total<=0)throw new HttpsError('invalid-argument','Invoice total must be greater than zero.');
