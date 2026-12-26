@@ -24,7 +24,7 @@
   };
   type Batch = {
     id: string; productId: string; batchNo: string; remainingQty: number;
-    expiryDate: string; receivedDate: string; status: string;
+    expiryDate: string; receivedDate: string; status: string; warehouseId?:unknown; warehouseType?:unknown; exhibitionId?:unknown;
   };
   type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' };
   type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; pincode?: string; postOffice?: string; status: string };
@@ -36,6 +36,20 @@
 
   let products = $state<Product[]>([]);
   let batches = $state<Batch[]>([]);
+  let warehouseMaster=$state<Record<string,any>>({});
+  function requiredPosWarehouse(master:Record<string,any>,saleChannel:Channel):string|null{
+    const gate=master?.channelIsolation;
+    if(gate===undefined)return null;
+    if(!gate||typeof gate!=='object'||Array.isArray(gate)||gate.version!==1||gate.status!=='active')throw new Error('Warehouse isolation configuration requires review.');
+    const target=saleChannel==='b2b'?gate.b2bWarehouse:saleChannel;
+    if(!['store','online','exhibition'].includes(target))throw new Error('Warehouse policy is not yet configured for this sale.');
+    const location=master.locations?.[target];if(location?.id!==target||location?.type!==target||location?.status!=='active')throw new Error('Required warehouse is inactive or needs review.');
+    return target;
+  }
+  function posWarehouseEligible(b:Record<string,unknown>,target:string|null,eventId?:string){
+    if(!target)return true;
+    return b.warehouseId===target&&b.warehouseType===target&&b.status==='active'&&(!b.exhibitionId||target==='exhibition'&&b.exhibitionId===eventId);
+  }
   let customers = $state<Customer[]>([]);
   let crmLeads = $state<CrmLeadOption[]>([]);
   let cart = $state<CartLine[]>([]);
@@ -1373,7 +1387,9 @@
   }
 
   function availableFor(productId: string) {
-    const onHand = batches.filter(b => b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
+    let target:string|null;
+    try{target=requiredPosWarehouse(warehouseMaster,channel);}catch{return 0;}
+    const onHand = batches.filter(b => posWarehouseEligible(b,target,activeExhibition?.id)&&b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
       .reduce((sum, b) => sum + b.remainingQty, 0);
     if (!editingExistingInvoice || !invoiceEditSale) return onHand;
     const original = Array.isArray(invoiceEditSale.items) ? invoiceEditSale.items as Array<Record<string, any>> : [];
@@ -1422,14 +1438,16 @@ authorized = true;
         ? query(collection(db, 'leads'), where('assignedToUid', '==', currentUid))
         : query(collection(db, 'leads'));
       const exhibitionSnapPromise = getDocs(collection(db, 'exhibitionEvents'));
-      const [productSnap, batchSnap, customerSnap, settingsSnap, leadSnap, exhibitionSnap] = await Promise.all([
+      const [productSnap, batchSnap, customerSnap, settingsSnap, leadSnap, exhibitionSnap, warehouseSnap] = await Promise.all([
         getDocs(collection(db, 'products')),
         getDocs(collection(db, 'posStockBatches')),
         getDocs(collection(db, 'customers')),
         getDoc(doc(db, 'businessSettings', 'invoice')),
         leadQuery ? getDocs(leadQuery) : Promise.resolve(null),
-        exhibitionSnapPromise
+        exhibitionSnapPromise,
+        getDoc(doc(db,'businessSettings','warehouseLocations'))
       ]);
+      warehouseMaster=warehouseSnap.data()??{};
       const cfg = settingsSnap.exists() ? settingsSnap.data() : {};
       invoicePrefixes = {
         store: String(cfg.storeInvoicePrefix ?? 'INV-'),
@@ -1489,7 +1507,7 @@ authorized = true;
         return {
           id: d.id, productId: String(v.productId ?? ''), batchNo: String(v.batchNo ?? ''),
           remainingQty: Number(v.remainingQty ?? 0), expiryDate: String(v.expiryDate ?? ''),
-          receivedDate: String(v.receivedDate ?? ''), status: String(v.status ?? 'active')
+          receivedDate: String(v.receivedDate ?? ''), status: String(v.status ?? 'active'),warehouseId:v.warehouseId,warehouseType:v.warehouseType,exhibitionId:v.exhibitionId
         };
       });
       customers = customerSnap.docs.map(d => {
@@ -2284,6 +2302,8 @@ authorized = true;
         const crmAssignment = crmAssignmentSnapshot.exists() ? crmAssignmentSnapshot.data() : {};
         const defaultAssigneeUid = crmAssignment.enabled === true && typeof crmAssignment.defaultAssigneeUid === 'string' ? crmAssignment.defaultAssigneeUid : '';
         const defaultAssigneeName = crmAssignment.enabled === true ? String(crmAssignment.defaultAssigneeName ?? '') : '';
+        const currentWarehouse=await tx.get(doc(db!,'businessSettings','warehouseLocations'));
+        const target=requiredPosWarehouse(currentWarehouse.data()??{},channel);
         const candidatesByProduct = new Map<string, Array<{ id: string; ref: DocumentReference; data: Record<string, unknown> }>>();
         for (const row of cart) {
           billingStep = `rechecking stock for ${row.product.name}`;
@@ -2296,7 +2316,7 @@ authorized = true;
               ref: snapshot.ref,
               data: snapshot.data() as Record<string, unknown>
             }))
-            .filter(b => Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today))
+            .filter(b => posWarehouseEligible(b.data,target,activeExhibition?.id)&&Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today))
             .sort((a,b) => String(a.data.expiryDate || '9999-12-31').localeCompare(String(b.data.expiryDate || '9999-12-31')) || String(a.data.receivedDate || '').localeCompare(String(b.data.receivedDate || '')));
           candidatesByProduct.set(row.product.id, eligible);
         }
