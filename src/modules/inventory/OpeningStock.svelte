@@ -18,6 +18,7 @@
  const monthOk=(s:string)=>/^\d{4}-(0[1-9]|1[0-2])$/.test(s);
  let warehouse=$state<Warehouse>('store'),entries=$state<Input[]>([]),note=$state('Opening inventory from physical count');
  let error=$state(''),notice=$state(''),recoveryBlocked=$state(false),restored=$state(false),activeIndex=$state(-1),saving=$state(false),done=$state(false),reviewOpen=$state(false),reviewed=$state(false),legacyReviewed=$state(false),reviewedWarehouses=$state<Record<Warehouse,boolean>>({store:false,exhibition:false,online:false});
+ let setupAvailable=$state(false),setupCompleted=$state(false);
  let pending=$state<{uid:string;payload:Payload}|null>(null),previewed=$state<Payload|null>(null),serverTotals=$state<null|Record<Warehouse,{quantity:number;valuePaise:number}>>(null);
  let shortageRows=$state<Shortage[]>([]),shortageAck=$state<Record<string,Ack>>({}),shortageLoaded=$state(false),shortageLoading=$state(false),shortageError=$state('');
  const allShortagesReviewed=$derived(shortageLoaded&&shortageRows.every(s=>s.eligible&&shortageAck[s.saleId]?.digest===s.digest));
@@ -48,7 +49,7 @@
  const completed=$derived(visibleEntries.filter(x=>complete(x.row)).length);
  const suggested=(id:string)=>products.find(p=>p.id===id)?.purchaseCost;
  const blocked=$derived(recoveryBlocked||!!pending||saving||done);
- function changed(){previewed=null;serverTotals=null;notice='';reviewed=false;legacyReviewed=false;reviewedWarehouses={store:false,exhibition:false,online:false};}
+ function changed(){setupAvailable=false;setupCompleted=false;previewed=null;serverTotals=null;notice='';reviewed=false;legacyReviewed=false;reviewedWarehouses={store:false,exhibition:false,online:false};}
  let productSelect:HTMLSelectElement|undefined=$state();
  async function focusProduct(){await tick();productSelect?.focus({preventScroll:true});productSelect?.scrollIntoView({block:'nearest'});}
  function edit(index:number){if(blocked)return;activeIndex=index;void focusProduct();}
@@ -70,14 +71,14 @@
  }
  $effect(()=>{restore();});
  $effect(()=>{const uid=auth?.currentUser?.uid;if(!uid||!restored||blocked)return;try{sessionStorage.setItem(draftKey(uid),JSON.stringify({uid,entries:entries.map(r=>({...r})),note}));if(!previewed)notice='Saved in this tab';}catch{recoveryBlocked=true;error='Unable to save draft safely. Keep this page open.';}});
- async function loadShortages(){if(!functions||!auth?.currentUser||shortageLoading)return;const uid=auth.currentUser.uid;shortageLoading=true;shortageLoaded=false;shortageError='';previewed=null;serverTotals=null;reviewed=false;
+ async function loadShortages(){if(!functions||!auth?.currentUser||shortageLoading)return;const uid=auth.currentUser.uid;shortageLoading=true;setupAvailable=false;setupCompleted=false;shortageLoaded=false;shortageError='';previewed=null;serverTotals=null;reviewed=false;
   try{const r=(await httpsCallable<{action:'listShortages'},{shortages:Shortage[]}>(functions,'recordOpeningStock')({action:'listShortages'})).data;if(auth?.currentUser?.uid!==uid)return;if(!Array.isArray(r?.shortages))throw Error('Shortage list not confirmed');shortageRows=r.shortages;shortageAck=Object.fromEntries(Object.entries(shortageAck).filter(([id,a])=>shortageRows.some(s=>s.saleId===id&&s.eligible&&s.digest===a.digest)));shortageLoaded=true;}
   catch(e){shortageError=e instanceof Error?e.message:'Unable to check historical shortages.';}finally{shortageLoading=false;}
  }
- function acknowledge(s:Shortage){if(!s.eligible||!s.digest||blocked)return;previewed=null;serverTotals=null;reviewed=false;if(shortageAck[s.saleId]){const next={...shortageAck};delete next[s.saleId];shortageAck=next;return;}shortageAck={...shortageAck,[s.saleId]:{saleId:s.saleId,digest:s.digest,disposition:'delivered_before_opening',reason:'Customer received goods before opening stock'}};}
+ function acknowledge(s:Shortage){if(!s.eligible||!s.digest||blocked)return;setupAvailable=false;setupCompleted=false;previewed=null;serverTotals=null;reviewed=false;if(shortageAck[s.saleId]){const next={...shortageAck};delete next[s.saleId];shortageAck=next;return;}shortageAck={...shortageAck,[s.saleId]:{saleId:s.saleId,digest:s.digest,disposition:'delivered_before_opening',reason:'Customer received goods before opening stock'}};}
  let reviewPanel:HTMLElement|undefined=$state();
  async function openReview(){if(blocked)return;reviewOpen=true;activeIndex=-1;await tick();reviewPanel?.scrollIntoView({block:'start'});await loadShortages();}
- function closeReview(){if(blocked)return;reviewOpen=false;reviewed=false;legacyReviewed=false;reviewedWarehouses={store:false,exhibition:false,online:false};previewed=null;serverTotals=null;}
+ function closeReview(){if(blocked)return;reviewOpen=false;setupAvailable=false;setupCompleted=false;reviewed=false;legacyReviewed=false;reviewedWarehouses={store:false,exhibition:false,online:false};previewed=null;serverTotals=null;}
  async function reviewAndCheck(){
   if(blocked||!reviewOpen||incompleteCount||!allShortagesReviewed)return;
   reviewedWarehouses={store:true,exhibition:true,online:true};legacyReviewed=true;await previewStock();
@@ -94,16 +95,25 @@
  }
  async function previewStock(){
   if(saving||recoveryBlocked||!auth?.currentUser||!functions||pending)return;
-  const uid=auth.currentUser.uid;error='';notice='';previewed=null;serverTotals=null;reviewed=false;
+  const uid=auth.currentUser.uid;error='';notice='';setupAvailable=false;setupCompleted=false;previewed=null;serverTotals=null;reviewed=false;
   const payload=buildPayload();if(!payload)return;
   saving=true;
-  try{const r=(await httpsCallable<Payload,{recorded:boolean;ready:boolean;reason?:string;reviewDigest?:string;policy?:{b2bWarehouse:string;quantityOfferWarehouse:string};after:number;valuePaise:number;closedHistoricalBatches:number;historicalShortagesReviewed:number;warehouseTotals:Record<Warehouse,{quantity:number;valuePaise:number}>}>(functions,'recordOpeningStock')(payload)).data;
+  try{const r=(await httpsCallable<Payload,{recorded:boolean;ready:boolean;setupAvailable?:boolean;reason?:string;reviewDigest?:string;policy?:{b2bWarehouse:string;quantityOfferWarehouse:string};after:number;valuePaise:number;closedHistoricalBatches:number;historicalShortagesReviewed:number;warehouseTotals:Record<Warehouse,{quantity:number;valuePaise:number}>}>(functions,'recordOpeningStock')(payload)).data;
    if(auth?.currentUser?.uid!==uid)return;
    if(r?.recorded!==false)throw Error('Opening preview not confirmed.');
-   if(!r.ready||!r.reviewDigest||!r.policy){error=r.reason||'Opening release review pending.';return;}
+   if(!r.ready||!r.reviewDigest||!r.policy){setupAvailable=r.setupAvailable===true;error=r.reason||'Opening release review pending.';return;}
    const policyLabel=(v:string)=>v==='disabled'?'Disabled':labels[v as Warehouse]??v;
    serverTotals=r.warehouseTotals;previewed={...payload,action:'post',reviewDigest:r.reviewDigest};notice='Server preview checked '+r.closedHistoricalBatches+' old batches; '+displayQty(r.after)+' new units, ₹'+money(r.valuePaise/100)+'. B2B: '+policyLabel(r.policy.b2bWarehouse)+'; ₹652 offer: '+policyLabel(r.policy.quantityOfferWarehouse)+'. No stock posted yet.';
   }catch(e){error=e instanceof Error?e.message:'Opening preview needs review.';}finally{saving=false;}
+ }
+ async function completeSetup(){
+  if(blocked||!setupAvailable||!reviewOpen||!functions||!auth?.currentUser)return;
+  const uid=auth.currentUser.uid;saving=true;error='';
+  try{const r=(await httpsCallable<{action:'prepareApprovedReview'},{prepared:boolean}>(functions,'recordOpeningStock')({action:'prepareApprovedReview'})).data;
+   if(auth?.currentUser?.uid!==uid)return;
+   if(r?.prepared!==true)throw Error('Opening setup not confirmed.');
+   setupAvailable=false;setupCompleted=true;previewed=null;serverTotals=null;
+  }catch(e){error=e instanceof Error?e.message:'Setup not confirmed. Retry safely.';}finally{saving=false;}
  }
  async function submit(){
   if(saving||recoveryBlocked||!auth?.currentUser||!functions)return;
@@ -195,6 +205,10 @@
     <button disabled={blocked} onclick={loadShortages}>Refresh pending invoices</button>{/if}
    </section>
    {#if incompleteCount}<p class="error" role="alert">{incompleteCount} unfinished or duplicate {incompleteCount===1?'batch':'batches'}. Complete or remove before checking stock.</p>{/if}
+   {#if setupAvailable}
+    <button class="done-button review-action" disabled={blocked} onclick={completeSetup}>{saving?'Completing setup…':'Complete setup'}</button>
+    <small>No inventory or invoice changes. After setup, check your counts again.</small>
+   {:else if setupCompleted}<p role="status">Setup complete. Check stock again to confirm your saved counts.</p>{/if}
    {#if !previewed}
     <button class="done-button review-action" disabled={blocked||incompleteCount>0||!allShortagesReviewed} onclick={reviewAndCheck}>{saving?'Checking…':'I reviewed all three counts and old stock — check'}</button>
     <small>Checks the server only. It does not change stock.</small>

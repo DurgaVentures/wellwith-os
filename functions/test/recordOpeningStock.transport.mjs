@@ -17,16 +17,26 @@ async function call(data,token){
 }
 function deny(r,code){assert.equal(r.ok,false);assert.equal(r.body.error?.status,code);}
 try{
- deny(await call(payload),'UNAUTHENTICATED');
+ deny(await call(payload),'UNAUTHENTICATED');deny(await call({action:'prepareApprovedReview'}),'UNAUTHENTICATED');
  await auth.createUser({uid,email:uid+'@example.test',password:'synthetic-password'});
  const custom=await auth.createCustomToken(uid);
  const response=await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake-api-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:custom,returnSecureToken:true})});
  const {idToken}=await response.json();assert.ok(response.ok&&idToken);
  await db.doc('users/'+uid).set({role:'cashier',status:'active'});
- deny(await call(payload,idToken),'PERMISSION_DENIED');
+ deny(await call(payload,idToken),'PERMISSION_DENIED');deny(await call({action:'prepareApprovedReview'},idToken),'PERMISSION_DENIED');
  await db.doc('users/'+uid).update({role:'owner'});
  await ref.set({locations:Object.fromEntries(['store','online','exhibition'].map(id=>[id,{id,type:id,status:'active'}]))});
  const pre=await call(payload,idToken);assert.ok(pre.ok,JSON.stringify(pre.body));assert.equal(pre.body.result.ready,false);
+ const setup={action:'prepareApprovedReview'};deny(await call({...setup,policy:'arbitrary'},idToken),'INVALID_ARGUMENT');
+ assert.equal((await ref.get()).get('channelIsolationReview'),undefined);
+ if(pre.body.result.setupAvailable){
+  const a=await call(setup,idToken);assert.ok(a.ok,JSON.stringify(a.body));assert.equal(a.body.result.prepared,true);assert.equal(a.body.result.replayed,false);
+  const again=await call(setup,idToken);assert.ok(again.ok,JSON.stringify(again.body));assert.equal(again.body.result.replayed,true);
+  const data=(await ref.get()).data();assert.equal(data.channelIsolation,undefined);assert.equal(data.channelIsolationReview.reviewedBy,uid);assert.equal(data.channelIsolationReview.b2bWarehouse,'store');assert.equal(data.channelIsolationReview.quantityOfferWarehouse,'online');
+  const ready=await call(payload,idToken);assert.ok(ready.ok);assert.equal(ready.body.result.ready,true);
+  for(const col of ['openingStockBalances','openingStockRequests','inventoryBatches','posStockBatches','inventoryMovements','sales','purchaseInvoices','supplierPayments','journalEntries'])assert.equal((await db.collection(col).get()).size,0);
+  await ref.update({'channelIsolationReview.releaseEvidence.rulesBytes':1});deny(await call(setup,idToken),'FAILED_PRECONDITION');await ref.set({locations:data.locations});
+ }else deny(await call(setup,idToken),'FAILED_PRECONDITION');
  deny(await call({...payload,action:'post',reviewDigest:'0'.repeat(64)},idToken),'FAILED_PRECONDITION');
  await ref.update({channelIsolationReview:{version:1,status:'approved',routingReleaseCommit:'a'.repeat(40),returnProtectionReleaseCommit:'b'.repeat(40),rulesReleaseId:'synthetic',reviewedBy:uid,reviewedAt:Timestamp.now(),b2bWarehouse:'disabled',quantityOfferWarehouse:'disabled'}});
  await db.doc('sales/historic').set({invoiceNo:'SYNTHETIC-EX',channel:'exhibition',status:'completed',stockOverride:{type:'exhibition_overstock'},stockFulfilmentStatus:'shortage_pending',stockShortageLines:[{productId:'p',quantity:2}],items:[{productId:'p',productName:'Fixture',stockQuantity:2,stockFulfilment:{status:'shortage_pending',allocatedFromStock:0,pendingQuantity:2}}],total:100});
