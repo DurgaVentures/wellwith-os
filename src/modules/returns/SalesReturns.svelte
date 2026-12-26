@@ -1,4 +1,6 @@
 <script lang="ts">
+  import RecordPager from '../shared/RecordPager.svelte';
+  import { tick } from 'svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, limit, orderBy, query, runTransaction, serverTimestamp, where, type DocumentReference } from 'firebase/firestore';
@@ -29,6 +31,11 @@
   let search=$state('');
   let statusFilter=$state('all');
   let invoicePage=$state(1);
+  let historySearch=$state(''),historyPage=$state(1);const historyPageSize=12;
+  const recentReturns=$derived(priorReturns.slice(0,100));
+  const filteredReturns=$derived(recentReturns.filter(r=>!historySearch.trim()||[r.returnNo,r.creditNoteNo,r.invoiceNo,r.customerName,r.productName,r.sku,r.batchNo,r.restockStatus].join(' ').toLowerCase().includes(historySearch.trim().toLowerCase())));
+  const currentHistoryPage=$derived(Math.min(historyPage,Math.max(1,Math.ceil(filteredReturns.length/historyPageSize))));
+  const visibleReturns=$derived(filteredReturns.slice((currentHistoryPage-1)*historyPageSize,currentHistoryPage*historyPageSize));
   const invoicePageSize=10;
   let invoiceMenuOpen=$state(true);
   let selectedSaleMenuOpen=$state(true);
@@ -111,8 +118,8 @@
     movements=snap.docs.map(d=>{const v=d.data();return{id:d.id,type:String(v.type??''),referenceNo:String(v.referenceNo??''),sourceId:String(v.sourceId??''),batchId:String(v.batchId??''),batchNo:String(v.batchNo??''),productId:String(v.productId??''),productName:String(v.productName??''),sku:String(v.sku??''),quantity:Number(v.quantity??0)};});
     selectedMovementId='';
   }
-  async function chooseSale(id:string){selectedSaleId=id;selectedMovementId='';error='';notice='';await loadMovements(id);}
-  function openAllocation(id:string){selectedMovementId=id;draft={quantity:1,returnDate:today,reason:'Customer changed mind',disposition:canRestock?'restock':'quarantine',note:''};error='';notice='';}
+  async function chooseSale(id:string){if(saving)return;selectedSaleId=id;selectedMovementId='';error='';notice='';selectedSaleMenuOpen=true;await loadMovements(id);if(selectedSaleId===id){invoiceMenuOpen=false;await tick();document.querySelector('.returns-page .selected-card')?.scrollIntoView({block:'start'});}}
+  function openAllocation(id:string){if(saving)return;selectedMovementId=id;draft={quantity:1,returnDate:today,reason:'Customer changed mind',disposition:canRestock?'restock':'quarantine',note:''};error='';notice='';}
   function closeForm(){selectedMovementId='';}
 
   async function confirmReturn(){
@@ -267,15 +274,10 @@
       {#if invoiceMenuOpen}
         <div class="menu-content">
           <div class="toolbar">
-            <label class="search-box"><span>⌕</span><input bind:value={search} oninput={()=>invoicePage=1} placeholder="Search invoice, customer, mobile or GSTIN"/></label>
+            <label class="search-box"><span>⌕</span><input aria-label="Search return invoices" bind:value={search} oninput={()=>invoicePage=1} placeholder="Search invoice, customer, mobile or GSTIN"/></label>
             <select bind:value={statusFilter} onchange={()=>invoicePage=1} aria-label="Filter by payment mode"><option value="all">All payment modes</option><option value="credit">Credit</option><option value="upi">UPI</option><option value="cash">Cash</option><option value="card">Card</option><option value="bank transfer">Bank transfer</option></select>
           </div>
-          <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Channel</th><th>Payment</th><th class="amount-cell">Total</th><th></th></tr></thead><tbody>
-            {#each pagedSales as s (s.id)}
-              <tr class:chosen-row={selectedSaleId===s.id}><td><b>{s.invoiceNo}</b></td><td>{s.saleDate||'—'}</td><td><b>{s.customerName||'Walk-in customer'}</b><small>{s.customerMobile||'No mobile'}</small></td><td><span class="soft-tag">{s.channel.toUpperCase()}</span></td><td>{s.paymentMode||'—'}</td><td class="amount-cell">{fmt(s.total)}</td><td><button class="text-action" onclick={()=>chooseSale(s.id)}>{selectedSaleId===s.id?'Selected':'Select invoice'}</button></td></tr>
-            {/each}
-            {#if filteredSales.length===0}<tr><td colspan="7" class="empty-cell">No completed invoices match your search.</td></tr>{/if}
-          </tbody></table></div>
+          <div class="return-invoice-grid">{#each pagedSales as s(s.id)}<article class="return-invoice-card" class:selected={selectedSaleId===s.id}><div><strong>{s.invoiceNo}</strong><small>{s.saleDate||'—'} · {s.channel.toUpperCase()}</small><b>{s.customerName||'Walk-in customer'}</b><small>{s.customerMobile||'No mobile'}</small></div><div class="return-invoice-info"><b>{fmt(s.total)}</b><small>{s.paymentMode||'—'}</small><button class="text-action" aria-label={`Select invoice ${s.invoiceNo}`} onclick={()=>chooseSale(s.id)} disabled={saving}>{selectedSaleId===s.id?'Selected':'Select invoice'}</button></div></article>{/each}</div>{#if filteredSales.length===0}<div class="empty-cell">No completed invoices match your search.</div>{/if}
           {#if filteredSales.length>0}
             <div class="pagination" aria-label="Invoice pages">
               <span class="page-count">Showing <b>{invoiceFirst}–{invoiceLast}</b> of <b>{filteredSales.length}</b> invoices</span>
@@ -301,11 +303,7 @@
             {#if allocations.length===0}
               <div class="inline-empty">No returnable stock allocations found. All eligible quantities may already have been returned.</div>
             {:else}
-              <div class="table-wrap"><table><thead><tr><th>Product / SKU</th><th>Original batch</th><th>Sold</th><th>Returned</th><th>Available</th><th>Expiry</th><th></th></tr></thead><tbody>
-                {#each allocations as a (a.movement.id)}
-                  <tr class:chosen-row={selectedMovementId===a.movement.id}><td><b>{a.movement.productName}</b><small>{a.movement.sku||'No SKU'}</small></td><td>{a.movement.batchNo||'—'}</td><td>{a.movement.quantity}</td><td>{a.returnedQty}</td><td><span class="quantity-pill">{a.returnableQty}</span></td><td>{a.batch?.expiryDate||'—'}</td><td><button class="text-action" onclick={()=>{openAllocation(a.movement.id);returnFormMenuOpen=true;}}>Create return</button></td></tr>
-                {/each}
-              </tbody></table></div>
+              <div class="return-invoice-grid">{#each allocations as a(a.movement.id)}<article class="return-invoice-card" class:selected={selectedMovementId===a.movement.id}><div><strong>{a.movement.productName}</strong><small>{a.movement.sku||'No SKU'} · Batch {a.movement.batchNo||'—'}</small><small>Sold {a.movement.quantity} · Returned {a.returnedQty}</small><small>Expiry {a.batch?.expiryDate||'—'}</small></div><div class="return-invoice-info"><span class="quantity-pill">{a.returnableQty} available</span><button class="text-action" onclick={()=>{openAllocation(a.movement.id);returnFormMenuOpen=true;}} disabled={saving}>Create return</button></div></article>{/each}</div>
             {/if}
           </div>
         {/if}
@@ -347,16 +345,11 @@
     <section class="menu-card history-card">
       <button class="menu-trigger" aria-expanded={historyMenuOpen} onclick={()=>historyMenuOpen=!historyMenuOpen}>
         <span class="menu-step">04</span><span class="menu-title"><b>Return history</b><small>Review previously issued sales returns and credit notes</small></span>
-        <span class="menu-meta">{priorReturns.length} records</span><span class:turned={historyMenuOpen} class="chevron">⌄</span>
+        <span class="menu-meta">Latest {recentReturns.length}</span><span class:turned={historyMenuOpen} class="chevron">⌄</span>
       </button>
       {#if historyMenuOpen}
         <div class="menu-content">
-          <div class="table-wrap"><table><thead><tr><th>Return / Credit note</th><th>Date</th><th>Invoice</th><th>Customer</th><th>Product</th><th>Batch</th><th>Qty</th><th class="amount-cell">Credit</th><th>Status</th></tr></thead><tbody>
-            {#each priorReturns.slice(0,100) as r (r.id)}
-              <tr><td><b>{r.returnNo}</b><small>{r.creditNoteNo}</small></td><td>{r.returnDate}</td><td>{r.invoiceNo}</td><td>{r.customerName||'Walk-in'}</td><td><b>{r.productName}</b><small>{r.sku}</small></td><td>{r.batchNo}</td><td>{r.quantity}</td><td class="amount-cell">{fmt(r.totalAmount)}</td><td><span class:restocked={r.restockStatus==='restocked'} class="soft-tag">{r.restockStatus}</span></td></tr>
-            {/each}
-            {#if priorReturns.length===0}<tr><td colspan="9" class="empty-cell">No sales returns recorded yet.</td></tr>{/if}
-          </tbody></table></div>
+          <input class="return-history-search" aria-label="Search sales return history" placeholder="Search credit note, invoice, customer or batch…" bind:value={historySearch} oninput={()=>historyPage=1}/><RecordPager page={currentHistoryPage} pageSize={historyPageSize} total={filteredReturns.length} onPage={(next)=>historyPage=next} label="returns"/><div class="return-invoice-grid">{#each visibleReturns as r(r.id)}<article class="return-invoice-card"><div><strong>{r.returnNo} · {r.creditNoteNo}</strong><small>{r.returnDate} · {r.invoiceNo}</small><b>{r.customerName||'Walk-in'}</b><small>{r.productName} · {r.sku} · Batch {r.batchNo}</small></div><div class="return-invoice-info"><b>{fmt(r.totalAmount)}</b><small>{r.quantity} returned</small><span class:restocked={r.restockStatus==='restocked'} class="soft-tag">{r.restockStatus}</span></div></article>{/each}</div>{#if !filteredReturns.length}<div class="empty-cell">No sales returns match this view.</div>{/if}<RecordPager page={currentHistoryPage} pageSize={historyPageSize} total={filteredReturns.length} onPage={(next)=>historyPage=next} label="returns"/><p class="footer-note">Search covers the latest {recentReturns.length} return records already shown in this register.</p>
           <p class="footer-note">Original sales invoices and stock-out movements remain unchanged. Returns and credit notes are retained as audit records.</p>
         </div>
       {/if}
@@ -372,4 +365,6 @@
 @media(max-width:900px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.summary{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:640px){.returns-page{padding:12px}.page-heading{gap:10px;align-items:center}.heading-copy h1{font-size:21px}.heading-copy .muted{font-size:11px;max-width:250px}.refresh-button{padding:9px 10px;font-size:11px;white-space:nowrap}.stats{gap:8px}.stat{padding:11px;gap:9px;border-radius:10px}.stat-icon{flex-basis:32px;width:32px;height:32px;font-size:15px}.stat small{font-size:10px}.stat strong{font-size:15px}.menu-trigger{gap:9px;padding:13px 12px}.menu-step{flex-basis:30px;height:30px}.menu-title b{font-size:12px}.menu-title small{font-size:10px}.menu-meta{display:none}.menu-content{padding:0 11px 13px}.toolbar{grid-template-columns:1fr;gap:8px;margin:12px 0}.summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.summary>div{padding:9px}.form-grid{grid-template-columns:1fr;gap:11px}.form-grid .wide{grid-column:auto}.invoice-total{font-size:11px}.actions{flex-direction:column-reverse}.actions button{width:100%}.credit-preview{width:auto}.table-wrap{border-radius:8px}table{font-size:10px}th,td{padding:10px 9px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+.returns-page{min-width:0;padding:0}.returns-page .page-heading{margin-bottom:12px;gap:9px}.returns-page .heading-copy h1{font:800 27px Manrope,sans-serif;letter-spacing:-.04em;margin:0}.returns-page .menu-card,.returns-page .stat{border-radius:14px;min-width:0}.returns-page .stats{gap:8px}.returns-page .selected-card{scroll-margin-top:70px}.returns-page .return-invoice-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.return-invoice-card{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:11px;border:1px solid #e0e9e0;border-radius:12px;background:#fff;min-width:0}.return-invoice-card.selected{border-color:#7ea889;background:#f4f8f4}.return-invoice-card>div{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}.return-invoice-card strong{font-size:14px;color:#26392e}.return-invoice-card small{font-size:11px;color:#617268}.return-invoice-card b{font-size:12px;color:#26392e}.return-invoice-info{justify-items:end;text-align:right;max-width:44%}.return-invoice-info b{font-variant-numeric:tabular-nums;font-size:14px;color:#315d45}.return-invoice-info .text-action{font-size:12px;padding:8px 10px;min-height:42px;white-space:normal}.return-history-search{border:1px solid #dfe7df;border-radius:10px;padding:11px;min-height:44px;width:100%;font:inherit;font-size:14px}.returns-page .soft-tag{white-space:normal}
+@media(max-width:950px){.returns-page .return-invoice-grid{grid-template-columns:minmax(0,1fr)}.returns-page .heading-copy h1{font-size:23px}}@media(max-width:650px){.returns-page .heading-copy h1{font-size:21px}.returns-page .heading-copy .muted{font-size:11px;max-width:none}.return-history-search{font-size:16px}.return-invoice-card{padding:9px;gap:7px}.return-invoice-info b{font-size:13px}.return-invoice-info .text-action{font-size:11px;padding:7px 8px}.returns-page .stat-icon{flex:0 0 29px;width:29px;height:29px}}
 </style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RecordPager from '../shared/RecordPager.svelte';
   import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
   import { httpsCallable } from 'firebase/functions';
   import { auth, db, functions } from '../../services/firebase/client';
@@ -18,6 +19,11 @@
 
   let products = $state<Product[]>([]);
   let campaigns = $state<Campaign[]>([]);
+  let promotionSection=$state<'quantity'|'recommendations'|'push'>('quantity');
+  let recommendationSearch=$state(''),recommendationPage=$state(1);const recommendationPageSize=12;
+  const filteredRecommendations=$derived(campaigns.filter(c=>!recommendationSearch.trim()||[c.name,c.headline,c.message,c.type].join(' ').toLowerCase().includes(recommendationSearch.trim().toLowerCase())));
+  const currentRecommendationPage=$derived(Math.min(recommendationPage,Math.max(1,Math.ceil(filteredRecommendations.length/recommendationPageSize))));
+  const visibleRecommendations=$derived(filteredRecommendations.slice((currentRecommendationPage-1)*recommendationPageSize,currentRecommendationPage*recommendationPageSize));
   let loading = $state(true);
   let saving = $state(false);
   let authorized = $state(false);
@@ -171,21 +177,24 @@
   }
 </script>
 
-<div class="page-heading">
+<div class="promotion-workspace"><header class="promotion-header">
   <div>
     <p class="eyebrow">ONLINE STORE · SALES GROWTH</p>
     <h1>Offers &amp; Promotions</h1>
     <p class="muted">Manage quantity offers, complementary product recommendations and higher-value alternatives.</p>
   </div>
   <button class="secondary-action" onclick={load} disabled={loading}>Refresh</button>
-</div>
+</header>
 
 {#if error}<div class="message error-message">{error}</div>{/if}
 {#if notice}<div class="message success-message">{notice}</div>{/if}
 
 {#if authorized}
-  <StorePushCampaigns/>
-  <StoreQuantityOffers products={productOptions}/>
+  <nav class="promotion-tabs" aria-label="Offers and promotions sections"><button type="button" class:active={promotionSection==='quantity'} aria-pressed={promotionSection==='quantity'} onclick={()=>promotionSection='quantity'}>Quantity offers</button><button type="button" class:active={promotionSection==='recommendations'} aria-pressed={promotionSection==='recommendations'} onclick={()=>promotionSection='recommendations'}>Recommendations</button><button type="button" class:active={promotionSection==='push'} aria-pressed={promotionSection==='push'} onclick={()=>promotionSection='push'}>Push notifications</button></nav>
+  <!-- The existing workflows stay mounted while hidden during navigation, preserving drafts and in-flight preview/confirmation state. -->
+  <div class="promotion-pane" hidden={promotionSection!=='push'}><StorePushCampaigns/></div>
+  <div class="promotion-pane" hidden={promotionSection!=='quantity'}><StoreQuantityOffers products={productOptions}/></div>
+  <div class="promotion-pane" hidden={promotionSection!=='recommendations'}>
   <section class="panel recommendation-form">
     <div class="panel-heading">
       <div>
@@ -237,12 +246,13 @@
 
   <section class="campaign-list">
     <div class="section-heading"><div><h2>Recommendation campaigns</h2><p>Performance is counted when the popup is shown, the suggested product is added to cart, or the popup is dismissed.</p></div><span>{campaigns.length} campaigns</span></div>
+    <input class="recommendation-search" aria-label="Search recommendation campaigns" placeholder="Search recommendations…" bind:value={recommendationSearch} oninput={()=>recommendationPage=1}/>
     {#if loading}
       <div class="panel empty-state">Loading campaigns…</div>
-    {:else if campaigns.length === 0}
-      <div class="panel empty-state"><strong>No campaigns created</strong><p>Create your first product recommendation above.</p></div>
+    {:else if filteredRecommendations.length===0}
+      <div class="panel empty-state"><strong>{campaigns.length?'No matching campaigns':'No campaigns created'}</strong><p>{campaigns.length?'Clear the search to view all campaigns.':'Create your first product recommendation above.'}</p></div>
     {:else}
-      {#each campaigns as campaign (campaign.id)}
+      <RecordPager page={currentRecommendationPage} pageSize={recommendationPageSize} total={filteredRecommendations.length} onPage={(next)=>recommendationPage=next} label="recommendations"/><div class="recommendation-grid">{#each visibleRecommendations as campaign (campaign.id)}
         <article class="panel campaign-card">
           <div class="campaign-top">
             <div><span class:up-sell={campaign.type === 'up_sell'} class="type-pill">{campaign.type === 'cross_sell' ? 'CROSS-SELL' : 'UP-SELL'}</span><h3>{campaign.name}</h3><p>{campaign.headline} · {campaign.message}</p></div>
@@ -265,10 +275,11 @@
             <button class="danger-action" onclick={() => deleteCampaign(campaign)}>Delete</button>
           </div>
         </article>
-      {/each}
+      {/each}</div><RecordPager page={currentRecommendationPage} pageSize={recommendationPageSize} total={filteredRecommendations.length} onPage={(next)=>recommendationPage=next} label="recommendations"/>
     {/if}
-  </section>
+  </section></div>
 {/if}
+</div>
 
 <style>
   .page-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:22px}
@@ -304,4 +315,6 @@
   .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:14px}.metrics>div{padding:10px;border:1px solid var(--border,#e8eae3);border-radius:8px}.metrics span,.metrics strong{display:block}.metrics span{font-size:10px;color:var(--text-secondary,#747d70)}.metrics strong{font-size:16px;margin-top:4px;color:var(--text-primary,#263426)}
   .empty-state{text-align:center;padding:28px;color:var(--text-secondary,#747d70)}.empty-state strong{color:var(--text-primary,#263426)}.empty-state p{font-size:12px;margin:7px 0 0}
   @media(max-width:700px){.page-heading{align-items:flex-start}.form-grid{grid-template-columns:1fr}.wide-field{grid-column:auto}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:15px}.campaign-top{flex-direction:column}.campaign-actions{justify-content:flex-start;flex-wrap:wrap}}
+.promotion-workspace{min-width:0}.promotion-header{display:flex;align-items:center;justify-content:space-between;gap:9px;margin-bottom:12px}.promotion-header h1{font:800 27px Manrope,sans-serif;color:#26392e;letter-spacing:-.04em;margin:0 0 4px}.promotion-header .muted{font-size:11px;color:#617268}.promotion-header button{min-height:42px;font-size:12px;white-space:nowrap}.promotion-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:5px;border:1px solid #dce7df;border-radius:12px;background:#eaf1eb;margin-bottom:12px}.promotion-tabs button{min-height:44px;font-size:12px;padding:8px 6px;color:#53665a;font-weight:700;background:transparent;border:1px solid transparent;border-radius:9px;white-space:normal}.promotion-tabs button.active{background:#fff;border-color:#dce7df;color:#315d45}.promotion-pane[hidden]{display:none!important}.promotion-pane{min-width:0}.promotion-workspace .recommendation-form,.promotion-workspace .campaign-card{border-radius:14px;min-width:0}.recommendation-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;align-items:start}.recommendation-grid .campaign-card{margin:0}.recommendation-search{width:min(380px,100%);min-width:0;border:1px solid #dfe7df;border-radius:10px;padding:10px 11px;min-height:44px;font:inherit;font-size:14px}.promotion-workspace .checkbox-line input{width:18px;height:18px;min-height:18px;padding:0;flex:0 0 18px}
+@media(max-width:950px){.promotion-header h1{font-size:23px}.recommendation-grid{grid-template-columns:minmax(0,1fr)}}@media(max-width:650px){.promotion-header{flex-wrap:wrap}.promotion-header h1{font-size:21px}.promotion-tabs{gap:4px;padding:4px}.promotion-tabs button{font-size:11px;padding:6px 4px}.recommendation-search{font-size:16px}}
 </style>

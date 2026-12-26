@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import RecordPager from '../shared/RecordPager.svelte';
   import { onAuthStateChanged } from 'firebase/auth';
   import {
     collection, doc, getDoc, getDocFromServer, getDocs, query, where,
@@ -73,6 +74,9 @@
   let error = $state('');
   let success = $state('');
   let search = $state('');
+  let campaignPage=$state(1);const campaignPageSize=12;
+  function resetCampaignPage(){campaignPage=1;}
+  function focusCampaignForm(){void tick().then(()=>document.querySelector('.marketing-workspace .form-panel')?.scrollIntoView({block:'start'}));}
   let statusFilter = $state('all');
   let platformFilter = $state('all');
   let formOpen = $state(false);
@@ -105,6 +109,8 @@
     const matchSearch = !q || `${c.name} ${c.campaignCode} ${c.platform} ${c.objective} ${c.geography} ${c.destination}`.toLowerCase().includes(q);
     return matchSearch && (statusFilter === 'all' || c.status === statusFilter) && (platformFilter === 'all' || c.platform === platformFilter);
   }));
+  const currentCampaignPage=$derived(Math.min(campaignPage,Math.max(1,Math.ceil(filteredCampaigns.length/campaignPageSize))));
+  const visibleCampaigns=$derived(filteredCampaigns.slice((currentCampaignPage-1)*campaignPageSize,currentCampaignPage*campaignPageSize));
   const activeCampaigns = $derived(campaigns.filter(c => c.status === 'active'));
   const totalSpend = $derived(campaigns.reduce((s, c) => s + c.spend, 0));
   const totalRevenue = $derived(campaigns.reduce((s, c) => s + c.revenue, 0));
@@ -350,10 +356,10 @@
   <title>Marketing | WELLWITH OS</title>
 </svelte:head>
 
-<div class="page-heading">
+<div class="marketing-workspace"><header class="marketing-header">
   <div><p class="eyebrow">MANAGEMENT</p><h1>Marketing</h1><p class="muted">Campaign planning, budget tracking and performance reporting.</p></div>
-  <div class="head-actions"><button class="secondary" onclick={loadCampaigns} disabled={loading}>↻ Refresh</button><button class="primary" onclick={openNew} disabled={saving}>+ Add campaign</button></div>
-</div>
+  <div class="head-actions"><button class="secondary" onclick={loadCampaigns} disabled={loading}>↻ Refresh</button><button class="primary" onclick={()=>{openNew();focusCampaignForm();}} disabled={saving}>+ Add campaign</button></div>
+</header>
 
 {#if error}<div class="message error">{error}</div>{/if}
 {#if success}<div class="message success">{success}</div>{/if}
@@ -413,27 +419,18 @@
 <section class="panel">
   <div class="panel-title"><div><h2>Campaign register</h2><p>Manual performance tracking; live Meta/Google account sync is not connected in V1.</p></div><button class="secondary" onclick={exportCsv} disabled={!filteredCampaigns.length}>Export CSV</button></div>
   <div class="filters">
-    <input class="search" bind:value={search} placeholder="Search campaign, geography, platform…"/>
-    <select bind:value={platformFilter}><option value="all">All platforms</option><option>Meta Ads</option><option>Google Ads</option><option>Organic</option><option>Influencer</option><option>Offline</option><option>Other</option></select>
-    <select bind:value={statusFilter}><option value="all">All statuses</option><option value="draft">Draft</option><option value="active">Active</option><option value="paused">Paused</option><option value="completed">Completed</option></select>
+    <input class="search" aria-label="Search marketing campaigns" bind:value={search} oninput={resetCampaignPage} placeholder="Search campaign, geography, platform…"/>
+    <select aria-label="Filter marketing platform" bind:value={platformFilter} onchange={resetCampaignPage}><option value="all">All platforms</option><option>Meta Ads</option><option>Google Ads</option><option>Organic</option><option>Influencer</option><option>Offline</option><option>Other</option></select>
+    <select aria-label="Filter marketing status" bind:value={statusFilter} onchange={resetCampaignPage}><option value="all">All statuses</option><option value="draft">Draft</option><option value="active">Active</option><option value="paused">Paused</option><option value="completed">Completed</option></select>
   </div>
   {#if loading}
     <div class="empty">Loading marketing campaigns…</div>
   {:else if !filteredCampaigns.length}
-    <div class="empty"><div class="empty-icon">◇</div><h3>No campaigns recorded</h3><p>Create your first campaign to track budget, spend, conversations, leads, orders and revenue.</p><button class="primary" onclick={openNew} disabled={saving}>+ Add campaign</button></div>
+    <div class="empty"><div class="empty-icon">◇</div><h3>No campaigns recorded</h3><p>Create your first campaign to track budget, spend, conversations, leads, orders and revenue.</p><button class="primary" onclick={()=>{openNew();focusCampaignForm();}} disabled={saving}>+ Add campaign</button></div>
   {:else}
-    <div class="table-wrap"><table><thead><tr><th>Campaign</th><th>Platform</th><th>Geography</th><th>Daily budget</th><th>Spend</th><th>Primary results</th><th>Cost / result</th><th>Orders</th><th>Revenue</th><th>ROAS</th><th>Status</th><th></th></tr></thead><tbody>
-      {#each filteredCampaigns as c (c.id)}
-        <tr>
-          <td><strong>{c.name}</strong><small>{c.campaignCode} · {c.startDate}{c.endDate ? ` to ${c.endDate}` : ''}</small></td>
-          <td>{c.platform}</td><td>{c.geography || '—'}</td><td>{money(c.dailyBudget)}</td><td>{money(c.spend)}</td>
-          <td>{integer(primaryResult(c))}<small>{resultLabel(c.resultMetric)}</small></td>
-          <td>{primaryResult(c)>0 ? money(costPerResult(c)) : '—'}</td><td>{integer(c.orders)}</td><td>{money(c.revenue)}</td><td>{c.spend>0 ? `${roas(c).toFixed(2)}x` : '—'}</td>
-          <td><span class={`status ${c.status}`}>{statusLabel(c.status)}</span></td>
-          <td class="actions"><button class="text-button" onclick={()=>openEdit(c)} disabled={saving}>Edit</button>{#if c.status==='active'}<button class="text-button" disabled={saving} onclick={()=>changeStatus(c,'paused')}>Pause</button>{:else if c.status==='paused'}<button class="text-button" disabled={saving} onclick={()=>changeStatus(c,'active')}>Resume</button>{:else if c.status==='draft'}<button class="text-button" disabled={saving} onclick={()=>changeStatus(c,'active')}>Activate</button>{/if}</td>
-        </tr>
-      {/each}
-    </tbody></table></div>
+    <RecordPager page={currentCampaignPage} pageSize={campaignPageSize} total={filteredCampaigns.length} onPage={(next)=>campaignPage=next} label="campaigns"/>
+    <div class="campaign-card-grid">{#each visibleCampaigns as c(c.id)}<article class="campaign-summary-card"><div class="campaign-summary-top"><div><strong>{c.name}</strong><small>{c.campaignCode} · {c.platform}</small><small>{c.geography||'—'} · {c.startDate}{c.endDate?` to ${c.endDate}`:''}</small></div><span class={`status ${c.status}`}>{statusLabel(c.status)}</span></div><dl class="campaign-figures"><div><dt>Daily budget</dt><dd>{money(c.dailyBudget)}</dd></div><div><dt>Spend</dt><dd>{money(c.spend)}</dd></div><div><dt>{resultLabel(c.resultMetric)}</dt><dd>{integer(primaryResult(c))}</dd></div><div><dt>Cost / result</dt><dd>{primaryResult(c)>0?money(costPerResult(c)):'—'}</dd></div><div><dt>Orders</dt><dd>{integer(c.orders)}</dd></div><div><dt>Revenue</dt><dd>{money(c.revenue)}</dd></div><div><dt>ROAS</dt><dd>{c.spend>0?`${roas(c).toFixed(2)}x`:'—'}</dd></div></dl><div class="actions"><button class="text-button" onclick={()=>{openEdit(c);focusCampaignForm();}} disabled={saving}>Edit</button>{#if c.status==='active'}<button class="text-button" disabled={saving} onclick={()=>changeStatus(c,'paused')}>Pause</button>{:else if c.status==='paused'}<button class="text-button" disabled={saving} onclick={()=>changeStatus(c,'active')}>Resume</button>{:else if c.status==='draft'}<button class="text-button" disabled={saving} onclick={()=>changeStatus(c,'active')}>Activate</button>{/if}</div></article>{/each}</div>
+    <RecordPager page={currentCampaignPage} pageSize={campaignPageSize} total={filteredCampaigns.length} onPage={(next)=>campaignPage=next} label="campaigns"/>
   {/if}
 </section>
 
@@ -458,10 +455,13 @@
   <p class="prototype-note">V1 uses manually entered cumulative figures. It does not fetch Meta Ads or Google Ads data, create CRM leads, or automatically attribute POS orders to campaigns.</p>
 </section>
 
+</div>
 <style>
   .head-actions{display:flex;gap:9px;align-items:center}.primary,.secondary{border:1px solid transparent;border-radius:8px;padding:10px 13px;font-size:11px;font-weight:700}.primary{background:#315d45;color:#fff}.primary:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#fff;border-color:#dfe7df;color:#315d45}.panel{margin-bottom:16px}.panel-title{gap:14px}.panel-title p{line-height:1.45}.message{padding:11px 13px;border-radius:8px;font-size:11px;margin:0 0 14px}.message.error{color:#9f382e;background:#fff0ed}.message.success{color:#286a46;background:#eaf5ee}.form-panel{border-color:#d7e3d8}.form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}.form-grid label{display:flex;flex-direction:column;gap:6px;font-size:10px;color:#68766b;font-weight:600}.form-grid input,.form-grid select,.form-grid textarea,.filters input,.filters select{width:100%;min-width:0;border:1px solid #dfe7df;border-radius:8px;padding:10px 11px;background:#fff;color:#253128;font:12px 'DM Sans',sans-serif;outline:none}.form-grid input:focus,.form-grid select:focus,.form-grid textarea:focus,.filters input:focus,.filters select:focus{border-color:#8ca992}.wide{grid-column:1/-1}.divider{border-top:1px solid #edf1ed;padding-top:13px;margin-top:3px;display:flex;flex-direction:column;gap:4px}.divider strong{font:700 12px Manrope;color:#263329}.divider span{font-size:10px;color:#849087}.form-foot{display:flex;justify-content:space-between;align-items:center;gap:16px;border-top:1px solid #edf1ed;margin-top:16px;padding-top:14px}.form-foot p{font-size:10px;line-height:1.5;color:#7e897f;max-width:570px;margin:0}.form-foot>div{display:flex;gap:8px;flex-shrink:0}.filters{display:grid;grid-template-columns:minmax(220px,1fr) 190px 170px;gap:9px;margin-bottom:14px}.filters .search{margin:0}.table-wrap{overflow:auto;border:1px solid #edf0ec;border-radius:8px}table{width:100%;border-collapse:collapse;min-width:1050px;font-size:10px}th{text-align:left;background:#f5f8f5;color:#78857a;font-weight:700;padding:11px 9px;white-space:nowrap}td{padding:11px 9px;border-top:1px solid #edf0ec;vertical-align:middle;white-space:nowrap}td strong,td small{display:block}td strong{font-size:10px;color:#263329}td small{font-size:9px;color:#88938a;margin-top:4px}.actions{display:flex;gap:9px}.text-button{border:0;background:none;padding:3px;color:#315d45;font-size:10px;font-weight:700;white-space:nowrap}.status{display:inline-block;padding:5px 8px;border-radius:20px;font-size:9px;font-weight:700;background:#eff2ef;color:#667168}.status.active{background:#e9f4ed;color:#307148}.status.paused{background:#fff3df;color:#91631d}.status.completed{background:#edf1f5;color:#52667c}.status.draft{background:#f1f2f0;color:#69736b}.empty{text-align:center;padding:38px 12px;color:#7b877e;font-size:11px}.empty h3{font:700 14px Manrope;color:#29362d;margin:8px 0 4px}.empty p{margin:0 auto 13px;max-width:410px;line-height:1.5}.empty-icon{font-size:25px;color:#829c87}.guidance h2{font:700 14px Manrope;margin:0 0 14px}.definition-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.definition-grid div{background:#f7f9f6;border-radius:8px;padding:12px}.definition-grid strong,.definition-grid span{display:block}.definition-grid strong{font-size:11px;margin-bottom:5px}.definition-grid span{font-size:10px;line-height:1.5;color:#7b877e}.roi-panel{margin-top:16px;padding:16px}.roi-panel h2{margin:0}.roi-panel .panel-title{display:flex;align-items:center;justify-content:space-between;gap:12px}.roi-panel .panel-title p{margin:5px 0;color:#68766c;font-size:12px}.prototype-note{font-size:10px;line-height:1.5;color:#8a958b;margin:13px 0 0}@media(max-width:1000px){.form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.definition-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.head-actions{flex-wrap:wrap}.form-grid{grid-template-columns:1fr}.wide{grid-column:auto}.filters{grid-template-columns:1fr}.form-foot{align-items:stretch;flex-direction:column}.form-foot>div{justify-content:flex-end}.definition-grid{grid-template-columns:1fr}}
 .tracking-panel{padding:16px}.tracking-panel h2{margin:0}.tracking-panel .panel-title p{margin:5px 0;color:#68766c;font-size:12px}.tracking-grid{display:grid;grid-template-columns:1fr 1.5fr 1fr auto;gap:10px;align-items:end;margin-top:14px}.tracking-grid label,.generated-link label{display:flex;flex-direction:column;gap:6px;font-size:10px;color:#68766b;font-weight:600}.tracking-grid input,.tracking-grid select,.generated-link input{width:100%;min-width:0;border:1px solid #dfe7df;border-radius:8px;padding:10px 11px;background:#fff;color:#253128;font:12px 'DM Sans',sans-serif}.tracking-actions{display:flex;align-items:end}.generated-link{display:flex;gap:9px;align-items:end;margin-top:12px}.generated-link label{flex:1}.tracking-panel>.message{margin-top:10px}@media(max-width:1000px){.tracking-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.tracking-grid{grid-template-columns:1fr}.generated-link{align-items:stretch;flex-direction:column}}
 
 .attribution-panel{padding:16px}.attribution-panel h2{margin:0}.attribution-panel .panel-title{display:flex;justify-content:space-between;align-items:center;gap:12px}.attribution-panel .panel-title p{margin:5px 0;color:#68766c;font-size:12px}.attribution-actions{display:flex;gap:8px}.attribution-filters{display:flex;align-items:end;gap:10px;margin:14px 0}.attribution-filters label{display:flex;flex-direction:column;gap:5px;font-size:10px;color:#68766b}.attribution-filters input{border:1px solid #dfe7df;border-radius:8px;padding:9px;background:#fff;color:#253128}.attribution-metrics{margin:12px 0}.attribution-metrics .metric-card{min-height:80px}@media(max-width:650px){.attribution-panel .panel-title{align-items:stretch;flex-direction:column}.attribution-filters{align-items:stretch;flex-direction:column}.attribution-actions{flex-wrap:wrap}}
 
+.marketing-workspace{min-width:0}.marketing-header{display:flex;justify-content:space-between;align-items:flex-start;gap:9px;margin-bottom:12px}.marketing-header h1{font:800 27px Manrope,sans-serif;margin:0;color:#26392e;letter-spacing:-.04em}.marketing-header .head-actions{display:flex;flex-wrap:wrap;gap:7px;justify-content:flex-end}.marketing-header .head-actions button{min-height:42px;font-size:12px;white-space:nowrap}.marketing-workspace .metric-grid{gap:8px;margin-bottom:12px}.marketing-workspace .panel,.marketing-workspace .metric-card{border-radius:14px;min-width:0}.marketing-workspace .metric-card strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.marketing-workspace .form-panel{scroll-margin-top:70px}.marketing-workspace .filters input,.marketing-workspace .filters select{border-radius:10px;min-height:44px;font-size:14px;min-width:0}.campaign-card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;align-items:start}.campaign-summary-card{border:1px solid #e0e9e0;border-radius:12px;background:#fff;min-width:0;overflow:hidden}.campaign-summary-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:10px}.campaign-summary-top>div{min-width:0;display:grid;gap:4px}.campaign-summary-top strong{color:#26392e;font-size:14px;overflow-wrap:anywhere}.campaign-summary-top small{color:#617268;font-size:11px;overflow-wrap:anywhere}.campaign-figures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;border-top:1px solid #e4ece5;background:#f8faf8;margin:0;padding:10px}.campaign-figures div{min-width:0}.campaign-figures dt{color:#617268;font-size:10px}.campaign-figures dd{margin:4px 0 0;font-size:12px;font-weight:700;color:#26392e;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.campaign-summary-card .actions{display:flex;gap:6px;flex-wrap:wrap;padding:7px 10px;min-width:0}.campaign-summary-card .actions button{min-height:40px;border:1px solid #dce7df;border-radius:8px;color:#315d45;font-size:12px;padding:7px 12px;background:#edf5ee}
+@media(max-width:950px){.marketing-header{flex-wrap:wrap}.marketing-header h1{font-size:23px}.campaign-card-grid{grid-template-columns:minmax(0,1fr)}.marketing-workspace .metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.marketing-header h1{font-size:21px}.marketing-header .head-actions{justify-content:flex-start}.marketing-workspace .panel{padding:10px}.marketing-workspace .metric-card{padding:9px}.marketing-workspace .metric-card strong{font-size:17px}.marketing-workspace .filters input,.marketing-workspace .filters select{font-size:16px}.campaign-figures{padding:9px;gap:6px}.campaign-figures dd{font-size:11px}}
 </style>

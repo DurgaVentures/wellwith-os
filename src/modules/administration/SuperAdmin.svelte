@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import RecordPager from '../shared/RecordPager.svelte';
   import { onAuthStateChanged, type User } from 'firebase/auth';
   import {
     collection, doc, getDoc, getDocs,
@@ -81,6 +82,8 @@
   let notice = $state('');
   let actorUid = $state('');
   let searchText = $state('');
+  let userPage=$state(1),auditPage=$state(1),auditSearch=$state('');const pageSize=12;
+  function resetUsersPage(){userPage=1;}
   let roleFilter = $state('all');
   let statusFilter = $state('all');
   let newUser = $state(emptyNew());
@@ -318,6 +321,11 @@
     const matchesSearch = !search || [user.displayName, user.email, user.phone, user.uid, user.department].some(value => value.toLowerCase().includes(search));
     return matchesSearch && (roleFilter === 'all' || user.role === roleFilter) && (statusFilter === 'all' || user.status === statusFilter);
   }));
+  const currentUsersPage=$derived(Math.min(userPage,Math.max(1,Math.ceil(filteredUsers.length/pageSize))));
+  const visibleUsers=$derived(filteredUsers.slice((currentUsersPage-1)*pageSize,currentUsersPage*pageSize));
+  const filteredAudit=$derived(audit.filter(r=>!auditSearch.trim()||[r.entityId,r.entityLabel,r.action,r.actorUid,r.actorName].join(' ').toLowerCase().includes(auditSearch.trim().toLowerCase())));
+  const currentAuditPage=$derived(Math.min(auditPage,Math.max(1,Math.ceil(filteredAudit.length/pageSize))));
+  const visibleAudit=$derived(filteredAudit.slice((currentAuditPage-1)*pageSize,currentAuditPage*pageSize));
   const activeCount = $derived(users.filter(user => user.status === 'active').length);
   const inactiveCount = $derived(users.filter(user => user.status !== 'active').length);
   const superAdminCount = $derived(users.filter(user => user.role === 'super_admin' && user.status === 'active').length);
@@ -493,29 +501,11 @@
     <section class="panel sa-panel">
       <div class="sa-panel-head"><div><h2>User profiles</h2><p>Only profile records linked to a Firebase Authentication UID are shown.</p></div><span class="muted">{filteredUsers.length} shown</span></div>
       <div class="sa-filters">
-        <input class="search-input" bind:value={searchText} placeholder="Search name, email, phone or UID…" aria-label="Search users"/>
-        <select bind:value={roleFilter} aria-label="Filter by role"><option value="all">All roles</option>{#each roles as role}<option value={role.value}>{role.label}</option>{/each}<option value="super_admin">Super Admin</option></select>
-        <select bind:value={statusFilter} aria-label="Filter by status"><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select>
+        <input class="search-input" bind:value={searchText} oninput={resetUsersPage} placeholder="Search name, email, phone or UID…" aria-label="Search users"/>
+        <select bind:value={roleFilter} onchange={resetUsersPage} aria-label="Filter by role"><option value="all">All roles</option>{#each roles as role}<option value={role.value}>{role.label}</option>{/each}<option value="super_admin">Super Admin</option></select>
+        <select bind:value={statusFilter} onchange={resetUsersPage} aria-label="Filter by status"><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select>
       </div>
-      <div class="sa-table-wrap">
-        <table class="sa-table"><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Last updated</th><th></th></tr></thead><tbody>
-          {#each filteredUsers as user (user.uid)}
-            <tr>
-              <td><strong>{user.displayName || 'Unnamed user'}</strong><small>{user.email || 'No email'} · {user.uid}</small></td>
-              <td><span class="role-pill">{roleLabel(user.role)}</span></td>
-              <td><span class:inactive={user.status !== 'active'} class="status-pill">{user.status}</span></td>
-              <td>{dateLabel(user.updatedAt ?? user.createdAt)}</td>
-              <td class="sa-action-cell">
-                {#if user.role === 'super_admin'}<span class="protected-label">Protected</span>
-                {:else if user.uid === actorUid}<span class="protected-label">You</span>
-                {:else}<button class="secondary small-button" onclick={() => startEdit(user)} disabled={saving||profileRetryLocked}>Manage</button>{/if}
-              </td>
-            </tr>
-          {:else}
-            <tr><td colspan="5" class="empty-cell">No matching user profiles.</td></tr>
-          {/each}
-        </tbody></table>
-      </div>
+      <RecordPager page={currentUsersPage} {pageSize} total={filteredUsers.length} onPage={(next)=>userPage=next} label="users"/><div class="sa-profile-grid">{#each visibleUsers as user(user.uid)}<article class="sa-profile-card"><div class="sa-profile-main"><span class="sa-profile-avatar">{(user.displayName||'U').charAt(0).toUpperCase()}</span><div><strong>{user.displayName||'Unnamed user'}</strong><small>{user.email||'No email'}</small><small>{user.uid}</small></div></div><div class="sa-profile-tags"><span class="role-pill">{roleLabel(user.role)}</span><span class:inactive={user.status!=='active'} class="status-pill">{user.status}</span><small>{dateLabel(user.updatedAt??user.createdAt)}</small></div><div class="sa-profile-actions">{#if user.role==='super_admin'}<span class="protected-label">Protected</span>{:else if user.uid===actorUid}<span class="protected-label">You</span>{:else}<button class="secondary small-button" onclick={()=>{startEdit(user);void tick().then(()=>document.querySelector('.super-admin-module .sa-edit-panel')?.scrollIntoView({block:'start'}));}} disabled={saving||profileRetryLocked} aria-label={`Manage ${user.displayName||'user'}`}>Manage</button>{/if}</div></article>{:else}<div class="empty-cell">No matching user profiles.</div>{/each}</div><RecordPager page={currentUsersPage} {pageSize} total={filteredUsers.length} onPage={(next)=>userPage=next} label="users"/>
       <p class="sa-footnote">Profiles are never deleted here. Set a profile to Inactive to suspend WELLWITH OS application access. The Firebase Authentication account itself remains intact.</p>
     </section>
 
@@ -550,11 +540,11 @@
   {:else if activeTab === 'audit'}
     <section class="panel sa-panel">
       <div class="sa-panel-head"><div><h2>Administrative audit log</h2><p>Append-only history of user profile creation and changes.</p></div><span class="muted">Latest {audit.length} records</span></div>
-      <div class="sa-table-wrap"><table class="sa-table"><thead><tr><th>Date & time</th><th>Action</th><th>User</th><th>Performed by</th><th>Summary</th></tr></thead><tbody>
-        {#each audit as record (record.id)}
+      <input class="audit-search" aria-label="Search administrative audit" placeholder="Search user, actor or action…" bind:value={auditSearch} oninput={()=>auditPage=1}/><RecordPager page={currentAuditPage} {pageSize} total={filteredAudit.length} onPage={(next)=>auditPage=next} label="audit records"/><div class="sa-table-wrap"><table class="sa-table"><thead><tr><th>Date & time</th><th>Action</th><th>User</th><th>Performed by</th><th>Summary</th></tr></thead><tbody>
+        {#each visibleAudit as record (record.id)}
           <tr><td>{dateLabel(record.createdAt)}</td><td><span class="role-pill">{record.action.replace(/_/g, ' ')}</span></td><td><strong>{record.entityLabel || record.entityId}</strong><small>{record.entityId}</small></td><td>{record.actorName || record.actorUid}</td><td>{record.summary}</td></tr>
         {:else}<tr><td colspan="5" class="empty-cell">No administrative audit entries yet. New user profile actions will appear here.</td></tr>{/each}
-      </tbody></table></div>
+      </tbody></table></div><RecordPager page={currentAuditPage} {pageSize} total={filteredAudit.length} onPage={(next)=>auditPage=next} label="audit records"/>
       <p class="sa-footnote">Audit records are append-only in the application. This V1 log covers user administration only; it is not yet a full audit trail of every transaction in the business.</p>
     </section>
   {:else}

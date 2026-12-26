@@ -11,6 +11,8 @@
   let settings = $state<Settings>({legalName:'DURGA VENTURES',gstin:'29ABAFD3264A1ZV',address:'SHOP NO 6, KADRI MALLIKATTA MARKET COMPLEX, BESIDE LIONS CLUB, KADRI, MANGALURU 575002',phone:'',stateCode:'29',stateName:'Karnataka'});
   let sales = $state<Sale[]>([]);
   let selectedId = $state('');
+  let printSection=$state<'print'|'company'>('print');let invoiceSearch=$state('');
+  const filteredInvoices=$derived(sales.filter(row=>!invoiceSearch.trim()||[row.invoiceNo,row.customerName,row.customerMobile,row.customerGstin].join(' ').toLowerCase().includes(invoiceSearch.trim().toLowerCase())));
   let selected = $derived(sales.find(s=>s.id===selectedId) ?? null);
   let customerGstin = $state('');
   let customerAddress = $state('');
@@ -52,6 +54,7 @@
   let expectedVersion=$state('invalid');
   let pendingCompany=$state<{uid:string;payload:CompanyRequest}|null>(null);
   let companyRecoveryBlocked=$state(false);
+  $effect(()=>{if(pendingCompany)printSection='company';});
   const companyKey=(uid:string)=>'wellwith-invoice-company-v1:'+uid;
   const versionOf=(exists:boolean,v:any):string=>!exists?'missing':v===undefined||v===null?'legacy':Number.isSafeInteger(v.seconds)&&Number.isInteger(v.nanoseconds)&&v.nanoseconds>=0&&v.nanoseconds<1000000000?String(v.seconds)+':'+String(v.nanoseconds):'invalid';
   function restoreCompany(uid:string){
@@ -139,11 +142,12 @@
 </script>
 
 <svelte:head><title>GST Invoice & Printer · WELLWITH OS</title></svelte:head>
-<div class="page-heading no-print"><div><p class="eyebrow">BILLING & COMPLIANCE</p><h1>GST Invoice & Printer</h1><p class="muted">A4 tax invoice and 58 mm serial thermal receipt printing.</p></div><button class="action" onclick={load} disabled={loading}>↻ Refresh</button></div>
+<header class="invoice-tools-heading no-print"><div><p class="eyebrow">BILLING & COMPLIANCE</p><h1>GST Invoice & Printer</h1><p class="muted">A4 tax invoice and 58 mm serial thermal receipt printing.</p></div><button class="action" onclick={load} disabled={loading}>↻ Refresh</button></header>
 {#if error}<div class="message error no-print">{error}</div>{/if}{#if notice}<div class="message success no-print">{notice}</div>{/if}
 {#if loading}<div class="panel">Loading invoice records…</div>{:else}
-<div class="layout no-print">
- <section class="panel">
+<nav class="invoice-tools-tabs no-print" aria-label="Printer and company settings"><button type="button" class:active={printSection==='print'} aria-pressed={printSection==='print'} disabled={saving||!!pendingCompany} onclick={()=>printSection='print'}>Invoice & printer</button><button type="button" class:active={printSection==='company'} aria-pressed={printSection==='company'} disabled={saving} onclick={()=>printSection='company'}>Company & GST</button></nav>
+<div class="layout no-print" class:show-company={printSection==='company'}>
+ <section class="panel company-panel">
   <h2>Company & GST settings</h2>
   {#if !canManageSettings}<p class="hint">Read-only for your role. Only Owner or Super Admin can change company settings.</p>{/if}
   <label>Legal business name<input bind:value={settings.legalName} disabled={!canManageSettings||saving||!!pendingCompany||companyRecoveryBlocked||loading}/></label>
@@ -156,7 +160,7 @@
   {#if companyRecoveryBlocked}<p class="hint" role="alert">Recovery storage unavailable. No changes can be sent from this tab.</p>{/if}
   <p class="hint">Seller details are stored in Firestore at businessSettings/invoice.</p>
  </section>
- <section class="panel">
+ <section class="panel printer-panel">
   <h2>Printer · 58 mm thermal</h2>
   <div class="printer-status"><span class:online={printerConnected}></span>{printerConnected?'Connected · 9600 baud':'Not connected'}</div>
   <p class="hint">Saved setup: {settings.printerPaperWidthMm||58} mm · {settings.printerPortLabel||'COM4'} · {settings.printerBaudRate||9600} baud. Connect through Chrome/Edge Web Serial and choose the matching device in the browser picker; Web Serial does not accept a COM port name directly.</p>
@@ -164,7 +168,7 @@
   <p class="hint">ESC/POS text receipt, cut command where supported. Printer model and character width may require calibration.</p>
   <hr/>
   <h2>Choose invoice</h2>
-  <select bind:value={selectedId}><option value="">Select invoice…</option>{#each sales as s}<option value={s.id}>{s.invoiceNo} · {s.customerName||'Walk-in'} · {money(amount(s))}</option>{/each}</select>
+  <input aria-label="Search invoice to print" placeholder="Find invoice, customer or mobile…" bind:value={invoiceSearch}/><select aria-label="Select invoice to print" bind:value={selectedId}><option value="">Select invoice…</option>{#if selected&&!filteredInvoices.some(row=>row.id===selectedId)}<option value={selectedId}>{selected.invoiceNo} · current selection</option>{/if}{#each filteredInvoices as s}<option value={s.id}>{s.invoiceNo} · {s.customerName||'Walk-in'} · {money(amount(s))}</option>{/each}</select>
   {#if selected}<div class="invoice-fields">
     <label>Customer GSTIN<input bind:value={customerGstin} placeholder="Optional"/></label>
     <label>Customer address<textarea bind:value={customerAddress} placeholder="Billing address"></textarea></label>
@@ -175,6 +179,7 @@
  </section>
 </div>
 {#if selected}
+<p class="preview-hint no-print">Invoice preview below. Swipe to view all columns; printed A4 layout is unchanged.</p>
 <div class="invoice-paper" id="invoice-paper">
  <header><div><h1>{settings.legalName}</h1><p>{settings.address}</p><p>GSTIN: {settings.gstin} {#if settings.phone}· Phone: {settings.phone}{/if}</p></div><div class="tax-title">TAX INVOICE</div></header>
  <div class="invoice-meta"><div><b>Invoice No.</b><span>{selected.invoiceNo}</span><b>Invoice date</b><span>{selected.invoiceIssueDate||selected.saleDate||'As recorded in sales register'}</span>{#if selected.saleDate && selected.invoiceIssueDate && selected.saleDate!==selected.invoiceIssueDate}<b>Actual sale date</b><span>{selected.saleDate}</span>{/if}</div><div><b>Bill to</b><span>{selected.customerName||'Walk-in customer'}</span><span>{customerAddress||'—'}</span><span>{selected.customerMobile}</span>{#if customerGstin}<b>GSTIN: {customerGstin}</b>{/if}<span>Place of supply: {placeStateName} ({placeStateCode})</span></div></div>
@@ -190,4 +195,7 @@
  .layout{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px}.panel{background:white;border:1px solid #e5ebe5;border-radius:11px;padding:17px;display:grid;gap:11px;align-content:start}.panel h2{font:700 14px Manrope;margin:0 0 3px}.panel label{display:grid;gap:5px;font-size:11px;color:#647168}.panel input,.panel textarea,.panel select,.panel>select{width:100%;box-sizing:border-box;border:1px solid #dfe6df;border-radius:7px;padding:10px;font:inherit;font-size:12px;background:white;color:#26352b}.panel textarea{min-height:62px;resize:vertical}.two{display:grid;grid-template-columns:1fr 1fr;gap:9px}.action{border:1px solid #dce5dc;background:white;color:#315d45;border-radius:8px;padding:10px 13px;font-size:11px;font-weight:700;cursor:pointer}.action.primary{background:#315d45;color:white;border-color:#315d45}.action:disabled{opacity:.5;cursor:not-allowed}.hint{font-size:10px;color:#7b887e;line-height:1.5;margin:0}.printer-status{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700}.printer-status span{width:9px;height:9px;border-radius:50%;background:#c45b4b}.printer-status span.online{background:#2f9b5b}.message{padding:11px 13px;border-radius:8px;font-size:12px;margin-bottom:12px}.message.error{background:#fff0ed;color:#a43e2e}.message.success{background:#eaf5ee;color:#23633e}.invoice-paper{background:white;border:1px solid #e5e8e3;padding:28px;max-width:980px;margin:0 auto;color:#202820;font-family:Arial,sans-serif}.invoice-paper header{display:flex;justify-content:space-between;gap:20px;border-bottom:2px solid #253b2d;padding-bottom:15px}.invoice-paper h1{font-size:20px;margin:0 0 7px}.invoice-paper p{font-size:10px;line-height:1.5;margin:3px 0}.tax-title{font-size:18px;font-weight:800;white-space:nowrap}.invoice-meta{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:18px 0}.invoice-meta div{display:grid;gap:5px;font-size:11px}.invoice-meta b{font-size:10px;color:#647168}.invoice-paper table{width:100%;border-collapse:collapse;font-size:10px}.invoice-paper th{text-align:left;background:#f1f4f0;padding:9px 6px}.invoice-paper td{border-bottom:1px solid #e7ebe6;padding:9px 6px;vertical-align:top}.invoice-paper small{display:block;color:#6d796f;margin-top:3px}.totals{width:min(320px,100%);margin:16px 0 16px auto}.totals div{display:flex;justify-content:space-between;padding:5px 0;font-size:11px}.totals .grand{border-top:1px solid #293d30;margin-top:5px;padding-top:10px;font-size:14px;font-weight:800}.invoice-paper footer{border-top:1px solid #e1e7e0;padding-top:12px;display:flex;justify-content:space-between;gap:20px}.signature{text-align:right}.disclaimer{margin-top:20px;padding-top:8px;border-top:1px dashed #cfd8cf;color:#7a857d;font-size:9px!important}
  @media(max-width:850px){.layout{grid-template-columns:1fr}.invoice-paper{padding:15px;overflow:auto}.invoice-paper table{min-width:650px}}
  @media print{@page{size:A4;margin:12mm}:global(body){background:white!important}.no-print,:global(.sidebar),:global(.topbar){display:none!important}:global(.main-area),:global(.page-content){margin:0!important;padding:0!important}.invoice-paper{display:block!important;border:0;padding:0;max-width:none}.invoice-paper header,.invoice-meta,.invoice-paper table,.totals,.invoice-paper footer{break-inside:avoid}}
+@media screen{.invoice-tools-heading{display:flex;justify-content:space-between;align-items:center;gap:9px;margin-bottom:12px}.invoice-tools-heading h1{font:800 27px Manrope,sans-serif;margin:0;color:#26392e;letter-spacing:-.04em}.invoice-tools-heading .muted{margin-top:4px;font-size:11px;color:#617268}.invoice-tools-heading .action{min-height:42px;font-size:12px;white-space:nowrap}.invoice-tools-tabs{display:none}.layout{gap:10px;min-width:0}.layout .panel{border-radius:14px;min-width:0;padding:13px;gap:9px}.layout .panel input,.layout .panel select,.layout .panel textarea{min-height:44px;border-radius:10px;font-size:14px;min-width:0}.layout .panel .action{min-height:42px;font-size:12px;white-space:normal}.layout .hint{font-size:11px;color:#617268}.preview-hint{font-size:11px;color:#617268;margin:8px 0}.invoice-paper{max-width:100%;overscroll-behavior-x:contain}}
+@media screen and (max-width:950px){.invoice-tools-heading h1{font-size:23px}.invoice-tools-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:5px;border:1px solid #dce7df;border-radius:12px;background:#eaf1eb;margin-bottom:12px}.invoice-tools-tabs button{min-height:42px;border:1px solid transparent;border-radius:9px;background:transparent;color:#53665a;font-size:12px;font-weight:700}.invoice-tools-tabs button.active{background:#fff;border-color:#dce7df;color:#315d45}.invoice-tools-tabs button:disabled{opacity:.5}.layout{grid-template-columns:minmax(0,1fr)}.layout:not(.show-company) .company-panel,.layout.show-company .printer-panel{display:none}.layout.show-company~.invoice-paper,.layout.show-company~.preview-hint{display:none}}
+@media screen and (max-width:650px){.invoice-tools-heading{flex-wrap:wrap}.invoice-tools-heading h1{font-size:21px}.layout .panel{padding:10px;gap:8px}.layout .panel input,.layout .panel select,.layout .panel textarea{font-size:16px}.layout .panel .action{font-size:11px}.layout .panel .two{gap:6px}.invoice-tools-tabs button{font-size:11px}}
 </style>

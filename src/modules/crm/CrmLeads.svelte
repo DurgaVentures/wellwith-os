@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RecordPager from '../shared/RecordPager.svelte';
   import { onMount } from 'svelte';
   import { onAuthStateChanged } from 'firebase/auth';
   import {
@@ -602,6 +603,11 @@
     if (leadSort === 'followup') return dateOrder || priorityOrder;
     return overdueB - overdueA || priorityOrder || dateOrder || leadAgeDays(b)-leadAgeDays(a);
   }));
+  // Only displayed records are paginated. Bulk operations intentionally retain all filtered leads and existing selection limits.
+  let leadPage=$state(1);const leadPageSize=12;
+  const currentLeadPage=$derived(Math.min(leadPage,Math.max(1,Math.ceil(workbenchLeads.length/leadPageSize))));
+  const visibleLeadPage=$derived(workbenchLeads.slice((currentLeadPage-1)*leadPageSize,currentLeadPage*leadPageSize));
+  $effect(()=>{void search;void stageFilter;void sourceFilter;void ageFilter;void leadSort;void workbenchFilter;void managerQuickFilter;void crmWorkspaceTab;void callbacksOnly;void callbackSearch;leadPage=1;});
   const selectedVisibleLeadIds = $derived(workbenchLeads.filter(l => selectedLeadIds.includes(l.id)).map(l => l.id));
   const allVisibleSelected = $derived(workbenchLeads.length > 0 && selectedVisibleLeadIds.length === workbenchLeads.length);
 
@@ -2047,25 +2053,25 @@
   <div class="crm-lead-filter-summary"><span><strong>{workbenchLeads.length}</strong> of {leads.length} leads shown</span><div><button type="button" class:active={workbenchFilter==='all'} onclick={()=>workbenchFilter='all'}>All</button><button type="button" class:active={workbenchFilter==='today'} onclick={()=>workbenchFilter='today'}>Due today <b>{dueToday.length}</b></button><button type="button" class:active={workbenchFilter==='overdue'} onclick={()=>workbenchFilter='overdue'}>Overdue <b>{overdueLeads.length}</b></button><button type="button" class:active={workbenchFilter==='upcoming'} onclick={()=>workbenchFilter='upcoming'}>Upcoming <b>{upcomingLeads.length}</b></button><button type="button" class:active={workbenchFilter==='uncontacted'} onclick={()=>workbenchFilter='uncontacted'}>New <b>{uncontactedLeads.length}</b></button></div></div>
   {#if isManagerView}
     <section class="panel filters" aria-label="Bulk lead actions">
-      <label class="bulk-select-label"><input type="checkbox" checked={allVisibleSelected} onchange={(e)=>toggleVisibleLeadSelection((e.currentTarget as HTMLInputElement).checked)} /> Select all {workbenchLeads.length} visible leads</label>
-      <span class="muted">{selectedLeadIds.length} selected</span>
+      <label class="bulk-select-label"><input type="checkbox" checked={allVisibleSelected} onchange={(e)=>toggleVisibleLeadSelection((e.currentTarget as HTMLInputElement).checked)} /> Select all {workbenchLeads.length} filtered leads (all pages)</label>
+      <span class="muted">{selectedLeadIds.length} selected across pages</span>
       <button class="secondary" onclick={openBulkAssignment} disabled={!selectedLeadIds.length || loadingAssignableStaff}>Bulk assign selected</button>
       {#if isCorrectionManager}<button class="secondary" onclick={openBulkCorrection} disabled={!selectedLeadIds.length}>Bulk correct data</button>{/if}
       <button class="text-button" onclick={()=>selectedLeadIds=[]} disabled={!selectedLeadIds.length}>Clear selection</button>
     </section>
   {/if}
   <details class="panel mobile-bulk-tools">
-    <summary><strong>Bulk actions</strong><span>{selectedLeadIds.length} selected · {workbenchLeads.length} leads shown</span></summary>
+    <summary><strong>Bulk actions</strong><span>{selectedLeadIds.length} selected · {workbenchLeads.length} matching across pages</span></summary>
     <div class="mobile-bulk-content">
-      <label class="bulk-select-label"><input type="checkbox" checked={allVisibleSelected} onchange={(e)=>toggleVisibleLeadSelection((e.currentTarget as HTMLInputElement).checked)} /> Select all visible leads</label>
+      <label class="bulk-select-label"><input type="checkbox" checked={allVisibleSelected} onchange={(e)=>toggleVisibleLeadSelection((e.currentTarget as HTMLInputElement).checked)} /> Select all filtered leads (all pages)</label>
       <button class="secondary" onclick={openBulkAssignment} disabled={!selectedLeadIds.length || loadingAssignableStaff}>Assign selected</button>
       {#if isCorrectionManager}<button class="secondary" onclick={openBulkCorrection} disabled={!selectedLeadIds.length}>Correct selected data</button>{/if}
       {#if userRole!=='cashier'}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button>{/if}
       <button class="text-button" onclick={()=>selectedLeadIds=[]} disabled={!selectedLeadIds.length}>Clear selection</button>
     </div>
   </details>
-  <section class="mobile-manager-leads" aria-label="Lead cards">
-    {#each workbenchLeads as l (l.id)}
+  <RecordPager page={currentLeadPage} pageSize={leadPageSize} total={workbenchLeads.length} onPage={(next)=>leadPage=next} label="leads"/><section class="mobile-manager-leads" aria-label="Lead cards">
+    {#each visibleLeadPage as l (l.id)}
       <article class="mobile-manager-card">
         <div class="mobile-manager-card-top">
           <label class="mobile-lead-select"><input type="checkbox" aria-label={`Select ${l.leadNo}`} checked={selectedLeadIds.includes(l.id)} onchange={(e)=>toggleLeadSelection(l.id,(e.currentTarget as HTMLInputElement).checked)} /></label>
@@ -2085,9 +2091,9 @@
     {/each}
   </section>
   <section class="panel table-panel"><div class="table-wrap"><table class:manager-table={isManagerView}><thead><tr>{#if isManagerView}<th>Select</th>{/if}<th>Lead</th><th>Contact</th><th>Interest / Source</th><th>Stage</th><th>Follow-up</th><th>Days idle</th><th class="num">Est. value</th><th>Assigned to</th><th></th></tr></thead><tbody>
-    {#each workbenchLeads as l (l.id)}<tr>{#if isManagerView}<td><input type="checkbox" aria-label={`Select ${l.leadNo}`} checked={selectedLeadIds.includes(l.id)} onchange={(e)=>toggleLeadSelection(l.id,(e.currentTarget as HTMLInputElement).checked)} /></td>{/if}<td><button class="text-button" onclick={()=>openLeadDetail(l)}><strong>{l.leadNo}</strong></button><small>{l.customerType.toUpperCase()} · {l.priority.toUpperCase()} PRIORITY</small></td><td><strong>{l.name}</strong><small>{l.mobile}{l.email?` · ${l.email}`:''}</small>{#if l.callCount}<small class="call-meta">{l.callCount} call attempt{l.callCount===1?'':'s'}{l.lastCallOutcome?` · ${l.lastCallOutcome.replace('_',' ')}`:''}</small>{/if}</td><td>{l.interest || '—'}<small>{l.source}</small></td><td><span class={`stage ${l.stage}`}>{stageName(l.stage)}</span></td><td>{l.followUpDate || '—'}{#if l.followUpDate && l.followUpDate < today() && !['converted','lost'].includes(l.stage)}<small class="overdue">Overdue</small>{:else if l.followUpDate===today()}<small class="today">Due today</small>{/if}</td><td><strong>{leadAgeDays(l)} days</strong><small>{leadAgeDays(l)>=15?'Needs attention':leadAgeDays(l)>=7?'No recent contact':'Recently active'}</small></td><td class="num">{money(l.estimatedValue)}</td><td>{l.assignedTo || '—'}{#if l.stage==='lost' && l.lostReason}<small>Lost: {l.lostReason.replaceAll('_',' ')}</small>{/if}</td><td><div class="row-actions"><button class="secondary" onclick={()=>openLeadDetail(l)}>Open lead →</button></div></td></tr>
+    {#each visibleLeadPage as l (l.id)}<tr>{#if isManagerView}<td><input type="checkbox" aria-label={`Select ${l.leadNo}`} checked={selectedLeadIds.includes(l.id)} onchange={(e)=>toggleLeadSelection(l.id,(e.currentTarget as HTMLInputElement).checked)} /></td>{/if}<td><button class="text-button" onclick={()=>openLeadDetail(l)}><strong>{l.leadNo}</strong></button><small>{l.customerType.toUpperCase()} · {l.priority.toUpperCase()} PRIORITY</small></td><td><strong>{l.name}</strong><small>{l.mobile}{l.email?` · ${l.email}`:''}</small>{#if l.callCount}<small class="call-meta">{l.callCount} call attempt{l.callCount===1?'':'s'}{l.lastCallOutcome?` · ${l.lastCallOutcome.replace('_',' ')}`:''}</small>{/if}</td><td>{l.interest || '—'}<small>{l.source}</small></td><td><span class={`stage ${l.stage}`}>{stageName(l.stage)}</span></td><td>{l.followUpDate || '—'}{#if l.followUpDate && l.followUpDate < today() && !['converted','lost'].includes(l.stage)}<small class="overdue">Overdue</small>{:else if l.followUpDate===today()}<small class="today">Due today</small>{/if}</td><td><strong>{leadAgeDays(l)} days</strong><small>{leadAgeDays(l)>=15?'Needs attention':leadAgeDays(l)>=7?'No recent contact':'Recently active'}</small></td><td class="num">{money(l.estimatedValue)}</td><td>{l.assignedTo || '—'}{#if l.stage==='lost' && l.lostReason}<small>Lost: {l.lostReason.replaceAll('_',' ')}</small>{/if}</td><td><div class="row-actions"><button class="secondary" onclick={()=>openLeadDetail(l)}>Open lead →</button></div></td></tr>
     {:else}<tr><td colspan={isManagerView?10:9} class="empty-cell">{workbenchFilter!=='all'?'No leads in this workbench view.':'No leads match these filters. Add your first enquiry to start the pipeline.'}</td></tr>{/each}
-  </tbody></table></div></section>
+  </tbody></table></div></section><RecordPager page={currentLeadPage} pageSize={leadPageSize} total={workbenchLeads.length} onPage={(next)=>leadPage=next} label="leads"/>
   {:else}
     <section class="telecaller-home">
       <div class="telecaller-welcome">
@@ -2126,8 +2132,8 @@
           <option value="all">All lead ages</option><option value="0-2">0–2 days</option><option value="3-6">3–6 days</option><option value="7-14">7–14 days</option><option value="15+">15+ days</option>
         </select>
       </section>
-      <div class="telecaller-lead-list">
-        {#each workbenchLeads as l (l.id)}
+      <RecordPager page={currentLeadPage} pageSize={leadPageSize} total={workbenchLeads.length} onPage={(next)=>leadPage=next} label="leads"/><div class="telecaller-lead-list">
+        {#each visibleLeadPage as l (l.id)}
           <article class="panel telecaller-lead-card">
             <div class="telecaller-lead-main">
               <div class="telecaller-lead-title">
@@ -2153,7 +2159,7 @@
             <button class="text-button" onclick={()=>{workbenchFilter='all';search='';stageFilter='all';sourceFilter='all';ageFilter='all';}}>Show all my leads</button>
           </div>
         {/each}
-      </div>
+      </div><RecordPager page={currentLeadPage} pageSize={leadPageSize} total={workbenchLeads.length} onPage={(next)=>leadPage=next} label="leads"/>
     </section>
   {/if}
   </div>
@@ -2224,9 +2230,9 @@
       <div class="crm-workspace-kpis"><button onclick={()=>workbenchFilter='all'}><small>My open leads</small><strong>{openLeads.length}</strong></button><button onclick={()=>workbenchFilter='today'}><small>Due today</small><strong>{dueToday.length}</strong></button><button onclick={()=>workbenchFilter='overdue'}><small>Overdue</small><strong>{overdueLeads.length}</strong></button><button onclick={()=>workbenchFilter='upcoming'}><small>Upcoming</small><strong>{upcomingLeads.length}</strong></button></div>
       <section class="panel telecaller-filters"><input aria-label="Search my leads" bind:value={search} placeholder="Find customer by name, mobile or lead number…"/><select aria-label="Filter my calling queue" bind:value={workbenchFilter}><option value="all">All open leads</option><option value="today">Due today</option><option value="overdue">Overdue</option><option value="upcoming">Upcoming</option><option value="uncontacted">Not contacted</option></select></section>
       {/if}
-      <div class="crm-workspace-lead-list">{#each workbenchLeads as l (l.id)}<article class="panel crm-workspace-lead"><div><strong>{l.name}</strong><small>{l.leadNo} · {l.mobile}</small><span>{l.interest || 'Interest not recorded'} · {l.source}</span>{#if callbacksOnly && l.latestInvoiceNo}<small>Last linked invoice · {l.latestInvoiceNo}</small>{/if}</div><span class={`stage ${l.stage}`}>{stageName(l.stage)}</span><div class="crm-workspace-lead-actions"><small>{l.followUpDate ? `Follow-up ${l.followUpDate}` : 'No follow-up scheduled'}</small><a class="secondary" href={`tel:${normalizeIndianMobile(l.mobile)}`}>☎ Call</a><button class="primary" onclick={()=>openCallLog(l)}>Log outcome</button><button class="secondary" onclick={()=>openWhatsApp(l)}>WhatsApp</button>{#if callbacksOnly && canAccessModule(userRole,'whatsappInbox') && inboxNumber(l.mobile)}
+      <RecordPager page={currentLeadPage} pageSize={leadPageSize} total={workbenchLeads.length} onPage={(next)=>leadPage=next} label="leads"/><div class="crm-workspace-lead-list">{#each visibleLeadPage as l (l.id)}<article class="panel crm-workspace-lead"><div><strong>{l.name}</strong><small>{l.leadNo} · {l.mobile}</small><span>{l.interest || 'Interest not recorded'} · {l.source}</span>{#if callbacksOnly && l.latestInvoiceNo}<small>Last linked invoice · {l.latestInvoiceNo}</small>{/if}</div><span class={`stage ${l.stage}`}>{stageName(l.stage)}</span><div class="crm-workspace-lead-actions"><small>{l.followUpDate ? `Follow-up ${l.followUpDate}` : 'No follow-up scheduled'}</small><a class="secondary" href={`tel:${normalizeIndianMobile(l.mobile)}`}>☎ Call</a><button class="primary" onclick={()=>openCallLog(l)}>Log outcome</button><button class="secondary" onclick={()=>openWhatsApp(l)}>WhatsApp</button>{#if callbacksOnly && canAccessModule(userRole,'whatsappInbox') && inboxNumber(l.mobile)}
           <button class="secondary" onclick={()=>findWhatsAppChat(uid,l.mobile)}>Find chat</button>
-        {/if}<button class="text-button" onclick={()=>openLeadDetail(l)}>Details →</button></div></article>{:else}<div class="panel empty">No leads in this calling queue.</div>{/each}</div>
+        {/if}<button class="text-button" onclick={()=>openLeadDetail(l)}>Details →</button></div></article>{:else}<div class="panel empty">No leads in this calling queue.</div>{/each}</div><RecordPager page={currentLeadPage} pageSize={leadPageSize} total={workbenchLeads.length} onPage={(next)=>leadPage=next} label="leads"/>
     </section>
   {/if}
 
