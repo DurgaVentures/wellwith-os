@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   FieldValue,
+  Timestamp,
   getFirestore,
   type Firestore,
   type Transaction,
@@ -414,9 +415,122 @@ async function checkRelease(db: Firestore, tx: Transaction, saleId: string, s: D
   return { stockEnabled, codEnabled };
 }
 
+const validBusinessDay = (d: unknown): d is string =>
+  typeof d === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(d) &&
+  Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
+const indiaDay = (value: Timestamp) => new Date(value.toMillis() + 19800000).toISOString().slice(0, 10);
+
+// A deliberately narrow business-date correction. No new stock, tender, or sequence
+// writes. The actual issue/creation timestamps remain immutable evidence.
+async function checkDateCorrection(db: Firestore, tx: Transaction, snap: DocumentSnapshot, s: DocumentData) {
+  const current = today(), period = current.slice(0, 7);
+  requireState(s.channel === 'store' && s.transactionChannel === 'store' &&
+    s.paymentStatus === 'paid' && ['UPI', 'Card'].includes(s.paymentMode) &&
+    Number.isFinite(s.total) && s.total > 0 && s.paidAmount === s.total &&
+    s.balanceDue === 0 && (s.netBalanceDue == null || s.netBalanceDue === 0) &&
+    !s.paymentBreakdown, 'Only a standalone, fully paid Store UPI/Card bill can be date-corrected here.');
+  requireState(validBusinessDay(s.saleDate) && validBusinessDay(s.invoiceIssueDate) &&
+    s.saleDate.slice(0, 7) === period && s.invoiceIssueDate.slice(0, 7) === period &&
+    s.saleDate <= s.invoiceIssueDate && s.invoiceIssueDate <= current &&
+    s.createdAt instanceof Timestamp && s.invoiceIssuedAt instanceof Timestamp &&
+    s.createdAt.isEqual(s.invoiceIssuedAt) && indiaDay(s.invoiceIssuedAt) === s.invoiceIssueDate &&
+    s.invoiceIssuedAt.toMillis() <= Date.now(),
+    'The original sale and recorded issue date must be valid and in the current India accounting/GST month.');
+  requireState(![
+    'locked','isLocked','gstFiledAt','taxFiledAt','eInvoiceId','irnNumber','cancelledAt','taxLocked',
+    'gstFiled','irn','eInvoiceIrn','gstLocked','periodClosed','accountingLocked','ewayBillNo',
+    'eWayBillNo','ewayBillNumber','cancellationId','lastEditHistoryId','lastReceiptId','lastSalesReturnId',
+    'lastCreditNoteId','creditNoteAmount','adjustedStock','sourceOrderId','sourcePaymentId','orderId',
+    'appOrderId','sourceLeadId','sourceLeadCampaignId','exhibitionId','offlineQueueId','stockDeficitId',
+    'openingStockHistoricalReconciliationId','saleDateCorrectionId',
+  ].some(k => s[k]) && !s.eInvoice?.irn && !s.eWayBill?.number &&
+    !s.stockShortageLines?.length && !s.stockOverride &&
+    !['shortage_pending','historical_fulfilled_at_opening'].includes(s.stockFulfilmentStatus) &&
+    s.source !== 'customer_store_order',
+  'Locked, linked, adjusted or previously corrected documents require formal finance review.');
+  await checkRelease(db, tx, snap.id, s);
+  const [numbered, dispatch, movements, ...linked] = await Promise.all([
+    tx.get(db.collection('sales').where('invoiceNo','==',s.invoiceNo).limit(2)),
+    tx.get(db.doc('dispatchOrders/' + snap.id)),
+    tx.get(db.collection('inventoryMovements').where('sourceId','==',snap.id).limit(121)),
+    ...['salesReturns','customerCreditNotes','customerReceipts','journalEntries','salesReturnProgress']
+      .map(table => tx.get(db.collection(table).where('saleId','==',snap.id).limit(1))),
+  ]);
+  requireState(numbered.size === 1 && numbered.docs[0].id === snap.id && !dispatch.exists &&
+    linked.every(q => q.empty), 'Duplicate invoice number, dispatch or linked financial evidence requires formal review.');
+  // A historical shift snapshot with an explicit invoice linkage cannot be reassigned by this action.
+  if (s.cashierShiftId) {
+    requireState(id(s.cashierShiftId), 'Invalid cashier shift linkage.');
+    const shift = (await tx.get(db.doc('cashierShifts/' + s.cashierShiftId))).data();
+    requireState(shift?.status === 'open', 'The linked cashier shift has closed. Request a reconciled adjustment.');
+  }
+  // Unlinked electronic sales are reconciled by immutable payment/creation timestamps, not saleDate.
+  // Reject mismatched stock dates or quantities rather than moving/deleting physical evidence.
+  requireState(Array.isArray(s.items) && s.items.length > 0 && s.items.length <= 50 &&
+    movements.size > 0 && movements.size <= 120, 'The original inventory movement history requires review.');
+  const expected = new Map<string, number>(), actual = new Map<string, number>();
+  for (const item of s.items) {
+    const qty = units(item.stockQuantity ?? (item.saleUnit === 'piece' ? NaN : item.quantity));
+    requireState(id(item.productId) && qty > 0, 'Incomplete original stock line.');
+    expected.set(item.productId, (expected.get(item.productId) ?? 0) + qty);
+  }
+  for (const row of movements.docs) {
+    const m = row.data(), qty = units(m.quantity);
+    requireState(m.type === 'sales_out' && m.sourceType === 'pos_sale' && m.sourceId === snap.id &&
+      m.referenceNo === s.invoiceNo && m.movementDate === s.saleDate && id(m.productId) &&
+      id(m.batchId) && qty > 0 && !m.reversedAt && !m.reversalOfMovementId,
+      'An original stock movement is missing, adjusted or has a different date.');
+    actual.set(m.productId, (actual.get(m.productId) ?? 0) + qty);
+  }
+  requireState(expected.size === actual.size && [...expected].every(([key,qty]) => actual.get(key) === qty),
+    'The original stock movement quantities do not match the invoice.');
+  return { current, period, movementIds: movements.docs.map(row => row.id) };
+}
+
+async function dateCorrection(db: Firestore, tx: Transaction, uid: string, d: any, snap: DocumentSnapshot, s: DocumentData) {
+  if (d.action === 'dateReview') {
+    const eligibility = await checkDateCorrection(db, tx, snap, s);
+    return { version:version(snap), saleDate:s.saleDate, issueDate:s.invoiceIssueDate,
+      earliestDate:eligibility.period + '-01', latestDate:s.invoiceIssueDate, invoiceNo:s.invoiceNo };
+  }
+  valid(typeof d.version === 'string' && /^[a-f0-9]{64}$/.test(d.version) &&
+    validBusinessDay(d.saleDate) && typeof d.reason === 'string' && d.reason.trim().length >= 12 &&
+    d.reason.length <= 500 && !/[\x00-\x1f<>]/.test(d.reason) && d.actualSaleConfirmed === true);
+  const key = hash(['business-date',uid,snap.id,d.version]), digest = hash([uid,snap.id,d.invoiceNo,d.version,d.saleDate,d.reason.trim(),true]);
+  const receiptRef = db.doc('invoiceCorrectionReceipts/' + key);
+  const prior = (await tx.get(receiptRef)).data();
+  const result = {saved:true, saleId:snap.id, receiptId:key, invoiceNo:s.invoiceNo, saleDate:d.saleDate, issueDate:s.invoiceIssueDate};
+  if (prior) {
+    requireState(prior.digest === digest && prior.saleId === snap.id && prior.invoiceNo === s.invoiceNo &&
+      s.saleDate === d.saleDate && s.saleDateCorrectionId === key,
+      'The invoice has another or conflicting adjustment. Refresh and review.');
+    return result;
+  }
+  const eligibility = await checkDateCorrection(db, tx, snap, s);
+  requireState(version(snap) === d.version, 'Invoice changed on another device. Review again.');
+  requireState(d.saleDate !== s.saleDate && d.saleDate.slice(0,7) === eligibility.period &&
+    d.saleDate <= s.invoiceIssueDate, 'Choose a different actual sale date in the current month, no later than original issue.');
+  const patch = {
+    saleDate:d.saleDate, saleDateBackdated:d.saleDate < s.invoiceIssueDate, saleDateReason:d.reason.trim(),
+    saleDateChangedAt:stamp(), saleDateChangedBy:uid, saleDateCorrectionId:key, lastEditHistoryId:key,
+    updatedAt:stamp(), updatedBy:uid,
+  };
+  const before = Object.fromEntries([...Object.keys(patch),'invoiceNo','invoiceIssueDate','invoiceIssuedAt','createdAt',
+    'paymentMode','paymentStatus','paidAmount','balanceDue','total'].map(k => [k,s[k]??null]));
+  tx.create(db.doc('salesEditHistory/' + key), {
+    saleId:snap.id, invoiceNo:s.invoiceNo, correctionType:'actual_sale_date_only',
+    actualSaleConfirmed:true, reason:d.reason.trim(), before, after:{...before,...patch},
+    stockMovementIds:[], retainedOriginalStockMovementIds:eligibility.movementIds,
+    createdAt:stamp(), createdBy:uid,
+  });
+  tx.update(snap.ref, patch);
+  tx.create(receiptRef,{...result,digest,uid,version:d.version,createdAt:stamp()});
+  return result;
+}
+
 const financialFields = new Set(
   (
-    'invoiceNo invoiceSequenceId invoiceSequenceNumber invoiceIssueDate invoiceIssuedAt saleDate saleDateBackdated saleDateReason saleDateChangedAt saleDateChangedBy ' +
+    'invoiceNo invoiceSequenceId invoiceSequenceNumber invoiceIssueDate invoiceIssuedAt saleDate saleDateBackdated saleDateReason saleDateChangedAt saleDateChangedBy saleDateCorrectionId ' +
     'channel transactionChannel status paymentMode paymentStatus paidAmount balanceDue netBalanceDue dueDate currency subtotal total gstSnapshot items ' +
     'customerId customerType customerName customerMobile customerAlternateMobile customerGstin customerAddress customerState customerStateCode ' +
     'shippingAddress shippingCity shippingState shippingPincode shippingPostOffice createdAt createdBy updatedAt updatedBy lastEditHistoryId adjustedStock'
@@ -439,12 +553,15 @@ export const correctInvoice = onCall(
         id(d.saleId) &&
         typeof d.invoiceNo === 'string' &&
         d.invoiceNo.length <= 100 &&
-        ['review', 'save', 'status'].includes(d.action),
+        ['review', 'save', 'status', 'dateReview', 'dateSave'].includes(d.action),
     );
     const review = d.action === 'review';
+    const businessDate = d.action === 'dateReview' || d.action === 'dateSave';
     exact(
       d,
-      review
+      businessDate
+        ? d.action === 'dateReview' ? 'action saleId invoiceNo' : 'action saleId invoiceNo version saleDate reason actualSaleConfirmed'
+        : review
         ? 'action saleId invoiceNo'
         : d.action === 'status'
           ? 'action saleId invoiceNo version'
@@ -455,6 +572,8 @@ export const correctInvoice = onCall(
       const actor = (await tx.get(db.doc('users/' + uid))).data();
       if (actor?.status !== 'active' || !['super_admin', 'owner', 'manager'].includes(actor.role))
         throw new HttpsError('permission-denied', 'Management access required.');
+      if (businessDate && !['owner','super_admin'].includes(actor.role))
+        throw new HttpsError('permission-denied', 'Owner or super administrator access required for a sale-date correction.');
       if (d.action === 'status') {
         valid(typeof d.version === 'string' && /^[a-f0-9]{64}$/.test(d.version));
         const receiptId = hash([uid, d.saleId, d.version]);
@@ -476,6 +595,7 @@ export const correctInvoice = onCall(
           ['store', 'b2b', 'online', 'exhibition'].includes(s.channel),
         'Reopen the original completed POS invoice.',
       );
+      if (businessDate) return dateCorrection(db, tx, uid, d, snap, s);
       if (review) {
         const capabilities = await checkRelease(db, tx, snap.id, s);
         return { version: version(snap), ...capabilities };
