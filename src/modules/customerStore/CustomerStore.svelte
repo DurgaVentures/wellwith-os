@@ -41,7 +41,7 @@
   let productReturnView=$state<StoreView>('shop');
   function navigateStore(next:StoreView){view=next;window.scrollTo({top:0,behavior:'instant'});}
   let selectedHealthConcern = $state('');
-  async function selectHealthConcern(id:string){selectedHealthConcern=id;await tick();if(view==='health')window.scrollTo({top:0,behavior:'instant'});}
+  async function selectHealthConcern(id:string){selectedHealthConcern=id;await tick();if(view!=='health')return;if(id&&window.matchMedia('(max-width:760px)').matches){document.querySelector('.health-selected-heading')?.scrollIntoView({block:'start',behavior:'instant'});}else window.scrollTo({top:0,behavior:'instant'});}
   const healthConcerns = [{id:'blood-sugar',label:'Diabetes / blood sugar',description:'Browse products tagged for discovery. Check ingredients and ask your clinician before use.'},{id:'heart-health',label:'Cholesterol / heart health',description:'Review product labels and discuss supplements or dietary changes with your healthcare professional.'},{id:'digestion',label:'Digestive concerns',description:'Explore relevant product information and check ingredients, serving directions and cautions.'},{id:'joint-comfort',label:'Joint discomfort',description:'Product browsing is not a treatment recommendation. Seek medical advice for persistent pain.'},{id:'skin-hair',label:'Skin & hair',description:'Review the exact product format, ingredients and directions before purchase.'},{id:'general-nutrition',label:'General nutrition',description:'Explore products for general food and nutrition information.'}];
   const healthFilteredProducts = $derived(products.filter(p => selectedHealthConcern && (p.healthConcernTags ?? []).includes(selectedHealthConcern)));
   let selectedProductId = $state<string | null>(null);
@@ -1190,7 +1190,7 @@
  .health-concern-grid strong{display:block;min-width:0;overflow-wrap:anywhere;font-size:15px;line-height:1.25}
  .health-concern-grid span{display:flex;justify-content:space-between;gap:6px;align-items:center;font-size:12px}
  .health-results-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;min-width:0}
- .health-selected-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px}.health-selected-heading h1{font-size:18px;line-height:1.15;margin:0;min-width:0}.health-results-heading small{display:block;color:var(--store-muted);font-size:11px;margin:3px 0 0;line-height:1.3}
+ .health-selected-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;scroll-margin-top:8px}.health-selected-heading h1{font-size:18px;line-height:1.15;margin:0;min-width:0}.health-results-heading small{display:block;color:var(--store-muted);font-size:11px;margin:3px 0 0;line-height:1.3}
  .health-results-heading>div{min-width:0}.health-results-heading h2{font-size:20px;margin:3px 0 5px;line-height:1.2}
  .health-selected-heading>button,.health-no-results>button{min-height:44px;flex-shrink:0;border:1px solid var(--store-border);border-radius:10px;padding:8px 11px;background:white;color:var(--store-primary);font-weight:700;font-size:12px}
  .health-no-results,.health-safety-note{padding:12px 14px;border:1px solid var(--store-border);border-radius:12px;background:#fff}
