@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'vite';
+import {svelte} from '@sveltejs/vite-plugin-svelte';
+import {chromium} from 'playwright-core';
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5181,strictPort:true},plugins:[{name:'purchase-fixture',enforce:'pre',transform(source,id){
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Purchases from './modules/purchases/Purchases.svelte';mount(Purchases,{target:document.getElementById('app')});`;
+ if(id.endsWith('/Purchases.svelte'))return source
+ .replace("import { observeComponentAuth } from '../../services/firebase/componentAuth';",`const observeComponentAuth=(_a:any,cb:()=>void)=>cb();`)
+ .replace("import { collection, doc, getDoc, getDocs } from 'firebase/firestore';",`
+ const collection=(_db:any,name:string)=>name,doc=(_db:any,name:string,id:string)=>({name,id});
+ const getDoc=async()=>({exists:()=>true,data:()=>({role:'owner',status:'active'})});
+ const product={id:'p',name:'Synthetic bottle',sku:'FIX',purchaseCost:100,expiryTracking:true,status:'active'};
+ const supplier={id:'s',name:'Synthetic supplier',status:'active'};
+ const legacy={id:'old',purchaseNo:'LEGACY-PO',supplierInvoiceNo:'LEGACY',supplierId:'s',supplierName:'Synthetic supplier',status:'active',purchaseOrderId:'old-po',items:[{productId:'p',productName:'Synthetic bottle',quantity:3,unitCost:100,purchaseOrderLineIndex:0}]};
+ const getDocs=async(name:string)=>{const done=JSON.parse(sessionStorage.getItem('fixture-posted')||'null');const rows:Record<string,any[]>={products:[product],suppliers:[supplier],purchaseInvoices:[legacy,...(done?[{...legacy,id:'new',purchaseOrderId:'',purchaseNo:'FIX-1',supplierInvoiceNo:'SYN-1',items:done.invoice.items.map((x:any)=>({...x,productName:'Synthetic bottle'})),totalAmount:1100,balanceDue:1100}]:[])],purchaseOrderLineProgress:[{id:'old-po_0',purchaseOrderId:'old-po',lineIndex:0,receivedQty:3}],purchaseReceiptProgress:done?[{id:'progress',purchaseInvoiceId:'new',lineIndex:0,receivedQty:10}]:[]};return {docs:(rows[name]||[]).map(x=>({id:x.id,data:()=>x}))};};
+ `)
+ .replace("import { auth, db, functions } from '../../services/firebase/client';",`const auth={currentUser:{uid:'fixture'}},db={},functions={};`)
+ .replace("import { httpsCallable } from 'firebase/functions';",`
+ const httpsCallable=(_f:any,name:string)=>async(payload:any)=>{const calls=JSON.parse(sessionStorage.getItem('fixture-calls')||'[]');calls.push({name,payload});sessionStorage.setItem('fixture-calls',JSON.stringify(calls));if(name==='recordPurchaseInvoiceWithStock'){await new Promise(r=>setTimeout(r,250));if(!sessionStorage.getItem('fixture-lost')){sessionStorage.setItem('fixture-lost','yes');sessionStorage.setItem('fixture-posted',JSON.stringify(payload));throw Error('synthetic response lost');}const replay=JSON.parse(sessionStorage.getItem('fixture-posted')!);if(JSON.stringify(replay)!==JSON.stringify(payload))throw Error('changed retry');return {data:{saved:true,id:'new',purchaseNo:'FIX-1',receiptNo:'R-1',replayed:true,lines:payload.receipt.lines.map((l:any)=>({qty:l.quantity,damagedQty:l.damagedQty,saleableQty:l.quantity-l.damagedQty}))}};}throw Error('unexpected synthetic call');};
+ `);
+}},svelte()]});
+await vite.listen();
+const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+try{
+ const p=await browser.newPage({viewport:{width:390,height:844}});p.setDefaultTimeout(20000);
+ await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await p.goto('http://127.0.0.1:5181/');
+ await p.getByRole('button',{name:/Manual invoice/}).click();
+ const form=p.locator('.manual-invoice-form');
+ await form.locator('.manual-invoice-grid select').nth(0).selectOption('s');
+ await form.getByLabel('Supplier invoice number *').fill('SYN-1');
+ await form.locator('.manual-invoice-grid select').nth(2).selectOption('exhibition');
+ await form.locator('.manual-line select').first().selectOption('p');
+ await form.getByLabel('Qty',{exact:true}).fill('10');
+ await form.getByLabel('Rate (₹)').fill('100');
+ await form.getByLabel('GST %').fill('10');
+ await form.getByLabel('Batch number *').fill('SYN-B');
+ await form.getByLabel('Manufactured').fill('2025-01-01');
+ await form.getByLabel('Expiry').fill('2099-12-31');
+ await form.getByLabel('Damaged').fill('1');
+ assert.equal(await form.locator('.line-total').filter({hasText:'Saleable'}).locator('b').innerText(),'9');
+ assert.match(await form.locator('.manual-total').innerText(),/1,100/);
+ await form.getByRole('button',{name:'Save purchase & stock'}).click();
+ await p.waitForFunction(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').length===1);
+ await p.getByText('Purchase outcome not confirmed.',{exact:false}).waitFor();
+ const calls=await p.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));
+ assert.equal(calls.length,1);assert.equal(calls[0].name,'recordPurchaseInvoiceWithStock');
+ assert.deepEqual(calls[0].payload.invoice.items,[{productId:'p',quantity:10,unitCost:100,gstRate:10}]);
+ assert.equal(calls[0].payload.receipt.warehouseId,'exhibition');
+ assert.equal(calls[0].payload.receipt.lines[0].quantity,10);
+ assert.equal(calls[0].payload.receipt.lines[0].damagedQty,1);
+ assert.equal(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith-purchases-v1:fixture')).kind),'combined');
+ await p.reload();
+ await p.getByRole('button',{name:'Retry same supplier invoice'}).click();
+ await p.getByText('Supplier invoice FIX-1 and stock recorded together.',{exact:false}).waitFor();
+ const retry=await p.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));
+ assert.equal(retry.length,2);assert.deepEqual(retry[1],retry[0]);
+ assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith-purchases-v1:fixture')),null);
+ assert.equal(await p.locator('.manual-invoice-form').count(),0);
+ assert.equal(await p.getByRole('button',{name:'Create GRN',exact:true}).count(),1);
+ await p.getByRole('button',{name:'Create GRN',exact:true}).click();
+ await p.getByRole('button',{name:'Confirm remaining stock · 1 lines'}).waitFor();
+ assert.equal(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')).length),2);
+ console.log('Single manual bill, full payable/9 saleable/1 damaged, exact retry after reload, legacy PO remaining-stock path retained; no external network.');
+}finally{await browser.close();await vite.close();}
