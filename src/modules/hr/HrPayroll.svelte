@@ -1,5 +1,6 @@
 <script lang="ts">
   import { canAccessModule } from '../../permissions/rbac';
+  import ExhibitionAttendanceSite from './ExhibitionAttendanceSite.svelte';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { addDoc, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, limit, orderBy, query, where, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
@@ -207,7 +208,7 @@
         checkIn:String(r.checkIn??''),checkOut:String(r.checkOut??''),remarks:String(r.remarks??''),createdAt:r.createdAt
       } satisfies Attendance)).sort((a,b)=>b.date.localeCompare(a.date));
       const shiftSnap=await getDocs(collection(db,'staffShiftSessions'));
-      const shiftAttendance:Attendance[]=shiftSnap.docs.map(d=>{const x=d.data();const toTime=(v:any)=>v?.toDate?v.toDate().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:false}):'';return {id:attendanceDocId(String(x.employeeId),String(x.date)),recordType:'attendance',employeeId:String(x.employeeId),employeeCode:String(employees.find(e=>e.id===String(x.employeeId))?.employeeCode??''),employeeName:String(x.employeeName??''),date:String(x.date),status:'Present',checkIn:toTime(x.checkInAt),checkOut:toTime(x.checkOutAt),remarks:'Staff self-service punch',source:'staffShift'};});
+      const shiftAttendance:Attendance[]=shiftSnap.docs.map(d=>{const x=d.data();const toTime=(v:any)=>v?.toDate?v.toDate().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Kolkata'}):'';return {id:attendanceDocId(String(x.employeeId),String(x.date)),recordType:'attendance',employeeId:String(x.employeeId),employeeCode:String(employees.find(e=>e.id===String(x.employeeId))?.employeeCode??''),employeeName:String(x.employeeName??''),date:String(x.date),status:'Present',checkIn:toTime(x.checkInAt),checkOut:toTime(x.checkOutAt),remarks:`Staff self-service punch${x.checkInSite?.siteName||x.checkOutSite?.siteName?` · In: ${x.checkInSite?.siteName??'Legacy/unspecified'} · Out: ${x.checkOutSite?.siteName??'Not recorded'}`:''}`,source:'staffShift'};});
       const manualAttendance=rows.filter(r=>r.recordType==='attendance').map(r=>({id:r.id,recordType:'attendance',employeeId:String(r.employeeId??''),employeeCode:String(r.employeeCode??''),employeeName:String(r.employeeName??''),date:String(r.date??''),status:(r.status??'Present') as AttendanceStatus,checkIn:String(r.checkIn??''),checkOut:String(r.checkOut??''),remarks:String(r.remarks??''),createdAt:r.createdAt} satisfies Attendance));
       const manualKeys=new Set(manualAttendance.map(a=>`${a.employeeId}_${a.date}`));
       attendance=[...manualAttendance,...shiftAttendance.filter(a=>!manualKeys.has(`${a.employeeId}_${a.date}`))].sort((a,b)=>b.date.localeCompare(a.date));
@@ -840,6 +841,7 @@ Enter the reason for this correction (minimum 8 characters):`,'Verified attendan
     <div class="form-actions"><button class="primary" onclick={saveAttendanceGeofence} disabled={savingGeofence||locatingStore||geoLoading||(!geoAttempt&&geoSnapshot===undefined)}>{savingGeofence?'Saving…':geoAttempt?'Retry same GPS change':'Save GPS area'}</button><button class="secondary" onclick={reloadAttendanceGeofence} disabled={savingGeofence||geoLoading||!!geoAttempt||locatingStore}>{geoLoading?'Loading…':'Reload GPS settings'}</button></div>
     <p class="footnote">GPS is checked at punch time. Device-side distance checks can be spoofed; this is not tamper-proof location verification.</p>
   </section>
+  {#if ['super_admin','owner','hr'].includes(currentRole)}<ExhibitionAttendanceSite />{/if}
   <section class="panel form-panel">
     <div class="panel-title"><div><h2>Mark or correct attendance</h2><p>One record per employee per date. Saved-record changes require a reason and create an immutable audit entry.</p></div></div>
     <div class="form-grid">

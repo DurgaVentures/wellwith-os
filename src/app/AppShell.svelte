@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import StaffPunchReminder from '../modules/hr/StaffPunchReminder.svelte';
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
   import { doc, onSnapshot } from 'firebase/firestore';
   // Keep feature modules out of the initial application bundle. Each module is
   // downloaded only when an authorised user opens it.
+  import {isExhibitionModule,preferredExhibitionModule} from '../modules/exhibition/exhibitionWorkspace';
   const moduleLoaders: Partial<Record<ModuleKey, () => Promise<any>>> = {
     dashboard: () => import('../modules/dashboard/Dashboard.svelte'),
     pos: () => import('../modules/pos/PosHome.svelte'),
@@ -12,9 +14,9 @@
     inventory: () => import('../modules/inventory/Inventory.svelte'),
     sales: () => import('../modules/sales/SalesRegister.svelte'),
     posAnalytics: () => import('../modules/sales/SalesAnalytics.svelte'),
-    exhibitionAnalytics: () => import('../modules/exhibition/ExhibitionPerformance.svelte'),
-    exhibitionPriceGuide: () => import('../modules/exhibition/ExhibitionPriceGuide.svelte'),
-    exhibition: () => import('../modules/customers/ExhibitionDesk.svelte'),
+    exhibitionAnalytics: () => import('../modules/exhibition/ExhibitionWorkspace.svelte'),
+    exhibitionPriceGuide: () => import('../modules/exhibition/ExhibitionWorkspace.svelte'),
+    exhibition: () => import('../modules/exhibition/ExhibitionWorkspace.svelte'),
     gstInvoice: () => import('../modules/sales/GstInvoice.svelte'),
     customers: () => import('../modules/customers/CustomerMaster.svelte'),
     customerReorders: () => import('../modules/customerStore/CustomerReorderQueue.svelte'),
@@ -108,6 +110,7 @@
 
   const nav: { key: ModuleKey; label: string; group: string }[] = [
     { key: 'dashboard', label: 'Dashboard', group: 'Workspace' },
+    { key: 'staffAttendance', label: 'Staff Portal', group: 'Workspace' },
     { key: 'pos', label: 'Point of Sale', group: 'Sales & Customers' },
     { key: 'sales', label: 'Sales Register', group: 'Sales & Customers' },
     { key: 'salesReturns', label: 'Sales Returns & Credit Notes', group: 'Sales & Customers' },
@@ -141,7 +144,6 @@
     { key: 'expensesMaster', label: 'Expense Master', group: 'Finance & People' },
     { key: 'hr', label: 'HR & Payroll', group: 'Finance & People' },
     { key: 'wallet', label: 'My Staff Wallet', group: 'Finance & People' },
-    { key: 'staffAttendance', label: 'My Attendance', group: 'Finance & People' },
     { key: 'payslips', label: 'My Payslips', group: 'Finance & People' },
     { key: 'leaveRequests', label: 'Leave Management', group: 'Finance & People' },
     { key: 'holidayCalendar', label: 'Holiday Calendar', group: 'Finance & People' },
@@ -157,7 +159,7 @@
     { key: 'admin', label: 'Super Admin', group: 'Administration' }
   ];
   const groups = ['Workspace', 'Communication', 'Sales & Customers', 'Online Store', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
-  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.map(item => currentRole==='cashier'&&item.key==='whatsapp'?{...item,key:'whatsappInbox' as ModuleKey}:item).filter(item => canAccessModule(currentRole, item.key)) : []);
+  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.map(item => currentRole==='cashier'&&item.key==='whatsapp'?{...item,key:'whatsappInbox' as ModuleKey}:item).filter(item => canAccessModule(currentRole, item.key)&&(!isExhibitionModule(item.key)||item.key===preferredExhibitionModule(currentRole))).map(item=>isExhibitionModule(item.key)?{...item,label:'Exhibition'}:item) : []);
 
   function selectModule(key: ModuleKey) {
     if (currentRole && canAccessModule(currentRole, key)) {
@@ -376,9 +378,9 @@
             <span class="mobile-nav-icon" aria-hidden="true">◉</span><span>WhatsApp Inbox</span><span class="mobile-quick-tag">Messages</span>
           </button>
         {/if}
-        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'pos') && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase()))) as item}
-          <button class:active={active === item.key} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
-            <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : '🛒'}</span>
+        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'staffAttendance' || item.key === 'pos') && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase()))) as item}
+          <button class:active={active === item.key || (isExhibitionModule(active)&&isExhibitionModule(item.key))} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
+            <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : item.key === 'staffAttendance' ? '◷' : '🛒'}</span>
             <span>{item.label}</span>
             {#if item.key === 'pos'}<span class="mobile-quick-tag">Quick Access</span>{/if}
           </button>
@@ -396,7 +398,7 @@
               {#if mobileMenuSearch.trim() || expandedMobileGroup === group}
                 <div class="mobile-group-items">
                   {#each groupItems as item}
-                    <button class:active={active === item.key} class="mobile-sub-link" onclick={() => selectModule(item.key)}>{item.label}</button>
+                    <button class:active={active === item.key || (isExhibitionModule(active)&&isExhibitionModule(item.key))} class="mobile-sub-link" onclick={() => selectModule(item.key)}>{item.label}</button>
                   {/each}
                 </div>
               {/if}
@@ -429,7 +431,7 @@
             <div class="nav-group">
               <div class="nav-heading">{group}</div>
               {#each groupItems as item}
-                <button class:active={active === item.key} class="nav-item" title={item.label} data-short={item.label.slice(0, 1).toUpperCase()} onclick={() => selectModule(item.key)}>
+                <button class:active={active === item.key || (isExhibitionModule(active)&&isExhibitionModule(item.key))} class="nav-item" title={item.label} data-short={item.label.slice(0, 1).toUpperCase()} onclick={() => selectModule(item.key)}>
                   <span class="nav-dot"></span><span class="nav-label">{item.label}</span>
                 </button>
               {/each}
@@ -455,7 +457,7 @@
         <button class="mobile-menu-button shell-nav-toggle" aria-label="Toggle navigation" aria-expanded={mobileNavOpen} onclick={toggleNavigation}><span></span><span></span><span></span></button>
       {/if}
       <div class="mobile-brand">WELLWITH OS</div>
-      <div class="breadcrumb">Workspace <span>/</span> {nav.find((item) => item.key === active)?.label}</div>
+      <div class="breadcrumb">Workspace <span>/</span> {isExhibitionModule(active)?'Exhibition':nav.find((item) => item.key === active)?.label}</div>
       <div class="topbar-right">
         <span class="environment">DEVELOPMENT</span>
         {#if currentRole}<span class="environment">{String(getRoleLabel(currentRole) ?? 'Unassigned').toUpperCase()}</span>{/if}
@@ -467,6 +469,9 @@
     </header>
 
     <section class="page-content">
+      {#if sessionState === 'ready' && currentRole && canAccessModule(currentRole,'staffAttendance')}
+        <StaffPunchReminder hidden={active==='staffAttendance'} onOpen={()=>selectModule('staffAttendance')}/>
+      {/if}
       {#if sessionState === 'loading'}
         <div class="empty-panel"><h2>Verifying your WELLWITH OS access…</h2><p>Your role and account status are checked against Firestore.</p></div>
       {:else if sessionState === 'signed_out'}
@@ -546,6 +551,10 @@
         }} />
       {:else if active === 'sales' && moduleLoaders[active]}
         <ActiveComponent onEditInvoiceInPos={(sale: Record<string, any>) => { posInvoiceEdit = sale; selectModule('pos'); }} />
+      {:else if isExhibitionModule(active)&&moduleLoaders[active]}
+        <ActiveComponent role={currentRole} initialModule={active}/>
+      {:else if active === 'staffAttendance'}
+        <ActiveComponent onNavigate={selectModule} />
       {:else if moduleLoaders[active]}
         <ActiveComponent />
       {:else}
