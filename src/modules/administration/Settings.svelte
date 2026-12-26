@@ -70,7 +70,7 @@
   let loadedAt = $state('');
   let dirty = $state(false);
   type SettingsVersion={exists:boolean;version:{seconds:number;nanoseconds:number}|null};
-  type SettingsPayload={requestId:string;expected:SettingsVersion;config:Config};
+  type SettingsPayload={requestId:string;expected:SettingsVersion;config:Omit<Config,'activeExhibition'>&{activeExhibition?:Config['activeExhibition']}};
   let expectedSettings=$state<SettingsVersion|null>(null);
   let pendingSettings=$state<{uid:string;payload:SettingsPayload}|null>(null);
   let settingsRecoveryBlocked=$state(false);
@@ -153,7 +153,7 @@
       authorized = true;
       if (isSuperAdmin) { await Promise.all([loadLeadSequence(), loadInvoiceSequences()]); }
       loadedAt = new Date().toLocaleString('en-IN');
-      const configKeys = ['registrationType', 'storeInvoicePrefix', 'b2bInvoicePrefix', 'onlineInvoicePrefix', 'exhibitionInvoicePrefix', 'activeExhibition', 'invoiceFooter', 'printerBaudRate', 'printerPaperWidthMm', 'printerPortLabel', 'paymentMethods', 'defaultPaymentMode', 'timeZone', 'financialYearStart'];
+      const configKeys = ['registrationType', 'storeInvoicePrefix', 'b2bInvoicePrefix', 'onlineInvoicePrefix', 'exhibitionInvoicePrefix', 'invoiceFooter', 'printerBaudRate', 'printerPaperWidthMm', 'printerPortLabel', 'paymentMethods', 'defaultPaymentMode', 'timeZone', 'financialYearStart'];
       dirty = !snapshot.exists() || configKeys.some(key => existing[key] === undefined);
     } catch (e) {
       authorized = false;
@@ -488,11 +488,6 @@
     const prefixes = [form.storeInvoicePrefix, form.b2bInvoicePrefix, form.onlineInvoicePrefix, form.exhibitionInvoicePrefix].map(v => v.trim());
     if (prefixes.some(v => !/^[A-Za-z0-9_-]{1,12}$/.test(v))) return 'Invoice prefixes must be 1–12 letters, numbers, hyphens or underscores.';
     if (new Set(prefixes.map(v => v.toUpperCase())).size !== 4) return 'Store, B2B, online and exhibition invoice prefixes must be unique.';
-    if (form.activeExhibition.enabled) {
-      const e = form.activeExhibition;
-      if (!e.name.trim() || !e.venue.trim() || !e.city.trim() || !e.state.trim() || !/^\d{6}$/.test(e.pincode.trim())) return 'An active exhibition requires its name, venue, city, state and 6-digit PIN code.';
-      if (!e.startDate || !e.endDate || e.endDate < e.startDate) return 'Enter valid exhibition start and end dates.';
-    }
     if (![58, 80].includes(Number(form.printerPaperWidthMm))) return 'Thermal paper width must be 58 mm or 80 mm.';
     if (![1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200].includes(Number(form.printerBaudRate))) return 'Choose a supported serial baud rate.';
     if (!form.paymentMethods.length) return 'Enable at least one payment method.';
@@ -508,10 +503,9 @@
     if(!functions||!auth?.currentUser||!authorized)return;
     if(!expectedSettings){error='Refresh and review the current business settings version before saving.';return;}
     const validation=validate();if(validation){error=validation;return;}
-    const clean:Config={
+    const clean:Omit<Config,'activeExhibition'>={
       legalName:form.legalName.trim(),gstin:form.gstin.trim().toUpperCase(),registrationType:form.registrationType,address:form.address.trim(),phone:form.phone.trim(),email:form.email.trim(),stateCode:form.stateCode.trim(),stateName:form.stateName.trim(),
       storeInvoicePrefix:form.storeInvoicePrefix.trim(),b2bInvoicePrefix:form.b2bInvoicePrefix.trim(),onlineInvoicePrefix:form.onlineInvoicePrefix.trim(),exhibitionInvoicePrefix:form.exhibitionInvoicePrefix.trim(),
-      activeExhibition:{enabled:form.activeExhibition.enabled,name:form.activeExhibition.name.trim(),venue:form.activeExhibition.venue.trim(),city:form.activeExhibition.city.trim(),state:form.activeExhibition.state.trim(),pincode:form.activeExhibition.pincode.trim(),startDate:form.activeExhibition.startDate,endDate:form.activeExhibition.endDate},
       invoiceFooter:form.invoiceFooter.trim(),printerConnection:form.printerConnection,printerPortLabel:form.printerPortLabel.trim(),printerBaudRate:Number(form.printerBaudRate),printerPaperWidthMm:Number(form.printerPaperWidthMm),defaultPaymentMode:form.defaultPaymentMode,paymentMethods:[...form.paymentMethods],currency:'INR',timeZone:form.timeZone,financialYearStart:form.financialYearStart
     };
     const p={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),expected:$state.snapshot(expectedSettings),config:clean}};
@@ -573,6 +567,7 @@
   <section class="panel"><h2>Access required</h2><p class="muted">Sign in with an active Owner or Super Admin profile to manage business settings.</p></section>
 {:else}
   <div class="settings-layout" inert={saving||!!pendingSettings||settingsRecoveryBlocked}>
+    <div class="settings-mobile-select"><label for="settings-section">Settings section</label><select id="settings-section" bind:value={activeTab}><option value="company">Company &amp; GST</option><option value="billing">Billing &amp; invoices</option><option value="exhibition">Exhibition workspace</option><option value="printer">Printer</option><option value="operations">Operations</option><option value="warehouses">Warehouse master</option>{#if isSuperAdmin}<option value="lead-numbering">Lead numbering</option>{/if}</select></div>
     <nav class="settings-nav" aria-label="Settings sections">
       <button class:active={activeTab==='company'} onclick={()=>activeTab='company'}><span>01</span><b>Company & GST</b><small>Legal identity and registration</small></button>
       <button class:active={activeTab==='billing'} onclick={()=>activeTab='billing'}><span>02</span><b>Billing & invoices</b><small>Prefixes and invoice footer</small></button>
