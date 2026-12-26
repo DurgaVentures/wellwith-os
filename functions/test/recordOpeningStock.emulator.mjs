@@ -25,8 +25,8 @@ const zero={...old,batchNo:'Z',remainingQty:0,status:'depleted'};
 await db.doc('inventoryBatches/zero').set({...zero,quantityReceived:20,unitCost:65});
 await db.doc('posStockBatches/zero').set(zero);
 const review={version:1,status:'approved',routingReleaseCommit:'a'.repeat(40),returnProtectionReleaseCommit:'b'.repeat(40),rulesReleaseId:'synthetic-rules-release',reviewedBy:'owner',reviewedAt:Timestamp.now(),b2bWarehouse:'disabled',quantityOfferWarehouse:'online'};
-let reviewDigest='0'.repeat(64);
-const input=()=>({requestId:randomUUID(),warehouse:'all',action:'post',reviewDigest,note:'Synthetic full physical count',existing:[
+let reviewDigest='0'.repeat(64),acknowledgements=[];const requestId=randomUUID();
+const input=()=>({requestId,warehouse:'all',action:'post',reviewDigest,acknowledgements,note:'Synthetic full physical count',existing:[
 {id:'old',productId:'p',expectedQty:10,expectedCost:70,batchNo:'B1',expiryDate:'2099-12-31',countedQty:0,warehouseId:'store',warehouseType:'store'},
 {id:'other',productId:'q',expectedQty:5,expectedCost:2,batchNo:'Q1',expiryDate:'2099-12-31',countedQty:0,warehouseId:'online',warehouseType:'online'},
 {id:'legacy',productId:'p',expectedQty:0.66666667,expectedCost:70.1234,batchNo:'L',expiryDate:'2099-12-31',countedQty:0,warehouseId:'',warehouseType:''},
@@ -49,8 +49,24 @@ test('unauthenticated and cashier denied; stale snapshot, orphan and pending sho
  await db.doc('sales/pending').set({stockFulfilmentStatus:'shortage_pending',stockShortageLines:[{productId:'omitted-unrelated',quantity:1}]});
  await assert.rejects(run(input()),{code:'failed-precondition'});
  await db.doc('sales/pending').delete();
+ const historic={invoiceNo:'EX-2026-27/000366',channel:'exhibition',status:'completed',stockOverride:{type:'exhibition_overstock'},stockFulfilmentStatus:'shortage_pending',stockShortageLines:[{productId:'p',quantity:1},{productId:'p',quantity:1}],items:[{productId:'p',productName:'Test bottle',sku:'T',stockQuantity:2,stockFulfilment:{status:'shortage_pending',allocatedFromStock:1,pendingQuantity:1},costSnapshot:{unitCost:51,lineCost:102}},{productId:'p',productName:'Test bottle',sku:'T',stockQuantity:1,stockFulfilment:{status:'shortage_pending',allocatedFromStock:0,pendingQuantity:1},costSnapshot:{unitCost:51,lineCost:51}}],total:150,paidAmount:150};
+ await db.doc('sales/historic').set(historic);
+ await db.doc('inventoryMovements/historic-existing').set({sourceId:'historic',sourceType:'pos_sale',referenceNo:historic.invoiceNo,type:'sales_out',channel:'exhibition',productId:'p',batchId:'old',quantity:1});
+ await db.doc('inventoryMovements/missing-source').set({referenceNo:historic.invoiceNo,type:'sales_out',productId:'p',quantity:1});
+ const badLink=await run({action:'listShortages'});assert.equal(badLink.shortages[0].eligible,false);assert.match(badLink.shortages[0].reason,/missing exact invoice\/source linkage/);await db.doc('inventoryMovements/missing-source').delete();
+ await assert.rejects(run({action:'listShortages'},'cashier'),{code:'permission-denied'});
+ const list=await run({action:'listShortages'});assert.equal(list.shortages.length,1);assert.equal(list.shortages[0].eligible,true);assert.equal(list.shortages[0].items[0].pendingQuantity,1);assert.equal(list.shortages[0].items[1].pendingQuantity,1);
+ await assert.rejects(run(input()),{code:'failed-precondition'});
+ acknowledgements=[{saleId:'historic',digest:list.shortages[0].digest,disposition:'delivered_before_opening',reason:'Customer received goods before opening stock'}];
+ await db.doc('sales/historic').update({testRevision:1});await assert.rejects(run({...input(),action:'preview',reviewDigest:null}),{code:'failed-precondition'});
+ const refreshed=await run({action:'listShortages'});acknowledgements=[{...acknowledgements[0],digest:refreshed.shortages[0].digest}];
+ const checked=await run({...input(),action:'preview',reviewDigest:null});assert.equal(checked.historicalShortagesReviewed,1);reviewDigest=checked.reviewDigest;
+ const alternate=input();alternate.newBatches[0].quantity=3;await assert.rejects(run(alternate),{code:'failed-precondition'});
+ await assert.rejects(run({...input(),requestId:randomUUID()}),{code:'failed-precondition'});
+ await assert.rejects(run({...input(),note:'Changed opening note'}),{code:'failed-precondition'});
+ await assert.rejects(run({...input(),acknowledgements:[{...acknowledgements[0],reason:'Different valid acknowledgement reason'}]}),{code:'failed-precondition'});assert.equal((await db.doc('sales/historic').get()).data().stockFulfilmentStatus,'shortage_pending');assert.equal((await db.collection('openingStockHistoricalShortageReconciliations').get()).size,0);
  assert.equal((await db.doc('inventoryBatches/old').get()).data().remainingQty,10);
- assert.equal((await db.collection('inventoryMovements').get()).size,0);
+ assert.equal((await db.collection('inventoryMovements').get()).size,1);
 });
 test('combined warehouse replacement and duplicate-safe concurrent request; preserve historical valuation',async()=>{
  const p=input(),results=await Promise.all([run(p),run(p)]);
@@ -64,8 +80,9 @@ test('combined warehouse replacement and duplicate-safe concurrent request; pres
  assert.equal((await db.doc('inventoryBatches/other').get()).data().remainingQty,0);
  assert.equal((await db.doc('inventoryBatches/legacy').get()).data().remainingQty,0);assert.equal((await db.doc('inventoryBatches/legacy').get()).data().unitCost,70.1234);
  assert.equal((await db.doc('inventoryBatches/legacy').get()).data().warehouseId,'');
- assert.equal((await db.collection('inventoryMovements').get()).size,5);
+ assert.equal((await db.collection('inventoryMovements').get()).size,6);
  assert.equal((await db.collection('purchaseInvoices').get()).size,0);
- await assert.rejects(run(input()),{code:'failed-precondition'});
+ const historic=(await db.doc('sales/historic').get()).data();assert.equal(historic.stockFulfilmentStatus,'historical_fulfilled_at_opening');assert.equal(historic.total,150);assert.equal(historic.paidAmount,150);assert.equal(historic.items[0].costSnapshot.lineCost,102);assert.equal(historic.items[0].stockFulfilment.pendingQuantity,1);assert.equal(historic.stockShortageLines[0].quantity,1);const audit=(await db.doc('openingStockHistoricalShortageReconciliations/'+historic.openingStockHistoricalReconciliationId).get()).data();assert.equal(audit.noStockMovement,true);assert.equal(audit.openingId,openingId);assert.equal(audit.originalStatus,'shortage_pending');assert.equal(audit.acknowledgedBy,'owner');
+ await assert.rejects(run({...input(),requestId:randomUUID()}),{code:'failed-precondition'});
  await assert.rejects(run({...p,note:'different'}),{code:'already-exists'});
 });
