@@ -5,6 +5,7 @@
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule } from '../../permissions/rbac';
   import StoreQuantityOffers from './StoreQuantityOffers.svelte';
+  import StorePushCampaigns from './StorePushCampaigns.svelte';
 
   type Product = { id: string; name: string; sku: string; onlinePrice: number; minimumOnlinePrice:number; status: string };
   type Rule = { triggerProductId: string; recommendedProductId: string };
@@ -183,6 +184,7 @@
 {#if notice}<div class="message success-message">{notice}</div>{/if}
 
 {#if authorized}
+  <StorePushCampaigns/>
   <StoreQuantityOffers products={productOptions}/>
   <section class="panel recommendation-form">
     <div class="panel-heading">

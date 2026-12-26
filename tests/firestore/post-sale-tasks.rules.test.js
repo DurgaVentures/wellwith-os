@@ -45,9 +45,9 @@ describe('invoice-embedded post-sale follow-ups',()=>{
     await assertSucceeds(getDoc(doc(own,'sales','exhibition_sale')));
     await assertFails(getDoc(doc(other,'sales','exhibition_sale')));
   });
-  it('allows the assigned telecaller to append call history and complete the task',async()=>{
+  it('denies the formerly valid assigned telecaller direct call history and completion; callable-only',async()=>{
     const db=env.authenticatedContext('telecaller_1').firestore();
-    await assertSucceeds(updateDoc(doc(db,'sales','exhibition_sale'),{
+    await assertFails(updateDoc(doc(db,'sales','exhibition_sale'),{
       'crmFollowUp.status':'completed','crmFollowUp.lastCallOutcome':'answered',
       'crmFollowUp.lastCallNotes':'Customer understood product usage.',
       'crmFollowUp.lastContactAt':serverTimestamp(),

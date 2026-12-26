@@ -41,6 +41,7 @@
   let productReturnView=$state<StoreView>('shop');
   function navigateStore(next:StoreView){view=next;window.scrollTo({top:0,behavior:'instant'});}
   let selectedHealthConcern = $state('');
+  async function selectHealthConcern(id:string){selectedHealthConcern=id;await tick();if(view!=='health')return;if(id&&window.matchMedia('(max-width:760px)').matches){document.querySelector('.health-selected-heading')?.scrollIntoView({block:'start',behavior:'instant'});}else window.scrollTo({top:0,behavior:'instant'});}
   const healthConcerns = [{id:'blood-sugar',label:'Diabetes / blood sugar',description:'Browse products tagged for discovery. Check ingredients and ask your clinician before use.'},{id:'heart-health',label:'Cholesterol / heart health',description:'Review product labels and discuss supplements or dietary changes with your healthcare professional.'},{id:'digestion',label:'Digestive concerns',description:'Explore relevant product information and check ingredients, serving directions and cautions.'},{id:'joint-comfort',label:'Joint discomfort',description:'Product browsing is not a treatment recommendation. Seek medical advice for persistent pain.'},{id:'skin-hair',label:'Skin & hair',description:'Review the exact product format, ingredients and directions before purchase.'},{id:'general-nutrition',label:'General nutrition',description:'Explore products for general food and nutrition information.'}];
   const healthFilteredProducts = $derived(products.filter(p => selectedHealthConcern && (p.healthConcernTags ?? []).includes(selectedHealthConcern)));
   let selectedProductId = $state<string | null>(null);
@@ -447,7 +448,6 @@
     <button class:active={view==='account'} onclick={()=>navigateStore('account')}>Account</button>
   </nav>
   {#if view==='account'}<section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>{/if}
-  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} profile={view==='account'} inCheckout={view==='cart'} openProfile={()=>navigateStore('account')}/>{/key}{/if}
   {#if view==='home'}
     <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
     {#if recentlyPurchasedProducts.length>0}
@@ -471,12 +471,14 @@
     <section class="health-discovery-home"><div><h2>Shop by health concern</h2><p>Browse relevant catalogue products. Product discovery only, not medical advice.</p></div><button onclick={()=>navigateStore('health')}>Explore topics <span>→</span></button></section>
   {:else if view==='health'}
     <section class="health-discovery-page">
-      <button class="product-back" onclick={()=>navigateStore('home')}>← Back to home</button>
-      <header class="health-discovery-heading"><span class="home-kicker">WELLWITH PRODUCT DISCOVERY</span><h1>Shop by health concern</h1><p>Choose a topic to see products that our catalogue team has tagged for further reading. A tag is not evidence that a product treats or prevents a medical condition.</p></header>
-      <div class="health-concern-grid">{#each healthConcerns as concern}<button class:active={selectedHealthConcern===concern.id} onclick={()=>selectedHealthConcern=selectedHealthConcern===concern.id?'':concern.id}><strong>{concern.label}</strong><span>{selectedHealthConcern===concern.id?'Selected':'Explore products →'}</span></button>{/each}</div>
-      {#if selectedHealthConcern}
+      {#if !selectedHealthConcern}
+        <button class="product-back" onclick={()=>navigateStore('home')}>← Back to home</button>
+        <header class="health-discovery-heading"><h1>Shop by health concern</h1><p>Explore catalogue tags. They are not evidence that a product treats or prevents a medical condition.</p></header>
+        <div class="health-concern-grid" aria-label="Health topics">{#each healthConcerns as concern}<button onclick={()=>void selectHealthConcern(concern.id)}><strong>{concern.label}</strong><span>Explore <b aria-hidden="true">→</b></span></button>{/each}</div>
+      {:else}
         {@const activeConcern = healthConcerns.find(item=>item.id===selectedHealthConcern)}
-        <div class="health-results-heading"><div><span class="home-kicker">CATALOGUE MATCHES</span><h2>{activeConcern?.label}</h2><p>{activeConcern?.description}</p></div><button onclick={()=>selectedHealthConcern=''}>Clear selection</button></div>
+        <header class="health-discovery-heading health-selected-heading"><h1>Shop by health concern</h1><button type="button" onclick={()=>void selectHealthConcern('')}>← Change topic</button></header>
+        <div class="health-results-heading"><div><span class="home-kicker">CATALOGUE MATCHES · {healthFilteredProducts.length}</span><h2>{activeConcern?.label}</h2><p>{activeConcern?.description}</p><small>Catalogue tags are not treatment or prevention evidence.</small></div></div>
         {#if healthFilteredProducts.length}
           <div class="product-grid">{#each healthFilteredProducts as p}<article class="product-card compact-product">
             <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}</button>
@@ -523,7 +525,7 @@
     {:else}<section class="empty-state"><h2>Product not found</h2><button class="primary" onclick={backToProducts}>Back to shop</button></section>{/if}
   {:else if view==='orders'}
     <section class="orders-hero">
-      <div><span class="orders-eyebrow">YOUR WELLWITH JOURNEY</span><h1>My orders<span>.</span></h1><p>Every purchase, thoughtfully tracked in one place.</p></div>
+      <div><h1>My orders</h1></div>
       <button class="orders-refresh" onclick={()=>void refreshStore()} disabled={busy||loadingStore}>{busy?'Refreshing…':'↻ Refresh'}</button>
     </section>
     <section class="orders-overview" aria-label="Order summary">
@@ -532,7 +534,7 @@
       <div><small>Completed</small><strong>{onlineOrders.filter(o=>o.status==='delivered').length+history.filter(h=>h.status==='completed').length}</strong><span>Delivered & past purchases</span></div>
     </section>
     <section class="orders-filter-section">
-      <div class="orders-filter-heading"><div><span class="orders-eyebrow">PURCHASE HISTORY</span><h2>Your purchases</h2></div><small>{onlineOrders.length+history.length} records</small></div>
+      <div class="orders-filter-heading"><h2>Purchases</h2><small>{onlineOrders.length+history.length} records</small></div>
       <div class="orders-filter-tabs" aria-label="Filter purchases">
         <button class:active={orderFilter==='all'} onclick={()=>orderFilter='all'}>All <span>{onlineOrders.length+history.length}</span></button>
         <button class:active={orderFilter==='processing'} onclick={()=>orderFilter='processing'}>Processing</button>
@@ -610,9 +612,9 @@
       </section>
     {/if}
 {:else if view==='cart'}
-    <section class="cart-intro"><div><span class="cart-eyebrow">YOUR WELLNESS EDIT</span><h1>Your bag<span>.</span></h1><p>A few good choices, one step closer to feeling well.</p></div><button class="cart-continue" onclick={()=>navigateStore('shop')}>← Continue shopping</button></section>
+    <section class="cart-intro"><div><h1>Your cart</h1>{#if cartQuantity>0}<p>{cartQuantity} {cartQuantity===1?'item':'items'}</p>{/if}</div><button class="cart-continue" onclick={()=>navigateStore('shop')}>← Shop</button></section>
     {#if cartItems.length===0}
-      <section class="cart-empty-editorial"><div class="empty-orbit"><span>W</span><i>✳</i></div><span class="cart-eyebrow">A FRESH START</span><h2>Your bag is taking a breather.</h2><p>Explore the WELLWITH collection and find your everyday wellness essentials.</p><button class="cart-primary" onclick={()=>navigateStore('shop')}>Discover the collection <span>→</span></button><small>Thoughtfully selected. Delivered to your door.</small></section>
+      <section class="cart-empty-editorial"><div class="empty-orbit" aria-hidden="true"><span>W</span></div><h2>Your cart is empty</h2><p>Add your favourite products to get started.</p><button class="cart-primary" onclick={()=>navigateStore('shop')}>Browse products <span>→</span></button></section>
     {:else}
       <div class="cart-count-line"><span><b>{cartQuantity}</b> {cartQuantity===1?'item':'items'} in your bag</span><span>Prices shown in INR</span></div>
       <div class="checkout-layout cart-editorial-layout"><section class="cart-items cart-editorial-items">
@@ -654,6 +656,7 @@
       <button class="signout-button profile-signout" onclick={logout}>Sign out</button>
     </section>
   {/if}
+  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} profile={view==='account'} inCheckout={view==='cart'} onFeedback={()=>navigateStore('tickets')}/>{/key}{/if}
  {/if}
  {#if customerName && !mustChangePin && cartQuantity>0 && ['home','shop','product','health'].includes(view)}<button class="sticky-cart" onclick={()=>navigateStore('cart')}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
  {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>navigateStore('home')}>⌂<small>Home</small></button><button class:active={['shop','product','health'].includes(view)} onclick={()=>navigateStore('shop')}>▦<small>Shop</small></button><button class:active={view==='cart'} onclick={()=>navigateStore('cart')}>🛒<small>Cart {#if cartQuantity>0}<b>{cartQuantity}</b>{/if}</small></button><button class:active={view==='orders'} onclick={()=>navigateStore('orders')}>▤<small>Orders</small></button><button class:active={view==='account'} onclick={()=>navigateStore('account')}>◎<small>Account</small></button></nav>{/if}
@@ -1135,6 +1138,8 @@
  .premium-reorder-button{min-height:42px;font-size:13px}
  .profile-layout{grid-template-columns:repeat(2,minmax(0,1fr));max-width:none;align-items:start}
  .profile-signout{grid-column:1/-1;min-height:46px}
+ .profile-layout{margin-bottom:16px;gap:12px}
+ .profile-card-heading,.address-heading{margin-bottom:12px}.profile-detail{padding:10px 0}
  .store-footer{color:var(--store-muted);border-color:var(--store-border);margin-top:32px}
  .store-policy-links a{color:var(--store-primary);font-size:12px}
  @media(min-width:761px){.sticky-cart{left:auto;right:max(24px,calc((100vw - 1360px)/2));bottom:24px;width:min(360px,calc(100vw - 48px));min-height:58px}.store-shell:has(.sticky-cart){padding-bottom:100px}}
@@ -1176,5 +1181,54 @@
  .health-concern-grid span{font-size:12px;color:#17634b}
  .premium-order-actions{flex-wrap:wrap}.premium-order-actions>button{min-height:44px}
  @media(max-width:480px){.health-discovery-heading p,.health-results-heading p,.health-safety-note p{font-size:13px}.health-concern-grid button{min-height:90px;padding:12px}.health-concern-grid strong{font-size:15px}}
+
+ /* Compact task views; keep all catalogue, order, payment and policy paths unchanged. */
+ .health-discovery-page{display:grid;gap:12px;min-width:0;margin:10px 0 20px}
+ .health-discovery-page>.product-back{justify-self:start;margin:0;min-height:40px;padding:6px 0}
+ .health-discovery-heading{padding:14px 16px}.health-discovery-heading h1{margin:0 0 6px;font-size:clamp(23px,3vw,30px);line-height:1.15}
+ .health-discovery-heading p,.health-results-heading p{margin:0;line-height:1.4}
+ .health-concern-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%}
+ .health-concern-grid button{display:grid;grid-template-rows:1fr auto;gap:5px;width:100%;min-width:0;min-height:76px;padding:10px 12px;text-align:left;box-shadow:none;align-content:space-between;white-space:normal}
+ .health-concern-grid strong{display:block;min-width:0;overflow-wrap:anywhere;font-size:15px;line-height:1.25}
+ .health-concern-grid span{display:flex;justify-content:space-between;gap:6px;align-items:center;font-size:12px}
+ .health-results-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;min-width:0}
+ .health-selected-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;scroll-margin-top:8px}.health-selected-heading h1{font-size:18px;line-height:1.15;margin:0;min-width:0}.health-results-heading small{display:block;color:var(--store-muted);font-size:11px;margin:3px 0 0;line-height:1.3}
+ .health-results-heading>div{min-width:0}.health-results-heading h2{font-size:20px;margin:3px 0 5px;line-height:1.2}
+ .health-selected-heading>button,.health-no-results>button{min-height:44px;flex-shrink:0;border:1px solid var(--store-border);border-radius:10px;padding:8px 11px;background:white;color:var(--store-primary);font-weight:700;font-size:12px}
+ .health-no-results,.health-safety-note{padding:12px 14px;border:1px solid var(--store-border);border-radius:12px;background:#fff}
+ .health-no-results p,.health-safety-note p{margin:5px 0 0;line-height:1.45}.health-no-results>button{margin-top:8px}
+ .health-discovery-page .product-grid{margin:0}
+ .orders-hero,.cart-intro{align-items:center;gap:12px;margin:10px 0 12px;padding-bottom:10px}
+ .orders-hero h1,.cart-intro h1{font-size:clamp(25px,3vw,34px);margin:0;letter-spacing:-.5px}
+ .cart-intro p{margin:3px 0 0;font-size:12px}
+ .orders-overview{gap:6px;margin:0 0 12px}.orders-overview>div{padding:10px 11px;gap:3px;box-shadow:none;border-radius:11px}
+ .orders-overview strong{font-size:23px;line-height:1.15}.orders-overview small{font-size:12px}.orders-overview span{font-size:10px;line-height:1.25}
+ .orders-filter-section{margin-bottom:8px}.orders-filter-heading{margin-bottom:8px;align-items:center}.orders-filter-heading h2{margin:0;font-size:18px}
+ .orders-filter-tabs{gap:6px;padding-bottom:4px}.orders-filter-tabs button{min-height:40px;padding:8px 11px;font-size:12px}
+ .orders-list-premium{gap:8px;margin-bottom:20px}.customer-order-premium{padding:13px;border-radius:12px;box-shadow:none}
+ .premium-order-top{gap:8px;padding-bottom:8px}.premium-order-reference>strong,.premium-order-amount>strong{font-size:16px;margin-top:3px}
+ .premium-order-status-row{gap:6px;padding:8px 0}.premium-purchase-location{margin:7px 0 0}.premium-order-actions{gap:6px;margin-top:4px}
+ .premium-order-actions>button{flex:1;min-width:0;min-height:44px;white-space:normal;padding:8px}
+ .cart-empty-editorial{min-height:0;padding:22px 18px;gap:8px;margin:0 0 22px;background:white;border-radius:14px}
+ .empty-orbit{width:58px;height:58px;margin:0;border:0;background:var(--store-accent);box-shadow:none;border-radius:16px}.empty-orbit span{width:42px;height:42px;font-size:24px;background:var(--store-primary);box-shadow:none;border-radius:12px}
+ .cart-empty-editorial h2{font:750 21px/1.2 Inter,ui-sans-serif,system-ui,sans-serif;margin:0}.cart-empty-editorial>p{font-size:13px;line-height:1.4;margin:0 0 5px}
+ .cart-empty-editorial .cart-primary{min-height:44px;padding:10px 16px;font-size:13px}
+ @media(max-width:760px){
+  .store-shell:has(.orders-hero,.cart-intro,.health-discovery-page)>header{padding-bottom:6px}
+  .store-shell:has(.orders-hero,.cart-intro,.health-discovery-page) .brand{gap:8px}
+  .store-shell:has(.orders-hero,.cart-intro,.health-discovery-page) .brand>span{width:34px;height:34px;flex-basis:34px;font-size:18px}
+  .store-shell:has(.orders-hero,.cart-intro,.health-discovery-page) .brand strong{font-size:14px}
+  .store-shell:has(.orders-hero,.cart-intro,.health-discovery-page) .store-secondary-menu{margin:5px 0;gap:5px}
+  .store-shell:has(.orders-hero,.cart-intro,.health-discovery-page) .store-secondary-menu button{min-height:36px;padding:4px 8px;font-size:12px}
+  .health-concern-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .health-discovery-page{gap:9px;margin-top:6px}.health-discovery-heading{padding:10px 12px}.health-discovery-heading h1{font-size:23px}
+  .health-results-heading{margin:0;gap:0}.health-selected-heading h1{font-size:17px}.health-selected-heading>button{min-height:44px;padding:6px 8px}
+  .orders-hero,.cart-intro{flex-direction:row;margin:8px 0 9px;padding-bottom:8px}
+  .orders-overview>div{padding:8px 7px;gap:2px}.orders-overview small{font-size:11px}.orders-overview strong{font-size:22px}.orders-overview span{font-size:10px}
+  .orders-filter-tabs button{padding:7px 9px;min-height:40px}
+  .customer-order-premium{padding:12px}.premium-order-reference>strong,.premium-order-amount>strong{font-size:15px}
+  .cart-empty-editorial{padding:18px 12px}
+  .cart-editorial-layout{gap:10px}.cart-editorial-items,.cart-summary-editorial{padding:13px}.cart-product-editorial{padding:9px 0}.cart-product-art{width:66px;height:78px;flex-basis:66px}
+ }
 </style>
 

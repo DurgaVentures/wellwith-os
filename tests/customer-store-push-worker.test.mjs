@@ -9,6 +9,10 @@ test('customer worker shows only current binding, uses same-origin order link an
  await push({type:'store_order_update',bindingId:'current',recordId:'order1',body:'Packed',url:'https://evil.test'});
  assert.equal(shown.length,1);assert.equal(shown[0].title,'WELLWITH Store');
  const u=new URL(shown[0].options.data.url);assert.equal(u.origin,self.location.origin);assert.equal(u.searchParams.get('storeView'),'orders');assert.equal(u.searchParams.get('recordId'),'order1');
- binding='';await push({type:'store_support_reply',bindingId:'current',recordId:'ticket1',body:'New reply'});assert.equal(shown.length,1);
- await push({type:'whatsapp_message',title:'New WhatsApp message',body:'Fixture',conversationId:'fixture'});assert.equal(shown.length,2);
+ await push({type:'store_push_test',bindingId:'other',body:'Test'});assert.equal(shown.length,1);
+ await push({type:'store_push_test',bindingId:'current',body:'Test'});assert.equal(shown.length,2);assert.equal(new URL(shown[1].options.data.url).searchParams.has('storeView'),false);
+ await push({type:'store_push_campaign',bindingId:'other',title:'Offer',body:'Fixture'});assert.equal(shown.length,2);
+ await push({type:'store_push_campaign',bindingId:'current',title:'Offer',body:'Fixture',recordId:'campaign',url:'https://evil.test'});assert.equal(shown.length,3);assert.equal(shown[2].title,'Offer');assert.equal(new URL(shown[2].options.data.url).origin,self.location.origin);assert.equal(new URL(shown[2].options.data.url).searchParams.has('recordId'),false);
+ binding='';await push({type:'store_support_reply',bindingId:'current',recordId:'ticket1',body:'New reply'});assert.equal(shown.length,3);
+ await push({type:'whatsapp_message',title:'New WhatsApp message',body:'Fixture',conversationId:'fixture'});assert.equal(shown.length,4);
 });
