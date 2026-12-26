@@ -1,3 +1,4 @@
+import {channelWarehouse,canonicalWarehousePair,quantityOfferCode} from '../inventory/channelWarehouse.js';
 import { FieldValue, getFirestore, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
@@ -91,6 +92,8 @@ export const acceptPaidOnlineOrder = onCall(
     const movementRefs = new Map<string, DocumentReference>();
     for (const id of batchIds) movementRefs.set(id, db.collection('inventoryMovements').doc());
 
+    const preflightWarehouse=(await db.doc('businessSettings/warehouseLocations').get()).data();
+    for(const item of order.items)channelWarehouse(preflightWarehouse,'online',item.offerCode);
     await db.runTransaction(async tx => {
       const existing = await tx.get(sequenceRef);
       if (!existing.exists) tx.create(sequenceRef, { series: 'online', financialYear: fy, lastNumber: 0, lastInvoiceNo: '', lastSaleId: '', createdAt: FieldValue.serverTimestamp(), createdBy: uid, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
@@ -98,8 +101,8 @@ export const acceptPaidOnlineOrder = onCall(
     });
 
     await db.runTransaction(async tx => {
-      const [freshOrder, sequenceSnap, customerSnap, dispatchSnap, ...stockSnaps] = await Promise.all([
-        tx.get(orderRef), tx.get(sequenceRef), tx.get(customerRef), tx.get(dispatchRef),
+      const [freshOrder, sequenceSnap, customerSnap, dispatchSnap, warehouseSnap, ...stockSnaps] = await Promise.all([
+        tx.get(orderRef), tx.get(sequenceRef), tx.get(customerRef), tx.get(dispatchRef),tx.get(db.doc('businessSettings/warehouseLocations')),
         ...posRefs.map(ref => tx.get(ref)), ...inventoryRefs.map(ref => tx.get(ref))
       ]);
       if (!freshOrder.exists) throw new HttpsError('not-found', 'Online order no longer exists.');
@@ -168,6 +171,7 @@ export const acceptPaidOnlineOrder = onCall(
           gstSnapshot: { calculation: 'inclusive', placeOfSupplyStateCode: placeCode, taxType: rate <= 0 ? 'none' : intraState ? 'cgst_sgst' : 'igst', taxableValue: taxable, cgst: lineCgst, sgst: lineSgst, igst: lineIgst, totalTax: tax, grossValue: gross }
         });
         let needed = quantity;
+        const requiredWarehouse=channelWarehouse(warehouseSnap.data(),'online',item.offerCode);
         const candidates = batchIds.map(id => ({id, pos:posData.get(id), inv:invData.get(id)}))
           .filter(b => {
             if (!b.pos || !b.inv || String(b.pos.productId ?? '') !== productId ||
@@ -175,7 +179,8 @@ export const acceptPaidOnlineOrder = onCall(
                 Math.abs(Number(b.pos.remainingQty ?? 0) - Number(b.inv.remainingQty ?? 0)) > 0.0000001 ||
                 String(b.pos.status ?? 'active') === 'expired' ||
                 (String(b.pos.expiryDate ?? '') && String(b.pos.expiryDate) < date)) return false;
-            if (item.offerCode === 'amla_bhringraj_seabuckthorn_hair_oil_652') {
+            if(requiredWarehouse)return canonicalWarehousePair(b.inv,b.pos,requiredWarehouse);
+            if (item.offerCode === quantityOfferCode) {
               const rawWarehouse = String(b.pos.warehouseType ?? b.pos.warehouseId ?? b.inv.warehouseType ?? b.inv.warehouseId ?? '').toLowerCase().replace(/[^a-z]/g, '');
               return rawWarehouse === 'store' || rawWarehouse.includes('storewarehouse') || rawWarehouse === 'physicalstore';
             }

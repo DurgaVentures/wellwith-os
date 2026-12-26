@@ -1,3 +1,4 @@
+import {channelWarehouse,canonicalWarehousePair} from '../inventory/channelWarehouse.js';
 import { FieldValue, getFirestore, type DocumentData } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
@@ -63,7 +64,7 @@ export const manageOnlineOrders = onCall(
       const movementRefs = new Map(batchIds.map(id=>[id,db.collection('inventoryMovements').doc()]));
       const date = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
       return await db.runTransaction(async tx => {
-        const [orderSnap,saleSnap,...stockSnaps] = await Promise.all([tx.get(orderRef),tx.get(saleRef),...posRefs.map(ref=>tx.get(ref)),...invRefs.map(ref=>tx.get(ref))]);
+        const [orderSnap,saleSnap,warehouseSnap,...stockSnaps] = await Promise.all([tx.get(orderRef),tx.get(saleRef),tx.get(db.doc('businessSettings/warehouseLocations')),...posRefs.map(ref=>tx.get(ref)),...invRefs.map(ref=>tx.get(ref))]);
         if (!orderSnap.exists || !saleSnap.exists) throw new HttpsError('not-found','The order or linked sales record no longer exists.');
         const order = orderSnap.data()!;
         if (order.status !== 'accepted') throw new HttpsError('failed-precondition','Only accepted orders can receive procured stock.');
@@ -73,7 +74,11 @@ export const manageOnlineOrders = onCall(
         const allocations:Array<{id:string;productId:string;productName:string;sku:string;batchNo:string;quantity:number;current:number}> = [];
         for (const line of lines) {
           let needed = Math.max(0,Number(line.pendingQuantity??0)); if (!needed) continue;
-          const candidates = batchIds.map(id=>({id,pos:posById.get(id),inv:invById.get(id)})).filter(b=>b.pos&&b.inv&&String(b.pos.productId??'')===String(line.productId)&&Number(b.pos.remainingQty??0)>0&&Number(b.inv.remainingQty??0)>0&&Math.abs(Number(b.pos.remainingQty??0)-Number(b.inv.remainingQty??0))<0.0000001&&String(b.pos.status??'active')!=='expired'&&(!String(b.pos.expiryDate??'')||String(b.pos.expiryDate)>=date)).sort((a,b)=>String(a.pos!.expiryDate||'9999-12-31').localeCompare(String(b.pos!.expiryDate||'9999-12-31'))||String(a.pos!.receivedDate||'').localeCompare(String(b.pos!.receivedDate||'')));
+          const warehouseMaster=warehouseSnap.data();
+          const matchingItems=Array.isArray(order.items)?order.items.filter((item:any)=>String(item.productId??'')===String(line.productId)):[];
+          if(warehouseMaster?.channelIsolation!==undefined&&matchingItems.length!==1)throw new HttpsError('failed-precondition','Procurement source order line requires review.');
+          const requiredWarehouse=channelWarehouse(warehouseMaster,'online',matchingItems[0]?.offerCode);
+          const candidates = batchIds.map(id=>({id,pos:posById.get(id),inv:invById.get(id)})).filter(b=>b.pos&&b.inv&&(!requiredWarehouse||canonicalWarehousePair(b.inv,b.pos,requiredWarehouse))&&String(b.pos.productId??'')===String(line.productId)&&Number(b.pos.remainingQty??0)>0&&Number(b.inv.remainingQty??0)>0&&Math.abs(Number(b.pos.remainingQty??0)-Number(b.inv.remainingQty??0))<0.0000001&&String(b.pos.status??'active')!=='expired'&&(!String(b.pos.expiryDate??'')||String(b.pos.expiryDate)>=date)).sort((a,b)=>String(a.pos!.expiryDate||'9999-12-31').localeCompare(String(b.pos!.expiryDate||'9999-12-31'))||String(a.pos!.receivedDate||'').localeCompare(String(b.pos!.receivedDate||'')));
           let newlyAllocated=0;
           for (const batch of candidates) { if(needed<=0) break; const current=Math.min(Number(batch.pos!.remainingQty??0),Number(batch.inv!.remainingQty??0)); const take=Math.min(current,needed); if(take>0){allocations.push({id:batch.id,productId:String(line.productId),productName:String(line.productName??''),sku:String(line.sku??''),batchNo:String(batch.pos!.batchNo??''),quantity:take,current:Number(batch.pos!.remainingQty??0)});newlyAllocated+=take;needed-=take;} }
           line.allocatedQuantity=Number(line.allocatedQuantity??0)+newlyAllocated; line.pendingQuantity=needed;
