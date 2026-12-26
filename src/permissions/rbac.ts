@@ -84,12 +84,12 @@ export function isAppRole(value: unknown): value is AppRole {
 
 export function canAccessModule(role: unknown, module: ModuleKey): boolean {
   if (!isAppRole(role)) return false;
-  return roleModules[role].includes(module);
+  return module === 'inventory' || roleModules[role].includes(module);
 }
 
 export function getAllowedModules(role: unknown): ModuleKey[] {
   if (!isAppRole(role)) return [];
-  return [...roleModules[role]];
+  return [...new Set<ModuleKey>([...roleModules[role], 'inventory'])];
 }
 
 export function getRoleLabel(role: unknown): string {
@@ -97,5 +97,10 @@ export function getRoleLabel(role: unknown): string {
 }
 
 export function getRoleModules(role: AppRole): readonly ModuleKey[] {
-  return roleModules[role];
+  return [...new Set<ModuleKey>([...roleModules[role], 'inventory'])];
+}
+
+/** Quantity-only inventory is available to every active staff role; existing financial/stock management stays restricted. */
+export function isInventoryProjectionViewer(role: unknown): boolean {
+  return isAppRole(role) && !['super_admin', 'owner', 'manager', 'inventory_manager'].includes(role);
 }
