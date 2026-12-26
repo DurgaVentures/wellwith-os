@@ -228,7 +228,9 @@ try {
     }
     await put(dateRef,dateSale);
     for(const [path,data] of [['whatsappInvoiceOutbox/'+dateId,{saleId:dateId}],['journalEntries/date_link',{saleId:dateId}],
-      ['customerReceipts/date_link',{saleId:dateId}],['salesReturns/date_link',{saleId:dateId}],['sales/date_duplicate',dateSale]]){
+      ['customerReceipts/date_link',{saleId:dateId}],['salesReturns/date_link',{saleId:dateId}],
+      ['journalEntries/date_reference',{reference:dateNumber}],['journalEntries/date_source',{sourceId:dateId}],
+      ['customerReceipts/legacy_invoice',{invoiceNo:dateNumber}],['sales/date_duplicate',dateSale]]){
       await put(path,data);deny(await call(dateBase,admin),'FAILED_PRECONDITION');await db.doc(path).delete();
     }
     await put('invoiceCorrectionRelease/current',{enabled:false});deny(await call(dateBase,admin),'FAILED_PRECONDITION');

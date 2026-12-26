@@ -455,6 +455,11 @@ async function checkDateCorrection(db: Firestore, tx: Transaction, snap: Documen
     tx.get(db.collection('inventoryMovements').where('sourceId','==',snap.id).limit(121)),
     ...['salesReturns','customerCreditNotes','customerReceipts','journalEntries','salesReturnProgress']
       .map(table => tx.get(db.collection(table).where('saleId','==',snap.id).limit(1))),
+    ...['salesReturns','customerCreditNotes','customerReceipts','salesReturnProgress','journalEntries']
+      .map(table => tx.get(db.collection(table).where('invoiceNo','==',s.invoiceNo).limit(1))),
+    tx.get(db.collection('journalEntries').where('reference','==',s.invoiceNo).limit(1)),
+    tx.get(db.collection('journalEntries').where('reference','==',snap.id).limit(1)),
+    tx.get(db.collection('journalEntries').where('sourceId','==',snap.id).limit(1)),
   ]);
   requireState(numbered.size === 1 && numbered.docs[0].id === snap.id && !dispatch.exists &&
     linked.every(q => q.empty), 'Duplicate invoice number, dispatch or linked financial evidence requires formal review.');
