@@ -52,6 +52,16 @@ export async function run({ base, ok, deny, get, put, call, c, t, ref, db, updat
   const second = await ok(base);
   assert.equal(second.rows.find((x) => x.productId === 'coffee').returned, 1);
   deny(await call({ ...save, quantity: 2, version: second.version }, t), 'FAILED_PRECONDITION');
+  // A historical closed source cannot be revived, even if only one mirror is marked.
+  for(const table of ['inventoryBatches','posStockBatches']){
+    await db.doc(table+'/coffee').update({openingStockClosedId:'opening-synthetic'});
+    const denied=await call({...save,version:second.version},t);deny(denied,'FAILED_PRECONDITION');
+    assert.match(denied.body.error.message,/opening-stock cutover/);
+    assert.equal((await get(ref)).balanceDue,72);
+    assert.equal((await series.get()).get('last'),1);
+    assert.equal((await get('inventoryBatches/coffee')).remainingQty,9);
+  }
+  // Quarantine remains allowed on a closed historical batch without adding saleable units.
   await ok({ ...save, disposition: 'quarantine', version: second.version }, a);
   const last = await ok(base);
   assert.equal(last.rows.length, 1);
