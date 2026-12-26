@@ -1,0 +1,33 @@
+name: Operational catalogue workspace browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/shared/RecordPager.svelte'
+      - 'src/modules/products/ProductCategoryMaster.svelte'
+      - 'src/modules/customerStore/CustomerStoreMembers.svelte'
+      - 'src/modules/customerStore/CustomerReorderQueue.svelte'
+      - 'src/modules/customerStore/CustomerSupportAdmin.svelte'
+      - 'tests/operational-catalogue-workspaces.browser.mjs'
+      - '.github/workflows/operational-catalogues-ui-validation.yml'
+permissions:
+  contents: read
+jobs:
+  workspaces:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify responsive category, member, reorder and ticket workspaces
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/operational-catalogue-workspaces.browser.mjs
