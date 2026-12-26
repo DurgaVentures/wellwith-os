@@ -3,7 +3,7 @@ import {createServer} from 'vite';
 import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5181,strictPort:true},plugins:[{name:'purchase-fixture',enforce:'pre',transform(source,id){
- if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Purchases from './modules/purchases/Purchases.svelte';mount(Purchases,{target:document.getElementById('app')});`;
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Purchases from './modules/purchases/Purchases.svelte';import './styles/global.css';mount(Purchases,{target:document.getElementById('app')});`;
  if(id.endsWith('/Purchases.svelte'))return source
  .replace("import { observeComponentAuth } from '../../services/firebase/componentAuth';",`const observeComponentAuth=(_a:any,cb:()=>void)=>cb();`)
  .replace("import { collection, doc, getDoc, getDocs } from 'firebase/firestore';",`
@@ -12,7 +12,7 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:51
  const product={id:'p',name:'Synthetic bottle',sku:'FIX',purchaseCost:100,expiryTracking:true,status:'active'};
  const supplier={id:'s',name:'Synthetic supplier',status:'active'};
  const legacy={id:'old',purchaseNo:'LEGACY-PO',supplierInvoiceNo:'LEGACY',supplierId:'s',supplierName:'Synthetic supplier',status:'active',purchaseOrderId:'old-po',items:[{productId:'p',productName:'Synthetic bottle',quantity:3,unitCost:100,purchaseOrderLineIndex:0}]};
- const getDocs=async(name:string)=>{const done=JSON.parse(sessionStorage.getItem('fixture-posted')||'null');const rows:Record<string,any[]>={products:[product],suppliers:[supplier],purchaseInvoices:[legacy,...(done?[{...legacy,id:'new',purchaseOrderId:'',purchaseNo:'FIX-1',supplierInvoiceNo:'SYN-1',items:done.invoice.items.map((x:any)=>({...x,productName:'Synthetic bottle'})),totalAmount:1100,balanceDue:1100}]:[])],purchaseOrderLineProgress:[{id:'old-po_0',purchaseOrderId:'old-po',lineIndex:0,receivedQty:3}],purchaseReceiptProgress:done?[{id:'progress',purchaseInvoiceId:'new',lineIndex:0,receivedQty:10}]:[]};return {docs:(rows[name]||[]).map(x=>({id:x.id,data:()=>x}))};};
+ const getDocs=async(name:string)=>{const done=JSON.parse(sessionStorage.getItem('fixture-posted')||'null');const rows:Record<string,any[]>={products:[product],suppliers:[supplier],purchaseInvoices:[legacy,...(done?[{...legacy,id:'new',purchaseOrderId:'',purchaseNo:'FIX-1',supplierInvoiceNo:'SYN-1',items:done.invoice.items.map((x:any)=>({...x,productName:'Synthetic bottle'})),totalAmount:1100,balanceDue:1100}]:[])],purchaseOrderLineProgress:[{id:'old-po_0',purchaseOrderId:'old-po',lineIndex:0,receivedQty:3}],purchaseReceiptProgress:done?[{id:'progress',purchaseInvoiceId:'new',lineIndex:0,receivedQty:done.receipt.lines[0].quantity}]:[]};return {docs:(rows[name]||[]).map(x=>({id:x.id,data:()=>x}))};};
  `)
  .replace("import { auth, db, functions } from '../../services/firebase/client';",`const auth={currentUser:{uid:'fixture'}},db={},functions={};`)
  .replace("import { httpsCallable } from 'firebase/functions';",`
@@ -25,21 +25,24 @@ try{
  const p=await browser.newPage({viewport:{width:390,height:844}});p.setDefaultTimeout(20000);
  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
  await p.goto('http://127.0.0.1:5181/');
- await p.getByRole('button',{name:/Manual invoice/}).click();
+ await p.getByRole('button',{name:/New purchase/}).click();
  const form=p.locator('.manual-invoice-form');
  await form.locator('.manual-invoice-grid select').nth(0).selectOption('s');
  await form.getByLabel('Supplier invoice number *').fill('SYN-1');
- await form.locator('.manual-invoice-grid select').nth(2).selectOption('exhibition');
+ await form.getByLabel('Warehouse',{exact:true}).selectOption('exhibition');
  await form.locator('.manual-line select').first().selectOption('p');
- await form.getByLabel('Qty',{exact:true}).fill('10');
+ await form.getByLabel('Billed qty',{exact:true}).fill('10');
+ assert.equal(await form.getByLabel('Received qty').inputValue(),'10');await form.getByLabel('Received qty').fill('8');
  await form.getByLabel('Rate (₹)').fill('100');
  await form.getByLabel('GST %').fill('10');
  await form.getByLabel('Batch number *').fill('SYN-B');
- await form.getByLabel('Manufactured').fill('2025-01-01');
- await form.getByLabel('Expiry').fill('2099-12-31');
+ await form.getByLabel('Manufactured · month/year').fill('2025-01');
+ await form.getByLabel('Expiry · month/year').fill('2099-12');
  await form.getByLabel('Damaged').fill('1');
- assert.equal(await form.locator('.line-total').filter({hasText:'Saleable'}).locator('b').innerText(),'9');
+ assert.equal(await form.locator('.line-total').filter({hasText:'Saleable'}).locator('b').innerText(),'7');
  assert.match(await form.locator('.manual-total').innerText(),/1,100/);
+ await form.getByRole('button',{name:'Save & add next'}).click();assert.equal(await form.locator('.manual-line').count(),1);assert.equal(await form.locator('.purchase-item').count(),1);
+ await p.reload();await p.getByRole('button',{name:/New purchase/}).click();assert.equal(await form.locator('.purchase-item').count(),1);
  await form.getByRole('button',{name:'Save purchase & stock'}).click();
  await p.waitForFunction(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').length===1);
  await p.getByText('Purchase outcome not confirmed.',{exact:false}).waitFor();
@@ -47,8 +50,8 @@ try{
  assert.equal(calls.length,1);assert.equal(calls[0].name,'recordPurchaseInvoiceWithStock');
  assert.deepEqual(calls[0].payload.invoice.items,[{productId:'p',quantity:10,unitCost:100,gstRate:10}]);
  assert.equal(calls[0].payload.receipt.warehouseId,'exhibition');
- assert.equal(calls[0].payload.receipt.lines[0].quantity,10);
- assert.equal(calls[0].payload.receipt.lines[0].damagedQty,1);
+ assert.equal(calls[0].payload.receipt.lines[0].quantity,8);
+ assert.equal(calls[0].payload.receipt.lines[0].damagedQty,1);assert.equal(calls[0].payload.receipt.lines[0].mfgDate,'2025-01-01');assert.equal(calls[0].payload.receipt.lines[0].expiryDate,'2099-12-31');
  assert.equal(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith-purchases-v1:fixture')).kind),'combined');
  await p.reload();
  await p.getByRole('button',{name:'Retry same supplier invoice'}).click();
@@ -57,9 +60,29 @@ try{
  assert.equal(retry.length,2);assert.deepEqual(retry[1],retry[0]);
  assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith-purchases-v1:fixture')),null);
  assert.equal(await p.locator('.manual-invoice-form').count(),0);
- assert.equal(await p.getByRole('button',{name:'Create GRN',exact:true}).count(),1);
- await p.getByRole('button',{name:'Create GRN',exact:true}).click();
+ await p.getByRole('button',{name:/Pending stock/}).click();assert.equal(await p.getByRole('button',{name:'Receive remaining',exact:true}).count(),2);
+ await p.getByRole('button',{name:'Receive remaining',exact:true}).first().click();
  await p.getByRole('button',{name:'Confirm remaining stock · 1 lines'}).waitFor();
  assert.equal(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')).length),2);
- console.log('Single manual bill, full payable/9 saleable/1 damaged, exact retry after reload, legacy PO remaining-stock path retained; no external network.');
+ console.log('Single manual bill, full payable/7 saleable/1 damaged/2 missing, exact retry after reload, legacy PO remaining-stock path retained; no external network.');
+
+ for(const width of [320,390,768,1280]){
+  const page=await browser.newPage({viewport:{width,height:844}});page.setDefaultTimeout(20000);
+  await page.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await page.goto('http://127.0.0.1:5181/');await page.getByRole('button',{name:/New purchase/}).click();
+  const f=page.locator('.new-purchase');await f.getByLabel('Supplier *').selectOption('s');await f.getByLabel('Supplier invoice number *').fill('LAYOUT');
+  await f.getByLabel('Product *').selectOption('p');await f.getByLabel('Billed qty').fill('5');await f.getByLabel('Received qty').fill('0');
+  assert.equal(await f.getByLabel('Batch number *').count(),0);await f.getByRole('button',{name:'Save & add next'}).click();
+  assert.equal(await f.locator('.manual-line').count(),1);assert.equal(await f.locator('.purchase-item').count(),1);
+  await f.getByLabel('Product *').selectOption('p');await f.getByLabel('Billed qty').fill('3');await f.getByLabel('Batch number *').fill('B-2');
+  await f.getByLabel('Manufactured · month/year').fill('2025-01');await f.getByLabel('Expiry · month/year').fill('2099-12');
+  assert.ok(await f.getByRole('button',{name:'Save item'}).isEnabled());
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'purchase overflow '+width);
+  await f.getByRole('button',{name:'Save item'}).click();assert.equal(await f.locator('.purchase-item').count(),2);
+  await page.reload();await page.getByRole('button',{name:/New purchase/}).click();assert.equal(await f.locator('.purchase-item').count(),2);
+  await f.getByRole('button',{name:'Edit',exact:true}).first().click();assert.equal(await f.getByLabel('Received qty').inputValue(),'0');
+  await f.getByRole('button',{name:'← Bills'}).click();await page.getByRole('button',{name:/Pending stock/}).click();
+  await page.getByRole('button',{name:'Receive remaining',exact:true}).first().click();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'remaining receipt overflow '+width);
+  assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').length),0);await page.close();console.log(width+'px: one editor, zero receipt, saved cards, draft restore, pending receiving, no overflow or posting');
+ }
 }finally{await browser.close();await vite.close();}
