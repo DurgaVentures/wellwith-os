@@ -4,7 +4,7 @@ import {getMessaging,type Message,type BatchResponse} from 'firebase-admin/messa
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {onDocumentUpdated} from 'firebase-functions/v2/firestore';
 import {callableCors} from '../config/cors.js';
-import {STORE_COMMUNICATION_COLLECTION,appOrderDeclined,appOffersDeclined} from './communicationPreferenceModel.js';
+import {STORE_COMMUNICATION_COLLECTION,appOrderDeclined,appOffersDeclined,validStorePreference,parseStoreChoices} from './communicationPreferenceModel.js';
 const REGION='asia-south1',SERVICE_ACCOUNT='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const DEVICE=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -13,9 +13,10 @@ function requireSession(req:any){const uid=req.auth?.uid,claims=req.auth?.token;
 export const manageCustomerStorePush=onCall({cors:callableCors,region:REGION,serviceAccount:SERVICE_ACCOUNT},async req=>{
  const {uid,customerId}=requireSession(req);
  const {action,deviceId,token,marketing}=req.data??{};
- if(typeof deviceId!=='string'||!DEVICE.test(deviceId)||!['status','register','unregister'].includes(action))throw new HttpsError('invalid-argument','Invalid notification device or action.');
+ if(typeof deviceId!=='string'||!DEVICE.test(deviceId)||!['status','register','unregister','test'].includes(action))throw new HttpsError('invalid-argument','Invalid notification device or action.');
  if(action==='register'&&(typeof token!=='string'||token.length<40||token.length>4096||/\s/.test(token)||typeof marketing!=='boolean'))throw new HttpsError('invalid-argument','Invalid notification registration.');
  const db=getFirestore(),device=db.doc('customerStorePushDevices/'+hash(deviceId));
+ if(action==='test')return sendCustomerDeviceTest(db,uid,customerId,deviceId,m=>getMessaging().send(m));
  return db.runTransaction(async tx=>{
   const [credential,customer,d,pref]=await Promise.all([tx.get(db.doc('customerStoreCredentials/'+customerId)),tx.get(db.doc('customers/'+customerId)),tx.get(device),tx.get(db.doc(STORE_COMMUNICATION_COLLECTION+'/'+customerId))]);
   if(credential.data()?.enabled!==true||credential.data()?.mustChangePin===true||!customer.exists||customer.data()?.status==='inactive')throw new HttpsError('permission-denied','Customer store access is disabled.');
@@ -41,6 +42,31 @@ export const manageCustomerStorePush=onCall({cors:callableCors,region:REGION,ser
   return {enabled:true,marketing:actualMarketing,bindingId:nextBinding};
  });
 });
+// A diagnostic can target only the authenticated user's current, explicitly opted-in device.
+export async function sendCustomerDeviceTest(db:Firestore,uid:string,customerId:string,deviceId:string,send:(message:Message)=>Promise<string>){
+ if(!validId(customerId)||uid!=='customer_'+customerId||!DEVICE.test(deviceId))throw new HttpsError('permission-denied','Sign in to your own store account.');
+ const device=db.doc('customerStorePushDevices/'+hash(deviceId)),cred=db.doc('customerStoreCredentials/'+customerId),customer=db.doc('customers/'+customerId),pref=db.doc(STORE_COMMUNICATION_COLLECTION+'/'+customerId);
+ const receipt=db.doc('customerStorePushReceipts/'+hash('self-test:'+customerId));
+ const eligible=(c:DocumentData|undefined,k:DocumentData|undefined,p:DocumentData|undefined)=>c?.enabled===true&&c.mustChangePin!==true&&!!k&&k.status!=='inactive'&&validStorePreference(p,customerId)&&parseStoreChoices(p?.choices)?.appOrder===true;
+ const owns=(d:DocumentData|undefined,t:DocumentData|undefined)=>d?.enabled===true&&d.uid===uid&&d.customerId===customerId&&t?.enabled===true&&t.uid===uid&&t.customerId===customerId&&t.deviceHash===device.id&&t.bindingId===d.bindingId&&typeof t.bindingId==='string'&&DEVICE.test(t.bindingId)&&typeof t.token==='string'&&t.token.length>=40&&hash(t.token)===d.tokenHash;
+ const selected=await db.runTransaction(async tx=>{
+  const [c,k,p,d,previous]=await Promise.all([tx.get(cred),tx.get(customer),tx.get(pref),tx.get(device),tx.get(receipt)]);
+  const dv=d.data();
+  if(!eligible(c.data(),k.data(),p.data())||!dv||typeof dv.tokenHash!=='string'||! /^[a-f0-9]{64}$/.test(dv.tokenHash))throw new HttpsError('failed-precondition','Enable notifications on this device first.');
+  const tokenRef=db.doc('customerStorePushTokens/'+dv.tokenHash),token=(await tx.get(tokenRef)).data();
+  if(!owns(dv,token))throw new HttpsError('permission-denied','This device is not registered to your account.');
+  const now=Date.now(),day=new Date(now).toISOString().slice(0,10),last=previous.data(),count=last?.day===day?Number(last.count??0):0;
+  if(now-Number(last?.lastAttemptMs??0)<60000||count>=5)throw new HttpsError('resource-exhausted','Please wait before sending another device test.');
+  tx.set(receipt,{type:'store_push_test_limit',customerId,day,count:count+1,lastAttemptMs:now,updatedAt:FieldValue.serverTimestamp()});
+  return {tokenRef,token: String(token!.token),bindingId:String(token!.bindingId)};
+ });
+ const [c,k,p,d,t]=await Promise.all([cred.get(),customer.get(),pref.get(),device.get(),selected.tokenRef.get()]);
+ if(!eligible(c.data(),k.data(),p.data())||!owns(d.data(),t.data())||t.data()?.token!==selected.token||t.data()?.bindingId!==selected.bindingId)throw new HttpsError('failed-precondition','Device permission changed. No test sent.');
+ try{
+  await send({token:selected.token,data:{type:'store_push_test',title:'WELLWITH Store',body:'Test notification from WELLWITH. Your device is connected.',bindingId:selected.bindingId},webpush:{headers:{TTL:'60',Urgency:'normal'}}});
+  return {accepted:true};
+ }catch{throw new HttpsError('unavailable','Test delivery was not confirmed. Check your device before retrying.');}
+}
 const statuses:Record<string,string>={paid_pending_stock_check:'Your payment is received. Open the store for order progress.',accepted:'Your WELLWITH order is accepted.',packed:'Your WELLWITH order is packed.',dispatched:'Your WELLWITH order is on its way.',delivered:'Your WELLWITH order has been delivered.'};
 type Notice={type:'store_order_update'|'store_support_reply';recordId:string;customerId:string;key:string;body:string;expectedStatus?:string;expectedCount?:number};
 export function orderNotice(id:string,before:DocumentData,after:DocumentData):Notice|null{
