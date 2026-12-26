@@ -81,6 +81,7 @@
     }catch{nameRecoveryBlocked=true;}
   }
   let showMobileFilters = $state(false);
+  import { canCorrectInvoice } from './invoiceCorrection';
   let canEditInvoices = $state(false);
   let canDeleteInvoices = $state(false);
   let invoiceRegisterRole = $state('');
@@ -746,7 +747,7 @@
     } finally { savingCustomerProfile = false; }
   }
   function closeDetails() { showDetails = false; selectedSale = null; }
-  function beginEditInvoice() { if (!selectedSale || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
+  function beginEditInvoice() { if (!selectedSale || !canCorrectInvoice(invoiceRegisterRole) || selectedSale.status !== "completed") return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
   let cancellationAttested=$state(false);
   function openPermanentDelete(){if(!selectedSale||!canDeleteInvoices)return;deleteReason='';deleteError='';cancellationAttested=false;showDeleteConfirm=true;}
   function closePermanentDelete(){if(deletingInvoice)return;showDeleteConfirm=false;deleteReason='';deleteError='';cancellationAttested=false;}
@@ -956,7 +957,7 @@
         <div class="sr-detail-tags"><span class="status-pill" class:status-complete={selectedSale.status === 'completed'}>{selectedSale.status}</span><span class="channel-pill">{selectedSale.channel}</span><span class="channel-pill">{selectedSale.paymentMode}</span></div>
       </div>
       {#if customerProfileNotice}<div class="sr-message success">{customerProfileNotice}</div>{/if}
-      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={!invoiceConfigReady||selectedSale.status !== 'completed'}>{@render srIcon('receipt')}<span>View bill</span></button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked} aria-label="Edit Customer Details" title="Edit Customer Details">{@render srIcon('person')}<span>Customer</span></button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>{@render srIcon('edit')}<span>Edit in POS</span></button>{/if}</div>
+      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={!invoiceConfigReady||selectedSale.status !== 'completed'}>{@render srIcon('receipt')}<span>View bill</span></button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked} aria-label="Edit Customer Details" title="Edit Customer Details">{@render srIcon('person')}<span>Customer</span></button>{/if}{#if canCorrectInvoice(invoiceRegisterRole) && selectedSale.status === 'completed'}<button class="invoice-edit-button" onclick={beginEditInvoice}>{@render srIcon('edit')}<span>Edit in POS</span></button>{/if}</div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
         <section class="terminal-detail" aria-label="Card terminal payment details">
           <div class="terminal-detail-head"><div><p class="eyebrow">CARD PAYMENT TRACE</p><h3>Terminal details</h3></div><span class="terminal-status">{selectedSale.paymentTerminal?.integrationStatus === 'manual_terminal_confirmation' ? 'Manual terminal confirmation' : selectedSale.paymentTerminal ? 'Recorded' : 'No terminal details'}</span></div>

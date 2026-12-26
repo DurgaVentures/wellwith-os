@@ -86,6 +86,7 @@
     const retryKey = moduleReloadKey;
     void retryKey;
     const key = active;
+    if (key !== 'pos') posInvoiceEdit = null;
     const loader = moduleLoaders[key];
     let cancelled = false;
     ActiveComponent = null;
@@ -545,7 +546,7 @@
           if (key === 'dashboard' || key === 'pos' || key === 'sales' || key === 'customers' || key === 'inventory' || key === 'reports') selectModule(key);
         }} />
       {:else if active === 'sales' && moduleLoaders[active]}
-        <ActiveComponent onEditInvoiceInPos={(sale: Record<string, any>) => { posInvoiceEdit = sale; selectModule('pos'); }} />
+        <ActiveComponent onEditInvoiceInPos={(sale: Record<string, any>) => { posPrefill = null; posInvoiceEdit = { id: sale.id, invoiceNo: sale.invoiceNo }; selectModule('pos'); }} />
       {:else if moduleLoaders[active]}
         <ActiveComponent />
       {:else}
