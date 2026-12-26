@@ -1,0 +1,90 @@
+import {createHash} from 'node:crypto';
+import {FieldValue,getFirestore} from 'firebase-admin/firestore';
+import {HttpsError,onCall} from 'firebase-functions/v2/https';
+import {callableCors} from '../config/cors.js';
+
+const warehouses:Record<string,string>={store:'Store Warehouse',exhibition:'Exhibition Warehouse',online:'Online Orders Warehouse'};
+const roles=new Set(['super_admin','owner']);
+const eligible=(p:any)=>p?.status==='active'&&roles.has(p.role);
+const id=(v:any)=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&!/^(__.*__|\.|\.\.)$/.test(v);
+const integer=(v:any)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=1e9;
+const cost=(v:any)=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e9&&Math.abs(v*100-Math.round(v*100))<0.00001;
+const digest=(v:any)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const fail=(m:string):never=>{throw new HttpsError('failed-precondition',m);};
+const invalid=(m:string):never=>{throw new HttpsError('invalid-argument',m);};
+const isoDate=(v:any)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+const localDate=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
+const exact=(v:any,keys:string[])=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===keys.slice().sort().join(',');
+const batchName=(v:any)=>typeof v==='string'&&v===v.trim()&&v.length>0&&v.length<=100;
+const normalize=(v:string)=>v.toLowerCase().trim();
+// One opening cutover per warehouse. This is a physical balance,
+// not a purchase, supplier payable, GST input, or rewrite of historical COGS.
+export const recordOpeningStock=onCall({region:'asia-south1',cors:callableCors,serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async request=>{
+ const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
+ const db=getFirestore(),actor=db.doc('users/'+uid);
+ if(!eligible((await actor.get()).data()))throw new HttpsError('permission-denied','Owner or Super Admin only.');
+ const d=request.data;
+ if(!exact(d,['requestId','warehouse','existing','newBatches','note'])||typeof d.requestId!=='string'||! /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(d.requestId)||!Object.prototype.hasOwnProperty.call(warehouses,d.warehouse)||!Array.isArray(d.existing)||!Array.isArray(d.newBatches)||d.existing.length+d.newBatches.length>150||typeof d.note!=='string'||!d.note.trim()||d.note.length>500)invalid('Review valid opening-stock lines and reason.');
+ for(const x of d.existing)if(!exact(x,['id','productId','expectedQty','expectedCost','batchNo','expiryDate','countedQty'])||!id(x.id)||!id(x.productId)||!integer(x.expectedQty)||x.countedQty!==0||!cost(x.expectedCost)||typeof x.batchNo!=='string'||typeof x.expiryDate!=='string')invalid('Invalid existing batch count.');
+ for(const x of d.newBatches)if(!exact(x,['productId','batchNo','mfgDate','expiryDate','quantity','unitCost'])||!id(x.productId)||!batchName(x.batchNo)||!integer(x.quantity)||x.quantity===0||!cost(x.unitCost)||!isoDate(x.mfgDate)||!isoDate(x.expiryDate)||x.mfgDate>x.expiryDate)invalid('New batches need actual batch number, count, cost and valid expiry.');
+ const existing=d.existing.slice().sort((a:any,b:any)=>a.id.localeCompare(b.id)),newBatches=d.newBatches.slice().sort((a:any,b:any)=>(a.productId+':'+normalize(a.batchNo)).localeCompare(b.productId+':'+normalize(b.batchNo)));
+ if(new Set(existing.map((x:any)=>x.id)).size!==existing.length||new Set(newBatches.map((x:any)=>x.productId+':'+normalize(x.batchNo))).size!==newBatches.length)invalid('Duplicate batch lines.');
+ const requestKey=digest([uid,d.requestId.toLowerCase()]),openingKey=digest([d.warehouse]),payloadHash=digest({warehouse:d.warehouse,existing,newBatches,note:d.note.trim()});
+ const receipt=db.doc('openingStockRequests/'+requestKey),opening=db.doc('openingStockBalances/'+openingKey);
+ const date=localDate();
+ return db.runTransaction(async tx=>{
+  const [a,prev,prior,masters]=await Promise.all([tx.get(actor),tx.get(receipt),tx.get(opening),tx.get(db.doc('businessSettings/warehouseLocations'))]);
+  if(!eligible(a.data()))throw new HttpsError('permission-denied','Owner or Super Admin only.');
+  if(prev.exists){const v=prev.data()!;if(v.uid!==uid||v.digest!==payloadHash)throw new HttpsError('already-exists','Request already used.');return {...v.result,replayed:true};}
+  if(prior.exists)fail('Opening stock is already recorded for this warehouse. Use physical count for later changes.');
+  const master=masters.data()?.locations?.[d.warehouse];
+  if(master?.id!==d.warehouse||master?.type!==d.warehouse||master?.status!=='active')fail('Initialize and activate the selected standard warehouse first.');
+
+  const [inv,pos,shortages]=await Promise.all([
+   tx.get(db.collection('inventoryBatches').limit(1001)),
+   tx.get(db.collection('posStockBatches').limit(1001)),
+   tx.get(db.collection('sales').where('stockFulfilmentStatus','==','shortage_pending').limit(501))
+  ]);
+  if(inv.size>1000||pos.size>1000||shortages.size>500)fail('Too many stock or shortage records for safe opening review.');
+
+  const mirrors=new Map(pos.docs.map(s=>[s.id,s.data()]));
+  const rows=new Map<string,any>();
+  for(const s of inv.docs){
+   const b=s.data(),m=mirrors.get(s.id);mirrors.delete(s.id);
+   if(!integer(b.remainingQty)||!m||m.remainingQty!==b.remainingQty||m.productId!==b.productId||String(m.batchNo??'')!==String(b.batchNo??'')||String(m.expiryDate??'')!==String(b.expiryDate??'')||m.status!==b.status||String(m.warehouseId??'')!==String(b.warehouseId??'')||String(m.warehouseType??'')!==String(b.warehouseType??''))fail('Inventory and POS differ; review the batch before opening.');
+   if(b.remainingQty>0&&(!Object.prototype.hasOwnProperty.call(warehouses,b.warehouseId)||b.warehouseType!==b.warehouseId))fail('Positive legacy or ambiguous warehouse stock must be assigned before opening.');
+   if(b.warehouseId!==d.warehouse||b.warehouseType!==d.warehouse)continue;
+   if(b.remainingQty>0){
+    if(b.status!=='active'||!cost(b.unitCost)||!batchName(b.batchNo)||(b.expiryDate!=null&&typeof b.expiryDate!=='string'))fail('Existing non-saleable or invalid stock needs separate review.');
+    rows.set(s.id,{ref:s.ref,b});
+   }
+  }
+  if(mirrors.size)fail('Orphan POS projection needs review.');
+  const productIds=new Set<string>([...existing,...newBatches].map((x:any)=>x.productId));
+  if(shortages.docs.some(s=>{const v=s.data().stockShortageLines;return !Array.isArray(v)||v.some((l:any)=>!l?.productId||productIds.has(l.productId));}))fail('Existing pending stock shortage requires review before this opening balance.');
+  const productDocs=await Promise.all([...productIds].map(v=>tx.get(db.doc('products/'+v))));
+  const products=new Map(productDocs.map(p=>[p.id,p.data()]));
+  if(productDocs.some(p=>!p.exists||typeof p.data()?.name!=='string'||typeof p.data()?.sku!=='string'))fail('Product unavailable or incomplete.');
+  if(rows.size!==existing.length||existing.some((x:any)=>!rows.has(x.id)))fail('Review the exact existing positive batches in this warehouse; refresh and recount.');
+  for(const x of existing){const b=rows.get(x.id).b;if(x.productId!==b.productId||x.expectedQty!==b.remainingQty||x.expectedCost!==b.unitCost||x.batchNo!==b.batchNo||x.expiryDate!==String(b.expiryDate??''))fail('Stock, batch or cost changed since review. Refresh and recount.');}
+  for(const x of newBatches){if(products.get(x.productId)?.status!=='active'||x.expiryDate<date||x.mfgDate>date)fail('New saleable batches must have valid non-expired dates.');}
+  const stamp=FieldValue.serverTimestamp(),common=(productId:string)=>({warehouseId:d.warehouse,warehouseType:d.warehouse,warehouseName:warehouses[d.warehouse],productId,productName:products.get(productId)!.name,sku:products.get(productId)!.sku});
+  let before=0,after=0,valuePaise=0;
+  for(const x of existing){before+=x.expectedQty;after+=x.countedQty;valuePaise+=x.countedQty*Math.round(x.expectedCost*100);}
+  for(const x of newBatches){after+=x.quantity;valuePaise+=x.quantity*Math.round(x.unitCost*100);}
+  if(!Number.isSafeInteger(before)||!Number.isSafeInteger(after)||!Number.isSafeInteger(valuePaise))invalid('Opening quantity or value exceeds safe bounds.');
+  for(const x of existing){if(x.expectedQty===x.countedQty)continue;const m=db.doc('inventoryMovements/'+digest([openingKey,x.id])),status=x.countedQty?'active':'depleted',variance=x.countedQty-x.expectedQty;
+   tx.update(rows.get(x.id).ref,{remainingQty:x.countedQty,status,lastMovementId:m.id,updatedAt:stamp,updatedBy:uid});
+   tx.update(db.doc('posStockBatches/'+x.id),{remainingQty:x.countedQty,status,lastMovementId:m.id,updatedAt:stamp});
+   tx.create(m,{...common(x.productId),type:'physical_count_adjustment',batchId:x.id,batchNo:x.batchNo,quantity:Math.abs(variance),unitCost:x.expectedCost,sourceType:'opening_stock_balance',sourceId:openingKey,sourceDocumentNo:openingKey,referenceNo:openingKey,movementDate:date,note:'Opening stock close-out: '+x.expectedQty+' → '+x.countedQty+' · '+d.note.trim(),createdAt:stamp,createdBy:uid});
+  }
+  for(const x of newBatches){const bid=digest([openingKey,x.productId,normalize(x.batchNo)]),m=db.doc('inventoryMovements/'+digest([openingKey,bid])),b={...common(x.productId),batchNo:x.batchNo,expiryDate:x.expiryDate,receivedDate:date,remainingQty:x.quantity,status:'active',lastMovementId:m.id,createdAt:stamp,updatedAt:stamp};
+   tx.create(db.doc('inventoryBatches/'+bid),{...b,mfgDate:x.mfgDate,supplier:'',supplierId:'',referenceNo:openingKey,sourceType:'opening_stock_balance',sourceId:openingKey,initialMovementId:m.id,quantityReceived:x.quantity,unitCost:x.unitCost,createdBy:uid,updatedBy:uid});
+   tx.create(db.doc('posStockBatches/'+bid),b);
+   tx.create(m,{...common(x.productId),type:'opening_stock_inward',batchId:bid,batchNo:x.batchNo,quantity:x.quantity,unitCost:x.unitCost,sourceType:'opening_stock_balance',sourceId:openingKey,sourceDocumentNo:openingKey,referenceNo:openingKey,movementDate:date,note:d.note.trim(),createdAt:stamp,createdBy:uid});
+  }
+  const result={openingId:openingKey,warehouse:d.warehouse,before,after,valuePaise,recorded:true};
+  tx.create(opening,{...result,existing,newBatches,note:d.note.trim(),date,createdBy:uid,createdAt:stamp});
+  tx.create(receipt,{uid,digest:payloadHash,result,createdAt:stamp});return {...result,replayed:false};
+ });
+});
