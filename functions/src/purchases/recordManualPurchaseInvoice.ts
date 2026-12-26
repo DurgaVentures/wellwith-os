@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
-import {FieldValue,getFirestore} from 'firebase-admin/firestore';
-import {HttpsError,onCall} from 'firebase-functions/v2/https';
+import {FieldValue,getFirestore,type Transaction,type DocumentData} from 'firebase-admin/firestore';
+import {HttpsError,onCall,type CallableRequest} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 const roles=new Set(['super_admin','owner','manager','inventory_manager']);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
@@ -14,9 +14,7 @@ function date(v:unknown):v is string{
 function amount(v:number){if(!Number.isSafeInteger(v)||v<0)throw new HttpsError('invalid-argument','Invoice amount is outside the supported range.');return v;}
 type Line={productId:string;quantity:number;unitCost:number;gstRate:number};
 // Existing procurement manual supplier payable creation; no physical stock receipt or payment initiation.
-export const recordManualPurchaseInvoice=onCall(
- {cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},
- async request=>{
+export async function prepareManualPurchaseInvoice(request:CallableRequest<any>, combined?:{tx:Transaction;defer:(invoice:DocumentData,write:()=>void)=>void}){
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
  const db=getFirestore(),profileRef=db.collection('users').doc(uid);
  if(!allowed((await profileRef.get()).data()))throw new HttpsError('permission-denied','Inventory leadership access required.');
@@ -30,7 +28,7 @@ export const recordManualPurchaseInvoice=onCall(
  const id='supplier-invoice-'+hash(d.supplierId+':'+normalized),requestId=hash(uid+':'+d.requestId.toLowerCase());
  const digest=hash(JSON.stringify({supplierId:d.supplierId,invoiceNo,invoiceDate:d.invoiceDate,dueDate:d.dueDate,taxType:d.taxType,notes,lines}));
  const invoices=db.collection('purchaseInvoices'),ref=invoices.doc(id),supplierRef=db.collection('suppliers').doc(d.supplierId),receipt=db.collection('manualPurchaseInvoiceRequests').doc(requestId);
- return db.runTransaction(async tx=>{
+ const run=async(tx:Transaction)=>{
   const [profile,prior,existing]=await Promise.all([tx.get(profileRef),tx.get(receipt),tx.get(ref)]);
   if(!allowed(profile.data()))throw new HttpsError('permission-denied','Inventory leadership access required.');
   if(prior.exists){const p=prior.data()!;if(p.uid!==uid||p.digest!==digest||p.invoiceId!==id)throw new HttpsError('already-exists','Manual supplier invoice request already used.');return {saved:true,id,purchaseNo:p.purchaseNo,replayed:true};}
@@ -58,8 +56,11 @@ export const recordManualPurchaseInvoice=onCall(
   // Preserve existing visible purchase-number format, but refuse a collision.
   const numberMatch=await tx.get(invoices.where('purchaseNo','==',purchaseNo).limit(1));
   if(!numberMatch.empty)throw new HttpsError('already-exists','Purchase number conflict. No invoice recorded.');
-  tx.create(ref,{purchaseNo,supplierInvoiceNo:invoiceNo,supplierId:d.supplierId,supplierName,supplierGstin:String(supplier.gstin??''),invoiceDate:d.invoiceDate,dueDate:d.dueDate,status:'active',paymentStatus:'unpaid',totalAmount,taxableTotal:taxablePaise/100,taxType:d.taxType,cgstTotal:cgst/100,sgstTotal:sgst/100,igstTotal:igst/100,items,paidAmount:0,balanceDue:totalAmount,purchaseReturnAmount:0,netBalanceDue:totalAmount,notes,purchaseOrderId:'',invoiceSource:'manual',attachments:[],createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid});
-  tx.create(receipt,{uid,digest,invoiceId:id,purchaseNo,total:totalAmount,createdAt:stamp});
+  const invoice={purchaseNo,supplierInvoiceNo:invoiceNo,supplierId:d.supplierId,supplierName,supplierGstin:String(supplier.gstin??''),invoiceDate:d.invoiceDate,dueDate:d.dueDate,status:'active',paymentStatus:'unpaid',totalAmount,taxableTotal:taxablePaise/100,taxType:d.taxType,cgstTotal:cgst/100,sgstTotal:sgst/100,igstTotal:igst/100,items,paidAmount:0,balanceDue:totalAmount,purchaseReturnAmount:0,netBalanceDue:totalAmount,notes,purchaseOrderId:'',invoiceSource:'manual',attachments:[],createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid};
+  const write=()=>{tx.create(ref,invoice);tx.create(receipt,{uid,digest,invoiceId:id,purchaseNo,total:totalAmount,createdAt:stamp});};
+  if(combined)combined.defer(invoice,write);else write();
   return {saved:true,id,purchaseNo,replayed:false};
- });
- });
+ };
+ return combined?run(combined.tx):db.runTransaction(run);
+}
+export const recordManualPurchaseInvoice=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},request=>prepareManualPurchaseInvoice(request));
