@@ -3,7 +3,7 @@
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
  import {COMMUNICATION_WORDING,STORE_COMMUNICATION_VERSION,type StoreCommunicationChoices} from '../../../functions/src/customerStore/communicationPreferenceWording';
- import {disableStorePush,enableStorePush,readStorePush,requestStorePushPermission,registerAllowedStorePush} from './customerPush';
+ import {disableStorePush,enableStorePush,readStorePush,requestStorePushPermission,registerAllowedStorePush,sendStorePushTest} from './customerPush';
  let {uid,profile=false,inCheckout=false,onFeedback}:{uid:string;profile?:boolean;inCheckout?:boolean;onFeedback?:()=>void}=$props();
  type Saved={version:number;revision:number;recorded:boolean;choices:StoreCommunicationChoices;whatsappVerification:string};
  const empty=():StoreCommunicationChoices=>({appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});
@@ -63,6 +63,7 @@
  async function refreshDevice(){if(!current())return;try{const status=await readStorePush();if(current())deviceOn=status.enabled;}catch{if(current())deviceOn=null;}}
  $effect(()=>{if(profile&&saved?.recorded&&saved.choices.appOrder&&!busy&&!deviceBusy){void Promise.resolve().then(refreshDevice);}});
  async function enableDevice(){if(!current()||!saved?.recorded||!saved.choices.appOrder||deviceBusy||busy)return;deviceBusy=true;error='';try{const state=await enableStorePush(saved.choices.appOffers);if(current())deviceOn=state.enabled;}catch(e){if(current())error=e instanceof Error?e.message:'Device alerts could not be enabled.';}finally{if(current())deviceBusy=false;}}
+ async function testDevice(){if(!current()||deviceOn!==true||!saved?.choices.appOrder||busy||deviceBusy)return;deviceBusy=true;notice='';error='';try{await sendStorePushTest();if(current())notice='Test accepted by the notification service. Check your device alerts.';}catch(e){if(current())error=e instanceof Error?e.message:'Test delivery was not confirmed.';}finally{if(current())deviceBusy=false;}}
  async function disableDevice(){if(!current()||deviceBusy||busy)return;deviceBusy=true;error='';try{await disableStorePush();if(current())deviceOn=false;}catch{if(current())error='Could not confirm device registration removal. Please retry.';}finally{if(current())deviceBusy=false;}}
  onMount(()=>{void load();return()=>{disposed=true;};});
 </script>
@@ -110,7 +111,7 @@
    {#if withdrew&&choicesSaved&&onFeedback}<p class="choice-note">Why did you turn off messages? <button type="button" class="preferences-link" onclick={onFeedback}>Tell us via support (optional)</button></p>{/if}
    {#if customize||someChecked&&!allChecked}<div class="communication-actions">{#if customize}<button class="primary" type="button" disabled={busy} onclick={saveCustomized}>{busy?'Saving…':'Save preferences'}</button>{/if}{#if someChecked&&!allChecked}<button class="secondary" type="button" disabled={busy} onclick={()=>void save(true)}>Turn off all</button>{/if}</div>{/if}
    {#if saved?.recorded&&saved.choices.appOrder}
-    <div class="device-inline"><span>Device notifications: <strong>{deviceOn===true?'On':deviceOn===false?'Off':'Not confirmed'}</strong></span>{#if deviceOn!==true}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void enableDevice()}>Enable on this device</button>{:else if customize}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void disableDevice()}>Turn off on this device</button>{/if}</div>
+    <div class="device-inline"><span>Device notifications: <strong>{deviceOn===true?'On':deviceOn===false?'Off':'Not confirmed'}</strong></span>{#if deviceOn!==true}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void enableDevice()}>Enable on this device</button>{:else}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void testDevice()}>Send test to this device</button>{#if customize}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void disableDevice()}>Turn off on this device</button>{/if}{/if}</div>
    {/if}
   {/if}
  </section>
