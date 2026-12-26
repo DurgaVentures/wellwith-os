@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RecordPager from '../shared/RecordPager.svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
@@ -16,8 +17,11 @@
   type ReconciliationLine={id:string;date:string;type:string;reference:string;amount:number;ledgerAmount:number|null;difference:number|null;description:string;result:'matched'|'amountMismatch'|'unmatched'|'duplicate'};
   const emptyLine=():PurchaseLine=>({productId:'',productName:'',sku:'',hsn:'',unit:'pcs',quantity:1,unitCost:0,gstRate:0});
   let suppliers=$state<Supplier[]>([]);let products=$state<Product[]>([]);let invoices=$state<PurchaseInvoice[]>([]);let payments=$state<SupplierPayment[]>([]);let debitNotes=$state<SupplierDebitNote[]>([]);
-  let selectedSupplierId=$state('');let activeLedgerSection=$state('payments');let ledgerMenuOpen=$state(false);let searchText=$state('');let showInvoice=$state(false);let selectedInvoiceId=$state('');let paymentAmount=$state('');let paymentDate=$state(new Date().toISOString().slice(0,10));let allocationAmounts=$state<Record<string,string>>({});let paymentPlanBudget=$state('');let paymentPlanStrategy=$state('dueFirst');let paymentMode=$state('Bank transfer');let paymentReference=$state('');let invoiceNo=$state('');let invoiceDate=$state(new Date().toISOString().slice(0,10));let dueDate=$state('');let taxType=$state('same');let notes=$state('');let lines=$state<PurchaseLine[]>([emptyLine()]);let loading=$state(true);let saving=$state(false);let authorized=$state(false);let error=$state('');let notice=$state('');let dateFrom=$state('');let dateTo=$state('');let reconciliationLines=$state<ReconciliationLine[]>([]);let reconciliationFile=$state('');let reconciliationError=$state('');let reconciliationFilter=$state('all');let reconciliationSearch=$state('');let reconciliationDateFrom=$state('');let reconciliationDateTo=$state('');let agingFilter=$state('all');let priorityFilter=$state('all');
+  let selectedSupplierId=$state('');let activeLedgerSection=$state('payments');let searchText=$state('');let showInvoice=$state(false);let selectedInvoiceId=$state('');let paymentAmount=$state('');let paymentDate=$state(new Date().toISOString().slice(0,10));let allocationAmounts=$state<Record<string,string>>({});let paymentPlanBudget=$state('');let paymentPlanStrategy=$state('dueFirst');let paymentMode=$state('Bank transfer');let paymentReference=$state('');let invoiceNo=$state('');let invoiceDate=$state(new Date().toISOString().slice(0,10));let dueDate=$state('');let taxType=$state('same');let notes=$state('');let lines=$state<PurchaseLine[]>([emptyLine()]);let loading=$state(true);let saving=$state(false);let authorized=$state(false);let error=$state('');let notice=$state('');let dateFrom=$state('');let dateTo=$state('');let reconciliationLines=$state<ReconciliationLine[]>([]);let reconciliationFile=$state('');let reconciliationError=$state('');let reconciliationFilter=$state('all');let reconciliationSearch=$state('');let reconciliationDateFrom=$state('');let reconciliationDateTo=$state('');let agingFilter=$state('all');let priorityFilter=$state('all');
   const selectedSupplier=$derived(suppliers.find(s=>s.id===selectedSupplierId)??null);
+  const pageSize=20;
+  let paymentPage=$state(1),statementPage=$state(1),invoicePage=$state(1);
+  function resetLedgerPages(){paymentPage=1;statementPage=1;invoicePage=1;}
   const filteredSuppliers=$derived(suppliers.filter(s=>`${s.name} ${s.mobile} ${s.gstin} ${s.supplierCode}`.toLowerCase().includes(searchText.trim().toLowerCase())));
   const supplierInvoices=$derived(selectedSupplier?invoices.filter(i=>i.supplierId===selectedSupplier.id):[]);
   const openInvoices=$derived(supplierInvoices.filter(i=>i.status==='active'&&i.netBalanceDue>0.009).sort((a,b)=>a.invoiceDate.localeCompare(b.invoiceDate)));
@@ -92,7 +96,13 @@
   const statementOpeningBalance=$derived(dateFrom?allStatementRows.filter(r=>r.date<dateFrom).reduce((n,r)=>n+r.credit-r.debit,0):0);
   const statementPeriodMovement=$derived(statementRows.reduce((n,r)=>n+r.credit-r.debit,0));
   const statementClosingBalance=$derived(statementOpeningBalance+statementPeriodMovement);
-  function chooseSupplier(id:string){if(pendingPayment||pendingInvoice||saving)return;selectedSupplierId=id;selectedInvoiceId='';paymentAmount='';paymentDate=today;allocationAmounts={};paymentPlanBudget='';paymentPlanStrategy='dueFirst';paymentReference='';dateFrom='';dateTo='';showInvoice=false;}
+  const currentPaymentPage=$derived(Math.min(paymentPage,Math.max(1,Math.ceil(supplierPaymentVouchers.length/pageSize))));
+  const currentStatementPage=$derived(Math.min(statementPage,Math.max(1,Math.ceil(statementRows.length/pageSize))));
+  const currentInvoicePage=$derived(Math.min(invoicePage,Math.max(1,Math.ceil(supplierInvoices.length/pageSize))));
+  const visiblePayments=$derived(supplierPaymentVouchers.slice((currentPaymentPage-1)*pageSize,currentPaymentPage*pageSize));
+  const visibleStatement=$derived(statementRows.slice((currentStatementPage-1)*pageSize,currentStatementPage*pageSize));
+  const visibleInvoices=$derived(supplierInvoices.slice((currentInvoicePage-1)*pageSize,currentInvoicePage*pageSize));
+  function chooseSupplier(id:string){if(pendingPayment||pendingInvoice||saving)return;resetLedgerPages();selectedSupplierId=id;selectedInvoiceId='';paymentAmount='';paymentDate=today;allocationAmounts={};paymentPlanBudget='';paymentPlanStrategy='dueFirst';paymentReference='';dateFrom='';dateTo='';showInvoice=false;}
   function chooseInvoice(id:string){selectedInvoiceId=id;const inv=openInvoices.find(i=>i.id===id);paymentAmount=inv?inv.netBalanceDue.toFixed(2):'';}
   function setAllocation(invoiceId:string,value:string){allocationAmounts={...allocationAmounts,[invoiceId]:value};}
   function applySupplierPaymentPlan(){
@@ -112,7 +122,7 @@
   function addLine(){lines=[...lines,emptyLine()];}
   function removeLine(index:number){if(lines.length>1)lines=lines.filter((_,i)=>i!==index);}
   function updateProduct(index:number,id:string){const p=products.find(x=>x.id===id);lines=lines.map((l,i)=>i===index?{...l,productId:id,productName:p?.name??'',sku:p?.sku??'',hsn:p?.hsn??'',unit:p?.unit??'pcs',unitCost:p?.purchaseCost??0,gstRate:p?.gstRate??0}:l);}
-  function startInvoice(){if(pendingInvoice||pendingPayment||saving||recoveryBlocked)return;activeLedgerSection='invoices';ledgerMenuOpen=false;if(!selectedSupplier){error='Select a supplier first.';return;}error='';notice='';invoiceNo='';invoiceDate=today;dueDate=selectedSupplier.paymentTermsDays?new Date(Date.now()+selectedSupplier.paymentTermsDays*86400000).toISOString().slice(0,10):today;taxType=selectedSupplier.stateCode==='29'?'same':'inter';notes='';lines=[emptyLine()];showInvoice=true;}
+  function startInvoice(){if(pendingInvoice||pendingPayment||saving||recoveryBlocked)return;activeLedgerSection='invoices';if(!selectedSupplier){error='Select a supplier first.';return;}error='';notice='';invoiceNo='';invoiceDate=today;dueDate=selectedSupplier.paymentTermsDays?new Date(Date.now()+selectedSupplier.paymentTermsDays*86400000).toISOString().slice(0,10):today;taxType=selectedSupplier.stateCode==='29'?'same':'inter';notes='';lines=[emptyLine()];showInvoice=true;}
   async function load(){loading=true;error='';if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
     try{const profile=await getDoc(doc(db!,'users',auth!.currentUser!.uid));if(!profile.exists()||!canAccessModule(profile.data().role, 'supplierLedger')||profile.data().status!=='active')throw new Error('Your assigned role does not have access to this module.');authorized=true;
       const [ss,ps,is,rs,ds]=await Promise.all([getDocs(collection(db!,'suppliers')),getDocs(collection(db!,'products')),getDocs(collection(db!,'purchaseInvoices')),getDocs(collection(db!,'supplierPayments')),getDocs(collection(db!,'supplierDebitNotes'))]);
@@ -380,9 +390,10 @@
     <section class="panel supplier-picker">
       <div class="section-head"><div><h2>Select supplier</h2><p class="muted">Choose the supplier whose account you want to update.</p></div><span>{suppliers.length} active</span></div>
       <div class="supplier-picker-fields">
-        <input class="search" bind:value={searchText} placeholder="Search supplier name, mobile or GSTIN"/>
-        <select value={selectedSupplierId} disabled={!!pendingPayment||!!pendingInvoice||saving} onchange={e=>chooseSupplier(e.currentTarget.value)}>
+        <input class="search" aria-label="Search ledger suppliers" bind:value={searchText} placeholder="Search supplier name, mobile or GSTIN"/>
+        <select aria-label="Select ledger supplier" value={selectedSupplierId} disabled={!!pendingPayment||!!pendingInvoice||saving} onchange={e=>chooseSupplier(e.currentTarget.value)}>
           <option value="">Select a supplier</option>
+          {#if selectedSupplier&&!filteredSuppliers.some(s=>s.id===selectedSupplierId)}<option value={selectedSupplierId}>{selectedSupplier.name} · current selection</option>{/if}
           {#each filteredSuppliers as s (s.id)}<option value={s.id}>{s.name} · {s.supplierCode}</option>{/each}
         </select>
       </div>
@@ -401,19 +412,12 @@
           <div><span>Outstanding invoices</span><b>{openInvoices.length}</b></div>
         </div>
       </section>
-      <div class="supplier-ledger-nav">
-        <button class="supplier-ledger-menu-trigger" type="button" aria-expanded={ledgerMenuOpen} disabled={!!pendingPayment||!!pendingInvoice||saving} onclick={()=>ledgerMenuOpen=!ledgerMenuOpen}>
-          <span class="menu-trigger-icon">☰</span> Ledger menu <span class="menu-current">{activeLedgerSection==='payments'?'Payments':activeLedgerSection==='invoices'?'Purchase invoices':activeLedgerSection==='statement'?'Account statement':'Reports & reconciliation'}</span><span class="menu-chevron">{ledgerMenuOpen?'▴':'▾'}</span>
-        </button>
-        {#if ledgerMenuOpen}
-          <div class="supplier-ledger-menu-dropdown">
-            <button class:active={activeLedgerSection==='payments'} onclick={()=>{activeLedgerSection='payments';ledgerMenuOpen=false;}}>Payments <small>Record payments & view vouchers</small></button>
-            <button class:active={activeLedgerSection==='invoices'} onclick={()=>{activeLedgerSection='invoices';ledgerMenuOpen=false;}}>Purchase invoices <small>Record bills & review balances</small></button>
-            <button class:active={activeLedgerSection==='statement'} onclick={()=>{activeLedgerSection='statement';ledgerMenuOpen=false;}}>Account statement <small>Purchases, payments & running balance</small></button>
-            <button class:active={activeLedgerSection==='reports'} onclick={()=>{activeLedgerSection='reports';ledgerMenuOpen=false;}}>Reports & reconciliation <small>Ageing, due forecast & matching</small></button>
-          </div>
-        {/if}
-      </div>
+      <nav class="supplier-ledger-nav" aria-label="Supplier ledger sections">
+        <button class:active={activeLedgerSection==='payments'} aria-pressed={activeLedgerSection==='payments'} disabled={!!pendingPayment||!!pendingInvoice||saving} onclick={()=>{activeLedgerSection='payments';}}>Payments</button>
+        <button class:active={activeLedgerSection==='invoices'} aria-pressed={activeLedgerSection==='invoices'} disabled={!!pendingPayment||!!pendingInvoice||saving} onclick={()=>{activeLedgerSection='invoices';}}>Invoices</button>
+        <button class:active={activeLedgerSection==='statement'} aria-pressed={activeLedgerSection==='statement'} disabled={!!pendingPayment||!!pendingInvoice||saving} onclick={()=>{activeLedgerSection='statement';}}>Statement</button>
+        <button class:active={activeLedgerSection==='reports'} aria-pressed={activeLedgerSection==='reports'} disabled={!!pendingPayment||!!pendingInvoice||saving} onclick={()=>{activeLedgerSection='reports';}}>Reports</button>
+      </nav>
       {#if activeLedgerSection==='payments'}
       <section class="panel payment-box supplier-payment-clean">
         <div class="section-head"><div><h2>Record payment sent</h2><p class="muted">Enter the amount you transferred. WELLWITH OS allocates it to the earliest-due outstanding invoices first.</p></div><span class="payment-icon">₹</span></div>
@@ -449,9 +453,9 @@
       </section>
       <section class="panel clean-history">
         <div class="section-head"><div><h2>Payments recorded</h2><p class="muted">Every payment sent to this supplier, with its voucher and bank reference.</p></div><span>{supplierPaymentVouchers.length} vouchers</span></div>
-        <div class="table-wrap"><table><thead><tr><th>Date</th><th>Voucher number</th><th>Mode / reference</th><th>Invoices covered</th><th class="num">Amount paid</th><th>Voucher</th></tr></thead><tbody>
-          {#each supplierPaymentVouchers as p (p.paymentNo)}
-            <tr><td>{p.paymentDate||'—'}</td><td><b>{p.paymentNo}</b></td><td>{p.paymentMode||'—'}<small>{p.referenceNo||'No reference entered'}</small></td><td>{p.allocations.length}<small>{p.allocations.map(a=>a.supplierInvoiceNo||a.purchaseNo).join(', ')}</small></td><td class="num"><b>{fmt(p.amount)}</b></td><td><button class="secondary" onclick={()=>printPaymentVoucher(p)}>Print</button></td></tr>
+        <RecordPager page={currentPaymentPage} {pageSize} total={supplierPaymentVouchers.length} onPage={(next)=>paymentPage=next} label="payments"/><div class="table-wrap"><table><thead><tr><th>Date</th><th>Voucher number</th><th>Mode / reference</th><th>Invoices covered</th><th class="num">Amount paid</th><th>Voucher</th></tr></thead><tbody>
+          {#each visiblePayments as p (p.paymentNo)}
+            <tr><td data-label="Date">{p.paymentDate||'—'}</td><td data-label="Voucher"><b>{p.paymentNo}</b></td><td data-label="Payment">{p.paymentMode||'—'}<small>{p.referenceNo||'No reference entered'}</small></td><td data-label="Invoices covered">{p.allocations.length}<small>{p.allocations.map(a=>a.supplierInvoiceNo||a.purchaseNo).join(', ')}</small></td><td class="num" data-label="Amount"><b>{fmt(p.amount)}</b></td><td data-label="Voucher copy"><button class="secondary" onclick={()=>printPaymentVoucher(p)}>Print</button></td></tr>
           {/each}
           {#if supplierPaymentVouchers.length===0}<tr><td colspan="6" class="empty-cell">No payments recorded yet for this supplier.</td></tr>{/if}
         </tbody></table></div>
@@ -461,10 +465,10 @@
       <details class="panel ledger-secondary" open>
         <summary>Supplier account statement <span>View purchases, payments, returns and running balance</span></summary>
         <div class="section-head statement-head"><div><h3>Account statement</h3><p class="muted">Positive balance means payable to supplier; negative balance means supplier credit.</p></div><div class="statement-actions"><button class="secondary" onclick={exportStatement}>Export CSV</button><button class="primary" onclick={printStatement}>Print statement</button></div></div>
-        <div class="date-filters"><label>From<input type="date" bind:value={dateFrom}/></label><label>To<input type="date" bind:value={dateTo}/></label><button class="text-button" onclick={()=>{dateFrom='';dateTo='';}}>Clear dates</button></div>
+        <div class="date-filters"><label>From<input type="date" bind:value={dateFrom} oninput={()=>statementPage=1}/></label><label>To<input type="date" bind:value={dateTo} oninput={()=>statementPage=1}/></label><button class="text-button" onclick={()=>{dateFrom='';dateTo='';statementPage=1;}}>Clear dates</button></div>
         <div class="statement-summary"><div><span>Opening balance</span><b>{fmt(statementOpeningBalance)}</b></div><div><span>Period movement</span><b>{fmt(statementPeriodMovement)}</b></div><div><span>Closing balance</span><b>{fmt(statementClosingBalance)}</b></div></div>
-        <div class="table-wrap"><table><thead><tr><th>Date</th><th>Entry / Reference</th><th>Description</th><th class="num">Payments / returns</th><th class="num">Purchases</th><th class="num">Balance payable</th></tr></thead><tbody>
-          {#each statementRows as r (r.id)}<tr><td>{r.date||'—'}</td><td><b>{r.type}</b><small>{r.reference}</small></td><td>{r.description}</td><td class="num">{r.debit?fmt(r.debit):'—'}</td><td class="num">{r.credit?fmt(r.credit):'—'}</td><td class="num balance">{fmt(r.balance)}</td></tr>{/each}
+        <RecordPager page={currentStatementPage} {pageSize} total={statementRows.length} onPage={(next)=>statementPage=next} label="transactions"/><div class="table-wrap"><table><thead><tr><th>Date</th><th>Entry / Reference</th><th>Description</th><th class="num">Payments / returns</th><th class="num">Purchases</th><th class="num">Balance payable</th></tr></thead><tbody>
+          {#each visibleStatement as r (r.id)}<tr><td data-label="Date">{r.date||'—'}</td><td data-label="Reference"><b>{r.type}</b><small>{r.reference}</small></td><td data-label="Description">{r.description}</td><td class="num" data-label="Payments / returns">{r.debit?fmt(r.debit):'—'}</td><td class="num" data-label="Purchases">{r.credit?fmt(r.credit):'—'}</td><td class="num balance" data-label="Balance payable">{fmt(r.balance)}</td></tr>{/each}
           {#if statementRows.length===0}<tr><td colspan="6" class="empty-cell">No supplier transactions recorded.</td></tr>{/if}
         </tbody></table></div>
       </details>
@@ -484,7 +488,7 @@
 {/if}
 </section>
 {/if}
-        <div class="invoice-register"><div class="section-head"><div><h3>Purchase invoice register</h3><p class="muted">Invoices and their remaining balances.</p></div><span>{supplierInvoices.length} invoices</span></div><div class="table-wrap"><table><thead><tr><th>Supplier invoice</th><th>Date</th><th>Due date</th><th class="num">Invoice total</th><th class="num">Paid</th><th class="num">Outstanding</th><th>Status</th></tr></thead><tbody>{#each supplierInvoices as i (i.id)}<tr><td><b>{i.supplierInvoiceNo||i.purchaseNo}</b><small>{i.purchaseNo}</small></td><td>{i.invoiceDate||'—'}</td><td>{i.dueDate||'—'}</td><td class="num">{fmt(i.totalAmount)}</td><td class="num">{fmt(i.paidAmount)}</td><td class="num">{fmt(i.netBalanceDue)}</td><td>{i.netBalanceDue< -0.009?'Supplier credit':i.paymentStatus}</td></tr>{/each}{#if supplierInvoices.length===0}<tr><td colspan="7" class="empty-cell">No purchase invoices recorded.</td></tr>{/if}</tbody></table></div></div>
+        <div class="invoice-register"><div class="section-head"><div><h3>Purchase invoice register</h3><p class="muted">Invoices and their remaining balances.</p></div><span>{supplierInvoices.length} invoices</span></div><RecordPager page={currentInvoicePage} {pageSize} total={supplierInvoices.length} onPage={(next)=>invoicePage=next} label="invoices"/><div class="table-wrap"><table><thead><tr><th>Supplier invoice</th><th>Date</th><th>Due date</th><th class="num">Invoice total</th><th class="num">Paid</th><th class="num">Outstanding</th><th>Status</th></tr></thead><tbody>{#each visibleInvoices as i (i.id)}<tr><td><b>{i.supplierInvoiceNo||i.purchaseNo}</b><small>{i.purchaseNo}</small></td><td>{i.invoiceDate||'—'}</td><td>{i.dueDate||'—'}</td><td class="num">{fmt(i.totalAmount)}</td><td class="num">{fmt(i.paidAmount)}</td><td class="num">{fmt(i.netBalanceDue)}</td><td>{i.netBalanceDue< -0.009?'Supplier credit':i.paymentStatus}</td></tr>{/each}{#if supplierInvoices.length===0}<tr><td colspan="7" class="empty-cell">No purchase invoices recorded.</td></tr>{/if}</tbody></table></div></div>
       </details>
       {/if}
       {#if activeLedgerSection==='reports'}

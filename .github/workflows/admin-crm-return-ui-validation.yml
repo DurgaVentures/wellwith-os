@@ -1,0 +1,44 @@
+name: Admin, CRM and return workspace browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/shared/RecordPager.svelte'
+      - 'src/modules/administration/SuperAdmin.svelte'
+      - 'src/modules/administration/SuperAdmin.css'
+      - 'src/modules/crm/CrmLeads.svelte'
+      - 'src/modules/crm/CrmLeads.css'
+      - 'src/modules/expenses/ExpenseMaster.svelte'
+      - 'src/modules/returns/SalesReturns.svelte'
+      - 'src/modules/sales/GstInvoice.svelte'
+      - 'tests/admin-crm-return-workspaces.browser.mjs'
+      - '.github/workflows/admin-crm-return-ui-validation.yml'
+permissions:
+  contents: read
+jobs:
+  workspace-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify actual isolated admin, CRM and return workspaces
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          mkdir -p "$RUNNER_TEMP/wellwith-admin-screens"
+          SCREENSHOT_DIR="$RUNNER_TEMP/wellwith-admin-screens" node tests/admin-crm-return-workspaces.browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admin-crm-return-synthetic-screens
+          path: ${{ runner.temp }}/wellwith-admin-screens/
+          if-no-files-found: ignore
+          retention-days: 3

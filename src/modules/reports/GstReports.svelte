@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RecordPager from '../shared/RecordPager.svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
@@ -68,6 +69,11 @@
   const filteredPurchaseReturns = $derived(purchaseReturnRows.filter(r => matchesPeriod(r) && matchesSearch(r)));
   const filteredExpenses = $derived(expenseRows.filter(r => matchesPeriod(r) && matchesSearch(r)));
 
+  let gstPage=$state(1);const gstPageSize=25;
+  const inwardDisplay=$derived([...filteredPurchases.map(row=>({kind:'purchase' as const,row})),...filteredPurchaseReturns.map(row=>({kind:'return' as const,row})),...filteredExpenses.map(row=>({kind:'expense' as const,row}))]);
+  function currentGSTPage(total:number){return Math.min(gstPage,Math.max(1,Math.ceil(total/gstPageSize)));}
+  function pageGST<T>(rows:T[]){const n=currentGSTPage(rows.length);return rows.slice((n-1)*gstPageSize,n*gstPageSize);}
+  $effect(()=>{void search;void fromDate;void toDate;void tab;gstPage=1;});
   const outwardTaxable = $derived(round(filteredOutward.reduce((s, r) => s + r.taxable, 0)));
   const outwardTax = $derived(round(filteredOutward.reduce((s, r) => s + r.tax, 0)));
   const creditTaxable = $derived(round(filteredCredits.reduce((s, r) => s + r.taxable, 0)));
@@ -361,7 +367,7 @@
     <div class="period-buttons"><button class="text-button" onclick={setMonthToDate}>Month to date</button><button class="text-button" onclick={setFinancialYear}>Financial year</button><button class="text-button" onclick={clearFilters}>Clear filters</button></div>
     <label>From<input type="date" bind:value={fromDate}/></label>
     <label>To<input type="date" bind:value={toDate}/></label>
-    <input class="search" bind:value={search} placeholder="Search invoice, GSTIN, party, product or HSN…"/>
+    <input class="search" aria-label="Search GST report" bind:value={search} placeholder="Search invoice, GSTIN, party, product or HSN…"/>
     <span class="period-note">Seller GSTIN: <b>{sellerGstin || 'Not configured'}</b> · State: {sellerStateName} ({sellerStateCode})</span>
   </section>
 
@@ -372,11 +378,11 @@
     <div class="metric-card"><span>Expense GST marked ITC</span><strong>{money(expensePotentialItc)}</strong><small>Eligibility flag from Expense Register</small></div>
   </div>
 
-  <div class="tabs">
+  <nav class="tabs gst-tabs" aria-label="GST report sections">
     {#each [['overview','Overview'],['outward','Outward supplies'],['creditNotes','Credit notes'],['inward','Inward supplies'],['hsn','HSN summary'],['gstr3b','GSTR-3B workpaper']] as item}
-      <button class:active={tab===item[0]} onclick={()=>tab=item[0] as Tab}>{item[1]}</button>
+      <button class:active={tab===item[0]} aria-pressed={tab===item[0]} onclick={()=>tab=item[0] as Tab}>{item[1]}</button>
     {/each}
-  </div>
+  </nav>
 
   {#if tab === 'overview'}
     <div class="report-grid">
@@ -401,29 +407,33 @@
   {:else if tab === 'outward'}
     <section class="panel">
       <div class="panel-title"><div><h2>Outward supplies register</h2><p>Invoice line level, GST-inclusive POS pricing decomposed into taxable value and tax.</p></div><button class="secondary" onclick={()=>exportRows('outward')}>Export outward CSV</button></div>
+      <RecordPager page={currentGSTPage(filteredOutward.length)} pageSize={gstPageSize} total={filteredOutward.length} onPage={(next)=>gstPage=next} label="outward lines"/><p class="register-scroll-hint">Swipe table to see tax columns. Export includes every matching line.</p>
       <div class="table-wrap"><table><thead><tr><th>Date</th><th>Invoice</th><th>Recipient</th><th>GSTIN</th><th>Place</th><th>Channel</th><th>HSN</th><th>Rate</th><th class="num">Taxable</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">IGST</th><th class="num">Total</th></tr></thead><tbody>
-        {#each filteredOutward as r (r.id)}<tr><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b><small>{r.documentType}</small></td><td>{r.party}</td><td>{r.gstin||'B2C'}</td><td>{r.placeStateCode||'Review'} {r.placeState}</td><td>{r.channel}</td><td>{r.hsn||'Missing'}</td><td>{r.rate}%</td><td class="num">{money(r.taxable)}</td><td class="num">{money(r.cgst)}</td><td class="num">{money(r.sgst)}</td><td class="num">{money(r.igst)}</td><td class="num">{money(r.total)}</td></tr>{:else}<tr><td colspan="13" class="empty-cell">No outward supply lines for this period.</td></tr>{/each}
+        {#each pageGST(filteredOutward) as r (r.id)}<tr><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b><small>{r.documentType}</small></td><td>{r.party}</td><td>{r.gstin||'B2C'}</td><td>{r.placeStateCode||'Review'} {r.placeState}</td><td>{r.channel}</td><td>{r.hsn||'Missing'}</td><td>{r.rate}%</td><td class="num">{money(r.taxable)}</td><td class="num">{money(r.cgst)}</td><td class="num">{money(r.sgst)}</td><td class="num">{money(r.igst)}</td><td class="num">{money(r.total)}</td></tr>{:else}<tr><td colspan="13" class="empty-cell">No outward supply lines for this period.</td></tr>{/each}
       </tbody></table></div>
+      <RecordPager page={currentGSTPage(filteredOutward.length)} pageSize={gstPageSize} total={filteredOutward.length} onPage={(next)=>gstPage=next} label="outward lines"/>
       <div class="table-total"><span>Taxable {money(outwardTaxable)} · GST {money(outwardTax)}</span><b>Invoice value {money(filteredOutward.reduce((s,r)=>s+r.total,0))}</b></div>
       <div class="export-row"><button class="secondary" onclick={()=>exportRows('b2b')}>Export B2B CSV</button><span>B2B invoices: {new Set(b2bRows.map(r=>r.documentNo)).size} · B2C invoices: {new Set(b2cRows.map(r=>r.documentNo)).size}</span></div>
     </section>
   {:else if tab === 'creditNotes'}
     <section class="panel">
       <div class="panel-title"><div><h2>Sales credit notes</h2><p>Customer sales returns reduce taxable outward supplies and output GST.</p></div><button class="secondary" onclick={()=>exportRows('credit')}>Export CSV</button></div>
+      <RecordPager page={currentGSTPage(filteredCredits.length)} pageSize={gstPageSize} total={filteredCredits.length} onPage={(next)=>gstPage=next} label="credit lines"/><p class="register-scroll-hint">Swipe table to see tax columns. Export includes every matching line.</p>
       <div class="table-wrap"><table><thead><tr><th>Date</th><th>Credit note</th><th>Customer</th><th>GSTIN</th><th>Original channel</th><th>HSN</th><th>Rate</th><th class="num">Taxable reduction</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">IGST</th><th class="num">Total</th></tr></thead><tbody>
-        {#each filteredCredits as r (r.id)}<tr><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b></td><td>{r.party}</td><td>{r.gstin||'B2C'}</td><td>{r.channel}</td><td>{r.hsn||'Missing'}</td><td>{r.rate}%</td><td class="num">{money(r.taxable)}</td><td class="num">{money(r.cgst)}</td><td class="num">{money(r.sgst)}</td><td class="num">{money(r.igst)}</td><td class="num">{money(r.total)}</td></tr>{:else}<tr><td colspan="12" class="empty-cell">No sales credit notes for this period.</td></tr>{/each}
+        {#each pageGST(filteredCredits) as r (r.id)}<tr><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b></td><td>{r.party}</td><td>{r.gstin||'B2C'}</td><td>{r.channel}</td><td>{r.hsn||'Missing'}</td><td>{r.rate}%</td><td class="num">{money(r.taxable)}</td><td class="num">{money(r.cgst)}</td><td class="num">{money(r.sgst)}</td><td class="num">{money(r.igst)}</td><td class="num">{money(r.total)}</td></tr>{:else}<tr><td colspan="12" class="empty-cell">No sales credit notes for this period.</td></tr>{/each}
       </tbody></table></div>
+      <RecordPager page={currentGSTPage(filteredCredits.length)} pageSize={gstPageSize} total={filteredCredits.length} onPage={(next)=>gstPage=next} label="credit lines"/>
       <div class="table-total"><span>Taxable reductions {money(creditTaxable)} · GST reversals {money(creditTax)}</span><b>Credit note value {money(filteredCredits.reduce((s,r)=>s+r.total,0))}</b></div>
     </section>
   {:else if tab === 'inward'}
     <section class="panel">
       <div class="panel-title"><div><h2>Inward supplies & expense ITC register</h2><p>Supplier tax invoices, supplier returns and paid operating expenses.</p></div><button class="secondary" onclick={()=>exportRows('inward')}>Export purchase CSV</button><button class="secondary" onclick={()=>exportRows('expenses')}>Export expense CSV</button></div>
+      <RecordPager page={currentGSTPage(inwardDisplay.length)} pageSize={gstPageSize} total={inwardDisplay.length} onPage={(next)=>gstPage=next} label="inward lines"/><p class="register-scroll-hint">Swipe table to see tax columns. Export includes every matching line.</p>
       <div class="table-wrap"><table><thead><tr><th>Date</th><th>Document</th><th>Supplier / Vendor</th><th>GSTIN</th><th>HSN/SAC</th><th>Rate</th><th class="num">Taxable</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">IGST</th><th class="num">GST</th><th>ITC status</th></tr></thead><tbody>
-        {#each filteredPurchases as r (r.id)}<tr><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b><small>{r.documentType}</small></td><td>{r.party}</td><td>{r.gstin||'—'}</td><td>{r.hsn||'—'}</td><td>{r.rate}%</td><td class="num">{money(r.taxable)}</td><td class="num">{money(r.cgst)}</td><td class="num">{money(r.sgst)}</td><td class="num">{money(r.igst)}</td><td class="num">{money(r.tax)}</td><td><span class="status review">Pending review</span></td></tr>{/each}
-        {#each filteredPurchaseReturns as r (r.id)}<tr class="negative-row"><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b><small>{r.documentType}</small></td><td>{r.party}</td><td>{r.gstin||'—'}</td><td>{r.hsn||'—'}</td><td>{r.rate}%</td><td class="num">-{money(r.taxable)}</td><td class="num">-{money(r.cgst)}</td><td class="num">-{money(r.sgst)}</td><td class="num">-{money(r.igst)}</td><td class="num">-{money(r.tax)}</td><td><span class="status review">Reverse / match credit note</span></td></tr>{/each}
-        {#each filteredExpenses as r (r.id)}<tr><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b><small>{r.product}</small></td><td>{r.party}</td><td>{r.gstin||'—'}</td><td>—</td><td>{r.rate}%</td><td class="num">{money(r.taxable)}</td><td class="num">{money(r.cgst)}</td><td class="num">{money(r.sgst)}</td><td class="num">{money(r.igst)}</td><td class="num">{money(r.tax)}</td><td><span class:eligible={r.itcEligible} class="status">{r.itcEligible?'Marked ITC':'Not marked ITC'}</span></td></tr>{/each}
+        {#each pageGST(inwardDisplay) as entry (`${entry.kind}:${entry.row.id}`)}{@const r=entry.row}{#if entry.kind==='purchase'}<tr><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b><small>{r.documentType}</small></td><td>{r.party}</td><td>{r.gstin||'—'}</td><td>{r.hsn||'—'}</td><td>{r.rate}%</td><td class="num">{money(r.taxable)}</td><td class="num">{money(r.cgst)}</td><td class="num">{money(r.sgst)}</td><td class="num">{money(r.igst)}</td><td class="num">{money(r.tax)}</td><td><span class="status review">Pending review</span></td></tr>{:else if entry.kind==='return'}<tr class="negative-row"><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b><small>{r.documentType}</small></td><td>{r.party}</td><td>{r.gstin||'—'}</td><td>{r.hsn||'—'}</td><td>{r.rate}%</td><td class="num">-{money(r.taxable)}</td><td class="num">-{money(r.cgst)}</td><td class="num">-{money(r.sgst)}</td><td class="num">-{money(r.igst)}</td><td class="num">-{money(r.tax)}</td><td><span class="status review">Reverse / match credit note</span></td></tr>{:else}<tr><td>{fmtDate(r.date)}</td><td><b>{r.documentNo}</b><small>{r.product}</small></td><td>{r.party}</td><td>{r.gstin||'—'}</td><td>—</td><td>{r.rate}%</td><td class="num">{money(r.taxable)}</td><td class="num">{money(r.cgst)}</td><td class="num">{money(r.sgst)}</td><td class="num">{money(r.igst)}</td><td class="num">{money(r.tax)}</td><td><span class:eligible={r.itcEligible} class="status">{r.itcEligible?'Marked ITC':'Not marked ITC'}</span></td></tr>{/if}{/each}
         {#if !filteredPurchases.length && !filteredPurchaseReturns.length && !filteredExpenses.length}<tr><td colspan="12" class="empty-cell">No inward tax records for this period.</td></tr>{/if}
       </tbody></table></div>
+      <RecordPager page={currentGSTPage(inwardDisplay.length)} pageSize={gstPageSize} total={inwardDisplay.length} onPage={(next)=>gstPage=next} label="inward lines"/>
       <p class="hint">“Pending review” is intentional: supplier invoice ITC must be checked against the original tax invoice, GSTIN validity, receipt of goods/services, blocked-credit rules and GSTR-2B. The module does not claim these amounts are eligible.</p>
     </section>
   {:else if tab === 'hsn'}

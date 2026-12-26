@@ -60,7 +60,7 @@
 
 /* V6.6.6 — compact dispatch cards on phones; retain full desktop register */
 .fulfilment-module .dispatch-mobile-cards{display:none}
-@media(max-width:760px){
+@media(max-width:950px){
   .fulfilment-module .page-heading{margin-bottom:12px;gap:8px}
   .fulfilment-module .page-heading h1{font-size:20px;margin-bottom:3px}
   .fulfilment-module .page-heading .muted{font-size:11px;line-height:1.35}
@@ -103,3 +103,8 @@
 .fulfilment-module .label-booking-instructions .label-payment{border-left:1px solid #111;padding-left:12px}
 .fulfilment-module .label-booking-instructions .label-payment strong{font-size:20px}
 .fulfilment-module .print-label .label-brand strong{font-size:16px}
+
+/* Scoped readable dispatch register; unchanged shipment drawer and label printing. */
+@media screen{.fulfilment-module .page-heading{margin-bottom:12px;gap:9px;align-items:center}.fulfilment-module .page-heading h1{font:800 27px Manrope,sans-serif;letter-spacing:-.04em;margin:0}.fulfilment-module .page-heading .refresh{min-height:42px;white-space:nowrap;width:auto}.fulfilment-module .metrics{gap:8px;margin-bottom:12px}.fulfilment-module .metrics>div{border-radius:13px;padding:10px;min-width:0}.fulfilment-module .metrics strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.fulfilment-module .panel{border-radius:14px;min-width:0}.fulfilment-module .toolbar{gap:8px;min-width:0}.fulfilment-module .toolbar input,.fulfilment-module .toolbar select{border-radius:10px;min-height:44px;font-size:14px;min-width:0}.fulfilment-module .dispatch-mobile-card{border-radius:12px}.fulfilment-module .dispatch-mobile-card .action{min-height:42px;font-size:12px}}
+@media screen and (max-width:950px){.fulfilment-module .page-heading h1{font-size:23px}.fulfilment-module .page-heading{flex-direction:row;flex-wrap:wrap}.fulfilment-module .metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media screen and (max-width:650px){.fulfilment-module .page-heading h1{font-size:21px}.fulfilment-module .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.fulfilment-module .metrics>div{padding:9px}.fulfilment-module .toolbar input,.fulfilment-module .toolbar select{font-size:16px}.fulfilment-module .dispatch-mobile-card{padding:10px;gap:7px}.fulfilment-module .page-heading .refresh{width:auto}}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RecordPager from '../shared/RecordPager.svelte';
   import PreviousPurchaseImport from './PreviousPurchaseImport.svelte';
   import PreviousPurchaseHistory from './PreviousPurchaseHistory.svelte';
   import { canAccessModule } from '../../permissions/rbac';
@@ -31,6 +32,10 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let selectedId = $state('');
   let activeSegment = $state<CustomerSegment>('store');
   let searchText = $state('');
+  let customerPage=$state(1),purchasePage=$state(1),mobileDetail=$state(false);
+  const customerPageSize=12,purchasePageSize=15;
+  let purchaseLoadGeneration=0;
+  let purchaseHistoryLoading=$state(false);
   let form = $state<CustomerForm>(emptyForm());
   let editingId = $state('');
   let showForm = $state(false);
@@ -66,6 +71,10 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   }
   const segmentCounts = $derived({ store: customers.filter(c => segmentOf(c) === 'store').length, online: customers.filter(c => segmentOf(c) === 'online').length, b2b: customers.filter(c => segmentOf(c) === 'b2b').length, exhibition: customers.filter(c => segmentOf(c) === 'exhibition').length });
   const filtered = $derived(customers.filter(c => segmentOf(c) === activeSegment && `${c.name} ${c.mobile} ${c.gstin} ${c.city}`.toLowerCase().includes(searchText.trim().toLowerCase())));
+  const currentCustomerPage=$derived(Math.min(customerPage,Math.max(1,Math.ceil(filtered.length/customerPageSize))));
+  const visibleCustomers=$derived(filtered.slice((currentCustomerPage-1)*customerPageSize,currentCustomerPage*customerPageSize));
+  const currentPurchasePage=$derived(Math.min(purchasePage,Math.max(1,Math.ceil(purchases.length/purchasePageSize))));
+  const visiblePurchases=$derived(purchases.slice((currentPurchasePage-1)*purchasePageSize,currentPurchasePage*purchasePageSize));
   const completedPurchases = $derived(purchases.filter(p => p.status.toLowerCase() === 'completed'));
   const lifetimeValue = $derived(completedPurchases.reduce((sum,p) => sum + p.total, 0));
   const averageOrderValue = $derived(completedPurchases.length ? lifetimeValue / completedPurchases.length : 0);
@@ -77,6 +86,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let masterBefore=$state<CustomerForm|null>(null);
   let pendingMaster=$state<{uid:string;payload:MasterRequest}|null>(null);
   let masterRecoveryBlocked=$state(false);
+  const switchingBlocked=$derived(storePinBusy||updatingOnlineMobile||saving||!!pendingMaster||syncingSales);
   const masterKey=(uid:string)=>'wellwith-customer-master-v1:'+uid;
   function restoreMaster(uid:string){pendingMaster=null;masterRecoveryBlocked=false;masterBefore=null;showForm=false;editingId='';
     try{const raw=sessionStorage.getItem(masterKey(uid));if(!raw)return;const p=JSON.parse(raw) as {uid:string;payload:MasterRequest};const d=p?.payload;
@@ -110,7 +120,9 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   }
   async function loadPurchases(customer:Customer) {
     if (!db) return;
-    purchases = []; linkedLeads = [];
+    const generation=++purchaseLoadGeneration,uid=auth?.currentUser?.uid;
+    const current=()=>generation===purchaseLoadGeneration&&selectedId===customer.id&&auth?.currentUser?.uid===uid;
+    purchases=[];linkedLeads=[];purchasePage=1;purchaseHistoryLoading=true;
     try {
       const [byId, byMobile] = await Promise.all([
         getDocs(query(collection(db,'sales'), where('customerId','==',customer.id))),
@@ -120,16 +132,19 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       for (const snap of [byId,byMobile]) for (const d of snap.docs) {
         const v=d.data(); combined.set(d.id,{id:d.id,invoiceNo:String(v.invoiceNo??d.id),saleDate:String(v.saleDate??''),total:Number(v.total??0),status:String(v.status??'unknown'),channel:String(v.channel??''),paymentMode:String(v.paymentMode??'')});
       }
+      if(!current())return;
       purchases = [...combined.values()].sort((a,b)=>b.saleDate.localeCompare(a.saleDate));
-    } catch { purchases = []; }
+    } catch { if(current())purchases=[]; }
     // Lead history is optional by role. Cashier/customer-only roles do not
     // query the leads collection, so Customer CRM remains usable under RBAC.
-    if (crmAccess) {
+    if (current()&&crmAccess) {
       try {
         const leadSnap = await getDocs(query(collection(db,'leads'), where('customerId','==',customer.id), limit(20)));
+        if(!current())return;
         linkedLeads = leadSnap.docs.filter(d=>!String(d.data().leadNo??'').startsWith('PS-')).map(d=>({id:d.id,leadNo:String(d.data().leadNo??d.id.slice(0,8)),source:String(d.data().source??'Other'),stage:String(d.data().stage??'new'),followUpDate:String(d.data().followUpDate??''),assignedTo:String(d.data().assignedTo??''),createdAt:String(d.data().createdAt?.toDate?.()?.toLocaleDateString('en-IN')??''),estimatedValue:Number(d.data().estimatedValue??0)})).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
-      } catch { linkedLeads = []; }
+      } catch { if(current())linkedLeads=[]; }
     }
+    if(current())purchaseHistoryLoading=false;
   }
   async function load() {
     loading=true; error='';
@@ -334,10 +349,12 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 
   async function manageStorePin(action: 'issuePin' | 'resetPin' | 'disable') {
     if (!selected || !functions || !canManageStoreAccess || storePinBusy || pendingMaster || masterRecoveryBlocked) return;
+    const customerId=selected.id,uid=auth?.currentUser?.uid;
     storePinBusy = true; storePinMessage = ''; issuedTemporaryPin = ''; error = '';
     try {
       const call = httpsCallable(functions, 'manageCustomerStoreAccess');
-      const result = await call({ action, customerId: selected.id });
+      const result = await call({ action, customerId });
+      if(auth?.currentUser?.uid!==uid||selectedId!==customerId)return;
       const data = result.data as { action: string; temporaryPin?: string };
       if (data.temporaryPin) {
         issuedTemporaryPin = data.temporaryPin;
@@ -346,7 +363,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
         storePinMessage = 'Customer store access disabled.';
       }
     } catch (e) {
-      storePinMessage = e instanceof Error ? e.message : 'Unable to update customer store access.';
+      if(auth?.currentUser?.uid===uid&&selectedId===customerId)storePinMessage = e instanceof Error ? e.message : 'Unable to update customer store access.';
     } finally { storePinBusy = false; }
   }
 
@@ -359,56 +376,60 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       onlineMobileMessage = 'This matches the CRM number. No change was made.';
       return;
     }
+    const customerId=selected.id,uid=auth?.currentUser?.uid;
     updatingOnlineMobile = true; onlineMobileMessage = ''; storePinMessage = ''; error = '';
     try {
       const call = httpsCallable(functions, 'updateCustomerStoreMobile');
-      const result = await call({ customerId: selected.id, mobile, updateInvoices: updateHistoricalInvoices });
+      const result = await call({ customerId, mobile, updateInvoices: updateHistoricalInvoices });
+      if(auth?.currentUser?.uid!==uid||selectedId!==customerId)return;
       const data = result.data as { updated?: boolean; updatedInvoices?: number; mobile?: string };
       onlineMobileMessage = 'Online Store login mobile updated to ' + (data.mobile ?? mobile) + '. ' +
         (updateHistoricalInvoices ? (data.updatedInvoices ?? 0) + ' linked invoice(s) corrected.' : 'Existing invoices were left unchanged.');
       showOnlineMobileEditor = false;
     } catch (e) {
-      onlineMobileMessage = e instanceof Error ? e.message : 'Unable to update the Online Store mobile number.';
+      if(auth?.currentUser?.uid===uid&&selectedId===customerId)onlineMobileMessage = e instanceof Error ? e.message : 'Unable to update the Online Store mobile number.';
     } finally { updatingOnlineMobile = false; }
   }
 
-  async function selectCustomer(id:string){selectedId=id;const c=customers.find(x=>x.id===id);if(c)await loadPurchases(c);else{purchases=[];linkedLeads=[];}}
+  function clearCustomerDetailMessages(){issuedTemporaryPin='';storePinMessage='';showOnlineMobileEditor=false;onlineStoreMobile='';onlineMobileMessage='';updateHistoricalInvoices=false;}
+  async function selectCustomer(id:string){if(switchingBlocked)return;clearCustomerDetailMessages();selectedId=id;mobileDetail=true;const c=customers.find(x=>x.id===id);if(c)await loadPurchases(c);else{purchaseLoadGeneration++;purchases=[];linkedLeads=[];purchaseHistoryLoading=false;}}
   async function selectSegment(segment: CustomerSegment) {
+    if(switchingBlocked)return;clearCustomerDetailMessages();mobileDetail=false;customerPage=1;purchasePage=1;
     activeSegment = segment; searchText = '';
     const first = customers.find(c => segmentOf(c) === segment);
     selectedId = first?.id ?? '';
-    if (first) await loadPurchases(first); else { purchases = []; linkedLeads=[]; }
+    if (first) await loadPurchases(first); else { purchaseLoadGeneration++;purchases=[];linkedLeads=[];purchaseHistoryLoading=false; }
   }
-  if(auth) observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreMaster(uid);else{pendingMaster=null;masterRecoveryBlocked=false;masterBefore=null;showForm=false;editingId='';}void load();}); else {loading=false;error='Firebase Authentication is not configured.';}
+  if(auth) observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;purchaseLoadGeneration++;purchaseHistoryLoading=false;clearCustomerDetailMessages();if(uid)restoreMaster(uid);else{pendingMaster=null;masterRecoveryBlocked=false;masterBefore=null;showForm=false;editingId='';}void load();}); else {loading=false;error='Firebase Authentication is not configured.';}
 </script>
 
 <svelte:head><title>Customer Master · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by its assigned CRM channel. Original acquisition channel and latest purchase channel are tracked separately.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={syncingSales || loading || !authorized || !!pendingMaster || masterRecoveryBlocked}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm} disabled={!!pendingMaster||masterRecoveryBlocked||saving||syncingSales}>＋ Add customer</button></div></div>
+<div class="customer-workspace"><header class="customer-header"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer CRM</h1><p class="muted">One customer record, organised by its assigned CRM channel. Original acquisition channel and latest purchase channel are tracked separately.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={switchingBlocked || loading || !authorized || masterRecoveryBlocked}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm} disabled={!authorized||loading||switchingBlocked||masterRecoveryBlocked}>＋ Add customer</button></div></header>
 {#if pendingMaster}<div class="message error">Customer save awaiting confirmation. <button class="primary" onclick={submitMaster} disabled={saving||loading||!authorized}>Retry same customer save</button></div>{/if}
 {#if masterRecoveryBlocked}<div class="message error">Recovery storage unavailable. No customer changes can be sent from this tab.</div>{/if}
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading customer records…</div>{:else if !authorized}<div class="panel empty">Customer access is unavailable. Check your account and Firestore permissions.</div>{:else}
 <div class="stats"><div class="stat"><span>Total customers</span><strong>{customers.length}</strong></div><div class="stat"><span>Store</span><strong>{segmentCounts.store}</strong></div><div class="stat"><span>Online</span><strong>{segmentCounts.online}</strong></div><div class="stat"><span>B2B</span><strong>{segmentCounts.b2b}</strong></div></div>
 {#if authorized&&canImportPrevious}<PreviousPurchaseImport refresh={load}/>{/if}
-<div class="segment-tabs" role="tablist" aria-label="Customer acquisition channels">
- <button class:active={activeSegment==='store'} onclick={()=>void selectSegment('store')}>Store Customers <span>{segmentCounts.store}</span></button>
- <button class:active={activeSegment==='online'} onclick={()=>void selectSegment('online')}>Online Customers <span>{segmentCounts.online}</span></button>
- <button class:active={activeSegment==='b2b'} onclick={()=>void selectSegment('b2b')}>B2B Customers <span>{segmentCounts.b2b}</span></button>
- <button class:active={activeSegment==='exhibition'} onclick={()=>void selectSegment('exhibition')}>Exhibition Customers <span>{segmentCounts.exhibition}</span></button>
-</div>
-<div class="master-layout">
- <section class="panel list-panel"><div class="list-head"><h2>{activeSegment==='store'?'Store Customers':activeSegment==='online'?'Online Customers':activeSegment==='b2b'?'B2B Customers':'Exhibition Customers'}</h2><input bind:value={searchText} placeholder="Search name, mobile, GSTIN…"/></div>
+<nav class="segment-tabs" aria-label="Customer acquisition channels">
+ <button class:active={activeSegment==='store'} aria-pressed={activeSegment==='store'} disabled={switchingBlocked} onclick={()=>void selectSegment('store')}>Store Customers <span>{segmentCounts.store}</span></button>
+ <button class:active={activeSegment==='online'} aria-pressed={activeSegment==='online'} disabled={switchingBlocked} onclick={()=>void selectSegment('online')}>Online Customers <span>{segmentCounts.online}</span></button>
+ <button class:active={activeSegment==='b2b'} aria-pressed={activeSegment==='b2b'} disabled={switchingBlocked} onclick={()=>void selectSegment('b2b')}>B2B Customers <span>{segmentCounts.b2b}</span></button>
+ <button class:active={activeSegment==='exhibition'} aria-pressed={activeSegment==='exhibition'} disabled={switchingBlocked} onclick={()=>void selectSegment('exhibition')}>Exhibition Customers <span>{segmentCounts.exhibition}</span></button>
+</nav>
+<div class="master-layout" class:detail-active={mobileDetail&&!!selected}>
+ <section class="panel list-panel"><div class="list-head"><h2>{activeSegment==='store'?'Store Customers':activeSegment==='online'?'Online Customers':activeSegment==='b2b'?'B2B Customers':'Exhibition Customers'}</h2><input aria-label="Search Customer CRM" bind:value={searchText} oninput={()=>customerPage=1} placeholder="Search name, mobile, GSTIN…"/></div>
   {#if filtered.length===0}<div class="empty">{customers.length?'No customers in this section match your search.':'No customers in this section yet.'}</div>{:else}
-   <div class="customer-list">{#each filtered as c (c.id)}<button class="customer-row" class:selected={selectedId===c.id} onclick={()=>selectCustomer(c.id)}><span class="initial">{c.name.slice(0,1).toUpperCase()}</span><span class="customer-copy"><strong>{c.name}</strong><small>{c.mobile} · {segmentOf(c).toUpperCase()}</small></span><span class="row-arrow">›</span></button>{/each}</div>
+   <RecordPager page={currentCustomerPage} pageSize={customerPageSize} total={filtered.length} onPage={(next)=>customerPage=next} label="customers"/><div class="customer-list">{#each visibleCustomers as c (c.id)}<button class="customer-row" class:selected={selectedId===c.id} onclick={()=>selectCustomer(c.id)} disabled={switchingBlocked}><span class="initial">{c.name.slice(0,1).toUpperCase()}</span><span class="customer-copy"><strong>{c.name}</strong><small>{c.mobile} · {segmentOf(c).toUpperCase()}</small></span><span class="row-arrow">›</span></button>{/each}</div><RecordPager page={currentCustomerPage} pageSize={customerPageSize} total={filtered.length} onPage={(next)=>customerPage=next} label="customers"/>
   {/if}
  </section>
- <section class="panel detail-panel" class:empty-profile={!selected}>
+ <section class="panel detail-panel" class:empty-profile={!selected}><button type="button" class="customer-back" onclick={()=>mobileDetail=false} disabled={switchingBlocked}>‹ Back to customers</button>
   {#if selected}
-   <div class="detail-head"><div><p class="eyebrow">CUSTOMER PROFILE</p><h2>{selected.name}</h2><p class="muted">{selected.mobile} · {segmentOf(selected).toUpperCase()}</p></div><button class="secondary" onclick={()=>editCustomer(selected)}>Edit</button></div>
-   <div class="stats inner-stats customer-360-stats"><div class="stat"><span>Completed orders</span><strong>{completedPurchases.length}</strong></div><div class="stat"><span>Lifetime sales</span><strong>{fmt(lifetimeValue)}</strong></div><div class="stat"><span>Average order value</span><strong>{fmt(averageOrderValue)}</strong></div><div class="stat"><span>Last purchase</span><strong>{lastPurchaseDate}</strong></div></div>
+   <div class="detail-head"><div><p class="eyebrow">CUSTOMER PROFILE</p><h2>{selected.name}</h2><p class="muted">{selected.mobile} · {segmentOf(selected).toUpperCase()}</p></div><button class="secondary" onclick={()=>editCustomer(selected)} disabled={switchingBlocked||masterRecoveryBlocked}>Edit</button></div>
+   <div class="stats inner-stats customer-360-stats"><div class="stat"><span>Completed orders</span><strong>{purchaseHistoryLoading?'…':completedPurchases.length}</strong></div><div class="stat"><span>Lifetime WELLWITH sales</span><strong>{purchaseHistoryLoading?'…':fmt(lifetimeValue)}</strong></div><div class="stat"><span>Average order value</span><strong>{purchaseHistoryLoading?'…':fmt(averageOrderValue)}</strong></div><div class="stat"><span>Last purchase</span><strong>{purchaseHistoryLoading?'…':lastPurchaseDate}</strong></div></div>
    <div class="profile-grid"><div><span>Email</span><b>{selected.email||'—'}</b></div><div><span>GSTIN</span><b>{selected.gstin||'—'}</b></div><div><span>Customer type</span><b>{selected.type.toUpperCase()}</b></div><div><span>Original acquisition channel</span><b>{originalAcquisitionOf(selected).toUpperCase()}</b></div><div><span>Latest transaction channel</span><b>{selected.lastPurchaseChannel ? selected.lastPurchaseChannel.toUpperCase() : 'NO PURCHASE YET'}</b></div><div><span>State</span><b>{selected.state||'—'} {selected.stateCode?`(${selected.stateCode})`:''}</b></div><div class="wide"><span>Billing address</span><b>{[selected.billingAddress,selected.city,selected.state,selected.pincode].filter(Boolean).join(', ')||'—'}</b></div><div class="wide"><span>Delivery address</span><b>{selected.shippingAddress||'Same as billing / not provided'}</b></div><div class="wide"><span>Notes</span><b>{selected.notes||'—'}</b></div></div>
    {#if crmAccess}<div class="history-head"><h3>CRM & Leads history</h3><span>{linkedLeads.length} linked lead{linkedLeads.length===1?'':'s'}</span></div>
-   {#if linkedLeads.length===0}<div class="empty compact">No linked CRM leads. New enquiries matched by mobile or converted from CRM will appear here.</div>{:else}<div class="table-wrap"><table><thead><tr><th>Lead</th><th>Source</th><th>Stage</th><th>Assigned to</th><th>Follow-up</th></tr></thead><tbody>{#each linkedLeads as lead (lead.id)}<tr><td>{lead.leadNo}</td><td>{lead.source}</td><td>{lead.stage.replaceAll('_',' ')}</td><td>{lead.assignedTo||'—'}</td><td>{lead.followUpDate||'—'}</td></tr>{/each}</tbody></table></div>{/if}{/if}
+   {#if purchaseHistoryLoading}<div class="empty compact">Loading linked records…</div>{:else if linkedLeads.length===0}<div class="empty compact">No linked CRM leads. New enquiries matched by mobile or converted from CRM will appear here.</div>{:else}<div class="table-wrap"><table><thead><tr><th>Lead</th><th>Source</th><th>Stage</th><th>Assigned to</th><th>Follow-up</th></tr></thead><tbody>{#each linkedLeads as lead (lead.id)}<tr><td>{lead.leadNo}</td><td>{lead.source}</td><td>{lead.stage.replaceAll('_',' ')}</td><td>{lead.assignedTo||'—'}</td><td>{lead.followUpDate||'—'}</td></tr>{/each}</tbody></table></div>{/if}{/if}
 
    {#if canManageStoreAccess}
    <div class="history-head"><h3>Customer reorder store access</h3><span>Mobile number + 4-digit PIN</span></div>
@@ -438,11 +459,12 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 
    {#key selected.id}<PreviousPurchaseHistory customerId={selected.id}/>{/key}
    <div class="history-head"><h3>Purchase history</h3><span>{purchases.length} records</span></div>
-   {#if purchases.length===0}<div class="empty compact">No linked sales found. New POS sales selected against this customer will appear here.</div>{:else}<div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Channel</th><th>Payment</th><th>Status</th><th class="right">Total</th></tr></thead><tbody>{#each purchases as p (p.id)}<tr><td>{p.invoiceNo}</td><td>{p.saleDate||'—'}</td><td>{p.channel.toUpperCase()}</td><td>{p.paymentMode}</td><td>{p.status}</td><td class="right">{fmt(p.total)}</td></tr>{/each}</tbody></table></div>{/if}
+   {#if purchaseHistoryLoading}<div class="empty compact">Loading purchase history…</div>{:else if purchases.length===0}<div class="empty compact">No linked sales found. New POS sales selected against this customer will appear here.</div>{:else}<RecordPager page={currentPurchasePage} pageSize={purchasePageSize} total={purchases.length} onPage={(next)=>purchasePage=next} label="sales records"/><div class="table-wrap purchase-history-table"><table><thead><tr><th>Invoice</th><th>Date</th><th>Channel</th><th>Payment</th><th>Status</th><th class="right">Total</th></tr></thead><tbody>{#each visiblePurchases as p (p.id)}<tr><td data-label="Invoice">{p.invoiceNo}</td><td data-label="Date">{p.saleDate||'—'}</td><td data-label="Channel">{p.channel.toUpperCase()}</td><td data-label="Payment">{p.paymentMode}</td><td data-label="Status">{p.status}</td><td class="right" data-label="Total">{fmt(p.total)}</td></tr>{/each}</tbody></table></div><RecordPager page={currentPurchasePage} pageSize={purchasePageSize} total={purchases.length} onPage={(next)=>purchasePage=next} label="sales records"/>{/if}
   {:else}<div class="empty">Select a customer to view their profile and purchase history.</div>{/if}
  </section>
 </div>
 {/if}
+</div>
 {#if showForm}
  <div class="modal-backdrop" role="presentation">
   <dialog class="form-modal" open aria-label="Customer details">
@@ -627,4 +649,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 }
 
   .online-mobile-tools{padding-top:10px}.online-mobile-editor{display:grid;gap:9px;margin-top:10px;padding:12px;border:1px solid #e3eae3;border-radius:9px;background:#fbfcfa}.online-mobile-editor label{display:grid;gap:6px;font-size:11px;color:#526056}.online-mobile-editor input:not([type=checkbox]){width:100%;box-sizing:border-box;border:1px solid #dfe6df;border-radius:7px;padding:10px;font:inherit;font-size:12px}.online-mobile-editor .invoice-correction{display:flex;align-items:flex-start;gap:8px;line-height:1.4}.online-mobile-editor .invoice-correction input{margin-top:2px}.store-access{padding:12px 0 16px;border-bottom:1px solid #edf0ec}.store-access-actions{display:flex;gap:8px;flex-wrap:wrap;margin:9px 0}.temporary-pin{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;background:#f4f0df;border:1px solid #e5d9a8;border-radius:8px}.temporary-pin span{font-size:11px;color:#64572d}.temporary-pin strong{font-size:24px;letter-spacing:5px;color:#26382d}.store-access .message{margin-top:8px}
+.customer-workspace{min-width:0}.customer-header{display:flex;align-items:flex-start;justify-content:space-between;gap:9px;margin-bottom:12px}.customer-header h1{font:800 27px Manrope,sans-serif;letter-spacing:-.04em;margin:0;color:#26392e}.customer-header .muted{margin-top:4px;max-width:440px;color:#617268;font-size:11px;line-height:1.4}.customer-header .heading-actions{display:flex;flex-wrap:wrap;gap:7px;justify-content:flex-end}.customer-header .heading-actions button{min-height:42px;font-size:12px;white-space:nowrap}.stats{gap:8px;margin-bottom:12px}.stat{min-width:0;border-radius:13px;padding:10px}.stat strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.segment-tabs{gap:6px;margin-bottom:12px}.segment-tabs button{border-radius:10px;min-height:44px;font-size:12px;padding:9px;white-space:normal;min-width:0}.segment-tabs button:disabled,.customer-row:disabled,.customer-back:disabled{opacity:.5;cursor:not-allowed}.segment-tabs span{font-size:11px;white-space:nowrap}.master-layout{gap:12px;min-width:0}.panel{border-radius:14px;padding:12px;min-width:0}.list-head{flex-direction:column;align-items:stretch;gap:7px}.list-head input{width:100%;min-height:44px;border-radius:10px;font-size:14px}.customer-list{display:grid;gap:6px;max-height:none;overflow:visible;margin-top:0}.customer-row{border:1px solid #e0e9e0;border-radius:11px;padding:9px 8px;min-height:48px}.customer-copy strong{font-size:13px;white-space:normal;line-height:1.3;overflow-wrap:anywhere}.customer-copy small{font-size:11px;color:#617268}.customer-row.selected{border-color:#a9c2ae}.customer-back{display:none}.detail-head{flex-direction:row;align-items:flex-start;gap:8px}.detail-head>div{min-width:0}.detail-head h2{font-size:19px;overflow-wrap:anywhere}.detail-head .secondary{height:auto;min-height:42px;font-size:12px}.inner-stats{gap:8px;margin:11px 0}.inner-stats .stat{padding:9px}.inner-stats .stat strong,.customer-360-stats .stat strong{font-size:14px}.profile-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px 0}.profile-grid .wide{grid-column:1/-1}.profile-grid span{font-size:11px;color:#617268}.profile-grid b{font-size:12px}.history-head h3{font-size:14px}.history-head span{font-size:11px}.table-wrap th,.table-wrap td{font-size:11px}.store-access-actions button,.online-mobile-tools button{min-height:42px;font-size:12px;height:auto}.online-mobile-editor .invoice-correction input{width:18px;min-height:18px;height:18px;padding:0;flex:0 0 18px}.customer-workspace .empty{font-size:12px;color:#617268}.form-grid input,.form-grid select{min-height:44px}
+@media(max-width:950px){.customer-header h1{font-size:23px}.master-layout{grid-template-columns:minmax(0,1fr)}.master-layout.detail-active .list-panel,.master-layout:not(.detail-active) .detail-panel{display:none}.customer-back{display:inline-flex;align-items:center;border:1px solid #dce7df;background:#edf5ee;color:#315d45;border-radius:9px;padding:8px 11px;font-size:12px;font-weight:700;min-height:42px;margin-bottom:12px}.segment-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){.customer-header{flex-wrap:wrap;gap:7px}.customer-header h1{font-size:21px}.customer-header .heading-actions{justify-content:flex-start}.customer-header .heading-actions button{font-size:11px;padding:8px 10px}.stats{gap:6px}.stat{padding:8px}.stat strong{font-size:17px}.segment-tabs button{font-size:11px;padding:8px;min-height:42px;height:auto}.panel{padding:10px;margin-bottom:0}.list-head input,.form-grid input,.form-grid select,.online-mobile-editor input:not([type=checkbox]){font-size:16px}.customer-row{padding:7px;min-height:48px}.initial{width:32px;height:32px;flex-basis:32px}.detail-head h2{font-size:18px}.profile-grid{gap:8px}.history-head h3{font-size:13px}.purchase-history-table{overflow:visible}.purchase-history-table table{display:block;width:100%;min-width:0;max-width:100%;white-space:normal}.purchase-history-table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}.purchase-history-table tbody{display:grid;gap:7px;width:100%}.purchase-history-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;border:1px solid #dfe7df;border-radius:10px;padding:8px;gap:4px;background:#fff}.purchase-history-table td{display:grid;gap:3px;min-width:0;padding:4px;text-align:left;border:0;overflow-wrap:anywhere}.purchase-history-table td[data-label]::before{content:attr(data-label);font-size:10px;color:#617268}}
 </style>

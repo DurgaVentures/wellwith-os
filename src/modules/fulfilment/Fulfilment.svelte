@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RecordPager from '../shared/RecordPager.svelte';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
@@ -32,6 +33,7 @@
   let sales = $state<Sale[]>([]);
   let records = $state<Record<string, DispatchRecord>>({});
   let loading = $state(true); let saving = $state(false); let authorized = $state(false);
+  let page=$state(1);const pageSize=12;
   let error = $state(''); let notice = $state(''); let search = $state(''); let filter = $state('all');
   let selected = $state<Sale | null>(null); let draft = $state<DispatchRecord | null>(null);
   let cameraOpen = $state(false); let cameraError = $state(''); let videoElement = $state<HTMLVideoElement>(); let cameraStream: MediaStream | null = null; let scanActive = false;
@@ -115,6 +117,8 @@
     const matches = !term || [s.invoiceNo, s.customerName, s.customerMobile, s.customerAddress, s.shippingPostOffice, r?.trackingNumber ?? ''].join(' ').toLowerCase().includes(term);
     return matches && (filter === 'all' || (filter === 'rto' ? (r?.status ?? 'pending') === 'returned' : (r?.status ?? 'pending') === filter));
   }));
+  const currentPage=$derived(Math.min(page,Math.max(1,Math.ceil(filtered.length/pageSize))));
+  const visibleOrders=$derived(filtered.slice((currentPage-1)*pageSize,currentPage*pageSize));
   const rtoCount = $derived(queued.filter(s => displayStatus(s) === 'returned').length);
   const dispatchedCount = $derived(queued.filter(s => ['dispatched','in_transit','delivered'].includes(displayStatus(s))).length);
   const pendingCount = $derived(queued.filter(s => ['pending','packed'].includes(displayStatus(s))).length);
@@ -414,17 +418,17 @@
     <div><span>RTO shipments</span><strong>{rtoCount}</strong></div>
   </div>
   <section class="panel">
-    <div class="toolbar"><input aria-label="Search orders" bind:value={search} placeholder="Search invoice, customer, mobile or tracking number…"/><select aria-label="Dispatch status" bind:value={filter}><option value="all">All statuses</option><option value="rto">RTO only</option>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></div>
+    <div class="toolbar"><input aria-label="Search orders" bind:value={search} oninput={()=>page=1} placeholder="Search invoice, customer, mobile or tracking number…"/><select aria-label="Dispatch status" bind:value={filter} onchange={()=>page=1}><option value="all">All statuses</option><option value="rto">RTO only</option>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></div>
     {#if loading}<div class="empty">Loading online orders…</div>
     {:else if filtered.length===0}<div class="empty"><strong>No online orders found</strong><span>Completed POS orders with the Online sales channel will appear here.</span></div>
     {:else}
-      <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Mobile</th>{#if !isTelecaller}<th>PIN / Post office</th><th>Order value</th><th>Payment</th>{/if}<th>Dispatch status</th><th>RTO status</th><th>Courier / Tracking</th>{#if isTelecaller}<th>Customer update</th>{:else}<th></th>{/if}</tr></thead><tbody>
-        {#each filtered as s (s.id)}
+      <RecordPager page={currentPage} {pageSize} total={filtered.length} onPage={(next)=>page=next} label="dispatch orders"/><div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Mobile</th>{#if !isTelecaller}<th>PIN / Post office</th><th>Order value</th><th>Payment</th>{/if}<th>Dispatch status</th><th>RTO status</th><th>Courier / Tracking</th>{#if isTelecaller}<th>Customer update</th>{:else}<th></th>{/if}</tr></thead><tbody>
+        {#each visibleOrders as s (s.id)}
           <tr><td><strong>{s.invoiceNo}</strong></td><td>{dateLabel(s)}</td><td>{s.customerName||'—'}</td><td>{s.customerMobile||'—'}</td>{#if !isTelecaller}<td>{records[s.id]?.pincode||s.shippingPincode||'—'} · {records[s.id]?.postOffice||s.shippingPostOffice||'—'}</td><td>{money(s.total)}</td><td>{s.paymentMode||'—'}</td>{/if}<td><span class="status" class:done={displayStatus(s)==='delivered'}>{statuses.find(x=>x.value===displayStatus(s))?.label??displayStatus(s)}</span></td><td>{displayStatus(s)==='returned' ? (records[s.id]?.rtoStatus || 'Not started').replaceAll('_',' ') : '—'}</td><td>{records[s.id]?.courier||'—'}{#if records[s.id]?.trackingNumber}<br/><strong>{records[s.id].trackingNumber}</strong><br/><button class="tracking-copy" type="button" onclick={() => copyTrackingNumber(s)}>Copy tracking number</button>{#if trackingUrl(s)}<br/><a class="tracking-link" href={trackingUrl(s)} target="_blank" rel="noreferrer">Open courier tracking ↗</a>{/if}{/if}</td>{#if isTelecaller}<td>{#if whatsAppUrl(s)}<a class="action" href={whatsAppUrl(s)} target="_blank" rel="noreferrer" onclick={() => { void recordWhatsAppPrepared(s); }}>WhatsApp</a>{:else}—{/if}</td>{:else}<td><button class="action" onclick={()=>openOrder(s)}>{records[s.id]?'Manage':'Prepare'}</button></td>{/if}</tr>
         {/each}
       </tbody></table></div>
       <div class="dispatch-mobile-cards" aria-label="Online dispatch orders">
-        {#each filtered as s (s.id)}
+        {#each visibleOrders as s (s.id)}
           <article class="dispatch-mobile-card">
             <div class="dispatch-card-top">
               <div><strong>{s.invoiceNo}</strong><small>{dateLabel(s)}</small></div>
@@ -442,12 +446,12 @@
             {/if}
           </article>
         {/each}
-      </div>
+      </div><RecordPager page={currentPage} {pageSize} total={filtered.length} onPage={(next)=>page=next} label="dispatch orders"/>
     {/if}
     {#if isTelecaller}
       <div class="activity-list">
-        <h3>Recent customer updates & status changes</h3>
-        {#each filtered as sale (sale.id)}
+        <h3>Recent customer updates on this page</h3>
+        {#each visibleOrders as sale (sale.id)}
           {#if (eventHistory[sale.id] ?? []).length}
             <div class="activity-order"><strong>{sale.invoiceNo} · {sale.customerName}</strong>
               {#each (eventHistory[sale.id] ?? []).slice(0,4) as event (event.id)}

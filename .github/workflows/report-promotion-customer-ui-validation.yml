@@ -1,0 +1,47 @@
+name: Report, promotion and customer workspace browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/shared/RecordPager.svelte'
+      - 'src/modules/customers/CustomerMaster.svelte'
+      - 'src/modules/customers/PreviousPurchaseImport.svelte'
+      - 'src/modules/customers/PreviousPurchaseHistory.svelte'
+      - 'src/modules/sales/SalesAnalytics.svelte'
+      - 'src/modules/reports/GstReports.svelte'
+      - 'src/modules/reports/GstReports.css'
+      - 'src/modules/reports/ReportsAnalytics.svelte'
+      - 'src/modules/reports/ReportsAnalytics.css'
+      - 'src/modules/marketing/Marketing.svelte'
+      - 'src/modules/marketing/SalesRecommendations.svelte'
+      - 'tests/report-promotion-customer-workspaces.browser.mjs'
+      - '.github/workflows/report-promotion-customer-ui-validation.yml'
+permissions:
+  contents: read
+jobs:
+  workspace-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify actual isolated customer, reports and promotions workspaces
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          mkdir -p "$RUNNER_TEMP/wellwith-report-screens"
+          SCREENSHOT_DIR="$RUNNER_TEMP/wellwith-report-screens" node tests/report-promotion-customer-workspaces.browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-promotion-customer-synthetic-screens
+          path: ${{ runner.temp }}/wellwith-report-screens/
+          if-no-files-found: ignore
+          retention-days: 3
