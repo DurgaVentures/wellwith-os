@@ -3,7 +3,8 @@ import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 const roles=new Set(['super_admin','owner','manager','accounts','cashier']);
-const categories=new Set(['Travel & conveyance','Fuel','Office supplies','Repairs & maintenance','Courier & delivery','Food & staff welfare','Other']);
+import {counterExpenseCategories} from '../expenses/counterExpenseCategories.js';
+const categories=new Set<string>(counterExpenseCategories);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v)&&v!=='active-control';
 const paise=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&v>0&&v<=100000&&Math.round(v*100)>0&&Math.abs(v*100-Math.round(v*100))<0.00001?Math.round(v*100):null;
@@ -31,7 +32,7 @@ export const recordCashierPettyCash=onCall(
   const collision=await tx.get(expenses.where('expenseNo','==',expenseNo).limit(1));
   if(!collision.empty)throw new HttpsError('already-exists','Petty cash reference collision; no expense recorded.');
   const name=String(profile?.displayName??profile?.name??profile?.employeeName??'POS cashier');
-  tx.create(record,{expenseNo,expenseDate:date,category:d.category,description,vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:'',amountEntered:value,amountIncludesGst:true,taxableAmount:value,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:value,paymentMode:'Cash',paymentReference:'',attachmentUrl:'',attachments:[],reviewStatus:'awaiting_document',reviewNote:'',notes:'Petty cash withdrawal recorded against cashier shift.',status:'paid',recordedFrom:'cashier_shift',cashierShiftId:d.shiftId,createdAt:FieldValue.serverTimestamp(),createdBy:uid,createdByName:name});
+  tx.create(record,{expenseNo,expenseDate:date,businessUnit:'store',exhibitionId:'',exhibitionName:'',category:d.category,subcategory:'',allocationType:'direct',description,vendorName:'',vendorGstin:'',vendorStateCode:'',supplierInvoiceNo:'',amountEntered:value,amountIncludesGst:true,taxableAmount:value,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,totalAmount:value,paymentMode:'Cash',paymentReference:'',attachmentUrl:'',attachments:[],reviewStatus:'awaiting_document',reviewNote:'',notes:'Petty cash withdrawal recorded against cashier shift.',status:'paid',paymentStatus:'paid',paidAmount:value,outstandingAmount:0,paymentSource:'store_counter',recordedFrom:'cashier_shift',cashierShiftId:d.shiftId,createdAt:FieldValue.serverTimestamp(),createdBy:uid,createdByName:name});
   tx.create(receipt,{uid,digest,expenseNo,expenseId:id,createdAt:FieldValue.serverTimestamp()});
   return {recorded:true,id,expenseNo,replayed:false};
  });

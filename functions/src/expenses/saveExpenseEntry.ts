@@ -9,6 +9,7 @@ const obj=(v:any)=>v&&typeof v==='object'&&!Array.isArray(v);
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const validDate=(s:unknown)=>{if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;const d=new Date(s+'T00:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s;};
 function paise(v:unknown){if(typeof v!=='number'||!Number.isFinite(v)||v<0)return null;const n=Math.round(v*100);return Number.isSafeInteger(n)&&n<=1e12&&Math.abs(n-v*100)<1e-5?n:null;}
+const paymentModes=new Set(['UPI','Card','Bank transfer','Cheque','Cash','Unpaid']);
 const units=new Set(['store','online','exhibition','administration','general']);
 const strings:Record<string,number>={categoryId:150,subcategory:150,exhibitionId:150,description:180,supplierInvoiceNo:80,paymentReference:100};
 // Existing general expense recording only. Editing remains in the legacy UI pending parity review.
@@ -18,13 +19,15 @@ export const saveExpenseEntry=onCall({cors:callableCors,region:'asia-south1',ser
  const db=getFirestore(),actor=db.collection('users').doc(uid);
  if(!allowed((await actor.get()).data()))throw new HttpsError('permission-denied','Finance leadership access required.');
  const d=request.data,form=d?.form;
- if(!obj(d)||Object.keys(d).sort().join(',')!=='expected,expenseId,form,mode,requestId'||d.mode!=='create'||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!obj(form)||Object.keys(form).sort().join(',')!==[...Object.keys(strings),'date','unit','amount'].sort().join(',')||!validDate(form.date)||!units.has(form.unit))throw new HttpsError('invalid-argument','Invalid expense form.');
+ if(!obj(d)||Object.keys(d).sort().join(',')!=='expected,expenseId,form,mode,requestId'||d.mode!=='create'||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!obj(form)||![ [...Object.keys(strings),'date','unit','amount'].sort().join(','), [...Object.keys(strings),'date','unit','amount','paymentMode'].sort().join(',') ].includes(Object.keys(form).sort().join(','))||!validDate(form.date)||!units.has(form.unit))throw new HttpsError('invalid-argument','Invalid expense form.');
+ const paymentMode=form.paymentMode??'UPI';
+ if(typeof paymentMode!=='string'||!paymentModes.has(paymentMode))throw new HttpsError('invalid-argument','Select the actual expense payment method.');
  const amount=paise(form.amount);
  if(amount===null||amount<=0)throw new HttpsError('invalid-argument','Enter a positive amount to two decimal places.');
  const values=Object.fromEntries(Object.entries(strings).map(([k,n])=>{if(typeof form[k]!=='string'||form[k].trim().length>n)throw new HttpsError('invalid-argument','Invalid '+k+'.');return [k,form[k].trim()];}));
  if(!values.description||!idOk(values.categoryId)||(form.unit==='exhibition'&&values.exhibitionId!=='__pos_active_exhibition__'&&!idOk(values.exhibitionId))||(form.unit!=='exhibition'&&values.exhibitionId!==''))throw new HttpsError('invalid-argument','Select valid expense category and exhibition.');
  if(d.expenseId!==''||d.expected!==null)throw new HttpsError('invalid-argument','Invalid creation request.');
- const digest=hash({mode:d.mode,expenseId:d.expenseId,expected:null,form:{...values,date:form.date,unit:form.unit,amount}}),receipt=db.collection('expenseEntryRequests').doc(hash(uid+':'+d.requestId.toLowerCase())),expenses=db.collection('expenses'),ref=expenses.doc(),seq=db.collection('expenseSequences').doc(form.date.replace(/-/g,''));
+ const digest=hash({mode:d.mode,expenseId:d.expenseId,expected:null,form:{...values,date:form.date,unit:form.unit,amount,...(form.paymentMode!==undefined?{paymentMode}:{})}}),receipt=db.collection('expenseEntryRequests').doc(hash(uid+':'+d.requestId.toLowerCase())),expenses=db.collection('expenses'),ref=expenses.doc(),seq=db.collection('expenseSequences').doc(form.date.replace(/-/g,''));
  return db.runTransaction(async tx=>{
   const [profile,prior]=await Promise.all([tx.get(actor),tx.get(receipt)]);
   if(!allowed(profile.data()))throw new HttpsError('permission-denied','Finance leadership access required.');
@@ -53,7 +56,7 @@ export const saveExpenseEntry=onCall({cors:callableCors,region:'asia-south1',ser
    expenseNo=prefix+String(next).padStart(4,'0');
    if(!(await tx.get(expenses.where('expenseNo','>=',expenseNo).where('expenseNo','<',prefix+'\uf8ff').limit(1))).empty)throw new HttpsError('failed-precondition','Expense sequence has existing or later numbers. Administrator review required.');
    tx.set(seq,{lastSequence:next,updatedAt:stamp,updatedBy:uid},{merge:true});
-   tx.create(ref,{...common,expenseNo,amountIncludesGst:true,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,paymentMode:'UPI',vendorName:'',vendorGstin:'',vendorStateCode:'',attachmentUrl:'',attachments:[],paymentStatus:'paid',paidAmount:money,outstandingAmount:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:'paid',createdAt:stamp,createdBy:uid});
+   tx.create(ref,{...common,expenseNo,amountIncludesGst:true,gstRate:0,gstAmount:0,cgstAmount:0,sgstAmount:0,igstAmount:0,itcEligible:false,itcAmount:0,paymentMode:paymentMode==='Unpaid'?'':paymentMode,paymentSource:paymentMode==='Cash'?'other_cash':paymentMode==='Unpaid'?'unpaid':'external',vendorName:'',vendorGstin:'',vendorStateCode:'',attachmentUrl:'',attachments:[],paymentStatus:paymentMode==='Unpaid'?'unpaid':'paid',paidAmount:paymentMode==='Unpaid'?0:money,outstandingAmount:paymentMode==='Unpaid'?money:0,expenseNature:'operating',ledgerAccountCode:'',reviewStatus:'pending_review',reviewNote:'',notes:'',status:paymentMode==='Unpaid'?'unpaid':'paid',createdAt:stamp,createdBy:uid,createdByName:String(profile.data()?.displayName??profile.data()?.name??profile.data()?.employeeName??'Finance staff')});
   }
   tx.create(receipt,{uid,digest,expenseId:ref.id,expenseNo,createdAt:stamp});
   return {id:ref.id,expenseNo,replayed:false};

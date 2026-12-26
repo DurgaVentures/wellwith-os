@@ -12,7 +12,7 @@ async function token(uid,role){await auth.createUser({uid,email:uid+'@example.te
 async function call(name,data,token){const headers={'Content-Type':'application/json'};if(token)headers.Authorization='Bearer '+token;const r=await fetch('http://127.0.0.1:5001/'+projectId+'/asia-south1/'+name,{method:'POST',headers,body:JSON.stringify({data})});return{ok:r.ok,body:await r.json()};}
 function deny(r,code){assert.equal(r.ok,false);assert.equal(r.body.error?.status,code);}
 try{
- const t=await token(uid,'cashier'),c=await token(cashier,'accounts');
+ const t=await token(uid,'cashier'),c=await token(cashier,'accounts'),staffId='staff-'+randomUUID(),staff=await token(staffId,'telecaller');
  const d={openingCash:100.12,requestId:randomUUID()};
  deny(await call('openCashierShift',d),'UNAUTHENTICATED');
  deny(await call('openCashierShift',{...d,openingCash:0.001},t),'INVALID_ARGUMENT');
@@ -22,15 +22,57 @@ try{
  deny(await call('recordCashierPettyCash',petty,c),'PERMISSION_DENIED');
  const [p,q]=await Promise.all([call('recordCashierPettyCash',petty,t),call('recordCashierPettyCash',petty,t)]);assert.ok(p.ok&&q.ok,JSON.stringify([p.body,q.body]));assert.equal(p.body.result.id,q.body.result.id);
  const exp=db.doc('expenses/'+p.body.result.id);assert.equal((await exp.get()).data().totalAmount,12.34);
- const cls={shiftId,closingCash:87.78,reason:'Synthetic close',requestId:randomUUID()};
+ // Staff requests don't move money. Only this drawer's assigned cashier can
+ // record physical payout once, and the original expense remains the source.
+ const staffRequest={action:'request',requestId:randomUUID(),amount:3.50,category:'Other',description:'Synthetic staff expense',proofReference:'FIX-PROOF'};
+ deny(await call('manageStaffCounterExpenses',staffRequest),'UNAUTHENTICATED');
+ deny(await call('manageStaffCounterExpenses',{...staffRequest,requesterUid:cashier},staff),'INVALID_ARGUMENT');
+ const req=await call('manageStaffCounterExpenses',staffRequest,staff);assert.ok(req.ok,JSON.stringify(req.body));
+ const reqId=req.body.result.id;assert.equal((await call('manageStaffCounterExpenses',staffRequest,staff)).body.result.id,reqId);
+ assert.equal((await db.collection('expenses').get()).size,1);
+ const staffList=await call('manageStaffCounterExpenses',{action:'list'},staff);assert.ok(staffList.ok);assert.equal(staffList.body.result.canPay,false);assert.equal(staffList.body.result.own.length,1);assert.deepEqual(staffList.body.result.pending,[]);
+ const portalView=await call('manageStaffCounterExpenses',{action:'list',scope:'own'},t);
+ assert.ok(portalView.ok,JSON.stringify(portalView.body));assert.deepEqual(portalView.body.result.own,[]);assert.deepEqual(portalView.body.result.pending,[]);assert.equal(portalView.body.result.canPay,false);assert.equal(portalView.body.result.mayReview,false);assert.equal(portalView.body.result.activeShiftId,null);
+ const financePortalView=await call('manageStaffCounterExpenses',{action:'list',scope:'own'},c);
+ assert.ok(financePortalView.ok);assert.deepEqual(financePortalView.body.result.pending,[]);assert.equal(financePortalView.body.result.mayReview,false);
+ deny(await call('manageStaffCounterExpenses',{action:'cancel',id:reqId},t),'PERMISSION_DENIED');
+ const staffPortalList=await call('manageStaffCounterExpenses',{action:'list',scope:'own'},staff);
+ assert.ok(staffPortalList.ok);assert.equal(staffPortalList.body.result.own[0].id,reqId);assert.deepEqual(staffPortalList.body.result.pending,[]);
+ deny(await call('manageStaffCounterExpenses',{action:'list',scope:'all'},staff),'INVALID_ARGUMENT');
+ const pay={action:'pay',id:reqId,shiftId,amountPaise:350};
+ deny(await call('manageStaffCounterExpenses',pay,staff),'PERMISSION_DENIED');deny(await call('manageStaffCounterExpenses',pay,c),'PERMISSION_DENIED');
+ const [paidA,paidB]=await Promise.all([call('manageStaffCounterExpenses',pay,t),call('manageStaffCounterExpenses',pay,t)]);
+ assert.ok(paidA.ok&&paidB.ok,JSON.stringify([paidA.body,paidB.body]));assert.equal(paidA.body.result.expenseNo,paidB.body.result.expenseNo);
+ const paidExpense=(await db.collection('expenses').where('staffExpenseRequestId','==',reqId).get()).docs[0];assert.equal(paidExpense.data().totalAmount,3.5);assert.equal(paidExpense.data().cashierShiftId,shiftId);assert.equal(paidExpense.data().paymentMode,'Cash');
+ const proof={action:'addProof',expenseId:paidExpense.id,requestId:randomUUID(),supplierInvoiceNo:'FIX-PROOF',paymentReference:'FIX-REFERENCE'};
+ deny(await call('manageStaffCounterExpenses',proof,staff),'PERMISSION_DENIED');assert.ok((await call('manageStaffCounterExpenses',proof,c)).ok);assert.equal((await call('manageStaffCounterExpenses',proof,c)).body.result.replayed,true);
+ assert.equal((await paidExpense.ref.get()).data().totalAmount,3.5);
+ // Actual collection timestamps, not backdated invoice dates. Credit/COD is
+ // counted only through a linked receipt; other channels excluded from Store.
+ const cashSale={channel:'store',status:'completed',paymentMode:'Cash',total:20,paidAmount:20,paymentStatus:'paid',saleDate:'2025-01-01',saleDateCorrectionId:'synthetic-date-correction',createdAt:Timestamp.now()};
+ const splitSale={channel:'store',status:'completed',paymentMode:'Split',total:50,paidAmount:50,paymentStatus:'paid',paymentBreakdown:[{method:'Cash',amount:10},{method:'UPI',amount:25},{method:'Card',amount:15}],createdAt:Timestamp.now()};
+ await db.doc('sales/cash').set(cashSale);await db.doc('sales/split').set(splitSale);
+ await db.doc('sales/other').set({...cashSale,channel:'exhibition'});
+ await db.doc('sales/credit').set({channel:'store',status:'completed',paymentMode:'Credit',total:100,paidAmount:8,paymentStatus:'partial',customerId:'syn',invoiceNo:'CREDIT',createdAt:Timestamp.fromMillis(Date.now()-86400000)});
+ await db.doc('customerReceipts/syn').set({saleId:'credit',customerId:'syn',invoiceNo:'CREDIT',amount:8,paymentMode:'UPI',createdAt:Timestamp.now()});
+ deny(await call('getCashierClosingSummary',{shiftId},staff),'PERMISSION_DENIED');
+ const ps=await call('getCashierClosingSummary',{shiftId},t);assert.ok(ps.ok,JSON.stringify(ps.body));
+ const summary=ps.body.result;assert.deepEqual(summary.shift,{cash:3000,upi:3300,card:1500,bank:0});assert.equal(summary.pettyCashPaise,1584);assert.equal(summary.expectedCashPaise,11428);assert.equal(summary.otherCashMovements,1);
+ const oldCheck={shiftId,closingCash:114.28,reconciliation:{reviewDigest:summary.reviewDigest,observedUpi:33,observedCard:15},reason:'Other exhibition cash excluded',requestId:randomUUID()};
+ await db.doc('sales/newcash').set({...cashSale,total:1,paidAmount:1,createdAt:Timestamp.now()});
+ deny(await call('closeCashierShift',oldCheck,t),'FAILED_PRECONDITION');
+ assert.equal((await db.doc('cashierShifts/'+shiftId).get()).data().status,'open');
+ const ps2=await call('getCashierClosingSummary',{shiftId},t);assert.ok(ps2.ok);assert.equal(ps2.body.result.expectedCashPaise,11528);
+ const cls={...oldCheck,closingCash:115.28,reconciliation:{...oldCheck.reconciliation,reviewDigest:ps2.body.result.reviewDigest},requestId:randomUUID()};
+ deny(await call('closeCashierShift',{...cls,reason:''},t),'INVALID_ARGUMENT');
  deny(await call('closeCashierShift',cls,c),'PERMISSION_DENIED');
  const [x,y]=await Promise.all([call('closeCashierShift',cls,t),call('closeCashierShift',cls,t)]);assert.ok(x.ok&&y.ok,JSON.stringify([x.body,y.body]));assert.equal([x,y].filter(v=>!v.body.result.replayed).length,1);
  const shift=db.doc('cashierShifts/'+shiftId);
- assert.equal((await shift.get()).data().status,'pending_review');assert.equal((await shift.get()).data().closeRequestId,undefined);
+ assert.equal((await shift.get()).data().status,'pending_review');assert.equal((await shift.get()).data().closeRequestId,undefined);assert.deepEqual((await shift.get()).data().closingReconciliation.variances,{cashPaise:0,upiPaise:0,cardPaise:0});
  assert.equal((await db.doc('cashierShifts/active-control').get()).data().status,'closed');
  await shift.update({closingCash:90,status:'reviewed'});await exp.update({totalAmount:13,description:'Synthetic adjustment'});
  assert.ok((await call('closeCashierShift',cls,t)).body.result.replayed);assert.ok((await call('recordCashierPettyCash',petty,t)).body.result.replayed);
  assert.equal((await shift.get()).data().closingCash,90);assert.equal((await exp.get()).data().totalAmount,13);
- assert.equal((await db.collection('expenses').get()).size,1);assert.equal((await db.collection('sales').get()).size,0);
- console.log('PASS registered cashier own drawer: one opening, one petty expense, one closure, no manager override, exact replay after correction');
+ assert.equal((await db.collection('expenses').get()).size,2);assert.equal((await db.collection('sales').get()).size,5);assert.equal((await db.collection('journalEntries').get()).size,0);assert.ok((await call('manageStaffCounterExpenses',pay,t)).body.result.replayed);
+ console.log('PASS own drawer, staff request/payment role separation, exact idempotent payouts and proof, split/credit/other-channel closing, stale review denial, exact closure replay, no duplicate journals');
 }finally{await db.terminate();}
