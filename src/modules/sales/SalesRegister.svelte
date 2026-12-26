@@ -1014,7 +1014,7 @@
   </div>
 {/if}
 
-{#if showDetails && selectedSale}
+{#if showDetails && selectedSale && !showDateCorrection}
 
 
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
@@ -1120,7 +1120,7 @@
   .sr-mobile-sale-wrap .register-wa-button{min-height:40px;padding:7px}
 
   .terminal-detail{margin:8px 0 18px;padding:14px;border:1px solid #e4eae4;border-radius:10px;background:#f8faf7}.terminal-detail-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}.terminal-detail-head h3{margin:2px 0 0}.terminal-status{display:inline-flex;padding:5px 8px;border-radius:20px;background:#eaf2eb;color:#315d45;font-size:9px;font-weight:700}.terminal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.terminal-grid span,.terminal-grid strong{display:block}.terminal-grid span{font-size:9px;color:#849087;margin-bottom:4px}.terminal-grid strong{font-size:11px;color:#2c3b31;overflow-wrap:anywhere}.terminal-ref{user-select:text}.terminal-disclaimer{margin:12px 0 0;padding-top:9px;border-top:1px solid #e5ebe4;color:#7a857d;font-size:9px;line-height:1.5}
-  .invoice-delete-button{border:1px solid #e5b9b9;background:#fff4f4;color:#9b2c2c;border-radius:8px;padding:9px 12px;font-size:11px;font-weight:700;cursor:pointer}.invoice-delete-button:disabled{opacity:.55;cursor:not-allowed}.delete-reason-label{display:grid;gap:7px;margin:18px 0;font-size:11px;font-weight:700;color:#526158}.delete-reason-label textarea{width:100%;border:1px solid #dce5dc;border-radius:8px;padding:10px;font:inherit;font-size:12px;resize:vertical}.sr-delete-dialog{max-width:640px}.sr-delete-dialog>p{font-size:12px;line-height:1.6;color:#647168}
+  .invoice-delete-button{border:1px solid #e5b9b9;background:#fff4f4;color:#9b2c2c;border-radius:8px;padding:9px 12px;font-size:11px;font-weight:700;cursor:pointer}.invoice-delete-button:disabled{opacity:.55;cursor:not-allowed}.delete-reason-label{display:grid;gap:7px;margin:18px 0;font-size:11px;font-weight:700;color:#526158}.delete-reason-label input[type="date"],.delete-reason-label textarea{width:100%;border:1px solid #dce5dc;border-radius:8px;padding:10px;font:inherit;font-size:12px;resize:vertical}.sr-delete-dialog{max-width:640px}.sr-delete-dialog>p{font-size:12px;line-height:1.6;color:#647168}
   .refresh-button,.export-button,.subtle-button,.view-button,.close-button{border:1px solid #e4eae4;border-radius:8px;background:#fff;color:#315d45;padding:10px 13px;font-size:11px;font-weight:700}.refresh-button:disabled,.export-button:disabled{opacity:.5;cursor:not-allowed}
   .sr-message{padding:12px 14px;border-radius:8px;font-size:12px;margin-bottom:14px}.sr-message.error{background:#fff0ed;color:#b44532}.sr-message.success{background:#edf7ef;color:#28613c}
   .sales-channel-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:0 0 14px;padding:6px;border:1px solid #e4ebe3;border-radius:12px;background:#f5f8f4}
