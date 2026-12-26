@@ -151,7 +151,7 @@
       if(auth?.currentUser?.uid!==operator)return;
       if(action==='create')eventForm={eventName:'',venue:'',city:'',state:'Karnataka',pincode:'',startDate:'',endDate:''};
       showCreate=false;eventFilter='all';await load();selectedEventId=result.data.id;
-      notice=action==='create'?'Exhibition created and activated. Staff can now capture visitors without entering event details.':result.data.created?'Current POS exhibition added to Exhibition Management. Existing sales and expenses were not changed.':'This exhibition is already registered in Exhibition Management.';
+      notice=!result.data.created?'This exhibition is already registered in Exhibition Management.':action==='create'?'Exhibition created and activated. Staff can now capture visitors without entering event details.':'Current POS exhibition added to Exhibition Management. Existing sales and expenses were not changed.';
     }catch(e){
       const code=String((e as {code?:string})?.code??'');
       if((!prior&&/invalid-argument|permission-denied|unauthenticated|failed-precondition/.test(code))||(action==='import'&&/failed-precondition/.test(code)))pendingEvent=null;

@@ -6,7 +6,7 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    addDoc, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, query, where, runTransaction, setDoc,
+    addDoc, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, query, where, runTransaction, setDoc,
     serverTimestamp, Timestamp, type DocumentReference
   } from 'firebase/firestore';
   import { app, auth, db, functions } from '../../services/firebase/client';
@@ -191,6 +191,10 @@
     }
   }
   type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
+  function sameLegacyExhibition(event: Record<string, unknown>, legacy: Record<string, unknown> | null): boolean {
+    const name = String(legacy?.name ?? '').trim().toLowerCase();
+    return !!name && String(event.eventName ?? '').trim().toLowerCase() === name && event.startDate === legacy?.startDate && event.endDate === legacy?.endDate;
+  }
   let activeExhibition = $state<ActiveExhibition | null>(null);
   let exhibitionSelectionError = $state('');
   let editingExistingInvoice = $state(false);
@@ -1485,9 +1489,9 @@ authorized = true;
       // event remains a temporary fallback for backward compatibility only.
       const eventToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
       type EventRecord = { id: string; status?: string; startDate?: string; endDate?: string; eventName?: string; venue?: string; city?: string; state?: string; pincode?: string };
-      const currentEvents: EventRecord[] = (exhibitionSnap?.docs ?? [])
-        .map(d => ({ id: d.id, ...d.data() } as EventRecord))
-        .filter(event => event.status === 'active' && String(event.startDate ?? '') <= eventToday && String(event.endDate ?? '') >= eventToday);
+      const configuredEvents: EventRecord[] = (exhibitionSnap?.docs ?? [])
+        .map(d => ({ id: d.id, ...d.data() } as EventRecord));
+      const currentEvents = configuredEvents.filter(event => event.status === 'active' && String(event.startDate ?? '') <= eventToday && String(event.endDate ?? '') >= eventToday);
       exhibitionSelectionError = currentEvents.length > 1
         ? 'More than one exhibition is active today. Ask management to close the incorrect event before exhibition billing.'
         : '';
@@ -1507,7 +1511,9 @@ authorized = true;
         const eventData = legacy && typeof legacy === 'object' ? legacy as Record<string, unknown> : null;
         const eventStart = String(eventData?.startDate ?? '');
         const eventEnd = String(eventData?.endDate ?? '');
-        activeExhibition = eventData?.enabled === true && eventStart && eventEnd && eventToday >= eventStart && eventToday <= eventEnd
+        // Once imported, the canonical event owns its lifecycle, even when closed.
+        const alreadyManaged = configuredEvents.some(event => sameLegacyExhibition(event, eventData));
+        activeExhibition = !alreadyManaged && eventData?.enabled === true && eventStart && eventEnd && eventToday >= eventStart && eventToday <= eventEnd
           ? { name: String(eventData.name ?? ''), venue: String(eventData.venue ?? ''), city: String(eventData.city ?? ''), state: String(eventData.state ?? ''), pincode: String(eventData.pincode ?? ''), startDate: eventStart, endDate: eventEnd }
           : null;
       }
@@ -2182,7 +2188,18 @@ authorized = true;
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
       // Anonymous walk-in exhibition sales are valid; CRM follow-up is only for identified customers.
-      if (!resolveStateCode(activeExhibition.state)) { error = 'The configured exhibition state is not recognised for GST place-of-supply. Correct it in Settings before billing.'; return; }
+      if (!resolveStateCode(activeExhibition.state)) { error = 'The configured exhibition state is not recognised for GST place-of-supply. Correct it in the Exhibition workspace before billing.'; return; }
+      // Older clients may keep an unmatched legacy event selected while management imports/closes it.
+      // Revalidate against the server immediately before the legacy writer; the callable checks atomically.
+      if (!activeExhibition.id && !offlineSyncQueueId) {
+        const selected = activeExhibition;
+        try {
+          const managed = await getDocsFromServer(query(collection(db, 'exhibitionEvents'), where('startDate', '==', selected.startDate)));
+          if (managed.docs.some(d => sameLegacyExhibition(d.data(), selected))) {
+            error = 'This exhibition is now managed in the Exhibition workspace. Refresh POS to use its current status before billing.'; return;
+          }
+        } catch (e) { error = 'Unable to verify the legacy exhibition. Refresh POS while online before billing.'; return; }
+      }
     }
     if (channel === 'online') {
       if (!customerName.trim() || !customerMobile.trim()) { error = 'Enter the online recipient name and mobile number.'; return; }
@@ -2282,6 +2299,21 @@ authorized = true;
             if (!invoiceNo) throw new Error('Existing queued sale has no invoice number; manual review is required.');
             return;
           }
+        }
+        if (channel === 'exhibition' && activeExhibition && !activeExhibition.id) {
+          // Recheck each transaction attempt. Web SDK cannot transactionally read a query,
+          // so a simultaneously-created canonical record can still race this legacy writer.
+          const selected = activeExhibition;
+          const latestSettings = await tx.get(doc(db!, 'businessSettings', 'invoice'));
+          const legacy = latestSettings.data()?.activeExhibition;
+          const eventToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+          if (legacy?.enabled !== true || legacy.startDate !== selected.startDate || legacy.endDate !== selected.endDate ||
+              String(legacy.name ?? '').trim().toLowerCase() !== selected.name.trim().toLowerCase() ||
+              eventToday < selected.startDate || eventToday > selected.endDate)
+            throw new Error('The legacy exhibition has changed. Refresh POS before billing.');
+          const managed = await getDocsFromServer(query(collection(db!, 'exhibitionEvents'), where('startDate', '==', selected.startDate)));
+          if (managed.docs.some(d => sameLegacyExhibition(d.data(), selected)))
+            throw new Error('This exhibition is now managed in the Exhibition workspace. Refresh POS before billing.');
         }
         // Allocate the invoice number inside the same transaction as the sale.
         // Concurrent checkouts contend on this per-channel, per-financial-year counter.

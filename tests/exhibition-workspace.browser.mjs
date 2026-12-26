@@ -5,7 +5,7 @@ import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
 const mock=`
 const role=()=>new URLSearchParams(location.search).get('role')||'owner';
-const today=new Date().toISOString().slice(0,10);
+const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
 const date=(offset)=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
 const row=(id,v)=>({id,data:()=>v,exists:()=>true});
 const event={eventName:'Synthetic Exhibition',venue:'Fixture venue',city:'Fixture city',state:'Karnataka',pincode:'575001',startDate:date(-1),endDate:date(1),status:'active',updatedAt:{seconds:1,nanoseconds:0}};
@@ -17,15 +17,18 @@ export const query=(ref)=>ref;
 export const where=(...a)=>a,orderBy=(...a)=>a,limit=(...a)=>a;
 export const getDoc=async ref=>row(ref.id,ref.kind==='users'?{status:'active',role:role()}:ref.kind==='businessSettings'?config:{});
 export const getDocFromServer=getDoc;
-export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?[row('e',event),row('future',upcoming)]:[]});
+const scenario=()=>new URLSearchParams(location.search).get('pos');
+const managedLegacy={...event,eventName:'  LEGACY FIXTURE  ',startDate:date(-2),endDate:date(1),status:'closed'};
+export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',event),row('future',upcoming)]):[]});
 export const onSnapshot=(ref,cb)=>{Promise.resolve(ref.doc?getDoc(ref):getDocs(ref)).then(cb);return ()=>{};};
+export const getDocsFromServer=getDocs;
 export const getCountFromServer=async()=>({data:()=>({count:0})});
 const denied=()=>{throw Error('Unexpected mutation in exhibition fixture');};
-export const addDoc=denied,runTransaction=denied,serverTimestamp=denied,writeBatch=denied,updateDoc=denied,setDoc=denied;
+export const addDoc=denied,runTransaction=denied,serverTimestamp=denied,writeBatch=denied,updateDoc=denied,setDoc=denied,deleteDoc=denied;export const Timestamp={now:denied,fromDate:denied};
 `;
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5183,strictPort:true},plugins:[{name:'exhibition-workspace-fixture',enforce:'pre',resolveId(id){if(id==='virtual:expo-firestore')return '\0expo-firestore';if(id==='virtual:expo-functions')return '\0expo-functions';},load(id){if(id==='\0expo-firestore')return mock;if(id==='\0expo-functions')return "export const httpsCallable=(_f,name)=>async data=>{if(name!=='saveBusinessInvoiceSettings')throw Error('Unexpected callable in fixture');window.__settingsSave=data;return {data:{saved:true}};}";},transform(source,id){
- if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workspace from './modules/exhibition/ExhibitionWorkspace.svelte';import Settings from './modules/administration/Settings.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './modules/administration/Settings.css';const q=new URLSearchParams(location.search),role=q.get('role')||'owner';const target=document.createElement('main');target.className='page-content';document.getElementById('app').append(target);window.addEventListener('wellwith:navigate-module',e=>window.__nav=e.detail.key);mount(q.has('settings')?Settings:Workspace,{target,props:q.has('settings')?{}:{role,initialModule:q.get('route')||'exhibition'}});`;
- if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},db={},functions={};";
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5183,strictPort:true},plugins:[{name:'exhibition-workspace-fixture',enforce:'pre',resolveId(id){if(id==='virtual:expo-firestore')return '\0expo-firestore';if(id==='virtual:expo-functions')return '\0expo-functions';},load(id){if(id==='\0expo-firestore')return mock;if(id==='\0expo-functions')return "export const connectFunctionsEmulator=()=>{};export const httpsCallable=(_f,name)=>async data=>{if(name!=='saveBusinessInvoiceSettings')throw Error('Unexpected callable in fixture');window.__settingsSave=data;return {data:{saved:true}};}";},transform(source,id){
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workspace from './modules/exhibition/ExhibitionWorkspace.svelte';import Settings from './modules/administration/Settings.svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './modules/administration/Settings.css';const q=new URLSearchParams(location.search),role=q.get('role')||'owner';const target=document.createElement('main');target.className='page-content';document.getElementById('app').append(target);window.addEventListener('wellwith:navigate-module',e=>window.__nav=e.detail.key);mount(q.has('pos')?PosHome:q.has('settings')?Settings:Workspace,{target,props:q.has('settings')||q.has('pos')?{}:{role,initialModule:q.get('route')||'exhibition'}});`;
+ if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},app={},db={},functions={};";
  if(id.endsWith('/services/firebase/componentAuth.ts'))return "export function observeComponentAuth(auth,callback){callback();return ()=>{};}";
  if(id.includes('/src/modules/'))return source.replaceAll("'firebase/firestore'","'virtual:expo-firestore'").replaceAll("'firebase/functions'","'virtual:expo-functions'");
 }},svelte()]});
@@ -94,5 +97,18 @@ try{
  await p.waitForFunction(()=>!!window.__settingsSave);
  assert.ok(!Object.hasOwn(await p.evaluate(()=>window.__settingsSave.config),'activeExhibition'));
  console.log('390px: cashier price/performance permissions, inventory manager performance only, telecaller denied, Settings handoff and unrelated save omits invalid legacy event');
+ for(const mode of ['closed','unmatched','current']){
+  await p.goto('http://127.0.0.1:5183/?pos='+mode);
+  await p.locator('.catalogue-status').filter({hasText:'1 product'}).waitFor();
+  const button=p.locator('.channel-switch button').filter({hasText:'Exhibition'});
+  await button.waitFor();
+  if(mode==='closed')assert.ok(await button.isDisabled(),'imported closed event must disable exhibition billing');
+  else{
+    assert.ok(await button.isEnabled(),'genuine legacy or canonical active event must remain billable');
+    await button.click();
+    await p.getByText(mode==='unmatched'?'Legacy fixture':'Synthetic Exhibition',{exact:true}).first().waitFor();
+  }
+ }
+ console.log('Actual POS: closed canonical legacy alias disabled; unrelated legacy and current canonical active remain selectable');
  await p.close();
 }finally{await browser.close();await vite.close();}
