@@ -32,6 +32,24 @@ const input=()=>({requestId,warehouse:'all',action:'post',reviewDigest,acknowled
 {id:'legacy',productId:'p',expectedQty:0.66666667,expectedCost:70.1234,batchNo:'L',expiryDate:'2099-12-31',countedQty:0,warehouseId:'',warehouseType:''},
 {id:'zero',productId:'p',expectedQty:0,expectedCost:65,batchNo:'Z',expiryDate:'2099-12-31',countedQty:0,warehouseId:'store',warehouseType:'store'}],newBatches:[{warehouse:'store',productId:'p',batchNo:'B1',mfgDate:'2020-01-01',expiryDate:'2099-12-31',quantity:4,unitCost:81.25},{warehouse:'online',productId:'q',batchNo:'Q2',mfgDate:'2020-01-01',expiryDate:'2099-12-31',quantity:5,unitCost:2}]});
 const run=(data,uid='owner')=>recordOpeningStock.run({auth:uid?{uid}:undefined,data});
+test('protected one-time setup writes only approved manifest; replay and conflict fail closed',async()=>{
+ const action={action:'prepareApprovedReview'},master=db.doc('businessSettings/warehouseLocations');
+ await assert.rejects(run(action,''),{code:'unauthenticated'});await assert.rejects(run(action,'cashier'),{code:'permission-denied'});
+ await assert.rejects(run({...action,reviewedBy:'attacker',b2bWarehouse:'online'}),{code:'invalid-argument'});
+ const before=(await master.get()).data(),stock=(await db.collection('inventoryBatches').get()).docs.map(d=>d.data());
+ const p=await run({...input(),action:'preview',reviewDigest:null});assert.equal(p.ready,false);assert.equal((await master.get()).get('channelIsolationReview'),undefined);
+ if(!p.setupAvailable){await assert.rejects(run(action),{code:'failed-precondition'});return;}
+ await master.update({'locations.store.status':'inactive'});await assert.rejects(run(action),{code:'failed-precondition'});await master.update({'locations.store.status':'active'});
+ await master.update({channelIsolationReview:{status:'different'}});await assert.rejects(run(action),{code:'failed-precondition'});await master.set(before);
+ const both=await Promise.all([run(action),run(action)]);assert.equal(both.filter(x=>x.replayed===false).length,1);
+ const after=(await master.get()).data(),saved=after.channelIsolationReview;assert.deepEqual(after.locations,before.locations);assert.equal(after.channelIsolation,undefined);
+ assert.equal(saved.reviewedBy,'owner');assert.equal(saved.b2bWarehouse,'store');assert.equal(saved.quantityOfferWarehouse,'online');assert.equal(saved.releaseEvidence.rulesBytes,76624);assert.equal(saved.releaseEvidence.rulesReleaseId,'0fefa239-e24b-4b31-9031-4a1080eeeee3');assert.ok(saved.reviewedAt);
+ await db.doc('users/other-owner').set({status:'active',role:'owner'});await assert.rejects(run(action,'other-owner'),{code:'failed-precondition'});
+ const ready=await run({...input(),action:'preview',reviewDigest:null});assert.equal(ready.ready,true);
+ await master.update({'channelIsolationReview.releaseEvidence.rulesBytes':1});const blocked=await run({...input(),action:'preview',reviewDigest:null});assert.equal(blocked.ready,false);assert.equal(blocked.setupAvailable,false);await assert.rejects(run({...input(),reviewDigest:ready.reviewDigest}),{code:'failed-precondition'});
+ await master.set(before);assert.deepEqual((await db.collection('inventoryBatches').get()).docs.map(d=>d.data()),stock);
+ for(const col of ['openingStockBalances','openingStockRequests','inventoryMovements','purchaseInvoices','supplierPayments','sales','journalEntries'])assert.equal((await db.collection(col).get()).size,0);
+});
 test('unauthenticated and cashier denied; stale snapshot, orphan and pending shortage fail closed',async()=>{
  await assert.rejects(run(input(),''),{code:'unauthenticated'});
  await assert.rejects(run(input(),'cashier'),{code:'permission-denied'});
