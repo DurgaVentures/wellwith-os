@@ -63,7 +63,7 @@ export const recordOpeningStock=onCall({region:'asia-south1',cors:callableCors,s
   for(const s of inv.docs){
    const b=s.data(),m=mirrors.get(s.id);mirrors.delete(s.id);
    if(!quantity(b.remainingQty)||!m||m.remainingQty!==b.remainingQty||m.productId!==b.productId||String(m.batchNo??'')!==String(b.batchNo??'')||String(m.expiryDate??'')!==String(b.expiryDate??'')||m.status!==b.status||String(m.exhibitionId??'')!==String(b.exhibitionId??'')||String(m.warehouseId??'')!==String(b.warehouseId??'')||String(m.warehouseType??'')!==String(b.warehouseType??''))fail('Inventory and POS differ for batch '+s.id+' ('+String(b.batchNo??'')+'); review before opening.');
-   if(b.openingStockClosedId||m.openingStockClosedId||b.openingStockId||m.openingStockId)fail('Existing stock has an opening-stock marker. Review prior cutover.');
+   if(b.openingStockClosedId||m?.openingStockClosedId||b.openingStockId||m?.openingStockId)fail('Existing stock has an opening-stock marker. Review prior cutover.');
    if(b.remainingQty>0&& (b.status!=='active'||!oldCost(b.unitCost)||(b.batchNo!=null&&typeof b.batchNo!=='string')||(b.expiryDate!=null&&typeof b.expiryDate!=='string')))fail('Positive non-saleable or invalid stock at batch '+s.id+' ('+String(b.batchNo??'')+'), status '+String(b.status??'unknown')+'; separate disposition review required.');
    rows.set(s.id,{ref:s.ref,b});
   }
