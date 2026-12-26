@@ -2,7 +2,7 @@ import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {initializeApp} from 'firebase-admin/app';
 import {getFirestore} from 'firebase-admin/firestore';
-import {manageCustomerStorePush,orderNotice,supportNotice,dispatchCustomerNotice} from '../lib/customerStore/customerPush.js';
+import {manageCustomerStorePush,orderNotice,supportNotice,dispatchCustomerNotice,sendCustomerDeviceTest} from '../lib/customerStore/customerPush.js';
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18592');
 assert.equal(process.env.GCLOUD_PROJECT,'demo-store-push');
 const db=getFirestore(initializeApp({projectId:'demo-store-push'}));after(()=>db.terminate());
@@ -46,4 +46,19 @@ test('real status selection, exactly one reservation, generic payload, opt-out a
  await assert.rejects(call('bob',{action:'register',deviceId:device,token,marketing:false}),/disabled/);
  const bBefore={...before,customerId:'bob'},bAfter={...after,customerId:'bob'};await db.doc('customerStoreOrders/orderBob').set(bAfter);
  assert.equal((await dispatchCustomerNotice(db,orderNotice('orderBob',bBefore,bAfter),send)).sent,0);
+});
+
+test('self-test requires explicit opt-in, canonical account and device ownership; rate limit and fixed payload',async()=>{
+ const id='pushself',uid='customer_'+id,dev='33333333-3333-4333-8333-333333333333',tok='synthetic_self_test_token_longer_than_forty_characters';
+ await Promise.all([db.doc('customers/'+id).set({status:'active'}),db.doc('customerStoreCredentials/'+id).set({enabled:true,mustChangePin:false})]);
+ await manageCustomerStorePush.run({auth:{uid,token:{wellwithCustomer:true,customerId:id}},data:{action:'register',deviceId:dev,token:tok,marketing:false}});
+ const msgs=[],send=async m=>{msgs.push(m);return 'fixture-message-id';};
+ await assert.rejects(sendCustomerDeviceTest(db,uid,id,dev,send),/Enable notifications/);
+ const pref=db.doc('customerStoreCommunicationPreferences/'+id);
+ await pref.set({customerId:id,actorUid:uid,source:'customer-store-in-app',version:1,revision:1,mobileHash:'a'.repeat(64),choices:{appOrder:true,appOffers:false,whatsappService:false,whatsappOffers:false}});
+ await assert.rejects(sendCustomerDeviceTest(db,'customer_other',id,dev,send),/own store account/);
+ await assert.rejects(sendCustomerDeviceTest(db,uid,id,device,send),/registered to your account/);
+ const attempts=await Promise.allSettled([sendCustomerDeviceTest(db,uid,id,dev,send),sendCustomerDeviceTest(db,uid,id,dev,send)]);
+ assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);assert.equal(msgs.length,1);assert.equal(msgs[0].token,tok);assert.equal(msgs[0].data.type,'store_push_test');assert.doesNotMatch(JSON.stringify(msgs[0].data),/pushself|orderId|customerName/);
+ await pref.update({'choices.appOrder':false});await assert.rejects(sendCustomerDeviceTest(db,uid,id,dev,send),/Enable notifications/);assert.equal(msgs.length,1);
 });

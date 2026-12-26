@@ -77,3 +77,10 @@ export async function disableStorePush(){
   await getCall()({action:'unregister',deviceId});
  }
 }
+
+export async function sendStorePushTest():Promise<void>{
+ const uid=auth?.currentUser?.uid??'';if(!uid||Notification.permission!=='granted')throw new Error('Enable notifications on this device first.');
+ const status=await readStorePush();if(!status.enabled||auth?.currentUser?.uid!==uid)throw new Error('This device is not registered.');
+ const result=await getCall()({action:'test',deviceId:currentDevice()});
+ if(auth?.currentUser?.uid!==uid||!(result.data as {accepted?:boolean})?.accepted)throw new Error('Test was not confirmed.');
+}

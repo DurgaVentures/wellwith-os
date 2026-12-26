@@ -75,14 +75,14 @@ self.addEventListener('push', event => {
     try { payload = event.data ? event.data.json() : {}; } catch { payload = { notification: { body: event.data?.text?.() ?? 'New WhatsApp message' } }; }
     const data = payload.data || {};
     const notification = payload.notification || {};
-    if (['store_order_update','store_support_reply'].includes(data.type)) {
+    if (['store_order_update','store_support_reply','store_push_test'].includes(data.type)) {
       // Customer messages are suppressed unless this device's opt-in binding still matches.
       const preference=await (await caches.open('wellwith-store-push-preference-v1')).match('/__wellwith_store_push_binding__');
       const current=preference?await preference.json().catch(()=>null):null;
       if(!current?.bindingId||current.bindingId!==data.bindingId)return;
       const target=new URL(APP_SHELL);
       target.searchParams.set('store','1');
-      target.searchParams.set('storeView',data.type==='store_order_update'?'orders':'tickets');
+      if(data.type!=='store_push_test')target.searchParams.set('storeView',data.type==='store_order_update'?'orders':'tickets');
       if(typeof data.recordId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(data.recordId))target.searchParams.set('recordId',data.recordId);
       await self.registration.showNotification('WELLWITH Store',{
         body:typeof data.body==='string'?data.body.slice(0,160):'Open WELLWITH Store for your update.',
