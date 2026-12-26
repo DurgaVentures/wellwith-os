@@ -6,7 +6,9 @@
  type Product={id:string;name:string;sku:string;purchaseCost:number};
  type Batch={id:string;productId:string;warehouseId?:string;warehouseType?:string;remainingQty:number;unitCost:number;batchNo:string;expiryDate:string;status:string;productName:string};
  type Input={warehouse:Warehouse;productId:string;quantity:string;unitCost:string;batchNo:string;mfgMonth:string;expiryMonth:string};
- type Payload={requestId:string;warehouse:'all';action:'preview'|'post';reviewDigest:string|null;existing:{id:string;productId:string;expectedQty:number;expectedCost:number;batchNo:string;expiryDate:string;countedQty:number;warehouseId:string;warehouseType:string}[];newBatches:{warehouse:Warehouse;productId:string;quantity:number;unitCost:number;batchNo:string;mfgDate:string;expiryDate:string}[];note:string};
+ type Ack={saleId:string;digest:string;disposition:'delivered_before_opening';reason:string};
+ type Shortage={saleId:string;invoiceNo:string;channel:string;eligible:boolean;reason?:string;digest?:string;items?:{productId:string;productName:string;sku:string;pendingQuantity:number;allocatedFromStock:number}[]};
+ type Payload={acknowledgements:Ack[];requestId:string;warehouse:'all';action:'preview'|'post';reviewDigest:string|null;existing:{id:string;productId:string;expectedQty:number;expectedCost:number;batchNo:string;expiryDate:string;countedQty:number;warehouseId:string;warehouseType:string}[];newBatches:{warehouse:Warehouse;productId:string;quantity:number;unitCost:number;batchNo:string;mfgDate:string;expiryDate:string}[];note:string};
  let {products,batches,reload}:{products:Product[];batches:Batch[];reload:()=>Promise<void>}=$props();
  const labels:Record<Warehouse,string>={store:'Store',exhibition:'Exhibition',online:'Online'};
  const displayQty=(n:number)=>n.toLocaleString('en-IN',{maximumFractionDigits:3});
@@ -17,6 +19,8 @@
  let warehouse=$state<Warehouse>('store'),entries=$state<Input[]>([]),note=$state('Opening inventory from physical count');
  let error=$state(''),notice=$state(''),recoveryBlocked=$state(false),restored=$state(false),activeIndex=$state(-1),saving=$state(false),done=$state(false),reviewOpen=$state(false),reviewed=$state(false),legacyReviewed=$state(false),reviewedWarehouses=$state<Record<Warehouse,boolean>>({store:false,exhibition:false,online:false});
  let pending=$state<{uid:string;payload:Payload}|null>(null),previewed=$state<Payload|null>(null),serverTotals=$state<null|Record<Warehouse,{quantity:number;valuePaise:number}>>(null);
+ let shortageRows=$state<Shortage[]>([]),shortageAck=$state<Record<string,Ack>>({}),shortageLoaded=$state(false),shortageLoading=$state(false),shortageError=$state('');
+ const allShortagesReviewed=$derived(shortageLoaded&&shortageRows.every(s=>s.eligible&&shortageAck[s.saleId]?.digest===s.digest));
  const everyWarehouse=$derived(Object.values(reviewedWarehouses).every(Boolean));
  const allExisting=$derived(batches.filter(b=>b.remainingQty>=0));
  const historicalZero=$derived(allExisting.filter(b=>b.remainingQty===0).length);
@@ -66,11 +70,16 @@
  }
  $effect(()=>{restore();});
  $effect(()=>{const uid=auth?.currentUser?.uid;if(!uid||!restored||blocked)return;try{sessionStorage.setItem(draftKey(uid),JSON.stringify({uid,entries:entries.map(r=>({...r})),note}));if(!previewed)notice='Saved in this tab';}catch{recoveryBlocked=true;error='Unable to save draft safely. Keep this page open.';}});
+ async function loadShortages(){if(!functions||!auth?.currentUser||shortageLoading)return;const uid=auth.currentUser.uid;shortageLoading=true;shortageLoaded=false;shortageError='';previewed=null;serverTotals=null;reviewed=false;
+  try{const r=(await httpsCallable<{action:'listShortages'},{shortages:Shortage[]}>(functions,'recordOpeningStock')({action:'listShortages'})).data;if(auth?.currentUser?.uid!==uid)return;if(!Array.isArray(r?.shortages))throw Error('Shortage list not confirmed');shortageRows=r.shortages;shortageAck=Object.fromEntries(Object.entries(shortageAck).filter(([id,a])=>shortageRows.some(s=>s.saleId===id&&s.eligible&&s.digest===a.digest)));shortageLoaded=true;}
+  catch(e){shortageError=e instanceof Error?e.message:'Unable to check historical shortages.';}finally{shortageLoading=false;}
+ }
+ function acknowledge(s:Shortage){if(!s.eligible||!s.digest||blocked)return;previewed=null;serverTotals=null;reviewed=false;if(shortageAck[s.saleId]){const next={...shortageAck};delete next[s.saleId];shortageAck=next;return;}shortageAck={...shortageAck,[s.saleId]:{saleId:s.saleId,digest:s.digest,disposition:'delivered_before_opening',reason:'Customer received goods before opening stock'}};}
  let reviewPanel:HTMLElement|undefined=$state();
- async function openReview(){if(blocked)return;reviewOpen=true;activeIndex=-1;await tick();reviewPanel?.scrollIntoView({block:'start'});}
+ async function openReview(){if(blocked)return;reviewOpen=true;activeIndex=-1;await tick();reviewPanel?.scrollIntoView({block:'start'});await loadShortages();}
  function closeReview(){if(blocked)return;reviewOpen=false;reviewed=false;legacyReviewed=false;reviewedWarehouses={store:false,exhibition:false,online:false};previewed=null;serverTotals=null;}
  async function reviewAndCheck(){
-  if(blocked||!reviewOpen||incompleteCount)return;
+  if(blocked||!reviewOpen||incompleteCount||!allShortagesReviewed)return;
   reviewedWarehouses={store:true,exhibition:true,online:true};legacyReviewed=true;await previewStock();
  }
  async function confirmOpening(){
@@ -80,14 +89,15 @@
  function buildPayload():Payload|null{
    if(!everyWarehouse||!legacyReviewed){error='Review all three warehouses and the old legacy source records first.';return null;}
    if(entries.some(r=>!complete(r))){error='Enter the product, positive quantity (up to eight decimals in stock units), actual unit cost, batch number and manufacturing/expiry months on every row. Remove unused rows.';return null;}
-   const payload:Payload={requestId:crypto.randomUUID(),warehouse:'all',action:'preview',reviewDigest:null,existing:allExisting.map(b=>({id:b.id,productId:b.productId,expectedQty:b.remainingQty,expectedCost:b.unitCost,batchNo:b.batchNo,expiryDate:b.expiryDate,countedQty:0,warehouseId:b.warehouseId??'',warehouseType:b.warehouseType??''})),newBatches:entries.map(r=>({warehouse:r.warehouse,productId:r.productId,batchNo:r.batchNo.trim(),mfgDate:r.mfgMonth+'-01',expiryDate:monthEnd(r.expiryMonth),quantity:Number(r.quantity),unitCost:Number(r.unitCost)})),note:note.trim()};return payload;
+   if(!allShortagesReviewed){error='Review every pending invoice individually before checking stock.';return null;}
+   const payload:Payload={acknowledgements:Object.values(shortageAck),requestId:crypto.randomUUID(),warehouse:'all',action:'preview',reviewDigest:null,existing:allExisting.map(b=>({id:b.id,productId:b.productId,expectedQty:b.remainingQty,expectedCost:b.unitCost,batchNo:b.batchNo,expiryDate:b.expiryDate,countedQty:0,warehouseId:b.warehouseId??'',warehouseType:b.warehouseType??''})),newBatches:entries.map(r=>({warehouse:r.warehouse,productId:r.productId,batchNo:r.batchNo.trim(),mfgDate:r.mfgMonth+'-01',expiryDate:monthEnd(r.expiryMonth),quantity:Number(r.quantity),unitCost:Number(r.unitCost)})),note:note.trim()};return payload;
  }
  async function previewStock(){
   if(saving||recoveryBlocked||!auth?.currentUser||!functions||pending)return;
   const uid=auth.currentUser.uid;error='';notice='';previewed=null;serverTotals=null;reviewed=false;
   const payload=buildPayload();if(!payload)return;
   saving=true;
-  try{const r=(await httpsCallable<Payload,{recorded:boolean;ready:boolean;reason?:string;reviewDigest?:string;policy?:{b2bWarehouse:string;quantityOfferWarehouse:string};after:number;valuePaise:number;closedHistoricalBatches:number;warehouseTotals:Record<Warehouse,{quantity:number;valuePaise:number}>}>(functions,'recordOpeningStock')(payload)).data;
+  try{const r=(await httpsCallable<Payload,{recorded:boolean;ready:boolean;reason?:string;reviewDigest?:string;policy?:{b2bWarehouse:string;quantityOfferWarehouse:string};after:number;valuePaise:number;closedHistoricalBatches:number;historicalShortagesReviewed:number;warehouseTotals:Record<Warehouse,{quantity:number;valuePaise:number}>}>(functions,'recordOpeningStock')(payload)).data;
    if(auth?.currentUser?.uid!==uid)return;
    if(r?.recorded!==false)throw Error('Opening preview not confirmed.');
    if(!r.ready||!r.reviewDigest||!r.policy){error=r.reason||'Opening release review pending.';return;}
@@ -179,9 +189,14 @@
     <p>{historicalZero} historical zero-balance batches will be marked closed without changing their quantities or cost.</p>
     <label>Opening reason<input bind:value={note} disabled={blocked} oninput={changed}/></label>
    </details>
+   <section class="shortage-review"><h3>Historical pending deliveries</h3>
+    {#if shortageLoading}<p>Checking previous invoices…</p>{:else if shortageError}<p class="error" role="alert">{shortageError}</p><button disabled={blocked} onclick={loadShortages}>Retry shortage review</button>{:else if shortageLoaded&&!shortageRows.length}<p>No pending invoices.</p>{:else if shortageLoaded}<p>Choose only invoices whose customer already received all listed pending goods before this opening count. Nothing is deducted again. Leave genuinely outstanding deliveries unchecked.</p>
+    {#each shortageRows as s (s.saleId)}<article class="shortage-card"><strong>{s.invoiceNo}</strong>{#if s.eligible}{#each s.items??[] as i}<p>{i.productName} · {displayQty(i.pendingQuantity)} pending units</p>{/each}<button class:chosen={!!shortageAck[s.saleId]} aria-pressed={!!shortageAck[s.saleId]} disabled={blocked} onclick={()=>acknowledge(s)}>{shortageAck[s.saleId]?'Already supplied ✓ (undo)':'Already supplied'}</button>{#if shortageAck[s.saleId]}<small>Customer received goods before opening stock. No extra stock deduction.</small>{/if}{:else}<p class="error">{s.reason||'Separate review required.'}</p>{/if}</article>{/each}
+    <button disabled={blocked} onclick={loadShortages}>Refresh pending invoices</button>{/if}
+   </section>
    {#if incompleteCount}<p class="error" role="alert">{incompleteCount} unfinished or duplicate {incompleteCount===1?'batch':'batches'}. Complete or remove before checking stock.</p>{/if}
    {#if !previewed}
-    <button class="done-button review-action" disabled={blocked||incompleteCount>0} onclick={reviewAndCheck}>{saving?'Checking…':'I reviewed all three counts and old stock — check'}</button>
+    <button class="done-button review-action" disabled={blocked||incompleteCount>0||!allShortagesReviewed} onclick={reviewAndCheck}>{saving?'Checking…':'I reviewed all three counts and old stock — check'}</button>
     <small>Checks the server only. It does not change stock.</small>
    {:else if serverTotals}
     <div class="summary" aria-label="Server verified warehouse totals">{#each Object.entries(labels) as [w,label]}<div><span>{label} verified</span><strong>{displayQty(serverTotals[w as Warehouse].quantity)} units</strong><small>₹{money(serverTotals[w as Warehouse].valuePaise/100)}</small></div>{/each}</div>
@@ -243,6 +258,7 @@
  .batch-actions{display:grid;gap:5px;flex-shrink:0}
  .batch-actions button,.remove{font-size:12px;min-height:44px}
  .remove,.error{color:#a52c25}
+ .shortage-review{display:grid;gap:8px;border:1px solid var(--line);border-radius:12px;padding:10px}.shortage-card{display:grid;gap:5px;border:1px solid var(--line);border-radius:9px;padding:8px}.shortage-card p,.shortage-review>p{font-size:13px}.shortage-card button{justify-self:start}
  .old-review{border:1px solid var(--line);border-radius:10px;padding:9px;min-width:0}
  .old-review summary{cursor:pointer;font-size:13px;font-weight:650;overflow-wrap:anywhere}
  .old-review summary span{font-size:11px;color:#64756a;font-weight:400}

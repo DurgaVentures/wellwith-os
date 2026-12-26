@@ -41,3 +41,9 @@ test('opening stock closed source cannot be revived by unpaid invoice cancellati
   assert.equal((await db.collection('inventoryMovements').where('sourceId','==',f.d.saleId).get()).size,1);
  }
 });
+
+test('historical delivered shortage cannot be cancelled even after opening acknowledgment',async()=>{
+ const f=await setup('000010',{stockFulfilmentStatus:'historical_fulfilled_at_opening',openingStockHistoricalReconciliationId:'reviewed',stockShortageLines:[{productId:'p',quantity:1}]});
+ await assert.rejects(executeInvoiceCancellation(db,'admin',f.d,day),/Linked/);
+ assert.equal((await f.sale.get()).data().status,'completed');assert.equal((await db.doc('inventoryBatches/'+f.batch).get()).data().remainingQty,8);
+});
