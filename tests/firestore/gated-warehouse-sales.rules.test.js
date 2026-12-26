@@ -52,3 +52,18 @@ it('opening-closed batches cannot be revived even before final isolation activat
  await assertFails(add('both-closed'));
  await env.withSecurityRulesDisabled(async ctx=>assert.equal((await getDoc(doc(ctx.firestore(),'inventoryBatches','batch'))).data().remainingQty,4));
 });
+
+it('legacy unassigned Receive remains pre-gate only, activated gate rejects stale direct inbound',async()=>{
+ await seed('store','store',undefined,'manager');
+ const db=env.authenticatedContext('actor').firestore();
+ async function receive(id,tags={}){const b=writeBatch(db);
+  b.set(doc(db,'inventoryMovements',id),{type:'purchase_inward',sourceType:'manual_goods_receipt',batchId:id,quantity:1,createdBy:'actor'});
+  b.set(doc(db,'inventoryBatches',id),{productId:'p',quantityReceived:1,remainingQty:1,initialMovementId:id,status:'active',...tags});
+  b.set(doc(db,'posStockBatches',id),{productId:'p',remainingQty:1,lastMovementId:id,status:'active',...tags});
+  return b.commit();}
+ await assertSucceeds(receive('legacy-open'));
+ await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),'businessSettings','warehouseLocations'),{locations,channelIsolation:gate}));
+ await assertFails(receive('legacy-unassigned'));
+ await assertFails(receive('legacy-tagged',{warehouseId:'store',warehouseType:'store'}));
+ await assertFails(setDoc(doc(db,'posStockBatches','unassigned-projection'),{productId:'p',remainingQty:1,status:'active'}));
+});

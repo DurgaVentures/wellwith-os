@@ -219,6 +219,15 @@ service cloud.firestore {
       let masterPath = /databases/$(database)/documents/businessSettings/warehouseLocations;
       return !exists(masterPath) || !('channelIsolation' in get(masterPath).data);
     }
+    function validNewWarehouseBatch(data) {
+      let master = get(/databases/$(database)/documents/businessSettings/warehouseLocations).data;
+      let gate = master.get('channelIsolation', {});
+      let target = data.get('warehouseId', '');
+      let location = target is string && master.get('locations', {}) is map ? master.get('locations', {}).get(target, {}) : {};
+      return gate is map && gate.get('version', 0) == 1 && gate.get('status', '') == 'active'
+        && target in ['store','exhibition','online'] && data.get('warehouseType', '') == target
+        && location.get('id', '') == target && location.get('type','') == target && location.get('status','') == 'active';
+    }
     function warehouseSalesRouteValid(movement, sale, before, after) {
       let masterPath = /databases/$(database)/documents/businessSettings/warehouseLocations;
       let master = exists(masterPath) ? get(masterPath).data : {};
@@ -276,6 +285,7 @@ service cloud.firestore {
 
       allow read: if isAllActiveStaff();
       allow create: if isInventoryLeadership()
+        && (warehouseGateAbsent() || validNewWarehouseBatch(request.resource.data))
         && request.resource.data.productId is string
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0;
@@ -372,7 +382,7 @@ service cloud.firestore {
       }
 
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
-      allow create: if isInventoryLeadership() && (
+      allow create: if isInventoryLeadership() && (warehouseGateAbsent() || validNewWarehouseBatch(request.resource.data)) && (
         (request.resource.data.initialMovementId is string
           && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId))
           && initialMovementAfter().type == 'purchase_inward'
@@ -534,6 +544,7 @@ service cloud.firestore {
       allow read: if isInventoryAccountsLeadership();
       allow create: if isAllActiveStaff()
         && (request.resource.data.get('type','') != 'physical_count_adjustment' || request.resource.data.get('sourceType','') != 'pos_invoice_edit' || warehouseGateAbsent())
+        && (request.resource.data.get('sourceType','') != 'manual_goods_receipt' || warehouseGateAbsent())
         && ((isInventoryLeadership() && !(request.resource.data.type in ['invoice_delete_reversal','manual_issue','customer_return_in','customer_return_quarantine']))
           || request.resource.data.type == 'sales_out'
         );

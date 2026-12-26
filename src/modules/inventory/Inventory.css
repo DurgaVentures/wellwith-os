@@ -252,3 +252,45 @@
  .inventory-module .warehouse-stock-panel>.panel-title h2{font-size:13px}
  .inventory-module .warehouse-stock-panel>.panel-title p{font-size:9px;line-height:1.4}
 }
+
+/* Inventory workspace: reset global mobile flex-basis, keep each selected panel focused. */
+.inventory-module{min-width:0;max-width:100%;}
+.inventory-module .inventory-heading{display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;flex-wrap:nowrap;gap:8px;margin:0 0 12px;padding:0;min-height:0;height:auto}
+.inventory-module .inventory-heading>div{flex:0 0 auto;min-height:0;min-width:0;width:100%;height:auto}
+.inventory-module .inventory-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.inventory-module .inventory-title h1{margin:0;font-size:22px;line-height:1.2;letter-spacing:-.03em}
+.inventory-module .inventory-subtitle{font-size:11px;color:var(--muted);line-height:1.35}
+.inventory-module .inventory-nav{display:flex;flex-wrap:wrap;gap:6px;overflow:visible;white-space:normal;padding:0;margin:0;align-items:stretch}
+.inventory-module .inventory-nav button{min-height:38px;margin:0;flex:0 1 auto;padding:8px 12px;border-radius:9px;font-size:12px}
+.inventory-module .inventory-nav .inventory-more-button{margin-left:auto;display:flex;align-items:center;justify-content:center;gap:5px}
+.inventory-module .inventory-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:6px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#fff}
+.inventory-module .inventory-tools button{min-height:38px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:#f6f9f6;color:#315d45;font-size:12px;text-align:left;font-weight:600}
+.inventory-module .inventory-tools button.active{background:#e5f1e8;border-color:#5b8c6b}
+.inventory-module .inventory-tools button:disabled{opacity:.45;cursor:not-allowed}
+.inventory-module .inventory-batches{margin-top:8px}
+.inventory-module .inventory-stock-cards{display:none}
+.inventory-module .inventory-metrics{margin:0 0 8px;gap:7px}
+.inventory-module .inventory-metrics strong{font-variant-numeric:tabular-nums}
+.inventory-module .inventory-batches .panel-title{gap:8px;margin-bottom:8px;align-items:center}
+@media(max-width:650px){
+ .inventory-module .inventory-heading{gap:8px;margin-bottom:10px}
+ .inventory-module .inventory-title h1{font-size:21px}
+ .inventory-module .inventory-subtitle{font-size:10px}
+ .inventory-module .inventory-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+ .inventory-module .inventory-nav button{flex:none;min-height:40px;padding:7px 5px;font-size:12px;white-space:normal}
+ .inventory-module .inventory-nav .inventory-more-button{margin:0}
+ .inventory-module .inventory-tools{grid-template-columns:repeat(2,minmax(0,1fr));padding:7px}
+ .inventory-module .inventory-tools button{min-height:40px;font-size:11px}
+ .inventory-module .inventory-stock-table{display:none}
+ .inventory-module .inventory-stock-cards{display:grid;gap:7px}
+ .inventory-module .inventory-stock-card{border:1px solid var(--line);border-radius:10px;background:#fff;padding:10px;min-width:0}
+ .inventory-module .inventory-stock-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px}
+ .inventory-module .inventory-stock-top>div{min-width:0;overflow-wrap:anywhere}
+ .inventory-module .inventory-stock-top strong{display:block;font-size:13px;line-height:1.3}
+ .inventory-module .inventory-stock-top small{display:block;color:var(--muted);font-size:10px;margin-top:3px}
+ .inventory-module .inventory-stock-top .status-pill{font-size:10px;white-space:nowrap}
+ .inventory-module .inventory-stock-details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ .inventory-module .inventory-stock-details>div{background:#f5f8f5;border-radius:7px;padding:7px;min-width:0;overflow-wrap:anywhere}
+ .inventory-module .inventory-stock-details small{display:block;color:var(--muted);font-size:10px}
+ .inventory-module .inventory-stock-details b{display:block;font-size:12px;font-variant-numeric:tabular-nums;margin-top:3px}
+}
