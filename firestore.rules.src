@@ -288,6 +288,7 @@ service cloud.firestore {
         && request.resource.data.lastMovementId is string
                 && stockMovementAfter().batchId == batchId
         && stockMovementAfter().createdBy == request.auth.uid
+        && (stockMovementAfter().type != 'physical_count_adjustment' || stockMovementAfter().get('sourceType','') != 'pos_invoice_edit' || warehouseGateAbsent())
         && (stockMovementAfter().type != 'sales_out' || warehouseGateAbsent() || warehouseSalesRouteValid(stockMovementAfter(), stockSaleAfter(), resource.data, request.resource.data))
         && (
           (isInventoryLeadership()
@@ -415,6 +416,7 @@ service cloud.firestore {
         && movementAfter().batchId == batchId
         && movementAfter().createdBy == request.auth.uid
         && movementAfter().quantity is number
+        && (movementAfter().type != 'physical_count_adjustment' || movementAfter().get('sourceType','') != 'pos_invoice_edit' || warehouseGateAbsent())
         && (
           // STOCK OUT: POS sale, controlled manual issue, or supplier return.
           (
@@ -529,6 +531,7 @@ service cloud.firestore {
       // Deletion reversal movements are no longer allowed from browsers.
       allow read: if isInventoryAccountsLeadership();
       allow create: if isAllActiveStaff()
+        && (request.resource.data.get('type','') != 'physical_count_adjustment' || request.resource.data.get('sourceType','') != 'pos_invoice_edit' || warehouseGateAbsent())
         && ((isInventoryLeadership() && !(request.resource.data.type in ['invoice_delete_reversal','manual_issue','customer_return_in','customer_return_quarantine']))
           || request.resource.data.type == 'sales_out'
         );
@@ -868,6 +871,7 @@ service cloud.firestore {
             : 0
         );
         return validInvoiceEditAudit(historyId, history)
+          && (warehouseGateAbsent() || request.resource.data.channel == resource.data.channel)
           && request.resource.data.channel in ['store','b2b','online','exhibition']
           && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
           && request.resource.data.get('updatedBy', '') == request.auth.uid

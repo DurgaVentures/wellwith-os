@@ -30,3 +30,12 @@ it('gated matching warehouse allows normal checkout',async()=>{await seed('store
 it('stale client cannot deduct online stock for store bill or retag batch in same update',async()=>{await seed('store','online',gate,'manager');await assertFails(deduct('store'));await assertFails(deduct('store',{warehouseId:'store',warehouseType:'store'}));await env.withSecurityRulesDisabled(async ctx=>assert.equal((await getDoc(doc(ctx.firestore(),'inventoryBatches','batch'))).data().remainingQty,4));});
 it('gated exhibition and online checkout require matching movement channel and warehouse',async()=>{await seed('exhibition','exhibition',gate);await assertFails(deduct('store'));await assertSucceeds(deduct('exhibition'));});
 it('active B2B without explicit mapping denies; configured mapping works',async()=>{await seed('b2b','store',gate);await assertFails(deduct('b2b'));await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),'businessSettings','warehouseLocations'),{locations,channelIsolation:{...gate,b2bWarehouse:'store'}}));await assertSucceeds(deduct('b2b'));});
+
+it('gated legacy invoice stock adjustments denied but normal physical count adjustment unchanged',async()=>{
+ await seed('store','store',gate,'manager');
+ const db=env.authenticatedContext('actor').firestore();
+ async function adjust(id,sourceType){const b=writeBatch(db);b.set(doc(db,'inventoryMovements',id),{type:'physical_count_adjustment',sourceType,quantity:1,createdBy:'actor',batchId:'batch'});
+ b.update(doc(db,'inventoryBatches','batch'),{remainingQty:3,status:'active',lastMovementId:id,updatedBy:'actor',updatedAt:serverTimestamp()});
+ b.update(doc(db,'posStockBatches','batch'),{remainingQty:3,status:'active',lastMovementId:id,updatedAt:serverTimestamp()});return b.commit();}
+ await assertFails(adjust('invoice-adjust','pos_invoice_edit'));await assertSucceeds(adjust('normal-count','physical_count'));
+});
