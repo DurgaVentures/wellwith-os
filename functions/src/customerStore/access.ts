@@ -3,6 +3,9 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldPath, FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {activeOffer,indiaOfferDate,repeatPurchaseUnitPrice,toPaise} from './quantityPricing.js';
+import {manageQuantityOffers,normalizedQuantityOffers,QUANTITY_CONFIG} from './quantityOfferAdmin.js';
+import {historicalReorderProductId} from './historyReorder.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -495,6 +498,7 @@ export const getCustomerStoreData = onCall(
       db.collection('sales').where('customerId', '==', customerId).limit(100).get(),
       ...mobileCandidates.map(value => db.collection('sales').where('customerMobile', '==', value).limit(100).get())
     ];
+    const quantityConfigPromise=db.doc(QUANTITY_CONFIG).get();
     const [productsSnap, ...salesAndOrderSnapshots] = await Promise.all([
       db.collection('products').where('status', '==', 'active').get(),
       ...salesQueries,
@@ -505,6 +509,8 @@ export const getCustomerStoreData = onCall(
     // (once as an online order and again as a historical sales invoice).
     const salesSnapshots = salesAndOrderSnapshots.slice(0, salesQueries.length);
     const customerStoreOrdersSnap = salesAndOrderSnapshots[salesQueries.length];
+    const quantityOffers=new Map(normalizedQuantityOffers((await quantityConfigPromise).data()?.offers).map(o=>[o.productId,o]));
+    const offerDate=indiaOfferDate();
     const onlineOrders = customerStoreOrdersSnap.docs.slice(0, 50).map(doc => {
       const order = doc.data();
       return {
@@ -543,12 +549,10 @@ export const getCustomerStoreData = onCall(
       };
       return stamp(right) - stamp(left);
     });
-    const recordLatestItems = (items: any[], timestamp: number) => {
+    const recordLatestItems = (items: any[], timestamp: number, trustedOnline=false) => {
       for (const item of items) {
         const productId = String(item.productId ?? item.id ?? '');
-        const rawUnitPrice = Number(item.unitPrice ?? 0);
-        const unitPrice = String(item.saleUnit ?? 'pack') === 'piece'
-          ? rawUnitPrice * Math.max(1, Number(item.piecesPerPack ?? 1)) : rawUnitPrice;
+        const unitPrice = repeatPurchaseUnitPrice(item,trustedOnline);
         if (!productId || item.isFree === true || item.lineType === 'free_item' ||
             !Number.isFinite(unitPrice) || unitPrice <= 0) continue;
         const previous = latestPurchasePriceByProduct.get(productId);
@@ -565,14 +569,14 @@ export const getCustomerStoreData = onCall(
       if (sale.status !== 'completed' || channel === 'b2b' || !fullyPaid || !Array.isArray(sale.items)) continue;
       const created = sale.createdAt?.toDate?.()?.getTime?.();
       const parsed = Date.parse(String(sale.saleDate ?? ''));
-      recordLatestItems(sale.items, Number.isFinite(created) ? created : Number.isFinite(parsed) ? parsed : 0);
+      recordLatestItems(sale.items, Number.isFinite(created) ? created : Number.isFinite(parsed) ? parsed : 0,channel==='online'&&sale.source==='customer_store_order'&&typeof sale.sourceOrderId==='string');
     }
     for (const orderDoc of customerStoreOrdersSnap.docs) {
       const order = orderDoc.data();
       if (!['paid_pending_stock_check', 'completed', 'delivered'].includes(String(order.status ?? '').toLowerCase()) ||
           String(order.payment?.status ?? '').toLowerCase() !== 'captured' || !Array.isArray(order.items)) continue;
       const created = order.createdAt?.toDate?.()?.getTime?.();
-      recordLatestItems(order.items, Number.isFinite(created) ? created : 0);
+      recordLatestItems(order.items, Number.isFinite(created) ? created : 0,true);
     }
     const recentSales = [...salesById.values()].sort((a, b) => {
       const dateValue = (sale: FirebaseFirestore.QueryDocumentSnapshot) => {
@@ -603,10 +607,12 @@ export const getCustomerStoreData = onCall(
         regularPrice: Math.max(onlinePrice, minimumOnlinePrice),
         previousPurchasePrice: hasPurchasePrice ? Number(previousPurchasePrice) : null,
         minimumOnlinePrice, retailPrice: Number(p.retailPrice ?? 0),
+        quantityOffer: activeOffer(quantityOffers.get(doc.id),offerDate,toPaise(minimumOnlinePrice)),
         isCustomerPrice: hasPurchasePrice,
         healthConcernTags: Array.isArray(p.healthConcernTags) ? p.healthConcernTags.map((tag: unknown) => String(tag)).filter(Boolean) : []
       };
     }).filter(p => p.price !== null).sort((a,b) => a.name.localeCompare(b.name));
+    const currentlySellableIds=new Set(products.map(product=>product.id));
     const history = recentSales.map(doc => {
       const sale = doc.data();
       return {
@@ -627,9 +633,11 @@ export const getCustomerStoreData = onCall(
           const lineTotal = Number.isFinite(explicitLineTotal) && explicitLineTotal > 0
             ? explicitLineTotal
             : unitPrice * quantity;
+          const reorderProductId=historicalReorderProductId(sale,item,currentlySellableIds);
           return {
             name: String(item.name ?? item.productName ?? 'Product'),
-            quantity, unitPrice, lineTotal
+            quantity, unitPrice, lineTotal,
+            ...(reorderProductId?{reorderProductId}:{})
           };
         }) : []
       };
@@ -780,6 +788,7 @@ export const manageSalesRecommendations = onCall(
     }
 
     const action = String(request.data?.action ?? '');
+    if(action==='quantityList'||action==='quantitySave')return manageQuantityOffers(db,uid,request.data);
     if (action === 'list') {
       const snapshot = await db.collection('salesRecommendations').limit(100).get();
       const campaigns = snapshot.docs.map(doc => {

@@ -1,6 +1,7 @@
 import { FieldValue, getFirestore, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {validPromotion} from './quantityPricing.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -154,13 +155,15 @@ export const acceptPaidOnlineOrder = onCall(
         const lineSgst = rate > 0 && intraState ? Math.round((tax - lineCgst) * 100) / 100 : 0;
         const lineIgst = rate > 0 && !intraState ? tax : 0;
         taxableValue += taxable; cgst += lineCgst; sgst += lineSgst; igst += lineIgst; totalTax += tax;
+        const promotion=validPromotion(item);
+        if(item.pricingBasis==='quantity_offer'&&!promotion)throw new HttpsError('failed-precondition','Quantity offer snapshot needs review; preserve the captured order.');
         saleItems.push({
           productId, sku: String(product.sku ?? item.sku ?? ''), productName: String(product.name ?? item.name ?? ''),
           category: String(product.category ?? ''), subcategory: String(product.subcategory ?? ''),
           hsn: String(product.hsn ?? ''), unit: String(product.unit ?? 'pcs'), quantity,
           stockQuantity: quantity, saleUnit: 'pack', piecesPerPack: null,
           masterUnitPrice: unitPrice, unitPrice, isFree: false, lineType: 'sale', offerCode: String(item.offerCode ?? ''),
-          lineTotal: gross, gstRate: rate,
+          lineTotal: gross, gstRate: rate, ...(promotion?{pricingBasis:'quantity_offer',quantityPromotion:promotion}:{}),
           costSnapshot: { unitCost: Number(product.purchaseCost ?? 0), lineCost: Math.round(quantity * Number(product.purchaseCost ?? 0) * 100) / 100, source: 'product_master_at_sale' },
           gstSnapshot: { calculation: 'inclusive', placeOfSupplyStateCode: placeCode, taxType: rate <= 0 ? 'none' : intraState ? 'cgst_sgst' : 'igst', taxableValue: taxable, cgst: lineCgst, sgst: lineSgst, igst: lineIgst, totalTax: tax, grossValue: gross }
         });

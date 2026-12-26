@@ -1,6 +1,6 @@
 import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {initializeApp} from 'firebase-admin/app';
 import {getFirestore,Timestamp} from 'firebase-admin/firestore';
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8787');
@@ -37,4 +37,22 @@ test('concurrent approval same request applies once, immutable history and monet
 test('rejection allowed with reason; no payment or amount change',async()=>{
  const result=await run(input({expenseId:'e2',action:'rejected',reason:'Evidence missing'}),'owner');assert.equal(result.status,'rejected');
  const data=(await noProof.get()).data();assert.equal(data.reviewNote,'Evidence missing');assert.equal(data.totalAmount,100);assert.equal(data.paidAmount,80);assert.equal(data.outstandingAmount,20);
+});
+
+test('genuinely unversioned legacy review uses exact displayed/proof snapshot without storing raw evidence',async()=>{
+ const {legacyExpenseReviewSnapshot}=await import('../lib/expenses/legacyExpenseReviewSnapshot.js');
+ const {createdAt:ignored,...legacy}=expense;
+ const legacyRef=db.doc('expenses/legacy-e3');await legacyRef.set(legacy);
+ const snapshot=legacyExpenseReviewSnapshot(legacy);assert.ok(snapshot);
+ const digest='legacy-sha256:'+createHash('sha256').update(snapshot).digest('hex');
+ const req=input({expenseId:'legacy-e3',expectedVersion:digest});
+ await assert.rejects(run(req,'cashier'),{code:'permission-denied'});
+ for(const patch of [{paymentReference:'Changed'},{totalAmount:101},{updatedAt:stamp},{description:'Changed'},{reviewStatus:'approved'}]){
+  await legacyRef.set({...legacy,...patch});await assert.rejects(run(req,'accounts'),{code:'failed-precondition'});
+ }
+ await legacyRef.set(legacy);const result=await run(req,'accounts');assert.equal(result.reviewed,true);
+ assert.equal((await run(req,'accounts')).replayed,true);
+ await assert.rejects(run({...req,expectedVersion:'legacy-sha256:'+'0'.repeat(64)},'accounts'),{code:'already-exists'});
+ const changed=(await legacyRef.get()).data();assert.equal(changed.reviewStatus,'approved');assert.equal(changed.totalAmount,legacy.totalAmount);assert.equal(changed.paidAmount,legacy.paidAmount);assert.equal(changed.outstandingAmount,legacy.outstandingAmount);
+ const h=await db.collection('expenseReviewHistory').where('expenseId','==','legacy-e3').get();assert.equal(h.size,1);assert.match(h.docs[0].data().expectedVersion,/^legacy-sha256:[a-f0-9]{64}$/);assert.doesNotMatch(JSON.stringify(h.docs[0].data()),/SYNREF/);
 });

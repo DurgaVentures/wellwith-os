@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {isLegacyExpenseReviewDigest,legacyExpenseReviewSnapshot} from './legacyExpenseReviewSnapshot.js';
 const ROLES=new Set(['accounts','manager','owner','super_admin']);
 const pending=new Set(['pending_review','awaiting_document','legacy_unreviewed']);
 const allowed=(p:any)=>p?.status==='active'&&ROLES.has(p.role);
@@ -15,8 +16,9 @@ export const reviewExpense=onCall(
  const db=getFirestore(),profileRef=db.collection('users').doc(uid);
  if(!allowed((await profileRef.get()).data()))throw new HttpsError('permission-denied','Finance leadership access required.');
  const d=request.data;
- if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='action,expectedVersion,expenseId,reason,requestId'||!version(d.expectedVersion)||!validId(d.expenseId)||!['approved','rejected'].includes(d.action)||typeof d.reason!=='string'||d.reason.trim().length>3000||(d.action==='rejected'&&d.reason.trim().length<5)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId))throw new HttpsError('invalid-argument','Invalid expense review request.');
- const reviewedVersion=version(d.expectedVersion);
+ if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='action,expectedVersion,expenseId,reason,requestId'||!(version(d.expectedVersion)||isLegacyExpenseReviewDigest(d.expectedVersion))||!validId(d.expenseId)||!['approved','rejected'].includes(d.action)||typeof d.reason!=='string'||d.reason.trim().length>3000||(d.action==='rejected'&&d.reason.trim().length<5)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId))throw new HttpsError('invalid-argument','Invalid expense review request.');
+ const legacy=isLegacyExpenseReviewDigest(d.expectedVersion);
+ const reviewedVersion=legacy?d.expectedVersion:version(d.expectedVersion);
  const reason=d.action==='rejected'?d.reason.trim():'Approved';
  const ref=db.collection('expenses').doc(d.expenseId),historyRef=db.collection('expenseReviewHistory').doc(createHash('sha256').update(uid+':'+d.requestId.toLowerCase()).digest('hex'));
  return db.runTransaction(async tx=>{
@@ -29,7 +31,9 @@ export const reviewExpense=onCall(
    return {reviewed:true,replayed:true,status:d.action};
   }
   if(!record)throw new HttpsError('not-found','Expense not found.');
-  if(JSON.stringify(version(record.updatedAt??record.createdAt))!==JSON.stringify(reviewedVersion))throw new HttpsError('failed-precondition','Expense changed since review. Refresh and review current evidence.');
+  const rawLegacy=legacy?legacyExpenseReviewSnapshot(record):null;
+  const liveLegacy=rawLegacy?'legacy-sha256:'+createHash('sha256').update(rawLegacy).digest('hex'):null;
+  if(legacy?liveLegacy!==d.expectedVersion:JSON.stringify(version(record.updatedAt??record.createdAt))!==JSON.stringify(reviewedVersion))throw new HttpsError('failed-precondition','Expense changed since review. Refresh and review current evidence.');
   const current=record.reviewStatus??'legacy_unreviewed';
   if(!pending.has(current))throw new HttpsError('failed-precondition','Expense has already been reviewed. Refresh the register.');
   if(d.action==='approved'&&![record.attachmentUrl,record.supplierInvoiceNo,record.paymentReference].some(v=>typeof v==='string'&&v.trim().length>0))throw new HttpsError('failed-precondition','Approval requires an attachment, supplier invoice number or payment reference.');

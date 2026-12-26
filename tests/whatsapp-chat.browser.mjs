@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'vite';
+import {svelte} from '@sveltejs/vite-plugin-svelte';
+import {chromium} from 'playwright-core';
+const now=new Date().toISOString(), yesterday=new Date(Date.now()-30*3600000).toISOString(), id='a'.repeat(64),other='b'.repeat(64);
+const conversations=[{id,waId:'919000000001',customerName:'919000000001',lastMessageAt:now,lastInboundAt:now,lastMessagePreview:'Photo',lastMessageDirection:'inbound',unreadCount:1,assignedToName:'',assignedToUid:'',status:'open'},{id:other,waId:'919000000002',customerName:'Other fixture',lastMessageAt:yesterday,lastInboundAt:yesterday,lastMessagePreview:'Old',unreadCount:0,assignedToName:'',status:'open'}];
+const messages=[
+ {id:'c'.repeat(64),direction:'inbound',type:'image',content:{type:'image',mediaId:'100',mimeType:'image/png',caption:''},status:'received',messageAt:now,senderName:''},
+ {id:'d'.repeat(64),direction:'inbound',type:'document',content:{type:'document',mediaId:'101',mimeType:'application/pdf',fileName:'Fixture.pdf',caption:'Caption: https://example.com/caption.'},status:'received',messageAt:now,senderName:''},
+ {id:'e'.repeat(64),direction:'inbound',type:'audio',content:{type:'audio',mediaId:'',caption:''},status:'received',messageAt:now,senderName:''},
+ {id:'f'.repeat(64),direction:'inbound',type:'text',content:{text:'Please visit (https://example.com/order?q=1&x=2).\nAlso www.example.org/path! javascript:alert(1) <img src=x onerror=alert(1)> https://user:pass@example.org/'},status:'received',messageAt:now,senderName:''},
+ {id:'1'.repeat(64),direction:'outbound',type:'template',content:{type:'template',name:'wellwith_invoice_document',text:'Your invoice is attached.\n[Invoice PDF attached]',documentName:'WELLWITH-Test.pdf'},status:'sent',messageAt:now,senderName:''}
+];
+const mock=`const httpsCallable=(_:unknown,name:string)=>async (data:any)=>{const w=window as any;w.__calls.push({name,data});if(name==='manageWhatsAppInbox'){switch(data.action){case 'list':return {data:{conversations:w.__conversations}};case 'resolveCustomerNames':return {data:{names:data.conversations.map((c:any)=>({...c,identityStatus:'verified',name:'Registered fixture'}))}};case 'getCustomerContext':return {data:{identityStatus:data.conversationId===w.__conversations[0].id?'verified':'unmatched',customer:data.conversationId===w.__conversations[0].id?{id:'fixture',name:'Registered fixture',mobile:'9000000001'}:null,orders:[],history:[],ledger:{outstanding:0,customerCredit:0}}};case 'messages':return {data:{messages:data.conversationId===w.__conversations[0].id?w.__messages:[]}};case 'listStaff':return {data:{staff:[]}};default:return {data:{notes:[]}}}}if(name==='getWhatsAppInboundMedia'){if(data.direction==='outbound')return {data:{base64:'JVBERi1zeW50aGV0aWM=',mimeType:'application/pdf',fileName:'WELLWITH-Test.pdf',source:'verified-copy'}};if(data.messageId===w.__messages[0].id)return {data:{base64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR2sAAAAASUVORK5CYII=',mimeType:'image/png',fileName:'photo.png'}};return {data:{base64:'JVBERi1zeW50aGV0aWM=',mimeType:'application/pdf',fileName:'Fixture.pdf'}}}return {data:{templates:[]}};};`;
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5177,strictPort:true},plugins:[{name:'wa-chat-fixture',enforce:'pre',transform(source,id){
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Inbox from './modules/whatsapp/WhatsAppInbox.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';document.getElementById('app').innerHTML='<div class="app-frame whatsapp-focus"><main class="main-area"><section class="page-content" id="fixture"></section></main></div>';mount(Inbox,{target:document.getElementById('fixture')});`;
+ if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'synthetic',getIdTokenResult:async()=>({claims:{role:'owner'}})}},functions={},app=null,db=null,hasConfig=true;`;
+ if(id.endsWith('/WhatsAppInbox.svelte')||id.endsWith('/WhatsAppInboundAttachment.svelte'))return source.replace("import { httpsCallable } from 'firebase/functions';",mock).replace("import {httpsCallable} from 'firebase/functions';",mock);
+}},svelte()]});await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+try{
+ for(const width of [320,390,768,1280]){
+  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(25000);
+  await p.addInitScript(({conversations,messages})=>{window.__conversations=conversations;window.__messages=messages;window.__calls=[]},{conversations,messages});
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:5177/');
+  const row=p.locator('.conversation').filter({hasText:'Registered fixture'});await row.waitFor();await row.click();
+  await p.locator('.thread-contact strong').getByText('Registered fixture',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'View Photo'}).waitFor();
+  const orderLink=p.getByRole('link',{name:'https://example.com/order?q=1&x=2',exact:true});
+  assert.equal(await orderLink.getAttribute('href'),'https://example.com/order?q=1&x=2');
+  assert.equal(await orderLink.getAttribute('target'),'_blank');
+  assert.equal(await orderLink.getAttribute('rel'),'noopener noreferrer');
+  assert.equal(await p.getByRole('link',{name:'www.example.org/path',exact:true}).getAttribute('href'),'https://www.example.org/path');
+  assert.equal(await p.getByRole('link',{name:'https://example.com/caption',exact:true}).getAttribute('href'),'https://example.com/caption');
+  assert.equal(await p.locator('.message-link-text a').count(),3);
+  assert.equal(await p.locator('.message-link-text img').count(),0);
+  assert.ok(await p.getByText('javascript:alert(1)',{exact:false}).isVisible());
+  assert.ok(await p.getByText('Fixture.pdf',{exact:true}).isVisible());
+  assert.ok(await p.getByText('The original attachment reference is missing.',{exact:false}).isVisible());
+  await p.getByRole('button',{name:'View Photo'}).click();await p.locator('.incoming-attachment img').waitFor();
+  await p.getByRole('button',{name:'View Fixture.pdf'}).click();await p.getByRole('link',{name:'Open PDF'}).waitFor();
+  assert.ok(await p.getByRole('link',{name:'Download Fixture.pdf'}).isVisible());
+  await p.getByRole('button',{name:'View WELLWITH-Test.pdf'}).click();await p.getByRole('link',{name:'Download WELLWITH-Test.pdf'}).waitFor();
+  assert.ok(await p.getByText('Verified invoice copy', {exact:false}).isVisible());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'horizontal overflow '+width);
+  const calls=await p.evaluate(()=>window.__calls.filter(c=>c.name==='getWhatsAppInboundMedia'));
+  assert.deepEqual(calls.map(c=>c.data),[{conversationId:id,messageId:messages[0].id},{conversationId:id,messageId:messages[1].id},{conversationId:id,messageId:messages[4].id,direction:'outbound'}]);
+  if(width<=760)await p.getByRole('button',{name:'Back to conversations'}).click();
+  await p.locator('.conversation').filter({hasText:'Other fixture'}).click();
+  await p.getByText('24h window closed',{exact:true}).waitFor();
+  assert.ok(await p.getByRole('button',{name:'Send approved template',exact:true}).isVisible());
+  assert.equal(await p.locator('.incoming-attachment img').count(),0);
+  assert.ok(await p.evaluate(()=>window.__calls.every(c=>c.name!=='sendWhatsAppMessage'&&c.name!=='sendApprovedWhatsAppTemplate')));
+  console.log(width+'px: verified name, two attachment buttons, image and PDF, expired-window controls verified');
+  await p.close();
+ }
+}finally{await browser.close();await vite.close();}

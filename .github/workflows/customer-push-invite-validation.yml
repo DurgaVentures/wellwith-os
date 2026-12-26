@@ -1,0 +1,30 @@
+name: Customer notification invitation validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/customerStore/CustomerPushInvite.svelte'
+      - 'src/modules/customerStore/CustomerStore.svelte'
+      - 'tests/customer-push-invite.browser.mjs'
+      - '.github/workflows/customer-push-invite-validation.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Test opt-in invitation using synthetic accounts
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node tests/customer-push-invite.browser.mjs

@@ -1,4 +1,4 @@
-import {test,after} from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore} from 'firebase-admin/firestore';import {manageWhatsAppInbox} from '../lib/whatsapp/inbox.js';
+import {test,after} from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore} from 'firebase-admin/firestore';import {manageWhatsAppInbox,getWhatsAppInboundMedia} from '../lib/whatsapp/inbox.js';
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
 const db=getFirestore(initializeApp({projectId:'demo-wa-salesdesk'}));after(()=>db.terminate());
 const n='9000087777',waId='91'+n,phoneNumberId='callable-fixture',conversationId=createHash('sha256').update(phoneNumberId+':'+waId).digest('hex');
@@ -52,4 +52,63 @@ test('bound customer history includes every channel, old rows, unlinked requests
  assert.equal((await run('context-owner',{action:'getCustomerContext',waId})).history,undefined);
  const wrong=await run('context-owner',{action:'getCustomerContext',waId,conversationId:'f'.repeat(64)});
  assert.equal(wrong.identityStatus,'review');assert.equal(wrong.history,undefined);
+});
+
+test('bounded name-only resolution uses the existing identity and staff policy, never exposes a conflicting name',async()=>{
+ const args={action:'resolveCustomerNames',conversations:[{id:conversationId,waId}]};
+ for(const uid of [undefined,'context-inactive'])await assert.rejects(run(uid,args),/Sign in|role cannot/);
+ for(const uid of ['context-owner','context-telecaller','context-cashier']){
+  assert.deepEqual(await run(uid,args),{names:[{id:conversationId,waId,identityStatus:'verified',name:'Fixture customer'}]});
+ }
+ await duplicate.set({mobile:n,mobileNormalized:n,status:'active',name:'Conflicting name'});
+ const conflict=await run('context-owner',args);assert.deepEqual(conflict,{names:[{id:conversationId,waId,identityStatus:'review',name:''}]});
+ await duplicate.delete();
+ const mismatch=await run('context-owner',{...args,conversations:[{id:conversationId,waId:'919000087776'}]});
+ assert.equal(mismatch.names[0].name,'');assert.equal(mismatch.names[0].identityStatus,'review');
+ await assert.rejects(run('context-owner',{...args,conversations:Array(13).fill(args.conversations[0])}),/Invalid conversation name lookup/);
+});
+
+test('media endpoint denies unauthenticated and inactive profiles before touching provider credentials',async()=>{for(const uid of [undefined,'context-inactive'])await assert.rejects(getWhatsAppInboundMedia.run({auth:uid?{uid,token:{}}:undefined,data:{conversationId,messageId:'f'.repeat(64)}}),/Sign in|role cannot/);});
+
+
+test('sent PDF lookup binds message, line, recipient, attempt and verified original model; old invoice copy never resends',async()=>{
+ const {retrieveSentTemplatePdf}=await import('../lib/whatsapp/sentTemplatePdf.js');
+ const {invoicePrintModel}=await import('../lib/whatsapp/invoicePrintModel.js');
+ const {fixture,company}=await import('./whatsappInvoicePrint.fixture.mjs');
+ const sha=v=>createHash('sha256').update(v).digest('hex');
+ const phone='12345678',mobile='9000087779',recipient='91'+mobile,conv=sha(phone+':'+recipient),wamid='wamid.synthetic_sent',msg=sha(phone+':'+wamid),attempt='a'.repeat(64),customerId='sent-pdf-fixture',saleId='sent-pdf-sale';
+ const sale={...fixture('store'),customerId,customerMobile:mobile};
+ const model=invoicePrintModel(sale,company),pdf=Buffer.from('%PDF-'+ 'synthetic fixture '.repeat(10)),expected=sha(pdf);
+ const messageRef=db.doc('whatsappConversations/'+conv+'/messages/'+msg),jobRef=db.doc('whatsappInvoiceOutbox/'+saleId),saleRef=db.doc('sales/'+saleId);
+ await Promise.all([
+  db.doc('customers/'+customerId).set({mobile,mobileNormalized:mobile,status:'active',name:'Sent PDF fixture'}),
+  db.doc('whatsappConversations/'+conv).set({waId:recipient,phoneNumberId:phone}),
+  messageRef.set({wamid,direction:'outbound',type:'template',content:{type:'template',name:'wellwith_invoice_document',language:'en',documentName:'Invoice.pdf',text:'[Invoice PDF attached]'},status:'delivered',waId:recipient,phoneNumberId:phone,invoiceOutboxId:saleId}),
+  jobRef.set({kind:'original',saleId,customerId,invoiceNo:sale.invoiceNo,attemptId:attempt,providerMessageId:wamid,state:'delivered',templateName:'wellwith_invoice_document',templateLanguage:'en',modelDigest:sha(JSON.stringify(model)),sellerSnapshot:company}),
+  db.doc('whatsappInvoiceProviderMessages/'+msg).set({attemptId:attempt}),
+  db.doc('whatsappInvoiceSendAttempts/'+attempt).set({attemptId:attempt,saleId,phoneNumberId:phone,recipientHash:sha(recipient)}),
+  saleRef.set(sale)
+ ]);
+ let calls=0;
+ const failFetch=async()=>{calls++;throw Error('Unexpected network');};
+ const render=async m=>{assert.deepEqual(m,model);return pdf;};
+ const old=await retrieveSentTemplatePdf(db,conv,msg,phone,'synthetic-token',failFetch,render);
+ assert.equal(old.source,'verified-copy');assert.equal(old.base64,pdf.toString('base64'));assert.equal(calls,0);
+ await assert.rejects(retrieveSentTemplatePdf(db,conv,'f'.repeat(64),phone,'synthetic-token',failFetch,render),/No sent PDF/);
+ await assert.rejects(retrieveSentTemplatePdf(db,conv,msg,'87654321','synthetic-token',failFetch,render),/No sent PDF/);
+ await saleRef.update({customerAddress:'Different address'});await assert.rejects(retrieveSentTemplatePdf(db,conv,msg,phone,'synthetic-token',failFetch,render),/details have changed/);
+ await saleRef.set(sale);
+ await jobRef.update({pdfMediaId:'123456',pdfSha256:expected});
+ let requests=0;
+ const provider=async url=>{requests++;if(String(url).startsWith('https://graph.facebook.com/'))return Response.json({id:'123456',url:'https://lookaside.fbsbx.com/test',mime_type:'application/pdf',file_size:pdf.length,sha256:expected});assert.equal(String(url),'https://lookaside.fbsbx.com/test');return new Response(pdf,{headers:{'Content-Type':'application/pdf'}});};
+ const original=await retrieveSentTemplatePdf(db,conv,msg,phone,'synthetic-token',provider,render);
+ assert.equal(original.source,'original');assert.equal(original.base64,pdf.toString('base64'));assert.equal(requests,2);
+ await jobRef.update({pdfSha256:'b'.repeat(64)});await assert.rejects(retrieveSentTemplatePdf(db,conv,msg,phone,'synthetic-token',provider,render),/integrity check failed/);
+ const manualWamid='wamid.manual_pdf',manualId=sha(phone+':'+manualWamid),manualRef=db.doc('whatsappConversations/'+conv+'/messages/'+manualId);
+ await manualRef.set({wamid:manualWamid,direction:'outbound',type:'template',content:{type:'template',name:'demo',language:'en',documentName:'Manual.pdf',attachmentType:'document'},status:'sent',waId:recipient,phoneNumberId:phone});
+ await assert.rejects(retrieveSentTemplatePdf(db,conv,manualId,phone,'synthetic-token',failFetch,render),/not retained/);
+ await manualRef.update({'content.mediaId':'123456','content.mediaSha256':expected});
+ assert.equal((await retrieveSentTemplatePdf(db,conv,manualId,phone,'synthetic-token',provider,render)).source,'original');
+ for(const uid of [undefined,'context-inactive'])await assert.rejects(getWhatsAppInboundMedia.run({auth:uid?{uid,token:{}}:undefined,data:{conversationId:conv,messageId:msg,direction:'outbound'}}),/Sign in|role cannot/);
+ assert.equal((await saleRef.get()).data().customerAddress,sale.customerAddress);
 });

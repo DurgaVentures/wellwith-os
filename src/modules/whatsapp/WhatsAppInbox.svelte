@@ -1,7 +1,9 @@
 <script lang="ts">
   import { takeChatSearch } from './callingDesk';
   import { onMount, tick } from 'svelte';
-  import { unavailableMessage, displayReceivedMessage } from './messageDisplay';
+  import { unavailableMessage, displayReceivedMessage, receivedAttachment, sentTemplateDocument, preferredCustomerName } from './messageDisplay';
+  import WhatsAppInboundAttachment from './WhatsAppInboundAttachment.svelte';
+  import WhatsAppMessageLinks from './WhatsAppMessageLinks.svelte';
   import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
   import WhatsAppSalesDesk from './WhatsAppSalesDesk.svelte';
   import { watchTemplateSignal } from './templateSignal';
@@ -17,6 +19,36 @@
   type CustomerContext = { history?: CustomerOrderRow[]; identityStatus: 'verified'|'unmatched'|'review'; customer: {id:string;name:string;mobile:string}|null; orders: {id:string;invoiceNo:string;total:number;status:string;paymentStatus:string;createdAt:string}[]; ledger: {outstanding:number;customerCredit:number} };
   type Message = { id: string; direction: string; type: string; content: Record<string, unknown>; status: string; messageAt: string; senderName: string };
   let conversations: Conversation[] = $state([]);
+  type NameCache={waId:string;name:string;expires:number};
+  let registeredNames=$state<Record<string,NameCache>>({});
+  let nameLookupRunning=false;
+  let nameLookupRetryAt=0;
+  function verifiedName(item:Conversation):string{
+    if(!currentUid||auth?.currentUser?.uid!==currentUid)return '';
+    const entry=registeredNames[item.id];
+    return entry?.waId===item.waId&&entry.expires>now?entry.name:'';
+  }
+  function conversationName(item:Conversation):string{
+    const verified=selected?.id===item.id&&selected.waId===item.waId&&customerContext?.identityStatus==='verified' ? customerContext.customer?.name : verifiedName(item);
+    return preferredCustomerName(item.customerName,item.waId,verified);
+  }
+  async function resolveNumericNames(){
+    if(!functions||!mounted||!online||document.hidden||nameLookupRunning||Date.now()<nameLookupRetryAt||!currentUid||auth?.currentUser?.uid!==currentUid)return;
+    const uid=currentUid;
+    const candidates=conversations.filter(c=>!c.customerName.trim()||/^\+?[\d\s-]+$/.test(c.customerName.trim())).filter(c=>!registeredNames[c.id]||registeredNames[c.id].waId!==c.waId||registeredNames[c.id].expires<=Date.now()).slice(0,12);
+    if(!candidates.length)return;
+    nameLookupRunning=true;nameLookupRetryAt=Date.now()+10000;
+    try{
+      const result=await httpsCallable(functions,'manageWhatsAppInbox',{timeout:15000})({action:'resolveCustomerNames',conversations:candidates.map(c=>({id:c.id,waId:c.waId}))});
+      if(!mounted||auth?.currentUser?.uid!==uid||currentUid!==uid)return;
+      const entries=(result.data as {names?:{id:string;waId:string;identityStatus:string;name:string}[]}).names??[];
+      for(const entry of entries){
+        if(!candidates.some(c=>c.id===entry.id&&c.waId===entry.waId))continue;
+        registeredNames[entry.id]={waId:entry.waId,name:entry.identityStatus==='verified'?String(entry.name??'').trim():'',expires:Date.now()+15*60000};
+      }
+    }catch{ nameLookupRetryAt=Date.now()+60000; }
+    finally{nameLookupRunning=false;}
+  }
   let messages: Message[] = $state([]);
   let selected: Conversation | null = $state(null);
   let draft = $state('');
@@ -264,7 +296,7 @@
   let searchTerm = $state(callbackNumber);
   const filteredConversations = $derived(conversations.filter(item => {
     const q = searchTerm.trim().toLowerCase();
-    const matches = callbackNumber && q === callbackNumber ? item.waId === callbackNumber : !q || [item.customerName, item.waId, item.lastMessagePreview].some(value => String(value ?? '').toLowerCase().includes(q));
+    const matches = callbackNumber && q === callbackNumber ? item.waId === callbackNumber : !q || [conversationName(item),item.customerName, item.waId, item.lastMessagePreview].some(value => String(value ?? '').toLowerCase().includes(q));
     const mine = item.assignedToUid === currentUid;
     const inboundAt = item.lastInboundAt ? new Date(item.lastInboundAt).getTime() : 0;
     const expiring = inboundAt > 0 && inboundAt > now - 24 * 60 * 60 * 1000 && inboundAt < now - 20 * 60 * 60 * 1000;
@@ -386,7 +418,7 @@
         const latest = conversations.find(item => item.id === selected?.id);
         if (latest) selected = latest;
       }
-      loading = false;
+      loading = false; void resolveNumericNames();
     }, e => {
       console.error('WhatsApp real-time inbox listener failed:', e);
       if (!mounted) return;
@@ -440,7 +472,7 @@
       const result = await call({ action: 'list', limit: 75 });
       if (!mounted || request !== inboxRequest || revision !== inboxRevision) return;
       conversations = ((result.data as any).conversations ?? []) as Conversation[];
-      inboxSynced = true; inboxFailure = '';
+      inboxSynced = true; inboxFailure = ''; void resolveNumericNames();
       if (selected) {
         const latest = conversations.find(item => item.id === selected?.id);
         if (latest) selected = latest;
@@ -459,7 +491,7 @@
   // is unavailable. No background polling while hidden/offline, no overlap.
   async function syncNow() {
     if (!mounted || document.hidden || !online) return;
-    const time = Date.now();
+    const time = Date.now(); void resolveNumericNames();
     if (!unsubscribeInbox && time >= inboxRetryAt) startRealtimeInbox();
     if (selected && !unsubscribeThread && time >= threadRetryAt) watchConversationMessages(selected.id);
     await Promise.all([
@@ -484,7 +516,7 @@
         const context=result.data as CustomerContext;
         if (!['verified','unmatched','review'].includes(context.identityStatus)) {
           contextError='Customer identity could not be verified. Retry customer details.';
-        } else customerContext=context;
+        } else {customerContext=context;registeredNames[conversationId]={waId,name:context.identityStatus==='verified'?String(context.customer?.name??'').trim():'',expires:Date.now()+15*60000};}
       }
     } catch {
       if (current()) { customerContext=null; contextError='Could not load customer details.'; }
@@ -831,16 +863,16 @@
         {#each filteredConversations as item (item.id)}
           <div class="conversation-row">
             <button class:chosen={selected?.id === item.id} class="conversation" onclick={() => openConversation(item)}>
-              <span class="avatar" aria-hidden="true">{(item.customerName || item.waId || '?').slice(0,1).toUpperCase()}</span>
+              <span class="avatar" aria-hidden="true">{(conversationName(item)||'?').slice(0,1).toUpperCase()}</span>
               <span class="conversation-copy">
-                <strong>{item.customerName || item.waId}</strong>
+                <strong>{conversationName(item)}</strong>
                 <small class="stamp">{relativeTime(item.lastMessageAt)}</small>
                 <small class="preview">{item.lastMessagePreview || 'No messages'}</small>
                 {#if item.unreadCount}<span class="unread">{item.unreadCount}</span>{/if}
               </span>
             </button>
             <button type="button" class="row-archive" onclick={() => toggleArchive(item)}
-              aria-label={`${item.archived ? 'Unarchive' : 'Archive'} conversation with ${item.customerName || item.waId}`}>
+              aria-label={`${item.archived ? 'Unarchive' : 'Archive'} conversation with ${conversationName(item)}`}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                 <path d="M3 4h18v4H3zM5 8v12h14V8"/>
                 <path d={item.archived ? 'M12 17v-6m-3 3 3-3 3 3' : 'M9 12h6'}/>
@@ -855,13 +887,13 @@
       {#if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head" class:has-sales-desk={canOpenSalesDesk}><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{selected.customerName || selected.waId}</strong><small>+{selected.waId}</small></div>{@render syncBadge()}</div>{#if canOpenSalesDesk}<button type="button" class="context-trigger sales-desk-trigger" disabled={!online} onclick={()=>void openSalesDesk()} aria-label="Open Sales Desk" title="Open Sales Desk">＋</button>{/if}<button type="button" class="context-trigger" bind:this={contextTrigger} onclick={()=>void openContext()} aria-label="Customer details" title="Customer details" aria-expanded={contextOpen} aria-controls="wa-customer-context"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></button><select disabled={currentRole==='cashier'} aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class:window-expired={windowRemaining(selected) === 0}>Window: {windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Expired'}</span></div>
+        <div class="thread-head" class:has-sales-desk={canOpenSalesDesk}><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{conversationName(selected)}</strong>{#if conversationName(selected)!==selected.waId}<small>+{selected.waId}</small>{/if}</div>{@render syncBadge()}</div>{#if canOpenSalesDesk}<button type="button" class="context-trigger sales-desk-trigger" disabled={!online} onclick={()=>void openSalesDesk()} aria-label="Open Sales Desk" title="Open Sales Desk">＋</button>{/if}<button type="button" class="context-trigger" bind:this={contextTrigger} onclick={()=>void openContext()} aria-label="Customer details" title="Customer details" aria-expanded={contextOpen} aria-controls="wa-customer-context"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></button><select disabled={currentRole==='cashier'} aria-label="Assign conversation" value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class="window-pill" class:window-expired={windowRemaining(selected) === 0} title="24-hour customer service window">{windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Window closed'}</span></div>
         <div class="message-viewport">
         <div class="messages" bind:this={messageList} onscroll={trackMessageScroll}>
           {#each messages as message, index (message.id)}
             {#if index === 0 || new Date(message.messageAt).toDateString() !== new Date(messages[index - 1].messageAt).toDateString()}<div class="date-divider"><span>{new Date(message.messageAt).toDateString() === new Date().toDateString() ? 'Today' : new Date(message.messageAt).toDateString() === new Date(Date.now()-86400000).toDateString() ? 'Yesterday' : new Date(message.messageAt).toLocaleDateString(undefined,{day:'2-digit',month:'short',year:'numeric'})}</span></div>{/if}
             <div class="bubble-row" class:outbound={message.direction === 'outbound'} class:grouped={index > 0 && messages[index-1].direction === message.direction && new Date(message.messageAt).toDateString() === new Date(messages[index-1].messageAt).toDateString()}>
-              <article class="bubble" class:wa-unavailable={unavailableMessage(message)}><p>{messageDisplayText(message)}</p>{#if unavailableMessage(message)}<span class="wa-unavailable-detail">{message.type === 'unsupported' ? 'WhatsApp marked this message type unsupported.' : 'Readable content is not available for this event.'} Ask the sender to resend as regular text.</span>{/if}{#each sentTemplateButtons(message) as label}<span class="sent-template-button">{label}</span>{/each}{#if legacyTemplatePreview(message)}<span class="template-history-label">Current template preview · original text not stored</span>{/if}<small>{new Date(message.messageAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}{#if message.direction === 'outbound'} · {message.status === 'read' ? '✓✓' : message.status === 'delivered' ? '✓✓' : message.status === 'failed' ? '⚠ Retry' : '✓'}{/if}</small></article>
+              <article class="bubble" class:wa-unavailable={unavailableMessage(message)}>{#if receivedAttachment(message)}{#key selected.id+':'+message.id}<WhatsAppInboundAttachment conversationId={selected.id} {message}/>{/key}{:else}<p><WhatsAppMessageLinks text={messageDisplayText(message)}/></p>{#if sentTemplateDocument(message)}{#key selected.id+':'+message.id}<WhatsAppInboundAttachment conversationId={selected.id} {message}/>{/key}{/if}{/if}{#if unavailableMessage(message)}<span class="wa-unavailable-detail">{message.type === 'unsupported' ? 'WhatsApp marked this message type unsupported.' : 'Readable content is not available for this event.'} Ask the sender to resend as regular text.</span>{/if}{#each sentTemplateButtons(message) as label}<span class="sent-template-button">{label}</span>{/each}{#if legacyTemplatePreview(message)}<span class="template-history-label">Current template preview · original text not stored</span>{/if}<small>{new Date(message.messageAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}{#if message.direction === 'outbound'} · {message.status === 'read' ? '✓✓' : message.status === 'delivered' ? '✓✓' : message.status === 'failed' ? '⚠ Retry' : '✓'}{/if}</small></article>
             </div>
           {/each}
           {#if threadLoading && !messages.length}<p class="empty" role="status">Loading recent messages…</p>{:else if !messages.length}<p class="empty">No messages in this conversation.</p>{/if}
@@ -870,9 +902,9 @@
         </div>
         
         <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
-          <WhatsAppMediaLibrary recipient={selected.waId} disabled={windowRemaining(selected) === 0} onSent={() => { void refreshSelectedMessages(); void loadInbox(); }} />
+          {#if windowRemaining(selected)>0}<WhatsAppMediaLibrary recipient={selected.waId} disabled={false} onSent={() => { void refreshSelectedMessages(); void loadInbox(); }} />{/if}
           {#if windowRemaining(selected) > 0}<button type="button" class="icon-action template-secondary" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
-          {#if windowRemaining(selected) > 0}<div class="draft-wrap"><input aria-label="Message; type slash for quick replies" bind:value={draft} maxlength="4096" placeholder="Message…" />{#if matchingReplies.length}<div class="quick-replies">{#each matchingReplies as reply}<button type="button" onclick={() => insertQuickReply(reply.text)}><strong>{reply.trigger}</strong><small>{reply.text}</small></button>{/each}</div>{/if}</div><button class="icon-action send-action" type="submit" disabled={sending || !draft.trim()} title="Send message" aria-label="Send message">➤</button>{:else}<button type="button" class="icon-action template-action" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
+          {#if windowRemaining(selected) > 0}<div class="draft-wrap"><input aria-label="Message; type slash for quick replies" bind:value={draft} maxlength="4096" placeholder="Message…" />{#if matchingReplies.length}<div class="quick-replies">{#each matchingReplies as reply}<button type="button" onclick={() => insertQuickReply(reply.text)}><strong>{reply.trigger}</strong><small>{reply.text}</small></button>{/each}</div>{/if}</div><button class="icon-action send-action" type="submit" disabled={sending || !draft.trim()} title="Send message" aria-label="Send message">➤</button>{:else}<div class="closed-window-info"><strong>24h window closed</strong><small>Use an approved template</small></div><button type="button" class="icon-action template-action closed-template" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤ <span>Send template</span></button>{/if}
         </form>
       {/if}
     </main>
@@ -889,7 +921,7 @@
             {:else if selectedTemplate}
               <article class="template-attachment">
                 <button type="button" class="template-change" onclick={()=>{resetTemplateDraft();templateSendError='';}} disabled={sending||chatConsentBusy}>← Choose another template</button>
-                <strong>{selectedTemplate.name}</strong><small>To: {selected?.customerName || selected?.waId} · +{selected?.waId}</small>
+                <strong>{selectedTemplate.name}</strong><small>To: {selected?conversationName(selected):''} · +{selected?.waId}</small>
                 <p>{selectedTemplate.name===invoiceTemplate&&invoiceReview?.invoiceNo?selectedTemplate.body.replace('{{1}}',invoiceReview.invoiceNo):selectedTemplate.body}</p>
                 {#if selectedTemplate.name===invoiceTemplate}
                   <label for="invoice-attachment">Attach invoice PDF</label>
@@ -1173,4 +1205,32 @@
   @media(max-width:1050px){.context-pane .context-tags .tag-option{min-height:44px;font-size:13px}}
   .thread-head>.sales-desk-trigger{display:inline-grid;place-items:center;width:36px;height:36px;min-width:36px;flex:none;border:1px solid #d9e5d8;border-radius:9px;background:#f5f8f3;color:#315238;cursor:pointer;padding:0}
   @media(max-width:767px){.thread-head.has-sales-desk{grid-template-columns:44px minmax(0,1fr) 44px 44px;column-gap:4px}.thread-head.has-sales-desk>.sales-desk-trigger{grid-column:3;grid-row:1;width:44px;height:44px;min-width:44px}.thread-head.has-sales-desk>.context-trigger:not(.sales-desk-trigger){grid-column:4;grid-row:1}.thread-head.has-sales-desk>span{grid-column:3/5}}
+  /* Compact conversation controls; preserve the existing responsive message viewport. */
+  .thread-head .window-pill{min-width:0;max-width:100%;justify-self:end;background:#edf4ec;color:#326345;border-radius:999px;padding:5px 8px;font-size:11px;line-height:1.3;white-space:nowrap}
+  .thread-head .window-pill.window-expired{background:#fff0e9;color:#a23e2c}
+  .thread-contact strong{font-size:15px;line-height:1.25}
+  .thread-contact small{font-size:11px;line-height:1.25;margin-top:2px}
+  .closed-window-info{flex:1 1 0;min-width:0;padding-left:4px;display:grid;gap:2px;color:#425f4a}
+  .closed-window-info strong{font-size:12px;line-height:1.2}.closed-window-info small{font-size:10px;color:#6b7d6c;line-height:1.2}
+  .composer:has(.closed-template) .closed-template{display:inline-flex!important;justify-content:center;align-items:center;gap:6px;height:44px;width:auto!important;min-width:0!important;padding:0 12px!important;font-size:13px!important;flex:0 0 auto!important;background:#315d45;color:#fff;border-color:#315d45}
+  .composer .closed-template span{font-size:12px;display:inline}
+  .bubble{max-width:min(85%,480px);overflow-wrap:anywhere}.bubble>p{white-space:pre-wrap;line-height:1.42}
+  .bubble>small{display:block;text-align:right;line-height:1.25;margin-top:4px}
+  @media(max-width:760px){
+    .thread-head{padding:4px 7px;gap:3px 5px}
+    .thread-head>select{height:38px!important;min-height:38px!important;padding:5px 8px;font-size:13px!important;min-width:0}
+    .thread-head .window-pill{font-size:11px!important;line-height:1.2}
+    .thread-head>.thread-identity{gap:4px}.thread-contact strong{font-size:14px}.thread-contact small{font-size:11px}
+    .messages{padding:8px 9px}.bubble{max-width:86%}.bubble p{font-size:14px}
+  }
+  /* A narrow desktop thread must not shrink the customer identity to zero.
+     Keep name/actions on row one and assignment/window on row two. */
+  @media(min-width:761px) and (max-width:1400px){
+    .thread-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:auto auto;gap:4px 7px;padding:7px 10px}
+    .thread-head>.thread-identity{grid-column:1;grid-row:1;min-width:0}
+    .thread-head>.sales-desk-trigger{grid-column:2;grid-row:1}
+    .thread-head>.context-trigger:not(.sales-desk-trigger){grid-column:3;grid-row:1}
+    .thread-head>select{grid-column:1;grid-row:2;width:100%;max-width:none;min-width:0;height:34px;padding:5px 8px}
+    .thread-head>.window-pill{grid-column:2/4;grid-row:2;white-space:nowrap;min-width:max-content}
+  }
 </style>

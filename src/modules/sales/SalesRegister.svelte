@@ -748,104 +748,21 @@
   }
   function closeDetails() { showDetails = false; selectedSale = null; }
   function beginEditInvoice() { if (!selectedSale || !canCorrectInvoice(invoiceRegisterRole) || selectedSale.status !== "completed") return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
-  function openPermanentDelete() { if (!selectedSale || !canDeleteInvoices) return; deleteReason = ''; deleteError = ''; showDeleteConfirm = true; }
-  function closePermanentDelete() { if (deletingInvoice) return; showDeleteConfirm = false; deleteReason = ''; deleteError = ''; }
-
-  async function permanentlyDeleteInvoice() {
-    const selected = selectedSale;
-    if (!selected || !db || !auth?.currentUser || !canDeleteInvoices || deletingInvoice) return;
-    if (deleteReason.trim().length < 8) { deleteError = 'Enter a reason of at least 8 characters.'; return; }
-    const firestore = db;
-    deletingInvoice = true; deleteError = '';
-    try {
-      const uid = auth.currentUser.uid;
-      const saleRef = doc(firestore, 'sales', selected.id);
-      const auditRef = doc(firestore, 'salesDeletionAudits', selected.id);
-      const dispatchRef = doc(firestore, 'dispatchOrders', selected.id);
-      const movementQuery = query(collection(firestore, 'inventoryMovements'), where('sourceId', '==', selected.id));
-      const receiptQuery = query(collection(firestore, 'customerReceipts'), where('saleId', '==', selected.id));
-      const returnQuery = query(collection(firestore, 'salesReturns'), where('saleId', '==', selected.id));
-      const creditQuery = query(collection(firestore, 'customerCreditNotes'), where('saleId', '==', selected.id));
-      const progressQuery = query(collection(firestore, 'salesReturnProgress'), where('saleId', '==', selected.id));
-      const [movementSnap, receiptSnap, returnSnap, creditSnap, progressSnap] = await Promise.all([
-        getDocs(movementQuery), getDocs(receiptQuery), getDocs(returnQuery), getDocs(creditQuery), getDocs(progressQuery)
-      ]);
-      await runTransaction(firestore, async tx => {
-        const [saleSnap, auditSnap, dispatchSnap] = await Promise.all([
-          tx.get(saleRef), tx.get(auditRef), tx.get(dispatchRef)
-        ]);
-        if (!saleSnap.exists()) throw new Error('Invoice no longer exists. Refresh the Sales Register.');
-        if (auditSnap.exists()) throw new Error('A permanent-deletion audit already exists for this invoice.');
-        const current = saleSnap.data();
-        if (String(current.invoiceNo ?? '') !== selected.invoiceNo || current.status !== 'completed') throw new Error('Only the original completed invoice can be permanently deleted.');
-        const mode = String(current.paymentMode ?? '').toLowerCase();
-        const paid = Number(current.paidAmount ?? 0);
-        if (!['credit', 'cod'].includes(mode) || paid !== 0 || !['unpaid', ''].includes(String(current.paymentStatus ?? 'unpaid').toLowerCase())) {
-          throw new Error('This invoice is not an unpaid Credit/COD invoice. Paid or payment-uncertain invoices cannot be permanently deleted.');
-        }
-        if (current.lastReceiptId || receiptSnap.size > 0 || Number(current.creditNoteAmount ?? 0) > 0 || current.lastCreditNoteId || current.lastSalesReturnId || returnSnap.size > 0 || creditSnap.size > 0 || progressSnap.size > 0) {
-          throw new Error('This invoice has payment, return or credit-note history. Use the formal adjustment workflow instead.');
-        }
-        if (dispatchSnap.exists()) throw new Error('A dispatch record exists for this invoice. Cancel or reconcile dispatch first.');
-        if (current.sourceLeadId || current.sourceLeadCampaignId) throw new Error('This invoice is linked to CRM attribution. It cannot be deleted automatically.');
-        const allMovements = movementSnap.docs.map(d => ({ id: d.id, ref: d.ref, data: d.data() }));
-        if (allMovements.some(m => m.data.type !== 'sales_out' && m.data.type !== 'invoice_delete_reversal')) throw new Error('Unexpected inventory movements are linked to this invoice. Inventory review is required.');
-        const originals = allMovements.filter(m => m.data.type === 'sales_out');
-        if (!originals.length) throw new Error('No original POS stock movements were found. Safe stock restoration cannot be proven.');
-        if (originals.length > 120) throw new Error('This invoice has too many stock movement rows for one safe atomic deletion. Ask management to review it manually.');
-        if (new Set(originals.map(m => String(m.data.batchId ?? ''))).size !== originals.length) throw new Error('The invoice has repeated movements against the same batch. Manual inventory review is required before deletion.');
-        const originalIds = new Set(originals.map(m => m.id));
-        if (allMovements.some(m => m.data.type === 'invoice_delete_reversal' && originalIds.has(String(m.data.reversalOfMovementId ?? '')))) throw new Error('A stock reversal already exists for this invoice.');
-        const expectedByProduct = new Map<string, number>();
-        for (const item of Array.isArray(current.items) ? current.items : []) {
-          const productId = String(item.productId ?? '');
-          const quantity = Number(item.stockQuantity ?? item.quantity ?? 0);
-          if (!productId || !Number.isFinite(quantity) || quantity <= 0) throw new Error('Invoice item stock details are incomplete. Safe stock restoration cannot be proven.');
-          expectedByProduct.set(productId, (expectedByProduct.get(productId) ?? 0) + quantity);
-        }
-        const movedByProduct = new Map<string, number>();
-        for (const movement of originals) {
-          const data = movement.data;
-          const productId = String(data.productId ?? '');
-          const quantity = Number(data.quantity ?? 0);
-          if (data.sourceId !== selected.id || data.sourceType !== 'pos_sale' || data.referenceNo !== selected.invoiceNo || !String(data.batchId ?? '') || !productId || !Number.isFinite(quantity) || quantity <= 0) {
-            throw new Error(`Stock movement ${movement.id} is incomplete or does not match this invoice.`);
-          }
-          movedByProduct.set(productId, (movedByProduct.get(productId) ?? 0) + quantity);
-        }
-        for (const [productId, expected] of expectedByProduct) {
-          if (Math.abs((movedByProduct.get(productId) ?? 0) - expected) > 0.0000001) throw new Error(`Stock movement quantity for product ${productId} does not match the invoice. Manual inventory review is required.`);        }
-        for (const productId of movedByProduct.keys()) if (!expectedByProduct.has(productId)) throw new Error(`Unexpected stock movement for product ${productId}.`);
-        const batchRefs = originals.map(m => ({ movement: m, inventoryRef: doc(firestore, 'inventoryBatches', String(m.data.batchId)), posRef: doc(firestore, 'posStockBatches', String(m.data.batchId)), reversalRef: doc(collection(firestore, 'inventoryMovements')) }));
-        const batchSnaps = await Promise.all(batchRefs.flatMap(refs => [tx.get(refs.inventoryRef), tx.get(refs.posRef)]));
-        const reversalIds = batchRefs.map(refs => refs.reversalRef.id);
-        const sourceMovements = batchRefs.map((refs, index) => ({ sourceMovementId: refs.movement.id, reversalMovementId: refs.reversalRef.id, batchId: String(refs.movement.data.batchId), productId: String(refs.movement.data.productId), quantity: Number(refs.movement.data.quantity) }));
-        tx.set(auditRef, { saleId: selected.id, invoiceNo: String(current.invoiceNo), reason: deleteReason.trim(), saleSnapshot: current, sourceMovements, sourceMovementIds: sourceMovements.map(m => m.sourceMovementId), reversalMovementIds: reversalIds, stockRestored: true, createdAt: serverTimestamp(), createdBy: uid });
-        for (let i = 0; i < batchRefs.length; i++) {
-          const refs = batchRefs[i];
-          const inventorySnap = batchSnaps[i * 2];
-          const posSnap = batchSnaps[i * 2 + 1];
-          if (!inventorySnap.exists() || !posSnap.exists()) throw new Error(`Batch ${refs.movement.data.batchId} is missing from the inventory or POS stock ledger.`);
-          const inventory = inventorySnap.data(), pos = posSnap.data();
-          const qty = Number(refs.movement.data.quantity);
-          if (String(inventory.productId ?? '') !== String(refs.movement.data.productId) || String(pos.productId ?? '') !== String(refs.movement.data.productId)) throw new Error(`Batch ${refs.movement.data.batchId} is linked to a different product.`);
-          const inventoryQty = Number(inventory.remainingQty), posQty = Number(pos.remainingQty);
-          if (!Number.isFinite(inventoryQty) || !Number.isFinite(posQty) || Math.abs(inventoryQty - posQty) > 0.0000001) throw new Error(`Batch ${refs.movement.data.batchId} stock ledgers do not match. Resolve the discrepancy before deletion.`);          const next = Math.round((inventoryQty + qty) * 100000000) / 100000000;
-          const indiaToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-          const expired = Boolean(inventory.expiryDate && String(inventory.expiryDate) < indiaToday);
-          const status = expired ? 'expired' : 'active';
-          tx.update(refs.inventoryRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, lastSaleId: inventory.lastSaleId === selected.id ? '' : String(inventory.lastSaleId ?? ''), updatedAt: serverTimestamp(), updatedBy: uid });
-          tx.update(refs.posRef, { remainingQty: next, status, lastMovementId: refs.reversalRef.id, lastSaleId: pos.lastSaleId === selected.id ? '' : String(pos.lastSaleId ?? ''), updatedAt: serverTimestamp() });
-          tx.set(refs.reversalRef, { type: 'invoice_delete_reversal', batchId: String(refs.movement.data.batchId), productId: String(refs.movement.data.productId), quantity: qty, movementDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()), referenceNo: String(current.invoiceNo), sourceType: 'invoice_delete', sourceId: selected.id, reversalOfMovementId: refs.movement.id, deletionAuditId: auditRef.id, note: `Stock restored after permanent deletion of ${current.invoiceNo}`, createdAt: serverTimestamp(), createdBy: uid });
-        }
-        tx.delete(saleRef);
-      });
-      showDeleteConfirm = false; showDetails = false; selectedSale = null; deleteReason = '';
-      deleteNotice = `Invoice ${selected.invoiceNo} permanently deleted. Its invoice number remains consumed and stock was restored to the original batches.`;
+  let cancellationAttested=$state(false);
+  function openPermanentDelete(){if(!selectedSale||!canDeleteInvoices)return;deleteReason='';deleteError='';cancellationAttested=false;showDeleteConfirm=true;}
+  function closePermanentDelete(){if(deletingInvoice)return;showDeleteConfirm=false;deleteReason='';deleteError='';cancellationAttested=false;}
+  async function permanentlyDeleteInvoice(){
+    const selected=selectedSale;
+    if(!selected||!functions||!auth?.currentUser||!canDeleteInvoices||deletingInvoice)return;
+    if(deleteReason.trim().length<12||!cancellationAttested){deleteError='Confirm that no supply/payment occurred and enter a specific reason (12+ characters).';return;}
+    deletingInvoice=true;deleteError='';
+    try{
+      const result=await httpsCallable(functions,'cancelUnpaidInvoice')({saleId:selected.id,invoiceNo:selected.invoiceNo,reason:deleteReason.trim(),neverSupplied:true});
+      if(!(result.data as {cancelled?:boolean})?.cancelled)throw new Error('Cancellation could not be confirmed. Refresh the Sales Register.');
+      showDeleteConfirm=false;showDetails=false;selectedSale=null;deleteReason='';cancellationAttested=false;
+      deleteNotice=`Invoice ${selected.invoiceNo} cancelled. Original number retained; verified stock reversal recorded.`;
       await loadSales();
-    } catch (e) {
-      deleteError = e instanceof Error ? e.message : 'Unable to permanently delete this invoice.';
-    } finally { deletingInvoice = false; }
+    }catch(e){deleteError=e instanceof Error?e.message:'Unable to cancel this invoice. No duplicate operation will be attempted.';}finally{deletingInvoice=false;}
   }
   function clearFilters() { searchText = ''; channelFilter = 'all'; paymentFilter = 'all'; statusFilter = 'all'; fromDate = ''; toDate = ''; }
   function csvCell(value: unknown) { return `"${String(value ?? '').replace(/"/g, '""')}"`; }
@@ -1070,7 +987,7 @@
       </div>
       {#if !selectedSale.items.length}<p class="sr-empty-items">No item lines recorded.</p>{/if}
       <div class="drawer-total"><span>Total</span><strong>{money(selectedSale.total)}</strong></div>
-      {#if canDeleteInvoices && selectedSale.status === 'completed'}<details class="sr-more-actions"><summary>More actions</summary><p class="drawer-note">Permanent deletion is restricted to unpaid Credit/COD invoices with fully traceable stock movements and no linked payment, return, credit-note, CRM or dispatch records. The invoice number is never reused.</p><button class="invoice-delete-button" onclick={openPermanentDelete}>Delete permanently</button></details>{/if}
+      {#if canDeleteInvoices && selectedSale.status === 'completed'}<details class="sr-more-actions"><summary>More actions</summary><p class="drawer-note">Cancel a genuinely void, unpaid Credit/COD invoice. The original remains in the register. Paid or tax-locked invoices require formal adjustment.</p><button class="invoice-delete-button" onclick={openPermanentDelete}>Cancel invoice</button></details>{/if}
     </dialog>
   </div>
 {/if}
@@ -1090,13 +1007,14 @@
 
 {#if showDeleteConfirm && selectedSale}
   <div class="sr-overlay sr-delete-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closePermanentDelete(); }}>
-    <dialog class="sr-drawer sr-delete-dialog" open aria-label="Confirm permanent invoice deletion">
-      <div class="drawer-head"><div><p class="eyebrow">IRREVERSIBLE ACTION</p><h2>Delete {selectedSale.invoiceNo} permanently?</h2></div><button class="close-button" onclick={closePermanentDelete} disabled={deletingInvoice}>Close</button></div>
-      <p>This permanently removes the sales invoice document. The system will first verify that it is unpaid Credit/COD, has no linked receipts, returns, credit notes, CRM attribution or dispatch record, and has complete original stock movements.</p>
+    <dialog class="sr-drawer sr-delete-dialog" open aria-label="Confirm invoice cancellation">
+      <div class="drawer-head"><div><p class="eyebrow">AUDITED CANCELLATION</p><h2>Cancel {selectedSale.invoiceNo}?</h2></div><button class="close-button" onclick={closePermanentDelete} disabled={deletingInvoice}>Close</button></div>
+      <p>The issued invoice and its number will remain recorded. Cancellation is restricted to an unpaid, never-supplied sale in the current open accounting/GST period, with verified original stock movements and no linked dispatch, invoice delivery, receipt or adjustment. Paid or returned sales need the formal credit-note workflow.</p>
       <div class="drawer-meta"><div><span>Customer</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong></div><div><span>Invoice total</span><strong>{money(selectedSale.total)}</strong></div><div><span>Channel</span><strong>{selectedSale.channel.toUpperCase()}</strong></div><div><span>Invoice number</span><strong>{selectedSale.invoiceNo} (will not be reused)</strong></div></div>
-      <label class="delete-reason-label">Reason for permanent deletion<textarea rows="3" bind:value={deleteReason} placeholder="Example: Wrong sales channel selected; invoice recreated under the correct channel."></textarea></label>
+      <label class="delete-reason-label">Cancellation reason<textarea rows="3" bind:value={deleteReason} placeholder="Example: Bill entered accidentally; no goods supplied or payment received."></textarea></label>
+      <label><input type="checkbox" bind:checked={cancellationAttested} disabled={deletingInvoice}/> I confirm no goods were supplied and no payment was received.</label>
       {#if deleteError}<div class="sr-message error">{deleteError}</div>{/if}
-      <div class="invoice-edit-toolbar"><button class="close-button" onclick={closePermanentDelete} disabled={deletingInvoice}>Cancel</button><button class="invoice-delete-button" onclick={permanentlyDeleteInvoice} disabled={deletingInvoice}>{deletingInvoice ? 'Checking and restoring stock…' : 'Confirm permanent deletion'}</button></div>
+      <div class="invoice-edit-toolbar"><button class="close-button" onclick={closePermanentDelete} disabled={deletingInvoice}>Cancel</button><button class="invoice-delete-button" onclick={permanentlyDeleteInvoice} disabled={deletingInvoice||!cancellationAttested}>{deletingInvoice ? 'Checking and restoring stock…' : 'Confirm cancellation'}</button></div>
     </dialog>
   </div>
 {/if}
