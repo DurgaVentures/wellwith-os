@@ -4,11 +4,11 @@
  import {auth,functions} from '../../services/firebase/client';
  import {COMMUNICATION_WORDING,STORE_COMMUNICATION_VERSION,type StoreCommunicationChoices} from '../../../functions/src/customerStore/communicationPreferenceWording';
  import {disableStorePush,enableStorePush,readStorePush,requestStorePushPermission,registerAllowedStorePush} from './customerPush';
- let {uid,profile=false,inCheckout=false}:{uid:string;profile?:boolean;inCheckout?:boolean}=$props();
+ let {uid,profile=false,inCheckout=false,onFeedback}:{uid:string;profile?:boolean;inCheckout?:boolean;onFeedback?:()=>void}=$props();
  type Saved={version:number;revision:number;recorded:boolean;choices:StoreCommunicationChoices;whatsappVerification:string};
  const empty=():StoreCommunicationChoices=>({appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});
  let saved=$state<Saved|null>(null),choices=$state<StoreCommunicationChoices>(empty()),busy=$state(false),loading=$state(true),error=$state(''),notice=$state(''),skipped=$state(false);
- let dialog=$state<HTMLDialogElement|null>(null),customize=$state(false),deviceOn=$state<boolean|null>(null),deviceBusy=$state(false);let disposed=false;
+ let withdrew=$state(false);let dialog=$state<HTMLDialogElement|null>(null),customize=$state(false),deviceOn=$state<boolean|null>(null),deviceBusy=$state(false);let disposed=false;
  const allChecked=$derived(Object.values(choices).every(Boolean));
  const someChecked=$derived(Object.values(choices).some(Boolean));
  const choicesSaved=$derived(!!saved?.recorded&&JSON.stringify(saved.choices)===JSON.stringify(choices)&&!busy&&!error);
@@ -35,6 +35,8 @@
   if(!current()||!saved||!functions||busy)return;
   const selected=decline?empty():{...choices,appOffers:choices.appOrder&&choices.appOffers};
   const previouslyEnabled=saved.recorded&&saved.choices.appOrder;
+  const previouslyAny=saved.recorded&&Object.values(saved.choices).some(Boolean);
+  withdrew=false;
   busy=true;notice='';error='';
   try{
    const result=await httpsCallable(functions,'manageCustomerStoreCommunicationPreferences',{timeout:10000})({action:'save',version:STORE_COMMUNICATION_VERSION,expectedRevision:saved.revision,choices:selected});
@@ -43,6 +45,7 @@
    if(state.version!==STORE_COMMUNICATION_VERSION||!state.recorded)throw new Error('Preferences were not confirmed. Please try again.');
    saved=state;choices={...state.choices};
    notice='Your communication choices have been saved.';
+   withdrew=previouslyAny&&!Object.values(state.choices).some(Boolean);
    if(!state.choices.appOrder){
     try{await disableStorePush();if(current())deviceOn=false;}catch{if(current())notice='Account notifications are off. Device registration could not be removed; you can retry in browser settings.';}
    }else if(pushPermission){
@@ -104,7 +107,8 @@
    {@render quickChoice()}
    {#if error}<p class="communication-error" role="alert">{error} <button class="text" type="button" onclick={()=>void load()} disabled={busy}>Reload choices</button></p>{/if}
    {#if notice}<p class="communication-success" role="status">{notice}</p>{/if}
-   <div class="communication-actions">{#if customize}<button class="primary" type="button" disabled={busy} onclick={saveCustomized}>{busy?'Saving…':'Save preferences'}</button>{/if}<button class="secondary" type="button" disabled={busy} onclick={()=>void save(true)}>Turn off all</button></div>
+   {#if withdrew&&choicesSaved&&onFeedback}<p class="choice-note">Why did you turn off messages? <button type="button" class="preferences-link" onclick={onFeedback}>Tell us via support (optional)</button></p>{/if}
+   {#if customize||someChecked&&!allChecked}<div class="communication-actions">{#if customize}<button class="primary" type="button" disabled={busy} onclick={saveCustomized}>{busy?'Saving…':'Save preferences'}</button>{/if}{#if someChecked&&!allChecked}<button class="secondary" type="button" disabled={busy} onclick={()=>void save(true)}>Turn off all</button>{/if}</div>{/if}
    {#if saved?.recorded&&saved.choices.appOrder}
     <div class="device-inline"><span>Device notifications: <strong>{deviceOn===true?'On':deviceOn===false?'Off':'Not confirmed'}</strong></span>{#if deviceOn!==true}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void enableDevice()}>Enable on this device</button>{:else if customize}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void disableDevice()}>Turn off on this device</button>{/if}</div>
    {/if}
@@ -140,4 +144,10 @@
  .choice-group label{padding:8px}.communication-actions{gap:6px}
  .decline-link{justify-self:center;min-height:44px;padding:8px 14px;background:none;border:none;color:#53645c;font-size:12px;text-decoration:underline;cursor:pointer}
  .device-inline{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;padding:8px 10px;background:#f5f8f4;border:1px solid #dce7df;border-radius:9px;color:#53645c;font-size:12px}.device-inline strong{color:#17634b}.device-inline .preferences-link{margin:0}
+ .communication-card{margin:0 0 16px;padding:12px 14px;gap:5px;border-radius:12px;box-shadow:none;background:#fff}
+ .communication-card .communication-head{align-items:center}.communication-card .communication-head h2{font-size:15px;font-weight:700;letter-spacing:0}
+ .communication-card .saved-badge{padding:3px 8px;font-size:11px}
+ .communication-card .all-choices{border:1px solid #dce7df;background:#fff;box-shadow:none;padding:8px 10px;min-height:44px;gap:9px;border-radius:9px}
+ .communication-card .all-choices input{width:16px;height:16px;margin-top:2px}.communication-card .all-choices strong{font-size:13px}.communication-card .all-choices small{font-size:12px;line-height:1.45}
+ .communication-card .preferences-link{min-height:44px;font-size:12px}.communication-card .device-inline{padding:4px 8px;background:transparent;border:0}.communication-card .choice-note{font-size:12px}
 </style>
