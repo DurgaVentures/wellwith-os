@@ -25,7 +25,8 @@ const zero={...old,batchNo:'Z',remainingQty:0,status:'depleted'};
 await db.doc('inventoryBatches/zero').set({...zero,quantityReceived:20,unitCost:65});
 await db.doc('posStockBatches/zero').set(zero);
 const review={version:1,status:'approved',routingReleaseCommit:'a'.repeat(40),returnProtectionReleaseCommit:'b'.repeat(40),rulesReleaseId:'synthetic-rules-release',reviewedBy:'owner',reviewedAt:Timestamp.now(),b2bWarehouse:'disabled',quantityOfferWarehouse:'online'};
-const input=()=>({requestId:randomUUID(),warehouse:'all',action:'post',note:'Synthetic full physical count',existing:[
+let reviewDigest='0'.repeat(64);
+const input=()=>({requestId:randomUUID(),warehouse:'all',action:'post',reviewDigest,note:'Synthetic full physical count',existing:[
 {id:'old',productId:'p',expectedQty:10,expectedCost:70,batchNo:'B1',expiryDate:'2099-12-31',countedQty:0,warehouseId:'store',warehouseType:'store'},
 {id:'other',productId:'q',expectedQty:5,expectedCost:2,batchNo:'Q1',expiryDate:'2099-12-31',countedQty:0,warehouseId:'online',warehouseType:'online'},
 {id:'legacy',productId:'p',expectedQty:0.66666667,expectedCost:70.1234,batchNo:'L',expiryDate:'2099-12-31',countedQty:0,warehouseId:'',warehouseType:''},
@@ -34,17 +35,18 @@ const run=(data,uid='owner')=>recordOpeningStock.run({auth:uid?{uid}:undefined,d
 test('unauthenticated and cashier denied; stale snapshot, orphan and pending shortage fail closed',async()=>{
  await assert.rejects(run(input(),''),{code:'unauthenticated'});
  await assert.rejects(run(input(),'cashier'),{code:'permission-denied'});
- assert.equal((await run({...input(),action:'preview'})).ready,false);
+ assert.equal((await run({...input(),action:'preview',reviewDigest:null})).ready,false);
  await assert.rejects(run(input()),{code:'failed-precondition'});
  await db.doc('businessSettings/warehouseLocations').update({channelIsolationReview:review});
- const pre=await run({...input(),action:'preview'});assert.equal(pre.ready,true);assert.equal(pre.recorded,false);assert.equal(pre.closedHistoricalBatches,4);
+ const pre=await run({...input(),action:'preview',reviewDigest:null});assert.equal(pre.ready,true);assert.equal(pre.recorded,false);assert.equal(pre.closedHistoricalBatches,4);assert.equal(pre.warehouseTotals.store.quantity,4);assert.equal(pre.warehouseTotals.online.quantity,5);assert.equal(pre.warehouseTotals.exhibition.quantity,0);reviewDigest=pre.reviewDigest;assert.match(reviewDigest,/^[0-9a-f]{64}$/);
+ await db.doc('businessSettings/warehouseLocations').update({'channelIsolationReview.b2bWarehouse':'store'});await assert.rejects(run(input()),{code:'failed-precondition'});await db.doc('businessSettings/warehouseLocations').update({'channelIsolationReview.b2bWarehouse':'disabled'});
  assert.equal((await db.doc('businessSettings/warehouseLocations').get()).data().channelIsolation,undefined);
  assert.equal((await db.collection('openingStockBalances').get()).size,0);
  const omitted=input();omitted.existing.pop();await assert.rejects(run(omitted),{code:'failed-precondition'});
  const stale=input();stale.existing[0].expectedQty=9;await assert.rejects(run(stale),{code:'failed-precondition'});
  await db.doc('posStockBatches/old').update({remainingQty:9});await assert.rejects(run(input()),{code:'failed-precondition'});
  await db.doc('posStockBatches/old').update({remainingQty:10});
- await db.doc('sales/pending').set({stockFulfilmentStatus:'shortage_pending',stockShortageLines:[{productId:'p',quantity:1}]});
+ await db.doc('sales/pending').set({stockFulfilmentStatus:'shortage_pending',stockShortageLines:[{productId:'omitted-unrelated',quantity:1}]});
  await assert.rejects(run(input()),{code:'failed-precondition'});
  await db.doc('sales/pending').delete();
  assert.equal((await db.doc('inventoryBatches/old').get()).data().remainingQty,10);

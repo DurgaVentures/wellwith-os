@@ -4,7 +4,7 @@ import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5179,strictPort:true},plugins:[{name:'opening-stock-fixture',enforce:'pre',transform(source,id){
  if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Opening from './modules/inventory/OpeningStock.svelte';import './styles/global.css';mount(Opening,{target:document.getElementById('app'),props:{products:[{id:'p',name:'Synthetic bottle',sku:'B',purchaseCost:100}],batches:[{id:'old',productId:'p',warehouseId:'',warehouseType:'',remainingQty:0.66666667,unitCost:75,batchNo:'L1',expiryDate:'2099-12-31',status:'active',productName:'Synthetic bottle'}],reload:async()=>{}}});`;
- if(id.endsWith('/OpeningStock.svelte'))return source.replace("import {httpsCallable} from 'firebase/functions';",`const httpsCallable=()=>async (data:any)=>{const w=window as any;(w.__openingCalls??=[]).push(data);return {data:data.action==='preview'?{recorded:false,ready:true,closedHistoricalBatches:1,after:6.5,valuePaise:52163}:{recorded:true,warehouse:'all',openingId:'fixture-opening',after:6.5,valuePaise:52163}};};`);
+ if(id.endsWith('/OpeningStock.svelte'))return source.replace("import {httpsCallable} from 'firebase/functions';",`const httpsCallable=()=>async (data:any)=>{const w=window as any;(w.__openingCalls??=[]).push(data);return {data:data.action==='preview'?{recorded:false,ready:true,reviewDigest:'a'.repeat(64),policy:{b2bWarehouse:'disabled',quantityOfferWarehouse:'online'},warehouseTotals:{store:{quantity:6.5,valuePaise:52163},online:{quantity:0,valuePaise:0},exhibition:{quantity:0,valuePaise:0}},closedHistoricalBatches:1,after:6.5,valuePaise:52163}:{recorded:true,warehouse:'all',openingId:'fixture-opening',after:6.5,valuePaise:52163}};};`);
  if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:location.search.includes('other')?'other':'fixture'}},functions={};`;
 }},svelte()]});
 await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
@@ -88,7 +88,7 @@ try{
  await p.getByRole('button',{name:'Post all opening stock'}).click();
  await p.getByText(/Opening stock recorded:/).waitFor();
  const calls=await p.evaluate(()=>window.__openingCalls);
- assert.deepEqual(calls.map(c=>c.action),['preview','post']);assert.equal(calls[0].requestId,calls[1].requestId);
+ assert.deepEqual(calls.map(c=>c.action),['preview','post']);assert.equal(calls[0].requestId,calls[1].requestId);assert.equal(calls[1].reviewDigest,'a'.repeat(64));
  assert.equal(calls[1].existing[0].expectedQty,0.66666667);assert.equal(calls[1].newBatches[0].unitCost,80.25);
  assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith:opening-stock-draft:fixture')),null);
  await p.reload();await p.getByText(/Opening stock recorded:/).waitFor();

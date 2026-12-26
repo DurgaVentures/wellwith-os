@@ -5,7 +5,7 @@
  type Product={id:string;name:string;sku:string;purchaseCost:number};
  type Batch={id:string;productId:string;warehouseId?:string;warehouseType?:string;remainingQty:number;unitCost:number;batchNo:string;expiryDate:string;status:string;productName:string};
  type Input={warehouse:Warehouse;productId:string;quantity:string;unitCost:string;batchNo:string;mfgMonth:string;expiryMonth:string};
- type Payload={requestId:string;warehouse:'all';action:'preview'|'post';existing:{id:string;productId:string;expectedQty:number;expectedCost:number;batchNo:string;expiryDate:string;countedQty:number;warehouseId:string;warehouseType:string}[];newBatches:{warehouse:Warehouse;productId:string;quantity:number;unitCost:number;batchNo:string;mfgDate:string;expiryDate:string}[];note:string};
+ type Payload={requestId:string;warehouse:'all';action:'preview'|'post';reviewDigest:string|null;existing:{id:string;productId:string;expectedQty:number;expectedCost:number;batchNo:string;expiryDate:string;countedQty:number;warehouseId:string;warehouseType:string}[];newBatches:{warehouse:Warehouse;productId:string;quantity:number;unitCost:number;batchNo:string;mfgDate:string;expiryDate:string}[];note:string};
  let {products,batches,reload}:{products:Product[];batches:Batch[];reload:()=>Promise<void>}=$props();
  const labels:Record<Warehouse,string>={store:'Store',exhibition:'Exhibition',online:'Online'};
  const displayQty=(n:number)=>n.toLocaleString('en-IN',{maximumFractionDigits:3});
@@ -15,7 +15,7 @@
  const monthOk=(s:string)=>/^\d{4}-(0[1-9]|1[0-2])$/.test(s);
  let warehouse=$state<Warehouse>('store'),entries=$state<Input[]>([]),note=$state('Opening inventory from physical count');
  let error=$state(''),notice=$state(''),recoveryBlocked=$state(false),restored=$state(false),activeIndex=$state(-1),saving=$state(false),done=$state(false),reviewed=$state(false),legacyReviewed=$state(false),reviewedWarehouses=$state<Record<Warehouse,boolean>>({store:false,exhibition:false,online:false});
- let pending=$state<{uid:string;payload:Payload}|null>(null),previewed=$state<Payload|null>(null);
+ let pending=$state<{uid:string;payload:Payload}|null>(null),previewed=$state<Payload|null>(null),serverTotals=$state<null|Record<Warehouse,{quantity:number;valuePaise:number}>>(null);
  const everyWarehouse=$derived(Object.values(reviewedWarehouses).every(Boolean));
  const allExisting=$derived(batches.filter(b=>b.remainingQty>=0));
  const historicalZero=$derived(allExisting.filter(b=>b.remainingQty===0).length);
@@ -36,7 +36,7 @@
  const completed=$derived(visibleEntries.filter(x=>complete(x.row)).length);
  const suggested=(id:string)=>products.find(p=>p.id===id)?.purchaseCost;
  const blocked=$derived(recoveryBlocked||!!pending||saving||done);
- function changed(){previewed=null;notice='';reviewed=false;legacyReviewed=false;reviewedWarehouses={...reviewedWarehouses,[warehouse]:false};}
+ function changed(){previewed=null;serverTotals=null;notice='';reviewed=false;legacyReviewed=false;reviewedWarehouses={...reviewedWarehouses,[warehouse]:false};}
  function add(){if(blocked)return;activeIndex=entries.length;entries=[...entries,{warehouse,productId:'',quantity:'',unitCost:'',batchNo:'',mfgMonth:'',expiryMonth:''}];changed();}
  function selectWarehouse(w:Warehouse){warehouse=w;activeIndex=-1;}
  function remove(index:number){if(blocked)return;const row=entries[index];if(row&&[row.productId,row.quantity,row.unitCost,row.batchNo,row.mfgMonth,row.expiryMonth].some(Boolean)&&!confirm('Remove this draft batch?'))return;entries=entries.filter((_,i)=>i!==index);activeIndex=-1;changed();}
@@ -56,18 +56,19 @@
  function buildPayload():Payload|null{
    if(!everyWarehouse||!legacyReviewed){error='Review all three warehouses and the old legacy source records first.';return null;}
    if(entries.some(r=>!complete(r))){error='Enter the product, positive quantity (up to eight decimals in stock units), actual unit cost, batch number and manufacturing/expiry months on every row. Remove unused rows.';return null;}
-   const payload:Payload={requestId:crypto.randomUUID(),warehouse:'all',action:'preview',existing:allExisting.map(b=>({id:b.id,productId:b.productId,expectedQty:b.remainingQty,expectedCost:b.unitCost,batchNo:b.batchNo,expiryDate:b.expiryDate,countedQty:0,warehouseId:b.warehouseId??'',warehouseType:b.warehouseType??''})),newBatches:entries.map(r=>({warehouse:r.warehouse,productId:r.productId,batchNo:r.batchNo.trim(),mfgDate:r.mfgMonth+'-01',expiryDate:monthEnd(r.expiryMonth),quantity:Number(r.quantity),unitCost:Number(r.unitCost)})),note:note.trim()};return payload;
+   const payload:Payload={requestId:crypto.randomUUID(),warehouse:'all',action:'preview',reviewDigest:null,existing:allExisting.map(b=>({id:b.id,productId:b.productId,expectedQty:b.remainingQty,expectedCost:b.unitCost,batchNo:b.batchNo,expiryDate:b.expiryDate,countedQty:0,warehouseId:b.warehouseId??'',warehouseType:b.warehouseType??''})),newBatches:entries.map(r=>({warehouse:r.warehouse,productId:r.productId,batchNo:r.batchNo.trim(),mfgDate:r.mfgMonth+'-01',expiryDate:monthEnd(r.expiryMonth),quantity:Number(r.quantity),unitCost:Number(r.unitCost)})),note:note.trim()};return payload;
  }
  async function previewStock(){
   if(saving||recoveryBlocked||!auth?.currentUser||!functions||pending)return;
-  const uid=auth.currentUser.uid;error='';notice='';previewed=null;reviewed=false;
+  const uid=auth.currentUser.uid;error='';notice='';previewed=null;serverTotals=null;reviewed=false;
   const payload=buildPayload();if(!payload)return;
   saving=true;
-  try{const r=(await httpsCallable<Payload,{recorded:boolean;ready:boolean;reason?:string;after:number;valuePaise:number;closedHistoricalBatches:number}>(functions,'recordOpeningStock')(payload)).data;
+  try{const r=(await httpsCallable<Payload,{recorded:boolean;ready:boolean;reason?:string;reviewDigest?:string;policy?:{b2bWarehouse:string;quantityOfferWarehouse:string};after:number;valuePaise:number;closedHistoricalBatches:number;warehouseTotals:Record<Warehouse,{quantity:number;valuePaise:number}>}>(functions,'recordOpeningStock')(payload)).data;
    if(auth?.currentUser?.uid!==uid)return;
    if(r?.recorded!==false)throw Error('Opening preview not confirmed.');
-   if(!r.ready){error=r.reason||'Opening release review pending.';return;}
-   previewed={...payload,action:'post'};notice='Server preview checked '+r.closedHistoricalBatches+' old batches; '+displayQty(r.after)+' new units, ₹'+money(r.valuePaise/100)+'. No stock posted yet.';
+   if(!r.ready||!r.reviewDigest||!r.policy){error=r.reason||'Opening release review pending.';return;}
+   const policyLabel=(v:string)=>v==='disabled'?'Disabled':labels[v as Warehouse]??v;
+   serverTotals=r.warehouseTotals;previewed={...payload,action:'post',reviewDigest:r.reviewDigest};notice='Server preview checked '+r.closedHistoricalBatches+' old batches; '+displayQty(r.after)+' new units, ₹'+money(r.valuePaise/100)+'. B2B: '+policyLabel(r.policy.b2bWarehouse)+'; ₹652 offer: '+policyLabel(r.policy.quantityOfferWarehouse)+'. No stock posted yet.';
   }catch(e){error=e instanceof Error?e.message:'Opening preview needs review.';}finally{saving=false;}
  }
  async function submit(){
@@ -130,6 +131,7 @@
  </details>
  <label class="confirm"><input type="checkbox" bind:checked={legacyReviewed} disabled={blocked} onchange={()=>{previewed=null;reviewed=false;}}/> I reviewed the old legacy/unassigned records and understand old balances close without guessing a warehouse.</label>
  <button class="done-button" disabled={blocked||!everyWarehouse||!legacyReviewed} onclick={previewStock}>Check opening stock (no changes)</button>
+ {#if previewed&&serverTotals}<div class="summary" aria-label="Server verified warehouse totals">{#each Object.entries(labels) as [w,label]}<div><span>{label} verified</span><strong>{displayQty(serverTotals[w as Warehouse].quantity)} units</strong><small>₹{money(serverTotals[w as Warehouse].valuePaise/100)}</small></div>{/each}</div>{/if}
  <label class="confirm"><input type="checkbox" bind:checked={reviewed} disabled={blocked||!previewed}/> Confirm all actual quantities and costs. Replace the old balances across all three warehouses.</label>
  <button class="add-button" disabled={saving||recoveryBlocked||done||(!pending&&(!reviewed||!previewed||!everyWarehouse||!legacyReviewed))} onclick={submit}>{saving?'Checking…':pending?'Retry saved opening stock':'Post all opening stock'}</button>
  <div class="draft-footer"><div><strong role="status">{notice||'Draft saved in this tab'}</strong><small>Keep this tab open. Refresh is safe, but closing the tab or clearing browser data can remove your draft.</small></div></div>
