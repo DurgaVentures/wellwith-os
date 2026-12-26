@@ -448,7 +448,6 @@
     <button class:active={view==='account'} onclick={()=>navigateStore('account')}>Account</button>
   </nav>
   {#if view==='account'}<section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>{/if}
-  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} profile={view==='account'} inCheckout={view==='cart'}/>{/key}{/if}
   {#if view==='home'}
     <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
     {#if recentlyPurchasedProducts.length>0}
@@ -657,6 +656,7 @@
       <button class="signout-button profile-signout" onclick={logout}>Sign out</button>
     </section>
   {/if}
+  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} profile={view==='account'} inCheckout={view==='cart'} onFeedback={()=>navigateStore('tickets')}/>{/key}{/if}
  {/if}
  {#if customerName && !mustChangePin && cartQuantity>0 && ['home','shop','product','health'].includes(view)}<button class="sticky-cart" onclick={()=>navigateStore('cart')}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
  {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>navigateStore('home')}>⌂<small>Home</small></button><button class:active={['shop','product','health'].includes(view)} onclick={()=>navigateStore('shop')}>▦<small>Shop</small></button><button class:active={view==='cart'} onclick={()=>navigateStore('cart')}>🛒<small>Cart {#if cartQuantity>0}<b>{cartQuantity}</b>{/if}</small></button><button class:active={view==='orders'} onclick={()=>navigateStore('orders')}>▤<small>Orders</small></button><button class:active={view==='account'} onclick={()=>navigateStore('account')}>◎<small>Account</small></button></nav>{/if}
@@ -1138,6 +1138,8 @@
  .premium-reorder-button{min-height:42px;font-size:13px}
  .profile-layout{grid-template-columns:repeat(2,minmax(0,1fr));max-width:none;align-items:start}
  .profile-signout{grid-column:1/-1;min-height:46px}
+ .profile-layout{margin-bottom:16px;gap:12px}
+ .profile-card-heading,.address-heading{margin-bottom:12px}.profile-detail{padding:10px 0}
  .store-footer{color:var(--store-muted);border-color:var(--store-border);margin-top:32px}
  .store-policy-links a{color:var(--store-primary);font-size:12px}
  @media(min-width:761px){.sticky-cart{left:auto;right:max(24px,calc((100vw - 1360px)/2));bottom:24px;width:min(360px,calc(100vw - 48px));min-height:58px}.store-shell:has(.sticky-cart){padding-bottom:100px}}
