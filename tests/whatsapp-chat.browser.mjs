@@ -26,6 +26,9 @@ try{
   const row=p.locator('.conversation').filter({hasText:'Registered fixture'});await row.waitFor();await row.click();
   await p.locator('.thread-contact strong').getByText('Registered fixture',{exact:true}).waitFor();
   await p.getByRole('button',{name:'View Photo'}).waitFor();
+  const assignment=p.getByRole('combobox',{name:'Assign conversation'});await assignment.waitFor();assert.equal(await assignment.inputValue(),'');
+  const header=await assignment.evaluate(e=>{const a=e.getBoundingClientRect(),w=document.querySelector('.thread-head .window-pill').getBoundingClientRect();return {width:a.width,height:a.height,overlap:a.right>w.left&&a.left<w.right&&a.bottom>w.top&&a.top<w.bottom};});
+  assert.ok(header.width<=156.5&&header.height>=30&&header.height<=33&&!header.overlap,'assignment pill compact and separate from window: '+JSON.stringify(header));
   const orderLink=p.getByRole('link',{name:'https://example.com/order?q=1&x=2',exact:true});
   assert.equal(await orderLink.getAttribute('href'),'https://example.com/order?q=1&x=2');
   assert.equal(await orderLink.getAttribute('target'),'_blank');
