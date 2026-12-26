@@ -98,14 +98,14 @@
   let loading = $state(true);
   let saving = $state(false);
   let authorized = $state(false);
-  let isTelecaller = $state(false);
-  let isDispatch = $state(false);
   const isReadOnlyStockViewer = $derived(isInventoryProjectionViewer(currentRole));
   let error = $state('');
   let notice = $state('');
   let search = $state('');
   let statusFilter = $state('all');
   let activeInventoryPanel = $state('');
+  let inventoryMoreOpen = $state(false);
+  const toolLabels:Record<string,string>={receive:'Receive',issue:'Issue',reorder:'Reorder',intelligence:'Intelligence',expiry:'Expiry & ageing',history:'History',count:'Stock count',audit:'Audit',operations:'Returns & approvals'};
   let warehouseFilter = $state('store');
   let warehouseSearch = $state('');
   let showMovementHistory = $state(false);
@@ -323,13 +323,9 @@
       const profile = await getDoc(doc(db!, 'users', auth.currentUser.uid));
       if (!profile.exists() || !canAccessModule(profile.data().role, 'inventory') || profile.data().status !== 'active') {
         authorized = false;
-        isTelecaller = false;
-        isDispatch = false;
         currentRole = '';
         throw new Error('Your assigned role does not have access to Inventory.');
       }
-      isTelecaller = profile.data().role === 'telecaller';
-      isDispatch = profile.data().role === 'dispatch';
       currentRole = String(profile.data().role ?? '');
       authorized = true;
       if (!isReadOnlyStockViewer) restorePendingCount(auth.currentUser.uid);
@@ -601,6 +597,7 @@
   }
 
   function setInventoryPanel(panel: string) {
+    inventoryMoreOpen = false;
     activeInventoryPanel = panel;
     showReceive = panel === 'receive'; showIssue = panel === 'issue';
     showReorderPlanner = panel === 'reorder'; showStockHealth = panel === 'expiry';
@@ -807,12 +804,16 @@
 </script>
 <div class="inventory-module">
 <div class="page-heading inventory-heading">
-  <div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Inventory</h1><p class="muted">{isDispatch ? 'Read-only stock availability for dispatch planning. Stock adjustments and financial details are restricted.' : isTelecaller ? 'Read-only stock availability for customer enquiries and online orders.' : isReadOnlyStockViewer ? 'Read-only warehouse stock, batch and expiry availability.' : 'Batch-wise stock, inward receipts and expiry visibility.'}</p></div>
+  <div class="inventory-title"><h1>Inventory</h1><span class="inventory-subtitle">{isReadOnlyStockViewer ? 'Stock availability · read-only' : 'Stock, warehouses & movements'}</span></div>
   <div class="inventory-nav" aria-label="Inventory sections">
     <button class:active={activeInventoryPanel===''} onclick={()=>setInventoryPanel('')}>Stock</button>
     <button class:active={activeInventoryPanel==='warehouses'} onclick={()=>{setInventoryPanel('warehouses');warehouseFilter='store';}}>Warehouses</button>
     {#if !isReadOnlyStockViewer}
       {#if ['super_admin','owner'].includes(currentRole)}<button class:active={activeInventoryPanel==='opening'} onclick={()=>setInventoryPanel('opening')}>Opening stock</button>{/if}
+      <button class="inventory-more-button" class:active={!!toolLabels[activeInventoryPanel]} aria-expanded={inventoryMoreOpen} aria-controls="inventory-tools" onclick={()=>inventoryMoreOpen=!inventoryMoreOpen}>{toolLabels[activeInventoryPanel]??'More'} <span aria-hidden="true">▾</span></button>
+    {/if}
+  </div>
+  {#if !isReadOnlyStockViewer && inventoryMoreOpen}<div id="inventory-tools" class="inventory-tools" aria-label="Inventory tools">
       <button class:active={activeInventoryPanel==='receive'} onclick={openReceive} disabled={!authorized || products.length===0}>＋ Receive</button>
       <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0 || !['super_admin','owner','manager'].includes(currentRole)}>− Issue</button>
       <button class:active={activeInventoryPanel==='reorder'} onclick={()=>toggleInventoryPanel('reorder')}>Reorder</button>
@@ -824,14 +825,13 @@
       <button class:active={activeInventoryPanel==='count'} onclick={startPhysicalCount}>Stock count</button>
       <button class:active={activeInventoryPanel==='audit'} onclick={()=>toggleInventoryPanel('audit')}>Audit</button>
       {#if (canApproveStockCount && pendingStockCounts.length>0) || (canReconcileRto && rtoOrders.length>0)}<button class:active={activeInventoryPanel==='operations'} onclick={()=>toggleInventoryPanel('operations')}>Returns & approvals</button>{/if}
-    {/if}
-  </div>
+    </div>{/if}
 </div>
 
 {#if activeInventoryPanel==='opening' && authorized && !loading && ['super_admin','owner'].includes(currentRole)}<OpeningStock {products} {batches} reload={loadData}/>{/if}
 {#if authorized && pendingManualIssue}<div class="panel"><p>One stock issue outcome is unconfirmed. Retry the saved request before creating another.</p><button class="secondary-action" onclick={exposeManualIssueRetry} disabled={issuing}>Review pending issue</button></div>{/if}
 {#if authorized && canReconcileRto && pendingWarehouseTransfer}<div class="panel"><p>One warehouse transfer outcome is unconfirmed. Retry the saved request before creating another.</p><button class="secondary-action" onclick={exposeWarehouseRetry} disabled={stockTransferSaving}>Review pending transfer</button></div>{/if}
-{#if authorized && canReconcileRto && !isReadOnlyStockViewer}
+{#if authorized && canReconcileRto && !isReadOnlyStockViewer && activeInventoryPanel==='audit'}
 <section class="panel">
   <div class="panel-title"><div><h2>Legacy stock → Exhibition Warehouse</h2><p>Assign already-received, unassigned GRN stock without creating a purchase or changing quantities.</p></div><span class="status-pill">{legacyExhibitionCandidates.length} batches · {legacyExhibitionUnits} units</span></div>
   {#if legacyExhibitionCandidates.length}
@@ -920,14 +920,13 @@
 </section>
 {/if}
 
-<div class="inventory-metrics">
+{#if !activeInventoryPanel}<div class="inventory-metrics">
   <div><span>Total available units</span><strong>{totalUnits.toLocaleString('en-IN')}</strong></div>
   {#if !isReadOnlyStockViewer}<div><span>Stock value</span><strong>₹{stockValue.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
   <div><span>Low-stock products</span><strong>{lowStock}</strong></div>
   <div><span>Near expiry · 90 days</span><strong>{nearExpiry}</strong></div>
   <div><span>Expired batches</span><strong>{expired}</strong></div>
-</div>
-
+</div>{/if}
 
 {#if activeInventoryPanel==='audit' && authorized && !isReadOnlyStockViewer}
 <section class="panel inventory-audit-panel">
@@ -1127,7 +1126,8 @@
   <div class="table-footer">Showing {stockHealthRows.length} stock batches · Read-only report · No automatic stock adjustment</div>
 </section>
 {/if}
-<section class="panel batch-panel">
+{#if !activeInventoryPanel}<section class="panel batch-panel inventory-batches">
+  <div class="panel-title"><div><h2>Stock batches</h2><p>Search and filter your current stock.</p></div><span class="status-pill">{batches.length} batches</span></div>
   <div class="product-toolbar">
     <input class="product-search" bind:value={search} placeholder={isReadOnlyStockViewer ? 'Search product, SKU or batch…' : 'Search product, SKU, batch, supplier…'} />
     <select bind:value={statusFilter}><option value="all">All batches</option><option value="available">Available</option><option value="near expiry">Near expiry</option><option value="expired">Expired</option><option value="depleted">Depleted</option></select>
@@ -1142,7 +1142,8 @@
   {:else if filtered.length === 0}
     <div class="empty-state"><strong>No matching batches</strong><span>Change your search or status filter.</span></div>
   {:else}
-    <div class="table-scroll"><table class="batch-table">
+    <div class="inventory-stock-cards">{#each filtered as b (b.id)}<article class="inventory-stock-card"><div class="inventory-stock-top"><div><strong>{b.productName}</strong><small>{b.sku} · {b.batchNo||'No batch'}</small></div><span class="status-pill" class:warning={batchStatus(b)==='near expiry'} class:danger={batchStatus(b)==='expired'} class:muted-pill={batchStatus(b)==='depleted'}>{batchStatus(b)}</span></div><div class="inventory-stock-details"><div><small>Available</small><b>{b.remainingQty.toLocaleString('en-IN',{maximumFractionDigits:3})} {products.find(p=>p.id===b.productId)?.unit??'units'}</b></div><div><small>Expiry</small><b>{b.expiryDate||'—'}</b></div>{#if !isReadOnlyStockViewer}<div><small>Unit cost</small><b>₹{b.unitCost.toFixed(2)}</b></div><div><small>Stock value</small><b>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</b></div><div><small>MFG</small><b>{b.mfgDate||'—'}</b></div><div><small>Received</small><b>{b.quantityReceived.toLocaleString('en-IN',{maximumFractionDigits:3})}</b></div>{/if}</div></article>{/each}</div>
+    <div class="table-scroll inventory-stock-table"><table class="batch-table">
       <thead><tr><th>Product / SKU</th><th>Batch</th>{#if !isReadOnlyStockViewer}<th>MFG</th>{/if}<th>Expiry</th>{#if !isReadOnlyStockViewer}<th>Received</th>{/if}<th>Available</th>{#if !isReadOnlyStockViewer}<th>Unit cost</th><th>Stock value</th>{/if}<th>Status</th></tr></thead>
       <tbody>{#each filtered as b (b.id)}
         <tr>
@@ -1156,7 +1157,7 @@
     </table></div>
   {/if}
   <div class="table-footer">Showing {filtered.length} of {batches.length} batches · Firestore-backed</div>
-</section>
+</section>{/if}
 {#if !isReadOnlyStockViewer && showMovementHistory}<section class="panel batch-panel movement-history-panel">
   <div class="panel-title"><div><h2>Inventory timeline & history</h2><p>Search and review recorded stock movements, including receipts, issues, sales and RTO reconciliation.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close history</button></div>
   <div class="movement-toolbar">
@@ -1177,6 +1178,6 @@
   {/if}
   <div class="table-footer">Showing {filteredMovements.length} matching records · Maximum 250 loaded records · Append-only movement log.</div>
 </section>{/if}
-{#if !isReadOnlyStockViewer}<section class="panel inventory-note"><strong>Stock integrity</strong><p>Inventory batches are the stock ledger; POS batches are a restricted saleable-stock projection. Reconciliation is read-only and never repairs missing or mismatched records automatically. Stock corrections must be supported by an approved source transaction.</p></section>{/if}
+{#if !isReadOnlyStockViewer && activeInventoryPanel==='audit'}<section class="panel inventory-note"><strong>Stock integrity</strong><p>Inventory batches are the stock ledger; POS batches are a restricted saleable-stock projection. Reconciliation is read-only and never repairs missing or mismatched records automatically. Stock corrections must be supported by an approved source transaction.</p></section>{/if}
 </div>
 
