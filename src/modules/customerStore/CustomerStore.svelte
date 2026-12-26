@@ -472,13 +472,14 @@
     <section class="health-discovery-home"><div><h2>Shop by health concern</h2><p>Browse relevant catalogue products. Product discovery only, not medical advice.</p></div><button onclick={()=>navigateStore('health')}>Explore topics <span>→</span></button></section>
   {:else if view==='health'}
     <section class="health-discovery-page">
-      <button class="product-back" onclick={()=>navigateStore('home')}>← Back to home</button>
-      <header class="health-discovery-heading"><h1>Shop by health concern</h1><p>Explore catalogue tags. They are not evidence that a product treats or prevents a medical condition.</p></header>
       {#if !selectedHealthConcern}
+        <button class="product-back" onclick={()=>navigateStore('home')}>← Back to home</button>
+        <header class="health-discovery-heading"><h1>Shop by health concern</h1><p>Explore catalogue tags. They are not evidence that a product treats or prevents a medical condition.</p></header>
         <div class="health-concern-grid" aria-label="Health topics">{#each healthConcerns as concern}<button onclick={()=>void selectHealthConcern(concern.id)}><strong>{concern.label}</strong><span>Explore <b aria-hidden="true">→</b></span></button>{/each}</div>
       {:else}
         {@const activeConcern = healthConcerns.find(item=>item.id===selectedHealthConcern)}
-        <div class="health-results-heading"><div><span class="home-kicker">CATALOGUE MATCHES · {healthFilteredProducts.length}</span><h2>{activeConcern?.label}</h2><p>{activeConcern?.description}</p></div><button type="button" onclick={()=>void selectHealthConcern('')}>← Change topic</button></div>
+        <header class="health-discovery-heading health-selected-heading"><h1>Shop by health concern</h1><button type="button" onclick={()=>void selectHealthConcern('')}>← Change topic</button></header>
+        <div class="health-results-heading"><div><span class="home-kicker">CATALOGUE MATCHES · {healthFilteredProducts.length}</span><h2>{activeConcern?.label}</h2><p>{activeConcern?.description}</p><small>Catalogue tags are not treatment or prevention evidence.</small></div></div>
         {#if healthFilteredProducts.length}
           <div class="product-grid">{#each healthFilteredProducts as p}<article class="product-card compact-product">
             <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}</button>
@@ -1189,8 +1190,9 @@
  .health-concern-grid strong{display:block;min-width:0;overflow-wrap:anywhere;font-size:15px;line-height:1.25}
  .health-concern-grid span{display:flex;justify-content:space-between;gap:6px;align-items:center;font-size:12px}
  .health-results-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;min-width:0}
+ .health-selected-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px}.health-selected-heading h1{font-size:18px;line-height:1.15;margin:0;min-width:0}.health-results-heading small{display:block;color:var(--store-muted);font-size:11px;margin:3px 0 0;line-height:1.3}
  .health-results-heading>div{min-width:0}.health-results-heading h2{font-size:20px;margin:3px 0 5px;line-height:1.2}
- .health-results-heading>button,.health-no-results>button{min-height:44px;flex-shrink:0;border:1px solid var(--store-border);border-radius:10px;padding:8px 11px;background:white;color:var(--store-primary);font-weight:700;font-size:12px}
+ .health-selected-heading>button,.health-no-results>button{min-height:44px;flex-shrink:0;border:1px solid var(--store-border);border-radius:10px;padding:8px 11px;background:white;color:var(--store-primary);font-weight:700;font-size:12px}
  .health-no-results,.health-safety-note{padding:12px 14px;border:1px solid var(--store-border);border-radius:12px;background:#fff}
  .health-no-results p,.health-safety-note p{margin:5px 0 0;line-height:1.45}.health-no-results>button{margin-top:8px}
  .health-discovery-page .product-grid{margin:0}
@@ -1218,7 +1220,7 @@
   .store-shell:has(.orders-hero,.cart-intro,.health-discovery-page) .store-secondary-menu button{min-height:36px;padding:4px 8px;font-size:12px}
   .health-concern-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .health-discovery-page{gap:9px;margin-top:6px}.health-discovery-heading{padding:10px 12px}.health-discovery-heading h1{font-size:23px}
-  .health-results-heading{flex-direction:column;gap:6px}.health-results-heading>button{align-self:flex-start}
+  .health-results-heading{margin:0;gap:0}.health-selected-heading h1{font-size:17px}.health-selected-heading>button{min-height:44px;padding:6px 8px}
   .orders-hero,.cart-intro{flex-direction:row;margin:8px 0 9px;padding-bottom:8px}
   .orders-overview>div{padding:8px 7px;gap:2px}.orders-overview small{font-size:11px}.orders-overview strong{font-size:22px}.orders-overview span{font-size:10px}
   .orders-filter-tabs button{padding:7px 9px;min-height:40px}
