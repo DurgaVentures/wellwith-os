@@ -23,7 +23,7 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:51
   if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import App from './app/App.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(App,{target:document.getElementById('app')});`;
   if(id.endsWith('/src/app/AppShell.svelte'))return `<p>Staff fixture not used</p>`;
   if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:new URLSearchParams(location.search).has('signedin')?{uid:'fixture'}:null};export const functions={};`;
-  if(id.endsWith('/modules/customerStore/customerPush.ts'))return `export async function reconcileStorePushBinding(){}export async function disableStorePush(){}export async function storePushSupported(){return true}export async function readStorePush(){return {enabled:true,marketing:false,bindingId:'fixture'}}export async function enableStorePush(){throw new Error('Unexpected fixture push')}`;
+  if(id.endsWith('/modules/customerStore/customerPush.ts'))return `export async function reconcileStorePushBinding(){}export async function disableStorePush(){window.__device={enabled:false,marketing:false,bindingId:''};}export async function storePushSupported(){return true}export async function readStorePush(){return window.__device??{enabled:false,marketing:false,bindingId:''}}export async function requestStorePushPermission(){window.__calls.push({name:'fixturePushPermission'});return !window.__denyPush;}export async function registerAllowedStorePush(marketing,uid){if(uid!=='fixture'||!window.__choice?.recorded||!window.__choice.choices.appOrder||marketing!==window.__choice.choices.appOffers)throw new Error('Unverified account permission');window.__calls.push({name:'fixturePushRegister',args:{marketing}});return window.__device={enabled:true,marketing,bindingId:'fixture'}}export async function enableStorePush(marketing){if(!await requestStorePushPermission())throw new Error('Fixture denied');return registerAllowedStorePush(marketing,'fixture')}`;
  }
 },svelte()]});
 await vite.listen();
@@ -41,8 +41,9 @@ try{
   await page.getByLabel('4-digit PIN').fill('1234');await fit('PIN');
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
   await page.getByText('Welcome, Fixture').waitFor();await fit('home');
-  const preferences=page.getByRole('dialog',{name:'Choose how we keep in touch'});await preferences.waitFor();assert.equal(await preferences.getByRole('checkbox').count(),4);for(const input of await preferences.getByRole('checkbox').all())assert.equal(await input.isChecked(),false);await fit('first-login communication choices');
-  await preferences.getByRole('button',{name:'No thanks, turn off all'}).click();await preferences.waitFor({state:'detached'});assert.deepEqual(await page.evaluate(()=>window.__choice.choices),{appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});
+  const preferences=page.getByRole('dialog',{name:'Choose how we keep in touch'});await preferences.waitFor();assert.equal(await preferences.getByRole('checkbox').count(),1);assert.equal(await preferences.getByRole('checkbox',{name:/Yes, allow all communications/}).isChecked(),false);await fit('first-login communication choices');
+  await preferences.getByRole('button',{name:'No thanks',exact:true}).click();await preferences.waitFor({state:'detached'});assert.deepEqual(await page.evaluate(()=>window.__choice.choices),{appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});
+  const earlyNav=page.getByRole('navigation',{name:width<=760?'Mobile menu':'Customer menu'});await earlyNav.getByRole('button',{name:/Cart/}).click();await page.getByRole('heading',{name:'Your cart is empty'}).waitFor();await fit('compact empty cart');if(width<=760)assert.ok(await page.locator('.cart-empty-editorial').evaluate(e=>e.getBoundingClientRect().height<=280),'empty cart too tall');await earlyNav.getByRole('button',{name:'Home'}).click();
   await page.getByRole('button',{name:'Search for a product'}).click();
   await page.getByRole('textbox',{name:'Search products'}).fill('pulp sea');
   await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Hair Oil',exact:true}).count(),0);
@@ -57,16 +58,16 @@ try{
   assert.equal(checkout.expectedAmountPaise,70000);assert.deepEqual(checkout.items,[{productId:'p1',quantity:1}]);
   assert.equal(await page.evaluate(()=>window.__calls.some(c=>c.name==='verifyCustomerCheckoutPayment')),false);
   const nav=page.getByRole('navigation',{name:width<=760?'Mobile menu':'Customer menu'});
-  await nav.getByRole('button',{name:/Orders/}).click();await page.getByText('EX-FIXTURE').waitFor();await fit('orders');
+  await nav.getByRole('button',{name:/Orders/}).click();await page.getByText('EX-FIXTURE').waitFor();await fit('orders');if(width<=760)assert.ok(await page.locator('.customer-order-premium').first().evaluate(e=>e.getBoundingClientRect().top<460),'orders first card too far down');
   await page.getByRole('button',{name:/View invoice/}).last().click();await page.getByText('Purchased items',{exact:true}).last().waitFor();
   await page.locator('.customer-order-premium').first().getByRole('button',{name:/Buy again/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();assert.match(await page.locator('.payable').innerText(),/1,400/);await fit('quick reorder');
   await nav.getByRole('button',{name:/Orders/}).click();await page.locator('.history-order-premium').getByRole('button',{name:/Buy again/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();assert.match(await page.locator('.payable').innerText(),/2,100/);await fit('historical reorder');
   await nav.getByRole('button',{name:'Account'}).click();await page.getByRole('heading',{name:'My profile'}).waitFor();await fit('profile');
-  const profilePrefs=page.getByRole('region',{name:'Communication preferences'});await profilePrefs.getByRole('checkbox',{name:/Invoices and order updates/}).check();await profilePrefs.getByRole('checkbox',{name:/Order and support alerts/}).check();await profilePrefs.getByRole('button',{name:'Save preferences'}).click();await profilePrefs.getByText('Your communication choices have been saved.').waitFor();assert.deepEqual(await page.evaluate(()=>window.__choice.choices),{appOrder:true,appOffers:false,whatsappService:true,whatsappOffers:false});assert.equal(await page.evaluate(()=>window.__choice.whatsappVerification),'separate_verification_required');
+  const profilePrefs=page.getByRole('region',{name:'Communication preferences'});await profilePrefs.getByRole('button',{name:'Manage individual preferences'}).click();await profilePrefs.getByRole('checkbox',{name:/Invoices and order updates/}).check();await profilePrefs.getByRole('checkbox',{name:/Order and support alerts/}).check();await profilePrefs.getByRole('button',{name:'Save preferences'}).click();await profilePrefs.getByText('Your communication choices have been saved.').waitFor();assert.deepEqual(await page.evaluate(()=>window.__choice.choices),{appOrder:true,appOffers:false,whatsappService:true,whatsappOffers:false});assert.equal(await page.evaluate(()=>window.__choice.whatsappVerification),'separate_verification_required');
   const other=width<=760?page.getByRole('navigation',{name:'More store options'}):nav;
   await other.getByRole('button',{name:'Support'}).click();await page.getByRole('heading',{name:'My support tickets'}).waitFor();await fit('support');
   await other.getByRole('button',{name:'Learn'}).click();await page.getByRole('heading',{name:'Knowledge library'}).waitFor();await fit('learn');
-  await other.getByRole('button',{name:width<=760?'Shop by concern':'Shop by health concern'}).click();await page.getByRole('button',{name:/General nutrition/}).click();await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).click();await fit('health product');await page.getByRole('button',{name:/Back to topics/}).click();await page.getByRole('heading',{name:'Shop by health concern'}).waitFor();await fit('health discovery');
+  await other.getByRole('button',{name:width<=760?'Shop by concern':'Shop by health concern'}).click();const topics=page.locator('.health-concern-grid button');await topics.first().waitFor();assert.equal(await topics.count(),6);const geometry=await topics.evaluateAll(bs=>bs.map(b=>{const r=b.getBoundingClientRect(),a=b.querySelector('strong').getBoundingClientRect(),c=b.querySelector('span').getBoundingClientRect();return {width:r.width,headBottom:a.bottom,actionTop:c.top,inside:c.right<=r.right+1}}));assert.ok(geometry.every(g=>Math.abs(g.width-geometry[0].width)<2&&g.actionTop>=g.headBottom&&g.inside),'topics must be even with separate text');await page.getByRole('button',{name:/Diabetes/}).click();await page.getByText(/No products have been approved/).waitFor();await page.getByRole('button',{name:/Change topic/}).click();await page.getByRole('button',{name:/General nutrition/}).click();await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).waitFor();assert.equal(await topics.count(),0);if(width<=760){const top=await page.locator('.health-discovery-page .product-grid').evaluate(e=>e.getBoundingClientRect().top);assert.ok(top<430,'matching products too far down at '+width+'px: '+top);}await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).click();await fit('health product');await page.getByRole('button',{name:/Back to topics/}).click();await page.getByRole('heading',{name:'Shop by health concern'}).waitFor();await fit('health discovery');
   await page.goto('http://127.0.0.1:5188/?store=1&policy=privacy');await page.getByRole('heading',{name:'Privacy Policy',exact:true}).waitFor();assert.match(await page.locator('.effective-date').innerText(),/26 December 2026/);await fit('privacy');
   await page.getByRole('navigation',{name:'Policies'}).getByRole('link',{name:'Shipping & Delivery'}).click();await page.locator('.policy-document h2').waitFor();assert.match(await page.locator('.policy-document h2').innerText(),/Shipping/);await fit('shipping policy');
   await page.goto('http://127.0.0.1:5188/install?store=1&source=exhibition&campaign=fixture');await page.getByRole('link',{name:/Continue to WELLWITH store/}).waitFor();await fit('install');await page.waitForFunction(()=>document.querySelector('a.continue')?.getAttribute('href')?.includes('campaign=fixture'));assert.match(await page.getByRole('link',{name:/Continue to WELLWITH store/}).getAttribute('href'),/source=exhibition.*campaign=fixture/);
@@ -83,11 +84,10 @@ try{
   await page.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
   await page.goto('http://127.0.0.1:5188/?store=1&signedin=1');
   const dialog=page.getByRole('dialog',{name:'Choose how we keep in touch'});await dialog.waitFor();
-  if(failure==='after')await dialog.getByRole('checkbox',{name:/Invoices and order updates/}).check();
-  await dialog.getByRole('button',{name:failure==='after'?'Save choices':'No thanks, turn off all',exact:true}).tap();
+  if(failure==='after')await dialog.getByRole('checkbox',{name:/Yes, allow all communications/}).tap();else await dialog.getByRole('button',{name:'No thanks',exact:true}).tap();
   await dialog.getByRole('alert').waitFor();
   const writes=await page.evaluate(()=>window.__calls.filter(c=>c.name==='manageCustomerStoreCommunicationPreferences'&&c.args.action==='save').length);
-  assert.equal(writes,1);
+  assert.equal(writes,1);assert.equal(await page.evaluate(()=>window.__calls.some(c=>c.name==='fixturePushRegister')),false);
   const choiceBefore=await page.evaluate(()=>window.__choice??null);
   await dialog.getByRole('button',{name:'Continue shopping for now'}).tap();
   await dialog.waitFor({state:'detached'});
@@ -100,9 +100,20 @@ try{
   await page.getByRole('button',{name:/View cart/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();
   assert.equal(await page.evaluate(()=>window.__calls.some(c=>['createCustomerCheckoutOrder','verifyCustomerCheckoutPayment'].includes(c.name))),false);
   await page.getByRole('navigation',{name:'Mobile menu'}).getByRole('button',{name:'Account'}).click();
-  const prefs=page.getByRole('region',{name:'Communication preferences'});await prefs.getByRole('checkbox',{name:/Invoices and order updates/}).waitFor();
-  assert.equal(await prefs.getByRole('checkbox',{name:/Invoices and order updates/}).isChecked(),failure==='after');
+  const prefs=page.getByRole('region',{name:'Communication preferences'});await prefs.getByRole('checkbox',{name:/Yes, allow all communications/}).waitFor();
+  assert.equal(await prefs.getByRole('checkbox',{name:/Yes, allow all communications/}).isChecked(),failure==='after');
   console.log('390px touch: '+failure+' preference save failure; local defer, checkout reachable, server preference unchanged by defer and profile authoritative');
   await page.close();
+ }
+
+ // One voluntary tap saves all four stated choices; a device permission
+ // denial does not block shopping and is not treated as successful registration.
+ for(const denied of [false,true]){
+  const page=await browser.newPage({viewport:{width:390,height:850},hasTouch:true,isMobile:true});await page.addInitScript(value=>{window.__calls=[];window.__denyPush=value;},denied);await page.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());await page.goto('http://127.0.0.1:5188/?store=1&signedin=1');
+  const dialog=page.getByRole('dialog',{name:'Choose how we keep in touch'});await dialog.waitFor();const master=dialog.getByRole('checkbox',{name:/Yes, allow all communications/});assert.equal(await master.isChecked(),false);await master.tap();await dialog.waitFor({state:'detached'});await page.waitForFunction(()=>window.__choice?.recorded);
+  assert.deepEqual(await page.evaluate(()=>window.__choice.choices),{appOrder:true,appOffers:true,whatsappService:true,whatsappOffers:true});assert.equal(await page.evaluate(()=>window.__calls.filter(c=>c.name==='manageCustomerStoreCommunicationPreferences'&&c.args.action==='save').length),1);
+  await page.getByRole('navigation',{name:'Mobile menu'}).getByRole('button',{name:'Account'}).click();const prefs=page.getByRole('region',{name:'Communication preferences'});await prefs.getByText(denied?'Off':'On',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('region',{name:'Store notifications'}).count(),0);const calls=await page.evaluate(()=>window.__calls.map(c=>c.name));assert.equal(calls.filter(n=>n==='fixturePushRegister').length,denied?0:1);if(!denied)assert.ok(calls.indexOf('fixturePushRegister')>calls.lastIndexOf('fixturePushPermission'));
+  await prefs.getByRole('button',{name:'Turn off all'}).click();await page.waitForFunction(()=>window.__choice&&!Object.values(window.__choice.choices).some(Boolean));assert.equal(await prefs.getByRole('checkbox',{name:/Yes, allow all communications/}).isChecked(),false);console.log('390px one-tap consent: '+(denied?'native permission declined':'native permission granted')+', account saved, no duplicate panel, withdrawal verified');await page.close();
  }
 }finally{await browser.close();await vite.close();}

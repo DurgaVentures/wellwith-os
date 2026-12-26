@@ -42,12 +42,18 @@ export async function readStorePush():Promise<PushStatus>{
  if(status.enabled&&status.bindingId)await setBinding(uid,status.bindingId);else await clearStorePushBinding();
  return status;
 }
-export async function enableStorePush(marketing:boolean):Promise<PushStatus>{
- if(!('Notification' in window)||!('serviceWorker' in navigator)||!('caches' in window))throw new Error('Notifications are not supported here. On iPhone, install WELLWITH Store to the Home Screen and open it there.');
- // Ask immediately inside the tap gesture, before asynchronous capability checks (iOS).
- if(await Notification.requestPermission()!=='granted')throw new Error('Notification permission was not granted.');
+export async function requestStorePushPermission():Promise<boolean>{
+ if(!('Notification' in window)||!('serviceWorker' in navigator)||!('caches' in window))return false;
+ // Invoke the native prompt directly from the user's tap; never register yet.
+ if(Notification.permission==='granted')return true;
+ if(Notification.permission==='denied')return false;
+ return (await Notification.requestPermission())==='granted';
+}
+export async function registerAllowedStorePush(marketing:boolean,expectedUid:string):Promise<PushStatus>{
+ if(!expectedUid||auth?.currentUser?.uid!==expectedUid)throw new Error('The signed-in account changed.');
+ if(!('Notification' in window)||Notification.permission!=='granted')throw new Error('Notification permission was not granted.');
  if(!await storePushSupported())throw new Error('Notifications are unavailable in this browser.');
- const uid=auth?.currentUser?.uid;if(!uid||!app)throw new Error('Sign in to WELLWITH Store.');
+ const uid=auth?.currentUser?.uid;if(!uid||uid!==expectedUid||!app)throw new Error('The signed-in account changed.');
  const registration=await navigator.serviceWorker.ready;
  const token=await getToken(getMessaging(app),{vapidKey:VAPID_PUBLIC_KEY,serviceWorkerRegistration:registration});
  if(!token||auth?.currentUser?.uid!==uid)throw new Error('Notification registration is unavailable.');
@@ -57,6 +63,11 @@ export async function enableStorePush(marketing:boolean):Promise<PushStatus>{
  if(!status.enabled||!status.bindingId)throw new Error('Notification registration failed.');
  await setBinding(uid,status.bindingId);
  return status;
+}
+export async function enableStorePush(marketing:boolean):Promise<PushStatus>{
+ const uid=auth?.currentUser?.uid??'';
+ if(!await requestStorePushPermission())throw new Error('Notification permission was not granted or is unavailable on this device.');
+ return registerAllowedStorePush(marketing,uid);
 }
 export async function disableStorePush(){
  // Local suppression first prevents showing a previous customer's alerts in a shared browser.
