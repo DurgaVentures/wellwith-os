@@ -43,7 +43,7 @@ try{
  assert.ok(await p.getByRole('button',{name:'Confirm opening stock'}).isDisabled());
  assert.ok(await p.getByRole('button',{name:/I reviewed all three counts/}).isDisabled());
  assert.equal(await p.evaluate(()=>window.__openingCalls?.length??0),0);
- await p.getByText('Existing stock review',{exact:false}).first().click();assert.ok(await p.getByText('1 legacy/unassigned batches').isVisible());
+ await p.getByText('Existing stock review',{exact:false}).first().click();assert.ok(await p.getByText('1 legacy/unassigned batches',{exact:true}).isVisible());
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'horizontal overflow at '+width);
  await p.goto('http://127.0.0.1:5179/?other');
  assert.equal(await p.getByLabel('Actual quantity 1').count(),0);
