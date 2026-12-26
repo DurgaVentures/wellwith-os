@@ -376,6 +376,14 @@ async function nextCredit(db: Firestore, tx: Transaction) {
 async function checkRelease(db: Firestore, tx: Transaction, saleId: string, s: DocumentData) {
   const rollout = (await tx.get(db.doc('invoiceCorrectionRelease/current'))).data();
   requireState(rollout?.enabled === true, 'Invoice corrections are awaiting release. Contact management.');
+  const { stockEnabled, codEnabled } = await checkPeriodAndDelivery(db, tx, saleId, s, rollout);
+  return { stockEnabled, codEnabled };
+}
+
+// Common finance and original-document protections. Owner date approvals have their own
+// one-record authorization, never enable or consult broad stock/COD capabilities.
+async function checkPeriodAndDelivery(db: Firestore, tx: Transaction, saleId: string, s: DocumentData,
+  rollout: DocumentData | null, ownerDate = false) {
   const periods = new Set<string>();
   for (const day of [s.saleDate, s.invoiceIssueDate ?? s.saleDate, today()]) {
     requireState(
@@ -387,8 +395,8 @@ async function checkRelease(db: Firestore, tx: Transaction, saleId: string, s: D
     );
     periods.add(day.slice(0, 7));
   }
-  let stockEnabled = rollout.adjustedReturnsReady === true,
-    codEnabled = rollout.booksReady === true;
+  let stockEnabled = rollout?.adjustedReturnsReady === true,
+    codEnabled = rollout?.booksReady === true, periodAuditId = '';
   for (const period of periods) {
     const gate = (await tx.get(db.doc('invoiceCorrectionPeriods/' + period))).data();
     requireState(
@@ -398,6 +406,17 @@ async function checkRelease(db: Firestore, tx: Transaction, saleId: string, s: D
         gate.period === period,
       'Correction period unavailable or closed. Ask finance to verify the issue, sale and current periods.',
     );
+    if (ownerDate) {
+      requireState(typeof gate.auditId === 'string' && /^[a-f0-9]{64}$/.test(gate.auditId),
+        'Ask the owner to review and save the current open accounting and GST month.');
+      const audit = (await tx.get(db.doc('invoiceCorrectionPeriodHistory/' + gate.auditId))).data();
+      requireState(audit && audit.actor === gate.updatedBy && audit.after?.auditId === gate.auditId &&
+        audit.after.period === period && audit.after.status === 'open' &&
+        audit.after.accountingOpen === true && audit.after.taxOpen === true &&
+        typeof audit.reason === 'string' && audit.reason.trim().length >= 12,
+        'The open accounting and GST month needs a verified owner audit.');
+      periodAuditId = gate.auditId;
+    }
     stockEnabled = stockEnabled && gate.returnsReconciled === true;
     codEnabled = codEnabled && gate.codReceivableVerified === true;
   }
@@ -412,7 +431,7 @@ async function checkRelease(db: Firestore, tx: Transaction, saleId: string, s: D
     !reservation.exists && !original.exists && outbox.empty && attempts.empty,
     'This invoice has WhatsApp delivery evidence. Preserve the original PDF and request a documented adjustment.',
   );
-  return { stockEnabled, codEnabled };
+  return { stockEnabled, codEnabled, periodAuditId };
 }
 
 const validBusinessDay = (d: unknown): d is string =>
@@ -448,7 +467,7 @@ async function checkDateCorrection(db: Firestore, tx: Transaction, snap: Documen
     !['shortage_pending','historical_fulfilled_at_opening'].includes(s.stockFulfilmentStatus) &&
     s.source !== 'customer_store_order',
   'Locked, linked, adjusted or previously corrected documents require formal finance review.');
-  await checkRelease(db, tx, snap.id, s);
+  const { periodAuditId } = await checkPeriodAndDelivery(db, tx, snap.id, s, null, true);
   const [numbered, dispatch, movements, ...linked] = await Promise.all([
     tx.get(db.collection('sales').where('invoiceNo','==',s.invoiceNo).limit(2)),
     tx.get(db.doc('dispatchOrders/' + snap.id)),
@@ -489,29 +508,36 @@ async function checkDateCorrection(db: Firestore, tx: Transaction, snap: Documen
   }
   requireState(expected.size === actual.size && [...expected].every(([key,qty]) => actual.get(key) === qty),
     'The original stock movement quantities do not match the invoice.');
-  return { current, period, movementIds: movements.docs.map(row => row.id) };
+  return { current, period, periodAuditId, movementIds: movements.docs.map(row => row.id) };
 }
 
 async function dateCorrection(db: Firestore, tx: Transaction, uid: string, d: any, snap: DocumentSnapshot, s: DocumentData) {
   if (d.action === 'dateReview') {
     const eligibility = await checkDateCorrection(db, tx, snap, s);
     return { version:version(snap), saleDate:s.saleDate, issueDate:s.invoiceIssueDate,
-      earliestDate:eligibility.period + '-01', latestDate:s.invoiceIssueDate, invoiceNo:s.invoiceNo };
+      earliestDate:eligibility.period + '-01', latestDate:s.invoiceIssueDate, invoiceNo:s.invoiceNo, periodAuditId:eligibility.periodAuditId };
   }
   valid(typeof d.version === 'string' && /^[a-f0-9]{64}$/.test(d.version) &&
     validBusinessDay(d.saleDate) && typeof d.reason === 'string' && d.reason.trim().length >= 12 &&
-    d.reason.length <= 500 && !/[\x00-\x1f<>]/.test(d.reason) && d.actualSaleConfirmed === true);
-  const key = hash(['business-date',uid,snap.id,d.version]), digest = hash([uid,snap.id,d.invoiceNo,d.version,d.saleDate,d.reason.trim(),true]);
+    d.reason.length <= 500 && !/[\x00-\x1f<>]/.test(d.reason) && d.actualSaleConfirmed === true && d.ownerAuthorized === true &&
+    validBusinessDay(d.originalSaleDate) && typeof d.periodAuditId === 'string' && /^[a-f0-9]{64}$/.test(d.periodAuditId));
+  const key = hash(['business-date',uid,snap.id,d.version]), digest = hash([uid,snap.id,d.invoiceNo,d.version,d.originalSaleDate,d.saleDate,d.periodAuditId,d.reason.trim(),true,true]);
   const receiptRef = db.doc('invoiceCorrectionReceipts/' + key);
+  const approvalRef = db.doc('invoiceDateCorrectionApprovals/' + key);
   const prior = (await tx.get(receiptRef)).data();
+  const approval = (await tx.get(approvalRef)).data();
   const result = {saved:true, saleId:snap.id, receiptId:key, invoiceNo:s.invoiceNo, saleDate:d.saleDate, issueDate:s.invoiceIssueDate};
   if (prior) {
-    requireState(prior.digest === digest && prior.saleId === snap.id && prior.invoiceNo === s.invoiceNo &&
+    requireState(approval?.digest === digest && approval?.ownerUid === uid && approval?.consumed === true &&
+      prior.digest === digest && prior.saleId === snap.id && prior.invoiceNo === s.invoiceNo &&
       s.saleDate === d.saleDate && s.saleDateCorrectionId === key,
       'The invoice has another or conflicting adjustment. Refresh and review.');
     return result;
   }
+  requireState(!approval, 'This authorization is already recorded. Review the invoice.');
   const eligibility = await checkDateCorrection(db, tx, snap, s);
+  requireState(eligibility.periodAuditId === d.periodAuditId && s.saleDate === d.originalSaleDate,
+    'Owner period approval or original sale date changed. Review again.');
   requireState(version(snap) === d.version, 'Invoice changed on another device. Review again.');
   requireState(d.saleDate !== s.saleDate && d.saleDate.slice(0,7) === eligibility.period &&
     d.saleDate <= s.invoiceIssueDate, 'Choose a different actual sale date in the current month, no later than original issue.');
@@ -522,14 +548,20 @@ async function dateCorrection(db: Firestore, tx: Transaction, uid: string, d: an
   };
   const before = Object.fromEntries([...Object.keys(patch),'invoiceNo','invoiceIssueDate','invoiceIssuedAt','createdAt',
     'paymentMode','paymentStatus','paidAmount','balanceDue','total'].map(k => [k,s[k]??null]));
+  tx.create(approvalRef, {
+    scope:'one_invoice_actual_sale_date_only', ownerUid:uid, digest, consumed:true,
+    saleId:snap.id, invoiceNo:s.invoiceNo, version:d.version, originalSaleDate:s.saleDate,
+    correctedSaleDate:d.saleDate, period:eligibility.period, periodAuditId:d.periodAuditId,
+    reason:d.reason.trim(), actualSaleConfirmed:true, ownerAuthorized:true, createdAt:stamp(),
+  });
   tx.create(db.doc('salesEditHistory/' + key), {
     saleId:snap.id, invoiceNo:s.invoiceNo, correctionType:'actual_sale_date_only',
-    actualSaleConfirmed:true, reason:d.reason.trim(), before, after:{...before,...patch},
+    actualSaleConfirmed:true, ownerApprovalId:key, periodAuditId:d.periodAuditId, reason:d.reason.trim(), before, after:{...before,...patch},
     stockMovementIds:[], retainedOriginalStockMovementIds:eligibility.movementIds,
     createdAt:stamp(), createdBy:uid,
   });
   tx.update(snap.ref, patch);
-  tx.create(receiptRef,{...result,digest,uid,version:d.version,createdAt:stamp()});
+  tx.create(receiptRef,{...result,digest,uid,version:d.version,ownerApprovalId:key,createdAt:stamp()});
   return result;
 }
 
@@ -565,7 +597,7 @@ export const correctInvoice = onCall(
     exact(
       d,
       businessDate
-        ? d.action === 'dateReview' ? 'action saleId invoiceNo' : 'action saleId invoiceNo version saleDate reason actualSaleConfirmed'
+        ? d.action === 'dateReview' ? 'action saleId invoiceNo' : 'action saleId invoiceNo version originalSaleDate saleDate periodAuditId reason actualSaleConfirmed ownerAuthorized'
         : review
         ? 'action saleId invoiceNo'
         : d.action === 'status'
@@ -577,8 +609,8 @@ export const correctInvoice = onCall(
       const actor = (await tx.get(db.doc('users/' + uid))).data();
       if (actor?.status !== 'active' || !['super_admin', 'owner', 'manager'].includes(actor.role))
         throw new HttpsError('permission-denied', 'Management access required.');
-      if (businessDate && !['owner','super_admin'].includes(actor.role))
-        throw new HttpsError('permission-denied', 'Owner or super administrator access required for a sale-date correction.');
+      if (businessDate && actor.role !== 'owner')
+        throw new HttpsError('permission-denied', 'Active Owner account required to authorize this exact sale-date correction.');
       if (d.action === 'status') {
         valid(typeof d.version === 'string' && /^[a-f0-9]{64}$/.test(d.version));
         const receiptId = hash([uid, d.saleId, d.version]);
