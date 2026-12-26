@@ -28,5 +28,13 @@ try{const inv=await token('inventory_manager'),acct=await token('accounts'),cash
  assert.equal((await db.collection('inventoryBatches').get()).docs[0].data().remainingQty,2);
  const invoice=(await db.doc('purchaseInvoices/'+id).get()).data();assert.equal(invoice.totalAmount,31.53);assert.equal(invoice.paidAmount,0);assert.equal(invoice.supplierInvoiceNo,'SYN-02');
  assert.equal((await db.collection('purchaseInvoices').get()).size,1);assert.equal((await db.collection('purchaseInvoiceAudit').get()).size,1);assert.equal((await db.collection('supplierPayments').get()).size,0);
+ const damaged={...grn,requestId:randomUUID(),lines:[{...grn.lines[0],quantity:1,damagedQty:1}]};
+ const dmg=await call('recordPurchaseGoodsReceipt',damaged,inv);assert.ok(dmg.ok,JSON.stringify(dmg.body));const result=dmg.body.result.lines[0];assert.equal(result.saleableQty,0);assert.equal(result.damagedQty,1);
+ const receipt=(await db.doc('purchaseGoodsReceipts/'+result.receiptId).get()).data();assert.equal(receipt.damageStatus,'pending_supplier_resolution');assert.equal(receipt.quantity,1);
+ assert.equal((await db.collection('inventoryBatches').get()).docs[0].data().remainingQty,2);
+ assert.deepEqual((await db.doc('purchaseInvoices/'+id).get()).data(),invoice);
+ assert.equal((await db.doc('purchaseReceiptProgress/'+id+'_0').get()).data().receivedQty,3);
+ const replayDamage=await call('recordPurchaseGoodsReceipt',damaged,inv);assert.ok(replayDamage.ok);assert.equal(replayDamage.body.result.replayed,true);
+ console.log('PASS registered damage receipt: full received, zero additional saleable quantity, payable unchanged, exact replay');
  console.log('PASS registered Purchases: existing roles, canonical payable, exact correction and receipt replay, one stock posting, no payment');
 }finally{await db.terminate();}
