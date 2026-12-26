@@ -899,6 +899,8 @@
       const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
       const currentExhibition = exhibition;
       await runTransaction(firestore, async tx => {
+        const currentWarehouse=await tx.get(doc(firestore,'businessSettings','warehouseLocations'));
+        if(currentWarehouse.data()?.channelIsolation!==undefined&&(stockChanged||currentChannel!==String(sale.channel??'store')))throw new Error('Warehouse stock is isolated. Quantity, products or channel cannot be changed using the legacy invoice editor. Use the approved correction workflow; customer and other non-stock corrections remain available.');
         billingStep = 'reading the original invoice document';
         const freshSaleSnapshot = await tx.get(saleRef);
         if (!freshSaleSnapshot.exists()) throw new Error('Invoice no longer exists. Refresh Sales Register.');
