@@ -36,13 +36,26 @@ export const reconcilePosExhibitionConversion=onCall({cors:callableCors,region:'
   const cid=sale.customerId,number=mobile(sale.customerMobile),eventId=sale.exhibitionId??'',eventKey=(eventId||sale.exhibitionName+'_'+sale.exhibitionStartDate).toLowerCase().replace(/[^a-z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,48);
   if(!eventKey)throw new HttpsError('failed-precondition','Exhibition identity requires review.');
   const leadId='exh_'+eventKey+'_'+cid,leadNo='EXH-'+sale.exhibitionStartDate.replace(/-/g,'')+'-'+cid.slice(-6).toUpperCase(),leadRef=db.collection('leads').doc(leadId);
-  const [cust,record,matchingSales]=await Promise.all([tx.get(db.collection('customers').doc(cid)),tx.get(leadRef),tx.get(db.collection('sales').where('invoiceNo','==',sale.invoiceNo).limit(2))]);
+  const [cust,record,matchingSales,returns,credits,edits]=await Promise.all([
+   tx.get(db.collection('customers').doc(cid)),tx.get(leadRef),tx.get(db.collection('sales').where('invoiceNo','==',sale.invoiceNo).limit(2)),
+   tx.get(db.collection('salesReturns').where('saleId','==',saleRef.id).limit(1)),
+   tx.get(db.collection('customerCreditNotes').where('saleId','==',saleRef.id).limit(1)),
+   tx.get(db.collection('salesEditHistory').where('saleId','==',saleRef.id).limit(1))
+  ]);
+  // Older adjustment records need not have the current marker fields on the sale.
+  if(!returns.empty||!credits.empty||!edits.empty)throw new HttpsError('failed-precondition','Linked invoice correction or return requires review.');
   const customer=cust.data();
   if(!customer||mobile(customer.mobileNormalized||customer.mobile)!==number||mobile(customer.mobile)!==number||matchingSales.size!==1||matchingSales.docs[0].id!==saleRef.id)throw new HttpsError('failed-precondition','Customer or invoice identity requires review.');
   const stamp=FieldValue.serverTimestamp(),l=record.data();
   if(l){
    if(l.source!=='Exhibition'||l.leadNo!==leadNo||l.customerId!==cid||mobile(l.mobile)!==number||(l.exhibitionId??'')!==eventId||(!eventId&&l.exhibitionName!==sale.exhibitionName)||!['new','contacted','follow_up','converted','lost'].includes(l.stage)||!amount(l.estimatedValue)||!Array.isArray(l.convertedInvoiceNos)||l.convertedInvoiceNos.length>=1000||l.convertedInvoiceNos.some((x:unknown)=>!text(x,80))||new Set(l.convertedInvoiceNos).size!==l.convertedInvoiceNos.length)throw new HttpsError('failed-precondition','Existing exhibition lead requires review.');
    if(!l.convertedInvoiceNos.includes(sale.invoiceNo)){
+    if(l.convertedInvoiceNos.length){
+     // An older uncounted invoice must not overwrite the latest invoice pointers.
+     if(!idOk(l.latestSaleId)||!text(l.latestInvoiceNo,80)||!l.convertedInvoiceNos.includes(l.latestInvoiceNo))throw new HttpsError('failed-precondition','Latest conversion evidence requires review.');
+     const latest=(await tx.get(db.collection('sales').doc(l.latestSaleId))).data();
+     if(!latest||latest.invoiceNo!==l.latestInvoiceNo||latest.customerId!==cid||latest.channel!=='exhibition'||(latest.exhibitionId??'')!==eventId||!(latest.createdAt instanceof Timestamp)||latest.createdAt.toMillis()>sale.createdAt.toMillis())throw new HttpsError('failed-precondition','Out-of-order conversion evidence requires review.');
+    }
     const next=round(l.estimatedValue+sale.subtotal);
     if(!amount(next))throw new HttpsError('failed-precondition','Lead value requires review.');
     tx.update(leadRef,{stage:'converted',estimatedValue:next,latestInvoiceNo:sale.invoiceNo,latestSaleId:saleRef.id,convertedInvoiceNos:[...l.convertedInvoiceNos,sale.invoiceNo],convertedAt:l.convertedAt??stamp,convertedBy:l.convertedBy??uid,updatedAt:stamp,updatedBy:uid});

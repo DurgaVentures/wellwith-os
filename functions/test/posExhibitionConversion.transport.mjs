@@ -27,17 +27,30 @@ try{
  const dup=db.doc('sales/duplicate');await dup.set(sale);deny(await call({saleId:'sale-one'},manager),'FAILED_PRECONDITION');await dup.delete();
  await s1.update({status:'cancelled'});deny(await call({saleId:'sale-one'},manager),'FAILED_PRECONDITION');await s1.set(sale);
  await customerRef.update({mobile:'0000000002'});deny(await call({saleId:'sale-one'},manager),'FAILED_PRECONDITION');await customerRef.set(customer);
+ for(const collection of ['salesReturns','customerCreditNotes','salesEditHistory']){
+  const history=db.doc(collection+'/linked-adjustment');await history.set({saleId:'sale-one'});
+  deny(await call({saleId:'sale-one'},manager),'FAILED_PRECONDITION');
+  assert.equal((await lead.get()).exists,false);assert.equal((await db.collection('posExhibitionConversionRequests').get()).size,0);
+  assert.deepEqual((await history.get()).data(),{saleId:'sale-one'});await history.delete();
+ }
  assert.equal((await lead.get()).exists,false);
  const first=await Promise.all([call({saleId:'sale-one'},manager),call({saleId:'sale-one'},manager)]);assert.ok(first.every(x=>x.ok),JSON.stringify(first));
  assert.equal(first.filter(x=>x.body.result.replayed).length,1);
  const l1=(await lead.get()).data();assert.equal(l1.estimatedValue,150);assert.equal(l1.stage,'converted');assert.equal(l1.assignedToUid,uid);assert.deepEqual(l1.convertedInvoiceNos,[sale.invoiceNo]);
- const second={...sale,invoiceNo:'EX-2026-27/000002',subtotal:80,total:80};await s2.set(second);
+ const second={...sale,createdAt:Timestamp.fromMillis(sale.createdAt.toMillis()+1),invoiceNo:'EX-2026-27/000002',subtotal:80,total:80};await s2.set(second);
  assert.ok((await call({saleId:'sale-two'},manager)).ok);const l2=(await lead.get()).data();assert.equal(l2.estimatedValue,230);assert.deepEqual(l2.convertedInvoiceNos,[sale.invoiceNo,second.invoiceNo]);assert.equal(l2.latestSaleId,'sale-two');
  assert.ok((await call({saleId:'sale-one'},manager)).body.result.replayed);assert.deepEqual((await lead.get()).data(),l2);
  const s3=db.doc('sales/sale-three');await s3.set({...sale,invoiceNo:'EX-2026-27/000003',lastEditHistoryId:'synthetic-edit'});deny(await call({saleId:'sale-three'},manager),'FAILED_PRECONDITION');
+ const stale=db.doc('sales/stale'),staleData={...sale,createdAt:Timestamp.fromMillis(sale.createdAt.toMillis()-1000),invoiceNo:'EX-2026-27/000004'};
+ await stale.set(staleData);deny(await call({saleId:'stale'},manager),'FAILED_PRECONDITION');assert.deepEqual((await stale.get()).data(),staleData);assert.deepEqual((await lead.get()).data(),l2);
+ const legacy=db.doc('sales/legacy-counted'),legacyData={...sale,createdAt:Timestamp.fromMillis(sale.createdAt.toMillis()+2),invoiceNo:'EX-2026-27/000005'};
+ await legacy.set(legacyData);
+ // Simulate the prior client transaction having already counted the invoice.
+ await lead.update({estimatedValue:380,latestInvoiceNo:legacyData.invoiceNo,latestSaleId:'legacy-counted',convertedInvoiceNos:[...l2.convertedInvoiceNos,legacyData.invoiceNo]});
+ const counted=(await lead.get()).data();assert.ok((await call({saleId:'legacy-counted'},manager)).ok);assert.deepEqual((await lead.get()).data(),counted);assert.deepEqual((await legacy.get()).data(),legacyData);
  await db.doc('users/'+uid).update({status:'inactive'});deny(await call({saleId:'sale-two'},manager),'PERMISSION_DENIED');
  assert.deepEqual((await s1.get()).data(),sale);assert.deepEqual((await s2.get()).data(),second);assert.deepEqual((await customerRef.get()).data(),customer);assert.equal((await stock.get()).data().remainingQty,9);
- assert.equal((await db.collection('posExhibitionConversionRequests').get()).size,2);
+ assert.equal((await db.collection('posExhibitionConversionRequests').get()).size,3);
  assert.equal((await db.collection('leads').get()).size,1);
- console.log('PASS registered HTTP exhibition conversion: derived completed sale, repeat sales and exact replay, narrow manager role, unchanged stock/customer/sales');
+ console.log('PASS registered HTTP exhibition conversion: derived completed sale, repeat sales and exact replay, narrow manager role, linked adjustments, late invoices and pre-counted legacy recovery, unchanged stock/customer/sales');
 }finally{await db.terminate();}
