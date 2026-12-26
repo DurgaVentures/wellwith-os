@@ -213,6 +213,7 @@ async function planStock(
       const current = units(b.remainingQty);
       const delta = need < 0 ? Math.min(-need, held) : -Math.min(current, need);
       const next = current + delta;
+      requireState(delta<=0||(!Object.hasOwn(b,'openingStockClosedId')&&!Object.hasOwn(projected,'openingStockClosedId')), 'Original stock was closed during opening-stock cutover. Review a new receiving batch before restoring quantity.');
       requireState(next >= 0 && next <= units(b.quantityReceived), 'Batch capacity mismatch.');
       changes.push({ batchId: row.id, b, delta, next });
       need += delta;
@@ -1082,6 +1083,7 @@ export const returnCorrectedInvoice = onCall(
         b = (await tx.get(batch)).data()!;
       const restock = d.disposition === 'restock',
         next = b.remainingQty + d.quantity;
+      if(restock){const mirror=(await tx.get(db.doc('posStockBatches/'+row.batchId))).data();requireState(mirror&&!Object.hasOwn(b,'openingStockClosedId')&&!Object.hasOwn(mirror,'openingStockClosedId'),'Original stock was closed during opening-stock cutover. Use quarantine or ask inventory to review a new receiving batch; no credit or stock was posted.');}
       requireState(
         !restock || (b.expiryDate >= today() && units(next) <= units(b.quantityReceived)),
         'Expired or over-capacity batch. Review quarantine.',

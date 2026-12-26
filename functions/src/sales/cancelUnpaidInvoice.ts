@@ -57,6 +57,7 @@ export async function executeInvoiceCancellation(db:Firestore,uid:string,input:u
    const inv=invDoc.data(),pos=posDoc.data();
    requireState(inv&&pos&&!revDoc.exists&&inv.productId===product&&pos.productId===product&&units(inv.remainingQty)===units(pos.remainingQty)&&['active','depleted','expired','sold_out'].includes(String(inv.status))&&['active','depleted','expired','sold_out'].includes(String(pos.status)),'Original batches or paired stock ledgers require review.');
    if(!inv||!pos)throw new HttpsError('failed-precondition','Original batch missing.');
+   requireState(!Object.hasOwn(inv,'openingStockClosedId')&&!Object.hasOwn(pos,'openingStockClosedId'),'Original batch was closed during opening-stock cutover. Inventory review required before cancelling; nothing posted.');
    const n=units(inv.remainingQty)+qty,cost=Number(m.unitCost??inv.unitCost);
    requireState(Number.isSafeInteger(n)&&Number.isFinite(cost)&&cost>=0&&Number(inv.unitCost??cost)===Number(pos.unitCost??cost),'Stock cost or quantity requires review.');
    const status=inv.expiryDate&&String(inv.expiryDate)<day?'expired':'active';

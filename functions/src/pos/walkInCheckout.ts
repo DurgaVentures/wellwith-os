@@ -1,3 +1,4 @@
+import {channelWarehouse,canonicalWarehousePair} from '../inventory/channelWarehouse.js';
 // Review only. Deliberately absent from index.ts until all POS workflows are covered.
 import { callableCors } from '../config/cors.js';
 import { createHash } from 'node:crypto';
@@ -567,7 +568,9 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
         throw new HttpsError('permission-denied', 'Not assigned');
       current((await tx.get(sales.where('sourceLeadId', '==', leadId).limit(1))).empty);
     }
-    const locations = (await tx.get(db.doc('businessSettings/warehouseLocations'))).get('locations');
+    const warehouseMaster = (await tx.get(db.doc('businessSettings/warehouseLocations'))).data();
+    const locations=warehouseMaster?.locations;
+    const requiredWarehouse=channelWarehouse(warehouseMaster,channel);
     const items = [];
     const deductions = [];
     const shortages = [];
@@ -612,7 +615,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
         }
       }
       const eligible = batches.docs
-        .filter((b) => b.get('status') === 'active' && (!b.get('expiryDate') || b.get('expiryDate') >= today))
+        .filter((b) => b.get('status') === 'active' && (!b.get('expiryDate') || b.get('expiryDate') >= today) && (!requiredWarehouse||b.get('warehouseId')===requiredWarehouse&&b.get('warehouseType')===requiredWarehouse))
         .sort(
           (a, b) =>
             String(a.get('expiryDate') || '9999-12-31').localeCompare(b.get('expiryDate') || '9999-12-31') ||
@@ -623,6 +626,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
         if (!unitsLeft) break;
         const projection = db.doc('posStockBatches/' + batch.id);
         const projected = await tx.get(projection);
+        if(requiredWarehouse&&!canonicalWarehousePair(batch.data(),projected.data(),requiredWarehouse)) continue;
         current(
           projected.exists &&
             ['remainingQty', 'productId', 'status', 'expiryDate', 'exhibitionId'].every(
