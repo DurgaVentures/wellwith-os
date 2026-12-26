@@ -6,6 +6,8 @@ on:
       - 'src/modules/customerStore/CustomerPushInvite.svelte'
       - 'src/modules/customerStore/CustomerStore.svelte'
       - 'tests/customer-push-invite.browser.mjs'
+      - 'src/modules/marketing/StorePushCampaigns.svelte'
+      - 'tests/store-push-campaign.browser.mjs'
       - '.github/workflows/customer-push-invite-validation.yml'
 permissions:
   contents: read
@@ -28,3 +30,5 @@ jobs:
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           node tests/customer-push-invite.browser.mjs
+
+          node tests/store-push-campaign.browser.mjs

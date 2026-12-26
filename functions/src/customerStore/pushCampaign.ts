@@ -35,7 +35,7 @@ async function eligible(db:Firestore,targets:Target[]){
 function summary(row:DocumentData){return {id:row.id,title:row.title,body:row.body,state:row.state,devices:row.devices,customers:row.customers,accepted:row.accepted??0,failed:row.failed??0,skipped:row.skipped??0,uncertain:row.uncertain??0,createdMs:row.createdMs};}
 export async function managePushCampaign(db:Firestore,uid:string,role:string,req:Record<string,unknown>,send:Send){
  if(!ID.test(uid)||!['owner','super_admin'].includes(role))throw new HttpsError('permission-denied','Owner or Super Admin required.');
- const actor=db.doc('users/'+uid);
+ const actor=db.doc('users/'+uid),historyRef=db.doc('customerStorePushReceipts/'+hash('campaign-history:'+uid));
  if(!permitted((await actor.get()).data(),role))throw new HttpsError('permission-denied','Active Owner or Super Admin required.');
  if(req.action==='preview'){
   const title=textValue(req.title,60),body=textValue(req.body,160);if(!title||!body)throw new HttpsError('invalid-argument','Enter a title up to 60 characters and message up to 160 characters.');
@@ -49,8 +49,10 @@ export async function managePushCampaign(db:Firestore,uid:string,role:string,req
   await receipt(db,id).create({...row,createdAt:FieldValue.serverTimestamp()});return summary(row);
  }
  if(req.action==='history'){
-  const rows=await db.collection('customerStorePushReceipts').where('actorUid','==',uid).limit(200).get();
-  return {campaigns:rows.docs.map(d=>d.data()).filter(d=>d.type==='store_push_campaign'&&d.state!=='preview').sort((a,b)=>Number(b.createdMs)-Number(a.createdMs)).slice(0,20).map(summary)};
+  const ids=(await historyRef.get()).data()?.ids;
+  const safeIds=Array.isArray(ids)?ids.filter(id=>typeof id==='string'&&UUID.test(id)).slice(0,20):[];
+  const rows=safeIds.length?await db.getAll(...safeIds.map(id=>receipt(db,id))):[];
+  return {campaigns:rows.map(d=>d.data()).filter((d):d is DocumentData=>!!d&&d.actorUid===uid&&d.type==='store_push_campaign'&&d.state!=='preview').map(summary)};
  }
  if(typeof req.id!=='string'||!UUID.test(req.id))throw new HttpsError('invalid-argument','Invalid campaign reference.');
  const ref=receipt(db,req.id);
@@ -60,7 +62,7 @@ export async function managePushCampaign(db:Firestore,uid:string,role:string,req
  if(req.action!=='send'||req.confirm!==true)throw new HttpsError('invalid-argument','Review and explicitly confirm the campaign.');
  const limit=db.doc('customerStorePushReceipts/'+hash('campaign-global-limit'));
  const row=await db.runTransaction(async tx=>{
-  const [a,c,l]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(limit)]),r=c.data(),prev=l.data();
+  const [a,c,l,h]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(limit),tx.get(historyRef)]),r=c.data(),prev=l.data();
   if(!permitted(a.data(),role)||!r||r.actorUid!==uid||r.type!=='store_push_campaign')throw new HttpsError('permission-denied','Campaign unavailable.');
   if(r.state!=='preview')return {row:r,claimed:false};
   const now=Date.now(),day=new Date(now).toISOString().slice(0,10),count=prev?.day===day?Number(prev.count??0):0;
@@ -68,6 +70,7 @@ export async function managePushCampaign(db:Firestore,uid:string,role:string,req
   if(count>=5||now-Number(prev?.lastMs??0)<60000)throw new HttpsError('resource-exhausted','Campaign rate limit reached. Please wait.');
   if(!Array.isArray(r.targets)||r.targets.length>MAX_RECIPIENTS)throw new HttpsError('failed-precondition','Audience unavailable.');
   tx.set(limit,{day,count:count+1,lastMs:now,updatedAt:FieldValue.serverTimestamp()});
+  const oldIds=h.data()?.ids;tx.set(historyRef,{ids:[r.id,...(Array.isArray(oldIds)?oldIds.filter(id=>typeof id==='string'&&UUID.test(id)&&id!==r.id):[])].slice(0,20),updatedAt:FieldValue.serverTimestamp()});
   tx.update(ref,{state:'sending',startedAt:FieldValue.serverTimestamp()});return {row:r,claimed:true};
  });
  if(!row.claimed)return summary(row.row);
