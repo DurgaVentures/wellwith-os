@@ -4,6 +4,7 @@
   import { doc, getDocFromServer } from 'firebase/firestore';
   import { httpsCallable } from 'firebase/functions';
   import { auth, db, functions } from '../../services/firebase/client';
+  import StaffCounterExpenses from '../expenses/StaffCounterExpenses.svelte';
   import { indiaAttendanceDate } from './attendanceDate';
   import { canAccessModule, type AppRole, type ModuleKey } from '../../permissions/rbac';
 
@@ -155,6 +156,7 @@
   {/if}
   {#if role}
     <section class="quick-panel" aria-label="Staff self-service"><div><p class="eyebrow">YOUR STAFF SERVICES</p><h2>Everything you need</h2></div><div class="quick-grid">{#each shortcuts.filter(item=>canAccessModule(role,item.key)) as item}<button type="button" onclick={()=>onNavigate(item.key)}><span class="quick-icon">{item.icon}</span><span class="quick-copy"><strong>{item.label}</strong><small>{item.description}</small></span><span class="quick-arrow">›</span></button>{/each}</div></section>
+    {#if !loading&&canAccessModule(role,'staffAttendance')}<StaffCounterExpenses ownOnly={true}/>{/if}
   {/if}
 </section>
 <style>

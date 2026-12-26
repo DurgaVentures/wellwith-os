@@ -32,6 +32,7 @@ export const saveExpenseMetadata=onCall({cors:callableCors,region:'asia-south1',
   if(!allowed(profile.data()))throw new HttpsError('permission-denied','Finance leadership access required.');
   if(prior.exists){const p=prior.data()!;if(p.uid!==uid||p.digest!==digest)throw new HttpsError('already-exists','Expense metadata request already used.');return {id:p.expenseId,expenseNo:p.expenseNo,saved:true,replayed:true};}
   const record=snap.data();if(!record)throw new HttpsError('not-found','Expense not found.');
+  if(record.cashierShiftId||record.recordedFrom==='cashier_shift')throw new HttpsError('failed-precondition','Counter payouts are immutable. Add supporting proof in the counter expense detail.');
   if(JSON.stringify(version(record.updatedAt??record.createdAt))!==JSON.stringify(expected)||paise(record.totalAmount)!==amount)throw new HttpsError('failed-precondition','Expense changed or amount is different. Refresh and review before editing.');
   const oldProof={supplierInvoiceNo:String(record.supplierInvoiceNo??'').trim(),paymentReference:String(record.paymentReference??'').trim()};
   const proofChanged=oldProof.supplierInvoiceNo!==values.supplierInvoiceNo||oldProof.paymentReference!==values.paymentReference;

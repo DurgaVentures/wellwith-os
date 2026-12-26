@@ -1,0 +1,25 @@
+# Store counter closing and staff expenses
+
+## Daily operation
+- Dashboard → **Store cash counter** shows the current drawer. Count physical cash and open using the previous reviewed closing balance; the existing handover/review guard is unchanged.
+- **Direct expense** is only for money already physically paid from the drawer and not entered as a staff request.
+- **Close counter** shows the recorded collections during this shift (Cash, UPI, Card) and today's India-time Store collections including the day's counter petty payments. Count physical cash and independently verify the UPI/card totals against payments actually received. Enter the actual values, including zero, and explain any difference or uncertain source. Refresh if the summary changes.
+- The closing snapshot is created within the existing authenticated drawer closure transaction. It contains the immutable original check amounts and variances, never creates a sale, expense, stock or journal, and remains pending Accounts / Manager review. The old manager emergency/manual paths remain separate, including already saved old-client recovery requests.
+- Books → Cash control shows the submitted Store-check snapshot separately from all-source Books cash reconciliation. The latter can include non-drawer cash movements; review both and the exception notes. Valid POS split payment rows now project to the correct accounts once. Invalid historical split tenders retain invoice revenue but use a projection-only unclassified account pending source review, not fabricated bank/cash receipts. No manual journal can post to that projection-only account.
+
+## Staff expense requests
+- Staff Portal uses `StaffCounterExpenses.svelte` in own-only mode: even a manager or cashier sees only their personal requests there. The full role-restricted payment panel also appears within the assigned cashier's counter and the finance Expenses module.
+- Any active employee may submit a request with category, purpose, amount and optional bill reference. A request is not an expense/payment or a deduction. Staff can see and cancel their own pending requests. Only the current assigned cashier and finance leadership see the pending payment queue.
+- **Production payout activation is deliberately OFF** in this staged release. Do not hand out cash against these new requests until explicitly activated. Existing direct petty-cash flow is unchanged. Do not enter both paths for one payout.
+- After protective rules PR #541 is verified live, a separate reviewed activation changes `STAFF_COUNTER_PAYOUT_ENABLED` to true. Only the authorized cashier owning the active drawer can then confirm an exact requested amount already paid. Confirmation is atomic with creation of one canonical paid Cash expense linked to the shift. Repeated calls return the same expense receipt. Requests, paid records, and proof receipts have no direct collection grants.
+- Finance can add missing proof references on a counter payout while awaiting review. Already recorded proof/financial details are not silently changed. Approval/rejection retains the existing supporting-proof and review-history checks. Rejecting an expense does not imply the actual cash returned to the drawer.
+
+## Finance expense register
+- Compact payment-source cards/search, review and counter filters, expandable date/activity/category/exhibition filters, and bounded 50-record display batches. The existing recent-record fetch limits (1,000) are explicit.
+- New ordinary finance entries require an actual payment method: UPI, Card, Bank transfer, Cheque, non-counter Cash, or Unpaid. Counter cash must be recorded through its own flow to avoid a double deduction. Legacy request replays retain their previous schema. A linked counter expense has no edit/delete affordance; direct-write protection takes effect only after #541 rules deployment.
+
+## Boundaries and verification
+- Summary uses trusted Firestore creation timestamps and actual collected tenders, not a backdated/corrected invoice date. Credit/COD collections use linked customer receipts, not the invoice value a second time. Cancelled invoices do not enter the paid-sale totals.
+- Store expected cash is opening float + recognized Store cash collections − paid petty expenses linked to this drawer. Cash receipts from other channels and general cash expenses, supplier payments, or cash journal entries are flagged separately; the app does not guess which physical drawer held them. Legacy business-dated records without a reliable timestamp are flagged where queryable. This is a guide for completing counter checks, not a final bank settlement reconciliation. A shift spanning multiple India calendar days is flagged; use the current shift's observed totals.
+- Bounded source queries intentionally stop for finance review rather than silently truncate a large period. Sale timestamps and expense records stay unchanged.
+- No automatic supplier payments, cash transfers, stock adjustments, customer messages, or production test writes. CI's exact demo project exercises the payout path; arbitrary clients and production environment cannot enable it.

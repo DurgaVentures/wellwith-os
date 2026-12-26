@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {buildCounterClosingSummary} from './cashierClosingSummary.js';
 const roles=new Set(['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller']);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v)&&v!=='active-control';
@@ -14,10 +15,16 @@ export const closeCashierShift=onCall(
  const db=getFirestore(),profileRef=db.collection('users').doc(uid);
  if(!allowed((await profileRef.get()).data()))throw new HttpsError('permission-denied','Active POS staff access required.');
  const d=request.data;
- if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='closingCash,reason,requestId,shiftId'||!validId(d.shiftId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||paise(d.closingCash)===null||typeof d.reason!=='string'||d.reason.trim().length>3000)throw new HttpsError('invalid-argument','Check physical closing cash and reason.');
+ if(!d||typeof d!=='object'||Array.isArray(d)||!['closingCash,reason,requestId,shiftId','closingCash,reason,reconciliation,requestId,shiftId'].includes(Object.keys(d).sort().join(','))||!validId(d.shiftId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||paise(d.closingCash)===null||typeof d.reason!=='string'||d.reason.trim().length>3000)throw new HttpsError('invalid-argument','Check physical closing cash and reason.');
+ const reconciliation=d.reconciliation;
+ if(reconciliation!==undefined&&(!reconciliation||typeof reconciliation!=='object'||Array.isArray(reconciliation)
+  ||Object.keys(reconciliation).sort().join(',')!=='observedCard,observedUpi,reviewDigest'
+  ||paise(reconciliation.observedCard)===null||paise(reconciliation.observedUpi)===null
+  ||typeof reconciliation.reviewDigest!=='string'||!(/^[a-f0-9]{64}$/.test(reconciliation.reviewDigest))))
+   throw new HttpsError('invalid-argument','Enter the actual UPI/card collections and refresh the counter summary.');
  const value=paise(d.closingCash)!,reason=d.reason.trim(),requestHash=createHash('sha256').update(uid+':'+d.requestId.toLowerCase()).digest('hex');
  const shifts=db.collection('cashierShifts'),shift=shifts.doc(d.shiftId),control=shifts.doc('active-control'),receipt=db.collection('cashierClosureRequests').doc(requestHash);
- const digest=createHash('sha256').update(JSON.stringify({shiftId:d.shiftId,value,reason})).digest('hex');
+ const digest=createHash('sha256').update(JSON.stringify({shiftId:d.shiftId,value,reason,...(reconciliation?{reconciliation}: {})})).digest('hex');
  return db.runTransaction(async tx=>{
   const [profile,snap,ctl,prior]=await Promise.all([tx.get(profileRef),tx.get(shift),tx.get(control),tx.get(receipt)]);
   const actor=profile.data(),record=snap.data(),state=ctl.data();
@@ -25,8 +32,18 @@ export const closeCashierShift=onCall(
   if(record.cashierUid!==uid)throw new HttpsError('permission-denied','Only the opening cashier can close this shift through this endpoint.');
   if(prior.exists){const p=prior.data()!;if(p.uid!==uid||p.digest!==digest)throw new HttpsError('already-exists','Closure request already used with different details.');return {closed:true,replayed:true,status:record.status};}
   if(record.status!=='open'||state?.status!=='open'||state?.activeShiftId!==d.shiftId)throw new HttpsError('failed-precondition','The shift is not the current open drawer. Refresh and review.');
+  let closingReconciliation:Record<string,any>|undefined;
+  if(reconciliation){
+   const preview=await buildCounterClosingSummary(db,tx,d.shiftId,record,Date.now());
+   if(preview.reviewDigest!==reconciliation.reviewDigest)throw new HttpsError('failed-precondition','Counter activity changed. Refresh the closing summary, check the figures and submit again.');
+   const actualUpi=paise(reconciliation.observedUpi)!,actualCard=paise(reconciliation.observedCard)!;
+   const variances={cashPaise:value-preview.expectedCashPaise,upiPaise:actualUpi-preview.shift.upi,cardPaise:actualCard-preview.shift.card};
+   if((Object.values(variances).some(value=>value!==0)||preview.unresolvedPayments>0||preview.otherCashMovements>0||preview.businessDayChanged)&&reason.length<5)
+    throw new HttpsError('invalid-argument','Add a short note for mismatches, uncertain cash sources or a cross-day shift.');
+   closingReconciliation={...preview,observedCashPaise:value,observedUpiPaise:actualUpi,observedCardPaise:actualCard,variances};
+  }
   const name=String(actor?.displayName??actor?.name??actor?.employeeName??'POS cashier'),stamp=FieldValue.serverTimestamp();
-  tx.update(shift,{status:'pending_review',closingCash:value/100,closedAt:stamp,closedAtClient:new Date().toISOString(),closingNote:reason,closedBy:uid,closedByName:name});
+  tx.update(shift,{status:'pending_review',closingCash:value/100,closedAt:stamp,closedAtClient:new Date().toISOString(),closingNote:reason,closedBy:uid,closedByName:name,...(closingReconciliation?{closingReconciliation}:{})});
   tx.set(control,{status:'closed',activeShiftId:null,lastClosedShiftId:d.shiftId,updatedAt:stamp,updatedBy:uid});
   tx.create(receipt,{uid,digest,shiftId:d.shiftId,createdAt:stamp});
   return {closed:true,replayed:false,status:'pending_review'};

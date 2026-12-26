@@ -1,4 +1,5 @@
 <script lang="ts">
+import StaffCounterExpenses from './StaffCounterExpenses.svelte';
 import { httpsCallable } from 'firebase/functions';
 import { legacyExpenseReviewSnapshot, isLegacyExpenseReviewDigest } from '../../../functions/src/expenses/legacyExpenseReviewSnapshot';
 import { canAccessModule } from '../../permissions/rbac';
@@ -8,12 +9,14 @@ import { auth, db, functions } from '../../services/firebase/client';
 type Unit='store'|'online'|'exhibition'|'administration'|'general';
 type Cat={id:string;businessUnit:Unit;category:string;subcategories:string[]};
 type EventOption={id:string;eventName:string;venue:string;city:string;startDate:string;endDate:string;status:string};
-type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string;reviewVersion:ReviewVersion|null;reviewLegacySnapshot:string|null};
+type Entry={id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string;reviewVersion:ReviewVersion|null;reviewLegacySnapshot:string|null;cashierShiftId:string;paymentMode:string;paymentStatus:string;paidAmount:number;outstandingAmount:number;requesterName:string;recordedFrom:string};
 type ReviewEvent={id:string;action:string;reason:string;previousStatus:string;newStatus:string;createdByName:string;createdAt:any};
 const units:{value:Unit;label:string}[]=[{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
-const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
+const today=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
 const money=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n||0);
 let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),canManage=$state(false),saving=$state(false),showForm=$state(false),editingId=$state(''),error=$state(''),notice=$state(''),search=$state(''),dateFrom=$state(''),dateTo=$state(''),filterUnit=$state(''),filterCategory=$state(''),filterExhibition=$state(''),selectedEntry=$state<Entry|null>(null),reviewHistory=$state<ReviewEvent[]>([]),reviewNote=$state(''),reviewing=$state(false),canReview=$state(false);
+let paymentMode=$state(''),proofInvoice=$state(''),proofPayment=$state(''),viewUid=$state('');
+let registerTab=$state<'all'|'review'|'counter'>('all'),advancedFilters=$state(false),visibleCount=$state(50);
 let form=$state({date:today(),unit:'general' as Unit,categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''});
 const options=$derived(cats.filter(c=>c.businessUnit===form.unit).sort((a,b)=>a.category.localeCompare(b.category)));
 const chosen=$derived(cats.find(c=>c.id===form.categoryId));
@@ -22,17 +25,21 @@ const registerExhibitions=$derived([...new Set(entries.filter(e=>e.exhibitionId|
 const activeFilters=$derived(Boolean(search.trim()||dateFrom||dateTo||filterUnit||filterCategory||filterExhibition));
 const filtered=$derived(entries.filter(e=>{
  const q=search.trim().toLowerCase();
- return (!q||`${e.expenseNo} ${e.category} ${e.subcategory} ${e.description} ${e.exhibitionName}`.toLowerCase().includes(q))
+ return (registerTab!=='counter'||!!e.cashierShiftId)&&(registerTab!=='review'||['pending_review','awaiting_document','legacy_unreviewed'].includes(e.reviewStatus))
+ &&(!q||`${e.expenseNo} ${e.category} ${e.subcategory} ${e.description} ${e.exhibitionName} ${e.requesterName} ${e.paymentMode}`.toLowerCase().includes(q))
  &&(!dateFrom||e.expenseDate>=dateFrom)&&(!dateTo||e.expenseDate<=dateTo)
  &&(!filterUnit||e.businessUnit===filterUnit)&&(!filterCategory||e.category===filterCategory)
  &&(!filterExhibition||(e.exhibitionId||e.exhibitionName)===filterExhibition);
 }));
+const visible=$derived(filtered.slice(0,visibleCount));
+const dailyTotal=$derived(entries.filter(e=>e.expenseDate===today()).reduce((sum,e)=>sum+e.totalAmount,0));
+const counterToday=$derived(entries.filter(e=>e.expenseDate===today()&&!!e.cashierShiftId).reduce((sum,e)=>sum+e.paidAmount,0));
 function clearRegisterFilters(){search='';dateFrom='';dateTo='';filterUnit='';filterCategory='';filterExhibition='';}
 const pendingReviews=$derived(entries.filter(e=>['pending_review','awaiting_document','legacy_unreviewed'].includes(e.reviewStatus)));
 const pendingReviewTotal=$derived(pendingReviews.reduce((sum,e)=>sum+e.totalAmount,0));
 async function openExpenseDetail(entry:Entry){
  if(mutationBlocked())return;
- selectedEntry=entry;reviewNote='';reviewHistory=[];error='';
+ selectedEntry=entry;reviewNote='';proofInvoice=entry.supplierInvoiceNo;proofPayment=entry.paymentReference;reviewHistory=[];error='';
  if(!db||!canReview)return;
  try{
   const history=await getDocs(query(collection(db,'expenseReviewHistory'),where('expenseId','==',entry.id),limit(30)));
@@ -41,16 +48,17 @@ async function openExpenseDetail(entry:Entry){
 }
 type ReviewVersion={seconds:number;nanoseconds:number};
 const versionOf=(v:any):ReviewVersion|null=>v&&Number.isSafeInteger(v.seconds)&&Number.isInteger(v.nanoseconds)&&v.nanoseconds>=0&&v.nanoseconds<1000000000?{seconds:v.seconds,nanoseconds:v.nanoseconds}:null;
-type ExpenseCreateRequest={requestId:string;mode:'create';expenseId:'';expected:null;form:{date:string;unit:Unit;categoryId:string;subcategory:string;exhibitionId:string;description:string;amount:number;supplierInvoiceNo:string;paymentReference:string}};
-type ExpenseMetadataRequest={expenseId:string;requestId:string;expectedVersion:ReviewVersion;form:ExpenseCreateRequest['form']};
+type ExpenseCreateRequest={requestId:string;mode:'create';expenseId:'';expected:null;form:{date:string;unit:Unit;categoryId:string;subcategory:string;exhibitionId:string;description:string;amount:number;supplierInvoiceNo:string;paymentReference:string;paymentMode?:string}};
+type ExpenseMetadataRequest={expenseId:string;requestId:string;expectedVersion:ReviewVersion;form:Omit<ExpenseCreateRequest['form'],'paymentMode'>};
 type ExpenseReviewRequest={expenseId:string;requestId:string;action:'approved'|'rejected';reason:string;expectedVersion:ReviewVersion|string};
-type ExpenseRecovery={kind:'create';uid:string;payload:ExpenseCreateRequest}|{kind:'review';uid:string;payload:ExpenseReviewRequest}|{kind:'metadata';uid:string;payload:ExpenseMetadataRequest};
+type CounterProofRequest={action:'addProof';expenseId:string;requestId:string;supplierInvoiceNo:string;paymentReference:string};
+type ExpenseRecovery={kind:'create';uid:string;payload:ExpenseCreateRequest}|{kind:'review';uid:string;payload:ExpenseReviewRequest}|{kind:'metadata';uid:string;payload:ExpenseMetadataRequest}|{kind:'proof';uid:string;payload:CounterProofRequest};
 let pendingExpense=$state<ExpenseRecovery|null>(null),expenseRecoveryBlocked=$state(false);
 const expenseKey=(uid:string)=>'wellwith-expense-recovery-v1:'+uid;
-function restoreExpense(uid:string){pendingExpense=null;expenseRecoveryBlocked=false;selectedEntry=null;showForm=false;editingId='';
+function restoreExpense(uid:string){if(viewUid!==uid){reset();entries=[];cats=[];events=[];proofInvoice='';proofPayment='';viewUid=uid;}pendingExpense=null;expenseRecoveryBlocked=false;selectedEntry=null;showForm=false;editingId='';
  try{const raw=sessionStorage.getItem(expenseKey(uid));if(!raw)return;const p=JSON.parse(raw) as ExpenseRecovery;
   if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid recovery marker');
-  if(p.kind==='create'&&p.payload.mode==='create'&&p.payload.form&&typeof p.payload.form.amount==='number'||p.kind==='review'&&typeof p.payload.expenseId==='string'&&['approved','rejected'].includes(p.payload.action)&&(!!versionOf(p.payload.expectedVersion)||isLegacyExpenseReviewDigest(p.payload.expectedVersion))||p.kind==='metadata'&&typeof p.payload.expenseId==='string'&&!!versionOf(p.payload.expectedVersion)&&p.payload.form&&typeof p.payload.form.amount==='number')pendingExpense=p;else throw new Error('Invalid recovery payload');
+  if(p.kind==='create'&&p.payload.mode==='create'&&p.payload.form&&typeof p.payload.form.amount==='number'||p.kind==='review'&&typeof p.payload.expenseId==='string'&&['approved','rejected'].includes(p.payload.action)&&(!!versionOf(p.payload.expectedVersion)||isLegacyExpenseReviewDigest(p.payload.expectedVersion))||p.kind==='metadata'&&typeof p.payload.expenseId==='string'&&!!versionOf(p.payload.expectedVersion)&&p.payload.form&&typeof p.payload.form.amount==='number')pendingExpense=p;else if(p.kind==='proof'&&p.payload.action==='addProof'&&typeof p.payload.expenseId==='string'&&typeof p.payload.supplierInvoiceNo==='string'&&typeof p.payload.paymentReference==='string')pendingExpense=p;else throw new Error('Invalid recovery payload');
  }catch{expenseRecoveryBlocked=true;}
 }
 const mutationBlocked=()=>!!pendingExpense||expenseRecoveryBlocked||saving||reviewing;
@@ -65,6 +73,7 @@ async function submitExpense(){
  try{
   if(p.kind==='create'){const r=await httpsCallable<ExpenseCreateRequest,{id:string;expenseNo:string}>(functions,'saveExpenseEntry')(p.payload);if(!r.data.id||!r.data.expenseNo)throw new Error('Expense creation not confirmed.');notice='Expense '+r.data.expenseNo+' recorded.';}
   else if(p.kind==='metadata'){const r=await httpsCallable<ExpenseMetadataRequest,{id:string;expenseNo:string;saved:boolean}>(functions,'saveExpenseMetadata')(p.payload);if(!r.data.saved||r.data.id!==p.payload.expenseId)throw new Error('Expense metadata save not confirmed.');notice='Expense '+r.data.expenseNo+' updated.';}
+  else if(p.kind==='proof'){const r=await httpsCallable<CounterProofRequest,{saved:boolean;id:string}>(functions,'manageStaffCounterExpenses')(p.payload);if(!r.data.saved||r.data.id!==p.payload.expenseId)throw new Error('Proof not confirmed.');notice='Supporting proof saved. Reopen the expense to review.';}
   else{const r=await httpsCallable<ExpenseReviewRequest,{reviewed:boolean;status:string}>(functions,'reviewExpense')(p.payload);if(!r.data.reviewed||r.data.status!==p.payload.action)throw new Error('Expense review not confirmed.');notice='Expense '+p.payload.action+'.';}
   sessionStorage.removeItem(expenseKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingExpense=null;reset();selectedEntry=null;await load();
  }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const c=(e as {code?:string})?.code;
@@ -104,17 +113,20 @@ async function reviewExpense(action:'approved'|'rejected'){
 
 const monthTotal=$derived(entries.filter(e=>e.expenseDate.slice(0,7)===today().slice(0,7)).reduce((s,e)=>s+e.totalAmount,0));
 const allTotal=$derived(entries.reduce((s,e)=>s+e.totalAmount,0));
-function reset(){form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''};showForm=false;editingId='';}
-function editEntry(entry:Entry){if(!canManage||mutationBlocked())return;let category=cats.find(c=>c.businessUnit===entry.businessUnit&&c.category===entry.category);if(!category){category={id:`legacy_${entry.id}`,businessUnit:(entry.businessUnit as Unit)||'general',category:entry.category,subcategories:entry.subcategory?[entry.subcategory]:[]};cats=[...cats,category];}form={date:entry.expenseDate||today(),unit:(entry.businessUnit as Unit)||'general',categoryId:category.id,subcategory:entry.subcategory||'',exhibitionId:entry.exhibitionId||'',description:entry.description||'',amount:String(entry.totalAmount??''),supplierInvoiceNo:entry.supplierInvoiceNo||'',paymentReference:entry.paymentReference||''};editingId=entry.id;showForm=true;error='';notice='';}
-async function deleteEntry(entry:Entry){if(!canManage||!db||!auth?.currentUser||mutationBlocked())return;const confirmed=window.confirm(`Delete ${entry.expenseNo} — ${entry.description} (${money(entry.totalAmount)})? This cannot be undone.`);if(!confirmed)return;error='';notice='';try{await deleteDoc(doc(db,'expenses',entry.id));entries=entries.filter(x=>x.id!==entry.id);notice=`Expense ${entry.expenseNo} deleted.`;}catch(e){error=e instanceof Error?e.message:'Unable to delete expense.';}}
+function reset(){paymentMode='';form={date:today(),unit:'general',categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''};showForm=false;editingId='';}
+function editEntry(entry:Entry){if(!canManage||mutationBlocked()||(entry.cashierShiftId||entry.recordedFrom==='cashier_shift'))return;let category=cats.find(c=>c.businessUnit===entry.businessUnit&&c.category===entry.category);if(!category){category={id:`legacy_${entry.id}`,businessUnit:(entry.businessUnit as Unit)||'general',category:entry.category,subcategories:entry.subcategory?[entry.subcategory]:[]};cats=[...cats,category];}form={date:entry.expenseDate||today(),unit:(entry.businessUnit as Unit)||'general',categoryId:category.id,subcategory:entry.subcategory||'',exhibitionId:entry.exhibitionId||'',description:entry.description||'',amount:String(entry.totalAmount??''),supplierInvoiceNo:entry.supplierInvoiceNo||'',paymentReference:entry.paymentReference||''};editingId=entry.id;showForm=true;error='';notice='';}
+async function deleteEntry(entry:Entry){if(!canManage||!db||!auth?.currentUser||mutationBlocked()||(entry.cashierShiftId||entry.recordedFrom==='cashier_shift'))return;const confirmed=window.confirm(`Delete ${entry.expenseNo} — ${entry.description} (${money(entry.totalAmount)})? This cannot be undone.`);if(!confirmed)return;error='';notice='';try{await deleteDoc(doc(db,'expenses',entry.id));entries=entries.filter(x=>x.id!==entry.id);notice=`Expense ${entry.expenseNo} deleted.`;}catch(e){error=e instanceof Error?e.message:'Unable to delete expense.';}}
 async function load(){
  loading=true;error='';
  if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account.';return;}
+ const uid=auth.currentUser.uid;
  try{
-  const profile=await getDoc(doc(db,'users',auth.currentUser.uid));
+  const profile=await getDoc(doc(db,'users',uid));
+  if(auth?.currentUser?.uid!==uid)return;
   if(!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'expenses'))throw new Error('Your role does not have Expenses access.');
   authorized=true;canManage=canAccessModule(profile.data().role,'expensesMaster');canReview=['accounts','manager','owner','super_admin'].includes(String(profile.data().role));
   const [cs,es,ev,settings]=await Promise.all([getDocs(collection(db,'expenseCategories')),getDocs(query(collection(db,'expenses'),orderBy('expenseDate','desc'),limit(1000))),getDocs(collection(db,'exhibitionEvents')),getDoc(doc(db,'businessSettings','invoice'))]);
+  if(auth?.currentUser?.uid!==uid)return;
   events=ev.docs.map(d=>({id:d.id,...d.data()} as EventOption));
   const active= settings.exists()?settings.data().activeExhibition as Record<string,any>|undefined:undefined;
   if(active?.enabled===true&&String(active.name??'').trim()&&String(active.startDate??'')&&String(active.endDate??'')){
@@ -123,8 +135,8 @@ async function load(){
   }
   events=events.sort((a,b)=>b.startDate.localeCompare(a.startDate));
   cats=cs.docs.map(d=>({id:d.id,businessUnit:String(d.data().businessUnit??'general') as Unit,category:String(d.data().category??''),subcategories:Array.isArray(d.data().subcategories)?d.data().subcategories.map(String):[]})).filter(c=>c.category);
-  entries=es.docs.map(d=>{const v=d.data();return{id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??''),reviewVersion:versionOf(v.updatedAt??v.createdAt),reviewLegacySnapshot:legacyExpenseReviewSnapshot(v)};});
- }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load expenses.';}finally{loading=false;}
+  entries=es.docs.map(d=>{const v=d.data();return{id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??''),reviewVersion:versionOf(v.updatedAt??v.createdAt),reviewLegacySnapshot:legacyExpenseReviewSnapshot(v),cashierShiftId:String(v.cashierShiftId??''),paymentMode:String(v.paymentMode??''),paymentStatus:String(v.paymentStatus??(v.status==='paid'?'paid':'unknown')),paidAmount:Number(v.paidAmount??(v.status==='paid'?v.totalAmount:0)),outstandingAmount:Number(v.outstandingAmount??0),requesterName:String(v.requesterName??''),recordedFrom:String(v.recordedFrom??'')};});
+ }catch(e){if(auth?.currentUser?.uid===uid){authorized=false;error=e instanceof Error?e.message:'Unable to load expenses.';}}finally{if(auth?.currentUser?.uid===uid)loading=false;}
 }
 async function save(){
  error='';notice='';
@@ -137,10 +149,11 @@ async function save(){
  if(!form.description.trim()){error='Enter an expense description.';return;}
  if(!Number.isFinite(amount)||amount<=0){error='Enter an amount greater than zero.';return;}
  if(form.subcategory&&!chosen.subcategories.includes(form.subcategory)){error='Select a valid subcategory.';return;}
- if(!editingId){if(!functions)return;await beginExpense({kind:'create',uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),mode:'create',expenseId:'',expected:null,form:{...$state.snapshot(form),exhibitionId:form.unit==='exhibition'?form.exhibitionId:'',amount:Math.round(amount*100)/100}}});return;}
+ if(!editingId){if(!functions)return;if(!paymentMode){error='Select how the expense was paid.';return;}await beginExpense({kind:'create',uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),mode:'create',expenseId:'',expected:null,form:{...$state.snapshot(form),exhibitionId:form.unit==='exhibition'?form.exhibitionId:'',amount:Math.round(amount*100)/100,paymentMode}}});return;}
  // Versioned same-total canonical metadata edits use the callable. Existing
  // amount/tax/legacy category and reviewed-proof correction workflows remain separate.
  const editing=entries.find(x=>x.id===editingId);
+ if((editing?.cashierShiftId||editing?.recordedFrom==='cashier_shift')){error='Counter payouts are immutable. Add supporting proof from the detail view.';return;}
  const sameAmount=editing&&Math.abs(amount-editing.totalAmount)<0.000001;
  const proofUnchanged=editing&&form.supplierInvoiceNo.trim()===editing.supplierInvoiceNo.trim()&&form.paymentReference.trim()===editing.paymentReference.trim();
  const permittedProof=editing&&(['pending_review','awaiting_document','legacy_unreviewed'].includes(editing.reviewStatus)||proofUnchanged);
@@ -161,15 +174,22 @@ async function save(){
   reset();await load();
  }catch(e){error=e instanceof Error?e.message:'Unable to save expense.';}finally{saving=false;}
 }
-if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreExpense(uid);else{pendingExpense=null;expenseRecoveryBlocked=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
+async function addCounterProof(){
+ const item=selectedEntry,user=auth?.currentUser;
+ if((!item?.cashierShiftId&&item?.recordedFrom!=='cashier_shift')||!user||!canReview||mutationBlocked())return;
+ if(!proofInvoice.trim()&&!proofPayment.trim()){error='Enter supporting proof.';return;}
+ await beginExpense({kind:'proof',uid:user.uid,payload:{action:'addProof',expenseId:item.id,requestId:crypto.randomUUID(),supplierInvoiceNo:proofInvoice.trim(),paymentReference:proofPayment.trim()}});
+}
+if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreExpense(uid);else{viewUid='';entries=[];cats=[];events=[];reset();selectedEntry=null;proofInvoice='';proofPayment='';pendingExpense=null;expenseRecoveryBlocked=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 <svelte:head><title>Expenses · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Expenses</h1><p class="muted">Quick expense recording. Categories are maintained separately in Expense Master.</p></div><button class="primary" onclick={()=>{if(mutationBlocked())return;error='';notice='';showForm=true;}} disabled={!!pendingExpense||expenseRecoveryBlocked||saving||reviewing}>＋ Record expense</button></div>
+<div class="page-heading"><div><p class="eyebrow">FINANCE</p><h1>Expenses</h1><p class="muted">Payments, approvals and Store counter expenses.</p></div><button class="primary" onclick={()=>{if(mutationBlocked())return;error='';notice='';showForm=true;}} disabled={!!pendingExpense||expenseRecoveryBlocked||saving||reviewing||!authorized}>＋ Expense</button></div>
 {#if pendingExpense}<div class="message error">Expense action awaiting confirmation. <button class="primary" onclick={submitExpense} disabled={saving||reviewing||loading||!authorized}>Retry same expense action</button></div>{/if}
 {#if expenseRecoveryBlocked}<div class="message error">Expense recovery storage unavailable. No changes can be sent from this tab.</div>{/if}
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading expenses…</div>{:else if !authorized}<div class="panel empty">Expense access unavailable.</div>{:else}
-<div class="stats"><div class="stat"><span>Pending review</span><strong>{pendingReviews.length} · {money(pendingReviewTotal)}</strong></div><div class="stat"><span>This month</span><strong>{money(monthTotal)}</strong></div><div class="stat"><span>Total recorded</span><strong>{money(allTotal)}</strong></div><div class="stat"><span>Entries</span><strong>{entries.length}</strong></div></div>
+<div class="stats"><div class="stat"><span>Today · recorded</span><strong>{money(dailyTotal)}</strong></div><div class="stat"><span>Month · recorded</span><strong>{money(monthTotal)}</strong></div><div class="stat"><span>Counter today · paid</span><strong>{money(counterToday)}</strong></div><div class="stat"><span>Pending review · {pendingReviews.length}</span><strong>{money(pendingReviewTotal)}</strong></div></div>
+<StaffCounterExpenses />
 {#if showForm}
 <section class="panel form-panel" aria-label={editingId?'Edit expense':'Record expense'}>
   <div class="expense-form-header">
@@ -189,7 +209,8 @@ if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)r
     <div class="expense-section-title expense-section-divider"><span class="expense-section-number">02</span><div><h3>Description & amount</h3><p>What was purchased and how much it cost</p></div></div>
     <div class="form-grid">
       <label class="wide">Description <span class="required">*</span><input bind:value={form.description} maxlength="180" placeholder="e.g. Store electricity bill for December"/></label>
-      <label class="wide expense-amount-field">Amount (₹) <span class="required">*</span><input type="number" min="0" step="0.01" bind:value={form.amount} placeholder="0.00" inputmode="decimal"/></label>
+      <label class="expense-amount-field">Amount (₹) <span class="required">*</span><input type="number" min="0" step="0.01" bind:value={form.amount} placeholder="0.00" inputmode="decimal"/></label>
+      {#if !editingId}<label>Payment method <span class="required">*</span><select bind:value={paymentMode}><option value="">Select method</option><option value="UPI">UPI</option><option value="Card">Card</option><option value="Bank transfer">Bank transfer</option><option value="Cheque">Cheque</option><option value="Cash">Cash (not Store counter)</option><option value="Unpaid">Unpaid / payable</option></select><small>Store cash counter payouts must be recorded through the staff request or drawer expense flow, not again here.</small></label>{/if}
       <label>Supplier invoice number <span class="optional">Optional · proof for approval</span><input bind:value={form.supplierInvoiceNo} maxlength="80" placeholder="Invoice / bill number"/></label>
       <label>Payment reference <span class="optional">Optional · proof for approval</span><input bind:value={form.paymentReference} maxlength="100" placeholder="UPI / transaction reference"/></label>
 
@@ -199,8 +220,19 @@ if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)r
   <div class="expense-form-footer"><button type="button" class="secondary" onclick={reset}>Cancel</button><button type="button" class="primary" onclick={save} disabled={saving||!!pendingExpense||expenseRecoveryBlocked||reviewing}>{saving?'Saving…':editingId?'Update expense':'Save expense'}</button></div>
 </section>
 {/if}
-<section class="panel register"><div class="panel-title"><div><h2>Expense register</h2><p>Recent expense entries.</p></div><span class="muted">{filtered.length} of {entries.length} records</span></div><div class="expense-register-filters"><label class="expense-search-label">Search<input class="search" bind:value={search} placeholder="Expense no., category, description…"/></label><label>From date<input type="date" bind:value={dateFrom}/></label><label>To date<input type="date" bind:value={dateTo}/></label><label>Business activity<select bind:value={filterUnit}><option value="">All activities</option>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label><label>Category<select bind:value={filterCategory}><option value="">All categories</option>{#each registerCategories as category}<option value={category}>{category}</option>{/each}</select></label><label>Exhibition<select bind:value={filterExhibition}><option value="">All exhibitions</option>{#each registerExhibitions as event}<option value={event.id}>{event.name}</option>{/each}</select></label>{#if activeFilters}<button type="button" class="clear-filters" onclick={clearRegisterFilters}>Clear filters ×</button>{/if}</div>
-<div class="table-wrap"><table><thead><tr><th>Date</th><th>Activity</th><th>Exhibition</th><th>Category</th><th>Subcategory</th><th>Description</th><th class="right">Amount</th><th>Actions</th></tr></thead><tbody>{#each filtered as e (e.id)}<tr><td>{e.expenseDate}</td><td>{units.find(u=>u.value===e.businessUnit)?.label??e.businessUnit}</td><td>{e.exhibitionName||'—'}</td><td>{e.category}</td><td>{e.subcategory||'—'}</td><td>{e.description}<small>{e.expenseNo}</small></td><td class="right amount">{money(e.totalAmount)}</td><td class="row-actions"><button class="view-button" onclick={()=>void openExpenseDetail(e)}>View</button>{#if canManage}<button class="edit-button" onclick={()=>editEntry(e)}>Edit</button><button class="delete-button" onclick={()=>void deleteEntry(e)}>Delete</button>{/if}</td></tr>{:else}<tr><td colspan={8} class="empty">No expense records found.</td></tr>{/each}</tbody></table></div></section>
+<section class="panel register">
+ <div class="panel-title"><div><h2>Expense register</h2><p>Showing {filtered.length} of {entries.length} loaded{entries.length===1000?' · capped at 1000 records':''}</p></div><button type="button" class="secondary" onclick={load} disabled={mutationBlocked()}>↻ Refresh</button></div>
+ <div class="register-tabs" aria-label="Expense view">
+  <button class:active={registerTab==='all'} onclick={()=>{registerTab='all';visibleCount=50;}}>All · {entries.length}</button>
+  <button class:active={registerTab==='review'} onclick={()=>{registerTab='review';visibleCount=50;}}>Review · {pendingReviews.length}</button>
+  <button class:active={registerTab==='counter'} onclick={()=>{registerTab='counter';visibleCount=50;}}>Counter cash</button>
+ </div>
+ <div class="register-tools"><input class="search" aria-label="Search expenses" bind:value={search} placeholder="Search expense, category or staff…"/><button type="button" class="secondary" aria-expanded={advancedFilters} onclick={()=>advancedFilters=!advancedFilters}>Filters {advancedFilters?'−':'+'}</button>{#if activeFilters}<button class="secondary" onclick={clearRegisterFilters}>Clear</button>{/if}</div>
+ {#if advancedFilters}<div class="expense-register-filters"><label>From date<input type="date" bind:value={dateFrom}/></label><label>To date<input type="date" bind:value={dateTo}/></label><label>Business activity<select bind:value={filterUnit}><option value="">All activities</option>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label><label>Category<select bind:value={filterCategory}><option value="">All categories</option>{#each registerCategories as category}<option value={category}>{category}</option>{/each}</select></label><label>Exhibition<select bind:value={filterExhibition}><option value="">All exhibitions</option>{#each registerExhibitions as event}<option value={event.id}>{event.name}</option>{/each}</select></label></div>{/if}
+ <div class="table-wrap"><table><thead><tr><th>Expense · purpose</th><th>Date / activity</th><th>Category</th><th>Payment source</th><th>Review</th><th class="right">Amount</th><th>Actions</th></tr></thead><tbody>{#each visible as e (e.id)}<tr><td><b>{e.description}</b><small>{e.expenseNo}{e.requesterName?' · '+e.requesterName:''}</small></td><td>{e.expenseDate}<small>{units.find(u=>u.value===e.businessUnit)?.label??e.businessUnit}{e.exhibitionName?' · '+e.exhibitionName:''}</small></td><td>{e.category}<small>{e.subcategory||'—'}</small></td><td>{e.cashierShiftId?'Store counter':e.paymentMode||'Unpaid / unknown'}<small>{e.paymentStatus}</small></td><td><strong class="review-status status-{e.reviewStatus}">{e.reviewStatus.replaceAll('_',' ')}</strong></td><td class="right amount">{money(e.totalAmount)}</td><td class="row-actions"><button class="view-button" onclick={()=>void openExpenseDetail(e)}>View</button>{#if canManage&&!e.cashierShiftId&&e.recordedFrom!=='cashier_shift'}<button class="edit-button" onclick={()=>editEntry(e)}>Edit</button>{/if}</td></tr>{:else}<tr><td colspan={7} class="empty">No expense records found.</td></tr>{/each}</tbody></table></div>
+ <div class="expense-mobile-list">{#each visible as e (e.id)}<article class="expense-card"><button class="expense-card-main" onclick={()=>void openExpenseDetail(e)}><span><b>{e.description}</b><small>{e.expenseDate} · {e.category}</small><small>{e.expenseNo} · {e.cashierShiftId?'Store counter':e.paymentMode||'Unpaid / unknown'}</small></span><span class="expense-card-amount"><b>{money(e.totalAmount)}</b><small class="review-status status-{e.reviewStatus}">{e.reviewStatus.replaceAll('_',' ')}</small><small>View ›</small></span></button></article>{:else}<p class="empty">No expense records found.</p>{/each}</div>
+ <footer class="register-bottom"><span>{Math.min(visibleCount,filtered.length)} displayed · {money(filtered.reduce((sum,e)=>sum+e.totalAmount,0))} filtered total</span>{#if visibleCount<filtered.length}<button class="secondary" onclick={()=>visibleCount+=50}>Show 50 more</button>{/if}</footer>
+</section>
 {/if}
 
 {#if selectedEntry}
@@ -216,7 +248,7 @@ if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)r
    <div><span>Subcategory</span><strong>{detail.subcategory||'—'}</strong></div>
    <div class="detail-description"><span>Description</span><strong>{detail.description||'—'}</strong></div>
    <div><span>Review status</span><strong class="review-status status-{detail.reviewStatus}">{detail.reviewStatus.replaceAll('_',' ')}</strong></div>
-   <div><span>Vendor</span><strong>{detail.vendorName||'—'}</strong></div>
+   <div><span>Payment source</span><strong>{detail.cashierShiftId?"Store counter · linked drawer":detail.paymentMode||"Unpaid / unknown"}</strong></div><div><span>Paid / outstanding</span><strong>{money(detail.paidAmount)} / {money(detail.outstandingAmount)}</strong></div>{#if detail.requesterName}<div><span>Requested by</span><strong>{detail.requesterName}</strong></div>{/if}<div><span>Vendor</span><strong>{detail.vendorName||'—'}</strong></div>
    <div><span>Supplier invoice</span><strong>{detail.supplierInvoiceNo||'—'}</strong></div>
    <div><span>Payment reference</span><strong>{detail.paymentReference||'—'}</strong></div>
    <div class="detail-description"><span>Supporting attachment</span><strong>{#if detail.attachmentUrl}<a href={detail.attachmentUrl} target="_blank" rel="noreferrer">Open attachment</a>{:else}Not attached{/if}</strong></div>
@@ -226,13 +258,14 @@ if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)r
    <section class="expense-review-panel">
     <div class="review-panel-heading"><div><h3>Review & approval</h3><p>Approval is available only when supporting proof is recorded.</p></div><span class="review-proof">{[detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim())?'Proof available':'Proof required'}</span></div>
     {#if ['pending_review','awaiting_document','legacy_unreviewed'].includes(detail.reviewStatus)}
+     {#if detail.cashierShiftId||detail.recordedFrom==='cashier_shift'}<p class="counter-immutable">Recorded counter cash cannot be edited or deleted. Add missing supporting proof and review below.</p><div class="proof-form"><label>Bill number<input bind:value={proofInvoice} disabled={!!detail.supplierInvoiceNo} maxlength="80"/></label><label>Payment proof reference<input bind:value={proofPayment} disabled={!!detail.paymentReference} maxlength="100"/></label><button class="secondary" onclick={addCounterProof} disabled={mutationBlocked()||(!proofInvoice.trim()&&!proofPayment.trim())||(proofInvoice===detail.supplierInvoiceNo&&proofPayment===detail.paymentReference)}>Save supporting proof</button></div>{/if}
      <label class="review-note-label">Review note / rejection reason<textarea bind:value={reviewNote} rows="2" maxlength="500" placeholder="Required when rejecting this expense"></textarea></label>
      <div class="review-actions"><button type="button" class="secondary reject-action" onclick={()=>void reviewExpense('rejected')} disabled={reviewing||reviewNote.trim().length<5}>{reviewing?'Saving…':'Reject expense'}</button><button type="button" class="primary approve-action" onclick={()=>void reviewExpense('approved')} disabled={reviewing||![detail.attachmentUrl,detail.supplierInvoiceNo,detail.paymentReference].some(v=>String(v??'').trim())}>{reviewing?'Saving…':'Approve expense'}</button></div>
     {:else}<p class="review-complete">This expense has already been reviewed.</p>{/if}
     <div class="review-history"><h4>Review history</h4>{#each reviewHistory as item (item.id)}<div class="review-history-item"><div><strong>{item.action}</strong><span>{item.createdByName||'Authorised reviewer'}</span></div><small>{item.reason}</small></div>{:else}<p>No review history yet.</p>{/each}</div>
    </section>
   {/if}
-  <footer class="expense-detail-footer">{#if canManage}<button type="button" class="secondary" onclick={()=>{const entry=detail;selectedEntry=null;editEntry(entry);}}>Edit expense</button>{/if}<button type="button" class="primary" onclick={()=>selectedEntry=null}>Close</button></footer>
+  <footer class="expense-detail-footer">{#if canManage&&!detail.cashierShiftId&&detail.recordedFrom!=='cashier_shift'}<button type="button" class="secondary" onclick={()=>{const entry=detail;selectedEntry=null;editEntry(entry);}}>Edit expense</button><button type="button" class="secondary delete-button" onclick={()=>{selectedEntry=null;void deleteEntry(detail);}}>Delete legacy expense</button>{/if}<button type="button" class="primary" onclick={()=>selectedEntry=null}>Close</button></footer>
  </section>
 </div>
 {/if}
@@ -375,4 +408,13 @@ if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)r
 .review-history-item div{display:grid;gap:3px}.review-history-item strong{text-transform:capitalize;color:#365a40}.review-history-item span,.review-history-item small{color:#829086}
 @media(max-width:520px){.expense-review-panel{margin:0 15px 14px;padding:12px}.review-panel-heading{flex-direction:column}.review-actions button{flex:1}.review-history-item{flex-direction:column;gap:4px}}
 
+
+.page-heading{align-items:center;gap:8px;padding:12px 15px;margin:0 0 11px;min-width:0}.page-heading>div{min-width:0;flex:1}.page-heading h1{font-size:22px}.page-heading .muted{margin-top:3px;font-size:11px}.page-heading .eyebrow{margin:0 0 2px}.stats{gap:8px;margin-bottom:10px}.stat{padding:10px 12px;min-width:0}.stat strong{margin-top:4px;font-size:19px;overflow-wrap:anywhere}
+.register{padding:12px;margin:12px 0}.register-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 8px}.register-tabs button{border:1px solid #dce7df;border-radius:20px;background:#fff;min-height:34px;font-size:11px;padding:6px 10px;color:#42654f;font-weight:700;cursor:pointer}.register-tabs button.active{color:white;background:#315d45;border-color:#315d45}
+.register-tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:9px}.register-tools .search{flex:1 1 200px;min-width:0;margin:0;max-width:none;font-size:13px}.register-tools button{padding:8px 10px}
+.expense-register-filters{grid-template-columns:repeat(5,minmax(0,1fr));margin:0 0 10px}.table-wrap table{min-width:700px}.table-wrap td{padding:9px 7px}.table-wrap th{padding:10px 7px}.expense-mobile-list{display:none}
+.register-bottom{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:10px;flex-wrap:wrap;color:#65796b;font-size:11px}
+.counter-immutable{background:#eaf3eb;padding:8px;border-radius:8px;color:#376145;font-size:11px;line-height:1.4}.proof-form{display:grid;gap:7px}.proof-form label{display:grid;gap:4px;color:#65796b;font-size:11px}.proof-form input{font:inherit;font-size:13px;min-height:34px;border:1px solid #d9e7dc;border-radius:7px;padding:8px;box-sizing:border-box;width:100%}
+@media(max-width:800px){.expense-register-filters{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:650px){.page-heading{flex-direction:row;padding:11px 9px;margin-bottom:8px}.page-heading .primary{width:auto;flex-shrink:0;min-height:36px;padding:6px 9px}.page-heading h1{font-size:20px}.page-heading .muted{font-size:10px}.stats{gap:6px}.stat{padding:8px 9px}.stat span{font-size:9px;min-height:0}.stat strong{font-size:16px}.register{padding:9px}.expense-register-filters{grid-template-columns:repeat(2,minmax(0,1fr));padding:8px}.table-wrap{display:none}.expense-mobile-list{display:grid;gap:6px}.expense-card{background:#fff;border:1px solid #e1e9e2;border-radius:10px;min-width:0}.expense-card-main{display:flex;width:100%;min-width:0;color:#294637;font:inherit;gap:9px;text-align:left;background:transparent;border:0;padding:10px 9px;cursor:pointer}.expense-card-main>span:first-child{min-width:0;flex:1;display:grid;gap:4px}.expense-card-main>span b{font-size:12px;overflow-wrap:anywhere}.expense-card-main small{font-size:10px;line-height:1.3;color:#687e70}.expense-card-amount{flex:0 0 auto;text-align:right;display:grid;justify-items:end;gap:4px;max-width:45%;min-width:0}.expense-card-amount b{font-size:15px!important;font-variant-numeric:tabular-nums}.expense-card-amount .review-status{max-width:100%;width:auto;overflow-wrap:anywhere;text-align:center}.register-tools .search{flex-basis:145px}.expense-detail-dialog{max-height:90vh}}
 </style>

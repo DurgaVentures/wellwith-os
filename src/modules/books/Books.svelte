@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { directPaidParts } from '../../../functions/src/pos/closingPayments';
+  import type { CounterClosingSummary } from '../../../functions/src/pos/cashierClosingSummary';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
@@ -14,7 +16,7 @@
   type Tab = 'overview'|'reconcile'|'payments'|'daybook'|'outstanding'|'journal'|'cashbank'|'cashcontrol'|'shiftaudit'|'cashdaily'|'trial'|'pl'|'balance'|'accounts'|'ledger';
   type ReconciliationIssue = { id:string; severity:'error'|'warning'|'info'; area:string; reference:string; detail:string };
   type PaymentIssue = { id:string; severity:'error'|'warning'|'info'; reference:string; customer:string; mode:string; detail:string; amount:number };
-  type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; openingCash:number; closingCash?:number; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string };
+  type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; openingCash:number; closingCash?:number; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string; closingReconciliation?:CounterClosingSummary & {observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number;variances:{cashPaise:number;upiPaise:number;cardPaise:number}} };
   type CashShiftCalc = { cashIn:number; cashOut:number; expectedCash:number; variance:number|null; unmatched:number; matched:number };
 
   const accounts:Account[] = [
@@ -22,6 +24,7 @@
     {code:'1010',name:'Bank – UPI',type:'Asset',normal:'debit',description:'UPI collections and settlements'},
     {code:'1020',name:'Bank – Transfers / Cheques',type:'Asset',normal:'debit',description:'Bank transfer and cheque movements'},
     {code:'1030',name:'Card Settlement Clearing',type:'Asset',normal:'debit',description:'Card receipts pending bank settlement'},
+    {code:'1040',name:'Unclassified POS Collections',type:'Asset',normal:'debit',description:'Recorded amounts from invalid split tenders pending source review; not a cash or bank balance'},
     {code:'1100',name:'Accounts Receivable',type:'Asset',normal:'debit',description:'Customer invoice balances'},
     {code:'1200',name:'Inventory / Goods in Transit',type:'Asset',normal:'debit',description:'Stock and invoiced goods not yet received'},
     {code:'1300',name:'Input GST Recoverable',type:'Asset',normal:'debit',description:'Input GST marked recoverable in the source transaction'},
@@ -135,7 +138,15 @@
       const mode=String(v.paymentMode??'UPI');
       const lines:JournalLine[]=[];
       if(isReceivable(mode)) lines.push(makeLine('1100',total,0,'Customer invoice'));
-      else lines.push(bankLine(mode,total,'debit','POS collection'));
+      else if(mode.trim().toLowerCase()==='split'){
+        const paid=directPaidParts(v);
+        if(paid.issue){warnings.push(String(v.invoiceNo??row.id)+': '+paid.issue+'; payment ledger requires source correction.');lines.push(makeLine('1040',total,0,'Unclassified split collection pending source review'));}
+        else {
+          const accountsPaid=new Map<string,number>();
+          for(const part of paid.parts){const account=modeAccount(part.method);accountsPaid.set(account,(accountsPaid.get(account)??0)+part.paise);}
+          for(const [account,paise] of accountsPaid)lines.push(makeLine(account,paise/100,0,'POS split collection'));
+        }
+      } else lines.push(bankLine(mode,total,'debit','POS collection'));
       lines.push(makeLine('4000',0,split.taxable,'Taxable sales'));
       if(split.tax>0) lines.push(makeLine('2100',0,split.tax,'Output GST'));
       const date=dateValue(v.saleDate,v.createdAt?dateValue(v.createdAt):today());
@@ -332,6 +343,11 @@
       else if(normalized==='cash') totals.cash=round(totals.cash+Math.max(0,paid));
       else if(normalized==='credit') totals.credit=round(totals.credit+Math.max(0,balance));
       else if(normalized==='cod') totals.cod=round(totals.cod+Math.max(0,balance));
+      else if(normalized==='split'){
+       const portions=directPaidParts(v);
+       if(portions.issue)issues.push({id:`payment-split-${row.id}`,severity:'error',reference,customer,mode,detail:portions.issue,amount:total});
+       else for(const part of portions.parts){const key=part.method==='Cash'?'cash':part.method==='UPI'?'upi':part.method==='Card'?'card':'transfer';totals[key]=round(totals[key]+part.paise/100);}
+      }
       else totals.transfer=round(totals.transfer+Math.max(0,paid));
       totals.paidSales=round(totals.paidSales+Math.max(0,paid));
       if(paid < -0.009 || balance < -0.009) issues.push({id:`payment-negative-${row.id}`,severity:'error',reference,customer,mode:mode||'—',detail:'Recorded paid amount or balance due is negative.',amount:Math.min(paid,balance)});
@@ -563,6 +579,10 @@
     if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!authorized||shift.status!=='pending_review')return;
     const reviewerUid=auth.currentUser.uid;const calc=calculateShiftCash(shift);if(calc.variance===null){error='This shift has no valid closing count or timestamp window.';return;}if(calc.unmatched>0){error=`Cannot finalize this shift: ${calc.unmatched} cash movement(s) on the shift date have no usable timestamp. Correct or investigate those source records first.`;return;}
+    const savedCounter=shift.closingReconciliation;
+    if(savedCounter&&(savedCounter.otherCashMovements||savedCounter.unresolvedPayments||Math.abs(calc.expectedCash-savedCounter.expectedCashPaise/100)>=0.01||savedCounter.variances.upiPaise!==0||savedCounter.variances.cardPaise!==0)){
+      if(!window.confirm('Counter checks contain differences or other cash sources. Verify the recorded UPI/card totals and the separate all-source Books cash ledger before marking reviewed. No journal, invoice or cash record will be changed.'))return;
+    }
     saving=true;error='';notice='';
     try{
       const shiftRef=doc(db,'cashierShifts',shift.id);const controlRef=doc(db,'cashierShifts','active-control');
@@ -612,7 +632,7 @@
     if(!functions||!auth?.currentUser||!authorized){error='An active account with Accounts, Owner or Super Admin access is required.';return;}
     if(!journalDescription.trim()){error='Enter a journal narration.';return;}
     const lines=draftLines.map(l=>({accountCode:l.accountCode,debit:Number(l.debit||0),credit:Number(l.credit||0),memo:l.memo.trim()}));
-    if(lines.some(l=>!accountByCode.has(l.accountCode)||[l.debit,l.credit].some(n=>!Number.isFinite(n)||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)||l.debit>0&&l.credit>0)){error='Select a valid account and nonnegative whole-paise debit or credit on each line.';return;}
+    if(lines.some(l=>(!accountByCode.has(l.accountCode)||l.accountCode==='1040')||[l.debit,l.credit].some(n=>!Number.isFinite(n)||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)||l.debit>0&&l.credit>0)){error='Select a valid account and nonnegative whole-paise debit or credit on each line.';return;}
     const clean=lines.filter(l=>l.debit>0||l.credit>0),dr=clean.reduce((n,l)=>n+Math.round(l.debit*100),0),cr=clean.reduce((n,l)=>n+Math.round(l.credit*100),0);
     if(clean.length<2||dr<=0||dr!==cr){error='Journal must contain at least two non-zero lines with equal positive debits and credits.';return;}
     const attempt:PendingJournal={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),entryDate:journalDate,reference:journalReference.trim(),description:journalDescription.trim(),lines:clean}};
@@ -768,6 +788,10 @@
             <div class="shift-review-result">{#if shift.status==='reviewed'}<b class:variance-positive={num(shift.variance)>0.009} class:variance-negative={num(shift.variance)<-0.009}>{money(num(shift.variance))}</b><small>Reviewed variance</small>{:else}<b>{calc.variance===null?'—':money(calc.variance)}</b><small>Calculated variance</small>{/if}</div>
             {#if shift.status==='pending_review'}<button class="secondary" onclick={()=>reviewCashierShift(shift)} disabled={saving||calc.unmatched>0}>Review & save</button>{:else}<span class="shift-reviewed-tag">Reviewed</span>{/if}
           </div>
+          {#if shift.closingReconciliation}
+            {@const checked=shift.closingReconciliation}
+            <div class="saved-counter-checks"><b>Cashier-submitted Store counter check · {checked.date}</b><div><span>Expected cash <strong>{money(checked.expectedCashPaise/100)}</strong></span><span>Cashier counted <strong>{money(checked.observedCashPaise/100)}</strong></span><span>UPI recorded / checked <strong>{money(checked.shift.upi/100)} / {money(checked.observedUpiPaise/100)}</strong></span><span>Card recorded / checked <strong>{money(checked.shift.card/100)} / {money(checked.observedCardPaise/100)}</strong></span><span>Linked petty cash <strong>{money(checked.pettyCashPaise/100)}</strong></span></div><small>Recorded collections, not bank settlements. Cashier submitted checks are immutable, separate from the all-source Books cash ledger reconciliation above. {checked.otherCashMovements} other cash movements and {checked.unresolvedPayments} unclear payment records flagged.</small></div>
+          {/if}
           {#if shift.status==='pending_review'&&calc.unmatched>0}<p class="hint shift-warning">Review blocked: {calc.unmatched} cash movement(s) on the shift date have no usable timestamp. They are excluded from the calculation. Correct or investigate the source records before finalizing.</p>{/if}
       {:else}<p class="empty">No closed cashier shifts have been recorded yet.</p>{/each}
     </section>
@@ -846,7 +870,7 @@
     {#if pendingJournal}<p>Journal awaiting confirmation. Retry the exact saved request, including after reloading this tab.</p><button class="primary" onclick={submitPendingJournal} disabled={saving}>{saving?'Posting…':'Retry same journal'}</button>{:else}
     {#if error}<div class="message error">{error}</div>{/if}
     <div class="journal-meta"><label>Date<input type="date" bind:value={journalDate}/></label><label>Reference<input bind:value={journalReference} placeholder="Optional ref / voucher no."/></label><label class="wide">Narration *<input bind:value={journalDescription} placeholder="Reason for this journal entry"/></label></div>
-    <div class="manual-lines"><div class="manual-head"><span>Account</span><span>Debit (₹)</span><span>Credit (₹)</span><span>Memo</span><span></span></div>{#each draftLines as line,i}<div class="manual-row"><select bind:value={line.accountCode}>{#each accounts as a}<option value={a.code}>{a.code} · {a.name}</option>{/each}</select><input type="number" min="0" step="0.01" bind:value={line.debit} placeholder="0.00"/><input type="number" min="0" step="0.01" bind:value={line.credit} placeholder="0.00"/><input bind:value={line.memo} placeholder="Optional"/><button class="remove" onclick={()=>removeJournalLine(i)} disabled={draftLines.length<=2}>×</button></div>{/each}</div>
+    <div class="manual-lines"><div class="manual-head"><span>Account</span><span>Debit (₹)</span><span>Credit (₹)</span><span>Memo</span><span></span></div>{#each draftLines as line,i}<div class="manual-row"><select bind:value={line.accountCode}>{#each accounts.filter(a=>a.code!=='1040') as a}<option value={a.code}>{a.code} · {a.name}</option>{/each}</select><input type="number" min="0" step="0.01" bind:value={line.debit} placeholder="0.00"/><input type="number" min="0" step="0.01" bind:value={line.credit} placeholder="0.00"/><input bind:value={line.memo} placeholder="Optional"/><button class="remove" onclick={()=>removeJournalLine(i)} disabled={draftLines.length<=2}>×</button></div>{/each}</div>
     <button class="text-button" onclick={addJournalLine}>＋ Add line</button>
     <div class="manual-totals"><span>Debits <b>{money(manualDebit)}</b></span><span>Credits <b>{money(manualCredit)}</b></span><strong class:balanced={Math.abs(manualDebit-manualCredit)<0.01} class:unbalanced={Math.abs(manualDebit-manualCredit)>=0.01}>{Math.abs(manualDebit-manualCredit)<0.01?'Balanced':'Difference '+money(Math.abs(manualDebit-manualCredit))}</strong></div>
     <div class="modal-actions"><button class="secondary" onclick={()=>showJournalForm=false}>Cancel</button><button class="primary" onclick={saveJournal} disabled={saving||Math.abs(manualDebit-manualCredit)>=0.01||manualDebit<=0}>{saving?'Posting…':'Post journal'}</button></div>
