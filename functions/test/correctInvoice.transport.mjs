@@ -216,57 +216,76 @@ try {
     const movement={productId:'tea',batchId:'tea',type:'sales_out',sourceType:'pos_sale',sourceId:dateId,
       referenceNo:dateNumber,movementDate:day,quantity:2,createdAt:issued};
     await put('inventoryMovements/date_original',movement);
-    const review=await ok(dateBase,admin);
+    const review=await ok(dateBase,owner);
     assert.equal(review.saleDate,day);assert.equal(review.issueDate,day);
     deny(await call(dateBase,t),'PERMISSION_DENIED');
+    deny(await call(dateBase,admin),'PERMISSION_DENIED');
     deny(await call(dateBase,c),'PERMISSION_DENIED');
     deny(await call(dateBase),'UNAUTHENTICATED');
     for(const guard of [{taxLocked:true},{gstFiledAt:issued},{eWayBillNo:'locked'},{sourceOrderId:'linked'},{paymentMode:'Cash'},
       {paymentBreakdown:[]},{cashierShiftId:'closed_fixture'},{lastEditHistoryId:'prior_edit'}]){
       if(guard.cashierShiftId)await put('cashierShifts/closed_fixture',{status:'reviewed'});
-      await put(dateRef,{...dateSale,...guard});deny(await call(dateBase,admin),'FAILED_PRECONDITION');
+      await put(dateRef,{...dateSale,...guard});deny(await call(dateBase,owner),'FAILED_PRECONDITION');
     }
     await put(dateRef,dateSale);
     for(const [path,data] of [['whatsappInvoiceOutbox/'+dateId,{saleId:dateId}],['journalEntries/date_link',{saleId:dateId}],
       ['customerReceipts/date_link',{saleId:dateId}],['salesReturns/date_link',{saleId:dateId}],
       ['journalEntries/date_reference',{reference:dateNumber}],['journalEntries/date_source',{sourceId:dateId}],
       ['customerReceipts/legacy_invoice',{invoiceNo:dateNumber}],['sales/date_duplicate',dateSale]]){
-      await put(path,data);deny(await call(dateBase,admin),'FAILED_PRECONDITION');await db.doc(path).delete();
+      await put(path,data);deny(await call(dateBase,owner),'FAILED_PRECONDITION');await db.doc(path).delete();
     }
-    await put('invoiceCorrectionRelease/current',{enabled:false});deny(await call(dateBase,admin),'FAILED_PRECONDITION');
-    await put('invoiceCorrectionRelease/current',{enabled:true,adjustedReturnsReady:true,booksReady:true});
+    const disabledRelease={enabled:false,adjustedReturnsReady:false,booksReady:false};
+    await put('invoiceCorrectionRelease/current',disabledRelease);
+    assert.equal((await ok(dateBase,owner)).saleDate,day);
+    deny(await call(base,t),'FAILED_PRECONDITION');
     const datePeriod=db.doc('invoiceCorrectionPeriods/'+now);await datePeriod.update({taxOpen:false});
-    deny(await call(dateBase,admin),'FAILED_PRECONDITION');await datePeriod.update({taxOpen:true});
-    const v=(await ok(dateBase,admin)).version;
+    deny(await call(dateBase,owner),'FAILED_PRECONDITION');await datePeriod.update({taxOpen:true});
+    const reviewAfter=(await ok(dateBase,owner)),v=reviewAfter.version;
+    const gateBefore=await get('invoiceCorrectionPeriods/'+now);
+    await datePeriod.update({auditId:'0'.repeat(64)});
+    deny(await call(dateBase,owner),'FAILED_PRECONDITION');
+    await datePeriod.update({auditId:gateBefore.auditId});
     const priorDay=new Date(Date.parse(day)-86400000).toISOString().slice(0,10);
-    const requested={...dateBase,action:'dateSave',version:v,saleDate:priorDay,reason:'Synthetic actual date correction',actualSaleConfirmed:true};
-    deny(await call({...requested,actualSaleConfirmed:false},admin),'INVALID_ARGUMENT');
-    deny(await call({...requested,paidAmount:1},admin),'INVALID_ARGUMENT');
-    deny(await call({...requested,saleDate:day},admin),'FAILED_PRECONDITION');
-    deny(await call({...requested,saleDate:'2020-01-01'},admin),'FAILED_PRECONDITION');
-    deny(await call({...requested,version:'0'.repeat(64)},admin),'FAILED_PRECONDITION');
+    const requested={...dateBase,action:'dateSave',version:v,originalSaleDate:day,saleDate:priorDay,periodAuditId:reviewAfter.periodAuditId,reason:'Synthetic actual date correction',actualSaleConfirmed:true,ownerAuthorized:true};
+    deny(await call({...requested,actualSaleConfirmed:false},owner),'INVALID_ARGUMENT');
+    deny(await call({...requested,ownerAuthorized:false},owner),'INVALID_ARGUMENT');
+    deny(await call(requested,admin),'PERMISSION_DENIED');
+    deny(await call({...requested,originalSaleDate:priorDay},owner),'FAILED_PRECONDITION');
+    deny(await call({...requested,periodAuditId:'0'.repeat(64)},owner),'FAILED_PRECONDITION');
+    deny(await call({...requested,paidAmount:1},owner),'INVALID_ARGUMENT');
+    deny(await call({...requested,saleDate:day},owner),'FAILED_PRECONDITION');
+    deny(await call({...requested,saleDate:'2020-01-01'},owner),'FAILED_PRECONDITION');
+    deny(await call({...requested,version:'0'.repeat(64)},owner),'FAILED_PRECONDITION');
     const beforeStock=await get('inventoryBatches/tea'),beforeMirror=await get('posStockBatches/tea');
     if(priorDay.slice(0,7)===now){
-      const first=await ok(requested,admin);
-      assert.deepEqual(await ok(requested,admin),first);
+      const first=await ok(requested,owner);
+      assert.deepEqual(await ok(requested,owner),first);
       const after=await get(dateRef);
       for(const field of ['invoiceIssueDate','invoiceIssuedAt','createdAt','paidAmount','balanceDue','total','paymentMode','items','gstSnapshot','invoiceSequenceNumber'])
         assert.deepEqual(after[field],dateSale[field]);
       assert.equal(after.saleDate,priorDay);assert.equal(after.saleDateBackdated,true);
       const audit=await get('salesEditHistory/'+first.receiptId);
       assert.equal(audit.before.saleDate,day);assert.equal(audit.after.saleDate,priorDay);
-      assert.equal(audit.correctionType,'actual_sale_date_only');assert.equal(audit.actualSaleConfirmed,true);
+      assert.equal(audit.correctionType,'actual_sale_date_only');
+      assert.equal(audit.ownerApprovalId,first.receiptId);
+      const one=await get('invoiceDateCorrectionApprovals/'+first.receiptId);
+      assert.equal(one.ownerUid,'period_owner');assert.equal(one.consumed,true);
+      assert.equal(one.originalSaleDate,day);assert.equal(one.correctedSaleDate,priorDay);
+      assert.equal(one.periodAuditId,reviewAfter.periodAuditId);
+      assert.deepEqual(await get('invoiceCorrectionRelease/current'),disabledRelease);
+      deny(await call(base,t),'FAILED_PRECONDITION');assert.equal(audit.actualSaleConfirmed,true);
       assert.deepEqual(audit.retainedOriginalStockMovementIds,['date_original']);assert.deepEqual(audit.stockMovementIds,[]);
       assert.deepEqual(await get('inventoryMovements/date_original'),movement);
       assert.deepEqual(await get('inventoryBatches/tea'),beforeStock);assert.deepEqual(await get('posStockBatches/tea'),beforeMirror);
       assert.equal((await db.collection('customerReceipts').where('saleId','==',dateId).get()).size,0);
       assert.equal((await db.collection('inventoryMovements').where('sourceId','==',dateId).get()).size,1);
-      deny(await call({...requested,reason:'Different request after committed'},admin),'FAILED_PRECONDITION');
-      deny(await call(dateBase,admin),'FAILED_PRECONDITION');
-      await db.doc('salesEditHistory/'+first.receiptId).delete();await db.doc('invoiceCorrectionReceipts/'+first.receiptId).delete();
-    }else deny(await call(requested,admin),'FAILED_PRECONDITION');
+      deny(await call({...requested,reason:'Different request after committed'},owner),'FAILED_PRECONDITION');
+      deny(await call(dateBase,owner),'FAILED_PRECONDITION');
+      await db.doc('invoiceDateCorrectionApprovals/'+first.receiptId).delete();await db.doc('salesEditHistory/'+first.receiptId).delete();await db.doc('invoiceCorrectionReceipts/'+first.receiptId).delete();
+    }else deny(await call(requested,owner),'FAILED_PRECONDITION');
     await db.doc(dateRef).delete();await db.doc('inventoryMovements/date_original').delete();
-    console.log('Date-only transport: owner/admin auth, open month, exact version, retained issue/payment and movement evidence, audit, retry and locks passed.');
+    await put('invoiceCorrectionRelease/current',{enabled:true,adjustedReturnsReady:true,booksReady:true});
+    console.log('Owner-only scoped date transport: global gate closed; audit and exact approval, retained issue/payment/movement, retry and locks passed.');
   }
   const line = { productId: 'tea', quantity: 1, saleUnit: 'pack', paise: 4200, free: false };
   const edit = {
