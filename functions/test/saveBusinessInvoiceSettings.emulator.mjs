@@ -51,3 +51,17 @@ test('legacy missing timestamp may be reviewed once; concurrent GST identity cor
  if(after.legalName===gst.legalName)assert.equal(after.invoiceFooter,config.invoiceFooter);
  else assert.equal(after.invoiceFooter,settings.config.invoiceFooter);
 });
+
+test('retired exhibition editor cannot change legacy data; unrelated settings omit and preserve even invalid legacy fields',async()=>{
+ const legacy={enabled:true,name:'Legacy synthetic',venue:'',city:'',state:'',pincode:'',startDate:'malformed',endDate:'' ,unknown:'historical'};
+ await ref.set({...config,activeExhibition:legacy});
+ const {activeExhibition,...nonLegacy}=config;
+ const request={requestId:randomUUID(),expected:await expected(),config:{...nonLegacy,invoiceFooter:'Independent footer'}};
+ const result=await run(request);assert.equal(result.saved,true);
+ assert.deepEqual((await ref.get()).get('activeExhibition'),legacy);
+ assert.equal((await ref.get()).get('invoiceFooter'),'Independent footer');
+ const attempted={requestId:randomUUID(),expected:await expected(),config:{...config,activeExhibition:{enabled:true,name:'New event',venue:'New venue',city:'City',state:'Karnataka',pincode:'575001',startDate:'2026-12-26',endDate:'2026-12-27'}}};
+ await assert.rejects(run(attempted),{code:'failed-precondition'});
+ assert.deepEqual((await ref.get()).get('activeExhibition'),legacy);
+ await run(request);assert.deepEqual((await ref.get()).get('activeExhibition'),legacy);
+});
