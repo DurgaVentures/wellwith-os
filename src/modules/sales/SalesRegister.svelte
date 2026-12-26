@@ -18,7 +18,7 @@
   type Sale = {
     id: string; invoiceNo: string; channel: string; status: string; paymentMode: string;
     customerName: string; customerMobile: string; customerId?: string; customerAddress?: string; customerState?: string; customerStateCode?: string; customerGstin?: string; items: SaleItem[];
-    subtotal: number; total: number; currency: string; saleDate: string;
+    subtotal: number; total: number; currency: string; saleDate: string; invoiceIssueDate?: string;
     createdAt?: unknown; createdBy: string;
     paymentTerminal?: { provider?: string; integrationStatus?: string; transactionReference?: string; rrn?: string; approvalCode?: string; cardLast4?: string; recordedAt?: unknown; recordedBy?: string };
   };
@@ -360,11 +360,14 @@
     }
     return null;
   };
-  const displayDate = (sale: Sale) => {
+  const indiaDay = (date: Date) => new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit' }).format(date);
+  const displayBusinessDay = (day: string) => new Date(day+'T00:00:00Z').toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric',timeZone:'UTC'});
+  const recordedAt = (sale: Sale) => timestampDate(sale.createdAt)?.toLocaleString('en-IN', { day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Kolkata' }) || sale.invoiceIssueDate || '—';
+  const wasDateDifferent = (sale: Sale) => {
     const date = timestampDate(sale.createdAt);
-    if (date) return date.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-    return sale.saleDate || '—';
+    return Boolean(sale.saleDate && (sale.invoiceIssueDate || (date ? indiaDay(date) : '')) && sale.saleDate !== (sale.invoiceIssueDate || (date ? indiaDay(date) : '')));
   };
+  const displayDate = (sale: Sale) => wasDateDifferent(sale) ? displayBusinessDay(sale.saleDate) + ' · actual sale' : timestampDate(sale.createdAt) ? recordedAt(sale) : sale.saleDate || '—';
   const filteredSales = $derived(sales.filter(sale => {
     const term = searchText.trim().toLowerCase();
     const matchesSearch = !term || [sale.invoiceNo, sale.customerName, sale.customerMobile, sale.channel, ...sale.items.map(item => `${item.productName ?? ''} ${item.sku ?? ''}`)].join(' ').toLowerCase().includes(term);
@@ -400,7 +403,7 @@
           status: String(v.status ?? 'unknown'), paymentMode: String(v.paymentMode ?? '—'),
           customerName: String(v.customerName ?? ''), customerMobile: String(v.customerMobile ?? ''), customerId: String(v.customerId ?? ''), customerAddress: String(v.customerAddress ?? ''), customerState: String(v.customerState ?? ''), customerStateCode: String(v.customerStateCode ?? ''), customerGstin: String(v.customerGstin ?? ''),
           items, subtotal: Number(v.subtotal ?? 0), total: Number(v.total ?? v.subtotal ?? 0),
-          currency: String(v.currency ?? 'INR'), saleDate: String(v.saleDate ?? ''),
+          currency: String(v.currency ?? 'INR'), saleDate: String(v.saleDate ?? ''), invoiceIssueDate: String(v.invoiceIssueDate ?? ''),
           createdAt: v.createdAt, createdBy: String(v.createdBy ?? ''),
           paymentTerminal: v.paymentTerminal && typeof v.paymentTerminal === 'object' ? {
             provider: String(v.paymentTerminal.provider ?? ''), integrationStatus: String(v.paymentTerminal.integrationStatus ?? ''),
@@ -456,7 +459,7 @@
     const uid=auth?.currentUser?.uid??'';
     loading=true;error='';authorized=false;
     canEditInvoices=false;canDeleteInvoices=false;canManageCustomerProfiles=false;invoiceRegisterRole='';
-    sales=[];selectedTransferIds=[];selectedSale=null;showDetails=false;renderLimit=pageSize;
+    sales=[];selectedTransferIds=[];selectedSale=null;showDetails=false;showDateCorrection=false;dateReview=null;pendingDateRequest=null;renderLimit=pageSize;
     registerComplete=false;registerMoreLoading=false;registerPartialError='';
     summaryEpoch++;summaryLoading=false;summaryError='';summaryByChannel=null;
     invoiceConfigReady=false;invoiceSettings={...defaultInvoiceSettings};
@@ -522,13 +525,14 @@
     const igstTotal = rows.reduce((n, r) => n + r.igst, 0);
     const total = rows.reduce((n, r) => n + r.gross, 0);
     const title = sale.channel === 'exhibition' ? 'GST TAX INVOICE' : 'SALE INVOICE';
-    const date = sale.saleDate || displayDate(sale);
+    const date = sale.invoiceIssueDate || sale.saleDate || displayDate(sale);
+    const actualSaleDate = sale.saleDate && sale.saleDate!==date ? sale.saleDate : '';
     const message = 'Hello ' + (sale.customerName || 'Customer') + ', thank you for shopping with Wellwith. Please find your bill ' + sale.invoiceNo + '.';
     const safeInvoiceFileName = 'BILL-' + String(sale.invoiceNo || 'invoice').replace(/[^a-zA-Z0-9_-]/g, '_') + '.pdf';
     const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeBillHtml(title)} - ${escapeBillHtml(sale.invoiceNo)}</title><style>
       *{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#202820;margin:0;padding:22px;background:#f4f6f3}.toolbar{max-width:900px;margin:0 auto 14px;display:flex;gap:8px;flex-wrap:wrap}.toolbar button,.toolbar a{border:0;border-radius:7px;padding:11px 14px;background:#315d45;color:#fff;font-weight:700;text-decoration:none;font-size:13px;cursor:pointer}.paper{max-width:900px;margin:auto;background:#fff;padding:28px;border:1px solid #e3e8e2}.head{display:flex;justify-content:space-between;gap:18px;border-bottom:2px solid #315d45;padding-bottom:14px}.head h1{font-size:20px;margin:0 0 7px}.head p,.meta p{font-size:11px;line-height:1.5;margin:3px 0}.title{font-size:18px;font-weight:800;white-space:nowrap}.meta{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:18px 0}.meta b{display:block;font-size:11px;margin:3px 0}.items{width:100%;border-collapse:collapse;font-size:10px}.items th{text-align:left;background:#f0f4ef;padding:9px 6px}.items td{padding:9px 6px;border-bottom:1px solid #e7ebe6}.totals{width:min(330px,100%);margin:16px 0 16px auto}.totals div{display:flex;justify-content:space-between;padding:5px 0;font-size:11px}.grand{border-top:1px solid #315d45;margin-top:6px;padding-top:10px!important;font-size:14px!important;font-weight:800}.foot{display:flex;justify-content:space-between;border-top:1px solid #e1e7e0;padding-top:12px;font-size:10px}.muted{color:#68756b}@media(max-width:600px){body{padding:8px}.paper{padding:14px;overflow:auto}.items{min-width:620px}.head{gap:8px}.title{font-size:14px}}@media print{@page{size:A4;margin:12mm}body{padding:0;background:#fff}.toolbar{display:none}.paper{border:0;padding:0;max-width:none}.head,.meta,.items,.totals,.foot{break-inside:avoid}}
-      </style></head><body><div class="toolbar"><button id="bill-back" type="button">← Back to Sales Register</button><button id="bill-print" type="button">Print A4</button><button id="bill-thermal" type="button">Print 58 mm</button><button id="bill-pdf" type="button">Download PDF</button><button id="bill-whatsapp-pdf" type="button">WhatsApp + PDF</button><span id="bill-status" role="status" aria-live="polite"></span></div><main class="paper"><header class="head"><div><h1>${escapeBillHtml(invoiceSettings.legalName)}</h1><p>${escapeBillHtml(invoiceSettings.address)}</p><p>GSTIN: ${escapeBillHtml(invoiceSettings.gstin)} ${invoiceSettings.phone ? ' · Phone: ' + escapeBillHtml(invoiceSettings.phone) : ''}</p></div><div class="title">${title}</div></header><section class="meta"><div><b>Invoice No.</b><p>${escapeBillHtml(sale.invoiceNo)}</p><b>Invoice date</b><p>${escapeBillHtml(date)}</p><b>Sales channel</b><p>${escapeBillHtml(sale.channel.toUpperCase())}</p></div><div><b>Bill to</b><p>${escapeBillHtml(sale.customerName || 'Customer')}</p><p>${escapeBillHtml(sale.customerAddress || '')}</p><p>Mobile: ${escapeBillHtml(sale.customerMobile || mobile)}</p>${sale.customerGstin ? '<p>GSTIN: ' + escapeBillHtml(sale.customerGstin) + '</p>' : ''}<b>Place of supply</b><p>${escapeBillHtml(sale.customerState || invoiceSettings.stateName)} (${escapeBillHtml(sale.customerStateCode || invoiceSettings.stateCode)})</p></div></section><table class="items"><thead><tr><th>#</th><th>Product</th><th>HSN</th><th>Qty</th><th>Rate</th><th>GST</th><th>Taxable</th><th>Total</th></tr></thead><tbody>${rows.map(r => '<tr><td>'+r.index+'</td><td>'+escapeBillHtml(r.name)+'<br><span class="muted">'+escapeBillHtml(r.sku)+'</span></td><td>'+escapeBillHtml(r.hsn || '—')+'</td><td>'+r.qty+' '+escapeBillHtml(r.unit)+'</td><td>'+fmt(r.rate)+'</td><td>'+r.gst+'%</td><td>'+fmt(r.taxable)+'</td><td>'+fmt(r.gross)+'</td></tr>').join('')}</tbody></table><section class="totals"><div><span>Taxable value</span><b>${fmt(taxableTotal)}</b></div>${sameState ? '<div><span>CGST</span><b>'+fmt(cgstTotal)+'</b></div><div><span>SGST</span><b>'+fmt(sgstTotal)+'</b></div>' : '<div><span>IGST</span><b>'+fmt(igstTotal)+'</b></div>'}<div class="grand"><span>Invoice total</span><b>${fmt(total)}</b></div></section><footer class="foot"><div><p>Payment mode: ${escapeBillHtml(sale.paymentMode)}</p><p>${escapeBillHtml(invoiceSettings.invoiceFooter || 'Thank you for your business!')}</p></div><div style="text-align:right">For ${escapeBillHtml(invoiceSettings.legalName)}<br><br>Authorised Signatory</div></footer></main></body></html>`;
-    const thermalData={title,invoiceNo:sale.invoiceNo,date,channel:sale.channel.toUpperCase(),legalName:invoiceSettings.legalName,address:invoiceSettings.address,gstin:invoiceSettings.gstin,phone:invoiceSettings.phone,customerName:sale.customerName||'Customer',customerAddress:sale.customerAddress||'',mobile:sale.customerMobile||mobile,customerGstin:sale.customerGstin,placeOfSupply:(sale.customerState||invoiceSettings.stateName)+' ('+(sale.customerStateCode||invoiceSettings.stateCode)+')',paymentMode:sale.paymentMode,footer:invoiceSettings.invoiceFooter||'Thank you for your business!',rows,taxableTotal,cgstTotal,sgstTotal,igstTotal,total,sameState};
+      </style></head><body><div class="toolbar"><button id="bill-back" type="button">← Back to Sales Register</button><button id="bill-print" type="button">Print A4</button><button id="bill-thermal" type="button">Print 58 mm</button><button id="bill-pdf" type="button">Download PDF</button><button id="bill-whatsapp-pdf" type="button">WhatsApp + PDF</button><span id="bill-status" role="status" aria-live="polite"></span></div><main class="paper"><header class="head"><div><h1>${escapeBillHtml(invoiceSettings.legalName)}</h1><p>${escapeBillHtml(invoiceSettings.address)}</p><p>GSTIN: ${escapeBillHtml(invoiceSettings.gstin)} ${invoiceSettings.phone ? ' · Phone: ' + escapeBillHtml(invoiceSettings.phone) : ''}</p></div><div class="title">${title}</div></header><section class="meta"><div><b>Invoice No.</b><p>${escapeBillHtml(sale.invoiceNo)}</p><b>Invoice date</b><p>${escapeBillHtml(date)}</p>${actualSaleDate?'<b>Actual sale date</b><p>'+escapeBillHtml(actualSaleDate)+'</p>':''}<b>Sales channel</b><p>${escapeBillHtml(sale.channel.toUpperCase())}</p></div><div><b>Bill to</b><p>${escapeBillHtml(sale.customerName || 'Customer')}</p><p>${escapeBillHtml(sale.customerAddress || '')}</p><p>Mobile: ${escapeBillHtml(sale.customerMobile || mobile)}</p>${sale.customerGstin ? '<p>GSTIN: ' + escapeBillHtml(sale.customerGstin) + '</p>' : ''}<b>Place of supply</b><p>${escapeBillHtml(sale.customerState || invoiceSettings.stateName)} (${escapeBillHtml(sale.customerStateCode || invoiceSettings.stateCode)})</p></div></section><table class="items"><thead><tr><th>#</th><th>Product</th><th>HSN</th><th>Qty</th><th>Rate</th><th>GST</th><th>Taxable</th><th>Total</th></tr></thead><tbody>${rows.map(r => '<tr><td>'+r.index+'</td><td>'+escapeBillHtml(r.name)+'<br><span class="muted">'+escapeBillHtml(r.sku)+'</span></td><td>'+escapeBillHtml(r.hsn || '—')+'</td><td>'+r.qty+' '+escapeBillHtml(r.unit)+'</td><td>'+fmt(r.rate)+'</td><td>'+r.gst+'%</td><td>'+fmt(r.taxable)+'</td><td>'+fmt(r.gross)+'</td></tr>').join('')}</tbody></table><section class="totals"><div><span>Taxable value</span><b>${fmt(taxableTotal)}</b></div>${sameState ? '<div><span>CGST</span><b>'+fmt(cgstTotal)+'</b></div><div><span>SGST</span><b>'+fmt(sgstTotal)+'</b></div>' : '<div><span>IGST</span><b>'+fmt(igstTotal)+'</b></div>'}<div class="grand"><span>Invoice total</span><b>${fmt(total)}</b></div></section><footer class="foot"><div><p>Payment mode: ${escapeBillHtml(sale.paymentMode)}</p><p>${escapeBillHtml(invoiceSettings.invoiceFooter || 'Thank you for your business!')}</p></div><div style="text-align:right">For ${escapeBillHtml(invoiceSettings.legalName)}<br><br>Authorised Signatory</div></footer></main></body></html>`;
+    const thermalData={title,invoiceNo:sale.invoiceNo,date,actualSaleDate,channel:sale.channel.toUpperCase(),legalName:invoiceSettings.legalName,address:invoiceSettings.address,gstin:invoiceSettings.gstin,phone:invoiceSettings.phone,customerName:sale.customerName||'Customer',customerAddress:sale.customerAddress||'',mobile:sale.customerMobile||mobile,customerGstin:sale.customerGstin,placeOfSupply:(sale.customerState||invoiceSettings.stateName)+' ('+(sale.customerStateCode||invoiceSettings.stateCode)+')',paymentMode:sale.paymentMode,footer:invoiceSettings.invoiceFooter||'Thank you for your business!',rows,taxableTotal,cgstTotal,sgstTotal,igstTotal,total,sameState};
     const thermalHtml=thermalReceiptHtml(thermalData);
     const preview = window.open('', '_blank');
     if (!preview) { error = 'Your browser blocked the bill preview. Allow pop-ups for WELLWITH OS and try again.'; return; }
@@ -556,8 +560,9 @@
       txt(405, H - 50, 13, title, true);
       rule(M, H - 94, W - M, H - 94);
       txt(M, H - 119, 9, 'Invoice No: ' + sale.invoiceNo, true);
-      txt(M, H - 136, 9, 'Date: ' + date);
-      txt(M, H - 153, 9, 'Channel: ' + sale.channel.toUpperCase());
+      txt(M, H - 136, 9, 'Invoice date: ' + date);
+      if(actualSaleDate) txt(M,H - 153,9,'Actual sale date: '+actualSaleDate);
+      txt(M, H - (actualSaleDate?170:153), 9, 'Channel: ' + sale.channel.toUpperCase());
       txt(310, H - 119, 9, 'Bill to: ' + (sale.customerName || 'Customer'), true);
       txt(310, H - 136, 8, sale.customerAddress || '');
       txt(310, H - 151, 8, 'Mobile: ' + (sale.customerMobile || mobile));
@@ -773,6 +778,42 @@
       customerProfileError = e instanceof Error ? e.message : 'Unable to update the customer profile.';
     } finally { savingCustomerProfile = false; }
   }
+  type DateReview={version:string;saleDate:string;issueDate:string;earliestDate:string;latestDate:string;invoiceNo:string};
+  type DateRequest={action:'dateSave';saleId:string;invoiceNo:string;version:string;saleDate:string;reason:string;actualSaleConfirmed:true};
+  let showDateCorrection=$state(false), dateCorrectionBusy=$state(false), dateCorrectionError=$state(''), dateCorrectionNotice=$state('');
+  let dateReview=$state<DateReview|null>(null), newSaleDate=$state(''), dateCorrectionReason=$state(''), actualSaleConfirmed=$state(false), pendingDateRequest=$state<DateRequest|null>(null);
+  const canCorrectSaleDate=(sale:Sale)=>['super_admin','owner'].includes(invoiceRegisterRole)&&sale.status==='completed'&&sale.channel==='store'&&['upi','card'].includes(sale.paymentMode.toLowerCase())&&!wasDateDifferent(sale);
+  async function openDateCorrection(){
+    const sale=selectedSale, uid=auth?.currentUser?.uid;
+    if(!sale||!uid||!functions||!canCorrectSaleDate(sale)||dateCorrectionBusy)return;
+    showDateCorrection=true;dateCorrectionBusy=true;dateCorrectionError='';dateReview=null;pendingDateRequest=null;
+    newSaleDate=sale.saleDate;dateCorrectionReason='';actualSaleConfirmed=false;
+    try {
+      const response=(await httpsCallable(functions,'correctInvoice')({action:'dateReview',saleId:sale.id,invoiceNo:sale.invoiceNo})).data as DateReview;
+      if(auth?.currentUser?.uid!==uid||selectedSale?.id!==sale.id||!showDateCorrection)return;
+      if(response.invoiceNo!==sale.invoiceNo||!response.version||response.saleDate!==sale.saleDate)throw Error('Invoice changed. Refresh the sales register.');
+      dateReview=response;newSaleDate=response.saleDate;
+    }catch(e){if(auth?.currentUser?.uid===uid&&selectedSale?.id===sale.id)dateCorrectionError=e instanceof Error?e.message:'Could not review actual sale date.';}
+    finally{dateCorrectionBusy=false;}
+  }
+  function closeDateCorrection(){if(dateCorrectionBusy)return;showDateCorrection=false;dateCorrectionError='';dateReview=null;pendingDateRequest=null;}
+  async function saveDateCorrection(){
+    const sale=selectedSale,uid=auth?.currentUser?.uid;
+    if(!sale||!uid||!functions||!dateReview||dateCorrectionBusy)return;
+    if(!pendingDateRequest&&(!actualSaleConfirmed||dateCorrectionReason.trim().length<12||newSaleDate===dateReview.saleDate||newSaleDate<dateReview.earliestDate||newSaleDate>dateReview.latestDate)){dateCorrectionError='Choose a different true sale date and attest the reason (12+ characters).';return;}
+    const payload=pendingDateRequest||{action:'dateSave' as const,saleId:sale.id,invoiceNo:sale.invoiceNo,version:dateReview.version,saleDate:newSaleDate,reason:dateCorrectionReason.trim(),actualSaleConfirmed:true as const};
+    pendingDateRequest=payload;dateCorrectionBusy=true;dateCorrectionError='';
+    try{
+      const result=(await httpsCallable(functions,'correctInvoice')(payload)).data as {saved:boolean;saleDate:string;invoiceNo:string};
+      if(!result.saved||result.saleDate!==payload.saleDate||result.invoiceNo!==sale.invoiceNo)throw Error('Date correction not confirmed.');
+      if(auth?.currentUser?.uid!==uid)return;
+      pendingDateRequest=null;showDateCorrection=false;dateReview=null;
+      dateCorrectionNotice='Actual sale date corrected on '+sale.invoiceNo+' to '+displayBusinessDay(payload.saleDate)+'. Issue timestamp and payment/stock evidence retained.';
+      await loadSales();
+    }catch(e){
+      if(auth?.currentUser?.uid===uid){dateCorrectionError=(e instanceof Error?e.message:'Not confirmed.')+' If connection was interrupted, retry this exact request or refresh the invoice before taking any further action.';}
+    }finally{dateCorrectionBusy=false;}
+  }
   function closeDetails() { showDetails = false; selectedSale = null; }
   function beginEditInvoice() { if (!selectedSale || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
   let cancellationAttested=$state(false);
@@ -846,6 +887,7 @@
 
 {#if error}<div class="sr-message error">{error}</div>{/if}
 {#if deleteNotice}<div class="sr-message success">{deleteNotice}</div>{/if}
+{#if dateCorrectionNotice}<div class="sr-message success" role="status">{dateCorrectionNotice}</div>{/if}
 {#if transferNotice}<div class="sr-message success">{transferNotice}</div>{/if}
 {#if transferError && !showTransferModal}<div class="sr-message error" role="alert">{transferError}</div>{/if}
 
@@ -977,7 +1019,7 @@
 
   <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) closeDetails(); }}>
     <dialog class="sr-drawer sr-invoice-detail" open aria-label="Sale details">
-      <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p></div><button class="close-button sr-icon-close" onclick={closeDetails} aria-label="Close invoice details" title="Close">{@render srIcon('close')}<span>Close</span></button></div>
+      <div class="drawer-head"><div><p class="eyebrow">SALE DETAILS</p><h2>{selectedSale.invoiceNo}</h2><p class="muted">{displayDate(selectedSale)}</p>{#if wasDateDifferent(selectedSale)}<p class="muted">Recorded / issued {recordedAt(selectedSale)}</p>{/if}</div><button class="close-button sr-icon-close" onclick={closeDetails} aria-label="Close invoice details" title="Close">{@render srIcon('close')}<span>Close</span></button></div>
       <div class="sale-detail-summary">
         <div class="sr-detail-person"><span>Customer</span><strong>{selectedSale.customerName || 'Walk-in customer'}</strong><small>{selectedSale.customerMobile || 'No mobile number'}</small></div>
         <div class="sr-detail-amount"><span>Invoice total</span><strong>{money(selectedSale.total)}</strong></div>
@@ -1014,7 +1056,12 @@
       </div>
       {#if !selectedSale.items.length}<p class="sr-empty-items">No item lines recorded.</p>{/if}
       <div class="drawer-total"><span>Total</span><strong>{money(selectedSale.total)}</strong></div>
-      {#if canDeleteInvoices && selectedSale.status === 'completed'}<details class="sr-more-actions"><summary>More actions</summary><p class="drawer-note">Cancel a genuinely void, unpaid Credit/COD invoice. The original remains in the register. Paid or tax-locked invoices require formal adjustment.</p><button class="invoice-delete-button" onclick={openPermanentDelete}>Cancel invoice</button></details>{/if}
+      {#if selectedSale.status==='completed'&&(canDeleteInvoices||canCorrectSaleDate(selectedSale))}
+        <details class="sr-more-actions"><summary>More actions</summary>
+          {#if canCorrectSaleDate(selectedSale)}<p class="drawer-note">Wrong business sale date? Correct only the actual sale date; issue date, payment and stock stay unchanged.</p><button class="invoice-edit-button" onclick={openDateCorrection}>Correct actual sale date</button>{/if}
+          {#if canDeleteInvoices}<p class="drawer-note">Cancel a genuinely void, unpaid Credit/COD invoice. The original remains in the register. Paid or tax-locked invoices require formal adjustment.</p><button class="invoice-delete-button" onclick={openPermanentDelete}>Cancel invoice</button>{/if}
+        </details>
+      {/if}
     </dialog>
   </div>
 {/if}
@@ -1028,6 +1075,23 @@
       <label class="delete-reason-label">Mobile number<input bind:value={customerProfileMobile} disabled={nameReviewBusy||savingCustomerProfile||!!pendingName||nameRecoveryBlocked} inputmode="numeric" maxlength="10" autocomplete="tel" /></label>
       {#if nameReviewBusy}<p class="muted">Reviewing current CRM name…</p>{/if}{#if customerProfileError}<div class="sr-message error">{customerProfileError}</div>{/if}{#if !nameReview&&!nameReviewBusy&&!pendingName}<button class="refresh-button" onclick={refreshNameReview}>Refresh customer name</button>{/if}
       <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeCustomerProfileEditor} disabled={savingCustomerProfile||!!pendingName}>Cancel</button><button class="invoice-edit-button" onclick={pendingName?submitName:saveCustomerProfile} disabled={savingCustomerProfile||nameReviewBusy||nameRecoveryBlocked}>{savingCustomerProfile ? 'Saving…' : pendingName?'Retry same name correction':'Save Customer Profile'}</button></div>
+    </dialog>
+  </div>
+{/if}
+
+{#if showDateCorrection && selectedSale}
+  <div class="sr-overlay sr-delete-overlay" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)closeDateCorrection();}}>
+    <dialog class="sr-drawer sr-delete-dialog" open aria-label="Correct actual sale date">
+      <div class="drawer-head"><div><p class="eyebrow">AUDITED DATE CORRECTION</p><h2>{selectedSale.invoiceNo}</h2></div><button class="close-button" onclick={closeDateCorrection} disabled={dateCorrectionBusy}>Close</button></div>
+      <p>Correct the true business sale date only. The original invoice issue date, recorded timestamp, customer, payment, GST amounts and stock movements are not changed; no new invoice or payment is created. Previously issued copies remain unchanged, and no WhatsApp message is sent.</p>
+      {#if dateReview}
+        <div class="drawer-meta"><div><span>Original sale date</span><strong>{dateReview.saleDate}</strong></div><div><span>Issue date (retained)</span><strong>{dateReview.issueDate}</strong></div><div><span>Invoice total (retained)</span><strong>{money(selectedSale.total)}</strong></div></div>
+        <label class="delete-reason-label">Correct actual sale date<input aria-label="Correct actual sale date" type="date" bind:value={newSaleDate} min={dateReview.earliestDate} max={dateReview.latestDate} disabled={dateCorrectionBusy||!!pendingDateRequest}/></label>
+        <label class="delete-reason-label">Correction reason<textarea rows="3" maxlength="500" bind:value={dateCorrectionReason} disabled={dateCorrectionBusy||!!pendingDateRequest} placeholder="Explain when the sale actually took place and why the original date was wrong."></textarea></label>
+        <label><input type="checkbox" bind:checked={actualSaleConfirmed} disabled={dateCorrectionBusy||!!pendingDateRequest}/> I confirm this is the actual date of the sale, not a change to the invoice's issue or payment date.</label>
+        <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeDateCorrection} disabled={dateCorrectionBusy}>Cancel</button><button class="invoice-edit-button" onclick={saveDateCorrection} disabled={dateCorrectionBusy||(!pendingDateRequest&&(!actualSaleConfirmed||newSaleDate===dateReview.saleDate||dateCorrectionReason.trim().length<12))}>{dateCorrectionBusy?'Checking and saving…':pendingDateRequest?'Retry same correction':'Confirm date correction'}</button></div>
+      {:else if dateCorrectionBusy}<p role="status">Checking eligibility and accounting period…</p>{/if}
+      {#if dateCorrectionError}<div class="sr-message error" role="alert">{dateCorrectionError}</div>{/if}
     </dialog>
   </div>
 {/if}

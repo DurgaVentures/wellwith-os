@@ -202,6 +202,70 @@ try {
   const fiscal = String(year).slice(-2) + String(year + 1).slice(-2);
   await put('correctedReturnSeries/' + fiscal, { fiscal, approved: true, last: 0 });
   console.log('Owner period audit, open, close, replay and role assertions passed.');
+  // Narrow date-only flow: paid electronic Store invoice, immutable issue/tender/stock retained.
+  // On the first day of a month there is deliberately no earlier same-month date to choose.
+  if (!process.env.RETURN_TEST) {
+    const day = new Date(Date.now()+19800000).toISOString().slice(0,10);
+    const dateId='date_fixture', dateNumber='INV-DATE-FIXTURE', dateRef='sales/'+dateId;
+    const dateBase={action:'dateReview',saleId:dateId,invoiceNo:dateNumber};
+    const issued=Timestamp.now();
+    const dateSale={...sale,invoiceNo:dateNumber,saleDate:day,invoiceIssueDate:day,invoiceIssuedAt:issued,
+      createdAt:issued,channel:'store',transactionChannel:'store',paymentMode:'UPI',paymentStatus:'paid',
+      paidAmount:100,balanceDue:0,netBalanceDue:0,dueDate:''};
+    await put(dateRef,dateSale);
+    const movement={productId:'tea',batchId:'tea',type:'sales_out',sourceType:'pos_sale',sourceId:dateId,
+      referenceNo:dateNumber,movementDate:day,quantity:2,createdAt:issued};
+    await put('inventoryMovements/date_original',movement);
+    const review=await ok(dateBase,admin);
+    assert.equal(review.saleDate,day);assert.equal(review.issueDate,day);
+    deny(await call(dateBase,t),'PERMISSION_DENIED');
+    deny(await call(dateBase,c),'PERMISSION_DENIED');
+    deny(await call(dateBase),'UNAUTHENTICATED');
+    for(const guard of [{taxLocked:true},{gstFiledAt:issued},{eWayBillNo:'locked'},{sourceOrderId:'linked'},{paymentMode:'Cash'},
+      {paymentBreakdown:[]},{cashierShiftId:'closed_fixture'},{lastEditHistoryId:'prior_edit'}]){
+      if(guard.cashierShiftId)await put('cashierShifts/closed_fixture',{status:'reviewed'});
+      await put(dateRef,{...dateSale,...guard});deny(await call(dateBase,admin),'FAILED_PRECONDITION');
+    }
+    await put(dateRef,dateSale);
+    for(const [path,data] of [['whatsappInvoiceOutbox/'+dateId,{saleId:dateId}],['journalEntries/date_link',{saleId:dateId}],
+      ['customerReceipts/date_link',{saleId:dateId}],['salesReturns/date_link',{saleId:dateId}],['sales/date_duplicate',dateSale]]){
+      await put(path,data);deny(await call(dateBase,admin),'FAILED_PRECONDITION');await db.doc(path).delete();
+    }
+    await put('invoiceCorrectionRelease/current',{enabled:false});deny(await call(dateBase,admin),'FAILED_PRECONDITION');
+    await put('invoiceCorrectionRelease/current',{enabled:true,adjustedReturnsReady:true,booksReady:true});
+    const datePeriod=db.doc('invoiceCorrectionPeriods/'+now);await datePeriod.update({taxOpen:false});
+    deny(await call(dateBase,admin),'FAILED_PRECONDITION');await datePeriod.update({taxOpen:true});
+    const v=(await ok(dateBase,admin)).version;
+    const priorDay=new Date(Date.parse(day)-86400000).toISOString().slice(0,10);
+    const requested={...dateBase,action:'dateSave',version:v,saleDate:priorDay,reason:'Synthetic actual date correction',actualSaleConfirmed:true};
+    deny(await call({...requested,actualSaleConfirmed:false},admin),'INVALID_ARGUMENT');
+    deny(await call({...requested,paidAmount:1},admin),'INVALID_ARGUMENT');
+    deny(await call({...requested,saleDate:day},admin),'FAILED_PRECONDITION');
+    deny(await call({...requested,saleDate:'2020-01-01'},admin),'FAILED_PRECONDITION');
+    deny(await call({...requested,version:'0'.repeat(64)},admin),'FAILED_PRECONDITION');
+    const beforeStock=await get('inventoryBatches/tea'),beforeMirror=await get('posStockBatches/tea');
+    if(priorDay.slice(0,7)===now){
+      const first=await ok(requested,admin);
+      assert.deepEqual(await ok(requested,admin),first);
+      const after=await get(dateRef);
+      for(const field of ['invoiceIssueDate','invoiceIssuedAt','createdAt','paidAmount','balanceDue','total','paymentMode','items','gstSnapshot','invoiceSequenceNumber'])
+        assert.deepEqual(after[field],dateSale[field]);
+      assert.equal(after.saleDate,priorDay);assert.equal(after.saleDateBackdated,true);
+      const audit=await get('salesEditHistory/'+first.receiptId);
+      assert.equal(audit.before.saleDate,day);assert.equal(audit.after.saleDate,priorDay);
+      assert.equal(audit.correctionType,'actual_sale_date_only');assert.equal(audit.actualSaleConfirmed,true);
+      assert.deepEqual(audit.retainedOriginalStockMovementIds,['date_original']);assert.deepEqual(audit.stockMovementIds,[]);
+      assert.deepEqual(await get('inventoryMovements/date_original'),movement);
+      assert.deepEqual(await get('inventoryBatches/tea'),beforeStock);assert.deepEqual(await get('posStockBatches/tea'),beforeMirror);
+      assert.equal((await db.collection('customerReceipts').where('saleId','==',dateId).get()).size,0);
+      assert.equal((await db.collection('inventoryMovements').where('sourceId','==',dateId).get()).size,1);
+      deny(await call({...requested,reason:'Different request after committed'},admin),'FAILED_PRECONDITION');
+      deny(await call(dateBase,admin),'FAILED_PRECONDITION');
+      await db.doc('salesEditHistory/'+first.receiptId).delete();await db.doc('invoiceCorrectionReceipts/'+first.receiptId).delete();
+    }else deny(await call(requested,admin),'FAILED_PRECONDITION');
+    await db.doc(dateRef).delete();await db.doc('inventoryMovements/date_original').delete();
+    console.log('Date-only transport: owner/admin auth, open month, exact version, retained issue/payment and movement evidence, audit, retry and locks passed.');
+  }
   const line = { productId: 'tea', quantity: 1, saleUnit: 'pack', paise: 4200, free: false };
   const edit = {
     ...base,
