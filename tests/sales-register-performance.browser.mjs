@@ -73,7 +73,7 @@ try{
    try {
      const p=await browser.newPage({viewport:{width:390,height:844}});p.setDefaultTimeout(25000);
      await p.route('**/*',r=>['localhost','127.0.0.1'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
-     await p.goto('http://127.0.0.1:5175/?super_admin');
+     await p.goto('http://localhost:5175/?super_admin');
      await p.getByRole('button',{name:/^DATE\/FIXTURE /}).click();
      await p.getByText('More actions',{exact:true}).click();
      await p.getByRole('button',{name:'Correct actual sale date',exact:true}).click();
