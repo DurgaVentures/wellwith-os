@@ -1,7 +1,7 @@
 <script lang="ts">
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
- type Row={sourceId:string;invoiceNo:string;date:string;mobile:string;name:string;productCode:string;productName:string;quantity:number;paidQuantity:number;paidAmountPaise:number;segment:'retail'|'b2b';sourceChannel:'store'|'online'|'b2b'|'exhibition';fullyPaid:boolean;kind:'purchase'|'free'|'credit_note'};
+ type Row={sourceId:string;invoiceNo:string;date:string;mobile:string;name:string;productCode:string;productName:string;quantity:number;paidQuantity:number;paidAmountPaise:number;segment:'retail'|'b2b';sourceChannel:'store'|'online'|'b2b'|'exhibition';sourceUnit:string;fullyPaid:boolean;kind:'purchase'|'free'|'credit_note'};
  type Preview={ready:boolean;digest:string|null;issues:{sourceId:string;reason:string}[];rows:number;newCustomers:number;alreadyImported:number;matches:{sourceId:string;productName:string;unitPricePaise:number|null;fullyPaid:boolean;sourceChannel:string}[]};
  let {refresh}:{refresh:()=>Promise<void>}=$props();
  let chunks=$state<Row[][]>([]),previews=$state<Preview[]>([]),busy=$state(false),message=$state(''),error=$state(''),committed=$state(0),fileName=$state('');

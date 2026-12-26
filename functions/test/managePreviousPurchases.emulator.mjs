@@ -12,7 +12,7 @@ for(const [uid,role,status] of [['owner','owner','active'],['manager','manager',
 await db.doc('products/p').set({name:'Synthetic bottle',sku:'SYN-001',barcode:'999999',status:'active'});
 await db.doc('customers/legacy').set({name:'Existing synthetic name',mobile:'+91 90000 00001',mobileNormalized:'9000000001',status:'active',type:'retail',totalOrders:2,lastPurchaseChannel:'store'});
 await db.doc('sales/new').set({customerId:'legacy',total:10,status:'completed',saleDate:'2026-12-26'});
-const row=(extra={})=>({sourceId:'fixture-1',invoiceNo:'SYN-OLD-1',date:'2026-12-01',mobile:'9000000001',name:'Different historical name',productCode:'SYN-001',productName:'Synthetic bottle',quantity:2,paidQuantity:1,paidAmountPaise:75000,segment:'retail',sourceChannel:'store',fullyPaid:true,kind:'purchase',...extra});
+const row=(extra={})=>({sourceId:'fixture-1',invoiceNo:'SYN-OLD-1',date:'2026-12-01',mobile:'9000000001',name:'Different historical name',productCode:'SYN-001',productName:'Synthetic bottle',quantity:2,paidQuantity:1,paidAmountPaise:75000,segment:'retail',sourceChannel:'store',sourceUnit:'Btl',fullyPaid:true,kind:'purchase',...extra});
 const preview=rows=>run({action:'preview',rows});
 test('owner only, valid cutoff, no mutations during preview',async()=>{
  const rows=[row(),row({sourceId:'fixture-2',kind:'free',paidQuantity:0,paidAmountPaise:0}),row({sourceId:'fixture-3',kind:'credit_note',paidQuantity:0,paidAmountPaise:-10000}),row({sourceId:'fixture-4',fullyPaid:false,sourceChannel:'online'})];
@@ -30,7 +30,7 @@ test('owner only, valid cutoff, no mutations during preview',async()=>{
  assert.equal((await db.doc('customers/legacy').get()).get('totalOrders'),2);
  assert.equal((await db.collection('sales').get()).size,1);
  for(const c of ['inventoryBatches','inventoryMovements','invoiceSequences','customerReceipts','journalEntries'])assert.equal((await db.collection(c).get()).size,0);
- const h=await run({action:'history',customerId:'legacy'},'manager');assert.equal(h.rows.length,4);assert.ok(h.rows.some(r=>r.fullyPaid===false&&r.sourceChannel==='online'));
+ const h=await run({action:'history',customerId:'legacy'},'manager');assert.equal(h.rows.length,4);assert.ok(h.rows.some(r=>r.fullyPaid===false&&r.sourceChannel==='online'&&r.sourceUnit==='Btl'));
  await assert.rejects(run({action:'history',customerId:'legacy'},'cashier'),{code:'permission-denied'});
 });
 test('unique new canonical customer, ambiguity and source conflict',async()=>{
