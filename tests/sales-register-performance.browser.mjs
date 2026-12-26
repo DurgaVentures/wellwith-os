@@ -8,7 +8,7 @@ import {indiaSaleWindow,formatRegisterMoney} from '../src/modules/sales/salesReg
 const requireFunctions=createRequire(new URL('../functions/package.json',import.meta.url));
 const {initializeApp}=requireFunctions('firebase-admin/app');
 const {getAuth}=requireFunctions('firebase-admin/auth');
-const {getFirestore}=requireFunctions('firebase-admin/firestore');
+const {getFirestore,Timestamp}=requireFunctions('firebase-admin/firestore');
 assert.equal(process.env.GCLOUD_PROJECT,'demo-sales-kpi');
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');
 assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');
@@ -61,4 +61,36 @@ try{
   await p.close();
  }
  assert.equal((await db.collection('sales').get()).size,508);
+ if(w.monthStart!==w.today){
+   const issue=Timestamp.now(),priorDay=new Date(Date.parse(w.today)-86400000).toISOString().slice(0,10);
+   await db.doc('sales/date-correction-fixture').set({...base,invoiceNo:'DATE/FIXTURE',saleDate:w.today,invoiceIssueDate:w.today,createdAt:issue,invoiceIssuedAt:issue,transactionChannel:'store',paymentMode:'UPI'});
+   await db.doc('inventoryMovements/date-fixture').set({productId:'fixture',batchId:'fixture',type:'sales_out',sourceType:'pos_sale',sourceId:'date-correction-fixture',referenceNo:'DATE/FIXTURE',movementDate:w.today,quantity:1,createdAt:issue});
+   await db.doc('invoiceCorrectionRelease/current').set({enabled:true});
+   await db.doc('invoiceCorrectionPeriods/'+w.today.slice(0,7)).set({period:w.today.slice(0,7),status:'open',taxOpen:true,accountingOpen:true});
+   const {correctInvoice}=await import('../functions/lib/sales/correctInvoice.js');
+   const express=requireFunctions('express');
+   const transport=express().use(express.json()).all('/demo-sales-kpi/asia-south1/correctInvoice',correctInvoice).listen(5001,'127.0.0.1');
+   try {
+     const p=await browser.newPage({viewport:{width:390,height:844}});p.setDefaultTimeout(25000);
+     await p.route('**/*',r=>['localhost','127.0.0.1'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+     await p.goto('http://localhost:5175/?super_admin');
+     await p.getByRole('button',{name:/^DATE\/FIXTURE /}).click();
+     await p.getByText('More actions',{exact:true}).click();
+     await p.getByRole('button',{name:'Correct actual sale date',exact:true}).click();
+     const modal=p.getByRole('dialog',{name:'Correct actual sale date'});
+     await modal.getByLabel('Correct actual sale date').fill(priorDay);
+     await modal.getByLabel('Correction reason').fill('Synthetic business date correction');
+     await modal.getByRole('checkbox').check();
+     await modal.getByRole('button',{name:'Confirm date correction'}).click();
+     await p.getByText(/Actual sale date corrected on DATE\/FIXTURE/).waitFor();
+     assert.equal((await db.doc('sales/date-correction-fixture').get()).data().saleDate,priorDay);
+     await p.getByRole('button',{name:/^DATE\/FIXTURE /}).click();
+     const detail=p.getByRole('dialog',{name:'Sale details'});
+     assert.match(await detail.innerText(),/actual sale/);assert.match(await detail.innerText(),/Recorded \/ issued/);
+     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+     await p.close();
+     console.log('390px owner real Sales Register date correction, payment/issue retained and actual day displayed.');
+   }finally{await new Promise(resolve=>transport.close(resolve));}
+ }
+
 }finally{await browser.close();await vite.close();}

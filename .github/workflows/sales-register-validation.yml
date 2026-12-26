@@ -28,6 +28,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm --prefix functions install --no-audit --no-fund
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: npm --prefix functions run build
       - run: node --test tests/sales-register-metrics.test.mjs
       - name: Verify browser register against isolated Firebase emulators
         run: |

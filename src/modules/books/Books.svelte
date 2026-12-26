@@ -261,7 +261,12 @@
       const lines=isReturn
         ? [makeLine('1200',value,0,'Resalable customer return to inventory'),makeLine('5000',0,value,'Reverse cost of goods sold')]
         : [makeLine('5000',value,0,'Cost of goods sold – batch cost'),makeLine('1200',0,value,'Reduce inventory asset')];
-      const date=dateValue(v.movementDate,v.createdAt?dateValue(v.createdAt):today());
+      // Preserve the original stock posting date and timestamp; only the COGS reporting day
+      // follows a verified date-only sale correction for its exact linked original movement.
+      const linkedSale=type==='sales_out'&&v.sourceType==='pos_sale'?saleById.get(String(v.sourceId??'')):undefined;
+      const correctedDay=linkedSale?.saleDateCorrectionId&&linkedSale.invoiceNo===v.referenceNo&&
+        /^\d{4}-\d{2}-\d{2}$/.test(String(linkedSale.saleDate??'')) ? linkedSale.saleDate : '';
+      const date=dateValue(correctedDay||v.movementDate,v.createdAt?dateValue(v.createdAt):today());
       pushEntry(out,warnings,{id:`movement-${row.id}`,entryNo:String(v.referenceNo??row.id),date,reference:String(v.referenceNo??row.id),description:`${isReturn?'Returned stock cost':'COGS'} · ${String(v.productName??'Product')} · Batch ${String(v.batchNo??'')}`,source:adjusted?'COGS':isReturn?'Sales return stock':'COGS',lines,createdAt:v.createdAt,manual:false});
     }
     return {entries:out,warnings};
