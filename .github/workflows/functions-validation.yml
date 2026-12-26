@@ -160,6 +160,9 @@ jobs:
       - name: Test registered versioned CRM lead metadata in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-crm-metadata --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-metadata node functions/test/crmLeadMetadata.transport.mjs"
 
+      - name: Test registered POS exhibition conversion in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-pos-exhibition-conversion --only auth,firestore,functions "GCLOUD_PROJECT=demo-pos-exhibition-conversion node functions/test/posExhibitionConversion.transport.mjs"
+
       - name: Test registered upcoming exhibition enable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-upcoming-exhibition --only auth,firestore,functions "GCLOUD_PROJECT=demo-upcoming-exhibition node functions/test/upcomingExhibitionEnable.transport.mjs"
 
