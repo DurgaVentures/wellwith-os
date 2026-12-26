@@ -2,6 +2,7 @@ import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {initializeApp} from 'firebase-admin/app';
 import {getFirestore} from 'firebase-admin/firestore';
+import {managePushCampaign} from '../lib/customerStore/pushCampaign.js';
 import {manageCustomerStorePush,orderNotice,supportNotice,dispatchCustomerNotice,sendCustomerDeviceTest} from '../lib/customerStore/customerPush.js';
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18592');
 assert.equal(process.env.GCLOUD_PROJECT,'demo-store-push');
@@ -61,4 +62,22 @@ test('self-test requires explicit opt-in, canonical account and device ownership
  const attempts=await Promise.allSettled([sendCustomerDeviceTest(db,uid,id,dev,send),sendCustomerDeviceTest(db,uid,id,dev,send)]);
  assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);assert.equal(msgs.length,1);assert.equal(msgs[0].token,tok);assert.equal(msgs[0].data.type,'store_push_test');assert.doesNotMatch(JSON.stringify(msgs[0].data),/pushself|orderId|customerName/);
  await pref.update({'choices.appOrder':false});await assert.rejects(sendCustomerDeviceTest(db,uid,id,dev,send),/Enable notifications/);assert.equal(msgs.length,1);
+});
+
+test('owner campaign preview, explicit confirmation, consent recheck, no token exposure, replay and rate limit',async()=>{
+ const owner='campaignowner';await db.doc('users/'+owner).set({role:'owner',status:'active'});
+ for(const [id,dev,offers] of [['campaigna','44444444-4444-4444-8444-444444444444',true],['campaignb','55555555-5555-4555-8555-555555555555',true],['campaignc','66666666-6666-4666-8666-666666666666',false]]){
+  const uid='customer_'+id;await Promise.all([db.doc('customers/'+id).set({status:'active'}),db.doc('customerStoreCredentials/'+id).set({enabled:true,mustChangePin:false}),db.doc('customerStoreCommunicationPreferences/'+id).set({customerId:id,actorUid:uid,source:'customer-store-in-app',version:1,revision:1,mobileHash:'a'.repeat(64),choices:{appOrder:true,appOffers:offers,whatsappService:false,whatsappOffers:false}})]);
+  await manageCustomerStorePush.run({auth:{uid,token:{wellwithCustomer:true,customerId:id}},data:{action:'register',deviceId:dev,token:'synthetic_tok_'+id+'_longer_than_forty_characters',marketing:offers}});
+ }
+ const msgs=[],send=async m=>{msgs.push(...m);return {successCount:m.length,failureCount:0,responses:m.map(()=>({success:true}))};};
+ const req={action:'preview',title:'Fixture offer',body:'Fixture message'};
+ await assert.rejects(managePushCampaign(db,owner,'cashier',req,send),/Owner/);
+ const preview=await managePushCampaign(db,owner,'owner',req,send);assert.equal(preview.devices,2);assert.equal(preview.customers,2);assert.equal(msgs.length,0);assert.doesNotMatch(JSON.stringify(preview),/campaigna|synthetic_tok|bindingId|targets/);
+ await assert.rejects(managePushCampaign(db,owner,'owner',{action:'send',id:preview.id},send),/confirm/);
+ await db.doc('customerStoreCommunicationPreferences/campaignb').update({'choices.appOffers':false});
+ const out=await managePushCampaign(db,owner,'owner',{action:'send',id:preview.id,confirm:true},send);assert.equal(out.accepted,1);assert.equal(out.skipped,1);assert.equal(msgs.length,1);assert.match(msgs[0].token,/campaigna/);assert.equal(msgs[0].data.type,'store_push_campaign');
+ assert.equal((await managePushCampaign(db,owner,'owner',{action:'send',id:preview.id,confirm:true},send)).accepted,1);assert.equal(msgs.length,1);
+ const next=await managePushCampaign(db,owner,'owner',req,send);await assert.rejects(managePushCampaign(db,owner,'owner',{action:'send',id:next.id,confirm:true},send),/rate limit/);assert.equal(msgs.length,1);
+ const history=await managePushCampaign(db,owner,'owner',{action:'history'},send);assert.equal(history.campaigns[0].id,preview.id);assert.equal(history.campaigns[0].accepted,1);
 });

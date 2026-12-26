@@ -11,6 +11,7 @@ import { acceptPaidOnlineOrder } from './customerStore/acceptOnlineOrder.js';
 import { manageOnlineOrders } from './customerStore/onlineOrders.js';
 import { syncCustomerOrderDispatchStatus } from './customerStore/syncDispatchStatus.js';
 export {manageCustomerStorePush,notifyCustomerStoreOrder,notifyCustomerStoreSupport} from './customerStore/customerPush.js';
+export {manageCustomerStorePushCampaign} from './customerStore/pushCampaign.js';
 export {manageCustomerStoreCommunicationPreferences} from './customerStore/communicationPreferences.js';
 import { createCustomerSupportTicket, getCustomerSupportTickets, replyCustomerSupportTicket, manageCustomerSupportTickets } from './customerStore/supportTickets.js';
 import { whatsappWebhook } from './whatsapp/webhook.js';
