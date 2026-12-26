@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { canAccessModule } from '../../permissions/rbac';
+  import { canAccessModule, isInventoryProjectionViewer } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
     addDoc, collection, doc, getDoc, getDocs, query, where, runTransaction, serverTimestamp, writeBatch, updateDoc
@@ -8,6 +8,7 @@
   import { httpsCallable } from 'firebase/functions';
   import { isValidStockMovementQuantity } from './stockMovementValidation.mjs';
   import { buildSalesIntelligence } from './salesIntelligence.mjs';
+  import OpeningStock from './OpeningStock.svelte';
 
   type Product = { id: string; sku: string; name: string; unit: string; purchaseCost: number; reorderLevel: number; batchTracking: boolean; expiryTracking: boolean; status: string };
   type SupplierOption = { id: string; name: string; supplierCode: string; status: string };
@@ -16,13 +17,25 @@
     id: string; productId: string; productName: string; sku: string; batchNo: string;
     mfgDate: string; expiryDate: string; receivedDate: string; supplier: string;
     referenceNo: string; quantityReceived: number; remainingQty: number; unitCost: number;
-    status: string; warehouseId?:string; warehouseType?:string; warehouseName?:string;
+    status: string; warehouseId?:string; warehouseType?:string; warehouseName?:string; exhibitionId?:string; openingStockClosed?:boolean;
     purchaseInvoiceId?:string; purchaseNo?:string; supplierInvoiceNo?:string; goodsReceiptId?:string; receiptNo?:string;
   };
 
   let products = $state<Product[]>([]);
   let suppliers = $state<SupplierOption[]>([]);
   let batches = $state<Batch[]>([]);
+  let warehouseMaster=$state<Record<string,any>>({});
+  function manualIssueWarehouse(channel:string):string|null{
+    const gate=warehouseMaster.channelIsolation;
+    if(gate===undefined)return null;
+    if(!gate||typeof gate!=='object'||Array.isArray(gate)||gate.version!==1||gate.status!=='active')throw new Error('Warehouse isolation configuration requires review.');
+    const target=channel==='b2b'?gate.b2bWarehouse:channel;
+    if(!['store','online','exhibition'].includes(target))throw new Error('Warehouse policy is not yet configured for this issue.');
+    const loc=warehouseMaster.locations?.[target];if(loc?.id!==target||loc?.type!==target||loc?.status!=='active')throw new Error('Required warehouse is inactive or needs review.');
+    return target;
+  }
+  const legacyReceiveBlocked=()=>warehouseMaster.channelIsolation!==undefined;
+  const legacyReceiveMessage='Warehouse isolation is active. Use Purchases for new supplier bills, or ask Inventory management for approved stock adjustments; legacy unassigned Receive is disabled.';
   let movements = $state<Movement[]>([]);
   let intelligenceSales = $state<IntelligenceSale[]>([]);
   let intelligencePurchases = $state<IntelligencePurchase[]>([]);
@@ -33,7 +46,7 @@
   type IntelligenceSale = { id:string; invoiceNo:string; saleDate:string; status:string; items:IntelligenceSaleItem[] };
   type IntelligencePurchaseItem = { productId?:string; unitCost?:number; quantity?:number };
   type IntelligencePurchase = { id:string; invoiceDate:string; supplierId:string; supplierName:string; status:string; items:IntelligencePurchaseItem[] };
-  type PosStockProjection = { id:string; productId:string; batchNo:string; remainingQty:number; status:string };
+  type PosStockProjection = { id:string; productId:string; batchNo:string; remainingQty:number; status:string; warehouseId?:string; warehouseType?:string; expiryDate?:string; exhibitionId?:string; openingStockClosed?:boolean };
   let posStockProjection = $state<PosStockProjection[]>([]);
   type RtoOrder = { id:string; saleId:string; invoiceNo:string; recipientName:string; rtoReason:string; rtoStatus:string; rtoReceivedCondition:string; rtoStockDisposition:string };
   type RtoAllocation = { movement:Movement; batch:Batch|null; remaining:number };
@@ -97,14 +110,14 @@
   let loading = $state(true);
   let saving = $state(false);
   let authorized = $state(false);
-  let isTelecaller = $state(false);
-  let isDispatch = $state(false);
-  const isReadOnlyStockViewer = $derived(isTelecaller || isDispatch);
+  const isReadOnlyStockViewer = $derived(isInventoryProjectionViewer(currentRole));
   let error = $state('');
   let notice = $state('');
   let search = $state('');
   let statusFilter = $state('all');
   let activeInventoryPanel = $state('');
+  let inventoryMoreOpen = $state(false);
+  const toolLabels:Record<string,string>={receive:'Receive',issue:'Issue',reorder:'Reorder',intelligence:'Intelligence',expiry:'Expiry & ageing',history:'History',count:'Stock count',audit:'Audit',operations:'Returns & approvals'};
   let warehouseFilter = $state('store');
   let warehouseSearch = $state('');
   let showMovementHistory = $state(false);
@@ -322,16 +335,13 @@
       const profile = await getDoc(doc(db!, 'users', auth.currentUser.uid));
       if (!profile.exists() || !canAccessModule(profile.data().role, 'inventory') || profile.data().status !== 'active') {
         authorized = false;
-        isTelecaller = false;
-        isDispatch = false;
         currentRole = '';
         throw new Error('Your assigned role does not have access to Inventory.');
       }
-      isTelecaller = profile.data().role === 'telecaller';
-      isDispatch = profile.data().role === 'dispatch';
       currentRole = String(profile.data().role ?? '');
       authorized = true;
-      restorePendingCount(auth.currentUser.uid);
+      warehouseMaster=(await getDoc(doc(db!,'businessSettings','warehouseLocations'))).data()??{};
+      if (!isReadOnlyStockViewer) restorePendingCount(auth.currentUser.uid);
       if(canReconcileRto)restoreWarehouseTransfer(auth.currentUser.uid);else{pendingWarehouseTransfer=null;transferRecoveryBlocked=false;showStockTransfer=false;}
       if(['super_admin','owner','manager'].includes(currentRole))restoreManualIssue(auth.currentUser.uid);else{pendingManualIssue=null;issueRecoveryBlocked=false;}
       if (['super_admin','owner','manager'].includes(currentRole)) {
@@ -343,7 +353,7 @@
         const v = d.data();
         return {
           id: d.id, sku: String(v.sku ?? ''), name: String(v.name ?? ''),
-          unit: String(v.unit ?? 'pcs'), purchaseCost: Number(v.purchaseCost ?? 0),
+          unit: String(v.unit ?? 'pcs'), purchaseCost: isReadOnlyStockViewer ? 0 : Number(v.purchaseCost ?? 0),
           reorderLevel: Number(v.reorderLevel ?? 0), batchTracking: v.batchTracking !== false,
           expiryTracking: v.expiryTracking === true, status: String(v.status ?? 'active')
         };
@@ -360,7 +370,7 @@
             sku: String(v.sku ?? ''), batchNo: String(v.batchNo ?? ''), mfgDate: '',
             expiryDate: String(v.expiryDate ?? ''), receivedDate: String(v.receivedDate ?? ''),
             supplier: '', referenceNo: '', quantityReceived: 0, remainingQty: Number(v.remainingQty ?? 0),
-            unitCost: 0, status: String(v.status ?? 'active')
+            unitCost: 0, status: String(v.status ?? 'active'), warehouseId:String(v.warehouseId??''), warehouseType:String(v.warehouseType??''), warehouseName:String(v.warehouseName??''),exhibitionId:String(v.exhibitionId??''),openingStockClosed:'openingStockClosedId' in v
           };
         }).sort((a,b) => (a.expiryDate || '9999').localeCompare(b.expiryDate || '9999'));
         suppliers = [];
@@ -385,13 +395,13 @@
             status: String(v.status ?? 'active'), warehouseId:String(v.warehouseId??''), warehouseType:String(v.warehouseType??''),
             warehouseName:String(v.warehouseName??''), purchaseInvoiceId:String(v.purchaseInvoiceId??''),
             purchaseNo:String(v.purchaseNo??''), supplierInvoiceNo:String(v.supplierInvoiceNo??''),
-            goodsReceiptId:String(v.goodsReceiptId??''), receiptNo:String(v.receiptNo??'')
+            goodsReceiptId:String(v.goodsReceiptId??''), receiptNo:String(v.receiptNo??''),exhibitionId:String(v.exhibitionId??''),openingStockClosed:'openingStockClosedId' in v
           };
         }).sort((a,b) => (a.expiryDate || '9999').localeCompare(b.expiryDate || '9999'));
         // Reconciliation is deliberately read-only. Missing or orphaned POS
         // projections must be reviewed against source records before repair.
         const posStockSnap = await getDocs(collection(db!, 'posStockBatches'));
-        posStockProjection = posStockSnap.docs.map(d => { const v=d.data(); return {id:d.id,productId:String(v.productId??''),batchNo:String(v.batchNo??''),remainingQty:Number(v.remainingQty??0),status:String(v.status??'')}; });
+        posStockProjection = posStockSnap.docs.map(d => { const v=d.data(); return {id:d.id,productId:String(v.productId??''),batchNo:String(v.batchNo??''),remainingQty:Number(v.remainingQty??0),status:String(v.status??''),warehouseId:String(v.warehouseId??''),warehouseType:String(v.warehouseType??''),expiryDate:String(v.expiryDate??''),exhibitionId:String(v.exhibitionId??''),openingStockClosed:'openingStockClosedId' in v}; });
         movements = movementSnap.docs.map(d => { const v = d.data(); return { id: d.id, type: String(v.type ?? ''), batchId:String(v.batchId ?? ''), productId:String(v.productId ?? ''), productName: String(v.productName ?? ''), sku: String(v.sku ?? ''), batchNo: String(v.batchNo ?? ''), quantity: Number(v.quantity ?? 0), movementDate: String(v.movementDate ?? ''), referenceNo: String(v.referenceNo ?? ''), sourceType:String(v.sourceType??''), sourceId:String(v.sourceId??''), sourceDocumentNo:String(v.sourceDocumentNo??''), note: String(v.note ?? '') , createdBy: String(v.createdBy ?? '') }; }).sort((a,b) => b.movementDate.localeCompare(a.movementDate));
       }
       if (['super_admin','owner','manager','inventory_manager'].includes(String(profile.data().role))) {
@@ -550,6 +560,7 @@
         const [dispatchSnap,sourceSnap,batchSnap,posSnap,progressSnap]=await Promise.all([tx.get(dispatchRef),tx.get(sourceRef),tx.get(batchRef),tx.get(posRef),tx.get(progressRef)]);
         if(!dispatchSnap.exists()||!sourceSnap.exists()||!batchSnap.exists()||!posSnap.exists())throw new Error('The RTO order, original sale movement or stock batch is missing. Refresh and retry.');
         const dispatch=dispatchSnap.data(), source=sourceSnap.data(), batch=batchSnap.data();
+        if(rtoDraft.disposition==='saleable'&&('openingStockClosedId' in batch||'openingStockClosedId' in posSnap.data()))throw new Error('Original stock was closed during opening-stock cutover. Use quarantine or ask Inventory to review a new receiving batch. Nothing was posted.');
         if(String(dispatch.status??'')!=='returned'||!['received','inspected','closed'].includes(String(dispatch.rtoStatus??'')))throw new Error('RTO must be marked Returned and Received at store or later before inventory reconciliation.');
         if(String(dispatch.rtoReceivedCondition??'')!==rto.rtoReceivedCondition)throw new Error('RTO inspection details changed. Refresh the RTO record.');
         if(String(source.type??'')!=='sales_out'||String(source.referenceNo??'')!==rto.invoiceNo||String(source.batchId??'')!==allocationBatch.id)throw new Error('Original stock-out allocation could not be verified.');
@@ -600,6 +611,7 @@
   }
 
   function setInventoryPanel(panel: string) {
+    inventoryMoreOpen = false;
     activeInventoryPanel = panel;
     showReceive = panel === 'receive'; showIssue = panel === 'issue';
     showReorderPlanner = panel === 'reorder'; showStockHealth = panel === 'expiry';
@@ -608,6 +620,7 @@
   function toggleInventoryPanel(panel: string) { setInventoryPanel(activeInventoryPanel === panel ? '' : panel); }
 
   function openReceive() {
+    if(legacyReceiveBlocked()){error=legacyReceiveMessage;return;}
     setInventoryPanel('receive');
     error = ''; notice = '';
     const p = products.find(p => p.id === form.productId) ?? products[0];
@@ -621,6 +634,7 @@
 
   async function receiveStock() {
     error = ''; notice = '';
+    if(legacyReceiveBlocked()){error=legacyReceiveMessage;return;}
     if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS profile with access to this module is required.'; return; }
     const p = products.find(p => p.id === form.productId);
     if (!p) { error = 'Select a product.'; return; }
@@ -636,6 +650,8 @@
     }
     saving = true;
     try {
+      warehouseMaster=(await getDoc(doc(db!,'businessSettings','warehouseLocations'))).data()??{};
+      if(legacyReceiveBlocked())throw new Error(legacyReceiveMessage);
       const batchRef = doc(collection(db!, 'inventoryBatches'));
       const movementRef = doc(collection(db!, 'inventoryMovements'));
       const writes = writeBatch(db);
@@ -691,7 +707,13 @@
       if(!product){error='Select a product.';return;}
       if(!Number.isSafeInteger(qty)||qty<=0){error='Quantity must be a whole number greater than zero.';return;}
       if(!issueForm.movementDate){error='Movement date is required.';return;}
-      const available=batches.filter(b=>b.productId===product.id&&b.remainingQty>0&&b.status==='active'&&(!b.expiryDate||b.expiryDate>=issueForm.movementDate)).reduce((sum,b)=>sum+b.remainingQty,0);
+      let target:string|null;try{target=manualIssueWarehouse(issueForm.channel);}catch(e){error=e instanceof Error?e.message:'Warehouse policy requires review.';return;}
+      const available=batches.filter(b=>{
+        if(b.productId!==product.id||b.remainingQty<=0||b.status!=='active'||b.expiryDate&&b.expiryDate<issueForm.movementDate)return false;
+        if(!target)return true;
+        const p=posStockProjection.find(x=>x.id===b.id);
+        return b.warehouseId===target&&b.warehouseType===target&&!b.exhibitionId&&!b.openingStockClosed&&p?.warehouseId===target&&p.warehouseType===target&&p.productId===b.productId&&p.status==='active'&&p.expiryDate===b.expiryDate&&p.remainingQty===b.remainingQty&&!p.exhibitionId&&!p.openingStockClosed;
+      }).reduce((sum,b)=>sum+b.remainingQty,0);
       if(available<qty){error=`Insufficient saleable stock. Available: ${available} ${product.unit}. Expired batches are excluded.`;return;}
       pending={uid,payload:{requestId:crypto.randomUUID(),productId:product.id,quantity:qty,movementDate:issueForm.movementDate,channel:issueForm.channel,referenceNo:issueForm.referenceNo.trim(),note:issueForm.note.trim()}};
       try{sessionStorage.setItem(issueKey(uid),JSON.stringify(pending));pendingManualIssue=pending;}
@@ -806,11 +828,16 @@
 </script>
 <div class="inventory-module">
 <div class="page-heading inventory-heading">
-  <div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Inventory</h1><p class="muted">{isDispatch ? 'Read-only stock availability for dispatch planning. Stock adjustments and financial details are restricted.' : isTelecaller ? 'Read-only stock availability for customer enquiries and online orders.' : 'Batch-wise stock, inward receipts and expiry visibility.'}</p></div>
+  <div class="inventory-title"><h1>Inventory</h1><span class="inventory-subtitle">{isReadOnlyStockViewer ? 'Stock availability · read-only' : 'Stock, warehouses & movements'}</span></div>
   <div class="inventory-nav" aria-label="Inventory sections">
     <button class:active={activeInventoryPanel===''} onclick={()=>setInventoryPanel('')}>Stock</button>
-    {#if !isReadOnlyStockViewer}<button class:active={activeInventoryPanel==='warehouses'} onclick={()=>{setInventoryPanel('warehouses');warehouseFilter='store';}}>Warehouses</button>{/if}
+    <button class:active={activeInventoryPanel==='warehouses'} onclick={()=>{setInventoryPanel('warehouses');warehouseFilter='store';}}>Warehouses</button>
     {#if !isReadOnlyStockViewer}
+      {#if ['super_admin','owner'].includes(currentRole)}<button class:active={activeInventoryPanel==='opening'} onclick={()=>setInventoryPanel('opening')}>Opening stock</button>{/if}
+      <button class="inventory-more-button" class:active={!!toolLabels[activeInventoryPanel]} aria-expanded={inventoryMoreOpen} aria-controls="inventory-tools" onclick={()=>inventoryMoreOpen=!inventoryMoreOpen}>{toolLabels[activeInventoryPanel]??'More'} <span aria-hidden="true">▾</span></button>
+    {/if}
+  </div>
+  {#if !isReadOnlyStockViewer && inventoryMoreOpen}<div id="inventory-tools" class="inventory-tools" aria-label="Inventory tools">
       <button class:active={activeInventoryPanel==='receive'} onclick={openReceive} disabled={!authorized || products.length===0}>＋ Receive</button>
       <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0 || !['super_admin','owner','manager'].includes(currentRole)}>− Issue</button>
       <button class:active={activeInventoryPanel==='reorder'} onclick={()=>toggleInventoryPanel('reorder')}>Reorder</button>
@@ -822,13 +849,13 @@
       <button class:active={activeInventoryPanel==='count'} onclick={startPhysicalCount}>Stock count</button>
       <button class:active={activeInventoryPanel==='audit'} onclick={()=>toggleInventoryPanel('audit')}>Audit</button>
       {#if (canApproveStockCount && pendingStockCounts.length>0) || (canReconcileRto && rtoOrders.length>0)}<button class:active={activeInventoryPanel==='operations'} onclick={()=>toggleInventoryPanel('operations')}>Returns & approvals</button>{/if}
-    {/if}
-  </div>
+    </div>{/if}
 </div>
 
+{#if activeInventoryPanel==='opening' && authorized && !loading && ['super_admin','owner'].includes(currentRole)}<OpeningStock {products} {batches} reload={loadData}/>{/if}
 {#if authorized && pendingManualIssue}<div class="panel"><p>One stock issue outcome is unconfirmed. Retry the saved request before creating another.</p><button class="secondary-action" onclick={exposeManualIssueRetry} disabled={issuing}>Review pending issue</button></div>{/if}
 {#if authorized && canReconcileRto && pendingWarehouseTransfer}<div class="panel"><p>One warehouse transfer outcome is unconfirmed. Retry the saved request before creating another.</p><button class="secondary-action" onclick={exposeWarehouseRetry} disabled={stockTransferSaving}>Review pending transfer</button></div>{/if}
-{#if authorized && canReconcileRto && !isReadOnlyStockViewer}
+{#if authorized && canReconcileRto && !isReadOnlyStockViewer && activeInventoryPanel==='audit'}
 <section class="panel">
   <div class="panel-title"><div><h2>Legacy stock → Exhibition Warehouse</h2><p>Assign already-received, unassigned GRN stock without creating a purchase or changing quantities.</p></div><span class="status-pill">{legacyExhibitionCandidates.length} batches · {legacyExhibitionUnits} units</span></div>
   {#if legacyExhibitionCandidates.length}
@@ -865,7 +892,7 @@
     </div>{/if}
   </section>
 {/if}
-{#if activeInventoryPanel==='warehouses' && authorized && !isReadOnlyStockViewer}
+{#if activeInventoryPanel==='warehouses' && authorized}
 <section class="panel warehouse-stock-panel">
   <div class="panel-title"><div><h2>Warehouse stock</h2><p>Live batch balances by assigned warehouse. This is a read-only view; it does not move or adjust stock.</p></div><button class="secondary-action" onclick={loadData}>Refresh</button></div>
   <div class="warehouse-tabs" role="tablist" aria-label="Warehouse stock">
@@ -876,7 +903,7 @@
   </div>
   <div class="warehouse-kpis">
     <div><span>Available units</span><strong>{warehouseTotals[warehouseFilter].units}</strong></div>
-    <div><span>Stock value at cost</span><strong>₹{warehouseTotals[warehouseFilter].value.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>
+    {#if !isReadOnlyStockViewer}<div><span>Stock value at cost</span><strong>₹{warehouseTotals[warehouseFilter].value.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
     <div><span>Active batch records</span><strong>{warehouseTotals[warehouseFilter].batches}</strong></div>
     <div><span>Expired units</span><strong>{warehouseTotals[warehouseFilter].expiredUnits}</strong></div>
   </div>
@@ -885,14 +912,14 @@
   {#if warehouseBatchRows.length===0}
     <div class="empty-state">No remaining batches are assigned to this warehouse.</div>
   {:else}
-    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th><th>Unit cost</th><th>Stock value</th><th>Status</th><th>Action</th></tr></thead><tbody>
+    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th>{#if !isReadOnlyStockViewer}<th>Unit cost</th><th>Stock value</th>{/if}<th>Status</th>{#if canReconcileRto}<th>Action</th>{/if}</tr></thead><tbody>
       {#each warehouseBatchRows as b (b.id)}
-        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td><td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td><td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td><td><button class="secondary-action" onclick={()=>openWarehouseTransfer(b)} disabled={batchStatus(b)==='expired'||b.remainingQty<=0}>Transfer</button></td></tr>
+        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td>{#if !isReadOnlyStockViewer}<td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td>{/if}<td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td>{#if canReconcileRto}<td><button class="secondary-action" onclick={()=>openWarehouseTransfer(b)} disabled={batchStatus(b)==='expired'||b.remainingQty<=0}>Transfer</button></td>{/if}</tr>
       {/each}
     </tbody></table></div>
   {/if}
-  <div class="table-footer">Showing {warehouseBatchRows.length} batches · Batch ledger source: Firestore inventoryBatches.</div>
-  {#if showStockTransfer}
+  <div class="table-footer">Showing {warehouseBatchRows.length} batches · {isReadOnlyStockViewer ? 'Stock availability projection' : 'Batch ledger source: Firestore inventoryBatches'}.</div>
+  {#if showStockTransfer && canReconcileRto}
     <div class="warehouse-transfer-form">
       <div class="intelligence-section-head"><div><h3>Transfer stock between warehouses</h3><p>Stock moves as a linked batch split. Original batch, expiry, supplier and unit cost are preserved.</p></div><button class="text-button" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving||!!pendingWarehouseTransfer}>Close</button></div>
       <div class="inventory-form-grid">
@@ -917,14 +944,13 @@
 </section>
 {/if}
 
-<div class="inventory-metrics">
+{#if !activeInventoryPanel}<div class="inventory-metrics">
   <div><span>Total available units</span><strong>{totalUnits.toLocaleString('en-IN')}</strong></div>
   {#if !isReadOnlyStockViewer}<div><span>Stock value</span><strong>₹{stockValue.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
   <div><span>Low-stock products</span><strong>{lowStock}</strong></div>
   <div><span>Near expiry · 90 days</span><strong>{nearExpiry}</strong></div>
   <div><span>Expired batches</span><strong>{expired}</strong></div>
-</div>
-
+</div>{/if}
 
 {#if activeInventoryPanel==='audit' && authorized && !isReadOnlyStockViewer}
 <section class="panel inventory-audit-panel">
@@ -1124,7 +1150,8 @@
   <div class="table-footer">Showing {stockHealthRows.length} stock batches · Read-only report · No automatic stock adjustment</div>
 </section>
 {/if}
-<section class="panel batch-panel">
+{#if !activeInventoryPanel}<section class="panel batch-panel inventory-batches">
+  <div class="panel-title"><div><h2>Stock batches</h2><p>Search and filter your current stock.</p></div><span class="status-pill">{batches.length} batches</span></div>
   <div class="product-toolbar">
     <input class="product-search" bind:value={search} placeholder={isReadOnlyStockViewer ? 'Search product, SKU or batch…' : 'Search product, SKU, batch, supplier…'} />
     <select bind:value={statusFilter}><option value="all">All batches</option><option value="available">Available</option><option value="near expiry">Near expiry</option><option value="expired">Expired</option><option value="depleted">Depleted</option></select>
@@ -1139,7 +1166,8 @@
   {:else if filtered.length === 0}
     <div class="empty-state"><strong>No matching batches</strong><span>Change your search or status filter.</span></div>
   {:else}
-    <div class="table-scroll"><table class="batch-table">
+    <div class="inventory-stock-cards">{#each filtered as b (b.id)}<article class="inventory-stock-card"><div class="inventory-stock-top"><div><strong>{b.productName}</strong><small>{b.sku} · {b.batchNo||'No batch'}</small></div><span class="status-pill" class:warning={batchStatus(b)==='near expiry'} class:danger={batchStatus(b)==='expired'} class:muted-pill={batchStatus(b)==='depleted'}>{batchStatus(b)}</span></div><div class="inventory-stock-details"><div><small>Available</small><b>{b.remainingQty.toLocaleString('en-IN',{maximumFractionDigits:3})} {products.find(p=>p.id===b.productId)?.unit??'units'}</b></div><div><small>Expiry</small><b>{b.expiryDate||'—'}</b></div>{#if !isReadOnlyStockViewer}<div><small>Unit cost</small><b>₹{b.unitCost.toFixed(2)}</b></div><div><small>Stock value</small><b>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</b></div><div><small>MFG</small><b>{b.mfgDate||'—'}</b></div><div><small>Received</small><b>{b.quantityReceived.toLocaleString('en-IN',{maximumFractionDigits:3})}</b></div>{/if}</div></article>{/each}</div>
+    <div class="table-scroll inventory-stock-table"><table class="batch-table">
       <thead><tr><th>Product / SKU</th><th>Batch</th>{#if !isReadOnlyStockViewer}<th>MFG</th>{/if}<th>Expiry</th>{#if !isReadOnlyStockViewer}<th>Received</th>{/if}<th>Available</th>{#if !isReadOnlyStockViewer}<th>Unit cost</th><th>Stock value</th>{/if}<th>Status</th></tr></thead>
       <tbody>{#each filtered as b (b.id)}
         <tr>
@@ -1153,7 +1181,7 @@
     </table></div>
   {/if}
   <div class="table-footer">Showing {filtered.length} of {batches.length} batches · Firestore-backed</div>
-</section>
+</section>{/if}
 {#if !isReadOnlyStockViewer && showMovementHistory}<section class="panel batch-panel movement-history-panel">
   <div class="panel-title"><div><h2>Inventory timeline & history</h2><p>Search and review recorded stock movements, including receipts, issues, sales and RTO reconciliation.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close history</button></div>
   <div class="movement-toolbar">
@@ -1174,6 +1202,6 @@
   {/if}
   <div class="table-footer">Showing {filteredMovements.length} matching records · Maximum 250 loaded records · Append-only movement log.</div>
 </section>{/if}
-{#if !isReadOnlyStockViewer}<section class="panel inventory-note"><strong>Stock integrity</strong><p>Inventory batches are the stock ledger; POS batches are a restricted saleable-stock projection. Reconciliation is read-only and never repairs missing or mismatched records automatically. Stock corrections must be supported by an approved source transaction.</p></section>{/if}
+{#if !isReadOnlyStockViewer && activeInventoryPanel==='audit'}<section class="panel inventory-note"><strong>Stock integrity</strong><p>Inventory batches are the stock ledger; POS batches are a restricted saleable-stock projection. Reconciliation is read-only and never repairs missing or mismatched records automatically. Stock corrections must be supported by an approved source transaction.</p></section>{/if}
 </div>
 

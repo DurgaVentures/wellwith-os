@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
 import {getFirestore} from 'firebase-admin/firestore';
@@ -52,6 +52,23 @@ try{const inv=await token('inventory_manager'),acct=await token('accounts'),cash
  deny(await call('recordPurchaseInvoiceWithStock',{...combined,receipt:{...combined.receipt,lines:[{...combined.receipt.lines[0],damagedQty:2}]}},inv),'ALREADY_EXISTS');
  deny(await call('recordPurchaseInvoiceWithStock',{...combined,invoice:{...combined.invoice,requestId:randomUUID()}},inv),'ALREADY_EXISTS');
  assert.equal((await db.collection('supplierPayments').get()).size,0);
+ const epochId=createHash('sha256').update(JSON.stringify(['all'])).digest('hex');
+ const loc=Object.fromEntries(['store','online','exhibition'].map(id=>[id,{id,type:id,status:'active'}]));
+ const cutover={locations:loc,channelIsolation:{version:1,status:'active',openingStockId:epochId}};
+ for(const col of ['inventoryBatches','posStockBatches'])await db.doc(col+'/'+co.lines[0].batchId).update({remainingQty:0,status:'depleted',openingStockClosedId:epochId});
+ const epochBill={invoice:{...combined.invoice,requestId:randomUUID(),supplierInvoiceNo:'COMBINED-EPOCH',items:[{productId:'p1',quantity:5,unitCost:12,gstRate:5}]},receipt:{...combined.receipt,lines:[{...combined.receipt.lines[0],damagedQty:2}]}};
+ await db.doc('businessSettings/warehouseLocations').set(cutover);
+ const beforeEpoch=(await db.collection('purchaseInvoices').get()).size;
+ deny(await call('recordPurchaseInvoiceWithStock',epochBill,inv),'FAILED_PRECONDITION');assert.equal((await db.collection('purchaseInvoices').get()).size,beforeEpoch);
+ await db.doc('openingStockBalances/'+epochId).set({openingId:epochId,warehouse:'all',recorded:true});
+ const epoch=await call('recordPurchaseInvoiceWithStock',epochBill,inv);assert.ok(epoch.ok,JSON.stringify(epoch.body));const lot=epoch.body.result.lines[0];
+ assert.notEqual(lot.batchId,co.lines[0].batchId);assert.equal(lot.saleableQty,3);
+ const epochRetry=await call('recordPurchaseInvoiceWithStock',epochBill,inv);assert.ok(epochRetry.ok);assert.equal(epochRetry.body.result.replayed,true);assert.equal(epochRetry.body.result.lines[0].batchId,lot.batchId);
+ assert.equal((await db.doc('inventoryBatches/'+lot.batchId).get()).data().unitCost,12);
+ assert.equal((await db.doc('inventoryBatches/'+lot.batchId).get()).data().remainingQty,3);
+ assert.equal((await db.doc('inventoryBatches/'+co.lines[0].batchId).get()).data().remainingQty,0);
+ const ep=(await db.doc('purchaseInvoices/'+epoch.body.result.id).get()).data();assert.equal(ep.totalAmount,63);assert.equal(ep.netBalanceDue,63);assert.equal(ep.paidAmount,0);
+ console.log('PASS registered post-opening purchase lot and exact retry, no revival of historical batch, cost and payable preserved');
  console.log('PASS registered atomic purchase and stock receipt: denied role, rollback invalid damage and conflicting warehouse, exact replay, one payable, saleable stock only');
  console.log('PASS registered Purchases: existing roles, canonical payable, exact correction and receipt replay, one stock posting, no payment');
 }finally{await db.terminate();}

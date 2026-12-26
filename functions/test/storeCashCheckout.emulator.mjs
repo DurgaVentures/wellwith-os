@@ -49,3 +49,37 @@ test('same-day store cash creates exactly one sale on duplicate requests and rec
   await assert.rejects(run({...data,lines:[{...line,quantity:2}]}),{code:'failed-precondition'});
   assert.equal(await count('sales'),1);assert.equal(await count('posCheckoutReceipts'),1);
 });
+
+test('gated checkout uses only canonical Store stock, never pooled or contradictory stock; exact replay preserved',async()=>{
+ const master={locations:Object.fromEntries(['store','online','exhibition'].map(id=>[id,{id,type:id,status:'active'}])),channelIsolation:{version:1,status:'active'}};
+ await db.doc('businessSettings/warehouseLocations').set(master);
+ for(const c of ['inventoryBatches','posStockBatches']){
+  await db.doc(c+'/isolated-store').set({productId:'p',expiryDate:'2099-01-01',remainingQty:2,status:'active',warehouseId:'store',warehouseType:'store'});
+  await db.doc(c+'/isolated-online').set({productId:'p',expiryDate:'2098-01-01',remainingQty:10,status:'active',warehouseId:'online',warehouseType:'online'});
+  await db.doc(c+'/isolated-exhibition').set({productId:'p',expiryDate:'2098-01-01',remainingQty:10,status:'active',warehouseId:'exhibition',warehouseType:'exhibition'});
+  await db.doc(c+'/isolated-mismatch').set({productId:'p',expiryDate:'2097-01-01',remainingQty:10,status:'active',warehouseId:'store',warehouseType:'store'});
+ }
+ await db.doc('posStockBatches/isolated-mismatch').update({warehouseId:'online',warehouseType:'online'});
+ const d=order();await run(d);await run(d);
+ for(const c of ['inventoryBatches','posStockBatches']){
+  assert.equal((await db.doc(c+'/isolated-store').get()).data().remainingQty,1);
+  for(const id of ['isolated-online','isolated-exhibition','isolated-mismatch'])assert.equal((await db.doc(c+'/'+id).get()).data().remainingQty,10);
+  assert.equal((await db.doc(c+'/batch').get()).data().remainingQty,9);
+ }
+ const before=await count('sales');await assert.rejects(run({...order(),lines:[{...line,quantity:2}]}),{code:'failed-precondition'});
+ assert.equal(await count('sales'),before);
+ await db.doc('businessSettings/warehouseLocations').update({'locations.store.status':'inactive'});
+ await assert.rejects(run(order()),{code:'failed-precondition'});
+});
+test('gate explicit channel and special policy selection, mirror canonical filter',async()=>{
+ const {channelWarehouse,canonicalWarehousePair,quantityOfferCode}=await import('../lib/inventory/channelWarehouse.js');
+ const master={locations:Object.fromEntries(['store','online','exhibition'].map(id=>[id,{id,type:id,status:'active'}])),channelIsolation:{version:1,status:'active'}};
+ assert.equal(channelWarehouse({},'online',quantityOfferCode),null);
+ for(const channel of ['store','online','exhibition'])assert.equal(channelWarehouse(master,channel),channel);
+ assert.throws(()=>channelWarehouse(master,'b2b'),{code:'failed-precondition'});assert.throws(()=>channelWarehouse(master,'online',quantityOfferCode),{code:'failed-precondition'});
+ const configured={...master,channelIsolation:{...master.channelIsolation,b2bWarehouse:'online',quantityOfferWarehouse:'store'}};
+ assert.equal(channelWarehouse(configured,'b2b'),'online');assert.equal(channelWarehouse(configured,'online',quantityOfferCode),'store');
+ const stock={productId:'p',warehouseId:'online',warehouseType:'online',remainingQty:2,status:'active',expiryDate:'2099-01-01'};
+ assert.equal(canonicalWarehousePair(stock,stock,'online'),true);
+ for(const x of [{...stock,warehouseId:'store'},{...stock,warehouseType:'Online Warehouse'},{...stock,status:'depleted'},{...stock,remainingQty:1},{...stock,exhibitionId:'event'}])assert.equal(canonicalWarehousePair(stock,x,'online'),false);
+});

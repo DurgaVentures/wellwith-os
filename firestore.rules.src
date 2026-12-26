@@ -214,6 +214,36 @@ service cloud.firestore {
     // the underlying inventory batch or movement history collections.
     // ==========================================
 
+    // A trusted cutover gate is absent until all warehouse counts and live routing are approved.
+    function warehouseGateAbsent() {
+      let masterPath = /databases/$(database)/documents/businessSettings/warehouseLocations;
+      return !exists(masterPath) || !('channelIsolation' in get(masterPath).data);
+    }
+    function validNewWarehouseBatch(data) {
+      let master = get(/databases/$(database)/documents/businessSettings/warehouseLocations).data;
+      let gate = master.get('channelIsolation', {});
+      let target = data.get('warehouseId', '');
+      let location = target is string && master.get('locations', {}) is map ? master.get('locations', {}).get(target, {}) : {};
+      return gate is map && gate.get('version', 0) == 1 && gate.get('status', '') == 'active'
+        && target in ['store','exhibition','online'] && data.get('warehouseType', '') == target
+        && location.get('id', '') == target && location.get('type','') == target && location.get('status','') == 'active';
+    }
+    function warehouseSalesRouteValid(movement, sale, before, after) {
+      let masterPath = /databases/$(database)/documents/businessSettings/warehouseLocations;
+      let master = exists(masterPath) ? get(masterPath).data : {};
+      let gate = master.get('channelIsolation', {});
+      let channel = sale.get('channel', '');
+      let target = channel == 'b2b' && gate is map ? gate.get('b2bWarehouse', '') : channel;
+      let location = target is string && master.get('locations', {}) is map ? master.get('locations', {}).get(target, {}) : {};
+      return !('channelIsolation' in master) || (gate is map && gate.get('version', 0) == 1 && gate.get('status', '') == 'active'
+        && target in ['store', 'online', 'exhibition']
+        && location.get('id', '') == target && location.get('type', '') == target && location.get('status', '') == 'active'
+        && movement.get('channel', '') == channel
+        && before.get('warehouseId', '') == target && before.get('warehouseType', '') == target
+        && after.get('warehouseId', '') == target && after.get('warehouseType', '') == target
+        && before.get('exhibitionId', '') == after.get('exhibitionId', '')
+        && (before.get('exhibitionId', '') == '' || (target == 'exhibition' && before.get('exhibitionId', '') == sale.get('exhibitionId', ''))));
+    }
     match /posStockBatches/{batchId} {
     
 
@@ -255,6 +285,7 @@ service cloud.firestore {
 
       allow read: if isAllActiveStaff();
       allow create: if isInventoryLeadership()
+        && (warehouseGateAbsent() || validNewWarehouseBatch(request.resource.data))
         && request.resource.data.productId is string
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0;
@@ -264,9 +295,12 @@ service cloud.firestore {
         ])
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
+        && (request.resource.data.remainingQty <= resource.data.remainingQty || !('openingStockClosedId' in resource.data))
         && request.resource.data.lastMovementId is string
                 && stockMovementAfter().batchId == batchId
         && stockMovementAfter().createdBy == request.auth.uid
+        && (stockMovementAfter().type != 'physical_count_adjustment' || stockMovementAfter().get('sourceType','') != 'pos_invoice_edit' || warehouseGateAbsent())
+        && (stockMovementAfter().type != 'sales_out' || warehouseGateAbsent() || warehouseSalesRouteValid(stockMovementAfter(), stockSaleAfter(), resource.data, request.resource.data))
         && (
           (isInventoryLeadership()
             && stockMovementAfter().type in ['supplier_return','sales_out','physical_count_adjustment','warehouse_assignment','warehouse_transfer_out'])
@@ -348,7 +382,7 @@ service cloud.firestore {
       }
 
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
-      allow create: if isInventoryLeadership() && (
+      allow create: if isInventoryLeadership() && (warehouseGateAbsent() || validNewWarehouseBatch(request.resource.data)) && (
         (request.resource.data.initialMovementId is string
           && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId))
           && initialMovementAfter().type == 'purchase_inward'
@@ -383,6 +417,7 @@ service cloud.firestore {
         ])
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0
+        && (request.resource.data.remainingQty <= resource.data.remainingQty || !('openingStockClosedId' in resource.data))
         && isUpdatedByCaller()
         && existsAfter(/databases/$(database)/documents/posStockBatches/$(batchId))
         && posStockAfter().remainingQty == request.resource.data.remainingQty
@@ -393,6 +428,7 @@ service cloud.firestore {
         && movementAfter().batchId == batchId
         && movementAfter().createdBy == request.auth.uid
         && movementAfter().quantity is number
+        && (movementAfter().type != 'physical_count_adjustment' || movementAfter().get('sourceType','') != 'pos_invoice_edit' || warehouseGateAbsent())
         && (
           // STOCK OUT: POS sale, controlled manual issue, or supplier return.
           (
@@ -409,6 +445,7 @@ service cloud.firestore {
                 )
                 && saleAfter().invoiceNo == movementAfter().referenceNo
                 && saleAfter().createdBy == request.auth.uid
+                && (warehouseGateAbsent() || warehouseSalesRouteValid(movementAfter(), saleAfter(), resource.data, request.resource.data))
               )
               ||
               // Physical count adjustment keeps its existing management validation.
@@ -506,6 +543,8 @@ service cloud.firestore {
       // Deletion reversal movements are no longer allowed from browsers.
       allow read: if isInventoryAccountsLeadership();
       allow create: if isAllActiveStaff()
+        && (request.resource.data.get('type','') != 'physical_count_adjustment' || request.resource.data.get('sourceType','') != 'pos_invoice_edit' || warehouseGateAbsent())
+        && (request.resource.data.get('sourceType','') != 'manual_goods_receipt' || warehouseGateAbsent())
         && ((isInventoryLeadership() && !(request.resource.data.type in ['invoice_delete_reversal','manual_issue','customer_return_in','customer_return_quarantine']))
           || request.resource.data.type == 'sales_out'
         );
@@ -845,6 +884,7 @@ service cloud.firestore {
             : 0
         );
         return validInvoiceEditAudit(historyId, history)
+          && (warehouseGateAbsent() || request.resource.data.channel == resource.data.channel)
           && request.resource.data.channel in ['store','b2b','online','exhibition']
           && request.resource.data.get('transactionChannel', '') == request.resource.data.channel
           && request.resource.data.get('updatedBy', '') == request.auth.uid
