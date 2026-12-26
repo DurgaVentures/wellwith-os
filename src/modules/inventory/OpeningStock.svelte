@@ -40,7 +40,7 @@
  <div class="summary"><span>System balance <strong>{oldQty}</strong></span><span>Physical count <strong>{enteredQty}</strong></span><span>Opening value <strong>₹{enteredValue.toFixed(2)}</strong></span></div>
  
  {#each visibleEntries as row,i}<div class="entry">
- <label>Product<select bind:value={row.productId} disabled={saving||!!pending} onchange={()=>{row.unitCost='';changed();}}><option value="">Select product</option>{#each products as p (p.id)}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
+ <label>Product<select aria-label="Product" bind:value={row.productId} disabled={saving||!!pending} onchange={()=>{row.unitCost='';changed();}}><option value="">Select product</option>{#each products as p (p.id)}<option value={p.id}>{p.name} · {p.sku}</option>{/each}</select></label>
  <label>Actual quantity<input aria-label={'Actual quantity '+(i+1)} type="text" inputmode="decimal" bind:value={row.quantity} disabled={saving||!!pending} oninput={changed}/></label>
  <label>Purchase cost per unit (₹)<input type="text" inputmode="decimal" bind:value={row.unitCost} disabled={saving||!!pending} oninput={changed}/></label>
  <label>Actual batch number<input bind:value={row.batchNo} disabled={saving||!!pending} oninput={changed}/></label>

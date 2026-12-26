@@ -13,7 +13,7 @@ try{
  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
  await p.goto('http://127.0.0.1:5179/');
  await p.getByRole('button',{name:'+ Add product / batch'}).click();
- await p.getByLabel('Product',{exact:true}).selectOption('p');
+ await p.getByRole('combobox',{name:'Product',exact:true}).selectOption('p');
  await p.getByLabel('Actual quantity 1').fill('6.5');
  await p.getByLabel('Purchase cost per unit (₹)').fill('80.25');
  await p.getByLabel('Actual batch number').fill('SYN-1');
@@ -23,7 +23,7 @@ try{
  await p.getByRole('button',{name:'Exhibition',exact:true}).click();
  assert.equal(await p.getByLabel('Actual quantity 1').count(),0);
  await p.getByRole('button',{name:'+ Add product / batch'}).click();
- await p.getByLabel('Product',{exact:true}).selectOption('p');
+ await p.getByRole('combobox',{name:'Product',exact:true}).selectOption('p');
  await p.getByLabel('Actual quantity 1').fill('2');
  await p.waitForFunction(()=>JSON.parse(sessionStorage.getItem('wellwith:opening-stock-draft:fixture')).entries.length===2);
  await p.reload();
