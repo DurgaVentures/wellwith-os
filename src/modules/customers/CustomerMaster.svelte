@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PreviousPurchaseImport from './PreviousPurchaseImport.svelte';
+  import PreviousPurchaseHistory from './PreviousPurchaseHistory.svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
@@ -42,6 +44,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let error = $state('');
   let notice = $state('');
   let authorized = $state(false);
+  let canImportPrevious = $state(false);
   let canManageStoreAccess = $state(false);
   let storePinBusy = $state(false);
   let storePinMessage = $state('');
@@ -135,6 +138,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       const profile=await getDoc(doc(db,'users',auth.currentUser.uid));
       if(!profile.exists()||!canAccessModule(profile.data().role, 'customers')||profile.data().status!=='active') throw new Error('Your assigned role does not have access to this module.');
       authorized=true;
+      canImportPrevious=['super_admin','owner'].includes(String(profile.data().role??''));
       canManageStoreAccess=['super_admin','owner','manager','cashier'].includes(String(profile.data().role??'').toLowerCase());
       crmAccess=canAccessModule(profile.data().role, 'crm');
       canReconcileChannels=['super_admin','owner','manager'].includes(String(profile.data().role??'').toLowerCase());
@@ -385,6 +389,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading customer records…</div>{:else if !authorized}<div class="panel empty">Customer access is unavailable. Check your account and Firestore permissions.</div>{:else}
 <div class="stats"><div class="stat"><span>Total customers</span><strong>{customers.length}</strong></div><div class="stat"><span>Store</span><strong>{segmentCounts.store}</strong></div><div class="stat"><span>Online</span><strong>{segmentCounts.online}</strong></div><div class="stat"><span>B2B</span><strong>{segmentCounts.b2b}</strong></div></div>
+{#if authorized&&canImportPrevious}<PreviousPurchaseImport refresh={load}/>{/if}
 <div class="segment-tabs" role="tablist" aria-label="Customer acquisition channels">
  <button class:active={activeSegment==='store'} onclick={()=>void selectSegment('store')}>Store Customers <span>{segmentCounts.store}</span></button>
  <button class:active={activeSegment==='online'} onclick={()=>void selectSegment('online')}>Online Customers <span>{segmentCounts.online}</span></button>
@@ -431,6 +436,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
    </div>
    {/if}
 
+   {#key selected.id}<PreviousPurchaseHistory customerId={selected.id}/>{/key}
    <div class="history-head"><h3>Purchase history</h3><span>{purchases.length} records</span></div>
    {#if purchases.length===0}<div class="empty compact">No linked sales found. New POS sales selected against this customer will appear here.</div>{:else}<div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Channel</th><th>Payment</th><th>Status</th><th class="right">Total</th></tr></thead><tbody>{#each purchases as p (p.id)}<tr><td>{p.invoiceNo}</td><td>{p.saleDate||'—'}</td><td>{p.channel.toUpperCase()}</td><td>{p.paymentMode}</td><td>{p.status}</td><td class="right">{fmt(p.total)}</td></tr>{/each}</tbody></table></div>{/if}
   {:else}<div class="empty">Select a customer to view their profile and purchase history.</div>{/if}

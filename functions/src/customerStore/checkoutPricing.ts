@@ -1,5 +1,6 @@
 import type { Firestore, Transaction, DocumentData, DocumentSnapshot } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
+import {mergePreviousRetailPrices} from './previousPurchasePricing.js';
 import {activeOffer,indiaOfferDate,quantityPrice,repeatPurchaseUnitPrice,toPaise} from './quantityPricing.js';
 import {normalizedQuantityOffers,QUANTITY_CONFIG} from './quantityOfferAdmin.js';
 
@@ -68,6 +69,8 @@ export async function priceCustomerCart(db:Firestore,customerId:string,customer:
       const created = order.createdAt?.toDate?.()?.getTime?.();
       recordLatestItems(order.items, Number.isFinite(created) ? created : 0,true);
     }
+    const historicalPrices=await read(db.collection('previousPurchases').where('customerId','==',customerId).limit(1001));
+    if(!saleSnapshots.some(s=>s.size>=100))mergePreviousRetailPrices(historicalPrices,productSnaps,latestPurchasePriceByProduct);
     const items = productSnaps.map(snap => {
       const p = snap.data();
       const quantity = quantities.get(snap.id)!;

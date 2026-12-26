@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import InvoiceConsentAtCheckout from './InvoiceConsentAtCheckout.svelte';
   type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string };
   let { prefill = null, invoiceEdit = null, onPrefillConsumed = () => {}, onInvoiceEditConsumed = () => {}, onInvoiceEditSaved = () => {}, onNavigate = () => {} }: { prefill?: CrmBillPrefill | null; invoiceEdit?: Record<string, any> | null; onPrefillConsumed?: () => void; onInvoiceEditConsumed?: () => void; onInvoiceEditSaved?: () => void; onNavigate?: (key: 'dashboard' | 'pos' | 'sales' | 'customers' | 'inventory' | 'reports') => void } = $props();
@@ -26,7 +26,7 @@
     id: string; productId: string; batchNo: string; remainingQty: number;
     expiryDate: string; receivedDate: string; status: string; warehouseId?:unknown; warehouseType?:unknown; exhibitionId?:unknown;
   };
-  type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' };
+  type CartLine = { product: Product; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece'; previousPriceContext?:string; previousAppliedPrice?:number };
   type Customer = { id: string; name: string; mobile: string; alternateMobile?: string; type: string; gstin: string; billingAddress: string; shippingAddress: string; city: string; state: string; stateCode: string; pincode?: string; postOffice?: string; status: string };
   type CrmLeadOption = { id:string; leadNo:string; assignedToUid:string; assignedToName:string; campaignId:string; campaignCode:string; campaignName:string; customerId:string; name:string; mobile:string; alternateMobile:string; email:string; customerType:string; source:string; interest:string; address:string; city:string; state:string; pincode:string; postOffice:string; stage:string };
   type Channel = 'store' | 'b2b' | 'online' | 'exhibition';
@@ -85,6 +85,23 @@
   let customerAlternateMobile = $state('');
   let customerSearch = $state('');
   let selectedCustomerId = $state('');
+  type PriorPrice={price:number;source:'wellwith'|'vyapar';originalPrice:number};
+  let previousPrices=$state<Record<string,PriorPrice>>({}),previousPriceContext=$state(''),previousPriceBusy=$state(false),previousPriceError=$state('');
+  let previousPriceEpoch=0;
+  async function loadPriorPrices(customerId:string,selectedChannel:Channel,edit:boolean){
+    const epoch=++previousPriceEpoch,uid=auth?.currentUser?.uid;previousPrices={};previousPriceContext='';previousPriceError='';previousPriceBusy=false;
+    if(!customerId||edit||!uid||!functions)return;
+    previousPriceBusy=true;
+    try{const result=(await httpsCallable<{customerId:string;channel:Channel},{prices:Record<string,PriorPrice>}>(functions,'getPreviousPurchasePrices')({customerId,channel:selectedChannel})).data;
+      if(epoch===previousPriceEpoch&&auth?.currentUser?.uid===uid){previousPrices=result.prices??{};previousPriceContext=customerId+':'+selectedChannel;}
+    }catch{if(epoch===previousPriceEpoch)previousPriceError='Previous prices unavailable';}finally{if(epoch===previousPriceEpoch)previousPriceBusy=false;}
+  }
+  function priorPrice(productId:string,saleUnit:'pack'|'piece'){
+    if(editingExistingInvoice||saleUnit!=='pack'||previousPriceContext!==selectedCustomerId+':'+channel)return null;
+    const p=previousPrices[productId];return p&&Number.isFinite(p.price)&&p.price>0&&p.price<=10000000?p:null;
+  }
+  function adoptPriorPrice(row:CartLine){const p=priorPrice(row.product.id,row.saleUnit);if(p&&!row.isFree&&!editingExistingInvoice){changeSellingPrice(row.product.id,String(p.price));cart=cart.map(r=>r.product.id===row.product.id?{...r,previousPriceContext,previousAppliedPrice:p.price}:r);}}
+  $effect(()=>{const context=selectedCustomerId+':'+channel,edit=editingExistingInvoice;untrack(()=>{if(!edit&&cart.some(r=>r.previousPriceContext&&r.previousPriceContext!==context)){cart=cart.map(r=>r.previousPriceContext&&r.previousPriceContext!==context?{...r,unitPrice:r.unitPrice===r.previousAppliedPrice? (r.isFree?0:r.masterPrice):r.unitPrice,previousPriceContext:undefined,previousAppliedPrice:undefined}:r);}});void loadPriorPrices(selectedCustomerId,channel,edit);});
   let selectedCrmLeadId = $state('');
   let walkInSale = $state(false);
   let shippingAddress = $state('');
@@ -568,7 +585,7 @@
     const nextQty = nextUnit === 'piece' ? row.qty * pieces : row.qty / pieces;
     if (!Number.isInteger(nextQty)) { invoiceEditError = 'This quantity cannot be converted exactly. Adjust the quantity before changing the unit.'; return; }
     const nextPrice = nextUnit === 'piece' ? Number(row.product.piecePrice) : priceFor(row.product);
-    cart = cart.map(item => item.product.id === productId ? { ...item, saleUnit: nextUnit, qty: nextQty, masterPrice: nextPrice, unitPrice: item.isFree ? 0 : nextPrice } : item);
+    cart = cart.map(item => item.product.id === productId ? { ...item, saleUnit: nextUnit, qty: nextQty, masterPrice: nextPrice, unitPrice: item.isFree ? 0 : nextPrice,previousPriceContext:undefined,previousAppliedPrice:undefined } : item);
   }
 
   let appliedCrmLeadId = $state('');
@@ -1876,21 +1893,21 @@ authorized = true;
     const requestedStock = saleUnit === 'piece' ? 1 / piecesPerPack : 1;
     if (!isExhibitionOverstockBilling() && currentStock + requestedStock > available + 0.0000001) { error = `Insufficient stock for ${product.name}. Available: ${saleUnit === 'piece' ? Math.floor(available * piecesPerPack) + ' pieces' : available + ' ' + product.unit}.`; return; }
     if (existing) cart = cart.map(row => row.product.id === product.id ? { ...row, qty: row.qty + 1 } : row);
-    else cart = [...cart, { product, qty: 1, masterPrice: price, unitPrice: price, saleUnit }];
+    else {const p=priorPrice(product.id,saleUnit);cart = [...cart, { product, qty: 1, masterPrice: price, unitPrice:p?.price??price, saleUnit,...(p?{previousPriceContext,previousAppliedPrice:p.price}:{}) }];}
   }
 
   function changeSellingPrice(productId: string, rawValue: string) {
     if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Price changes are locked on invoices with recorded payment.'; return; }
     const value = Number(rawValue);
     if (!Number.isFinite(value) || value <= 0 || value > 10000000) { error = 'Enter a valid selling price greater than zero.'; return; }
-    cart = cart.map(row => row.product.id === productId ? { ...row, isFree: false, unitPrice: Math.round(value * 100) / 100 } : row);
+    cart = cart.map(row => row.product.id === productId ? { ...row, isFree: false, unitPrice: Math.round(value * 100) / 100,previousPriceContext:undefined,previousAppliedPrice:undefined } : row);
     error = '';
   }
 
   function toggleFreeItem(productId: string) {
     if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Free-item changes are locked on invoices with recorded payment.'; return; }
     cart = cart.map(row => row.product.id === productId
-      ? { ...row, isFree: !row.isFree, unitPrice: row.isFree ? row.masterPrice : 0 }
+      ? { ...row, isFree: !row.isFree, unitPrice: row.isFree ? row.masterPrice : 0,previousPriceContext:undefined,previousAppliedPrice:undefined }
       : row);
     error = '';
   }
@@ -2947,6 +2964,10 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           <div class="cart-line-info">
             <strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong>
             <small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)}</small>
+            {#if !row.isFree&&priorPrice(row.product.id,row.saleUnit)}
+              {@const p=priorPrice(row.product.id,row.saleUnit)!}
+              <div class="previous-unit-price"><small>Previous purchase: {money(p.originalPrice)} · {p.source==='vyapar'?'Vyapar':'WELLWITH'}{p.price!==p.originalPrice?' · current floor '+money(p.price):''}</small><button type="button" disabled={row.unitPrice===p.price} onclick={()=>adoptPriorPrice(row)}>{row.unitPrice===p.price?'✓ Applied':'Use previous price'}</button></div>
+            {/if}
             <div class="invoice-edit-line-fields">
               <label class="line-selling-price">Selling price (₹)
                 <input type="number" min="0" max="10000000" step="0.01" value={row.unitPrice}
@@ -3116,10 +3137,14 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <button type="button" onclick={() => mobileCartOpen = false} aria-label="Close cart">×</button>
     </div>
     <div class="mobile-drawer-content">
+      {#if previousPriceBusy||previousPriceError}<small role="status">{previousPriceBusy?'Checking previous prices…':previousPriceError}</small>{/if}
       <div class="mobile-cart-lines">
         {#each cart as row (row.product.id)}
           <div class="mobile-cart-line">
-            <div class="mobile-cart-line-main"><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)}</small><label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
+            <div class="mobile-cart-line-main"><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)}</small>{#if !row.isFree&&priorPrice(row.product.id,row.saleUnit)}
+              {@const p=priorPrice(row.product.id,row.saleUnit)!}
+              <div class="previous-unit-price"><small>Previous purchase: {money(p.originalPrice)} · {p.source==='vyapar'?'Vyapar':'WELLWITH'}{p.price!==p.originalPrice?' · current floor '+money(p.price):''}</small><button type="button" disabled={row.unitPrice===p.price} onclick={()=>adoptPriorPrice(row)}>{row.unitPrice===p.price?'✓ Applied':'Use previous price'}</button></div>
+            {/if}<label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
             <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : 'Free item'}</button></div></div>
             <strong class="mobile-line-total">{money(row.qty * row.unitPrice)}</strong>
             <div class="qty-controls"><button type="button" onclick={() => changeQty(row.product.id, row.qty - 1)} aria-label="Decrease quantity">−</button><span>{row.qty}</span><button type="button" onclick={() => changeQty(row.product.id, row.qty + 1)} aria-label="Increase quantity">+</button><button type="button" class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
@@ -3307,6 +3332,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 
 
 <style>
+.previous-unit-price{display:grid;gap:3px;padding:6px 0}.previous-unit-price small{color:#315d45;font-weight:650}.previous-unit-price button{justify-self:start;border:1px solid #96b29d;background:#e9f4ec;border-radius:6px;color:#255039;padding:6px 8px;font-size:11px;min-height:32px}
   .checkout-wa-unavailable{display:grid;gap:3px;border:1px solid #dce9db;background:#f8faf7;border-radius:10px;padding:10px;color:#526656;font-size:12px}.checkout-wa-unavailable small{font-size:11px;color:#718071;line-height:1.4}
   .held-bills-panel{margin:0 0 14px;padding:12px;border:1px solid #dce8df;border-radius:13px;background:#f7faf7}.held-bills-heading{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;color:#244c34}.held-bills-heading span,.held-bills-panel small{color:#6e7c72;font-size:11px}.held-bill-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid #e4ece5}.held-bill-row>div:first-child{display:grid;gap:3px;min-width:0}.held-bill-row strong{font-size:12px}.held-bill-row small{overflow-wrap:anywhere}.held-bill-actions{display:flex;gap:5px;flex-shrink:0}.held-bill-actions button,.hold-bill-button{border:1px solid #cbdccf;border-radius:8px;background:#fff;color:#176b3d;padding:8px 11px;font-size:12px;font-weight:750}.held-bill-actions .held-bill-discard{color:#a33;border-color:#ead5d5}.hold-bill-button{width:100%;margin:8px 0 12px;background:#eff7f0}.held-bill-actions button:disabled,.hold-bill-button:disabled{opacity:.55}
   .pos-invoice-meta {

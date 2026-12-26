@@ -3,6 +3,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldPath, FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {mergePreviousRetailPrices} from './previousPurchasePricing.js';
 import {activeOffer,indiaOfferDate,repeatPurchaseUnitPrice,toPaise} from './quantityPricing.js';
 import {manageQuantityOffers,normalizedQuantityOffers,QUANTITY_CONFIG} from './quantityOfferAdmin.js';
 import {historicalReorderProductId} from './historyReorder.js';
@@ -578,6 +579,8 @@ export const getCustomerStoreData = onCall(
       const created = order.createdAt?.toDate?.()?.getTime?.();
       recordLatestItems(order.items, Number.isFinite(created) ? created : 0,true);
     }
+    const historicalPrices = await db.collection('previousPurchases').where('customerId','==',customerId).limit(1001).get();
+    if(!salesAndOrderSnapshots.some(s=>s.size>=100))mergePreviousRetailPrices(historicalPrices,productsSnap.docs,latestPurchasePriceByProduct);
     const recentSales = [...salesById.values()].sort((a, b) => {
       const dateValue = (sale: FirebaseFirestore.QueryDocumentSnapshot) => {
         const data = sale.data();
