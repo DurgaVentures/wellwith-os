@@ -70,7 +70,7 @@
   let loadedAt = $state('');
   let dirty = $state(false);
   type SettingsVersion={exists:boolean;version:{seconds:number;nanoseconds:number}|null};
-  type SettingsPayload={requestId:string;expected:SettingsVersion;config:Config};
+  type SettingsPayload={requestId:string;expected:SettingsVersion;config:Omit<Config,'activeExhibition'>&{activeExhibition?:Config['activeExhibition']}};
   let expectedSettings=$state<SettingsVersion|null>(null);
   let pendingSettings=$state<{uid:string;payload:SettingsPayload}|null>(null);
   let settingsRecoveryBlocked=$state(false);
@@ -153,7 +153,7 @@
       authorized = true;
       if (isSuperAdmin) { await Promise.all([loadLeadSequence(), loadInvoiceSequences()]); }
       loadedAt = new Date().toLocaleString('en-IN');
-      const configKeys = ['registrationType', 'storeInvoicePrefix', 'b2bInvoicePrefix', 'onlineInvoicePrefix', 'exhibitionInvoicePrefix', 'activeExhibition', 'invoiceFooter', 'printerBaudRate', 'printerPaperWidthMm', 'printerPortLabel', 'paymentMethods', 'defaultPaymentMode', 'timeZone', 'financialYearStart'];
+      const configKeys = ['registrationType', 'storeInvoicePrefix', 'b2bInvoicePrefix', 'onlineInvoicePrefix', 'exhibitionInvoicePrefix', 'invoiceFooter', 'printerBaudRate', 'printerPaperWidthMm', 'printerPortLabel', 'paymentMethods', 'defaultPaymentMode', 'timeZone', 'financialYearStart'];
       dirty = !snapshot.exists() || configKeys.some(key => existing[key] === undefined);
     } catch (e) {
       authorized = false;
@@ -488,11 +488,6 @@
     const prefixes = [form.storeInvoicePrefix, form.b2bInvoicePrefix, form.onlineInvoicePrefix, form.exhibitionInvoicePrefix].map(v => v.trim());
     if (prefixes.some(v => !/^[A-Za-z0-9_-]{1,12}$/.test(v))) return 'Invoice prefixes must be 1–12 letters, numbers, hyphens or underscores.';
     if (new Set(prefixes.map(v => v.toUpperCase())).size !== 4) return 'Store, B2B, online and exhibition invoice prefixes must be unique.';
-    if (form.activeExhibition.enabled) {
-      const e = form.activeExhibition;
-      if (!e.name.trim() || !e.venue.trim() || !e.city.trim() || !e.state.trim() || !/^\d{6}$/.test(e.pincode.trim())) return 'An active exhibition requires its name, venue, city, state and 6-digit PIN code.';
-      if (!e.startDate || !e.endDate || e.endDate < e.startDate) return 'Enter valid exhibition start and end dates.';
-    }
     if (![58, 80].includes(Number(form.printerPaperWidthMm))) return 'Thermal paper width must be 58 mm or 80 mm.';
     if (![1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200].includes(Number(form.printerBaudRate))) return 'Choose a supported serial baud rate.';
     if (!form.paymentMethods.length) return 'Enable at least one payment method.';
@@ -508,10 +503,9 @@
     if(!functions||!auth?.currentUser||!authorized)return;
     if(!expectedSettings){error='Refresh and review the current business settings version before saving.';return;}
     const validation=validate();if(validation){error=validation;return;}
-    const clean:Config={
+    const clean:Omit<Config,'activeExhibition'>={
       legalName:form.legalName.trim(),gstin:form.gstin.trim().toUpperCase(),registrationType:form.registrationType,address:form.address.trim(),phone:form.phone.trim(),email:form.email.trim(),stateCode:form.stateCode.trim(),stateName:form.stateName.trim(),
       storeInvoicePrefix:form.storeInvoicePrefix.trim(),b2bInvoicePrefix:form.b2bInvoicePrefix.trim(),onlineInvoicePrefix:form.onlineInvoicePrefix.trim(),exhibitionInvoicePrefix:form.exhibitionInvoicePrefix.trim(),
-      activeExhibition:{enabled:form.activeExhibition.enabled,name:form.activeExhibition.name.trim(),venue:form.activeExhibition.venue.trim(),city:form.activeExhibition.city.trim(),state:form.activeExhibition.state.trim(),pincode:form.activeExhibition.pincode.trim(),startDate:form.activeExhibition.startDate,endDate:form.activeExhibition.endDate},
       invoiceFooter:form.invoiceFooter.trim(),printerConnection:form.printerConnection,printerPortLabel:form.printerPortLabel.trim(),printerBaudRate:Number(form.printerBaudRate),printerPaperWidthMm:Number(form.printerPaperWidthMm),defaultPaymentMode:form.defaultPaymentMode,paymentMethods:[...form.paymentMethods],currency:'INR',timeZone:form.timeZone,financialYearStart:form.financialYearStart
     };
     const p={uid:auth.currentUser.uid,payload:{requestId:crypto.randomUUID(),expected:$state.snapshot(expectedSettings),config:clean}};
@@ -573,10 +567,11 @@
   <section class="panel"><h2>Access required</h2><p class="muted">Sign in with an active Owner or Super Admin profile to manage business settings.</p></section>
 {:else}
   <div class="settings-layout" inert={saving||!!pendingSettings||settingsRecoveryBlocked}>
+    <div class="settings-mobile-select"><label for="settings-section">Settings section</label><select id="settings-section" bind:value={activeTab}><option value="company">Company &amp; GST</option><option value="billing">Billing &amp; invoices</option><option value="exhibition">Exhibition workspace</option><option value="printer">Printer</option><option value="operations">Operations</option><option value="warehouses">Warehouse master</option>{#if isSuperAdmin}<option value="lead-numbering">Lead numbering</option>{/if}</select></div>
     <nav class="settings-nav" aria-label="Settings sections">
       <button class:active={activeTab==='company'} onclick={()=>activeTab='company'}><span>01</span><b>Company & GST</b><small>Legal identity and registration</small></button>
       <button class:active={activeTab==='billing'} onclick={()=>activeTab='billing'}><span>02</span><b>Billing & invoices</b><small>Prefixes and invoice footer</small></button>
-      <button class:active={activeTab==='exhibition'} onclick={()=>activeTab='exhibition'}><span>03</span><b>Exhibition setup</b><small>Configure event once before billing</small></button>
+      <button class:active={activeTab==='exhibition'} onclick={()=>activeTab='exhibition'}><span>03</span><b>Exhibition</b><small>Open dedicated workspace</small></button>
       <button class:active={activeTab==='printer'} onclick={()=>activeTab='printer'}><span>04</span><b>Printer</b><small>Thermal printer configuration</small></button>
       <button class:active={activeTab==='operations'} onclick={()=>activeTab='operations'}><span>05</span><b>Operations</b><small>Payment and system defaults</small></button>
       <button class:active={activeTab==='warehouses'} onclick={()=>activeTab='warehouses'}><span>06</span><b>Warehouse master</b><small>Store, Online and Exhibition locations</small></button>
@@ -632,18 +627,9 @@
           </div>
         {/if}
       {:else if activeTab==='exhibition'}
-        <div class="section-head"><div><h2>Exhibition setup</h2><p>Configure the event once before staff start billing. POS will show Exhibition only while this event is enabled and within its dates.</p></div><span class="status-chip">{form.activeExhibition.enabled ? 'Enabled' : 'Not active'}</span></div>
-        <div class="field-block"><label class="payment-option"><input type="checkbox" bind:checked={form.activeExhibition.enabled} onchange={()=>dirty=true}/><span>Enable this exhibition for POS billing</span></label></div>
-        <div class="form-grid">
-          <label>Exhibition name *<input bind:value={form.activeExhibition.name} oninput={()=>dirty=true} placeholder="Bengaluru Cake Show 2026"/></label>
-          <label>Venue *<input bind:value={form.activeExhibition.venue} oninput={()=>dirty=true} placeholder="Venue / exhibition grounds"/></label>
-          <label>City *<input bind:value={form.activeExhibition.city} oninput={()=>dirty=true} placeholder="Bengaluru"/></label>
-          <label>State *<input bind:value={form.activeExhibition.state} oninput={()=>dirty=true} placeholder="Karnataka"/></label>
-          <label>PIN code *<input bind:value={form.activeExhibition.pincode} maxlength="6" inputmode="numeric" oninput={()=>dirty=true} placeholder="6-digit PIN"/></label>
-          <label>Start date *<input type="date" bind:value={form.activeExhibition.startDate} oninput={()=>dirty=true}/></label>
-          <label>End date *<input type="date" bind:value={form.activeExhibition.endDate} oninput={()=>dirty=true}/></label>
-        </div>
-        <div class="info-note">Staff do not enter event details on every bill. They select Exhibition in POS; the event details and EX- invoice prefix are attached automatically. Disable the event after it ends. This setting does not rewrite historical sales.</div>
+        <div class="section-head"><div><h2>Exhibition workspace</h2><p>Event setup, activation, stock closure, visitor capture and performance now live together in Exhibition.</p></div></div>
+        <div class="info-note">The old POS exhibition configuration is preserved for legacy history. To create a new event or import a legacy event, use the single Events screen. The EX invoice prefix remains under Billing.</div>
+        <button class="primary" onclick={()=>{if(!dirty||confirm('Leave Settings with unsaved changes?'))window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'exhibition'}}));}}>Open Exhibition workspace</button>
       {:else if activeTab==='printer'}
         <div class="section-head"><div><h2>Thermal printer</h2><p>Saved device preferences for the 2-inch thermal printer connected through the Windows serial port.</p></div><span class="status-chip">{form.printerPaperWidthMm} mm</span></div>
         <div class="form-grid">

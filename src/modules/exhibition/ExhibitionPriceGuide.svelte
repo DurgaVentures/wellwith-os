@@ -4,6 +4,7 @@
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule } from '../../permissions/rbac';
 
+  let {embedded=false}:{embedded?:boolean}=$props();
   type PriceRow = {
     id: string;
     sku: string;
@@ -89,11 +90,11 @@
 </svelte:head>
 
 <div class="price-guide">
-  <header class="heading">
+  <header class="heading" class:embedded>
     <div>
-      <p class="eyebrow">INTERNAL · EXHIBITION SALES</p>
-      <h1>Exhibition Price Guide</h1>
-      <p class="subheading">Quickly check product MRP and purchase cost before discussing a discount.</p>
+      {#if !embedded}<p class="eyebrow">INTERNAL · EXHIBITION SALES</p>{/if}
+      <h1>{embedded?'Price guide':'Exhibition Price Guide'}</h1>
+      {#if !embedded}<p class="subheading">Quickly check product MRP and purchase cost before discussing a discount.</p>{/if}
     </div>
     <button class="refresh" onclick={load} disabled={loading}>↻ Refresh</button>
   </header>
@@ -180,4 +181,4 @@
   .empty{padding:42px 15px;text-align:center;color:#718076;background:#fff;border:1px dashed #dce5dd;border-radius:12px}
   footer{font-size:11px;color:#829087;margin-top:13px;line-height:1.5}
   @media(max-width:650px){.heading{align-items:stretch;flex-direction:column}.refresh{width:100%;min-height:42px}.toolbar{grid-template-columns:1fr}.inactive-toggle{padding:4px 0}.desktop-table{display:none}.mobile-list{display:block}}
-</style>
+.heading.embedded{margin:0;gap:8px}.heading.embedded>div{flex:0 1 auto;min-width:0}.heading.embedded h1{font-size:18px}.toolbar input,.toolbar select{min-width:0;max-width:100%}</style>
