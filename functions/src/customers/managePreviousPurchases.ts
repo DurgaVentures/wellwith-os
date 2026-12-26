@@ -46,7 +46,7 @@ export const managePreviousPurchases=onCall({cors:callableCors,region:'asia-sout
   if(!allowed((await tx.get(actor)).data(),true))throw new HttpsError('permission-denied','Owner or Super Admin only.');
   const [directory,products]=await Promise.all([tx.get(customers.select('mobile','mobileNormalized','name','status','type').limit(5001)),tx.get(db.collection('products').select('sku','barcode','name','status','unit','piecesPerPack').limit(5001))]);
   if(directory.size>5000||products.size>5000)throw new HttpsError('resource-exhausted','Directory exceeds the reviewed import limit.');
-  const targets=new Map<string,{id:string;create:boolean;name:string;segment:Row['segment']}>();
+  const targets=new Map<string,{id:string;create:boolean;name:string;segment:Row['segment'];date:string;sourceChannel:Row['sourceChannel']}>();
   const plans:{row:Row;customerId:string;productId:string;productName:string;unitPricePaise:number|null;priceEligible:boolean;matchedUnit:string;rowDigest:string;id:string}[]=[];
   const issues:{sourceId:string;reason:string}[]=[];
   for(const r of rows){
@@ -56,7 +56,8 @@ export const managePreviousPurchases=onCall({cors:callableCors,region:'asia-sout
    if(directory.docs.some(s=>s.id===canonical&&!matches.some(m=>m.id===s.id))){issues.push({sourceId:r.sourceId,reason:'Canonical customer ID conflicts.'});continue;}
    const old=targets.get(r.mobile),customerId=matches[0]?.id??canonical;
    if(old&&!matches.length&&(normalize(old.name)!==normalize(r.name)||old.segment!==r.segment)){issues.push({sourceId:r.sourceId,reason:'New customer has inconsistent name or segment.'});continue;}
-   targets.set(r.mobile,{id:customerId,create:!matches.length,name:r.name,segment:r.segment});
+   if(!old||r.date<old.date)targets.set(r.mobile,{id:customerId,create:!matches.length,name:r.name,segment:r.segment,date:r.date,sourceChannel:r.sourceChannel});
+   else if(!matches.length&&r.date===old.date&&r.sourceChannel!==old.sourceChannel){issues.push({sourceId:r.sourceId,reason:'New customer has same-day conflicting acquisition channels. Review separately.'});continue;}
    const code=normalize(r.productCode),name=normalize(r.productName);
    const byCode=code?products.docs.filter(s=>[s.get('sku'),s.get('barcode')].some(v=>normalize(v)===code)):[];
    const byName=name?products.docs.filter(s=>normalize(s.get('name'))===name):[];
@@ -83,12 +84,12 @@ export const managePreviousPurchases=onCall({cors:callableCors,region:'asia-sout
   for(const p of plans){
    const target=targets.get(p.row.mobile)!;
    if(target.create&&!created.has(target.id)){
-    tx.create(customers.doc(target.id),{name:target.name,mobile:p.row.mobile,mobileNormalized:p.row.mobile,type:target.segment,email:'',gstin:'',billingAddress:'',shippingAddress:'',city:'',state:'',stateCode:'',pincode:'',notes:'',status:'active',acquisitionChannel:target.segment==='b2b'?'b2b':'store',acquisitionSource:'vyapar_previous_purchases',lastPurchaseChannel:'',totalOrders:0,createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid});
+    tx.create(customers.doc(target.id),{name:target.name,mobile:p.row.mobile,mobileNormalized:p.row.mobile,type:target.segment==='b2b'?'b2b':target.sourceChannel==='online'?'online':'retail',email:'',gstin:'',billingAddress:'',shippingAddress:'',city:'',state:'',stateCode:'',pincode:'',notes:'',status:'active',acquisitionChannel:target.sourceChannel,acquisitionSource:'vyapar_previous_purchases',lastPurchaseChannel:'',totalOrders:0,createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid});
     created.add(target.id);
    }
   }
   let imported=0;
-  for(let i=0;i<plans.length;i++){const p=plans[i];if(prior[i].exists)continue;tx.create(history.doc(p.id),{source:'vyapar',sourceId:p.row.sourceId,rowDigest:p.rowDigest,invoiceNo:p.row.invoiceNo,date:p.row.date,customerId:p.customerId,productId:p.productId,productName:p.productName,sourceProductCode:p.row.productCode,sourceProductName:p.row.productName,quantity:p.row.quantity,paidQuantity:p.row.paidQuantity,paidAmountPaise:p.row.paidAmountPaise,unitPricePaise:p.unitPricePaise,segment:p.row.segment,sourceChannel:p.row.sourceChannel,sourceUnit:p.row.sourceUnit,matchedUnit:p.matchedUnit,matchedSku:p.row.matchedSku,historyOnly:p.row.historyOnly,priceEligible:p.priceEligible,fullyPaid:p.row.fullyPaid,kind:p.row.kind,createdAt:stamp,createdBy:uid});imported++;}
+  for(let i=0;i<plans.length;i++){const p=plans[i];if(prior[i].exists)continue;tx.create(history.doc(p.id),{source:'vyapar',sourceId:p.row.sourceId,rowDigest:p.rowDigest,invoiceNo:p.row.invoiceNo,date:p.row.date,customerId:p.customerId,productId:p.productId,productName:p.productName,sourceProductCode:p.row.productCode,sourceProductName:p.row.productName,sourceCustomerName:p.row.name,quantity:p.row.quantity,paidQuantity:p.row.paidQuantity,paidAmountPaise:p.row.paidAmountPaise,unitPricePaise:p.unitPricePaise,segment:p.row.segment,sourceChannel:p.row.sourceChannel,sourceUnit:p.row.sourceUnit,matchedUnit:p.matchedUnit,matchedSku:p.row.matchedSku,historyOnly:p.row.historyOnly,priceEligible:p.priceEligible,fullyPaid:p.row.fullyPaid,kind:p.row.kind,createdAt:stamp,createdBy:uid});imported++;}
   if(imported||created.size)tx.create(db.collection('previousPurchaseImportAudit').doc(hash([uid,digest])),{source:'vyapar',digest,imported,newCustomers:created.size,sourceRowIds:plans.map(p=>p.id),createdAt:stamp,createdBy:uid});
   return {committed:true,imported,replayed:rows.length-imported,newCustomers:created.size};
  });

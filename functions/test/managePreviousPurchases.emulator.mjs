@@ -56,3 +56,11 @@ test('reviewed mapping keeps raw code/unit; retired history only cannot suggest 
  await db.doc('products/contradiction').set({sku:'OTHER',barcode:'OLD-CODE',name:'Other product',status:'active',unit:'pcs'});
  assert.equal((await preview([row({sourceId:'contradict',productCode:'OLD-CODE',matchedSku:'SYN-001'})])).ready,false);
 });
+
+test('new online acquisition preserves earliest reviewed channel and source alias',async()=>{
+ const rows=[row({sourceId:'online-later',mobile:'9000000004',name:'Synthetic online',sourceChannel:'store',date:'2026-12-02'}),row({sourceId:'online-earlier',mobile:'9000000004',name:'Synthetic online',sourceChannel:'online',date:'2026-12-01'})];
+ const p=await preview(rows);assert.equal(p.ready,true);
+ await run({action:'commit',rows,digest:p.digest});const c=await db.doc('customers/mobile_9000000004').get();
+ assert.equal(c.get('type'),'online');assert.equal(c.get('acquisitionChannel'),'online');
+ const h=await db.collection('previousPurchases').where('sourceId','==','online-earlier').get();assert.equal(h.docs[0].get('sourceCustomerName'),'Synthetic online');
+});

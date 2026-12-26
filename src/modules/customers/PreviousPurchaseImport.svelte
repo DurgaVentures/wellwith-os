@@ -4,12 +4,12 @@
  type Row={sourceId:string;invoiceNo:string;date:string;mobile:string;name:string;productCode:string;productName:string;quantity:number;paidQuantity:number;paidAmountPaise:number;segment:'retail'|'b2b';sourceChannel:'store'|'online'|'b2b'|'exhibition';sourceUnit:string;fullyPaid:boolean;matchedSku?:string;matchedUnit?:string;historyOnly?:boolean;kind:'purchase'|'free'|'credit_note'};
  type Preview={ready:boolean;digest:string|null;issues:{sourceId:string;reason:string}[];rows:number;newCustomers:number;alreadyImported:number;historyOnly:number;priceEligible:number;matches:{sourceId:string;productName:string;unitPricePaise:number|null;fullyPaid:boolean;sourceChannel:string;sourceProductCode:string;sourceUnit:string;matchedUnit:string;historyOnly:boolean;priceEligible:boolean}[]};
  let {refresh}:{refresh:()=>Promise<void>}=$props();
- let chunks=$state<Row[][]>([]),previews=$state<Preview[]>([]),busy=$state(false),message=$state(''),error=$state(''),committed=$state(0),fileName=$state('');
+ let chunks=$state<Row[][]>([]),previews=$state<Preview[]>([]),busy=$state(false),message=$state(''),error=$state(''),committed=$state(0),excluded=$state(0),fileName=$state('');
  const count=$derived(chunks.reduce((n,r)=>n+r.length,0));
  const ready=$derived(chunks.length>0&&previews.length===chunks.length&&previews.every(p=>p.ready&&p.digest));
  async function choose(e:Event){
   const file=(e.currentTarget as HTMLInputElement).files?.[0];if(!file||busy)return;
-  chunks=[];previews=[];error='';message='';committed=0;fileName=file.name;
+  chunks=[];previews=[];error='';message='';committed=0;excluded=0;fileName=file.name;
   try{
    if(file.size>5*1024*1024)throw Error('Use a normalized JSON file under 5 MB.');
    const data=JSON.parse(await file.text());
@@ -36,6 +36,13 @@
    message=ready?'All rows matched. Review the summary before confirming.':'Resolve the highlighted issues and choose the corrected file. Nothing imported.';
   }catch(ex){error=ex instanceof Error?ex.message:'Preview failed.';}finally{busy=false;}
  }
+ function excludeProblemGroups(){
+  if(busy)return;
+  const issueIds=new Set(previews.flatMap(p=>p.issues.map(i=>i.sourceId)));
+  const mobiles=new Set(chunks.flat().filter(r=>issueIds.has(r.sourceId)).map(r=>r.mobile));
+  if(!mobiles.size)return;
+  const before=count;chunks=chunks.map(c=>c.filter(r=>!mobiles.has(r.mobile))).filter(c=>c.length);excluded+=before-count;previews=[];message='Excluded '+(before-count)+' unresolved rows in '+mobiles.size+' customer groups. Review the remaining rows again. Original file is unchanged.';
+ }
  async function commit(){
   if(busy||!ready||!functions||!auth?.currentUser)return;
   if(!confirm('Import the reviewed previous purchases? No accounting, stock or sale will be created.'))return;
@@ -56,10 +63,12 @@
  <p>Owner only · normalized JSON · invoices through 25 Dec 2026. Previous purchases are separate from WELLWITH sales, stock, GST, payments and invoice numbering.</p>
  <input type="file" accept=".json,application/json" aria-label="Choose normalized previous purchases" disabled={busy} onchange={choose}/>
  {#if count}<p>{fileName} · {count} rows · {chunks.length} chunks</p><button type="button" onclick={preview} disabled={busy}>{busy?'Working…':'Preview import'}</button>{/if}
+ {#if excluded}<p>{excluded} rows explicitly excluded for separate review.</p>{/if}
  {#if previews.length}
  <p>{previews.reduce((n,p)=>n+p.rows,0)} matched · {previews.reduce((n,p)=>n+p.alreadyImported,0)} already imported · {previews.reduce((n,p)=>n+p.newCustomers,0)} new customer matches · {previews.reduce((n,p)=>n+p.historyOnly,0)} history-only · {previews.reduce((n,p)=>n+p.priceEligible,0)} price-eligible</p>
  {#each previews.flatMap(p=>p.issues) as issue}<p class="error">{issue.sourceId}: {issue.reason}</p>{/each}
  <details><summary>Matched products and paid unit prices</summary>{#each previews.flatMap(p=>p.matches) as m}<p>{m.sourceId} · {m.sourceProductCode} → {m.productName} · {m.unitPricePaise===null?'No paid price':'₹'+(m.unitPricePaise/100).toFixed(2)} · {m.sourceChannel.toUpperCase()} · {m.fullyPaid?'Fully paid':'Not fully paid'} · {m.sourceUnit} → {m.matchedUnit||'unmatched unit'} · {m.historyOnly?'History only':m.priceEligible?'Price eligible':'No price suggestion'}</p>{/each}</details>
+ {#if previews.some(p=>p.issues.length)}<button type="button" disabled={busy} onclick={excludeProblemGroups}>Exclude unresolved customer groups &amp; review remaining</button>{/if}
  <button type="button" onclick={commit} disabled={busy||!ready}>Confirm historical import</button>
  {/if}
  {#if message}<p role="status">{message}</p>{/if}{#if error}<p class="error" role="alert">{error}</p>{/if}

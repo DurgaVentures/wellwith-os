@@ -48,6 +48,7 @@ import { createProductCategory } from './products/createProductCategory.js';
 import { setProductStatus } from './products/setProductStatus.js';
 
 import { recordCrmDuplicateReview } from './crm/recordCrmDuplicateReview.js';
+export {getPreviousPurchasePrices} from './customers/getPreviousPurchasePrices.js';
 export {managePreviousPurchases} from './customers/managePreviousPurchases.js';
 import { saveCustomerMaster } from './customers/saveCustomerMaster.js';
 import { saveExpenseEntry } from './expenses/saveExpenseEntry.js';
