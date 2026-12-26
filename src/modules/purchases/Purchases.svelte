@@ -11,7 +11,7 @@
   type PurchaseInvoice = { id:string; purchaseOrderId:string; purchaseNo:string; supplierInvoiceNo:string; supplierId:string; supplierName:string; supplierGstin:string; invoiceDate:string; dueDate:string; status:string; paymentStatus:string; totalAmount:number; taxableTotal:number; taxType:string; cgstTotal:number; sgstTotal:number; igstTotal:number; paidAmount:number; balanceDue:number; purchaseReturnAmount:number; netBalanceDue:number; notes:string; items:PurchaseLine[] };
   type Product = { id:string; name:string; sku:string; unit:string; purchaseCost:number; batchTracking:boolean; expiryTracking:boolean; status:string };
   type Supplier = { id:string; name:string; gstin:string; paymentTermsDays:number; stateCode:string };
-  type ManualInvoiceLine = { productId:string; productName:string; sku:string; hsn:string; unit:string; quantity:number; receivedQty:number; unitCost:number; gstRate:number; batchNo:string; mfgDate:string; expiryDate:string; damagedQty:number };
+  type ManualInvoiceLine = { productId:string; productName:string; sku:string; hsn:string; unit:string; quantity:number; receivedQty:number; unitCost:number; gstRate:number; batchNo:string; mfgDate:string; expiryDate:string; damagedQty:number; rateIncludesGst?:boolean };
   type Progress = { id:string; purchaseInvoiceId:string; purchaseNo:string; supplierId:string; supplierName:string; lineIndex:number; productId:string; orderedQty:number; receivedQty:number; lastReceiptId:string; lastReceiptQty:number };
   type Batch = { id:string; productId:string; batchNo:string };
   type Receipt = { id:string; receiptNo:string; purchaseNo:string; supplierName:string; productName:string; sku:string; batchNo:string; quantity:number; saleableQty:number; damagedQty:number; damageStatus:string; warehouseId:string; receivedDate:string; createdAt?:unknown };
@@ -27,7 +27,7 @@
   let manualActive=$state(-1),manualProductSelect:HTMLSelectElement|undefined=$state();
   const draftKey=(uid:string)=>'wellwith-purchases-draft-v2:'+uid;
   const monthDay=(month:string,end=false)=>{if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return '';return end?new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).toISOString().slice(0,10):month+'-01';};
-  type ManualPayload={requestId:string;supplierId:string;supplierInvoiceNo:string;invoiceDate:string;dueDate:string;taxType:string;notes:string;items:{productId:string;quantity:number;unitCost:number;gstRate:number}[]};
+  type ManualPayload={requestId:string;supplierId:string;supplierInvoiceNo:string;invoiceDate:string;dueDate:string;taxType:string;notes:string;items:{productId:string;quantity:number;unitCost:number;gstRate:number;rateIncludesGst?:boolean}[]};
   type CombinedPayload={invoice:ManualPayload;receipt:{warehouseId:string;receivedDate:string;lines:GrnLinePayload[]}};
   let manualPending=$state<{uid:string;payload:ManualPayload|CombinedPayload}|null>(null);
   type InvoiceMeta={supplierInvoiceNo:string;invoiceDate:string;dueDate:string;notes:string};
@@ -106,8 +106,9 @@
   const selectedGrnInvoice = $derived(invoices.find((inv:PurchaseInvoice)=>inv.id===selectedGrnInvoiceId)??null);
 
   const manualSupplier = $derived(suppliers.find((s:Supplier)=>s.id===manualSupplierId)??null);
-  const taxablePaise=(l:ManualInvoiceLine)=>Math.round(l.quantity*l.unitCost*100);
-  const taxPaise=(l:ManualInvoiceLine)=>Math.round(taxablePaise(l)*l.gstRate/100);
+  const enteredPaise=(l:ManualInvoiceLine)=>Math.round(l.quantity*l.unitCost*100);
+  const taxablePaise=(l:ManualInvoiceLine)=>l.rateIncludesGst?Math.round(enteredPaise(l)*100/(100+l.gstRate)):enteredPaise(l);
+  const taxPaise=(l:ManualInvoiceLine)=>l.rateIncludesGst?enteredPaise(l)-taxablePaise(l):Math.round(taxablePaise(l)*l.gstRate/100);
   const manualTaxableTotal = $derived(manualLines.reduce((n,l)=>n+taxablePaise(l),0)/100);
   const manualTaxTotal = $derived(manualLines.reduce((n,l)=>n+taxPaise(l),0)/100);
   const manualBillQty=$derived(manualLines.reduce((n,l)=>n+(l.productId?l.quantity:0),0));
@@ -206,8 +207,9 @@
   function addManualInvoiceLine(){if(saving||manualPending||manualLines.length>=20)return;const unfinished=manualLines.findIndex(l=>!lineValid(l));if(unfinished>=0){manualActive=unfinished;void focusManualProduct();return;}manualActive=manualLines.length;manualLines=[...manualLines,blankLine()];void focusManualProduct();}
   function saveManualLine(next=false){if(!activeLine||!lineValid(activeLine))return;manualActive=-1;if(next)addManualInvoiceLine();}
   function removeManualLine(i:number){if(saving||manualPending)return;if(manualLines[i]?.productId&&!confirm('Remove this draft item?'))return;manualLines=manualLines.filter((_,j)=>j!==i);manualActive=manualActive===i?-1:manualActive>i?manualActive-1:manualActive;if(!manualLines.length){manualLines=[blankLine()];manualActive=0;}}
-  function chooseManualProduct(index:number,productId:string){if(saving||manualPending)return;const product=products.find((p:Product)=>p.id===productId);if(!product)return;manualLines=manualLines.map((line,i)=>i===index?{...line,productId:product.id,productName:product.name,sku:product.sku,hsn:'',unit:product.unit,unitCost:product.purchaseCost}:line);}
+  function chooseManualProduct(index:number,productId:string){if(saving||manualPending)return;const product=products.find((p:Product)=>p.id===productId);if(!product)return;manualLines=manualLines.map((line,i)=>i===index?{...line,productId:product.id,productName:product.name,sku:product.sku,hsn:'',unit:product.unit,unitCost:product.purchaseCost,rateIncludesGst:false}:line);}
   function updateManualLine(index:number,key:'quantity'|'receivedQty'|'unitCost'|'gstRate'|'damagedQty',value:string){if(saving||manualPending)return;const number=Number(value);manualLines=manualLines.map((line,i)=>{if(i!==index)return line;const n=Number.isFinite(number)?number:0;const next={...line,[key]:n};if(key==='quantity'&&line.receivedQty===line.quantity)next.receivedQty=n;if(key==='receivedQty'&&n===0){next.damagedQty=0;next.batchNo='';next.mfgDate='';next.expiryDate='';}return next;});}
+  function updateRateMode(index:number,mode:string){if(saving||manualPending)return;manualLines=manualLines.map((line,i)=>i===index?{...line,rateIncludesGst:mode==='inclusive'}:line);}
   function updateManualBatch(index:number,key:'batchNo'|'mfgDate'|'expiryDate',value:string){if(saving||manualPending)return;manualLines=manualLines.map((line,i)=>i===index?{...line,[key]:value}:line);}
   function normalizeSupplierInvoiceNo(invoiceNo:string){return invoiceNo.normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g,'');}
   async function saveManualInvoice(){
@@ -223,7 +225,7 @@
     if(!manualLines.length||manualLines.length>20||manualLines.some(l=>!lineValid(l))){error='Complete each product: billed and received quantities, damage, cost, tax and physical batch details.';manualActive=manualLines.findIndex(l=>!lineValid(l));return;}
     if(invoices.some(i=>i.supplierId===supplier.id&&normalizeSupplierInvoiceNo(i.supplierInvoiceNo)===normalizeSupplierInvoiceNo(invoiceNo))){error='Possible duplicate: this supplier invoice number is already recorded.';return;}
     if(manualGrandTotal<=0){error='Invoice total must be greater than zero.';return;}
-    const invoice:ManualPayload={requestId:crypto.randomUUID(),supplierId:supplier.id,supplierInvoiceNo:invoiceNo,invoiceDate:manualInvoiceDate,dueDate:manualDueDate||manualInvoiceDate,taxType:manualTaxType,notes:manualNotes.trim(),items:manualLines.map(l=>({productId:l.productId,quantity:Number(l.quantity),unitCost:Number(l.unitCost),gstRate:Number(l.gstRate)}))};
+    const invoice:ManualPayload={requestId:crypto.randomUUID(),supplierId:supplier.id,supplierInvoiceNo:invoiceNo,invoiceDate:manualInvoiceDate,dueDate:manualDueDate||manualInvoiceDate,taxType:manualTaxType,notes:manualNotes.trim(),items:manualLines.map(l=>({productId:l.productId,quantity:Number(l.quantity),unitCost:Number(l.unitCost),gstRate:Number(l.gstRate),...(l.rateIncludesGst?{rateIncludesGst:true}:{})}))};
     const lines:GrnLinePayload[]=[];
     if(!manualReceivedDate||manualReceivedDate>today){error='Enter a valid receipt date.';return;}
     for(const [lineIndex,l] of manualLines.entries()){
@@ -408,18 +410,20 @@
    <label>Billed qty<input type="number" min="1" step="1" value={line.quantity} disabled={saving||!!manualPending} oninput={(e)=>updateManualLine(i,'quantity',e.currentTarget.value)}/></label>
    <label>Received qty<input type="number" min="0" max={line.quantity} step="1" value={line.receivedQty} disabled={saving||!!manualPending} oninput={(e)=>updateManualLine(i,'receivedQty',e.currentTarget.value)}/></label>
    <label>Damaged<input type="number" min="0" max={line.receivedQty} step="1" value={line.damagedQty} disabled={saving||!!manualPending} oninput={(e)=>updateManualLine(i,'damagedQty',e.currentTarget.value)}/></label>
-   <label>Rate (₹)<input type="number" min="0" step="0.01" value={line.unitCost} disabled={saving||!!manualPending} oninput={(e)=>updateManualLine(i,'unitCost',e.currentTarget.value)}/></label>
+   <label>Rate type<select aria-label="Rate type" value={line.rateIncludesGst?'inclusive':'exclusive'} disabled={saving||!!manualPending} onchange={e=>updateRateMode(i,e.currentTarget.value)}><option value="exclusive">Without GST (GST extra)</option><option value="inclusive">With GST (GST included)</option></select></label>
+   <label>Rate (₹)<input type="number" min="0" step="any" value={line.unitCost} disabled={saving||!!manualPending} oninput={(e)=>updateManualLine(i,'unitCost',e.currentTarget.value)}/></label>
    <label>GST %<input type="number" min="0" max="100" step="0.01" value={line.gstRate} disabled={saving||!!manualPending} oninput={(e)=>updateManualLine(i,'gstRate',e.currentTarget.value)}/></label>
    {#if line.receivedQty>0}
    <label>Batch number *<input value={line.batchNo} disabled={saving||!!manualPending} oninput={e=>updateManualBatch(i,'batchNo',e.currentTarget.value)}/></label>
    <label class="month-field">Manufactured · month/year<input type="month" value={line.mfgDate} disabled={saving||!!manualPending} onchange={e=>updateManualBatch(i,'mfgDate',e.currentTarget.value)}/></label>
    <label class="month-field">Expiry · month/year<input type="month" value={line.expiryDate} disabled={saving||!!manualPending} onchange={e=>updateManualBatch(i,'expiryDate',e.currentTarget.value)}/></label>
    {:else}<p class="pending-line product-field">No goods received for this item; full billed quantity remains pending.</p>{/if}
+   {#if line.rateIncludesGst}<small class="product-field" style="color:#455f4e">Taxable per unit: {line.quantity>0?(taxablePaise(line)/(100*line.quantity)).toLocaleString('en-IN',{maximumFractionDigits:6}):'—'} · GST {fmt(taxPaise(line)/100)}</small>{/if}
    <div class="entry-metrics product-field"><div class="line-total"><span>Saleable</span><b>{Math.max(0,line.receivedQty-line.damagedQty)}</b></div><div class="line-total"><span>Not received</span><b>{Math.max(0,line.quantity-line.receivedQty)}</b></div><div class="line-total"><span>Line total</span><b>{fmt((taxablePaise(line)+taxPaise(line))/100)}</b></div></div>
    <div class="line-actions product-field"><button class="secondary" onclick={()=>removeManualLine(i)} disabled={saving||!!manualPending}>Remove</button><button class="secondary" onclick={()=>saveManualLine()} disabled={!lineValid(line)||saving||!!manualPending}>Save item</button><button class="primary" onclick={()=>saveManualLine(true)} disabled={!lineValid(line)||saving||!!manualPending||manualLines.length>=20}>Save &amp; add next</button></div>
   </div>
  {:else}<button class="primary add-product" onclick={addManualInvoiceLine} disabled={saving||!!manualPending||manualLines.length>=20}>＋ Add product</button>{/if}
- <div class="saved-products">{#each manualLines as line,i}{#if i!==manualActive}<article class="purchase-item"><div><strong>{line.productName||'Incomplete item'}</strong><small>{line.sku} {line.batchNo?' · '+line.batchNo:''} {line.expiryDate?' · Exp '+line.expiryDate:''}</small><div class="item-chips"><span>Billed {line.quantity}</span><span>Received {line.receivedQty}</span><span>Good {Math.max(0,line.receivedQty-line.damagedQty)}</span>{#if line.damagedQty}<span class="warn">Damaged {line.damagedQty}</span>{/if}{#if line.quantity>line.receivedQty}<span class="warn">Pending {line.quantity-line.receivedQty}</span>{/if}</div></div><div class="item-end"><b>{fmt((taxablePaise(line)+taxPaise(line))/100)}</b><button class="text-action" disabled={saving||!!manualPending} onclick={()=>{manualActive=i;void focusManualProduct();}}>Edit</button></div></article>{/if}{/each}</div>
+ <div class="saved-products">{#each manualLines as line,i}{#if i!==manualActive}<article class="purchase-item"><div><strong>{line.productName||'Incomplete item'}</strong><small>{line.sku} {line.batchNo?' · '+line.batchNo:''} {line.expiryDate?' · Exp '+line.expiryDate:''}{line.rateIncludesGst?' · GST included':''}</small><div class="item-chips"><span>Billed {line.quantity}</span><span>Received {line.receivedQty}</span><span>Good {Math.max(0,line.receivedQty-line.damagedQty)}</span>{#if line.damagedQty}<span class="warn">Damaged {line.damagedQty}</span>{/if}{#if line.quantity>line.receivedQty}<span class="warn">Pending {line.quantity-line.receivedQty}</span>{/if}</div></div><div class="item-end"><b>{fmt((taxablePaise(line)+taxPaise(line))/100)}</b><button class="text-action" disabled={saving||!!manualPending} onclick={()=>{manualActive=i;void focusManualProduct();}}>Edit</button></div></article>{/if}{/each}</div>
  </section>
  </div>
  <div class="purchase-bottom"><div class="manual-total"><div><span>Billed</span><b>{manualBillQty}</b></div><div><span>Received</span><b>{manualReceivedQty}</b></div><div><span>Damaged</span><b>{manualDamagedQty}</b></div><div><span>Saleable</span><b>{manualReceivedQty-manualDamagedQty}</b></div><div><span>Pending</span><b>{manualBillQty-manualReceivedQty}</b></div><div><span>Taxable value</span><b>{fmt(manualTaxableTotal)}</b></div><div><span>GST</span><b>{fmt(manualTaxTotal)}</b></div><div><span>Invoice total</span><strong>{fmt(manualGrandTotal)}</strong></div></div>

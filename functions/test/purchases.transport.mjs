@@ -88,5 +88,16 @@ try{const inv=await token('inventory_manager'),acct=await token('accounts'),cash
  const z=await call('recordPurchaseInvoiceWithStock',zero,inv);assert.ok(z.ok,JSON.stringify(z.body));assert.equal(z.body.result.receiptNo,'');assert.equal(z.body.result.lines[0].qty,0);assert.equal((await db.collection('inventoryMovements').get()).size,beforeZero.size);
  const zr=await call('recordPurchaseInvoiceWithStock',zero,inv);assert.ok(zr.ok);assert.equal(zr.body.result.replayed,true);assert.equal((await db.collection('supplierPayments').get()).size,0);
  console.log('PASS registered partial/zero-received purchase: full payable, only received good stock, pending quantities, later receipt and exact retries');
+ const inclusive={invoice:{...input,requestId:randomUUID(),supplierInvoiceNo:'INCLUSIVE-EXAMPLE',items:[{productId:'p1',quantity:112,unitCost:400,gstRate:5,rateIncludesGst:true}]},receipt:{warehouseId:'store',receivedDate:grn.receivedDate,lines:[{...grn.lines[0],batchNo:'INC-LOT',quantity:112,damagedQty:1}]}};
+ deny(await call('recordPurchaseInvoiceWithStock',{...inclusive,invoice:{...inclusive.invoice,items:[{...inclusive.invoice.items[0],rateIncludesGst:'true'}]}},inv),'INVALID_ARGUMENT');
+ const inc=await call('recordPurchaseInvoiceWithStock',inclusive,inv);assert.ok(inc.ok,JSON.stringify(inc.body));const ir=inc.body.result,ib=(await db.doc('purchaseInvoices/'+ir.id).get()).data();
+ assert.equal(ib.totalAmount,44800);assert.equal(ib.taxableTotal,42666.67);assert.equal(Math.round((ib.cgstTotal+ib.sgstTotal)*100),213333);assert.equal(ib.netBalanceDue,44800);assert.equal(ib.paidAmount,0);
+ assert.equal(ib.items[0].enteredUnitRate,400);assert.equal(ib.items[0].rateIncludesGst,true);assert.ok(Math.abs(ib.items[0].unitCost-42666.67/112)<1e-9);assert.equal(ir.lines[0].saleableQty,111);
+ const incBatch=(await db.doc('inventoryBatches/'+ir.lines[0].batchId).get()).data();assert.equal(incBatch.unitCost,ib.items[0].unitCost);assert.equal(incBatch.remainingQty,111);
+ const incAgain=await call('recordPurchaseInvoiceWithStock',inclusive,inv);assert.ok(incAgain.ok);assert.equal(incAgain.body.result.replayed,true);
+ deny(await call('recordPurchaseInvoiceWithStock',{...inclusive,invoice:{...inclusive.invoice,items:[{...inclusive.invoice.items[0],rateIncludesGst:false}]}},inv),'ALREADY_EXISTS');
+ const tiny={...inclusive.invoice,requestId:randomUUID(),supplierInvoiceNo:'INCLUSIVE-ROUNDING',items:[{productId:'p1',quantity:1,unitCost:0.03,gstRate:18,rateIncludesGst:true}]};
+ const tr=await call('recordManualPurchaseInvoice',tiny,inv);assert.ok(tr.ok);assert.equal((await db.doc('purchaseInvoices/'+tr.body.result.id).get()).get('totalAmount'),0.03);
+ console.log('PASS inclusive GST: 112 x Rs400 = Rs44800, tax-exclusive stock cost, damaged units excluded, exact retry; small gross amount exact');
  console.log('PASS registered Purchases: existing roles, canonical payable, exact correction and receipt replay, one stock posting, no payment');
 }finally{await db.terminate();}
