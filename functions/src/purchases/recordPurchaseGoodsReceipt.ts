@@ -41,7 +41,16 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
    if(r.createdBy!==uid||r.fingerprint!==fingerprint)throw new HttpsError('already-exists','Receipt request already used with different details.');
    return {recorded:true,receiptNo:r.receiptNo,lines:r.lines,replayed:true};
   }
-  if(warehouseSettings.exists){const loc=warehouseSettings.data()?.locations?.[warehouseId];if(!loc||loc.id!==warehouseId||loc.status!=='active')throw fault('Destination warehouse is inactive or needs review. No stock posted.');}
+  const warehouseMaster=warehouseSettings.data();
+  if(warehouseSettings.exists){const loc=warehouseMaster?.locations?.[warehouseId];if(!loc||loc.id!==warehouseId||loc.status!=='active')throw fault('Destination warehouse is inactive or needs review. No stock posted.');}
+  let openingStockEpochId='';
+  if(warehouseMaster?.channelIsolation!==undefined){
+   const gate=warehouseMaster.channelIsolation;
+   if(!gate||typeof gate!=='object'||Array.isArray(gate)||gate.version!==1||gate.status!=='active'||gate.openingStockId!==hash(JSON.stringify(['all']))||warehouseMaster?.locations?.[warehouseId]?.type!==warehouseId)throw fault('Warehouse opening-stock routing is incomplete. Inventory review required; no invoice or stock posted.');
+   const opening=(await tx.get(db.doc('openingStockBalances/'+gate.openingStockId))).data();
+   if(!opening||opening.recorded!==true||opening.warehouse!=='all'||opening.openingId!==gate.openingStockId)throw fault('Verified opening-stock cutover record missing. No invoice or stock posted.');
+   openingStockEpochId=gate.openingStockId;
+  }
   if(receivedDate>todayDate)throw new HttpsError('invalid-argument','Receipt date cannot be in the future.');
   if(combined&&(invoiceSnap.exists||combined.invoiceId!==d.invoiceId))throw fault('Combined purchase already exists or does not match the receipt.');
   const invoice=combined?.invoice??invoiceSnap.data();if(!invoice||String(invoice.status??'active')!=='active'||!Array.isArray(invoice.items))throw fault('Only active purchase invoices can receive goods.');
@@ -56,12 +65,16 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
    const poLineIndex=Number.isInteger(Number(line.purchaseOrderLineIndex))?Number(line.purchaseOrderLineIndex):input.lineIndex;
    if(!whole(poLineIndex))throw fault('Purchase order line index invalid.');
    const productRef=db.collection('products').doc(input.expectedProductId),progressRef=progress.doc(d.invoiceId+'_'+input.lineIndex),poProgressRef=poId?poProgress.doc(poId+'_'+poLineIndex):null,poGoodsRef=poId?poGoods.doc(poId+'_'+poLineIndex):null;
-   const batchId=batchIdentity(input.expectedProductId,input.batchNo),batchRef=batches.doc(batchId),posRef=pos.doc(batchId);
+   // Each post-cutover receipt line is an immutable purchase-cost lot.
+   // Same printed manufacturer batch can be received again, with its own verified invoice
+   // and cost, without reviving a historical/closed batch or mixing return provenance.
+   const batchId=openingStockEpochId?'purchase_lot_'+hash(JSON.stringify([openingStockEpochId,warehouseId,d.invoiceId,receiptId,input.lineIndex,input.expectedProductId,input.batchNo.toLowerCase()])):batchIdentity(input.expectedProductId,input.batchNo),batchRef=batches.doc(batchId),posRef=pos.doc(batchId);
    const [productSnap,progressSnap,batchSnap,posSnap]=await Promise.all([tx.get(productRef),tx.get(progressRef),tx.get(batchRef),tx.get(posRef)]);
    const deliveredSnap=poProgressRef?await tx.get(poProgressRef):null,poGoodsSnap=poGoodsRef?await tx.get(poGoodsRef):null;
    const product=productSnap.data(),oldProgress=progressSnap.data(),batch=batchSnap.data(),posBatch=posSnap.data();
    if(!product||String(product.status??'active')!=='active')throw fault('A receipt product is no longer active.');
    if(batchSnap.exists!==posSnap.exists)throw fault('Inventory/POS batch pair is inconsistent; no stock posted.');
+   if(openingStockEpochId&&batchSnap.exists)throw fault('Purchase lot identity already exists without its receipt confirmation. Inventory review required; do not post again.');
    if(product.expiryTracking===true&&!input.expiryDate)throw fault('Expiry date required.');
    if(input.expiryDate&&(input.expiryDate<todayDate||input.expiryDate<receivedDate))throw fault('Expired stock cannot be received.');
    if(input.mfgDate&&input.mfgDate>receivedDate)throw fault('Manufacturing date cannot be after receipt date.');
@@ -79,6 +92,7 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
    const normalizedBatchNo=input.batchNo.toLowerCase(),qty=input.quantity-(input.damagedQty??0);
    let remaining=qty,totalReceived=qty;
    if(batch&&posBatch){
+    if(qty>0&&(Object.hasOwn(batch,'openingStockClosedId')||Object.hasOwn(posBatch,'openingStockClosedId')))throw fault('This manufacturer batch was closed during opening-stock cutover. Contact Inventory to receive into a reviewed current batch; no invoice or stock was posted.');
     if(batch.productId!==input.expectedProductId||posBatch.productId!==input.expectedProductId||String(batch.normalizedBatchNo??String(batch.batchNo??'').toLowerCase())!==normalizedBatchNo||String(posBatch.normalizedBatchNo??String(posBatch.batchNo??'').toLowerCase())!==normalizedBatchNo)throw fault('Existing batch identity mismatch.');
     if(batch.warehouseId!==warehouseId||posBatch.warehouseId!==warehouseId)throw fault('Receive into the existing batch warehouse or transfer separately.');
     const expiry=String(batch.expiryDate??''),posExpiry=String(posBatch.expiryDate??''),mfg=String(batch.mfgDate??'');
@@ -96,7 +110,7 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
   const results:any[]=[],stamp=FieldValue.serverTimestamp(),supplierId=String(invoice.supplierId),supplierName=String(invoice.supplierName??''),purchaseNo=String(invoice.purchaseNo),supplierInvoiceNo=String(invoice.supplierInvoiceNo??'');
   for(const p of plan){
    const i=p.input,qty=i.quantity,damagedQty=i.damagedQty??0,saleableQty=qty-damagedQty,productId=i.expectedProductId,receiptRef=p.receiptRef,movementRef=p.movementRef;
-   const common={productId,productName:p.productName,sku:p.sku,batchNo:i.batchNo,warehouseId,warehouseType:warehouseId,warehouseName,...extra};
+   const common={productId,productName:p.productName,sku:p.sku,batchNo:i.batchNo,warehouseId,warehouseType:warehouseId,warehouseName,...extra,...(openingStockEpochId?{openingStockEpochId,stockLotKind:'post_opening_purchase_receipt'}:{})};
    if(saleableQty>0){if(p.batchExists){tx.update(p.batchRef,{quantityReceived:p.totalReceived,remainingQty:p.remaining,status:'active',lastMovementId:movementRef.id,updatedAt:stamp,updatedBy:uid});tx.update(p.posRef,{remainingQty:p.remaining,status:'active',lastMovementId:movementRef.id,updatedAt:stamp});}
    else{tx.create(p.batchRef,{...common,normalizedBatchNo:p.normalizedBatchNo,mfgDate:i.mfgDate,expiryDate:i.expiryDate,receivedDate,supplier:supplierName,supplierId,referenceNo:supplierInvoiceNo,quantityReceived:saleableQty,remainingQty:saleableQty,unitCost:p.unitCost,status:'active',purchaseInvoiceId:d.invoiceId,purchaseNo,supplierInvoiceNo,goodsReceiptId:receiptRef.id,receiptNo,initialMovementId:movementRef.id,createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid});
     tx.create(p.posRef,{...common,normalizedBatchNo:p.normalizedBatchNo,expiryDate:i.expiryDate,receivedDate,remainingQty:saleableQty,status:'active',lastMovementId:movementRef.id,createdAt:stamp,updatedAt:stamp});}

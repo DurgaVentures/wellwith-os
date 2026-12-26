@@ -1,0 +1,17 @@
+name: Inventory staff access validation
+on:
+  pull_request:
+    paths:
+      - 'src/permissions/rbac.ts'
+      - 'src/modules/inventory/**'
+      - 'tests/inventory-staff-access.test.mjs'
+      - '.github/workflows/inventory-staff-access.yml'
+jobs:
+  role-matrix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --experimental-strip-types --test tests/inventory-staff-access.test.mjs
