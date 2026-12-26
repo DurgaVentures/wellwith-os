@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, doc, runTransaction, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, runTransaction, setDoc } from 'firebase/firestore';
 
 const projectId = 'wellwith-os-rules-test';
 const rulesPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../firestore.rules');
@@ -81,15 +81,32 @@ async function deleteWithStockRestoration(db, uid) {
   });
 }
 
-describe('Permanent invoice deletion rules', () => {
-  it('allows Super Admin to delete an unpaid invoice only with audit and exact stock restoration', async () => {
+describe('Retired permanent invoice deletion rules', () => {
+  it('denies even Super Admin the obsolete audited stock-restoration delete transaction', async () => {
     const db = testEnv.authenticatedContext('super_test').firestore();
-    await assertSucceeds(deleteWithStockRestoration(db, 'super_test'));
+    await assertFails(deleteWithStockRestoration(db, 'super_test'));
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      const admin = ctx.firestore();
+      assert.deepEqual((await getDoc(doc(admin, 'sales', 'sale_test'))).data(), sale);
+      assert.equal((await getDoc(doc(admin, 'inventoryBatches', 'batch_1'))).data().remainingQty, 8);
+      assert.equal((await getDoc(doc(admin, 'posStockBatches', 'batch_1'))).data().remainingQty, 8);
+      assert.equal((await getDoc(doc(admin, 'salesDeletionAudits', 'sale_test'))).exists(), false);
+      assert.equal((await getDoc(doc(admin, 'inventoryMovements', 'reversal_1'))).exists(), false);
+    });
   });
 
   it('denies an owner from permanently deleting an invoice', async () => {
     const db = testEnv.authenticatedContext('owner_test').firestore();
     await assertFails(deleteDoc(doc(db, 'sales', 'sale_test')));
+  });
+
+  it('preserves read access to historical deletion audits but denies client creation', async () => {
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'salesDeletionAudits', 'historical'), { saleId: 'historical', reason: 'Synthetic historical audit' });
+    });
+    const db = testEnv.authenticatedContext('super_test').firestore();
+    await assertSucceeds(getDoc(doc(db, 'salesDeletionAudits', 'historical')));
+    await assertFails(setDoc(doc(db, 'salesDeletionAudits', 'new'), { saleId: 'new', reason: 'Synthetic' }));
   });
 
   it('denies direct deletion without a stock-restoration audit transaction', async () => {
