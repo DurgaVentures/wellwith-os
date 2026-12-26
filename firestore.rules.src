@@ -1220,6 +1220,7 @@ service cloud.firestore {
       
       function validExpenseEditUpdate() {
         return isFinanceLeadership()
+          && resource.data.get('cashierShiftId','') in ['',null] && resource.data.get('recordedFrom','') != 'cashier_shift'
           && getChangedKeys().hasOnly([
             'expenseDate', 'businessUnit', 'exhibitionId', 'exhibitionName', 'category', 'categoryId',
             'subcategory', 'allocationType', 'description', 'amountEntered', 'taxableAmount',
@@ -1256,7 +1257,9 @@ service cloud.firestore {
       allow read: if isFinanceLeadership();
       // New expenses, including own-shift petty cash, are created only by deployed callables.
       allow update: if validExpenseReviewUpdate() || validExpenseEditUpdate();
-      allow delete: if isFinanceLeadership();
+      // A physical counter payout must remain in the ledger. Proof and review
+      // changes use audited callables; never erase or alter the cash movement.
+      allow delete: if isFinanceLeadership() && resource.data.get('cashierShiftId','') in ['',null] && resource.data.get('recordedFrom','') != 'cashier_shift';
     }
 
     match /expenseReviewHistory/{historyId} {
