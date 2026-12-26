@@ -15,7 +15,7 @@
  const costOk=(s:string)=>!!s.trim()&&Number.isFinite(Number(s))&&Number(s)>=0&&Math.abs(Number(s)*100-Math.round(Number(s)*100))<0.00001;
  const monthOk=(s:string)=>/^\d{4}-(0[1-9]|1[0-2])$/.test(s);
  let warehouse=$state<Warehouse>('store'),entries=$state<Input[]>([]),note=$state('Opening inventory from physical count');
- let error=$state(''),notice=$state(''),recoveryBlocked=$state(false),restored=$state(false),activeIndex=$state(-1),saving=$state(false),done=$state(false),reviewed=$state(false),legacyReviewed=$state(false),reviewedWarehouses=$state<Record<Warehouse,boolean>>({store:false,exhibition:false,online:false});
+ let error=$state(''),notice=$state(''),recoveryBlocked=$state(false),restored=$state(false),activeIndex=$state(-1),saving=$state(false),done=$state(false),reviewOpen=$state(false),reviewed=$state(false),legacyReviewed=$state(false),reviewedWarehouses=$state<Record<Warehouse,boolean>>({store:false,exhibition:false,online:false});
  let pending=$state<{uid:string;payload:Payload}|null>(null),previewed=$state<Payload|null>(null),serverTotals=$state<null|Record<Warehouse,{quantity:number;valuePaise:number}>>(null);
  const everyWarehouse=$derived(Object.values(reviewedWarehouses).every(Boolean));
  const allExisting=$derived(batches.filter(b=>b.remainingQty>=0));
@@ -28,9 +28,14 @@
  const oldRows=$derived(batches.filter(b=>b.remainingQty>0));
  const existing=$derived(oldRows.filter(b=>b.warehouseId===warehouse&&b.warehouseType===warehouse));
  const unresolved=$derived(oldRows.filter(b=>!['store','exhibition','online'].includes(b.warehouseId??'')||b.warehouseId!==b.warehouseType));
- const omitted=$derived([...new Set(existing.filter(b=>!visibleEntries.some(x=>x.row.productId===b.productId)).map(b=>b.productId))]);
  const totals=$derived.by(()=>Object.fromEntries((Object.keys(labels) as Warehouse[]).map(w=>{const rows=entries.filter(r=>r.warehouse===w);return [w,{rows:rows.length,quantity:rows.reduce((n,r)=>n+(quantityOk(r.quantity)?Number(r.quantity):0),0),value:rows.reduce((n,r)=>n+(quantityOk(r.quantity)&&costOk(r.unitCost)?Number(r.quantity)*Number(r.unitCost):0),0)}];})) as Record<Warehouse,{rows:number;quantity:number;value:number}>);
  const oldQty=$derived(existing.reduce((n,b)=>n+b.remainingQty,0));
+ const reviewWarehouses=$derived((Object.keys(labels) as Warehouse[]).map(w=>{
+  const old=oldRows.filter(b=>b.warehouseId===w&&b.warehouseType===w);
+  const omitted=[...new Map(old.filter(b=>!entries.some(r=>r.warehouse===w&&r.productId===b.productId)).map(b=>[b.productId,b.productName||b.productId])).values()];
+  return {warehouse:w,old,omitted,oldQty:old.reduce((n,b)=>n+b.remainingQty,0)};
+ }));
+ const incompleteCount=$derived(entries.filter(r=>!complete(r)).length);
  const duplicate=(row:Input)=>!!row.productId&&!!row.batchNo.trim()&&entries.filter(r=>r.warehouse===row.warehouse&&r.productId===row.productId&&r.batchNo.trim().toLowerCase()===row.batchNo.trim().toLowerCase()).length>1;
  const fieldsComplete=(r:Input)=>products.some(p=>p.id===r.productId)&&quantityOk(r.quantity)&&costOk(r.unitCost)&&!!r.batchNo.trim()&&monthOk(r.mfgMonth)&&monthOk(r.expiryMonth)&&r.mfgMonth<=r.expiryMonth;
  const complete=(r:Input)=>fieldsComplete(r)&&!duplicate(r);
@@ -39,7 +44,7 @@
  const completed=$derived(visibleEntries.filter(x=>complete(x.row)).length);
  const suggested=(id:string)=>products.find(p=>p.id===id)?.purchaseCost;
  const blocked=$derived(recoveryBlocked||!!pending||saving||done);
- function changed(){previewed=null;serverTotals=null;notice='';reviewed=false;legacyReviewed=false;reviewedWarehouses={...reviewedWarehouses,[warehouse]:false};}
+ function changed(){previewed=null;serverTotals=null;notice='';reviewed=false;legacyReviewed=false;reviewedWarehouses={store:false,exhibition:false,online:false};}
  let productSelect:HTMLSelectElement|undefined=$state();
  async function focusProduct(){await tick();productSelect?.focus({preventScroll:true});productSelect?.scrollIntoView({block:'nearest'});}
  function edit(index:number){if(blocked)return;activeIndex=index;void focusProduct();}
@@ -61,6 +66,17 @@
  }
  $effect(()=>{restore();});
  $effect(()=>{const uid=auth?.currentUser?.uid;if(!uid||!restored||blocked)return;try{sessionStorage.setItem(draftKey(uid),JSON.stringify({uid,entries:entries.map(r=>({...r})),note}));if(!previewed)notice='Saved in this tab';}catch{recoveryBlocked=true;error='Unable to save draft safely. Keep this page open.';}});
+ let reviewPanel:HTMLElement|undefined=$state();
+ async function openReview(){if(blocked)return;reviewOpen=true;activeIndex=-1;await tick();reviewPanel?.scrollIntoView({block:'start'});}
+ function closeReview(){if(blocked)return;reviewOpen=false;reviewed=false;legacyReviewed=false;reviewedWarehouses={store:false,exhibition:false,online:false};previewed=null;serverTotals=null;}
+ async function reviewAndCheck(){
+  if(blocked||!reviewOpen||incompleteCount)return;
+  reviewedWarehouses={store:true,exhibition:true,online:true};legacyReviewed=true;await previewStock();
+ }
+ async function confirmOpening(){
+  if(blocked||!reviewOpen||!previewed||!serverTotals||!everyWarehouse||!legacyReviewed)return;
+  reviewed=true;await submit();
+ }
  function buildPayload():Payload|null{
    if(!everyWarehouse||!legacyReviewed){error='Review all three warehouses and the old legacy source records first.';return null;}
    if(entries.some(r=>!complete(r))){error='Enter the product, positive quantity (up to eight decimals in stock units), actual unit cost, batch number and manufacturing/expiry months on every row. Remove unused rows.';return null;}
@@ -140,19 +156,43 @@
  {/each}
  </div>
  {/if}
- <label class="confirm"><input type="checkbox" bind:checked={reviewedWarehouses[warehouse]} disabled={blocked} onchange={()=>{previewed=null;reviewed=false;}}/> I counted every physical batch in {labels[warehouse]} and confirm omitted products are zero.</label>
- <details class="old-review"><summary>Existing stock review <span>{existing.length} batches</span></summary>
- {#each existing as b (b.id)}<p>{b.productName} · {b.batchNo||'No batch'} · {displayQty(b.remainingQty)} units · ₹{money(b.unitCost)}</p>{/each}
- {#if omitted.length}<p>{omitted.length} existing products are not yet entered. If omitted at final posting, they will become zero.</p>{/if}
- {#if unresolved.length}<details><summary>{unresolved.length} legacy/unassigned batches</summary>{#each unresolved as b (b.id)}<p>{b.productName} · {b.batchNo} · {displayQty(b.remainingQty)} units · {b.warehouseId||'unassigned'} / {b.warehouseType||'unassigned'}</p>{/each}</details>{/if}
- <p>Old balances will be closed and audited only after the final posting review.</p>
- <p>{historicalZero} historical zero-balance batches will be marked closed without changing their quantities or cost.</p><label>Opening reason<input bind:value={note} disabled={blocked} oninput={changed}/></label>
- </details>
- <label class="confirm"><input type="checkbox" bind:checked={legacyReviewed} disabled={blocked} onchange={()=>{previewed=null;reviewed=false;}}/> I reviewed the old legacy/unassigned records and understand old balances close without guessing a warehouse.</label>
- <button class="done-button" disabled={blocked||!everyWarehouse||!legacyReviewed} onclick={previewStock}>Check opening stock (no changes)</button>
- {#if previewed&&serverTotals}<div class="summary" aria-label="Server verified warehouse totals">{#each Object.entries(labels) as [w,label]}<div><span>{label} verified</span><strong>{displayQty(serverTotals[w as Warehouse].quantity)} units</strong><small>₹{money(serverTotals[w as Warehouse].valuePaise/100)}</small></div>{/each}</div>{/if}
- <label class="confirm"><input type="checkbox" bind:checked={reviewed} disabled={blocked||!previewed}/> Confirm all actual quantities and costs. Replace the old balances across all three warehouses.</label>
- <button class="add-button" disabled={saving||recoveryBlocked||done||(!pending&&(!reviewed||!previewed||!everyWarehouse||!legacyReviewed))} onclick={submit}>{saving?'Checking…':pending?'Retry saved opening stock':'Post all opening stock'}</button>
+ {#if !done&&!pending}
+  {#if !reviewOpen}
+  <button class="done-button" disabled={blocked} onclick={openReview}>Review &amp; check stock</button>
+  {:else}
+  <section class="review-panel" bind:this={reviewPanel} aria-label="Opening stock review">
+   <div class="review-heading"><div><h3>Review opening stock</h3><p class="opening-help">Check all three warehouses together.</p></div><button disabled={blocked} onclick={closeReview}>Back to entry</button></div>
+   <div class="review-totals">
+    {#each reviewWarehouses as item}
+     <div class="review-total"><strong>{labels[item.warehouse]}</strong><span>{displayQty(totals[item.warehouse].quantity)} units</span><small>₹{money(totals[item.warehouse].value)}</small><small>{totals[item.warehouse].rows} draft batches · {displayQty(item.oldQty)} old units</small>{#if item.omitted.length}<small class="incomplete">{item.omitted.length} omitted products</small>{/if}</div>
+    {/each}
+   </div>
+   <div class="review-warning"><strong>All three warehouse balances will be replaced.</strong><p>Confirm that every physical batch is entered and any omitted product or empty warehouse is actually zero. {oldRows.length} positive-balance old batches and {historicalZero} historical zero-balance batches will be closed and audited. {unresolved.length} legacy/unassigned batches will close without guessing a warehouse.</p></div>
+   <details class="old-review"><summary>Existing stock review <span>{allExisting.length} batches</span></summary>
+    {#each reviewWarehouses as item}
+     <h4>{labels[item.warehouse]}</h4>
+     {#each item.old as b (b.id)}<p>{b.productName} · {b.batchNo||'No batch'} · {displayQty(b.remainingQty)} units · ₹{money(b.unitCost)}</p>{/each}
+     {#if !item.old.length}<p>No positive-balance old batches</p>{/if}
+     {#if item.omitted.length}<p class="incomplete">Omitted, will become zero: {item.omitted.join(', ')}</p>{/if}
+    {/each}
+    {#if unresolved.length}<details><summary>{unresolved.length} legacy/unassigned batches</summary>{#each unresolved as b (b.id)}<p>{b.productName} · {b.batchNo} · {displayQty(b.remainingQty)} units · {b.warehouseId||'unassigned'} / {b.warehouseType||'unassigned'}</p>{/each}</details>{/if}
+    <p>{historicalZero} historical zero-balance batches will be marked closed without changing their quantities or cost.</p>
+    <label>Opening reason<input bind:value={note} disabled={blocked} oninput={changed}/></label>
+   </details>
+   {#if incompleteCount}<p class="error" role="alert">{incompleteCount} unfinished or duplicate {incompleteCount===1?'batch':'batches'}. Complete or remove before checking stock.</p>{/if}
+   {#if !previewed}
+    <button class="done-button review-action" disabled={blocked||incompleteCount>0} onclick={reviewAndCheck}>{saving?'Checking…':'I reviewed all three counts and old stock — check'}</button>
+    <small>Checks the server only. It does not change stock.</small>
+   {:else if serverTotals}
+    <div class="summary" aria-label="Server verified warehouse totals">{#each Object.entries(labels) as [w,label]}<div><span>{label} verified</span><strong>{displayQty(serverTotals[w as Warehouse].quantity)} units</strong><small>₹{money(serverTotals[w as Warehouse].valuePaise/100)}</small></div>{/each}</div>
+    <p class="review-warning"><strong>Ready to replace all old balances with this exact checked count.</strong> This action posts the counts together and cannot be undone from this screen.</p>
+   {/if}
+   <button class="add-button review-action" disabled={blocked||!previewed||!serverTotals||!everyWarehouse||!legacyReviewed} onclick={confirmOpening}>Confirm opening stock</button>
+  </section>
+  {/if}
+ {:else if pending}
+  <button class="add-button" disabled={saving||recoveryBlocked||done} onclick={submit}>{saving?'Checking…':'Retry saved opening stock'}</button>
+ {/if}
  <div class="draft-footer"><div><strong role="status">{notice||'Draft saved in this tab'}</strong><small>Keep this tab open. Refresh is safe, but closing the tab or clearing browser data can remove your draft.</small></div></div>
  {#if error}<p class="error" role="alert">{error}</p>{/if}
 </section>
@@ -190,7 +230,10 @@
  label input,select{width:100%;min-width:0;box-sizing:border-box;border:1px solid #b5c9bb;border-radius:9px;min-height:44px;padding:8px;background:transparent;color:inherit;font:inherit;font-size:16px;max-width:100%}
  .month-field input{appearance:none;-webkit-appearance:none;display:block;text-align:left}
  .month-field input::-webkit-date-and-time-value{text-align:left;min-width:0;max-width:100%}
- .confirm{display:flex;align-items:flex-start;gap:8px;font-weight:500}.confirm input{flex:none;width:20px;min-height:20px;margin:0;}
+ .review-panel{display:grid;gap:10px;border:1px solid var(--line);border-radius:12px;padding:10px;min-width:0;scroll-margin-top:12px}
+ .review-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.review-heading h3{font-size:16px}.review-heading button{font-size:12px;flex-shrink:0}
+ .review-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.review-total{background:#f0f6f1;border-radius:8px;padding:8px;display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}.review-total strong{font-size:13px}.review-total span{font-size:15px;font-weight:700;color:var(--green)}.review-total small{font-size:11px}.review-warning{background:#fff6e4;border:1px solid #e5cfa2;border-radius:9px;padding:10px;font-size:12px;line-height:1.45;color:#634818;overflow-wrap:anywhere}.review-warning strong{display:block;margin-bottom:3px}.review-action{white-space:normal;min-width:0}.review-panel h4{font-size:13px;margin:8px 0 4px}
+ @media(max-width:360px){.review-totals{grid-template-columns:minmax(0,1fr)}.review-total{grid-template-columns:1fr 1fr;gap:4px}.review-total small{overflow-wrap:anywhere}}
  .suggest-cost{font-size:11px;min-height:36px;padding:5px}
  .batch-card{border:1px solid var(--line);border-radius:12px;padding:10px}
  .batch-summary{display:grid;gap:3px;min-width:0}

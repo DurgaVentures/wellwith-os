@@ -32,3 +32,24 @@ test('FEFO fractional allocation mirrors exact stock and idempotent receipts',as
  await assert.rejects(run({...d,quantity:2}),{code:'already-exists'});await assert.rejects(run(input()),{code:'failed-precondition'});
  assert.equal((await db.collection('manualStockIssueRequests').get()).size,1);assert.equal((await db.collection('sales').get()).size,0);
 });
+
+test('isolated manual issue uses selected canonical warehouse only; blocked policy and mirror mismatch do not consume stock',async()=>{
+ const master={locations:Object.fromEntries(['store','exhibition','online'].map(id=>[id,{id,type:id,status:'active'}])),channelIsolation:{status:'active',version:1}};
+ await db.doc('businessSettings/warehouseLocations').set(master);
+ await batch('new-store',2,'2027-10-01','store');await batch('new-online',6,'2027-02-01','online');await batch('new-exhibition',4,'2027-02-01','exhibition');await batch('marked-store',8,'2027-01-01','store');
+ for(const col of ['inventoryBatches','posStockBatches'])await db.doc(col+'/marked-store').update({openingStockClosedId:'opening-test'});
+ const d=input({quantity:2});await run(d);assert.equal((await run(d)).replayed,true);
+ for(const col of ['inventoryBatches','posStockBatches']){
+  assert.equal((await db.doc(col+'/new-store').get()).data().remainingQty,0);
+  assert.equal((await db.doc(col+'/new-online').get()).data().remainingQty,6);
+  assert.equal((await db.doc(col+'/new-exhibition').get()).data().remainingQty,4);
+  assert.equal((await db.doc(col+'/marked-store').get()).data().remainingQty,8);
+ }
+ await assert.rejects(run(input({quantity:1})),{code:'failed-precondition'});
+ await assert.rejects(run(input({channel:'b2b',quantity:1})),{code:'failed-precondition'});
+ await db.doc('posStockBatches/new-online').update({warehouseType:'store'});
+ await assert.rejects(run(input({channel:'online',quantity:1})),{code:'failed-precondition'});
+ assert.equal((await db.doc('inventoryBatches/new-online').get()).data().remainingQty,6);
+ await db.doc('posStockBatches/new-online').update({warehouseType:'online'});
+ await run(input({channel:'online',quantity:1}));assert.equal((await db.doc('inventoryBatches/new-online').get()).data().remainingQty,5);
+});
