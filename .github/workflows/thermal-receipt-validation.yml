@@ -1,0 +1,30 @@
+name: Thermal receipt browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/sales/SalesRegister.svelte'
+      - 'src/modules/sales/thermalReceipt.mjs'
+      - 'tests/thermal-receipt.browser.mjs'
+      - '.github/workflows/thermal-receipt-validation.yml'
+permissions:
+  contents: read
+jobs:
+  thermal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify 58 mm thermal receipt
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/thermal-receipt.browser.mjs
