@@ -388,10 +388,10 @@
  <div class="purchase-entry-grid">
  <section class="purchase-fields"><h3>1 · Supplier bill</h3>
   <div class="manual-invoice-grid">
-   <label class="wide">Supplier *<select bind:value={manualSupplierId} disabled={saving||!!manualPending}><option value="">Select supplier</option>{#each suppliers as supplier}<option value={supplier.id}>{supplier.name}{supplier.gstin?' · '+supplier.gstin:''}</option>{/each}</select></label>
+   <label class="wide">Supplier *<select aria-label="Supplier *" bind:value={manualSupplierId} disabled={saving||!!manualPending}><option value="">Select supplier</option>{#each suppliers as supplier}<option value={supplier.id}>{supplier.name}{supplier.gstin?' · '+supplier.gstin:''}</option>{/each}</select></label>
    <label class="wide">Supplier invoice number *<input bind:value={manualSupplierInvoiceNo} disabled={saving||!!manualPending} placeholder="As printed on bill"/></label>
    <label>Invoice date *<input type="date" bind:value={manualInvoiceDate} disabled={saving||!!manualPending}/></label>
-   <label>Warehouse<select bind:value={manualWarehouseId} disabled={saving||!!manualPending}><option value="store">Store</option><option value="exhibition">Exhibition</option><option value="online">Online</option></select></label>
+   <label>Warehouse<select aria-label="Warehouse" bind:value={manualWarehouseId} disabled={saving||!!manualPending}><option value="store">Store</option><option value="exhibition">Exhibition</option><option value="online">Online</option></select></label>
    <details class="wide purchase-advanced"><summary>Bill details · due date, tax, receipt date &amp; notes</summary><div class="manual-invoice-grid">
    <label>Due date<input type="date" bind:value={manualDueDate} disabled={saving||!!manualPending}/></label>
    <label>Tax treatment<select bind:value={manualTaxType} disabled={saving||!!manualPending}><option value="same">CGST + SGST</option><option value="inter">IGST</option></select></label>
@@ -404,7 +404,7 @@
  {#if activeLine}
   {@const line=activeLine}{@const i=manualActive}
   <div class="manual-line">
-   <label class="product-field">Product *<select bind:this={manualProductSelect} value={line.productId} disabled={saving||!!manualPending} onchange={(e)=>chooseManualProduct(i,e.currentTarget.value)}><option value="">Select product</option>{#each products as product}<option value={product.id}>{product.name}{product.sku?' · '+product.sku:''}</option>{/each}</select></label>
+   <label class="product-field">Product *<select aria-label="Product *" bind:this={manualProductSelect} value={line.productId} disabled={saving||!!manualPending} onchange={(e)=>chooseManualProduct(i,e.currentTarget.value)}><option value="">Select product</option>{#each products as product}<option value={product.id}>{product.name}{product.sku?' · '+product.sku:''}</option>{/each}</select></label>
    <label>Billed qty<input type="number" min="1" step="1" value={line.quantity} disabled={saving||!!manualPending} oninput={(e)=>updateManualLine(i,'quantity',e.currentTarget.value)}/></label>
    <label>Received qty<input type="number" min="0" max={line.quantity} step="1" value={line.receivedQty} disabled={saving||!!manualPending} oninput={(e)=>updateManualLine(i,'receivedQty',e.currentTarget.value)}/></label>
    <label>Damaged<input type="number" min="0" max={line.receivedQty} step="1" value={line.damagedQty} disabled={saving||!!manualPending} oninput={(e)=>updateManualLine(i,'damagedQty',e.currentTarget.value)}/></label>
