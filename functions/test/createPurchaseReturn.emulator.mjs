@@ -28,3 +28,12 @@ test('existing debit-note amount match is insufficient when canonical return lin
  assert.equal((await get('inventoryBatches/b3')).remainingQty,before);
  assert.equal((await run(n)).replayed,true);
 });
+
+test('damaged received units cannot increase source batch return and debit limit',async()=>{
+ await seed('4');await db.doc('purchaseGoodsReceipts/r4').update({saleableQty:2,damagedQty:3});
+ const request=input({batchId:'b4',invoiceId:'i4',receiptId:'r4',quantity:3});
+ await assert.rejects(run(request),{code:'failed-precondition'});
+ assert.equal((await get('inventoryBatches/b4')).remainingQty,5);assert.equal((await get('purchaseInvoices/i4')).purchaseReturnAmount,0);
+ await run({...request,requestId:randomUUID(),quantity:2});assert.equal((await get('inventoryBatches/b4')).remainingQty,3);
+ await assert.rejects(run({...request,requestId:randomUUID(),quantity:1}),{code:'failed-precondition'});
+});
