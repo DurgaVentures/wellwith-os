@@ -1,0 +1,32 @@
+name: Staff Portal browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/hr/StaffAttendance.svelte'
+      - 'src/modules/hr/StaffPunchReminder.svelte'
+      - 'src/modules/hr/ExhibitionAttendanceSite.svelte'
+      - 'src/modules/hr/attendanceDate.ts'
+      - 'tests/staff-portal.browser.mjs'
+      - '.github/workflows/staff-portal-ui-validation.yml'
+permissions:
+  contents: read
+jobs:
+  responsive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify Staff Portal, reminder and Exhibition attendance configuration
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/staff-portal.browser.mjs

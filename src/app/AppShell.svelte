@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import StaffPunchReminder from '../modules/hr/StaffPunchReminder.svelte';
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
   import { doc, onSnapshot } from 'firebase/firestore';
   // Keep feature modules out of the initial application bundle. Each module is
@@ -108,6 +109,7 @@
 
   const nav: { key: ModuleKey; label: string; group: string }[] = [
     { key: 'dashboard', label: 'Dashboard', group: 'Workspace' },
+    { key: 'staffAttendance', label: 'Staff Portal', group: 'Workspace' },
     { key: 'pos', label: 'Point of Sale', group: 'Sales & Customers' },
     { key: 'sales', label: 'Sales Register', group: 'Sales & Customers' },
     { key: 'salesReturns', label: 'Sales Returns & Credit Notes', group: 'Sales & Customers' },
@@ -141,7 +143,6 @@
     { key: 'expensesMaster', label: 'Expense Master', group: 'Finance & People' },
     { key: 'hr', label: 'HR & Payroll', group: 'Finance & People' },
     { key: 'wallet', label: 'My Staff Wallet', group: 'Finance & People' },
-    { key: 'staffAttendance', label: 'My Attendance', group: 'Finance & People' },
     { key: 'payslips', label: 'My Payslips', group: 'Finance & People' },
     { key: 'leaveRequests', label: 'Leave Management', group: 'Finance & People' },
     { key: 'holidayCalendar', label: 'Holiday Calendar', group: 'Finance & People' },
@@ -376,9 +377,9 @@
             <span class="mobile-nav-icon" aria-hidden="true">◉</span><span>WhatsApp Inbox</span><span class="mobile-quick-tag">Messages</span>
           </button>
         {/if}
-        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'pos') && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase()))) as item}
+        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'staffAttendance' || item.key === 'pos') && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase()))) as item}
           <button class:active={active === item.key} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
-            <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : '🛒'}</span>
+            <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : item.key === 'staffAttendance' ? '◷' : '🛒'}</span>
             <span>{item.label}</span>
             {#if item.key === 'pos'}<span class="mobile-quick-tag">Quick Access</span>{/if}
           </button>
@@ -467,6 +468,9 @@
     </header>
 
     <section class="page-content">
+      {#if sessionState === 'ready' && currentRole && canAccessModule(currentRole,'staffAttendance')}
+        <StaffPunchReminder hidden={active==='staffAttendance'} onOpen={()=>selectModule('staffAttendance')}/>
+      {/if}
       {#if sessionState === 'loading'}
         <div class="empty-panel"><h2>Verifying your WELLWITH OS access…</h2><p>Your role and account status are checked against Firestore.</p></div>
       {:else if sessionState === 'signed_out'}
@@ -546,6 +550,8 @@
         }} />
       {:else if active === 'sales' && moduleLoaders[active]}
         <ActiveComponent onEditInvoiceInPos={(sale: Record<string, any>) => { posInvoiceEdit = sale; selectModule('pos'); }} />
+      {:else if active === 'staffAttendance'}
+        <ActiveComponent onNavigate={selectModule} />
       {:else if moduleLoaders[active]}
         <ActiveComponent />
       {:else}
