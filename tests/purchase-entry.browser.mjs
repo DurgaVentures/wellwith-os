@@ -89,4 +89,18 @@ try{
  await inc.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
  await inc.goto('http://127.0.0.1:5181/');await inc.getByRole('button',{name:/New purchase/}).click();
  const fi=inc.locator('.new-purchase');await fi.getByLabel('Supplier *').selectOption('s');await fi.getByLabel('Supplier invoice number *').fill('GST-INCLUSIVE');await fi.getByLabel('Product *').selectOption('p');await fi.getByLabel('Billed qty').fill('112');await fi.getByLabel('Rate type').selectOption('inclusive');await fi.getByLabel('Rate (₹)').fill('400');await fi.getByLabel('GST %').fill('5');await fi.getByLabel('Damaged').fill('1');await fi.getByLabel('Batch number *').fill('INC');await fi.getByLabel('Manufactured · month/year').fill('2025-01');await fi.getByLabel('Expiry · month/year').fill('2099-12');assert.match(await fi.locator('.manual-total').innerText(),/44,800\.00/);await fi.getByRole('button',{name:'Save purchase & stock'}).click();await inc.getByText('Purchase outcome not confirmed.',{exact:false}).waitFor();const call=await inc.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls'))[0]);assert.deepEqual(call.payload.invoice.items,[{productId:'p',quantity:112,unitCost:400,gstRate:5,rateIncludesGst:true}]);await inc.close();console.log('Inclusive GST browser: Rs44800 exact, original selected rate preserved in secure payload.');
+
+ const large=await browser.newPage({viewport:{width:390,height:844}});large.setDefaultTimeout(20000);
+ await large.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await large.goto('http://127.0.0.1:5181/');
+ const entry=i=>({productId:'p',productName:'Synthetic bottle',sku:'FIX',hsn:'',unit:'pcs',quantity:2,receivedQty:2,unitCost:400,gstRate:5,batchNo:'DRAFT-'+i,mfgDate:'2025-01',expiryDate:'2099-12',damagedQty:i===0?1:0,rateIncludesGst:true});
+ const draft={uid:'fixture',supplierId:'s',invoiceNo:'DRAFT-20',invoiceDate:'2026-12-24',dueDate:'2027-01-24',taxType:'same',notes:'Saved before upgrade',warehouseId:'store',receivedDate:'2026-12-26',lines:Array.from({length:20},(_,i)=>entry(i))};
+ await large.evaluate(d=>sessionStorage.setItem('wellwith-purchases-draft-v2:fixture',JSON.stringify(d)),draft);
+ await large.reload();await large.getByRole('button',{name:/New purchase/}).click();const l=large.locator('.new-purchase');assert.equal(await l.locator('.purchase-item').count(),20);
+ await l.getByRole('button',{name:'＋ Add product'}).click();await l.getByLabel('Product *').selectOption('p');await l.getByLabel('Batch number *').fill('DRAFT-20');await l.getByLabel('Manufactured · month/year').fill('2025-01');await l.getByLabel('Expiry · month/year').fill('2099-12');await l.getByRole('button',{name:'Save item'}).click();
+ assert.equal(await l.locator('.purchase-item').count(),21);await large.waitForFunction(()=>JSON.parse(sessionStorage.getItem('wellwith-purchases-draft-v2:fixture')).lines.length===21);
+ const saved=await large.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith-purchases-draft-v2:fixture')));assert.deepEqual(saved.lines.slice(0,20),draft.lines);
+ await large.reload();await large.getByRole('button',{name:/New purchase/}).click();assert.equal(await l.locator('.purchase-item').count(),21);
+ assert.ok(await l.getByRole('button',{name:'＋ Add product'}).isEnabled());assert.equal(await large.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').length),0);
+ await large.close();console.log('20-item legacy draft retained exactly after refresh and 21st item added, no posting or data loss.');
 }finally{await browser.close();await vite.close();}
