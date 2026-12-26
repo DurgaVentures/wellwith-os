@@ -52,3 +52,26 @@ test('warehouse master deactivation prevents new receipt into inactive destinati
  await assert.rejects(run(input({warehouseId:'exhibition',lines:[line(0,'p1',1,'SYN-INACTIVE')]})),{code:'failed-precondition'});
  assert.equal(await count('inventoryMovements'),before);
 });
+
+test('damaged split retains full receipt and invoice, only saleable stock enters batches and movements',async()=>{
+ const ref=db.doc('purchaseInvoices/damaged');await ref.set(invoice);
+ const d=input({invoiceId:'damaged',lines:[{...line(0,'p1',4,'DAMAGE-A'),damagedQty:1},{...line(1,'p2',2,'DAMAGE-B'),damagedQty:2}]});
+ for(const bad of [-1,5,0.5,'1',null])await assert.rejects(run({...d,requestId:randomUUID(),lines:[{...d.lines[0],damagedQty:bad}]}),{code:'invalid-argument'});
+ const arr=await Promise.all([run(d),run(d)]);assert.equal(arr.filter(x=>!x.replayed).length,1);
+ const [good,all]=arr[0].lines;
+ assert.equal(good.qty,4);assert.equal(good.saleableQty,3);assert.equal(good.damagedQty,1);
+ for(const c of ['inventoryBatches','posStockBatches'])assert.equal((await db.doc(c+'/'+good.batchId).get()).data().remainingQty,3);
+ assert.equal((await db.doc('inventoryMovements/'+good.movementId).get()).data().quantity,3);
+ const receipt=(await db.doc('purchaseGoodsReceipts/'+good.receiptId).get()).data();
+ assert.equal(receipt.quantity,4);assert.equal(receipt.damagedQty,1);assert.equal(receipt.saleableQty,3);assert.equal(receipt.damageStatus,'pending_supplier_resolution');assert.equal(receipt.warehouseId,'store');assert.equal(receipt.unitCost,20);
+ assert.equal(all.qty,2);assert.equal(all.saleableQty,0);assert.equal(all.damagedQty,2);assert.equal(all.batchId,'');assert.equal(all.movementId,'');
+ assert.equal((await db.doc('purchaseGoodsReceipts/'+all.receiptId).get()).data().batchNo,'DAMAGE-B');
+ for(const c of ['inventoryBatches','posStockBatches','inventoryMovements'])assert.equal((await db.collection(c).where('batchNo','==','DAMAGE-B').get()).size,0);
+ assert.equal((await db.doc('purchaseReceiptProgress/damaged_0').get()).data().receivedQty,4);
+ assert.equal((await db.doc('purchaseReceiptProgress/damaged_1').get()).data().receivedQty,2);
+ assert.deepEqual((await ref.get()).data(),invoice);
+ await assert.rejects(run({...d,lines:[{...d.lines[0],damagedQty:2},d.lines[1]]}),{code:'already-exists'});
+ const append=await run(input({invoiceId:'damaged',lines:[{...line(0,'p1',1,'DAMAGE-A'),damagedQty:1}]}));
+ assert.equal(append.lines[0].saleableQty,0);assert.equal((await db.doc('inventoryBatches/'+good.batchId).get()).data().remainingQty,3);
+ assert.equal((await db.doc('purchaseReceiptProgress/damaged_0').get()).data().receivedQty,5);
+});
