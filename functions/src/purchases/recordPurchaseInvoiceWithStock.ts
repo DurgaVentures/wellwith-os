@@ -16,7 +16,10 @@ export const recordPurchaseInvoiceWithStock=onCall({cors:callableCors,region:'as
  if(!allowed((await actor.get()).data()))throw new HttpsError('permission-denied','Inventory leadership required.');
  if(!object(d)||Object.keys(d).sort().join(',')!=='invoice,receipt'||!object(d.invoice)||!object(d.receipt)||Object.keys(d.receipt).sort().join(',')!=='lines,receivedDate,warehouseId'||typeof d.invoice.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.invoice.requestId)||!Array.isArray(d.invoice.items)||!Array.isArray(d.receipt.lines)||d.invoice.items.length<1||d.invoice.items.length>20||d.receipt.lines.length!==d.invoice.items.length)throw new HttpsError('invalid-argument','Enter a complete purchase bill and batch details for every line (maximum 20).');
  const indices=new Set<number>();
- for(const l of d.receipt.lines){const item=d.invoice.items[l?.lineIndex];if(!object(l)||!Number.isSafeInteger(l.lineIndex)||l.lineIndex<0||indices.has(l.lineIndex)||!object(item)||l.expectedProductId!==item.productId||l.quantity!==item.quantity)throw new HttpsError('invalid-argument','Receipt must match the full billed quantity of every line. Partial deliveries use the existing receipt workflow.');indices.add(l.lineIndex);}
+ const validDate=(v:any)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+ const localDate=new Date(Date.now()+19800000).toISOString().slice(0,10);
+ if(!['store','online','exhibition'].includes(d.receipt.warehouseId)||!validDate(d.receipt.receivedDate)||d.receipt.receivedDate>localDate)throw new HttpsError('invalid-argument','Check warehouse and received date.');
+ for(const l of d.receipt.lines){const item=d.invoice.items[l?.lineIndex];if(!object(l)||!Number.isSafeInteger(l.lineIndex)||l.lineIndex<0||indices.has(l.lineIndex)||!object(item)||l.expectedProductId!==item.productId||!Number.isSafeInteger(l.quantity)||l.quantity<0||l.quantity>item.quantity||!['batchNo,expectedProductId,expiryDate,lineIndex,mfgDate,note,quantity','batchNo,damagedQty,expectedProductId,expiryDate,lineIndex,mfgDate,note,quantity'].includes(Object.keys(l).sort().join(','))||(Object.hasOwn(l,'damagedQty')&&(!Number.isSafeInteger(l.damagedQty)||l.damagedQty<0||l.damagedQty>l.quantity))||(l.quantity===0&&(l.batchNo!==''||l.mfgDate!==''||l.expiryDate!==''||l.note!=='')))throw new HttpsError('invalid-argument','Received quantity must be between zero and billed quantity, and damaged quantity cannot exceed received.');indices.add(l.lineIndex);}
  const serialized=JSON.stringify(canonical(d));if(serialized.length>100000)throw new HttpsError('invalid-argument','Purchase details are too large.');
  const digest=hash(serialized),ref=db.collection('purchaseInvoiceWithStockRequests').doc(hash(uid+':'+d.invoice.requestId.toLowerCase()));
  return db.runTransaction(async tx=>{
@@ -26,10 +29,14 @@ export const recordPurchaseInvoiceWithStock=onCall({cors:callableCors,region:'as
   const deferred:{invoice?:DocumentData;write?:()=>void}={};
   const bill=await prepareManualPurchaseInvoice({...request,data:d.invoice},{tx,defer:(invoice,write)=>{deferred.invoice=invoice;deferred.write=write;}});
   if(bill.replayed||!deferred.invoice||!deferred.write)throw new HttpsError('already-exists','This purchase invoice is already recorded. Review the previous entry; do not post it again.');
-  const goods=await postPurchaseGoodsReceipt({...request,data:{...d.receipt,invoiceId:bill.id,requestId:d.invoice.requestId}},{tx,invoiceId:bill.id,invoice:deferred.invoice});
-  if(goods.replayed)throw new HttpsError('already-exists','This receipt request is already recorded.');
+  const received=d.receipt.lines.filter((l:any)=>l.quantity>0);
+  // A zero-received item is an unpaid/paid-as-billed financial line with no physical
+  // movement. Missing stock remains pending against the invoice and is received later.
+  const goods=received.length?await postPurchaseGoodsReceipt({...request,data:{...d.receipt,lines:received,invoiceId:bill.id,requestId:d.invoice.requestId}},{tx,invoiceId:bill.id,invoice:deferred.invoice}):null;
+  if(goods?.replayed)throw new HttpsError('already-exists','This receipt request is already recorded.');
   deferred.write();
-  const result={saved:true,id:bill.id,purchaseNo:bill.purchaseNo,receiptNo:goods.receiptNo,lines:goods.lines,replayed:false};
+  const lines=d.receipt.lines.map((l:any)=>goods?.lines.find((r:any)=>r.lineIndex===l.lineIndex)??{lineIndex:l.lineIndex,qty:0,saleableQty:0,damagedQty:0,productName:String(deferred.invoice!.items[l.lineIndex].productName),receiptId:'',movementId:'',batchId:''});
+  const result={saved:true,id:bill.id,purchaseNo:bill.purchaseNo,receiptNo:goods?.receiptNo??'',lines,replayed:false};
   tx.create(ref,{uid,digest,result,createdAt:FieldValue.serverTimestamp()});
   return result;
  });

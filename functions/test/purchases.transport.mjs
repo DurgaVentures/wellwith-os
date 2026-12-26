@@ -70,5 +70,23 @@ try{const inv=await token('inventory_manager'),acct=await token('accounts'),cash
  const ep=(await db.doc('purchaseInvoices/'+epoch.body.result.id).get()).data();assert.equal(ep.totalAmount,63);assert.equal(ep.netBalanceDue,63);assert.equal(ep.paidAmount,0);
  console.log('PASS registered post-opening purchase lot and exact retry, no revival of historical batch, cost and payable preserved');
  console.log('PASS registered atomic purchase and stock receipt: denied role, rollback invalid damage and conflicting warehouse, exact replay, one payable, saleable stock only');
+ const partial={invoice:{...input,requestId:randomUUID(),supplierInvoiceNo:'PARTIAL-1',items:[{productId:'p1',quantity:10,unitCost:100,gstRate:10},{productId:'p1',quantity:2,unitCost:50,gstRate:0}]},receipt:{warehouseId:'store',receivedDate:grn.receivedDate,lines:[{...grn.lines[0],batchNo:'PARTIAL-LOT',quantity:8,damagedQty:1},{lineIndex:1,expectedProductId:'p1',batchNo:'',mfgDate:'',expiryDate:'',quantity:0,note:'',damagedQty:0}]}};
+ deny(await call('recordPurchaseInvoiceWithStock',{...partial,receipt:{...partial.receipt,lines:[{...partial.receipt.lines[0],quantity:11},partial.receipt.lines[1]]}},inv),'INVALID_ARGUMENT');
+ deny(await call('recordPurchaseInvoiceWithStock',{...partial,receipt:{...partial.receipt,lines:[partial.receipt.lines[0],{...partial.receipt.lines[1],damagedQty:1}]}},inv),'INVALID_ARGUMENT');
+ const part=await call('recordPurchaseInvoiceWithStock',partial,inv);assert.ok(part.ok,JSON.stringify(part.body));const pr=part.body.result;
+ assert.equal(pr.lines[0].qty,8);assert.equal(pr.lines[0].saleableQty,7);assert.equal(pr.lines[0].damagedQty,1);assert.equal(pr.lines[1].qty,0);assert.equal(pr.lines[1].batchId,'');
+ const pb=(await db.doc('purchaseInvoices/'+pr.id).get()).data();assert.equal(pb.totalAmount,1200);assert.equal(pb.netBalanceDue,1200);assert.equal(pb.paidAmount,0);
+ assert.equal((await db.doc('purchaseReceiptProgress/'+pr.id+'_0').get()).data().receivedQty,8);assert.equal((await db.doc('purchaseReceiptProgress/'+pr.id+'_1').get()).exists,false);
+ assert.equal((await db.doc('inventoryBatches/'+pr.lines[0].batchId).get()).data().remainingQty,7);
+ assert.equal((await db.doc('posStockBatches/'+pr.lines[0].batchId).get()).data().remainingQty,7);
+ const prRetry=await call('recordPurchaseInvoiceWithStock',partial,inv);assert.ok(prRetry.ok);assert.equal(prRetry.body.result.replayed,true);
+ const remaining={invoiceId:pr.id,warehouseId:'store',receivedDate:grn.receivedDate,requestId:randomUUID(),lines:[{...partial.receipt.lines[0],quantity:2,damagedQty:0}]};
+ const remainder=await call('recordPurchaseGoodsReceipt',remaining,inv);assert.ok(remainder.ok,JSON.stringify(remainder.body));assert.equal((await db.doc('purchaseReceiptProgress/'+pr.id+'_0').get()).data().receivedQty,10);
+ assert.deepEqual((await db.doc('purchaseInvoices/'+pr.id).get()).data(),pb);
+ const beforeZero=await db.collection('inventoryMovements').get();
+ const zero={invoice:{...input,requestId:randomUUID(),supplierInvoiceNo:'ZERO-RECEIPT'},receipt:{...partial.receipt,lines:[{...partial.receipt.lines[1],lineIndex:0}]}};
+ const z=await call('recordPurchaseInvoiceWithStock',zero,inv);assert.ok(z.ok,JSON.stringify(z.body));assert.equal(z.body.result.receiptNo,'');assert.equal(z.body.result.lines[0].qty,0);assert.equal((await db.collection('inventoryMovements').get()).size,beforeZero.size);
+ const zr=await call('recordPurchaseInvoiceWithStock',zero,inv);assert.ok(zr.ok);assert.equal(zr.body.result.replayed,true);assert.equal((await db.collection('supplierPayments').get()).size,0);
+ console.log('PASS registered partial/zero-received purchase: full payable, only received good stock, pending quantities, later receipt and exact retries');
  console.log('PASS registered Purchases: existing roles, canonical payable, exact correction and receipt replay, one stock posting, no payment');
 }finally{await db.terminate();}
