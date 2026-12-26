@@ -1,0 +1,29 @@
+name: Product Master browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/products/ProductMaster.svelte'
+      - 'tests/product-master.browser.mjs'
+      - '.github/workflows/product-master-ui-validation.yml'
+permissions:
+  contents: read
+jobs:
+  catalogue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify responsive Product Master and isolated actions
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/product-master.browser.mjs
