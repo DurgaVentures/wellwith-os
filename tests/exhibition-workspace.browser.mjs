@@ -18,16 +18,24 @@ export const where=(...a)=>a,orderBy=(...a)=>a,limit=(...a)=>a;
 export const getDoc=async ref=>row(ref.id,ref.kind==='users'?{status:'active',role:role()}:ref.kind==='businessSettings'?config:{});
 export const getDocFromServer=getDoc;
 const scenario=()=>new URLSearchParams(location.search).get('pos');
+const activation=()=>new URLSearchParams(location.search).has('activation');
+const activationEvents=()=>[row('canonical',{...event,...(new URLSearchParams(location.search).has('indiaBoundary')?{startDate:today,endDate:today}:{}),eventName:'Current planned',status:window.__activated?'active':'planned'}),row('unversioned',{...event,eventName:'Current unversioned',status:'planned',updatedAt:undefined}),row('completed',{...event,eventName:'Current completed',status:'closed',stockReconciliation:{status:'completed'}}),row('malformed',{...event,eventName:'Current malformed',venue:'',status:'planned'}),row('future',upcoming)];
 const managedLegacy={...event,eventName:'  LEGACY FIXTURE  ',startDate:date(-2),endDate:date(1),status:'closed'};
-export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',event),row('future',upcoming)]):[]});
+export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',event),row('future',upcoming)]):[]});
 export const onSnapshot=(ref,cb)=>{Promise.resolve(ref.doc?getDoc(ref):getDocs(ref)).then(cb);return ()=>{};};
 export const getDocsFromServer=getDocs;
 export const getCountFromServer=async()=>({data:()=>({count:0})});
 const denied=()=>{throw Error('Unexpected mutation in exhibition fixture');};
-export const addDoc=denied,runTransaction=denied,serverTimestamp=denied,writeBatch=denied,updateDoc=denied,setDoc=denied,deleteDoc=denied;export const Timestamp={now:denied,fromDate:denied};
+export const addDoc=denied,runTransaction=denied,serverTimestamp=()=>{if(!activation())return denied();return 'synthetic-server-stamp';},writeBatch=denied,updateDoc=async(ref,patch)=>{if(!activation()||!['unversioned','completed','malformed'].includes(ref.id)||ref.kind!=='exhibitionEvents')return denied();window.__legacyActivation=[...(window.__legacyActivation||[]),{id:ref.id,patch}];},setDoc=denied,deleteDoc=denied;export const Timestamp={now:denied,fromDate:denied};
 `;
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5183,strictPort:true},plugins:[{name:'exhibition-workspace-fixture',enforce:'pre',resolveId(id){if(id==='virtual:expo-firestore')return '\0expo-firestore';if(id==='virtual:expo-functions')return '\0expo-functions';},load(id){if(id==='\0expo-firestore')return mock;if(id==='\0expo-functions')return `export const connectFunctionsEmulator=()=>{};
 export const httpsCallable=(_f,name)=>async data=>{
+ if(name==='activateCurrentExhibition'){
+  window.__currentActivation=[...(window.__currentActivation||[]),data];
+  if(window.__currentActivation.length===1)throw Object.assign(Error('Lost response'),{code:'functions/unavailable'});
+  window.__activated=true;return {data:{id:data.eventId,replayed:true}};
+ }
+ if(name==='enableUpcomingExhibition'){window.__futureActivation=data;return {data:{id:data.eventId,replayed:false}};}
  if(name==='saveBusinessInvoiceSettings'){window.__settingsSave=data;return {data:{saved:true}};}
  if(name!=='manageExhibitionPredictor')throw Error('Unexpected callable in fixture');
  const key='fixture-expo-plan-'+data.eventId,date=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),event={id:data.eventId,eventName:data.eventId==='e'?'Synthetic Exhibition':'Future exhibition',startDate:date(data.eventId==='e'?-1:5),endDate:date(data.eventId==='e'?1:7),status:data.eventId==='e'?'active':'planned'};
@@ -140,6 +148,39 @@ try{
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'price guide overflow '+width);
   console.log(width+'px: role-aware workspace, single add path, visitor/event draft retained, closing stock modal and performance/price guide');
   await p.close();
+ }
+ for(const width of [320,390,768,1280]){
+  for(const role of ['owner','manager','super_admin']){
+   const q=await browser.newPage({viewport:{width,height:844}});q.setDefaultTimeout(60000);
+   await q.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+   await q.goto('http://127.0.0.1:5183/?activation&role='+role);
+   const current=q.locator('.event-row').filter({hasText:'Current planned'});
+   await current.getByRole('button',{name:'Activate',exact:true}).click();
+   const retry=q.getByRole('button',{name:'Retry saved exhibition enable',exact:true});await retry.waitFor();
+   assert.equal(await q.evaluate(()=>window.__legacyActivation?.length??0),0);
+   await retry.click();await current.getByText('Active',{exact:true}).waitFor();
+   const requests=await q.evaluate(()=>window.__currentActivation);assert.equal(requests.length,2);assert.deepEqual(requests[0],requests[1]);assert.equal(requests[0].eventId,'canonical');assert.equal(requests[0].expectedStatus,'planned');assert.equal(requests[0].expectedVersion,'1:0');assert.match(requests[0].requestId,/^[a-f0-9-]{36}$/);
+   for(const [index,name] of ['Current unversioned','Current completed','Current malformed'].entries()){await q.locator('.event-row').filter({hasText:name}).getByRole('button',{name:'Activate',exact:true}).click();await q.waitForFunction(n=>window.__legacyActivation?.length===n,index+1);}
+   assert.deepEqual((await q.evaluate(()=>window.__legacyActivation)).map(x=>x.id),['unversioned','completed','malformed']);
+   assert.equal((await q.evaluate(()=>window.__currentActivation)).length,2);
+   await q.locator('.event-row').filter({hasText:'Future exhibition'}).getByRole('button',{name:'Enable for start date',exact:true}).click();await q.waitForFunction(()=>!!window.__futureActivation);
+   assert.equal(await q.evaluate(()=>window.__futureActivation.eventId),'future');assert.ok(await q.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+   await q.close();
+  }
+  console.log(width+'px: 3 management roles, exact current activation retry, unchanged legacy and future paths, no overflow');
+ }
+ for(const timezoneId of ['UTC','America/Los_Angeles']){
+  const q=await browser.newPage({viewport:{width:390,height:844},timezoneId});q.setDefaultTimeout(60000);
+  await q.clock.install({time:new Date('2026-12-27T19:00:00Z')});
+  await q.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await q.goto('http://127.0.0.1:5183/?activation&indiaBoundary&role=owner');
+  const current=q.locator('.event-row').filter({hasText:'Current planned'});
+  await current.getByRole('button',{name:'Enable for start date',exact:true}).click();
+  const retry=q.getByRole('button',{name:'Retry saved exhibition enable',exact:true});await retry.waitFor();
+  await retry.click();await q.waitForFunction(()=>window.__currentActivation?.length===2);
+  const states=await q.evaluate(()=>({requests:window.__currentActivation,future:window.__futureActivation,legacy:window.__legacyActivation}));
+  assert.deepEqual(states.requests[0],states.requests[1]);assert.equal(states.requests[0].eventId,'canonical');assert.equal(states.future,undefined);assert.equal(states.legacy,undefined);
+  console.log(timezoneId+' browser prior day: current IST activation wins over legacy future interface; exact retry, no fallback');await q.close();
  }
  const p=await browser.newPage({viewport:{width:390,height:844}});
  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
