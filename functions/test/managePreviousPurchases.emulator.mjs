@@ -64,3 +64,21 @@ test('new online acquisition preserves earliest reviewed channel and source alia
  assert.equal(c.get('type'),'online');assert.equal(c.get('acquisitionChannel'),'online');
  const h=await db.collection('previousPurchases').where('sourceId','==','online-earlier').get();assert.equal(h.docs[0].get('sourceCustomerName'),'Synthetic online');
 });
+
+test('last actual prices read-only exact customer owner/manager access and linked returns',async()=>{
+ await db.doc('customers/actual-price').set({name:'Synthetic price',mobile:'9000000099',status:'active'});
+ const invoice=(id,extra={},line={})=>db.doc('sales/'+id).set({customerId:'actual-price',invoiceNo:id,saleDate:'2026-12-26',status:'completed',paymentStatus:'paid',channel:'store',items:[{productId:'p',productName:'Synthetic',saleUnit:'pack',unit:'bottle',quantity:1,unitPrice:150,lineTotal:150,...line}],...extra});
+ await invoice('actual-price-good');
+ await invoice('actual-price-other',{customerId:'other',customerMobile:'9000000099',saleDate:'2026-12-28'},{unitPrice:200,lineTotal:200});
+ await invoice('actual-price-return',{saleDate:'2026-12-28'},{unitPrice:190,lineTotal:190});
+ await db.doc('salesReturns/actual-price-return').set({saleId:'actual-price-return'});
+ const request={action:'last_prices',customerId:'actual-price'};
+ await db.doc('users/marketing').set({role:'marketing',status:'active'});
+ await assert.rejects(run(request,'marketing'),{code:'permission-denied'});
+ assert.ok((await run({action:'history',customerId:'actual-price'},'marketing')).rows);
+ await assert.rejects(run(request,'cashier'),{code:'permission-denied'});
+ await assert.rejects(run(request,'inactive'),{code:'permission-denied'});
+ await assert.rejects(run(request,''),{code:'unauthenticated'});
+ const r=await run(request,'manager');assert.deepEqual(r.rows.map(x=>[x.invoiceNo,x.pricePaise]),[['actual-price-return',19000]]);assert.match(r.rows[0].returnNote,/unverified/);
+ assert.equal((await db.doc('sales/actual-price-good').get()).get('items')[0].unitPrice,150);
+});

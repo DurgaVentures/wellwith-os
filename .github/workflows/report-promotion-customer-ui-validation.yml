@@ -7,6 +7,9 @@ on:
       - 'src/modules/customers/CustomerMaster.svelte'
       - 'src/modules/customers/PreviousPurchaseImport.svelte'
       - 'src/modules/customers/PreviousPurchaseHistory.svelte'
+      - 'src/modules/customers/LastActualSellingPrices.svelte'
+      - 'functions/src/customers/lastActualSellingPrices.ts'
+      - 'tests/last-actual-selling-prices.test.mjs'
       - 'src/modules/sales/SalesAnalytics.svelte'
       - 'src/modules/reports/GstReports.svelte'
       - 'src/modules/reports/GstReports.css'
@@ -32,6 +35,7 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: node --experimental-strip-types --test tests/last-actual-selling-prices.test.mjs
       - name: Verify actual isolated customer, reports and promotions workspaces
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
