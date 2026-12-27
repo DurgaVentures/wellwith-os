@@ -1,6 +1,7 @@
 <script lang="ts">
  import ExhibitionDesk from '../customers/ExhibitionDesk.svelte';
  import ExhibitionPerformance from './ExhibitionPerformance.svelte';
+ import ExhibitionPredictor from './ExhibitionPredictor.svelte';
  import ExhibitionPriceGuide from './ExhibitionPriceGuide.svelte';
  import {exhibitionTabs,exhibitionTabForModule,type ExhibitionTab} from './exhibitionWorkspace';
  import type {ModuleKey} from '../../permissions/rbac';
@@ -17,6 +18,7 @@
  <nav class="workspace-tabs" aria-label="Exhibition views">{#each tabs as tab (tab.id)}<button class:current={current===tab.id} aria-pressed={current===tab.id} onclick={()=>selected=tab.id}>{tab.label}</button>{/each}</nav>
  {#if current==='events'||current==='visitors'}<ExhibitionDesk embedded view={current}/>
  {:else if current==='performance'}<ExhibitionPerformance embedded/>
+ {:else if current==='predictor'}<ExhibitionPredictor/>
  {:else if current==='prices'}<ExhibitionPriceGuide embedded/>
  {/if}
  {:else}<p role="alert">Exhibition access is unavailable for your assigned role.</p>{/if}
