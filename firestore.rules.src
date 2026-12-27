@@ -570,7 +570,12 @@ service cloud.firestore {
             'lastPurchaseAt', 'lastPurchaseChannel', 'lastInvoiceNo',
             'totalOrders', 'updatedAt', 'updatedBy'
           ])
+          // Firestore affectedKeys excludes an identical channel or staff UID
+          // even when POS sends both fields again for a legitimate repeat bill.
           && changed.hasAll([
+            'lastPurchaseAt', 'lastInvoiceNo', 'totalOrders', 'updatedAt'
+          ])
+          && request.resource.data.keys().hasAll([
             'lastPurchaseAt', 'lastPurchaseChannel', 'lastInvoiceNo',
             'totalOrders', 'updatedAt', 'updatedBy'
           ])
