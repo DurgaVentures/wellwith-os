@@ -3,7 +3,8 @@
   import type { CounterClosingSummary } from '../../../functions/src/pos/closingPayments';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocs, runTransaction, serverTimestamp } from 'firebase/firestore';
+  import {restoreManager,storeManager,clearManager,managerNotApplied,managerConfirm,managerCommit,managerNotice,type ManagerPending,type ManagerPreview,type ManagerReview,type ManagerResult,type ManagerKind} from '../pos/managerInterventionRecovery';
   import { httpsCallable } from 'firebase/functions';
   import { auth, db, functions } from '../../services/firebase/client';
 
@@ -16,7 +17,7 @@
   type Tab = 'overview'|'reconcile'|'payments'|'daybook'|'outstanding'|'journal'|'cashbank'|'cashcontrol'|'shiftaudit'|'cashdaily'|'trial'|'pl'|'balance'|'accounts'|'ledger';
   type ReconciliationIssue = { id:string; severity:'error'|'warning'|'info'; area:string; reference:string; detail:string };
   type PaymentIssue = { id:string; severity:'error'|'warning'|'info'; reference:string; customer:string; mode:string; detail:string; amount:number };
-  type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; openingCash:number; closingCash?:number; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string; closingReconciliation?:CounterClosingSummary & {observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number;variances:{cashPaise:number;upiPaise:number;cardPaise:number}} };
+  type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; openingCash:number; closingCash?:number; lastManagerEventId?:string; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string; closingReconciliation?:CounterClosingSummary & {observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number;variances:{cashPaise:number;upiPaise:number;cardPaise:number}} };
   type CashShiftCalc = { cashIn:number; cashOut:number; expectedCash:number; variance:number|null; unmatched:number; matched:number };
 
   const accounts:Account[] = [
@@ -507,50 +508,41 @@
     cashIn=round(cashIn);cashOut=round(cashOut);const expectedCash=round(num(shift.openingCash)+cashIn-cashOut);
     return {cashIn,cashOut,expectedCash,variance:shift.closingCash===undefined?null:round(num(shift.closingCash)-expectedCash),unmatched,matched};
   }
-  async function managerEmergencyClose(shift:CashierShift){
-    if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
-    if(!db||!auth?.currentUser||!canManageCashShifts||shift.status!=='open')return;
-    const amount=Number(managerCashAmount);
-    const reason=managerReason.trim();
-    if(managerCashAmount.trim()===''||!Number.isFinite(amount)||amount<0){error='Enter the physical drawer count. A zero balance is valid.';return;}
-    if(reason.length<12){error='Enter a detailed reason of at least 12 characters for emergency closure.';return;}
-    saving=true;error='';notice='';
+  let pendingManager=$state<ManagerPending|null>(null),managerRecoveryBlocked=$state(false),managerUid=$state('');
+  let managerControl=$state<{status:string;activeShiftId:string|null;lastClosedShiftId:string|null}|null>(null);
+  function restoreManagerAction(uid:string){pendingManager=null;managerRecoveryBlocked=false;try{pendingManager=restoreManager(uid);if(pendingManager)tab='cashcontrol';}catch{managerRecoveryBlocked=true;}}
+  function managerActionAllowed(shift:CashierShift){return !!managerControl&&((shift.status==='open'&&managerControl.status==='open'&&managerControl.activeShiftId===shift.id&&shift.cashierUid!==managerUid)||(shift.status==='pending_review'&&managerControl.status==='closed'&&managerControl.activeShiftId===null&&managerControl.lastClosedShiftId===shift.id));}
+  async function submitManager(){
+    if(!functions||!authorized||!canManageCashShifts||saving||loading||!pendingManager||auth?.currentUser?.uid!==pendingManager.uid)return;
+    const p=$state.snapshot(pendingManager);saving=true;error='';notice='';
     try{
-      const shiftRef=doc(db,'cashierShifts',shift.id);const controlRef=doc(db,'cashierShifts','active-control');const eventRef=doc(collection(db,'cashierShifts',shift.id,'managerEvents'));const uid=auth.currentUser.uid;
-      await runTransaction(db,async tx=>{
-        const [shiftSnap,controlSnap]=await Promise.all([tx.get(shiftRef),tx.get(controlRef)]);
-        if(!shiftSnap.exists()||shiftSnap.data().status!=='open')throw new Error('This shift is no longer open. Refresh and review it.');
-        if(!controlSnap.exists()||controlSnap.data().status!=='open'||controlSnap.data().activeShiftId!==shift.id)throw new Error('The shared drawer control does not point to this shift.');
-        tx.update(shiftRef,{status:'pending_review',closingCash:round(amount),closedAt:serverTimestamp(),closedAtClient:new Date().toISOString(),closingNote:`MANAGER EMERGENCY CLOSE: ${reason}`,closedBy:uid,closedByName:'Manager emergency closure',lastManagerEventId:eventRef.id});
-        tx.set(controlRef,{status:'closed',activeShiftId:null,lastClosedShiftId:shift.id,updatedAt:serverTimestamp(),updatedBy:uid});
-        tx.set(eventRef,{eventType:'emergency_close',reason,physicalCash:round(amount),previousStatus:'open',newStatus:'pending_review',actorUid:uid,createdAt:serverTimestamp()});
-      });
-      managerCashAmount='';managerReason='';managerShiftId='';notice=`Emergency closure recorded for ${shift.cashierName}. The shift remains pending reconciliation.`;await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to perform manager emergency closure.';}finally{saving=false;}
+      const r=(await httpsCallable<typeof p.payload,ManagerResult>(functions,'manageCashierShiftIntervention')(p.payload)).data;
+      if(!r.saved||r.shiftId!==p.payload.shiftId||!r.eventId||r.status!=='pending_review'||!r.financeReviewOutstanding||!r.electronicReviewRequired)throw Error('Manager intervention not confirmed.');
+      clearManager(p);if(auth?.currentUser?.uid!==p.uid)return;pendingManager=null;managerCashAmount='';managerReason='';managerShiftId='';notice=managerNotice(p.payload.kind);await load();
+    }catch(e){if(auth?.currentUser?.uid!==p.uid)return;if(managerNotApplied(e)){try{clearManager(p);pendingManager=null;await load();error=e instanceof Error?e.message:'Drawer changed. Review again.';}catch{error='Cannot clear the saved manager action. Retry the same request.';}}else error='Manager action outcome not confirmed. Retry the same saved request; do not record twice.';}
+    finally{saving=false;}
   }
-
-  async function managerCorrectPendingCount(shift:CashierShift){
-    if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
-    if(!db||!auth?.currentUser||!canManageCashShifts||shift.status!=='pending_review')return;
-    const amount=Number(managerCashAmount);const reason=managerReason.trim();
-    if(managerCashAmount.trim()===''||!Number.isFinite(amount)||amount<0){error='Enter the corrected physical cash count.';return;}
-    if(reason.length<12){error='Enter a detailed correction reason of at least 12 characters.';return;}
-    saving=true;error='';notice='';
+  async function managerIntervene(shift:CashierShift,kind:ManagerKind){
+    if(pendingJournal||journalRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving){error='Resolve the pending action first.';return;}
+    if(!functions||!auth?.currentUser||!canManageCashShifts||!managerActionAllowed(shift))return;
+    const amount=Number(managerCashAmount),reason=managerReason.trim(),uid=auth.currentUser.uid;
+    if(String(managerCashAmount??'').trim()===''||!Number.isFinite(amount)||amount<0||amount>10000000||Math.abs(amount*100-Math.round(amount*100))>0.00001){error='Enter a valid physical cash count (zero is valid).';return;}
+    if(reason.length<12){error='Enter a detailed reason of at least 12 characters.';return;}
+    const d:ManagerPreview={action:'preview',kind,shiftId:shift.id,closingCash:Math.round(amount*100)/100,reason};saving=true;error='';notice='';
     try{
-      const shiftRef=doc(db,'cashierShifts',shift.id);const eventRef=doc(collection(db,'cashierShifts',shift.id,'managerEvents'));const uid=auth.currentUser.uid;
-      await runTransaction(db,async tx=>{
-        const snap=await tx.get(shiftRef);if(!snap.exists()||snap.data().status!=='pending_review')throw new Error('Only a shift awaiting reconciliation can have its cash count corrected.');
-        const oldAmount=Number(snap.data().closingCash);if(!Number.isFinite(oldAmount))throw new Error('The original physical count is invalid; investigate the record instead of overwriting it.');
-        tx.update(shiftRef,{closingCash:round(amount),closingNote:`${String(snap.data().closingNote??'')}\nMANAGER COUNT CORRECTION: ${reason}`.trim(),managerCorrectionReason:reason,managerCorrectionOldCash:round(oldAmount),managerCorrectionNewCash:round(amount),managerCorrectionBy:uid,lastManagerEventId:eventRef.id});
-        tx.set(eventRef,{eventType:'cash_count_correction',reason,previousClosingCash:round(oldAmount),correctedClosingCash:round(amount),actorUid:uid,createdAt:serverTimestamp()});
-      });
-      managerCashAmount='';managerReason='';managerShiftId='';notice=`Cash count correction saved for ${shift.cashierName}. The original value and correction reason are retained in the manager event history.`;await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to correct the pending cash count.';}finally{saving=false;}
+      if(sessionStorage.getItem('wellwith-cashier-drawer-v1:'+uid)){error='Resolve the saved normal drawer action in the cashier panel first.';return;}
+      const r=(await httpsCallable<ManagerPreview,ManagerReview>(functions,'manageCashierShiftIntervention')(d)).data;
+      if(auth?.currentUser?.uid!==uid||managerShiftId!==shift.id||!managerConfirm(r,d,money))return;
+      const p=managerCommit(uid,d,r);try{storeManager(p);}catch{managerRecoveryBlocked=true;error='Manager request not sent: resolve recovery storage first.';return;}pendingManager=p;
+    }catch(e){if(auth?.currentUser?.uid===uid)error=e instanceof Error?e.message:'Manager preview failed.';return;}finally{saving=false;}
+    await submitManager();
   }
+  const managerEmergencyClose=(shift:CashierShift)=>managerIntervene(shift,'emergency_close');
+  const managerCorrectPendingCount=(shift:CashierShift)=>managerIntervene(shift,'cash_count_correction');
 
   let baselineRequest:{uid:string;shiftId:string;expectedClosingCash:number;requestId:string}|null=null;
   async function initializeCashHandoverBaseline(){
-    if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
+    if(pendingJournal||journalRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving){error='Resolve the pending journal or manager action before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!authorized)return;
     const latestClosed=cashierShifts.find(item=>item.status!=='open');
     if(!latestClosed){error='No previous closed shift exists to initialize.';return;}
@@ -576,11 +568,13 @@
   }
 
   async function reviewCashierShift(shift:CashierShift){
-    if(pendingJournal||journalRecoveryBlocked||saving){error='Resolve the pending journal before changing a cash shift.';return;}
+    if(pendingJournal||journalRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving){error='Resolve the pending journal or manager action before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!authorized||shift.status!=='pending_review')return;
     const reviewerUid=auth.currentUser.uid;const calc=calculateShiftCash(shift);if(calc.variance===null){error='This shift has no valid closing count or timestamp window.';return;}if(calc.unmatched>0){error=`Cannot finalize this shift: ${calc.unmatched} cash movement(s) on the shift date have no usable timestamp. Correct or investigate those source records first.`;return;}
     const savedCounter=shift.closingReconciliation;
-    if(savedCounter&&(savedCounter.otherCashMovements||savedCounter.unresolvedPayments||Math.abs(calc.expectedCash-savedCounter.expectedCashPaise/100)>=0.01||savedCounter.variances.upiPaise!==0||savedCounter.variances.cardPaise!==0)){
+    if(!savedCounter){
+      if(!window.confirm('There is no cashier-submitted UPI/card check for this shift. Confirm only after manually verifying the actual recorded UPI and card collections (and any differences) against your payment evidence, and checking the all-source Books cash ledger and current physical count. This does not verify bank settlement or create payment records. Mark Finance review complete?'))return;
+    }else if(savedCounter.otherCashMovements||savedCounter.unresolvedPayments||Math.abs(calc.expectedCash-savedCounter.expectedCashPaise/100)>=0.01||savedCounter.variances.upiPaise!==0||savedCounter.variances.cardPaise!==0){
       if(!window.confirm('Counter checks contain differences or other cash sources. Verify the recorded UPI/card totals and the separate all-source Books cash ledger before marking reviewed. No journal, invoice or cash record will be changed.'))return;
     }
     saving=true;error='';notice='';
@@ -590,6 +584,8 @@
       await runTransaction(db,async tx=>{
         const [shiftSnap,controlSnap]=await Promise.all([tx.get(shiftRef),tx.get(controlRef)]);
         if(!shiftSnap.exists()||shiftSnap.data().status!=='pending_review')throw new Error('This shift has already been reviewed or changed. Refresh the page.');
+        const current=shiftSnap.data();
+        if(current.closingCash!==shift.closingCash||(current.lastManagerEventId??null)!==(shift.lastManagerEventId??null))throw new Error('Physical closing count or manager event changed since your review. Refresh and verify the latest count and payment evidence before saving.');
         tx.update(shiftRef,{status:'reviewed',expectedCash:calc.expectedCash,cashIn:calc.cashIn,cashOut:calc.cashOut,variance:calc.variance,unmatchedCashEntries:calc.unmatched,matchedCashEntries:calc.matched,reviewedAt:serverTimestamp(),reviewedBy:reviewerUid});
         if(latestClosed?.id===shift.id&&controlSnap.exists()&&controlSnap.data().status==='closed'&&!controlSnap.data().activeShiftId){
           tx.update(controlRef,{lastClosedShiftId:shift.id,updatedAt:serverTimestamp(),updatedBy:reviewerUid});
@@ -657,15 +653,20 @@
     }finally{saving=false;}
   }
   async function load(){
-    loading=true;error='';canManageCashShifts=false;
+    loading=true;error='';canManageCashShifts=false;managerControl=null;managerUid='';
     if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
     try{
-      const profile=await getDoc(doc(db,'users',auth.currentUser.uid));
+      const loadUid=auth.currentUser.uid;
+      const profile=await getDoc(doc(db,'users',loadUid));
+      if(auth?.currentUser?.uid!==loadUid)return;
       if(!profile.exists()||!canAccessModule(profile.data().role, 'books')||profile.data().status!=='active')throw new Error('Your assigned role does not have access to this module.');
       authorized=true;
       canManageCashShifts=['super_admin','owner','manager','accounts'].includes(String(profile.data().role??''));
       const names=['sales','customerReceipts','customerCreditNotes','purchaseInvoices','supplierPayments','supplierDebitNotes','expenses','inventoryMovements','inventoryBatches','journalEntries'];
       const [snaps,shiftSnap]=await Promise.all([Promise.all(names.map(name=>getDocs(collection(db!,name)))),getDocs(collection(db!,'cashierShifts'))]);
+      if(auth?.currentUser?.uid!==loadUid)return;
+      managerUid=loadUid;const ctl=shiftSnap.docs.find(d=>d.id==='active-control')?.data();
+      if(ctl)managerControl={status:String(ctl.status??''),activeShiftId:typeof ctl.activeShiftId==='string'?ctl.activeShiftId:null,lastClosedShiftId:typeof ctl.lastClosedShiftId==='string'?ctl.lastClosedShiftId:null};
       cashierShifts=shiftSnap.docs.filter(d=>d.id!=='active-control').map(d=>({id:d.id,...d.data()} as CashierShift)).sort((a,b)=>{const ad=a.openedAt?.toDate?a.openedAt.toDate().getTime():0;const bd=b.openedAt?.toDate?b.openedAt.toDate().getTime():0;return bd-ad;});
       const raw=(idx:number):Raw[]=>snaps[idx].docs.map(d=>({id:d.id,data:d.data()}));
       shiftAuditExpenses=raw(6).filter(r=>r.data.recordedFrom==='cashier_shift'||Boolean(r.data.cashierShiftId));
@@ -678,13 +679,15 @@
     }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load accounting books.';}
     finally{loading=false;}
   }
-  if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreJournal(uid);else{pendingJournal=null;showJournalForm=false;journalRecoveryBlocked=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
+  if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid){restoreJournal(uid);restoreManagerAction(uid);}else{pendingJournal=null;showJournalForm=false;journalRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;managerControl=null;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
   import './Books.css';
 </script>
 <svelte:head><title>Books & Accounts · WELLWITH OS</title></svelte:head>
 <div class="books-module">
 <div class="page-heading"><div><p class="eyebrow">FINANCE & PEOPLE</p><h1>Books & Accounts</h1><p class="muted">Double-entry journal, trial balance, profit & loss and balance sheet.</p></div><div class="heading-actions"><button class="secondary" onclick={load} disabled={loading}>↻ Refresh</button><button class="primary" onclick={openJournal} disabled={!authorized}>＋ Journal entry</button></div></div>
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
+{#if pendingManager}<div class="message error">Manager action awaiting confirmation. <button class="secondary" onclick={submitManager} disabled={saving||loading||!canManageCashShifts}>Retry same manager action</button></div>{/if}
+{#if managerRecoveryBlocked}<div class="message error">Manager recovery storage unavailable. Resolve before changing a cash shift.</div>{/if}
 {#if journalRecoveryBlocked}<div class="message error">Journal recovery storage is unavailable. Review the existing journal register before posting another entry.</div>{/if}
 {#if loading}<section class="panel empty">Loading sales, purchases, expenses and accounting entries…</section>{:else if !authorized}<section class="panel empty">Books access unavailable. Check your assigned role and Firestore rules.</section>{:else}
 <div class="source-note"><b>Live subledger compilation</b><span>Operational transactions are mapped into balanced journal lines for reporting. Manual journals are stored in Firestore. No operational invoices or source transactions are modified.</span></div>
@@ -762,21 +765,21 @@
     {#if cashCountedClosing.trim()!==''&&!cashCountedValid}<div class="cash-variance-message cash-alert">Enter a valid non-negative closing cash amount.</div>{:else if cashControlVariance!==null}<div class:cash-clear={Math.abs(cashControlVariance)<0.01} class:cash-alert={Math.abs(cashControlVariance)>=0.01} class="cash-variance-message">{Math.abs(cashControlVariance)<0.01?'The entered physical count matches the expected closing cash.':'A cash difference of '+money(Math.abs(cashControlVariance))+' requires review. Positive means overage; negative means shortage.'}</div>{/if}
     {#if canManageCashShifts}
       <section class="panel manager-cash-controls">
-        <div class="panel-title"><div><h2>Manager drawer controls</h2><p>Emergency recovery is logged and always sends the shift to reconciliation. Reviewed shifts cannot be silently edited.</p></div></div>
-        {#each cashierShifts.filter(s=>s.status==='open'||s.status==='pending_review') as managedShift (managedShift.id)}
+        <div class="panel-title"><div><h2>Manager drawer controls</h2><p>Emergency physical cash count only. UPI/card checks and final Finance reconciliation remain outstanding. Only the current pending count can be corrected; original tender evidence is retained.</p></div></div>
+        {#each cashierShifts.filter(managerActionAllowed) as managedShift (managedShift.id)}
           <div class="manager-cash-row">
             <div><b>{managedShift.cashierName||'Cashier'} · {managedShift.status.replaceAll('_',' ')}</b><small>Shift {managedShift.id} · Opened {managedShift.openedAt?.toDate?managedShift.openedAt.toDate().toLocaleString('en-IN'):managedShift.openedAtClient||'—'}</small></div>
-            <button class="secondary" onclick={()=>{managerShiftId=managerShiftId===managedShift.id?'':managedShift.id;managerCashAmount=managedShift.status==='pending_review'?String(managedShift.closingCash??''):'';managerReason='';}} disabled={saving}>{managerShiftId===managedShift.id?'Cancel':'Manager action'}</button>
+            <button class="secondary" onclick={()=>{managerShiftId=managerShiftId===managedShift.id?'':managedShift.id;managerCashAmount=managedShift.status==='pending_review'?String(managedShift.closingCash??''):'';managerReason='';}} disabled={saving||!!pendingManager||managerRecoveryBlocked}>{managerShiftId===managedShift.id?'Cancel':'Manager action'}</button>
             {#if managerShiftId===managedShift.id}
               <div class="manager-cash-form">
                 <label>Physical cash count (₹)<input type="number" min="0" step="0.01" bind:value={managerCashAmount} placeholder="Count the actual drawer cash" /></label>
                 <label>Mandatory reason<textarea bind:value={managerReason} rows="2" maxlength="500" placeholder="Explain why the manager is intervening or correcting the count" /></label>
-                {#if managedShift.status==='open'}<button class="primary" onclick={()=>managerEmergencyClose(managedShift)} disabled={saving}>{saving?'Saving…':'Emergency close & submit for review'}</button>
-                {:else}<button class="primary" onclick={()=>managerCorrectPendingCount(managedShift)} disabled={saving}>{saving?'Saving…':'Save audited cash-count correction'}</button>{/if}
+                {#if managedShift.status==='open'}<button class="primary" onclick={()=>managerEmergencyClose(managedShift)} disabled={saving||!!pendingManager||managerRecoveryBlocked}>{saving?'Saving…':'Emergency close & submit for review'}</button>
+                {:else}<button class="primary" onclick={()=>managerCorrectPendingCount(managedShift)} disabled={saving||!!pendingManager||managerRecoveryBlocked}>{saving?'Saving…':'Save audited cash-count correction'}</button>{/if}
               </div>
             {/if}
           </div>
-        {:else}<p class="empty">No open or unreconciled shifts require manager intervention.</p>{/each}
+        {:else}<p class="empty">No eligible foreign open drawer or latest pending cash count. Use normal close for your own drawer.</p>{/each}
       </section>
     {/if}
     <section class="panel shift-review-panel">
@@ -784,14 +787,15 @@
       {#each cashierShifts.filter(s=>s.status!=='open') as shift (shift.id)}
           {@const calc=calculateShiftCash(shift)}
           <div class="shift-review-row">
-            <div class="shift-review-main"><b>{shift.cashierName||'Cashier'}</b><small>{shift.openedAt?.toDate?shift.openedAt.toDate().toLocaleString('en-IN'):shift.openedAtClient||'—'} → {shift.closedAt?.toDate?shift.closedAt.toDate().toLocaleString('en-IN'):shift.closedAtClient||'—'}</small><small>Opening {money(shift.openingCash)} · Counted {shift.closingCash===undefined?'—':money(shift.closingCash)}</small>{#if shift.closingNote}<small>Note: {shift.closingNote}</small>{/if}{#if shift.managerCorrectionReason}<small class="manager-correction-note">Manager correction: {money(num(shift.managerCorrectionOldCash))} → {money(num(shift.managerCorrectionNewCash))} · {shift.managerCorrectionReason}</small>{/if}</div>
+            <div class="shift-review-main"><b>{shift.cashierName||'Cashier'}</b><small>{shift.openedAt?.toDate?shift.openedAt.toDate().toLocaleString('en-IN'):shift.openedAtClient||'—'} → {shift.closedAt?.toDate?shift.closedAt.toDate().toLocaleString('en-IN'):shift.closedAtClient||'—'}</small><small>Opening {money(shift.openingCash)} · Counted {shift.closingCash===undefined?'—':money(shift.closingCash)}</small>{#if shift.closingNote}<small>Note: {shift.closingNote}</small>{/if}{#if shift.closingNote?.startsWith('MANAGER EMERGENCY CLOSE:')}<small>Emergency physical count only · electronic UPI/card verification required separately.</small>{/if}{#if shift.managerCorrectionReason}<small class="manager-correction-note">Manager correction: {money(num(shift.managerCorrectionOldCash))} → {money(num(shift.managerCorrectionNewCash))} · {shift.managerCorrectionReason}</small>{/if}</div>
             <div class="shift-review-result">{#if shift.status==='reviewed'}<b class:variance-positive={num(shift.variance)>0.009} class:variance-negative={num(shift.variance)<-0.009}>{money(num(shift.variance))}</b><small>Reviewed variance</small>{:else}<b>{calc.variance===null?'—':money(calc.variance)}</b><small>Calculated variance</small>{/if}</div>
-            {#if shift.status==='pending_review'}<button class="secondary" onclick={()=>reviewCashierShift(shift)} disabled={saving||calc.unmatched>0}>Review & save</button>{:else}<span class="shift-reviewed-tag">Reviewed</span>{/if}
+            {#if shift.status==='pending_review'}<button class="secondary" onclick={()=>reviewCashierShift(shift)} disabled={saving||!!pendingManager||managerRecoveryBlocked||calc.unmatched>0}>Review & save</button>{:else}<span class="shift-reviewed-tag">Reviewed</span>{/if}
           </div>
           {#if shift.closingReconciliation}
             {@const checked=shift.closingReconciliation}
             <div class="saved-counter-checks"><b>Cashier-submitted Store counter check · {checked.date}</b><div><span>Expected cash <strong>{money(checked.expectedCashPaise/100)}</strong></span><span>Cashier counted <strong>{money(checked.observedCashPaise/100)}</strong></span><span>UPI recorded / checked <strong>{money(checked.shift.upi/100)} / {money(checked.observedUpiPaise/100)}</strong></span><span>Card recorded / checked <strong>{money(checked.shift.card/100)} / {money(checked.observedCardPaise/100)}</strong></span><span>Linked petty cash <strong>{money(checked.pettyCashPaise/100)}</strong></span></div><small>Recorded collections, not bank settlements. Cashier submitted checks are immutable, separate from the all-source Books cash ledger reconciliation above. {checked.otherCashMovements} other cash movements and {checked.unresolvedPayments} unclear payment records flagged.</small></div>
           {/if}
+          {#if shift.status==='pending_review'&&!shift.closingReconciliation}<p class="hint shift-warning">No cashier-submitted UPI/card evidence. Manually verify actual recorded electronic collections and differences before final Finance review. This is not bank settlement confirmation.</p>{/if}
           {#if shift.status==='pending_review'&&calc.unmatched>0}<p class="hint shift-warning">Review blocked: {calc.unmatched} cash movement(s) on the shift date have no usable timestamp. They are excluded from the calculation. Correct or investigate the source records before finalizing.</p>{/if}
       {:else}<p class="empty">No closed cashier shifts have been recorded yet.</p>{/each}
     </section>

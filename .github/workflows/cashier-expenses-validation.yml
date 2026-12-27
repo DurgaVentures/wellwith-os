@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'src/modules/pos/CashierShiftPanel.svelte'
+      - 'src/modules/pos/managerInterventionRecovery.ts'
+      - 'functions/src/pos/manageCashierShiftIntervention.ts'
       - 'src/modules/expenses/**'
       - 'src/modules/books/Books.svelte'
       - 'functions/src/pos/closingPayments.ts'

@@ -1,0 +1,22 @@
+# Manager cashier intervention — approved staged implementation
+
+Current main e3a9bfe6: the manager emergency closure transaction in both CashierShiftPanel and Books and pending count correction in Books currently attempt direct writes of lastManagerEventId and managerEvents not permitted by current Firestore rules. Normal opening, own closure and petty cash already use secure callables. The approved implementation registers the typed endpoint and replaces both legacy direct paths in the client candidate. It is not live until all exact native checks and serial production deployment succeed.
+
+## Owner-approved intervention scope
+- Active Owner, Super Admin, Manager or Accounts may record an emergency physical count for another employee's current open drawer when the cashier cannot close it. An opening cashier who also has a manager role must use normal own closure, not the emergency route.
+- Emergency intervention records actual physical cash (zero permitted) only, with detailed reason (12–3000 characters), actor and original state. It does not claim UPI/card collections were checked or create a fabricated closingReconciliation object. Accounts review remains required. The existing routine close requires UPI/card and exact server summary digest; historical own-close replay is left unchanged.
+- Current closed control must point to an unresolved pending-review shift for a count correction. This is deliberately stricter than the old unreachable client path; old/orphaned/reviewed shift changes require separate review, since the closing balance might already have carried into a new opening.
+- Correction changes only closing physical count and existing manager correction metadata/note; original closing timestamp, actor, opening float, and immutable closingReconciliation expected/observed cash/UPI/card amounts remain untouched. Its event holds previous and corrected count, actor, reason, and frozen original snapshot. It does not declare corrected electronic totals or reconcile/journal.
+- Preview is read-only and binds exact shift/control write versions, actor, amount and reason; commit must present exact digest and UUID. This is not an accounting totals preview, and cannot attest changes to source sales or payments that don't update the shift/control. For an emergency, physically recount at submission time. Do not infer a complete all-source ledger or auto-approve.
+- Exact retry returns original pending-review intervention result without creating another event or mutating even a later-reviewed shift. Changed payload, concurrent changed version, insufficient role and conflicting current control fail closed.
+
+## Release sequence and independent rules hold
+1. Samrajya approved the audited manager emergency close and separate pending review policy. The latest pending count is the only correctable shift.
+2. This candidate registers the endpoint in the export and allowlist and extends the existing full registered callable transport tests. Native CI remains required.
+3. Both existing emergency buttons and Books count correction now use shared preview/review/commit and per-actor session recovery (exact same saved payload after ambiguous response); physical count alone is not electronic reconciliation. The normal cashier close remains unchanged; pending original snapshot stays read-only.
+4. Browser role/visibility/zero/stale recovery and mobile/desktop checks; no live test financial records. After both clients confirmed, separately review and approve protective Firestore rule removal of direct close (while retaining Books final-review rule until that distinct all-source accounting path migrates). Preserve ordinary shift reads, active-control opening and old request recovery.
+5. Final Books review currently computes all-source ledger client-side; migration requires separate authoritative versioned server accounting projection. Never substitute Store counter-only expected amount for all-source Books. General Expense amount/proof corrections and hard delete require separate reviewed financial policy.
+
+No live payout, cash movement, stock, invoice, expense, journal or account mutation was performed.
+
+Final Books review remains separate: when no cashier tender check exists, explicitly confirm manual UPI/card collection and all-source physical cash checks (not bank settlement). The existing review transaction compares the exact displayed physical count and latest manager event before marking reviewed; stale count/event requires refresh and reconfirmation.

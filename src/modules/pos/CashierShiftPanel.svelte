@@ -1,7 +1,8 @@
 
 <script lang="ts">
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
+  import { doc, getDoc } from 'firebase/firestore';
+  import {restoreManager,storeManager,clearManager,managerNotApplied,managerConfirm,managerCommit,managerNotice,type ManagerPending,type ManagerPreview,type ManagerReview,type ManagerResult} from './managerInterventionRecovery';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import StaffCounterExpenses from '../expenses/StaffCounterExpenses.svelte';
@@ -168,8 +169,8 @@
       }
 
       onShiftAccessChange(
-        Boolean(!pendingDrawer&&!drawerRecoveryBlocked&&active && active.cashierUid === currentUid && active.status === 'open'),
-        !pendingDrawer&&!drawerRecoveryBlocked&&active && active.cashierUid === currentUid && active.status === 'open'
+        Boolean(!pendingDrawer&&!drawerRecoveryBlocked&&!pendingManager&&!managerRecoveryBlocked&&active && active.cashierUid === currentUid && active.status === 'open'),
+        !pendingDrawer&&!drawerRecoveryBlocked&&!pendingManager&&!managerRecoveryBlocked&&active && active.cashierUid === currentUid && active.status === 'open'
           ? active.id
           : undefined
       );
@@ -221,20 +222,20 @@
     }finally{saving=false;}
   }
   async function openShift(){
-    if(!functions||!allowed||!currentUid||pendingDrawer||drawerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+    if(!functions||!allowed||!currentUid||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
     const amount=Number(openingCash);if(inputText(openingCash)===''||!Number.isFinite(amount)||amount<0||amount>10000000){error='Enter a valid non-negative opening cash float.';return;}
     await beginDrawer({kind:'open',uid:currentUid,payload:{requestId:crypto.randomUUID(),openingCash:Math.round(amount*100)/100}});
   }
   async function recordPettyCash(){
-    if(!functions||!allowed||!currentUid||!active||active.cashierUid!==currentUid||active.status!=='open'||!canRecordPettyCash||pendingDrawer||drawerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+    if(!functions||!allowed||!currentUid||!active||active.cashierUid!==currentUid||active.status!=='open'||!canRecordPettyCash||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
     const amount=Number(pettyAmount),description=inputText(pettyDescription);
     if(inputText(pettyAmount)===''||!Number.isFinite(amount)||amount<=0||amount>100000||Math.round(amount*100)<=0||!description){error='Enter a valid petty cash amount and purpose.';return;}
     if(!window.confirm('Record '+money(amount)+' of cash already paid directly from this Store counter? Do not also create a staff request for the same expense.'))return;
     await beginDrawer({kind:'petty',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,amount:Math.round(amount*100)/100,category:pettyCategory,description}});
   }
   async function closeShift(){
-    if(!functions||!allowed||!currentUid||!active||pendingDrawer||drawerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
-    if(active.cashierUid!==currentUid){await legacyManagerClose();return;}
+    if(!functions||!allowed||!currentUid||!active||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+    if(active.cashierUid!==currentUid){await managerEmergencyClose();return;}
     const amount=Number(closingCash);if(inputText(closingCash)===''||!Number.isFinite(amount)||amount<0||amount>10000000){error='Enter a valid physical closing cash count.';return;}
     if(!closeSummary||closeSummary.shiftId!==active.id){error='Refresh the closing summary before submitting.';return;}
     const upi=toPaise(observedUpi),card=toPaise(observedCard);
@@ -243,132 +244,35 @@
     if(!window.confirm('Close this Store counter after verifying physical cash, UPI and card collections? The shift will wait for Accounts / Manager review.'))return;
     await beginDrawer({kind:'close',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,closingCash:Math.round(amount*100)/100,reason:closingNote.trim(),reconciliation:{reviewDigest:closeSummary.reviewDigest,observedUpi:upi/100,observedCard:card/100}}});
   }
-  async function legacyManagerClose() {
-    error = '';
-    notice = '';
-
-    if (!db || !active || active.cashierUid===currentUid || pendingDrawer || drawerRecoveryBlocked || saving) return;
-
-    const amount = Number(closingCash);
-
-    if (
-      inputText(closingCash) === '' ||
-      !Number.isFinite(amount) ||
-      amount < 0
-    ) {
-      error = 'Enter a valid non-negative physical closing cash count.';
-      return;
-    }
-
-    const managerOverride = active.cashierUid !== currentUid;
-
-    if (managerOverride && !canManage) {
-      error = 'Only the cashier who opened this shift or a manager can close it.';
-      return;
-    }
-
-    if (managerOverride && closingNote.trim().length < 12) {
-      error =
-        'Manager emergency closure requires a detailed reason of at least 12 characters.';
-      return;
-    }
-
-    const shift = active;
-
-    saving = true;
-
-    try {
-      const shiftRef = doc(db!, 'cashierShifts', shift.id);
-      const control = controlRef();
-
-      const managerEventRef = managerOverride
-        ? doc(collection(db!, 'cashierShifts', shift.id, 'managerEvents'))
-        : null;
-
-      await runTransaction(db!, async tx => {
-        const [shiftSnap, controlSnap] = await Promise.all([
-          tx.get(shiftRef),
-          tx.get(control)
-        ]);
-
-        if (!shiftSnap.exists() || shiftSnap.data().status !== 'open') {
-          throw new Error(
-            'This shift is no longer open. Refresh and review its status.'
-          );
-        }
-
-        if (
-          shiftSnap.data().cashierUid !== currentUid &&
-          !canManage
-        ) {
-          throw new Error('You cannot close another cashier’s shift.');
-        }
-
-        if (
-          !controlSnap.exists() ||
-          controlSnap.data().activeShiftId !== shift.id
-        ) {
-          throw new Error(
-            'The active shift control does not match this session.'
-          );
-        }
-
-        tx.update(shiftRef, {
-          status: 'pending_review',
-          closingCash: Math.round(amount * 100) / 100,
-          closedAt: serverTimestamp(),
-          closedAtClient: new Date().toISOString(),
-          closingNote: managerOverride
-            ? `MANAGER EMERGENCY CLOSE: ${closingNote.trim()}`
-            : closingNote.trim(),
-          closedBy: currentUid,
-          closedByName: currentName,
-          ...(managerEventRef
-            ? { lastManagerEventId: managerEventRef.id }
-            : {})
-        });
-
-        tx.set(control, {
-          status: 'closed',
-          activeShiftId: null,
-          lastClosedShiftId: shift.id,
-          updatedAt: serverTimestamp(),
-          updatedBy: currentUid
-        });
-
-        if (managerEventRef) {
-          tx.set(managerEventRef, {
-            eventType: 'emergency_close',
-            reason: closingNote.trim(),
-            physicalCash: Math.round(amount * 100) / 100,
-            previousStatus: 'open',
-            newStatus: 'pending_review',
-            actorUid: currentUid,
-            createdAt: serverTimestamp()
-          });
-        }
-      });
-
-      closingCash = '';
-      closingNote = '';
-
-      notice =
-        'Physical count saved. The shift is awaiting Accounts / Manager reconciliation.';
-
-      await refresh();
-
-    } catch (e) {
-      error = e instanceof Error
-        ? e.message
-        : 'Unable to close cashier shift.';
-
-    } finally {
-      saving = false;
-    }
+  let pendingManager=$state<ManagerPending|null>(null),managerRecoveryBlocked=$state(false);
+  function restoreManagerAction(uid:string){pendingManager=null;managerRecoveryBlocked=false;try{pendingManager=restoreManager(uid);if(pendingManager)expanded=true;}catch{managerRecoveryBlocked=true;expanded=true;}}
+  async function submitManager(){
+    if(!functions||!allowed||!canManage||saving||loading||!pendingManager||auth?.currentUser?.uid!==pendingManager.uid)return;
+    const p=$state.snapshot(pendingManager);saving=true;error='';notice='';
+    try{
+      const r=(await httpsCallable<typeof p.payload,ManagerResult>(functions,'manageCashierShiftIntervention')(p.payload)).data;
+      if(!r.saved||r.shiftId!==p.payload.shiftId||!r.eventId||r.status!=='pending_review'||!r.financeReviewOutstanding||!r.electronicReviewRequired)throw Error('Manager intervention not confirmed.');
+      clearManager(p);if(auth?.currentUser?.uid!==p.uid)return;pendingManager=null;closingCash='';closingNote='';resetClosing();notice=managerNotice(p.payload.kind);await refresh();
+    }catch(e){if(auth?.currentUser?.uid!==p.uid)return;
+      if(managerNotApplied(e)){try{clearManager(p);pendingManager=null;await refresh();error=e instanceof Error?e.message:'Drawer changed. Review again.';}catch{error='Saved manager action cannot be cleared. Retry the same request.';}}
+      else error='Manager action not confirmed. Retry the exact saved request; do not count or record it twice.';
+    }finally{saving=false;}
+  }
+  async function managerEmergencyClose(){
+    if(!functions||!active||active.cashierUid===currentUid||!canManage||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+    const cash=toPaise(closingCash),reason=closingNote.trim(),uid=currentUid,shiftId=active.id;
+    if(cash===null||reason.length<12){error='Enter the physical cash count (zero is valid) and a detailed reason of at least 12 characters.';return;}
+    const d:ManagerPreview={action:'preview',kind:'emergency_close',shiftId,closingCash:cash/100,reason};saving=true;error='';notice='';
+    try{if(sessionStorage.getItem('wellwith-manual-journal-v1:'+uid)){error='Resolve the saved journal in Books before a manager intervention.';return;}const r=(await httpsCallable<ManagerPreview,ManagerReview>(functions,'manageCashierShiftIntervention')(d)).data;
+      if(auth?.currentUser?.uid!==uid||active?.id!==shiftId||!managerConfirm(r,d,money))return;
+      const p=managerCommit(uid,d,r);try{storeManager(p);}catch{managerRecoveryBlocked=true;error='Manager request not sent: resolve recovery storage first.';return;}
+      pendingManager=p;onShiftAccessChange(false);
+    }catch(e){if(auth?.currentUser?.uid===uid)error=e instanceof Error?e.message:'Manager preview failed.';return;}finally{saving=false;}
+    await submitManager();
   }
 
   if (auth) {
-    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){active=null;previousShift=null;foreignOpen=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Other';notice='';error='';}if(uid)restoreDrawer(uid);else{pendingDrawer=null;drawerRecoveryBlocked=false;}void refresh();});
+    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){active=null;previousShift=null;foreignOpen=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Other';notice='';error='';}if(uid){restoreDrawer(uid);restoreManagerAction(uid);}else{pendingDrawer=null;drawerRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;}void refresh();});
   } else {
     loading = false;
   }
@@ -413,6 +317,8 @@
       {/if}
 
       {#if pendingDrawer}<p class="shift-error">Drawer action awaiting confirmation.</p><button class="shift-secondary" onclick={submitDrawer} disabled={saving||loading}>Retry same drawer action</button>{/if}
+      {#if pendingManager}<p class="shift-error">Manager action awaiting confirmation.</p><button class="shift-secondary" onclick={submitManager} disabled={saving||loading||!canManage}>Retry same manager action</button>{/if}
+      {#if managerRecoveryBlocked}<p class="shift-error">Manager recovery storage unavailable. Resolve before any drawer action.</p>{/if}
       {#if drawerRecoveryBlocked}<p class="shift-error">Drawer recovery storage unavailable. No drawer action can be sent from this tab.</p>{/if}
       {#if loading}
         <p class="shift-muted">Loading current shift…</p>
@@ -504,7 +410,7 @@
             <button
               class="shift-secondary"
               onclick={recordPettyCash}
-              disabled={saving||!!pendingDrawer||drawerRecoveryBlocked}
+              disabled={saving||!!pendingDrawer||drawerRecoveryBlocked||!!pendingManager||managerRecoveryBlocked}
             >
               {saving ? 'Saving…' : 'Record cash expense'}
             </button>
@@ -514,8 +420,7 @@
         {#if (active.cashierUid === currentUid || canManage) && action==='close'}
           {#if active.cashierUid !== currentUid}
             <p class="shift-muted">
-              Manager override: enter a detailed reason (minimum 12 characters).
-              The intervention will be recorded in the manager event history.
+              Emergency physical cash count only; enter a detailed reason (minimum 12 characters). UPI/card checks and final Finance reconciliation remain outstanding.
             </p>
           {/if}
 
@@ -524,7 +429,7 @@
               <span class="shift-section-icon">₹</span>
               <span>
                 <b>Close the Store counter</b>
-                <small>Check the recorded figures against actual cash and digital collections.</small>
+                <small>{active.cashierUid===currentUid?'Check the recorded figures against actual cash and digital collections.':'Record physical cash only. Pending Review; electronic checks outstanding.'}</small>
               </span>
             </div>
 
@@ -578,7 +483,7 @@
             <button
               class="shift-primary"
               onclick={closeShift}
-              disabled={saving||!!pendingDrawer||drawerRecoveryBlocked||(active.cashierUid===currentUid&&(!closeSummary||summaryLoading||toPaise(closingCash)===null||toPaise(observedUpi)===null||toPaise(observedCard)===null||(needsNote&&closingNote.trim().length<5)))}
+              disabled={saving||!!pendingDrawer||drawerRecoveryBlocked||!!pendingManager||managerRecoveryBlocked||(active.cashierUid===currentUid&&(!closeSummary||summaryLoading||toPaise(closingCash)===null||toPaise(observedUpi)===null||toPaise(observedCard)===null||(needsNote&&closingNote.trim().length<5)))}
             >
               {saving ? 'Saving…' : active.cashierUid===currentUid?'3 · Submit checks & close counter':'Emergency close counter'}
             </button>
@@ -643,7 +548,7 @@
         <button
           class="shift-primary"
           onclick={openShift}
-          disabled={saving || !!pendingDrawer || drawerRecoveryBlocked || (!!previousShift && previousShift.status !== 'reviewed')}
+          disabled={saving || !!pendingDrawer || drawerRecoveryBlocked || !!pendingManager || managerRecoveryBlocked || (!!previousShift && previousShift.status !== 'reviewed')}
         >
           {saving
             ? 'Opening…'
