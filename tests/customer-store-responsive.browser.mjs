@@ -5,7 +5,7 @@ import {chromium} from 'playwright-core';
 const fixture={
  customer:{name:'Fixture Shopper',mobile:'9999990000',shippingAddress:'Fixture address 12',city:'Mangaluru',state:'Karnataka',pincode:'575002'},
  products:[
-  {id:'p1',sku:'PULP-01',name:'Sea Buckthorn Pulp',category:'Juice',description:'Fixture product description.',imageUrl:'',unit:'bottle',price:700,minimumOnlinePrice:650,retailPrice:800,isCustomerPrice:true,healthConcernTags:['general-nutrition']},
+  {id:'p1',sku:'PULP-01',name:'Sea Buckthorn Pulp',category:'Juice',description:'Fixture product description.',imageUrl:'',unit:'bottle',price:700,minimumOnlinePrice:650,retailPrice:800,mrp:900,isCustomerPrice:true,healthConcernTags:['general-nutrition']},
   {id:'p2',sku:'OIL-02',name:'Hair Oil',category:'Hair care',description:'Fixture oil.',imageUrl:'',unit:'bottle',price:350,minimumOnlinePrice:350,retailPrice:399}
  ],
  history:[{id:'hist1',invoiceNo:'EX-FIXTURE',date:'2026-12-22T12:00:00Z',total:700,status:'Completed',channel:'exhibition',purchaseLocation:'Fixture',items:[{name:'Sea Buckthorn Pulp',quantity:1,unitPrice:700,lineTotal:700,reorderProductId:'p1'}]}],
@@ -45,9 +45,10 @@ try{
   await preferences.getByRole('button',{name:'No thanks',exact:true}).click();await preferences.waitFor({state:'detached'});assert.deepEqual(await page.evaluate(()=>window.__choice.choices),{appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});
   const earlyNav=page.getByRole('navigation',{name:width<=760?'Mobile menu':'Customer menu'});await earlyNav.getByRole('button',{name:/Cart/}).click();await page.getByRole('heading',{name:'Your cart is empty'}).waitFor();await fit('compact empty cart');if(width<=760)assert.ok(await page.locator('.cart-empty-editorial').evaluate(e=>e.getBoundingClientRect().height<=280),'empty cart too tall');await earlyNav.getByRole('button',{name:'Home'}).click();
   await page.getByRole('button',{name:'Search for a product'}).click();
+  await page.getByRole('textbox',{name:'Search products'}).fill('hair oil');await page.getByRole('button',{name:'Hair Oil',exact:true}).waitFor();assert.equal(await page.locator('.product-price-row del').count(),0,'unknown MRP must not use retail price');
   await page.getByRole('textbox',{name:'Search products'}).fill('pulp sea');
   await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Hair Oil',exact:true}).count(),0);
-  await fit('catalogue');await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).click();await fit('product');
+  assert.match(await page.locator('.product-price-row del').innerText(),/MRP.*900/);await fit('catalogue');await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).click();await fit('product');assert.match(await page.locator('.product-detail-price del').innerText(),/MRP.*900/);
   await page.getByRole('button',{name:'Add to cart'}).click();
   await page.getByRole('button',{name:/View cart/}).click();
   await page.getByRole('heading',{name:'Order summary'}).waitFor();await fit('checkout');

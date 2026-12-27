@@ -12,9 +12,11 @@ const tagIds=new Set(['blood-sugar','heart-health','digestion','joint-comfort','
 const stringFields={sku:100,name:250,category:60,subcategory:100,hsnCode:20,barcode:100,description:15000,imageUrl:2000,unit:50} as const;
 const numberFields=['gstRate','retailPrice','b2bPrice','onlinePrice','minimumOnlinePrice','piecesPerPack','piecePrice','purchaseCost','reorderLevel'] as const;
 const boolFields=['isFeatured','batchTracking','expiryTracking'] as const;
-const expectedKeys=[...Object.keys(stringFields),...numberFields,...boolFields,'healthConcernTags'].sort().join(',');
+const keys=[...Object.keys(stringFields),...numberFields,...boolFields,'healthConcernTags'];
+const expectedKeys=keys.slice().sort().join(',');
+const keysWithMrp=[...keys,'mrp'].sort().join(',');
 function payload(v:any){
- if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!==expectedKeys)throw new HttpsError('invalid-argument','Invalid product field shape.');
+ if(!v||typeof v!=='object'||Array.isArray(v)||![expectedKeys,keysWithMrp].includes(Object.keys(v).sort().join(',')))throw new HttpsError('invalid-argument','Invalid product field shape.');
  const result:any={};
  for(const [name,max] of Object.entries(stringFields)){const raw=v[name];if(typeof raw!=='string'||raw.trim().length>max)throw new HttpsError('invalid-argument','Check product text fields.');result[name]=raw.trim();}
  if(!result.sku||!result.name||!result.category)throw new HttpsError('invalid-argument','SKU, product name and category required.');
@@ -24,6 +26,11 @@ function payload(v:any){
  for(const name of boolFields){if(typeof v[name]!=='boolean')throw new HttpsError('invalid-argument','Invalid product boolean fields.');result[name]=v[name];}
  if(!Array.isArray(v.healthConcernTags)||v.healthConcernTags.length>6||v.healthConcernTags.some((x:any)=>typeof x!=='string'||!tagIds.has(x)))throw new HttpsError('invalid-argument','Invalid product health tags.');
  result.healthConcernTags=[...new Set(v.healthConcernTags)];
+ // Omission preserves both old-client edit semantics and their historical receipt fingerprint.
+ if(Object.hasOwn(v,'mrp')){
+  if(v.mrp!==null&&(typeof v.mrp!=='number'||!Number.isFinite(v.mrp)||v.mrp<=0||!Number.isSafeInteger(Math.round(v.mrp*100))||Math.round(v.mrp*100)/100!==v.mrp))throw new HttpsError('invalid-argument','MRP must be a positive amount in rupees with up to two decimal places, or blank.');
+  result.mrp=v.mrp;
+ }
  return result;
 }
 // Routine existing product-master workflow; no automatic pricing or stock changes.

@@ -19,7 +19,7 @@ export const getDoc=async ref=>row(ref.id,ref.kind==='users'?{status:'active',ro
 export const getDocFromServer=getDoc;
 const scenario=()=>new URLSearchParams(location.search).get('pos');
 const managedLegacy={...event,eventName:'  LEGACY FIXTURE  ',startDate:date(-2),endDate:date(1),status:'closed'};
-export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',event),row('future',upcoming)]):[]});
+export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',event),row('future',upcoming)]):[]});
 export const onSnapshot=(ref,cb)=>{Promise.resolve(ref.doc?getDoc(ref):getDocs(ref)).then(cb);return ()=>{};};
 export const getDocsFromServer=getDocs;
 export const getCountFromServer=async()=>({data:()=>({count:0})});
@@ -67,6 +67,7 @@ try{
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'performance overflow '+width);
   await p.getByRole('button',{name:'Price guide',exact:true}).click();
   await p.getByText('Synthetic bottle',{exact:true}).first().waitFor({state:'attached'});
+  assert.ok(await p.getByText('₹199.95',{exact:true}).filter({visible:true}).count(),'configured actual MRP displayed');assert.ok(await p.getByText('₹150.00',{exact:true}).filter({visible:true}).count(),'retail remains separate');
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'price guide overflow '+width);
   console.log(width+'px: role-aware workspace, single add path, visitor/event draft retained, closing stock modal and performance/price guide');
   await p.close();

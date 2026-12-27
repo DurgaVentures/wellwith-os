@@ -609,7 +609,7 @@ export const getCustomerStoreData = onCall(
         price: Number.isFinite(price) && price > 0 ? price : null,
         regularPrice: Math.max(onlinePrice, minimumOnlinePrice),
         previousPurchasePrice: hasPurchasePrice ? Number(previousPurchasePrice) : null,
-        minimumOnlinePrice, retailPrice: Number(p.retailPrice ?? 0),
+        minimumOnlinePrice, retailPrice: Number(p.retailPrice ?? 0), mrp: typeof p.mrp==='number'&&Number.isFinite(p.mrp)&&p.mrp>0?p.mrp:null,
         quantityOffer: activeOffer(quantityOffers.get(doc.id),offerDate,toPaise(minimumOnlinePrice)),
         isCustomerPrice: hasPurchasePrice,
         healthConcernTags: Array.isArray(p.healthConcernTags) ? p.healthConcernTags.map((tag: unknown) => String(tag)).filter(Boolean) : []

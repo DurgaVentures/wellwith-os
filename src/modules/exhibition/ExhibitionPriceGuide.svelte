@@ -11,7 +11,8 @@
     name: string;
     category: string;
     unit: string;
-    mrp: number;
+    mrp: number|null;
+    retail: number;
     cost: number;
     status: 'active' | 'inactive';
   };
@@ -64,7 +65,8 @@
           name: String(value.name ?? 'Unnamed product'),
           category: String(value.category ?? 'Uncategorised'),
           unit: String(value.unit ?? 'pcs'),
-          mrp: Number(value.retailPrice ?? 0),
+          mrp: typeof value.mrp==='number'&&Number.isFinite(value.mrp)&&value.mrp>0?value.mrp:null,
+          retail: Number(value.retailPrice ?? 0),
           cost: Number(value.purchaseCost ?? 0),
           status: value.status === 'inactive' ? 'inactive' as const : 'active' as const
         };
@@ -120,13 +122,14 @@
     <div class="summary"><strong>{filtered.length}</strong><span>products shown</span></div>
     <div class="desktop-table">
       <table>
-        <thead><tr><th>Product</th><th>SKU</th><th>MRP / Retail</th><th>Purchase cost</th><th>Unit</th></tr></thead>
+        <thead><tr><th>Product</th><th>SKU</th><th>MRP</th><th>Retail</th><th>Purchase cost</th><th>Unit</th></tr></thead>
         <tbody>
           {#each filtered as row (row.id)}
             <tr class:inactive={row.status === 'inactive'}>
               <td><strong>{row.name}</strong><small>{row.category}{row.status === 'inactive' ? ' · Inactive' : ''}</small></td>
               <td>{row.sku || '—'}</td>
-              <td class="price">{money(row.mrp)}</td>
+              <td class="price">{row.mrp==null?'Not set':money(row.mrp)}</td>
+              <td class="price">{money(row.retail)}</td>
               <td class="cost">{money(row.cost)}</td>
               <td>{row.unit}</td>
             </tr>
@@ -139,7 +142,8 @@
         <article class="product-card">
           <div class="product-name"><strong>{row.name}</strong><span>{row.sku || 'No SKU'} · {row.category}{row.status === 'inactive' ? ' · Inactive' : ''}</span></div>
           <div class="prices">
-            <div><span>MRP / Retail</span><strong class="price">{money(row.mrp)}</strong></div>
+            <div><span>MRP</span><strong class="price">{row.mrp==null?'Not set':money(row.mrp)}</strong></div>
+            <div><span>Retail</span><strong class="price">{money(row.retail)}</strong></div>
             <div><span>Purchase cost</span><strong class="cost">{money(row.cost)}</strong></div>
           </div>
           <small>Per {row.unit}</small>
