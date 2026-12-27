@@ -3366,6 +3366,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           <div class="checkout-payment-row"><span>Payment method</span><strong>{paymentMode}</strong></div>
           {#if paymentMode === 'Split'}
             <div class="checkout-payment-status paid"><strong>Split payment · {money(splitPaidTotal)} received</strong>{#each splitTenders as tender}<span>{tender.method}: {money(tender.amount)}{tender.reference ? ' · ' + tender.reference : ''}</span>{/each}</div>
+            <label class="payment-confirm-check"><input type="checkbox" bind:checked={paymentConfirmed} /><span>I have received and verified the full payment of <strong>{money(subtotal)}</strong> across the selected payment methods.</span></label>
           {:else if paymentIsUnpaid}
             <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
           {:else}

@@ -6,6 +6,7 @@ on:
       - 'src/modules/pos/PosHome.svelte'
       - 'functions/src/customers/getPreviousPurchasePrices.ts'
       - 'tests/pos-previous-prices.browser.mjs'
+      - 'tests/pos-split-confirmation.browser.mjs'
       - '.github/workflows/pos-previous-prices-validation.yml'
 permissions:
   contents: read
@@ -23,8 +24,9 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
-      - name: Validate real POS with isolated synthetic prices
+      - name: Validate real POS with isolated synthetic prices and payment controls
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node tests/pos-previous-prices.browser.mjs
+          node tests/pos-split-confirmation.browser.mjs
