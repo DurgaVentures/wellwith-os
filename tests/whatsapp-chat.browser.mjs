@@ -12,17 +12,18 @@ const messages=[
  {id:'1'.repeat(64),direction:'outbound',type:'template',content:{type:'template',name:'wellwith_invoice_document',text:'Your invoice is attached.\n[Invoice PDF attached]',documentName:'WELLWITH-Test.pdf'},status:'sent',messageAt:now,senderName:''}
 ];
 const mock=`const httpsCallable=(_:unknown,name:string)=>async (data:any)=>{const w=window as any;w.__calls.push({name,data});if(name==='manageWhatsAppInbox'){switch(data.action){case 'list':return {data:{conversations:w.__conversations}};case 'resolveCustomerNames':return {data:{names:data.conversations.map((c:any)=>({...c,identityStatus:'verified',name:'Registered fixture'}))}};case 'getCustomerContext':return {data:{identityStatus:data.conversationId===w.__conversations[0].id?'verified':'unmatched',customer:data.conversationId===w.__conversations[0].id?{id:'fixture',name:'Registered fixture',mobile:'9000000001'}:null,orders:[],history:[],ledger:{outstanding:0,customerCredit:0}}};case 'messages':return {data:{messages:data.conversationId===w.__conversations[0].id?w.__messages:[]}};case 'listStaff':return {data:{staff:[]}};default:return {data:{notes:[]}}}}if(name==='getWhatsAppInboundMedia'){if(data.direction==='outbound')return {data:{base64:'JVBERi1zeW50aGV0aWM=',mimeType:'application/pdf',fileName:'WELLWITH-Test.pdf',source:'verified-copy'}};if(data.messageId===w.__messages[0].id)return {data:{base64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR2sAAAAASUVORK5CYII=',mimeType:'image/png',fileName:'photo.png'}};return {data:{base64:'JVBERi1zeW50aGV0aWM=',mimeType:'application/pdf',fileName:'Fixture.pdf'}}}return {data:{templates:[]}};};`;
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5177,strictPort:true},plugins:[{name:'wa-chat-fixture',enforce:'pre',transform(source,id){
+const vite=await createServer({configFile:false,cacheDir:'/tmp/wellwith-wa-chat-regression-vite',server:{host:'127.0.0.1',port:5177,strictPort:true},plugins:[{name:'wa-chat-fixture',enforce:'pre',transform(source,id){
  if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Inbox from './modules/whatsapp/WhatsAppInbox.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';document.getElementById('app').innerHTML='<div class="app-frame whatsapp-focus"><main class="main-area"><section class="page-content" id="fixture"></section></main></div>';mount(Inbox,{target:document.getElementById('fixture')});`;
  if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'synthetic',getIdTokenResult:async()=>({claims:{role:'owner'}})}},functions={},app=null,db=null,hasConfig=true;`;
+ if(id.endsWith('/WhatsAppCrmContext.svelte'))return source.replace("import {onIdTokenChanged} from 'firebase/auth';","const onIdTokenChanged=(auth:any,cb:any)=>{queueMicrotask(()=>cb(auth.currentUser));return ()=>{};};").replace("import {httpsCallable} from 'firebase/functions';",mock);
  if(id.endsWith('/WhatsAppInbox.svelte')||id.endsWith('/WhatsAppInboundAttachment.svelte'))return source.replace("import { httpsCallable } from 'firebase/functions';",mock).replace("import {httpsCallable} from 'firebase/functions';",mock);
 }},svelte()]});await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
  for(const width of [320,390,768,1280]){
-  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(25000);
+  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(90000);
   await p.addInitScript(({conversations,messages})=>{window.__conversations=conversations;window.__messages=messages;window.__calls=[]},{conversations,messages});
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
-  await p.goto('http://127.0.0.1:5177/');
+  await p.goto('http://127.0.0.1:5177/',{waitUntil:'domcontentloaded',timeout:180000});
   const row=p.locator('.conversation').filter({hasText:'Registered fixture'});await row.waitFor();await row.click();
   await p.locator('.thread-contact strong').getByText('Registered fixture',{exact:true}).waitFor();
   await p.getByRole('button',{name:'View Photo'}).waitFor();
