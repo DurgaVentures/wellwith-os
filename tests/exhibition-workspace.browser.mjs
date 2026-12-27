@@ -34,7 +34,7 @@ export const httpsCallable=(_f,name)=>async data=>{
  const record=JSON.parse(localStorage.getItem(key)||'null');
  if(data.action==='load'){
   window.__predictorLoads=(window.__predictorLoads||0)+1;
-  const days=[];for(let ms=Date.parse(event.startDate);ms<=Date.parse(event.endDate)&&ms<=Date.parse(data.asOf);ms+=86400000){days.push({date:new Date(ms).toISOString().slice(0,10),billCount:1,grossPaise:1050000,gstPaise:50000,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:1000000,savedCostPaise:600000,issues:[]});}
+  const days=[];for(let ms=Date.parse(event.startDate);ms<=Date.parse(event.endDate)&&ms<=Date.parse(data.asOf);ms+=86400000){days.push({date:new Date(ms).toISOString().slice(0,10),billCount:1,grossPaise:1050000,gstPaise:50000,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:1000000,savedCostPaise:window.__predictorCostOverride??600000,issues:[]});}
   return {data:{event,saved:record?.saved??null,evidence:{complete:true,reason:'',asOf:data.asOf,days,linkedExpensesPaise:100000,excludedRows:0,notesThroughAsOf:0,postEventNotes:0},planPeriodMatches:true}};
  }
  window.__predictorRequests=[...(window.__predictorRequests||[]),data];
@@ -92,7 +92,9 @@ try{
   const date=new Date().toISOString().slice(0,10);
   await predictor.getByLabel('Review through (India date)').fill(date);
   await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
-  for(const [label,value] of [['Agreed stall rent (₹)','9000'],['Rent already paid (₹)','1000'],['Total transport (₹)','3000'],['Hotel per night (₹)','1000'],['Hotel nights','3'],['Planned contribution margin (%)','40']])await predictor.getByLabel(label,{exact:true}).fill(value);
+  for(const [label,value] of [['Agreed stall rent (₹)','9000'],['Rent already paid (₹)','1000'],['Total transport (₹)','3000'],['Hotel per night (₹)','1000'],['Hotel nights','3']])await predictor.getByLabel(label,{exact:true}).fill(value);
+  assert.ok(await predictor.locator('[aria-label="Calculated product margin"]').getByText('40%',{exact:true}).isVisible());
+  assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).count(),0);
   assert.ok(await predictor.getByText('₹15,000.00',{exact:true}).first().isVisible());
   assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('₹10,000.00',{exact:true}).isVisible());
   assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('-₹1,000.00',{exact:true}).isVisible());
@@ -106,7 +108,7 @@ try{
   await predictor.getByRole('button',{name:'Retry same plan',exact:true}).click();
   await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
   const requests=await p.evaluate(()=>window.__predictorRequests);
-  assert.equal(requests.length,2);assert.deepEqual(requests[0],requests[1]);
+  assert.equal(requests.length,2);assert.deepEqual(requests[0],requests[1]);assert.equal(requests[0].plan.marginBasisPoints,0);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
   const counts=await p.evaluate(()=>window.__predictorLoads);
   await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();
@@ -115,13 +117,23 @@ try{
   await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();assert.equal(await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).inputValue(),'9000');
   await p.reload();
   await p.getByRole('button',{name:'Predictor',exact:true}).click();await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
-  await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();assert.equal(await predictor.getByLabel('Planned contribution margin (%)',{exact:true}).inputValue(),'40');
+  await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).count(),0);assert.ok(await predictor.locator('[aria-label="Calculated product margin"]').getByText('40%',{exact:true}).isVisible());
   await predictor.getByLabel('Exhibition',{exact:true}).selectOption('future');
   await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
-  assert.equal(await predictor.getByLabel('Planned contribution margin (%)',{exact:true}).inputValue(),'');assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).inputValue(),'3');
+  assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).inputValue(),'');assert.ok(await predictor.getByRole('button',{name:'Save plan',exact:true}).isEnabled());assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).inputValue(),'3');
+  if(width===320){await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).fill('60000');await predictor.getByRole('button',{name:'Save plan',exact:true}).click();await predictor.getByRole('button',{name:'Retry same plan',exact:true}).waitFor();await predictor.getByRole('button',{name:'Retry same plan',exact:true}).click();await predictor.getByText('Saved plan v1',{exact:true}).waitFor();const futureRequests=await p.evaluate(()=>window.__predictorRequests.filter(r=>r.eventId==='future'));assert.equal(futureRequests[0].plan.marginBasisPoints,0);}
   await predictor.getByLabel('Exhibition',{exact:true}).selectOption('e');await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
-  if(width===320){await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('2000');await p.evaluate(()=>window.__predictorTamper=true);await predictor.getByRole('button',{name:'Save plan',exact:true}).click();await predictor.getByText('Plan save confirmed · version 2.',{exact:true}).waitFor();assert.ok(await predictor.getByText(/Server save is confirmed but local recovery marker differs/).isVisible());assert.ok(await predictor.getByRole('button',{name:'Retry same plan'}).isDisabled());assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith.exhibition.predictor.pending.v1.fixture.e')),'changed marker');}
-  console.log(width+'px Predictor: exact recovery, durable plan and exact retry, refresh, no overflow');
+  if(width===320){
+   await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();
+   await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).fill('60000');await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('10000');await predictor.getByLabel('Hotel nights',{exact:true}).fill('44');
+   await p.evaluate(()=>window.__predictorCostOverride=750000);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.locator('[aria-label="Calculated product margin"]').getByText('25%',{exact:true}).waitFor();
+   assert.equal(await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).inputValue(),'60000');assert.equal(await predictor.getByLabel('Rent already paid (₹)',{exact:true}).inputValue(),'10000');assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).inputValue(),'44');
+   await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).fill('9000');await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('1000');await predictor.getByLabel('Hotel nights',{exact:true}).fill('3');
+   await p.evaluate(()=>window.__predictorCostOverride=1000000);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.getByText(/Measured margin is zero or negative/).waitFor();assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).count(),0);
+   await p.evaluate(()=>window.__predictorCostOverride=600000);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.locator('[aria-label="Calculated product margin"]').getByText('40%',{exact:true}).waitFor();
+  }
+  if(width===320){if(await predictor.getByRole('button',{name:'Edit plan',exact:true}).isVisible())await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('2000');await p.evaluate(()=>window.__predictorTamper=true);await predictor.getByRole('button',{name:'Save plan',exact:true}).click();await predictor.getByText('Plan save confirmed · version 2.',{exact:true}).waitFor();assert.ok(await predictor.getByText(/Server save is confirmed but local recovery marker differs/).isVisible());assert.ok(await predictor.getByRole('button',{name:'Retry same plan'}).isDisabled());assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith.exhibition.predictor.pending.v1.fixture.e')),'changed marker');}
+  console.log(width+'px Predictor: automatic weighted margin, optional fallback, exact recovery and durable retry, refresh, no overflow');
   await p.getByRole('button',{name:'Price guide',exact:true}).click();
   await p.getByText('Synthetic bottle',{exact:true}).first().waitFor({state:'attached'});
   assert.ok(await p.getByText('₹199.95',{exact:true}).filter({visible:true}).count(),'configured actual MRP displayed');assert.ok(await p.getByText('₹150.00',{exact:true}).filter({visible:true}).count(),'retail remains separate');
