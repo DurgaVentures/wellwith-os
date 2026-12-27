@@ -4,6 +4,7 @@ import {defineSecret} from 'firebase-functions/params';
 import {onDocumentCreated} from 'firebase-functions/v2/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import { PRESENT_ROUTING_MODE, selectPresentTelecaller, currentDayRouting, type PresentRoutingDecision } from './attendanceRouting.js';
 
 export const runtimePath='whatsappWorkflowRuntime/crmLead';
 const drafts='whatsappWorkflowDrafts', runs='whatsappWorkflowRuns', links='whatsappWorkflowLeadLinks';
@@ -20,7 +21,7 @@ function norm(value:unknown):string{
  if(v.length===11&&v.startsWith('0'))v=v.slice(1);
  return /^\d{10}$/.test(v)?v:'';
 }
-const publicState=(d:FirebaseFirestore.DocumentData|undefined)=>({enabled:d?.enabled===true,version:d?.version??0,draftId:String(d?.draftId??''),draftRevision:Number(d?.draftRevision??0),enabledAt:d?.enabledAt?.toDate?.()?.toISOString?.()??''});
+const publicState=(d:FirebaseFirestore.DocumentData|undefined)=>({enabled:d?.enabled===true,version:d?.version??0,draftId:String(d?.draftId??''),draftRevision:Number(d?.draftRevision??0),enabledAt:d?.enabledAt?.toDate?.()?.toISOString?.()??'',...(d?.routingMode===PRESENT_ROUTING_MODE?{routingMode:PRESENT_ROUTING_MODE}:{})});
 const runtimeAccount='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 
 const reviewReasons=['invalid_link','missing_lead','link_mismatch','multiple_leads','multiple_customers','customer_leads','customer_mismatch'] as const;
@@ -111,25 +112,53 @@ export const manageWhatsAppCrmLeadWorkflow=onCall({cors:callableCors,region:'asi
   const [state,recent]=await Promise.all([ref.get(),db.collection(runs).orderBy('createdAt','desc').limit(20).get()]);
   return {...publicState(state.data()),canReviewIdentity:activeOwner(actor),recent:recent.docs.map(s=>({id:s.id,result:String(s.data().result??''),leadNo:String(s.data().leadNo??''),createdAt:s.data().createdAt?.toDate?.()?.toISOString?.()??''}))};
  }
- const enabling=input.action==='enable';
- if((!enabling&&input.action!=='disable')||Object.keys(input).some(k=>!['action','draftId','draftRevision','expectedVersion','requestId'].includes(k))||!uuid(input.requestId)||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<0||(enabling&&(!uuid(input.draftId)||!Number.isSafeInteger(input.draftRevision)||input.draftRevision<1)))throw new HttpsError('invalid-argument','Invalid activation request.');
- const fingerprint=hash(JSON.stringify([input.action,input.draftId??'',input.draftRevision??0,input.expectedVersion]));
+ const enabling=input.action==='enable',changingMode=input.action==='setRoutingMode';
+ const legacyMode='legacy_default';
+ const targetMode=input.routingMode;
+ if(changingMode){
+  if(Object.keys(input).sort().join(',')!=='action,expectedVersion,requestId,routingMode'||![PRESENT_ROUTING_MODE,legacyMode].includes(targetMode))throw new HttpsError('invalid-argument','Choose the assignment policy.');
+ }else if((!enabling&&input.action!=='disable')||Object.keys(input).some(k=>!['action','draftId','draftRevision','expectedVersion','requestId','routingMode'].includes(k))||(targetMode!==undefined&&(!enabling||targetMode!==PRESENT_ROUTING_MODE)))throw new HttpsError('invalid-argument','Invalid activation request.');
+ if(!uuid(input.requestId)||!Number.isSafeInteger(input.expectedVersion)||input.expectedVersion<0||(enabling&&(!uuid(input.draftId)||!Number.isSafeInteger(input.draftRevision)||input.draftRevision<1)))throw new HttpsError('invalid-argument','Invalid activation request.');
+ // Exact prior fingerprint retained for legacy activation/disable and present-enabled recipes.
+ const fingerprint=hash(JSON.stringify(changingMode?[input.action,targetMode,input.expectedVersion]:[input.action,input.draftId??'',input.draftRevision??0,input.expectedVersion,...(targetMode===PRESENT_ROUTING_MODE?[PRESENT_ROUTING_MODE]:[])]));
  const receipt=db.collection('whatsappWorkflowActivationReceipts').doc(hash(uid+':'+input.requestId));
+ const modeOf=(d:FirebaseFirestore.DocumentData|undefined)=>d?.routingMode===PRESENT_ROUTING_MODE?PRESENT_ROUTING_MODE:legacyMode;
+ const auditState=(d:FirebaseFirestore.DocumentData|undefined)=>({enabled:d?.enabled===true,version:d?.version??0,draftId:String(d?.draftId??''),draftRevision:Number(d?.draftRevision??0),routingMode:modeOf(d)});
  return db.runTransaction(async tx=>{
   const [actor,old,prior]=await Promise.all([tx.get(profile),tx.get(ref),tx.get(receipt)]);
   if(!activeOwner(actor.data()))throw new HttpsError('permission-denied','Your access changed.');
-  if(prior.exists){if(prior.data()?.fingerprint!==fingerprint)throw new HttpsError('already-exists','Activation request already used.');return {...publicState(old.data()),replayed:true};}
+  if(prior.exists){if(prior.data()?.fingerprint!==fingerprint)throw new HttpsError('already-exists','Activation request already used.');return {...publicState(old.data()),replayed:true,...(prior.data()?.after?{applied:prior.data()?.after}:{})};}
   const current=old.data(),v=current?.version??0;
   if(v!==input.expectedVersion)throw new HttpsError('aborted','Workflow state changed. Reload.');
+  const before=auditState(current);
+  if(changingMode){
+   if(current?.enabled!==true||!uuid(current.draftId)||!Number.isSafeInteger(current.draftRevision))throw new HttpsError('failed-precondition','Enable a reviewed CRM lead workflow first.');
+   // The original enabler is the trusted inbound actor, not merely the owner
+   // pressing this button. A mode change must not silently replace that actor.
+   const ownerReview='Active workflow owner needs review; disable and re-enable under an active owner.';
+   if(!validId(current.enabledBy)||!(current.enabledAt instanceof Timestamp)||!Number.isFinite(current.enabledAt.toMillis())||current.enabledAt.toMillis()<=0||current.enabledAt.toMillis()>Date.now())throw new HttpsError('failed-precondition',ownerReview);
+   const [activationOwner,draftSnapshot]=await Promise.all([tx.get(db.doc('users/'+current.enabledBy)),tx.get(db.collection(drafts).doc(current.draftId))]);
+   if(!activeOwner(activationOwner.data()))throw new HttpsError('failed-precondition',ownerReview);
+   const draft=draftSnapshot.data();
+   if(!validRecipe(draft)||draft?.revision!==current.draftRevision)throw new HttpsError('failed-precondition','Active workflow configuration needs review.');
+   if(modeOf(current)===targetMode)throw new HttpsError('failed-precondition','Assignment policy is already active.');
+   // Preserve active recipe, enabledBy/enabledAt, no inactive window for incoming messages.
+   // Reset cursor only at an explicit mode transition; atomic with immutable audit receipt.
+   tx.update(ref,{version:v+1,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid,routingMode:targetMode===PRESENT_ROUTING_MODE?PRESENT_ROUTING_MODE:FieldValue.delete(),routingCursorUid:FieldValue.delete(),routingCursorDay:FieldValue.delete()});
+   const after={...before,version:v+1,routingMode:targetMode};
+   tx.create(receipt,{fingerprint,action:input.action,before,after,createdAt:FieldValue.serverTimestamp(),actorUid:uid});
+   return {enabled:true,version:v+1,draftId:before.draftId,draftRevision:before.draftRevision,...(targetMode===PRESENT_ROUTING_MODE?{routingMode:PRESENT_ROUTING_MODE}:{}),applied:after};
+  }
   if(enabling){
    const draft=(await tx.get(db.collection(drafts).doc(input.draftId))).data();
    if(!validRecipe(draft)||draft?.revision!==input.draftRevision)throw new HttpsError('failed-precondition','Save and review the single incoming-message CRM lead workflow first.');
    if(current?.enabled===true)throw new HttpsError('failed-precondition','Disable the existing CRM lead workflow before enabling another.');
   }else if(current?.enabled!==true)throw new HttpsError('failed-precondition','Workflow is not active.');
-  const next={enabled:enabling,version:v+1,draftId:enabling?input.draftId:current?.draftId??'',draftRevision:enabling?input.draftRevision:current?.draftRevision??0,enabledBy:enabling?uid:current?.enabledBy??'',enabledAt:enabling?FieldValue.serverTimestamp():current?.enabledAt??null,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid};
+  const next={enabled:enabling,version:v+1,draftId:enabling?input.draftId:current?.draftId??'',draftRevision:enabling?input.draftRevision:current?.draftRevision??0,enabledBy:enabling?uid:current?.enabledBy??'',enabledAt:enabling?FieldValue.serverTimestamp():current?.enabledAt??null,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid,...(enabling&&targetMode===PRESENT_ROUTING_MODE?{routingMode:PRESENT_ROUTING_MODE}:{})};
+  const after=auditState(next);
   tx.set(ref,next);
-  tx.create(receipt,{fingerprint,createdAt:FieldValue.serverTimestamp(),actorUid:uid});
-  return {enabled:enabling,version:v+1,draftId:next.draftId,draftRevision:next.draftRevision};
+  tx.create(receipt,{fingerprint,action:input.action,before,after,createdAt:FieldValue.serverTimestamp(),actorUid:uid});
+  return {enabled:enabling,version:v+1,draftId:next.draftId,draftRevision:next.draftRevision,...(enabling&&targetMode===PRESENT_ROUTING_MODE?{routingMode:PRESENT_ROUTING_MODE}:{}),applied:after};
  });
 });
 
@@ -139,12 +168,14 @@ export async function createWhatsAppCrmLead(db:Firestore,tx:FirebaseFirestore.Tr
  actorUid:string;conversationId:string;mobile:string;name:string;customerId:string;
  details?:{address:string;city:string;state:string;pincode:string;alternateMobile:string};
  assignedSelf?:string;
+ attendanceRouting?:PresentRoutingDecision;
+ attendanceRoutingRunId?:string;
 }){
  const sequence=db.doc('invoiceSequences/crm_leads_permanent'),routing=db.doc('businessSettings/crmAssignment');
  const [seq,route]=await Promise.all([tx.get(sequence),tx.get(routing)]),s=seq.data(),r=route.data();
  let assignedToUid='',assignedTo='';
  const candidate=input.assignedSelf||(r?.enabled===true&&validId(r.defaultAssigneeUid)?r.defaultAssigneeUid:'');
- if(candidate){
+ if(!input.attendanceRouting&&candidate){
   const u=(await tx.get(db.doc('users/'+candidate))).data();
   if(u?.status==='active'&&u.role==='telecaller'){assignedToUid=candidate;assignedTo=String(u.displayName||u.name||'Telecaller').slice(0,200);}
  }
@@ -155,12 +186,15 @@ export async function createWhatsAppCrmLead(db:Firestore,tx:FirebaseFirestore.Tr
  if(!Number.isSafeInteger(previous)||previous<0||previous>=999999999)bad();
  const next=previous+1,leadNo='LD-'+String(next).padStart(6,'0');
  if(!(await tx.get(db.collection('leads').where('leadNo','==',leadNo).limit(1))).empty)bad();
+ // Last awaited numbering read is complete. Prevent a prior-day assignment and audit.
+ const finalRouting=input.attendanceRouting?currentDayRouting(input.attendanceRouting):undefined;
+ if(finalRouting){assignedToUid=finalRouting.uid;assignedTo=finalRouting.name;}
  const leadRef=db.collection('leads').doc(),stamp=FieldValue.serverTimestamp();
  if(seq.exists)tx.update(sequence,{lastNumber:next,updatedAt:stamp,updatedBy:input.actorUid});
  else tx.create(sequence,{series:'crm_leads',financialYear:'PERMANENT',lastNumber:next,lastLeadId:'',createdAt:stamp,createdBy:input.actorUid,updatedAt:stamp,updatedBy:input.actorUid});
- tx.create(leadRef,{leadNo,name:input.name,mobile:input.mobile,alternateMobile:'',email:'',address:'',city:'',state:'',pincode:'',postOffice:'',customerType:'retail',interest:'',source:'WhatsApp',stage:'new',priority:'normal',assignedTo,assignedToUid,followUpDate:'',estimatedValue:0,notes:input.details?'Created from WhatsApp Sales Desk.':'Created from incoming WhatsApp enquiry.',customerId:input.customerId,lostReason:'',campaignId:'',campaignCode:'',campaignName:'',utmSource:'',utmMedium:'',utmCampaign:'',utmTerm:'',whatsappConversationId:input.conversationId,createdBy:input.actorUid,...(!input.details?{createdByAutomation:'whatsapp_crm_lead'}:{}),...input.details,createdAt:stamp,updatedAt:stamp,updatedBy:input.actorUid});
+ tx.create(leadRef,{leadNo,name:input.name,mobile:input.mobile,alternateMobile:'',email:'',address:'',city:'',state:'',pincode:'',postOffice:'',customerType:'retail',interest:'',source:'WhatsApp',stage:'new',priority:'normal',assignedTo,assignedToUid,...(finalRouting?.uid&&input.attendanceRoutingRunId?{lastAssignmentHistoryId:input.attendanceRoutingRunId}:{}),followUpDate:finalRouting?.day??'',estimatedValue:0,notes:input.details?'Created from WhatsApp Sales Desk.':'Created from incoming WhatsApp enquiry.',customerId:input.customerId,lostReason:'',campaignId:'',campaignCode:'',campaignName:'',utmSource:'',utmMedium:'',utmCampaign:'',utmTerm:'',whatsappConversationId:input.conversationId,createdBy:input.actorUid,...(!input.details?{createdByAutomation:'whatsapp_crm_lead'}:{}),...input.details,createdAt:stamp,updatedAt:stamp,updatedBy:input.actorUid});
  tx.create(db.collection(links).doc(hash(input.mobile)),{leadId:leadRef.id,createdAt:stamp});
- return {leadId:leadRef.id,leadNo,assignedToUid};
+ return {leadId:leadRef.id,leadNo,assignedToUid,...(finalRouting?{attendanceRouting:finalRouting}:{})};
 }
 
 // Trusted Firestore event only. Never invoke from a browser or create a customer record.
@@ -177,8 +211,8 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
   const type=String(m.type??'');
   if(!['text','button','interactive','image','audio','video','document','sticker','location','contacts','order','unsupported','unknown'].includes(type))return {result:'ignored'};
   if(!expectedPhone||m.phoneNumberId!==expectedPhone||c.phoneNumberId!==expectedPhone||m.waId!==c.waId||typeof m.waId!=='string'||typeof m.wamid!=='string'||conversationId!==hash(expectedPhone+':'+m.waId)||messageId!==hash(expectedPhone+':'+m.wamid))return {result:'ignored'};
-  const writeRun=(result:string,leadNo='',leadId='',reviewReason='')=>{
-   tx.create(runRef,{workflowId:state.draftId,workflowRevision:state.draftRevision,activationVersion:state.version,result,...(reviewReason?{reviewReason}:{}),leadNo,leadId,conversationId,messageId,createdAt:FieldValue.serverTimestamp()});
+  const writeRun=(result:string,leadNo='',leadId='',reviewReason='',routing?:PresentRoutingDecision)=>{
+   tx.create(runRef,{workflowId:state.draftId,workflowRevision:state.draftRevision,activationVersion:state.version,result,...(reviewReason?{reviewReason}:{}),leadNo,leadId,conversationId,messageId,...(routing?{routingMode:PRESENT_ROUTING_MODE,routingReason:routing.reason,routingDay:routing.day,assignedToUid:routing.uid}:{}),createdAt:FieldValue.serverTimestamp()});
    return {result,leadNo};
   };
   if(!validId(state.enabledBy)||!uuid(state.draftId))return writeRun('configuration_review_required');
@@ -189,16 +223,36 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
   const identity=await inspectIdentity(db,tx,mobile);
   if(identity.kind==='blocked')return writeRun('identity_review_required','','',identity.reason);
   const linkRef=db.collection(links).doc(hash(mobile));
+  const routeMode=state.routingMode===PRESENT_ROUTING_MODE;
+  if(state.routingMode!==undefined&&!routeMode)return writeRun('configuration_review_required');
+  const stamp=()=>FieldValue.serverTimestamp();
+  const recordAssignment=(leadId:string, routing:PresentRoutingDecision)=>{
+   if(!routing.uid)return;
+   tx.update(stateRef,{routingCursorDay:routing.day,routingCursorUid:routing.uid});
+   tx.create(db.doc('leads/'+leadId+'/assignmentHistory/'+runRef.id),{previousAssignedToUid:'',previousAssignedTo:'',newAssignedToUid:routing.uid,newAssignedTo:routing.name,reason:'Automatic WhatsApp assignment to a checked-in telecaller',changedBy:state.enabledBy,changedByName:String(owner.data()?.displayName||owner.data()?.name||'Workflow owner').slice(0,200),changedAt:stamp()});
+  };
   if(identity.kind==='existing'){
    const {leadId,leadNo}=identity;
+   let routing:PresentRoutingDecision|undefined;
+   if(routeMode){
+    const leadRef=db.doc('leads/'+leadId),existing=(await tx.get(leadRef)).data();
+    if(existing&&['new','contacted','follow_up'].includes(existing.stage)&&(existing.assignedToUid===undefined||existing.assignedToUid===null||existing.assignedToUid==='')&&(existing.assignedTo===undefined||existing.assignedTo===null||existing.assignedTo==='')){
+     routing=currentDayRouting(await selectPresentTelecaller(db,tx,state,new Date()));
+     const due=existing.followUpDate===undefined||existing.followUpDate===null||existing.followUpDate==='';
+     if(routing.uid||due)tx.update(leadRef,{...(routing.uid?{assignedToUid:routing.uid,assignedTo:routing.name,lastAssignmentHistoryId:runRef.id}:{}),...(due?{followUpDate:routing.day}:{}),updatedAt:stamp(),updatedBy:state.enabledBy});
+     recordAssignment(leadId,routing);
+    }
+   }
    if(!identity.linked)tx.create(linkRef,{leadId,createdAt:FieldValue.serverTimestamp()});
-   return writeRun('existing_lead',leadNo,leadId);
+   return writeRun('existing_lead',leadNo,leadId,'',routing);
   }
   const customer=identity.customer;
   const name=String(customer?.[1]?.name||c.customerName||'WhatsApp enquiry').trim().slice(0,200)||'WhatsApp enquiry';
   try{
-   const lead=await createWhatsAppCrmLead(db,tx,{actorUid:state.enabledBy,conversationId,mobile,name,customerId:customer?.[0]??''});
-   return writeRun(lead.assignedToUid?'created_assigned':'created_unassigned',lead.leadNo,lead.leadId);
+   const routing=routeMode?await selectPresentTelecaller(db,tx,state,new Date()):undefined;
+   const lead=await createWhatsAppCrmLead(db,tx,{actorUid:state.enabledBy,conversationId,mobile,name,customerId:customer?.[0]??'',...(routing?{attendanceRouting:routing,attendanceRoutingRunId:runRef.id}:{})});
+   if(lead.attendanceRouting)recordAssignment(lead.leadId,lead.attendanceRouting);
+   return writeRun(lead.assignedToUid?'created_assigned':'created_unassigned',lead.leadNo,lead.leadId,'',lead.attendanceRouting);
   }catch(e){if(e instanceof Error&&e.message==='CRM lead numbering needs review.')return writeRun('sequence_review_required');throw e;}
  });
 }

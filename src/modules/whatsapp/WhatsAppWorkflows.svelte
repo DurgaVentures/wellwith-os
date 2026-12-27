@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
-  import { functions } from '../../services/firebase/client';
+  import { auth,functions } from '../../services/firebase/client';
+  import { onAuthStateChanged } from 'firebase/auth';
 
   const triggers = [
     {value:'message_received',label:'Incoming message'},
@@ -21,8 +22,10 @@
   type Draft={id:string;revision:number;status:string;definition:Definition;updatedAt:string};
   type Sample={kind:string;value:string;template:string;windowOpen:boolean;consent:boolean;existingLead?:boolean};
   type Run={id:string;result:string;leadNo:string;createdAt:string};
-  type Runtime={canReviewIdentity?:boolean;enabled:boolean;version:number;draftId:string;draftRevision:number;recent?:Run[]};
-  type Activation={action:'enable'|'disable';draftId?:string;draftRevision?:number;expectedVersion:number;requestId:string};
+  type RoutingMode='legacy_default'|'present_round_robin';
+  type Applied={enabled:boolean;version:number;draftId:string;draftRevision:number;routingMode:RoutingMode};
+  type Runtime={canReviewIdentity?:boolean;enabled:boolean;version:number;draftId:string;draftRevision:number;routingMode?:RoutingMode;recent?:Run[];applied?:Applied};
+  type Activation={action:'enable'|'disable'|'setRoutingMode';draftId?:string;draftRevision?:number;expectedVersion:number;requestId:string;routingMode?:RoutingMode};
   type Preview={simulation:boolean;matched:boolean;conditionMet:boolean;executed:boolean;actions:Array<Step&{result:string;reason:string}>};
   type Template={name:string;language:string;status:string;category:string};
   type Save={action:'save';id:string;revision:number;definition:Definition};
@@ -36,7 +39,12 @@
   let sample=$state<Sample>({kind:'message_received',value:'',template:'',windowOpen:true,consent:false});
   let runtime=$state<Runtime|null>(null), runtimeError=$state(''), activating=$state(false), activationPending=$state<Activation|null>(null), confirmedDefinition=$state('');
   let runtimeLoading=$state(false), runtimeCheckedAt=$state('');
-  let runtimeMounted=true;
+  let runtimeMounted=true, runtimeGeneration=0;
+  let runtimeActorUid=$state(''),pendingActivationUid=$state(''),enableRoutingMode=$state<RoutingMode>('legacy_default');
+  const activeRoutingMode=$derived(runtime?.routingMode==='present_round_robin'?'present_round_robin':'legacy_default');
+  const policyLabel=(mode:RoutingMode)=>mode==='present_round_robin'?'Present telecallers only':'Default assignment';
+  const verifiedOwner=$derived(!!runtimeActorUid&&runtime?.canReviewIdentity===true);
+  const routingExplanation='Checked-in active telecallers today, not on lunch; round-robin. If nobody is eligible, leave unassigned. Existing assigned and closed leads are unchanged.';
   const recentRuns=$derived(runtime?.recent??[]);
   const recentCreated=$derived(recentRuns.filter(r=>r.result==='created_assigned'||r.result==='created_unassigned').length);
   const recentExisting=$derived(recentRuns.filter(r=>r.result==='existing_lead').length);
@@ -82,7 +90,7 @@
   }
   const crmRecipe=$derived(definition.steps.some(s=>s.kind==='create_crm_lead'));
   const activeDraft=$derived(editor && runtime?.enabled===true && runtime.draftId===id);
-  const savedRecipe=$derived(crmRecipe&&revision>0&&JSON.stringify(definition)===confirmedDefinition);
+  const savedRecipe=$derived(crmRecipe&&definition.trigger.kind==='message_received'&&definition.trigger.match===''&&definition.trigger.template===''&&!definition.requireConsent&&definition.steps.length===1&&definition.steps[0].kind==='create_crm_lead'&&definition.steps[0].value==='default'&&definition.steps[0].language===''&&revision>0&&JSON.stringify(definition)===confirmedDefinition);
   const approved=$derived(templates.filter(t=>t.status==='APPROVED'));
   const locked=$derived(saving || pending !== null || testing || activating || activationPending!==null || activeDraft);
   const valid=$derived(definition.name.trim().length>0 && (!['keyword','button_reply'].includes(definition.trigger.kind)||definition.trigger.match.trim().length>0) && (definition.trigger.kind!=='button_reply'||definition.trigger.template.trim().length>0) && definition.steps.every(s=>s.value.trim().length>0 && (s.kind!=='send_template'||(s.language.trim().length>0&&definition.requireConsent))) && definition.steps.filter(s=>['reply_text','send_template'].includes(s.kind)).length<=1);
@@ -107,40 +115,64 @@
     finally{loading=false;}
   }
   onMount(()=>{
-    runtimeMounted=true;void load();void loadRuntime();
+    runtimeMounted=true;void load();
+    const stop=auth?onAuthStateChanged(auth,user=>{
+      const next=user?.uid??'';
+      if(next!==runtimeActorUid){
+        runtimeGeneration++;runtimeActorUid=next;runtime=null;runtimeCheckedAt='';runtimeError='';runtimeLoading=false;
+        activationPending=null;pendingActivationUid='';activating=false;enableRoutingMode='legacy_default';
+        if(next)void loadRuntime();
+      }
+    }):()=>{};
     function refreshVisible(){if(!document.hidden&&navigator.onLine&&!activating&&!activationPending)void loadRuntime();}
     const timer=window.setInterval(refreshVisible,60000);
     document.addEventListener('visibilitychange',refreshVisible);
     window.addEventListener('online',refreshVisible);
-    return ()=>{runtimeMounted=false;window.clearInterval(timer);document.removeEventListener('visibilitychange',refreshVisible);window.removeEventListener('online',refreshVisible);};
+    return ()=>{runtimeMounted=false;runtimeGeneration++;stop();window.clearInterval(timer);document.removeEventListener('visibilitychange',refreshVisible);window.removeEventListener('online',refreshVisible);};
   });
   async function runtimeCall(data:unknown):Promise<Runtime>{
     if(!functions)throw new Error('CRM workflow service unavailable.');
     return (await httpsCallable(functions,'manageWhatsAppCrmLeadWorkflow',{timeout:20000})(data)).data as Runtime;
   }
   async function loadRuntime(){
-    if(runtimeLoading)return;
+    const uid=runtimeActorUid,generation=runtimeGeneration;
+    if(runtimeLoading||!uid||auth?.currentUser?.uid!==uid)return;
     runtimeLoading=true;runtimeError='';
+    const current=()=>runtimeMounted&&generation===runtimeGeneration&&runtimeActorUid===uid&&auth?.currentUser?.uid===uid;
     try{
       const status=await runtimeCall({action:'status'});
-      if(runtimeMounted){runtime=status;runtimeCheckedAt=new Date().toISOString();}
+      if(current()){runtime=status;runtimeCheckedAt=new Date().toISOString();}
     }catch{
-      if(runtimeMounted){runtime=null;runtimeCheckedAt='';runtimeError='Could not read live CRM workflow status. Retry before enabling.';}
-    }finally{runtimeLoading=false;}
+      if(current()){runtime=null;runtimeCheckedAt='';runtimeError='Could not read live CRM workflow status. Retry before enabling.';}
+    }finally{if(current())runtimeLoading=false;}
   }
-  async function changeActivation(action:'enable'|'disable'){
-    if(activating||runtimeLoading||(!activationPending&&(!runtime||(action==='enable'&&(!savedRecipe||runtime.enabled))||(action==='disable'&&!runtime.enabled))))return;
-    const payload=activationPending??{action,expectedVersion:runtime!.version,requestId:crypto.randomUUID(),...(action==='enable'?{draftId:id,draftRevision:revision}:{})};
-    activationPending=cloned(payload);activating=true;runtimeError='';
+  async function changeActivation(action:Activation['action'],mode?:RoutingMode){
+    const uid=runtimeActorUid,generation=runtimeGeneration;
+    if(!uid||auth?.currentUser?.uid!==uid||activating||runtimeLoading)return;
+    if(activationPending&&pendingActivationUid!==uid){activationPending=null;pendingActivationUid='';void loadRuntime();return;}
+    if(!activationPending){
+      if(!runtime||!verifiedOwner||(action==='enable'&&(!savedRecipe||runtime.enabled))||(action!=='enable'&&!runtime.enabled)||(action==='setRoutingMode'&&(!activeDraft||!mode||mode===activeRoutingMode)))return;
+      const chosen=action==='enable'?enableRoutingMode:mode;
+      const question=action==='disable'?'Disable CRM lead capture for future incoming WhatsApp messages?':action==='setRoutingMode'?'Change assignment policy to '+policyLabel(chosen!)+' without disabling lead capture?': 'Enable CRM lead capture with '+policyLabel(chosen!)+'?';
+      if(!window.confirm(question+(chosen==='present_round_robin'?' '+routingExplanation:'')))return;
+    }
+    const payload=activationPending??{action,expectedVersion:runtime!.version,requestId:crypto.randomUUID(),...(action==='enable'?{draftId:id,draftRevision:revision,...(enableRoutingMode==='present_round_robin'?{routingMode:enableRoutingMode}:{})}:action==='setRoutingMode'?{routingMode:mode!}:{})};
+    activationPending=cloned(payload);pendingActivationUid=uid;activating=true;runtimeError='';
+    const current=()=>runtimeMounted&&generation===runtimeGeneration&&runtimeActorUid===uid&&auth?.currentUser?.uid===uid;
     try{
-      const confirmation=await runtimeCall(cloned(payload));runtime=confirmation;activationPending=null;
-      await loadRuntime();
-      notice=runtime ? (runtime.enabled?'CRM lead workflow is active for new incoming messages.':'CRM lead workflow is disabled.') : 'Change saved; live status refresh unavailable. Check status again.';
+      const confirmation=await runtimeCall(cloned(payload));if(!current())return;
+      const expectedMode=payload.action==='setRoutingMode'?payload.routingMode:payload.action==='enable'?(payload.routingMode??'legacy_default'):'legacy_default';
+      if(confirmation.applied&&(confirmation.applied.version!==payload.expectedVersion+1||confirmation.applied.routingMode!==expectedMode||confirmation.applied.enabled!==(payload.action!=='disable')))throw new Error('Confirmation receipt does not match this request.');
+      if(!confirmation.applied&&payload.action==='setRoutingMode')throw new Error('Policy confirmation receipt missing.');
+      runtime=confirmation;activationPending=null;pendingActivationUid='';
+      await loadRuntime();if(!current())return;
+      notice=runtime ? (runtime.enabled?'CRM lead workflow active · '+policyLabel(runtime.routingMode==='present_round_robin'?'present_round_robin':'legacy_default')+'.':'CRM lead workflow is disabled.') : 'Change saved; live status refresh unavailable. Check status again.';
     }catch(e){
+      if(!current())return;
       const code=String((e as {code?:string})?.code??'');
-      if(/invalid-argument|permission-denied|unauthenticated|not-found|aborted|failed-precondition/.test(code)){activationPending=null;await loadRuntime();runtimeError=describe(e);}
+      if(/invalid-argument|permission-denied|unauthenticated|not-found|aborted|failed-precondition|already-exists/.test(code)){activationPending=null;pendingActivationUid='';await loadRuntime();if(current())runtimeError=describe(e);}
       else runtimeError='Activation not confirmed. Retry the identical change.';
-    }finally{activating=false;}
+    }finally{if(current())activating=false;}
   }
   function newCrmWorkflow(){
     if(locked)return;newDraft('message_received');definition.name='New WhatsApp inquiry → CRM lead';definition.steps=[{kind:'create_crm_lead',value:'default',language:''}];definition.requireConsent=false;resetSample();
@@ -159,6 +191,7 @@
     preview=null;
   }
   function newDraft(kind='message_received'){
+    enableRoutingMode='legacy_default';
     if(locked)return;
     id=crypto.randomUUID();revision=0;confirmedDefinition='';definition=empty();definition.trigger.kind=kind;
     if(kind==='order_dispatched'||kind==='payment_verified'||kind==='follow_up_due'){definition.steps=[{kind:'send_template',value:'',language:''}];definition.requireConsent=true;void loadTemplates();}
@@ -166,6 +199,7 @@
     editor=true;notice='';error='';resetSample();
   }
   function edit(d:Draft){
+    enableRoutingMode='legacy_default';
     if(locked)return;
     id=d.id;revision=d.revision;definition=cloned(d.definition);confirmedDefinition=JSON.stringify(definition);editor=true;notice='';error='';resetSample();
     if(definition.trigger.kind==='button_reply'||definition.steps.some(s=>s.kind==='send_template'))void loadTemplates();
@@ -255,10 +289,10 @@
       <div class="wa-wf-flow-card"><div class="wa-wf-step-heading"><span>CRM</span><div><h3>Live CRM lead capture</h3><p>Future incoming WhatsApp messages only</p></div></div>
         {#if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">{runtimeError}</p>{/if}
         {#if activationPending}<button class="wa-wf-primary" disabled={activating} onclick={()=>void changeActivation(activationPending!.action)}>Retry exact change</button>
-        {:else if activeDraft}<button class="wa-wf-secondary" disabled={activating||runtimeLoading} onclick={()=>void changeActivation('disable')}>Disable workflow</button>
+        {:else if activeDraft}<div class="wa-wf-policy" aria-label="Assignment policy"><strong>{policyLabel(activeRoutingMode)}</strong><small>{routingExplanation}</small><button type="button" class="wa-wf-primary" disabled={activating||runtimeLoading||!verifiedOwner} onclick={()=>void changeActivation('setRoutingMode',activeRoutingMode==='present_round_robin'?'legacy_default':'present_round_robin')}>{activeRoutingMode==='present_round_robin'?'Return to default assignment':'Enable present-only assignment'}</button></div><button class="wa-wf-secondary" disabled={activating||runtimeLoading||!verifiedOwner} onclick={()=>void changeActivation('disable')}>Disable workflow</button>
         {:else if !runtime}<button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Check live status</button>
         {:else if runtime.enabled}<p class="wa-wf-hint">Another CRM lead workflow is active. Disable it first.</p>
-        {:else}<button class="wa-wf-primary" disabled={!savedRecipe||activating||runtimeLoading||saving||!!pending} onclick={()=>void changeActivation('enable')}>Enable CRM lead workflow</button><small class="wa-wf-hint">Save first, then enable. New enquiries create one lead per matched sender. Existing records are not changed. No historical import or messages sent.</small>{/if}
+        {:else}<div class="wa-wf-policy"><label for="crm-routing-policy">Assignment policy</label><select id="crm-routing-policy" bind:value={enableRoutingMode} disabled={!verifiedOwner||activating||runtimeLoading}><option value="legacy_default">Default assignment</option><option value="present_round_robin">Present telecallers only</option></select>{#if enableRoutingMode==='present_round_robin'}<small>{routingExplanation}</small>{/if}</div><button class="wa-wf-primary" disabled={!savedRecipe||activating||runtimeLoading||saving||!!pending||!verifiedOwner} onclick={()=>void changeActivation('enable')}>Enable CRM lead workflow</button><small class="wa-wf-hint">Save first, then enable. New enquiries create or reuse one lead per matched sender. No historical import or messages sent.</small>{/if}
       </div>
     {/if}
     <div class="wa-wf-flow-card wa-wf-simulator"><div class="wa-wf-step-heading"><span>✓</span><div><h3>Test with sample event</h3><p>No real customer data or messages</p></div></div>
@@ -280,7 +314,7 @@
     <div class="wa-wf-flow-card wa-wf-runtime">
       <div class="wa-wf-monitor-head"><div><h3>CRM lead automation</h3><small>{runtimeLoading?'Checking status…':runtimeCheckedAt?'Checked '+runTime(runtimeCheckedAt):'Status not verified'}</small></div><button class="wa-wf-secondary wa-wf-small" disabled={runtimeLoading||activating||!!activationPending} onclick={()=>void loadRuntime()} aria-label="Refresh CRM workflow status">↻ Refresh</button></div>
       {#if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">{runtimeError}</p>{/if}
-      <div class="wa-wf-monitor-status"><span class:wa-wf-live={runtime?.enabled===true}>{runtime ? (runtime.enabled?'● Active':'○ Disabled') : '○ Unknown'}</span><small>Checks every minute while open</small></div>
+      <div class="wa-wf-monitor-status"><span class:wa-wf-live={runtime?.enabled===true}>{runtime ? (runtime.enabled?'● Active':'○ Disabled') : '○ Unknown'}</span><small>{runtime?.enabled?policyLabel(activeRoutingMode):'Checks every minute while open'}</small></div>
       {#if runtime}
         <div class="wa-wf-stats" aria-label="Recent workflow results">
           <div><b>{recentCreated}</b><small>Created</small></div><div><b>{recentExisting}</b><small>Existing</small></div><div><b>{recentReview}</b><small>Review</small></div>
@@ -336,6 +370,8 @@
 </section>
 
 <style>
+.wa-wf-policy{display:grid;gap:7px;padding:10px;border:1px solid #dce7db;border-radius:10px;background:#f8fbf7;min-width:0}.wa-wf-policy small{font-size:12px;line-height:1.4;color:#536758;overflow-wrap:anywhere}.wa-wf-policy select{min-height:40px;width:100%;border:1px solid #d0ded0;border-radius:8px;background:white;color:#24432c;padding:8px;font-size:13px}
+
 .wa-review:not(:empty){background:#f6f8f3;border-left:3px solid #819364;padding:12px;color:#30432e;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .wa-review p{margin:6px 0}
 .wa-wf-run-row button{min-height:44px}
