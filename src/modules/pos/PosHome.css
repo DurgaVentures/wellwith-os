@@ -1539,3 +1539,28 @@
  .pos-home-module .pos-page .cart-panel .cart-tax-row{padding:4px 0}
  .pos-home-module .pos-page .cart-panel .cart-payment-options button{min-height:36px}
 }
+
+
+/* Keep the ordinary mobile bill drawer, but expose the existing invoice-edit panel
+   and every paid-invoice lock/reason control instead of hiding it with the cart. */
+.pos-home-module .pos-page,.pos-home-module .pos-page .pos-layout,.pos-home-module .pos-page .cart-panel{min-width:0;max-width:100%}
+.pos-home-module .pos-page .invoice-edit-actions button{white-space:normal;overflow-wrap:anywhere}
+.pos-home-module .pos-page .invoice-edit-reason textarea{box-sizing:border-box;max-width:100%;min-width:0}
+@media(min-width:761px) and (max-width:1100px){
+ .pos-home-module .pos-page .pos-layout{grid-template-columns:minmax(0,1fr)}
+ .pos-home-module .pos-page .cart-panel{position:static;min-width:0;width:100%}
+ .pos-home-module .pos-page .product-list{max-height:350px}
+}
+@media(max-width:760px){
+ .pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason){display:grid;grid-template-columns:minmax(0,1fr);gap:9px;padding-bottom:84px}
+ .pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason) .cart-panel{display:block!important;position:static;width:100%;padding:11px;box-sizing:border-box}
+ .pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason) .product-list{max-height:280px;overflow:auto}
+ .pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason) .cart-row{display:flex;flex-wrap:wrap;gap:7px;padding:9px 0}
+ .pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason) .cart-line-info{flex:1 1 100%;min-width:0}
+ .pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason) .invoice-edit-line-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ .pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason) .invoice-edit-line-fields input,.pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason) .invoice-edit-line-fields select{box-sizing:border-box;min-width:0}
+ .pos-home-module .pos-page .invoice-edit-reason{margin:10px 0}
+ .pos-home-module .pos-page .invoice-edit-actions{gap:6px}
+ .pos-home-module .pos-page .invoice-edit-actions button{min-height:44px;font-size:11px;padding:7px}
+ .pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason) .cart-payment-options{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

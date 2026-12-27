@@ -1,4 +1,6 @@
 <script lang="ts">
+  import HrPagedRows from "./HrPagedRows.svelte";
+  import "./HrVisualWorkspace.css";
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
   import { getFunctions, httpsCallable } from 'firebase/functions';
@@ -50,7 +52,7 @@
   if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
   $effect(()=>{selectedEmployee; if(!loading)loadDraft();});
 </script>
-<section class="schedules">
+<section class="schedules hr-visual">
   <header class="page-head"><div><p class="eyebrow">PEOPLE OPERATIONS <span>•</span> HR CONFIGURATION</p><h1>Shift schedules</h1><p>Assign employee shifts and weekly offs with a clear, auditable change history.</p></div><button class="refresh" onclick={load} disabled={loading} aria-label="Refresh schedules">↻ <span>Refresh</span></button></header>
   {#if error}<p class="message error">{error}</p>{/if}{#if notice}<p class="message">{notice}</p>{/if}
   {#if loading}<article>Loading employee schedules…</article>{:else if !employees.length}<article>No employee records found. Add employees in HR & Payroll first.</article>{:else}
@@ -71,8 +73,8 @@
       <button class="primary" onclick={save} disabled={saving||!selectedEmployee}>{saving?'Saving…':selectedSchedule?'Save audited changes':'Assign schedule'}</button>
       <p class="muted">This release records the schedule but does not automatically mark weekly offs, change attendance, or calculate salary from shift hours.</p>
     </article>
-    <article class="list"><h2>Current schedules</h2>{#if !schedules.length}<p class="muted">No employee schedules configured yet.</p>{:else}{#each schedules as s}<button class:chosen={selectedEmployee===s.employeeId} class="schedule" onclick={()=>selectedEmployee=s.employeeId}><strong>{s.employeeName}</strong><span>{s.shiftName} · {s.startTime}–{s.endTime}</span><small>Weekly off: {s.weeklyOffDays.map(n=>days[n].label).join(', ')||'Not set'} · Effective {dateLabel(s.effectiveFrom)}</small></button>{/each}{/if}
-      <h2 class="historyTitle">Recent change history</h2>{#if !audits.length}<p class="muted">No schedule changes recorded.</p>{:else}{#each [...audits].sort((a,b)=>String(b.id).localeCompare(String(a.id))).slice(0,30) as a}<div class="audit"><strong>{a.employeeName} · {a.action}</strong><p>{a.reason}</p><small>{a.createdBy} · {a.id}</small></div>{/each}{/if}</article></div>
+    <article class="list"><h2>Current schedules</h2>{#if !schedules.length}<p class="muted">No employee schedules configured yet.</p>{:else}<HrPagedRows items={schedules} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as s}<button class:chosen={selectedEmployee===s.employeeId} class="schedule" onclick={()=>selectedEmployee=s.employeeId}><strong>{s.employeeName}</strong><span>{s.shiftName} · {s.startTime}–{s.endTime}</span><small>Weekly off: {s.weeklyOffDays.map(n=>days[n].label).join(', ')||'Not set'} · Effective {dateLabel(s.effectiveFrom)}</small></button>{/each}{/snippet}</HrPagedRows>{/if}
+      <h2 class="historyTitle">Recent change history</h2>{#if !audits.length}<p class="muted">No schedule changes recorded.</p>{:else}<HrPagedRows items={[...audits].sort((a,b)=>String(b.id).localeCompare(String(a.id))).slice(0,30)} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as a}<div class="audit"><strong>{a.employeeName} · {a.action}</strong><p>{a.reason}</p><small>{a.createdBy} · {a.id}</small></div>{/each}{/snippet}</HrPagedRows>{/if}</article></div>
   {/if}
 </section>
 <style>

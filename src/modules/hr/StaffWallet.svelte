@@ -1,4 +1,6 @@
 <script lang="ts">
+  import HrPagedRows from "./HrPagedRows.svelte";
+  import "./HrVisualWorkspace.css";
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
@@ -44,7 +46,7 @@
   if (auth) observeComponentAuth(auth,()=>{void load();});
   else { loading=false; error='Firebase Authentication is not configured.'; }
 </script>
-<section class="wallet-page">
+<section class="wallet-page hr-visual">
   <header class="page-head">
     <div><p class="eyebrow">PEOPLE · INCENTIVES</p><h1>{canViewAll?'Staff Wallet Register':'My Staff Wallet'}</h1><p class="muted">A clear ledger of staff incentives, credits and wallet movements.</p></div>
     <button class="refresh" onclick={load} disabled={loading}>{loading?'Loading…':'↻ Refresh'}</button>
@@ -64,11 +66,11 @@
       {#if loading}
         <div class="empty-state"><span class="loader"></span><p>Loading wallet records…</p></div>
       {:else if visibleTransactions.length}
-        <div class="table-wrap"><table><thead><tr>{#if canViewAll}<th>Staff member</th>{/if}<th>Date & time</th><th>Transaction details</th><th>Invoice reference</th><th>Type</th><th class="amount">Amount</th></tr></thead><tbody>
-          {#each visibleTransactions as item (item.id)}
-            <tr>{#if canViewAll}<td><b>{item.staffName||'Staff'}</b><small>{item.staffUid}</small></td>{/if}<td class="date-cell">{dateLabel(item.createdAt)}</td><td><b class="description">{item.description||'Wallet transaction'}</b></td><td class="reference">{item.invoiceNo||'—'}</td><td><span class="tag" class:credit={item.type==='credit'} class:debit={item.type==='debit'}><span>{item.type==='credit'?'＋':'−'}</span>{item.type}</span></td><td class="amount" class:positive={item.type==='credit'} class:negative={item.type==='debit'}>{item.type==='credit'?'+':'−'}{money(item.amount)}</td></tr>
+        <HrPagedRows items={visibleTransactions} pageSize={8} label="Records">{#snippet children(pageRows)}<div class="table-wrap"><table><thead><tr>{#if canViewAll}<th>Staff member</th>{/if}<th>Date & time</th><th>Transaction details</th><th>Invoice reference</th><th>Type</th><th class="amount">Amount</th></tr></thead><tbody>
+          {#each pageRows as item (item.id)}
+            <tr>{#if canViewAll}<td data-label="Staff member"><b>{item.staffName||'Staff'}</b><small>{item.staffUid}</small></td>{/if}<td data-label="Date & time" class="date-cell">{dateLabel(item.createdAt)}</td><td data-label="Transaction details"><b class="description">{item.description||'Wallet transaction'}</b></td><td data-label="Invoice reference" class="reference">{item.invoiceNo||'—'}</td><td data-label="Type"><span class="tag" class:credit={item.type==='credit'} class:debit={item.type==='debit'}><span>{item.type==='credit'?'＋':'−'}</span>{item.type}</span></td><td data-label="Amount" class="amount" class:positive={item.type==='credit'} class:negative={item.type==='debit'}>{item.type==='credit'?'+':'−'}{money(item.amount)}</td></tr>
           {/each}
-        </tbody></table></div>
+        </tbody></table></div>{/snippet}</HrPagedRows>
       {:else}
         <div class="empty-state"><span class="empty-icon">▤</span><h3>{search?'No matching transactions':'No wallet activity yet'}</h3><p>{search?'Try a different staff name, UID or invoice reference.':'Eligible dispatch incentives will appear here automatically.'}</p></div>
       {/if}

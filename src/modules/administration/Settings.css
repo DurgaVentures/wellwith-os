@@ -30,3 +30,21 @@
 @media(max-width:600px){.settings-module .page-heading{gap:7px;margin-bottom:9px}.settings-module .head-actions{gap:6px;display:flex;align-items:center}.settings-module .saved-label{width:auto;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.settings-module .head-actions .primary,.settings-module .head-actions .secondary{padding:8px 9px;min-height:36px}.settings-module .page-heading h1{font-size:22px!important;margin:2px 0}.settings-module .page-heading .muted{font-size:11px;margin:2px 0}}
 
 @media(max-width:600px){.settings-module .page-heading>div{flex:none;width:100%}.settings-module .head-actions{justify-content:space-between}.settings-module .page-heading{padding:0}}
+
+
+/* A compact settings workbench, same sections and permission-bound controls. */
+.settings-module{min-width:0;max-width:100%}
+.settings-module .settings-layout{grid-template-columns:minmax(160px,210px) minmax(0,1fr);gap:12px}
+.settings-module .settings-nav{min-width:0;gap:5px}
+.settings-module .settings-nav button{grid-template-columns:22px minmax(0,1fr);padding:8px 9px;min-height:46px;align-items:center;gap:3px 7px}
+.settings-module .settings-nav button>span{font-size:13px}
+.settings-module .settings-nav button small{font-size:10px;line-height:1.3;overflow-wrap:anywhere}
+.settings-module .settings-panel{min-width:0;min-height:0;max-width:100%;box-sizing:border-box}
+.settings-module .section-head{gap:9px;margin-bottom:13px}
+.settings-module .form-grid label,.settings-module .form-grid input,.settings-module .form-grid textarea,.settings-module .form-grid select{min-width:0;box-sizing:border-box;max-width:100%}
+.settings-module .form-grid{gap:10px}
+.settings-module .invoice-sequence-grid{gap:9px}
+.settings-module .invoice-sequence-card input{box-sizing:border-box}
+.settings-module .panel-footer{margin-top:15px;padding-top:11px;flex-wrap:wrap}
+@media(max-width:1000px){.settings-module .settings-layout{grid-template-columns:minmax(0,1fr)}.settings-module .settings-nav{display:none!important}.settings-module .settings-mobile-select{display:grid;gap:5px;min-width:0;padding:8px 10px;background:#fff;border:1px solid #dce8df;border-radius:10px}.settings-module .settings-mobile-select label{font-size:11px;font-weight:700}.settings-module .settings-mobile-select select{min-height:44px;width:100%;min-width:0;max-width:100%;box-sizing:border-box;border:1px solid #dce8df;border-radius:8px;padding:8px}}
+@media(max-width:650px){.settings-module .form-grid{grid-template-columns:minmax(0,1fr)}.settings-module .form-grid label.wide{grid-column:auto}.settings-module .invoice-sequence-grid{grid-template-columns:minmax(0,1fr)}.settings-module .section-head{flex-wrap:wrap}.settings-module .settings-panel{padding:11px}.settings-module .head-actions{flex-wrap:wrap}}

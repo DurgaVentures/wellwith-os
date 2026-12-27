@@ -1,0 +1,28 @@
+/* Staff/HR workspaces: deliberately scoped to the ten visual entry points. */
+.hr-visual,.hr-visual *{box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
+.hr-visual{display:grid!important;gap:12px!important;width:100%;max-width:1280px;margin:0 auto!important}
+.hr-visual :is(.page-head,.page-header){display:flex!important;justify-content:space-between!important;align-items:center!important;gap:9px!important;padding:11px 14px!important;border:1px solid #d9e7dd!important;border-radius:15px!important;background:linear-gradient(120deg,#eaf6ed,#fff 76%)!important;min-height:0!important}
+.hr-visual :is(.page-head,.page-header) > *{flex:0 1 auto!important;min-width:0!important}
+.hr-visual :is(.page-head,.page-header) h1{font-size:clamp(17px,2.4vw,23px)!important;line-height:1.15!important;margin:2px 0!important;letter-spacing:-.025em}
+.hr-visual :is(.page-head,.page-header) > div > p:last-child{font-size:11px!important;line-height:1.35!important;margin:3px 0 0!important}
+.hr-visual .eyebrow,.hr-visual .section-kicker{font-size:9px!important;letter-spacing:.08em!important;margin:0 0 3px!important}
+.hr-visual :is(.summary,.metrics,.overview,.stats-grid,.summary-grid){display:grid!important;gap:8px!important;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))!important}
+.hr-visual :is(.metric,.metric-card,.stat-card,.balance-card,.summary-card){padding:11px!important;border-radius:13px!important;box-shadow:0 2px 8px #163a2610!important;min-height:0!important}
+.hr-visual :is(.metric,.metric-card,.stat-card,.balance-card,.summary-card) strong{font-size:clamp(18px,2.2vw,24px)!important;line-height:1.15!important}
+.hr-visual :is(.panel,.workspace,.editor,.history,.slip){min-width:0!important;border-radius:14px!important;gap:9px!important;padding:12px!important;box-shadow:0 1px 8px #163a2608!important}
+.hr-visual :is(.panel-title,.panel-heading,.panel-head,.section-head,.toolbar,.calendar-head,.period-toolbar){display:flex!important;align-items:center!important;justify-content:space-between!important;flex-wrap:wrap!important;gap:8px!important;margin:0!important}
+.hr-visual :is(.panel-title,.panel-heading,.panel-head,.section-head) h2{font-size:15px!important;margin:0!important}
+.hr-visual :is(.panel-title,.panel-heading,.panel-head,.section-head)>div>p:last-child{font-size:11px!important;margin:3px 0!important}
+.hr-visual :is(input:not([type=checkbox]),select,textarea){max-width:100%;min-height:40px!important;font-size:13px!important;border-radius:9px!important}
+.hr-visual button{min-height:40px;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.hr-visual button:focus-visible,.hr-visual :is(input,textarea,select):focus-visible{outline:2px solid #28784b;outline-offset:2px}
+.hr-visual :is(.request-list,.holiday-list,.integrity-list){gap:8px!important}
+.hr-visual :is(.request,.history-item,.exception-row,.holiday-item,.schedule,.audit,.integrity-item){border:1px solid #e2ebe3!important;padding:10px!important;border-radius:11px!important;background:#fbfcfb;min-width:0;max-width:100%;margin:0 0 6px!important}
+.hr-visual :is(.request-head,.request-top,.person,.decision-actions,.head-actions,.head-tools,.period-state,.month-actions){flex-wrap:wrap!important;gap:7px!important;min-width:0!important}
+.hr-visual :is(.policy-note,.audit-note,.helper-copy,.footnote,.helper){font-size:11px!important;line-height:1.45!important;max-width:100%!important;padding:8px!important;margin:5px 0!important}
+.hr-visual :is(.table-wrap,.table-scroll){width:100%;max-width:100%;min-width:0;overflow:auto}
+.hr-visual table{max-width:100%;min-width:0!important;width:100%!important;table-layout:fixed}
+.hr-visual :is(td,th){padding:9px 7px!important;white-space:normal!important;overflow-wrap:anywhere!important}
+@media(max-width:960px){.hr-visual :is(.staff-layout,.layout,.columns){grid-template-columns:minmax(0,1fr)!important}.hr-visual table,.hr-visual tbody{display:block;width:100%!important}.hr-visual thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}.hr-visual tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:10px;border:1px solid #e1eae2;border-radius:12px;margin:7px 0;background:#fff}.hr-visual td[data-label]{display:block!important;border:0!important;padding:3px!important;text-align:left!important;white-space:normal!important}.hr-visual td[data-label]::before{content:attr(data-label);display:block;font-size:10px;font-weight:700;color:#657c6e;margin-bottom:4px}.hr-visual .table-panel>.panel-head{padding:0!important}}
+@media(max-width:520px){.hr-visual{gap:10px!important}.hr-visual :is(.page-head,.page-header){padding:10px!important;align-items:flex-start!important}.hr-visual :is(.page-head,.page-header) button{padding:8px!important;font-size:11px!important}.hr-visual :is(.summary,.metrics,.overview,.stats-grid,.summary-grid){grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:7px!important}.hr-visual :is(.metric,.metric-card,.stat-card,.balance-card,.summary-card){padding:9px!important;gap:6px!important;flex-wrap:wrap!important}.hr-visual :is(.form,.form-grid,.date-grid,.request-details,.employee-grid){grid-template-columns:repeat(2,minmax(0,1fr))!important}.hr-visual :is(.panel,.workspace,.editor,.history,.slip){padding:10px!important}.hr-visual .calendar-grid{grid-template-columns:repeat(7,minmax(0,1fr))!important}.hr-visual .day-cell{min-height:29px!important;padding:4px!important}.hr-visual .welcome{flex-wrap:wrap!important}.hr-visual .month-filter{width:100%!important}.hr-visual .net{flex-wrap:wrap!important}.hr-visual .search-box{width:100%!important}}
+@media print{.hr-visual .hr-pages{display:none!important}.hr-visual .slip,.hr-visual .slip *{box-shadow:none!important}}
