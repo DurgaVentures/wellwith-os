@@ -3,6 +3,7 @@
  import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
  import { db } from '../../services/firebase/client';
  import CashierShiftPanel from '../pos/CashierShiftPanel.svelte';
+ import CounterHandoverExceptions from '../hr/CounterHandoverExceptions.svelte';
  type HomeAction='menu'|'dashboard'|'whatsapp'|'whatsappInbox'|'pos'|'sales'|'customers'|'crm'|'inventory'|'products'|'customerLedger'|'reports'|'fulfilment'|'purchases'|'supplierLedger'|'hr'|'books'|'expenses'|'appOrders'|'settings';
  let {canViewSales=false,canViewCrm=false,canViewInventory=false,canViewCustomerLedger=false,canViewReports=false,canViewDispatch=false,canViewPurchases=false,canViewHr=false,canViewInventoryAudit=false,canViewBooks=false,canViewWhatsApp=false,canViewPos=false,canViewCustomers=false,canViewProducts=false,canViewSupplierLedger=false,canViewExpenses=false,canViewAppOrders=false,canViewSettings=false,currentName='',roleLabel='',onNavigate,showLegacyDashboard=true}:{
   canViewSales?:boolean;canViewCrm?:boolean;canViewInventory?:boolean;canViewCustomerLedger?:boolean;canViewReports?:boolean;canViewDispatch?:boolean;canViewPurchases?:boolean;canViewHr?:boolean;canViewInventoryAudit?:boolean;canViewBooks?:boolean;canViewWhatsApp?:boolean;canViewPos?:boolean;canViewCustomers?:boolean;canViewProducts?:boolean;canViewSupplierLedger?:boolean;canViewExpenses?:boolean;canViewAppOrders?:boolean;canViewSettings?:boolean;currentName?:string;roleLabel?:string;onNavigate?:(key:HomeAction)=>void;showLegacyDashboard?:boolean
@@ -111,7 +112,7 @@
   <div class="command-section-head"><h2>Needs attention</h2><span>{attention.length?attention.length+' work areas':'Check work queues'}</span></div>
   <div class="attention-list">{#each visibleCards.filter(c=>attention.includes(c)||['whatsappInbox','books'].includes(c.action)) as item}<button onclick={()=>go(item.action)}><span class="attention-icon">{item.icon}</span><span class="attention-copy"><b>{item.label}</b><small>{item.note}</small></span><strong>{item.value}</strong><span class="chevron" aria-hidden="true">›</span></button>{/each}</div>
  </section>{/if}
- {#if canViewPos}<section class="cashier-compact" aria-label="Cashier shift management"><CashierShiftPanel /></section>{/if}
+ {#if canViewPos}<CounterHandoverExceptions {roleLabel}/><section class="cashier-compact" aria-label="Cashier shift management"><CashierShiftPanel /></section>{/if}
  <section class="modules-section" aria-label="All modules"><div class="command-section-head"><h2>Workspaces</h2><button class="text-link" onclick={()=>go('menu')}>All modules ›</button></div>
   {#each groups as group}<details class="module-group"><summary>{group.title}<span>{group.items.length} <i>⌄</i></span></summary><div class="module-links">{#each group.items as item}<button onclick={()=>go(item.action)}><span>{item.icon}</span>{item.label}<i>›</i></button>{/each}</div></details>{/each}
  </section>
