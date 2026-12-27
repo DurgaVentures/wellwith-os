@@ -46,6 +46,32 @@ export async function retrieveSentTemplatePdf(db:Firestore,conversationId:unknow
  // Archive lookup is permitted only after all existing exact chat, provider,
  // attempt, customer and role/line checks above. It NEVER returns a revised PDF.
  if(job.kind==='original'){
+  // Linked Exhibition replacement preserves the exact *issued original*.
+  // Its server-only archive is distinct from an actual-sale-date adjustment.
+  const replacementArchive=await db.doc('issuedExhibitionReplacementArchives/'+job.saleId).get();
+  if(replacementArchive.exists){
+   const a=replacementArchive.data(),old=(await db.doc('sales/'+job.saleId).get()).data();
+   const [receiptSnap,auditSnap,newSnap]=await Promise.all([
+    hex(a?.replacementReceiptId)?db.doc('paidExhibitionReplacementReceipts/'+a.replacementReceiptId).get():null,
+    db.doc('invoiceCancellationAudits/'+job.saleId).get(),
+    id(a?.replacementSaleId)?db.doc('sales/'+a.replacementSaleId).get():null
+   ]);
+   const receipt=receiptSnap?.data(),audit=auditSnap.data(),replacement=newSnap?.data();
+   const links=Array.isArray(receipt?.replacements)?receipt.replacements.filter((r:any)=>r.originalSaleId===job.saleId&&r.originalInvoiceNo===job.invoiceNo&&r.replacementSaleId===a?.replacementSaleId&&r.replacementInvoiceNo===a?.replacementInvoiceNo):[];
+   if(!a||a.saleId!==job.saleId||a.invoiceNo!==job.invoiceNo||a.customerId!==job.customerId||
+      a.attemptId!==job.attemptId||a.providerMessageId!==m.wamid||a.conversationId!==conversationId||a.messageId!==messageId||
+      a.phoneNumberId!==phoneId||a.recipientHash!==attempt.recipientHash||a.pdfMediaId!==job.pdfMediaId||a.pdfSha256!==job.pdfSha256||
+      a.modelDigest!==job.modelDigest||!hex(a.proofDigest)||!old||old.status!=='cancelled'||old.cancellationId!==job.saleId||
+      old.invoiceNo!==a.invoiceNo||old.invoiceIssueDate!==a.originalIssueDate||old.saleDate!==a.originalSaleDate||
+      old.replacementReceiptId!==a.replacementReceiptId||old.replacementSaleId!==a.replacementSaleId||old.replacementInvoiceNo!==a.replacementInvoiceNo||
+      receipt?.status!=='committed'||links.length!==1||!audit||audit.cancellationType!=='paid_exhibition_issued_replacement'||
+      audit.neverSupplied!==false||audit.accountantConfirmed!==true||audit.originalPdfArchiveId!==job.saleId||
+      audit.deliveryProofDigest!==a.proofDigest||audit.originalPdfSha256!==a.pdfSha256||audit.replacementReceiptId!==a.replacementReceiptId||
+      !replacement||replacement.invoiceNo!==a.replacementInvoiceNo||replacement.channel!=='exhibition'||
+      replacement.invoiceReplacement?.originalSaleId!==job.saleId||replacement.invoiceReplacement?.receiptId!==a.replacementReceiptId||
+      !verifyArchiveBytes(a.bytes,a.pdfSha256))throw new HttpsError('data-loss','The preserved issued invoice PDF could not be verified.');
+   return {base64:a.bytes.toString('base64'),mimeType:'application/pdf',fileName:filename,source:'original' as const};
+  }
   const archiveSnap=await db.doc('whatsappOriginalInvoiceDateArchives/'+job.saleId).get();
   if(archiveSnap.exists){
    const a=archiveSnap.data(),sale=(await db.doc('sales/'+job.saleId).get()).data();

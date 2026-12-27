@@ -41,6 +41,9 @@ jobs:
       - name: Test PWA release cache and offline shell
         run: node --experimental-strip-types --test tests/pwa-shell-update.test.mjs
 
+      - name: Test original and linked issued invoice numbering history
+        run: node --experimental-strip-types --test tests/gst-issued-documents.test.mjs
+
       - name: Test inventory movement quantity validation
         run: npm run test:inventory
 

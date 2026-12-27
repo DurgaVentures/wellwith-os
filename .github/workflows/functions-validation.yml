@@ -74,6 +74,9 @@ jobs:
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false},"singleProjectMode":false}}' > "$RUNNER_TEMP/invoice-auto.json"
           firebase emulators:exec --config "$RUNNER_TEMP/invoice-auto.json" --project demo-wa-invoice-all --only firestore "cd functions && node --test --test-concurrency=1 test/whatsappInvoiceConsentIntake.emulator.mjs test/whatsappInvoiceIntakeWebhook.emulator.mjs test/whatsappInvoiceInPersonPermission.emulator.mjs test/whatsappInvoicePermissionForSale.emulator.mjs test/whatsappInvoiceOutboxRuntime.emulator.mjs test/whatsappInvoiceAutoQueue.emulator.mjs test/whatsappInvoiceDispatchGuard.emulator.mjs test/whatsappInvoiceProvider.emulator.mjs test/whatsappInvoiceDeliveryConfig.emulator.mjs test/whatsappInvoiceConsentCallable.emulator.mjs"
 
+      - name: Test exact issued original PDF archive retrieval for linked replacements
+        run: firebase emulators:exec --config firebase.json --project demo-issued-ex-replacement-archive --only firestore "GCLOUD_PROJECT=demo-issued-ex-replacement-archive node functions/test/issuedExhibitionReplacementArchive.emulator.mjs"
+
       - name: Test synthetic invoice document template upload and safe approval submission
         run: firebase emulators:exec --config firebase.json --project demo-wa-invoice-template-submission --only firestore "GCLOUD_PROJECT=demo-wa-invoice-template-submission node functions/test/whatsappInvoiceTemplateSubmission.emulator.mjs"
 

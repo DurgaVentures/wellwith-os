@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction,type DocumentData} from 'firebase-admin/firestore';
 import {permissionForInvoiceSale} from './invoicePermissionForSale.js';
 import {invoicePrintModel} from './invoicePrintModel.js';
+import {trustedInvoiceReplacement} from './trustedInvoiceReplacement.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const day=86400000;
@@ -68,6 +69,7 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
     return {queued:false,reason:'already-recorded',state:states.includes(job.state)?String(job.state):'review'} as const;
    }
   }
+  if(sale){const replacement=await trustedInvoiceReplacement(db,tx,saleId,sale);if(replacement==='invalid')return no('replacement-link-review');if(replacement==='verified'&&!register&&!manualReview)return no('replacement-manual-review');}
   if(gate?.enabled!==true||!Number.isSafeInteger(gate.version)||gate.version<1||!(gate.enabledAt instanceof Timestamp)||
    !id(gate.phoneNumberId)||!id(gate.accountId)||gate.phoneNumberId!==account?.phoneNumberId||gate.accountId!==account?.accountId||
    !id(gate.templateId)||typeof gate.templateName!=='string'||!/^[a-z0-9_]{1,150}$/.test(gate.templateName)||
