@@ -1,4 +1,6 @@
 <script lang="ts">
+  import HrPagedRows from "./HrPagedRows.svelte";
+  import "./HrVisualWorkspace.css";
   import { onMount } from 'svelte';
   import { auth, db, functions } from '../../services/firebase/client';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
@@ -108,7 +110,7 @@
   onMount(()=>{ if(auth) observeComponentAuth(auth,()=>{void load();}); else {loading=false;error='Firebase Authentication is not configured.';} });
 </script>
 
-<section class="announcements">
+<section class="announcements hr-visual">
   <header class="page-head">
     <div><p class="eyebrow">PEOPLE OPERATIONS <span>•</span> TEAM COMMUNICATION</p><h1>Announcements</h1><p class="sub">Company updates, important notices and team acknowledgements.</p></div>
     <div class="head-actions"><button class="refresh" onclick={()=>void load()} disabled={loading} aria-label="Refresh announcements">↻</button>{#if canManage}<button class="add" onclick={openNew} disabled={saving||publishUnknown}>+ New notice</button>{/if}</div>
@@ -140,7 +142,7 @@
   {:else}
     <div class="notice-heading"><div><h2>{canManage?'Published notices':'Latest updates'}</h2><p>{visibleNotices.length} currently visible</p></div></div>
     <div class="notice-list">
-      {#each visibleNotices as n (n.id)}
+      <HrPagedRows items={visibleNotices} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as n (n.id)}
         <article class="panel notice-card" class:important={n.priority==='high'}>
           <div class="notice-top"><span class="category" class:urgent-tag={n.priority==='high'}>{n.category}</span>{#if n.priority==='high'}<span class="priority">★ Important</span>{/if}</div>
           <h3>{n.title}</h3><p class="notice-body">{n.body}</p>
@@ -149,11 +151,11 @@
             <button class="ack" onclick={()=>void markRead(n)} disabled={saving}>✓ Mark as read</button>
           {/if}
           {#if canManage && (receipts[n.id]?.length??0)>0}
-            <details class="read-details"><summary>View acknowledgement list ({receipts[n.id].length})</summary><div class="read-list">{#each receipts[n.id] as receipt}<span>{receipt.staffName||receipt.staffUid}</span>{/each}</div></details>
+            <details class="read-details"><summary>View acknowledgement list ({receipts[n.id].length})</summary><div class="read-list"><HrPagedRows items={receipts[n.id]} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as receipt}<span>{receipt.staffName||receipt.staffUid}</span>{/each}{/snippet}</HrPagedRows></div></details>
           {/if}
           {#if canManage}<div class="admin-actions"><button onclick={()=>openEdit(n)} disabled={saving||publishUnknown}>Edit</button><button class="delete" onclick={()=>void removeNotice(n)} disabled={saving}>Delete</button></div>{/if}
         </article>
-      {/each}
+      {/each}{/snippet}</HrPagedRows>
     </div>
   {/if}
 </section>

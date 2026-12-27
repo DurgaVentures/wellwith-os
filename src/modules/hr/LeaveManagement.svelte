@@ -1,4 +1,6 @@
 <script lang="ts">
+  import HrPagedRows from "./HrPagedRows.svelte";
+  import "./HrVisualWorkspace.css";
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { auth, db } from '../../services/firebase/client';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
@@ -83,7 +85,7 @@
   if(auth)observeComponentAuth(auth,()=>{void load();});else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 
-<section class="leave-page">
+<section class="leave-page hr-visual">
   <header class="page-head">
     <div><p class="eyebrow">{isApprover ? 'HR CONTROL CENTRE' : 'WELLWITH TEAM'}</p><h1>Leave management</h1><p class="sub">{isApprover ? 'Review team requests and record clear, auditable decisions.' : 'Request time off and keep track of every HR decision.'}</p></div>
     <div class="head-tools"><span class="role-tag">{isApprover ? 'HR approvals' : 'Employee portal'}</span><button class="refresh" onclick={load} disabled={loading} aria-label="Refresh">↻</button></div>
@@ -128,7 +130,7 @@
         <div class="panel-title"><div><p class="section-kicker">DECISION QUEUE</p><h2>Pending approvals</h2><p>{pending.length} request(s) need review.</p></div><span class="queue-count">{pending.length} pending</span></div>
         {#if pending.length===0}<p class="empty">No pending leave requests.</p>{:else}
           <div class="request-list">
-            {#each pending as r}
+            <HrPagedRows items={pending} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as r}
               <article class="request">
                 <div class="request-top"><div><strong>{r.employeeName}</strong><small>{r.leaveType}</small></div><span class="pill pending">Pending</span></div>
                 <p class="date-range">{fmt(r.startDate)} – {fmt(r.endDate)} <b>· {r.days} day(s)</b></p>
@@ -140,7 +142,7 @@
                   <button class="review" onclick={()=>{decisionId=r.id;decisionNote='';}}>Review request →</button>
                 {/if}
               </article>
-            {/each}
+            {/each}{/snippet}</HrPagedRows>
           </div>
         {/if}
       </section>
@@ -151,14 +153,14 @@
       <div class="panel-title"><div><p class="section-kicker">REQUEST HISTORY</p><h2>My requests</h2><p>Your submitted leave applications.</p></div></div>
       {#if ownRequests.length===0}<p class="empty">No leave requests yet.</p>{:else}
         <div class="request-list">
-          {#each ownRequests as r}
+          <HrPagedRows items={ownRequests} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as r}
             <article class="request compact">
               <div class="request-top"><div><strong>{r.leaveType}</strong><small>{fmt(r.startDate)} – {fmt(r.endDate)} · {r.days} day(s)</small></div><span class="pill" class:pending={r.status==='pending'} class:approved={r.status==='approved'} class:rejected={r.status==='rejected'}>{r.status}</span></div>
               <p class="reason">{r.reason}</p>
               {#if r.decisionNote}<p class="decision-note">HR note: {r.decisionNote}</p>{/if}
               <small class="submitted">Submitted {stamp(r.createdAt)}</small>
             </article>
-          {/each}
+          {/each}{/snippet}</HrPagedRows>
         </div>
       {/if}
     </section>

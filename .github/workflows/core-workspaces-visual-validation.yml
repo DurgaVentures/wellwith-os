@@ -1,0 +1,32 @@
+name: Core workspace visual validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/dashboard/**'
+      - 'src/modules/pos/PosHome.css'
+      - 'src/modules/books/**'
+      - 'src/modules/administration/Settings.css'
+      - 'tests/core-workspaces-responsive.browser.mjs'
+      - '.github/workflows/core-workspaces-visual-validation.yml'
+permissions:
+  contents: read
+jobs:
+  responsive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Validate responsive core workspace controls
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node tests/core-workspaces-responsive.browser.mjs
+          node --test tests/books-adjusted-stock.test.mjs tests/books-receivables.test.mjs tests/pos-atomic-checkout-attempt.test.mjs tests/cashier-closing-payments.test.mjs

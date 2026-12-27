@@ -1,4 +1,6 @@
 <script lang="ts">
+  import HrPagedRows from "./HrPagedRows.svelte";
+  import "./HrVisualWorkspace.css";
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
@@ -74,7 +76,7 @@
   async function load(){if(!db||!auth?.currentUser){loading=false;error='Sign in to continue.';return;}loading=true;error='';try{uid=auth.currentUser.uid;const p=await getDoc(doc(db,'users',uid));if(!p.exists()||p.data().status!=='active'||!['super_admin','owner','hr'].includes(String(p.data().role)))throw new Error('Only active HR, Owner or Super Admin accounts can review shift attendance.');const [e,a,s,h]=await Promise.all([getDocs(query(collection(db,'hrRecords'),where('recordType','==','employee'))),getDocs(query(collection(db,'hrRecords'),where('recordType','==','attendance'))),getDocs(query(collection(db,'hrRecords'),where('recordType','==','employeeSchedule'))),getDocs(query(collection(db,'hrRecords'),where('recordType','==','employeeScheduleAudit')))]);employees=e.docs.map(d=>({id:d.id,...d.data()} as Employee));attendance=a.docs.map(d=>({id:d.id,...d.data()} as Row));schedules=s.docs.map(d=>({id:d.id,...d.data()} as Schedule));scheduleAudits=h.docs.map(d=>({id:d.id,...d.data()} as ScheduleAudit));}catch(e){error=e instanceof Error?e.message:'Unable to load shift attendance review.';}finally{loading=false;}}
   if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
-<section class="review">
+<section class="review hr-visual">
   <header class="page-header"><div><p class="eyebrow">HR CONTROL / ATTENDANCE ASSURANCE</p><h1>Shift-aware attendance review</h1><p>Compare recorded attendance with the shift schedule effective on each date. This is a read-only review.</p></div><button class="refresh" onclick={load} disabled={loading}>↻ Refresh data</button></header>
   {#if error}<div class="message error" role="alert">{error}</div>{/if}
   <div class="toolbar"><label>Review month<input type="month" bind:value={month}/></label><span>{monthRows.length} records in selected period</span></div>
@@ -91,7 +93,7 @@
       {#if !scheduleIntegrity.length}
         <div class="clear-state"><span>✓</span><div><strong>No structural issues detected</strong><p>Loaded current schedules and audit snapshots passed the available consistency checks.</p></div></div>
       {:else}
-        <div class="integrity-list">{#each scheduleIntegrity as issue}<div class="integrity-item"><div><strong>{issue.employeeName}</strong><span>{issue.issue}</span></div><p>{issue.detail}</p></div>{/each}</div>
+        <div class="integrity-list"><HrPagedRows items={scheduleIntegrity} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as issue}<div class="integrity-item"><div><strong>{issue.employeeName}</strong><span>{issue.issue}</span></div><p>{issue.detail}</p></div>{/each}{/snippet}</HrPagedRows></div>
       {/if}
       <p class="footnote">Diagnostic only. Resolve discrepancies through an authorized, audited schedule correction; this review does not repair schedule records.</p>
     </section>
@@ -100,11 +102,11 @@
       {#if !monthRows.length}
         <div class="empty-state"><strong>No attendance records for this month</strong><p>Missing records are not automatically classified as absences.</p></div>
       {:else}
-        <div class="table-scroll"><table><thead><tr><th>Date / employee</th><th>Attendance</th><th>Assigned shift</th><th>Scheduled hours</th><th>Actual punches</th><th>Review result</th></tr></thead><tbody>
-          {#each reviewRows as r (r.id)}
-            <tr><td><strong>{r.date}</strong><span class="employee">{r.employeeName}</span>{#if r.employeeCode}<small>{r.employeeCode}</small>{/if}</td><td><span class="status">{r.status}</span></td><td>{r.shift}</td><td>{r.scheduled}</td><td><span class="punch">{r.checkIn||'—'}</span><span class="punch">{r.checkOut||'—'}</span></td><td>{#if r.findings.length}<div class="flags">{#each r.findings as finding}<span class="flag">{finding}</span>{/each}</div>{:else}<span class="clear">No variance detected</span>{/if}</td></tr>
+        <HrPagedRows items={reviewRows} pageSize={8} label="Records">{#snippet children(pageRows)}<div class="table-scroll"><table><thead><tr><th>Date / employee</th><th>Attendance</th><th>Assigned shift</th><th>Scheduled hours</th><th>Actual punches</th><th>Review result</th></tr></thead><tbody>
+          {#each pageRows as r (r.id)}
+            <tr><td data-label="Date / employee"><strong>{r.date}</strong><span class="employee">{r.employeeName}</span>{#if r.employeeCode}<small>{r.employeeCode}</small>{/if}</td><td data-label="Attendance"><span class="status">{r.status}</span></td><td data-label="Assigned shift">{r.shift}</td><td data-label="Scheduled hours">{r.scheduled}</td><td data-label="Actual punches"><span class="punch">{r.checkIn||'—'}</span><span class="punch">{r.checkOut||'—'}</span></td><td data-label="Review result">{#if r.findings.length}<div class="flags">{#each r.findings as finding}<span class="flag">{finding}</span>{/each}</div>{:else}<span class="clear">No variance detected</span>{/if}</td></tr>
           {/each}
-        </tbody></table></div>
+        </tbody></table></div>{/snippet}</HrPagedRows>
       {/if}
     </section>
     <div class="audit-note"><span>i</span><div><strong>Interpretation and limits</strong><p>Historical comparisons use recorded schedule-change snapshots and effective dates. When historical schedule evidence is unavailable, the date is flagged rather than guessed. This module does not create absences, apply grace periods, calculate overtime, edit attendance, or change payroll.</p></div></div>

@@ -133,4 +133,24 @@
  button:focus-visible,summary:focus-visible{outline:2px solid #4c8862;outline-offset:2px}button:disabled{opacity:.6;cursor:wait}
  @media(max-width:760px){.command-centre{padding:5px 6px 24px}.command-header{padding:2px 0 10px}.welcome-line{margin:12px 0 10px}.welcome-line h1{font-size:22px!important}.action-strip{margin-bottom:16px;gap:6px}.action-strip button{min-height:65px;gap:4px;padding:6px 1px}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.metric-card{min-height:80px;padding:10px;gap:5px}.metric-card strong{font-size:19px}.command-section-head h2{font-size:14px}.overview-section,.attention-section,.cashier-compact,.modules-section{margin-bottom:14px}.command-brand strong{font-size:13px}.command-brand small{font-size:9px}.brand-tile,.profile-tile{width:32px;height:32px;flex-basis:32px}.header-actions,.command-brand{gap:7px}}
  @media(max-width:350px){.action-strip b{font-size:9px}.metric-card strong{font-size:17px}.network-pill{font-size:9px;padding:4px 6px}}
+ /* Compact workspace board: use actual available width, retain every action and metric note. */
+ .command-centre{max-width:1440px;padding:12px 16px 20px}
+ .command-header{padding-bottom:10px}
+ .welcome-line{margin:12px 0 10px}
+ .action-strip{gap:8px;margin-bottom:14px}
+ .action-strip button{flex-direction:row;justify-content:flex-start;gap:9px;padding:9px 10px;min-height:56px;text-align:left}
+ .action-strip button span{width:34px;height:34px;flex:0 0 34px}
+ .action-strip b{font-size:12px;white-space:normal;overflow-wrap:anywhere}
+ .metric-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+ .metric-card{min-height:86px;padding:10px;gap:6px}
+ .metric-card strong{font-size:clamp(17px,2.1vw,25px)}
+ .metric-card small{font-size:10px}
+ .metric-label{min-width:0;line-height:1.3}
+ .command-section-head h2{font-size:15px}
+ .attention-list button{padding:8px 10px;min-height:45px}
+ .module-links button{white-space:normal;overflow-wrap:anywhere;min-width:0}
+ .command-footnote{font-size:10px}
+ @media(max-width:1000px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.action-strip button{flex-direction:column;justify-content:center;gap:4px;text-align:center;padding:6px 4px;min-height:58px}.action-strip b{font-size:10px}}
+ @media(max-width:760px){.command-centre{padding:4px 5px 20px}.command-header{padding-bottom:8px}.welcome-line{margin:10px 0 8px}.overview-section,.attention-section,.cashier-compact,.modules-section{margin-bottom:12px}.action-strip{gap:5px;margin-bottom:12px}.action-strip button span{width:28px;height:28px;flex-basis:28px;font-size:19px}.metric-card{padding:9px;min-height:78px}.metric-card small{font-size:9px}.command-section-head{margin-bottom:6px}.module-group summary{min-height:40px;padding:9px}}
+
 </style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import "./HrVisualWorkspace.css";
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { onDestroy } from 'svelte';
   import { collection, doc, getDoc, getDocs, limit, orderBy, query } from 'firebase/firestore';
@@ -8,6 +9,8 @@
   type LunchRecord = { id:string; staffUid:string; employeeId:string; employeeName:string; date:string; allowanceMinutes:number; lunchStartedAt?:any; lunchEndedAt?:any; status:'on_break'|'completed'; startedBy:string; endedBy?:string };
   let records = $state<LunchRecord[]>([]);
   let selectedId = $state('');
+  let recordSearch = $state('');
+  const shownRecords = $derived(records.filter(r => r.id===selectedId || `${r.employeeName} ${r.date} ${r.employeeId}`.toLowerCase().includes(recordSearch.trim().toLowerCase())));
   let startTime = $state('');
   let endTime = $state('');
   let reason = $state('');
@@ -55,7 +58,7 @@
   if(auth) unsubscribe=observeComponentAuth(auth,()=>void load()); else {loading=false;error='Firebase Authentication is not configured.';}
   onDestroy(()=>unsubscribe?.());
 </script>
-<section class="lunch-page">
+<section class="lunch-page hr-visual">
   <header class="page-header">
     <div class="heading-copy">
       <p class="eyebrow">HR OPERATIONS <span> / </span> SUPER ADMIN</p>
@@ -80,10 +83,10 @@
     <div class="workspace">
       <section class="panel record-panel">
         <div class="panel-heading"><div><p class="eyebrow">STEP 1</p><h2>Select a lunch record</h2></div><span class="count-pill">{records.length} records</span></div>
-        <label class="field-label" for="lunch-record">Employee and date</label>
+        <label class="field-label" for="lunch-search">Find employee or date</label><input id="lunch-search" type="search" bind:value={recordSearch} placeholder="Search sessions"/><label class="field-label" for="lunch-record">Employee and date</label>
         <select id="lunch-record" value={selectedId} onchange={e=>choose(e.currentTarget.value)}>
           <option value="">Select a record</option>
-          {#each records as r (r.id)}
+          {#each shownRecords as r (r.id)}
             <option value={r.id}>{r.date} · {r.employeeName} · {r.status==='on_break'?'In progress':'Completed'}</option>
           {/each}
         </select>

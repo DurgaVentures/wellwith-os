@@ -1,4 +1,6 @@
 <script lang="ts">
+  import HrPagedRows from "./HrPagedRows.svelte";
+  import "./HrVisualWorkspace.css";
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, query, orderBy, limit } from 'firebase/firestore';
   import { httpsCallable } from 'firebase/functions';
@@ -31,7 +33,7 @@
   async function reopen(){if(!functions||!uid||saving)return;const reason=reopenReason.trim();if(reason.length<8){error='Enter a reopen reason of at least 8 characters.';return;}saving=true;error='';notice='';try{const operation=httpsCallable(functions,'manageHrRecords');await operation({action:'reopenAttendancePeriod',month,reason});reopenReason='';notice='Period reopened. Attendance corrections are enabled; payroll creation remains blocked until a new sign-off.';await load();}catch(e){error=e instanceof Error?e.message:'Unable to reopen period.';}finally{saving=false;}}
   if(auth)observeComponentAuth(auth,()=>void load());else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
-<section class="period-page">
+<section class="period-page hr-visual">
   <header class="page-header">
     <div><p class="eyebrow">HR CONTROL <span>/</span> MONTH-END GOVERNANCE</p><h1>Attendance period review</h1><p>Validate monthly attendance exceptions and control payroll sign-off.</p></div>
     <button class="refresh-button" onclick={load} disabled={loading}>↻ Refresh data</button>
@@ -40,7 +42,7 @@
   {#if notice}<div class="notice success" role="status"><span>✓</span>{notice}</div>{/if}
   {#if loading}
     <div class="loading-card">Loading attendance and lunch records…</div>
-  {:else}
+  {:else if reviewers.includes(role)}
     <section class="period-toolbar">
       <label for="period-month">Review period<input id="period-month" type="month" bind:value={month}/></label>
       <div class="period-state"><small>PERIOD STATUS</small><span class:locked={currentSignoff} class:reopened={currentControl?.status==='open'}>{currentSignoff?'Locked · Signed off':currentControl?.status==='open'?'Reopened · Awaiting sign-off':'Not signed off'}</span></div>
@@ -63,22 +65,22 @@
       {:else}
         {#if missingPunches.length}
           <div class="exception-group"><div class="exception-title"><strong>Missing punches</strong><span>{missingPunches.length}</span></div>
-            {#each missingPunches as r}<div class="exception-row"><div><strong>{r.employeeName}</strong><small>{r.date}</small></div><span>{r.checkIn?'Check-out missing':'Check-in missing'}{#if r.checkOut&&!r.checkIn} · {r.checkOut}{/if}</span></div>{/each}
+            <HrPagedRows items={missingPunches} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as r}<div class="exception-row"><div><strong>{r.employeeName}</strong><small>{r.date}</small></div><span>{r.checkIn?'Check-out missing':'Check-in missing'}{#if r.checkOut&&!r.checkIn} · {r.checkOut}{/if}</span></div>{/each}{/snippet}</HrPagedRows>
           </div>
         {/if}
         {#if openLunch.length}
           <div class="exception-group"><div class="exception-title"><strong>Open lunch sessions</strong><span>{openLunch.length}</span></div>
-            {#each openLunch as r}<div class="exception-row"><div><strong>{r.employeeName}</strong><small>{r.date}</small></div><span>Lunch still open</span></div>{/each}
+            <HrPagedRows items={openLunch} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as r}<div class="exception-row"><div><strong>{r.employeeName}</strong><small>{r.date}</small></div><span>Lunch still open</span></div>{/each}{/snippet}</HrPagedRows>
           </div>
         {/if}
         {#if overLunch.length}
           <div class="exception-group"><div class="exception-title"><strong>Lunch over allowance</strong><span>{overLunch.length}</span></div>
-            {#each overLunch as r}<div class="exception-row"><div><strong>{r.employeeName}</strong><small>{r.date}</small></div><span>{duration(r)} min / {r.allowanceMinutes} min allowed</span></div>{/each}
+            <HrPagedRows items={overLunch} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as r}<div class="exception-row"><div><strong>{r.employeeName}</strong><small>{r.date}</small></div><span>{duration(r)} min / {r.allowanceMinutes} min allowed</span></div>{/each}{/snippet}</HrPagedRows>
           </div>
         {/if}
         {#if pendingRequests.length}
           <div class="exception-group"><div class="exception-title"><strong>Pending correction requests</strong><span>{pendingRequests.length}</span></div>
-            {#each pendingRequests as r}<div class="exception-row"><div><strong>{r.employeeName}</strong><small>{r.date}</small></div><span>Awaiting HR decision</span></div>{/each}
+            <HrPagedRows items={pendingRequests} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as r}<div class="exception-row"><div><strong>{r.employeeName}</strong><small>{r.date}</small></div><span>Awaiting HR decision</span></div>{/each}{/snippet}</HrPagedRows>
           </div>
         {/if}
       {/if}

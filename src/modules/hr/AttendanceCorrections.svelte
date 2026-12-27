@@ -1,4 +1,6 @@
 <script lang="ts">
+  import HrPagedRows from "./HrPagedRows.svelte";
+  import "./HrVisualWorkspace.css";
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, query, where, writeBatch, serverTimestamp } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
@@ -20,7 +22,7 @@
   const stamp=(v:any)=>v?.toDate?v.toDate().toLocaleString('en-IN'):'—';
 </script>
 
-<section class="corrections">
+<section class="corrections hr-visual">
   <header class="page-head">
     <div><p class="eyebrow">PEOPLE OPERATIONS <span>•</span> HR CONTROL</p><h1>Attendance corrections</h1><p>Review staff-submitted changes before attendance records are updated.</p></div>
     <button class="refresh" onclick={load} disabled={loading}>↻ <span>Refresh</span></button>
@@ -37,7 +39,7 @@
     <article class="workspace">
       <div class="section-head"><div><h2>Staff requests</h2><p>Approval updates the attendance record and creates an audit entry.</p></div><span class="count">{rows.filter(r=>r.status==='pending').length} pending</span></div>
       {#if rows.length===0}<div class="empty-state"><span class="empty-icon">✓</span><strong>All clear</strong><p>No attendance correction requests have been submitted.</p></div>{:else}
-        {#each [...rows].sort((a,b)=>(a.status==='pending'?-1:0)-(b.status==='pending'?-1:0)||String(b.date).localeCompare(String(a.date))) as r (r.id)}
+        <HrPagedRows items={[...rows].sort((a,b)=>(a.status==='pending'?-1:0)-(b.status==='pending'?-1:0)||String(b.date).localeCompare(String(a.date)))} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as r (r.id)}
           <div class="request">
             <div class="request-head"><div class="person"><span class="avatar">{(r.employeeName||'S').slice(0,1).toUpperCase()}</span><div><strong>{r.employeeName}</strong><small>{r.employeeCode||'Employee'} · {r.date}</small></div></div><span class="status" class:pending={r.status==='pending'} class:approved={r.status==='approved'} class:rejected={r.status==='rejected'}>{r.status}</span></div>
             <div class="request-details"><div><small>Requested status</small><strong>{r.requestedStatus}</strong></div><div><small>Check-in</small><strong>{r.requestedCheckIn||'—'}</strong></div><div><small>Check-out</small><strong>{r.requestedCheckOut||'—'}</strong></div><div><small>Submitted</small><strong>{stamp(r.createdAt)}</strong></div></div>
@@ -47,7 +49,7 @@
               <div class="actions"><button class="approve" disabled={saving} onclick={()=>decide(r,true)}>✓ Approve & update attendance</button><button class="reject" disabled={saving} onclick={()=>decide(r,false)}>Reject request</button></div>
             {:else}<div class="decision"><small>HR decision</small><p>{r.decisionNote??'No decision note recorded.'}</p></div>{/if}
           </div>
-        {/each}
+        {/each}{/snippet}</HrPagedRows>
       {/if}
     </article>
   {:else if employee}
@@ -73,9 +75,9 @@
       <article class="history">
         <div class="section-head"><div><h2>My requests</h2><p>Track the review status of your submissions.</p></div></div>
         {#if mine.length===0}<div class="empty-state"><span class="empty-icon">▤</span><strong>No requests yet</strong><p>Your submitted correction requests will appear here.</p></div>{:else}
-          {#each mine as r (r.id)}
+          <HrPagedRows items={mine} pageSize={8} label="Records">{#snippet children(pageRows)}{#each pageRows as r (r.id)}
             <div class="history-item"><div class="request-head"><strong>{r.date}</strong><span class="status" class:pending={r.status==='pending'} class:approved={r.status==='approved'} class:rejected={r.status==='rejected'}>{r.status}</span></div><p>{r.requestedStatus} · In {r.requestedCheckIn||'—'} · Out {r.requestedCheckOut||'—'}</p><small>{r.reason}</small>{#if r.decisionNote}<div class="decision"><small>HR decision</small><p>{r.decisionNote}</p></div>{/if}</div>
-          {/each}
+          {/each}{/snippet}</HrPagedRows>
         {/if}
       </article>
     </div>

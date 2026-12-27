@@ -24,3 +24,30 @@
 @media(max-width:700px){.books-module .daily-report-actions{width:100%;flex-wrap:wrap}.books-module .daily-report-actions label{flex:1}.books-module .daily-report-brand{font-size:9px}.books-module .daily-report-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.books-module .daily-report-signatures{flex-direction:column;gap:20px}}
 @media print{ body * {visibility:hidden!important} .books-module .daily-cash-report, .books-module .daily-cash-report *{visibility:visible!important}.books-module .daily-cash-report{position:absolute!important;inset:0 auto auto 0!important;width:100%!important;max-width:none!important;border:0!important;box-shadow:none!important;margin:0!important;padding:0!important}.books-module .daily-report-controls{display:none!important}.books-module .daily-report-table{min-width:0!important;white-space:normal!important}.books-module .daily-report-table th, .books-module .daily-report-table td{font-size:8px!important;padding:5px 4px!important}.books-module .daily-report-table{table-layout:fixed}.books-module .daily-report-table th:nth-child(1){width:13%}.books-module .daily-report-table th:nth-child(10){width:18%}.books-module .daily-report-metrics{grid-template-columns:repeat(3,1fr)!important}.books-module .daily-report-signatures{margin-top:35px}.books-module .daily-report-expense-note{break-inside:avoid}.books-module .tabs, .books-module .filters, .books-module .page-heading, .books-module .source-note{display:none!important}}
 
+
+
+/* Compact finance workspace; reports and journal controls retain their full data. */
+@media screen{
+ .books-module{min-width:0;max-width:100%;color:#203b2a}
+ .books-module .page-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px}
+ .books-module .page-heading>div:first-child{min-width:0;flex:1}
+ .books-module .page-heading h1{font-size:24px;line-height:1.1;letter-spacing:-.035em;margin:3px 0}
+ .books-module .heading-actions{gap:6px;align-items:center;flex-wrap:wrap}
+ .books-module .heading-actions button{min-height:38px;padding:7px 10px}
+ .books-module .source-note{padding:8px 10px;margin-bottom:10px;line-height:1.45}
+ .books-module .metrics,.books-module .party-metrics{gap:8px;margin-bottom:10px}
+ .books-module .metric-card{min-width:0;padding:11px}
+ .books-module .metric-card strong,.books-module .position-grid b{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+ .books-module .filters{grid-template-columns:repeat(2,minmax(0,145px)) minmax(100px,1fr) auto auto;gap:7px;padding:9px;margin-bottom:10px}
+ .books-module .filters>*{min-width:0}
+ .books-module .filters input{min-width:0;max-width:100%;height:39px}
+ .books-module .tabs{display:flex;flex-wrap:wrap;gap:5px;overflow:visible;padding:0;margin:0 0 10px}
+ .books-module .tabs button{min-height:34px;padding:6px 10px;border-radius:8px;white-space:normal;line-height:1.2}
+ .books-module .overview-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .books-module .panel{min-width:0;max-width:100%;box-sizing:border-box;box-shadow:none}
+ .books-module .table-wrap{max-width:100%;min-width:0;overscroll-behavior-x:contain}
+ .books-module .journal-modal{box-sizing:border-box;max-width:100%;min-width:0}
+ .books-module .manual-row>*{min-width:0}
+ @media(max-width:1000px){.books-module .overview-grid{grid-template-columns:minmax(0,1fr)}.books-module .filters{grid-template-columns:repeat(2,minmax(0,1fr))}.books-module .filters .search{grid-column:1/-1}.books-module .record-count{text-align:right}}
+ @media(max-width:760px){.books-module .page-heading{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 8px}.books-module .page-heading>div{flex:none!important;width:100%;min-width:0}.books-module .page-heading h1{font-size:21px}.books-module .heading-actions{justify-content:space-between}.books-module .source-note{font-size:10px;display:grid;gap:4px}.books-module .source-note span{margin:0}.books-module .tabs button{flex:1 1 auto;min-height:38px;font-size:10px;padding:5px 8px}.books-module .metric-card{padding:9px}.books-module .metric-card strong{font-size:16px}.books-module .manual-head{display:none}.books-module .manual-row{min-width:0;grid-template-columns:repeat(2,minmax(0,1fr)) 32px;border:1px solid #e5ebe5;border-radius:9px;padding:8px;gap:6px}.books-module .manual-row select,.books-module .manual-row input:nth-of-type(3){grid-column:1/-1}.books-module .manual-row button{grid-column:3;grid-row:2}.books-module .manual-totals{flex-wrap:wrap;justify-content:space-between;gap:8px}.books-module .journal-modal{padding:12px}.books-module .modal-backdrop{padding:8px}.books-module .journal-meta input{min-width:0}.books-module .journal-modal .panel-title{flex-wrap:wrap}}
+}
