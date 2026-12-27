@@ -8,6 +8,7 @@ import {createGraphInvoiceProvider,listEligibleInvoiceTemplates} from './invoice
 import {recordInPersonInvoicePermission} from './invoiceInPersonPermission.js';
 import {INVOICE_TEMPLATE,createInvoiceTemplateSubmissionProvider,invoiceTemplateSubmission} from './invoiceTemplateSubmission.js';
 import {inspectPosInvoiceDelivery,queueSalesRegisterInvoice,queueSalesRegisterResend} from './invoiceOutboxRuntime.js';
+import {reviewDeliveredInvoiceDate,saveDeliveredInvoiceDate} from '../sales/correctInvoice.js';
 import {INVOICE_PERMISSION_SCOPE} from './invoiceConsentIntake.js';
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const TOKEN=defineSecret('WHATSAPP_ACCESS_TOKEN'),PHONE=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
@@ -45,6 +46,8 @@ export const manageWhatsAppInvoiceDelivery=onCall({region:'asia-south1',serviceA
  const db=getFirestore();
  try{
   if(d.action==='invoiceDeliveryStatus')return await inspectPosInvoiceDelivery(db,uid,d.input);
+  if(d.action==='ownerReviewDeliveredInvoiceDate')return await reviewDeliveredInvoiceDate(db,uid,d.input,PHONE.value().trim(),TOKEN.value());
+  if(d.action==='ownerSaveDeliveredInvoiceDate')return await saveDeliveredInvoiceDate(db,uid,d.input,PHONE.value().trim(),TOKEN.value());
   if(d.action==='queueSalesRegisterInvoice')return await queueSalesRegisterInvoice(db,uid,d.input);
   if(d.action==='queueSalesRegisterResend')return await queueSalesRegisterResend(db,uid,d.input);
   if(d.action==='permissionStatus'){
