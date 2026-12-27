@@ -42,7 +42,7 @@ export const httpsCallable=(_f,name)=>async data=>{
  const record=JSON.parse(localStorage.getItem(key)||'null');
  if(data.action==='load'){
   window.__predictorLoads=(window.__predictorLoads||0)+1;
-  const days=[];for(let ms=Date.parse(event.startDate);ms<=Date.parse(event.endDate)&&ms<=Date.parse(data.asOf);ms+=86400000){days.push({date:new Date(ms).toISOString().slice(0,10),billCount:1,grossPaise:1050000,gstPaise:50000,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:1000000,savedCostPaise:window.__predictorCostOverride??600000,issues:[]});}
+  const days=[];for(let ms=Date.parse(event.startDate);ms<=Date.parse(event.endDate)&&ms<=Date.parse(data.asOf);ms+=86400000){days.push({date:new Date(ms).toISOString().slice(0,10),billCount:1,grossPaise:1050000,gstPaise:50000,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:1000000,savedCostPaise:window.__predictorPartial&&days.length===1?null:window.__predictorCostOverride??600000,issues:window.__predictorPartial&&days.length===1?['Missing cost']:[]});}
   return {data:{event,saved:record?.saved??null,evidence:{complete:true,reason:'',asOf:data.asOf,days,linkedExpensesPaise:100000,excludedRows:0,notesThroughAsOf:0,postEventNotes:0},planPeriodMatches:true}};
  }
  window.__predictorRequests=[...(window.__predictorRequests||[]),data];
@@ -63,7 +63,27 @@ const app=readFileSync(new URL('../src/app/AppShell.svelte',import.meta.url),'ut
 for(const route of ['exhibition','exhibitionAnalytics','exhibitionPriceGuide'])assert.ok(app.includes(route+": () => import('../modules/exhibition/ExhibitionWorkspace.svelte')"),route);
 assert.ok(app.includes('item.key===preferredExhibitionModule(currentRole)'));
 assert.ok(app.includes('role={currentRole} initialModule={active}'));
-await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+await vite.listen();
+const {summarizeEventToDate}=await vite.ssrLoadModule('/src/modules/exhibition/predictorEventToDate.ts');
+const {buildForecast,eventDays}=await vite.ssrLoadModule('/functions/src/exhibition/exhibitionPredictorMath.ts');
+const fullEvent={id:'44-day',startDate:'2026-12-19',endDate:'2027-01-31'};
+const planning={rentTotalPaise:13200000,rentPaidPaise:1000000,transportPaise:0,hotelPerNightPaise:0,hotelNights:44,otherFixedPaise:0,otherDailyPaise:0,desiredProfitTotalPaise:0,marginBasisPoints:0};
+const multiEvidence={complete:true,reason:'',asOf:'2026-12-27',days:eventDays(fullEvent.startDate,fullEvent.endDate).slice(0,9).map((date,i)=>({date,billCount:i<6?1:0,grossPaise:i<4?1050000:i<6?525000:0,gstPaise:i<4?50000:i<6?25000:0,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:i<4?1000000:i<6?500000:0,savedCostPaise:i<4?600000:i<6?null:0,issues:[]})),linkedExpensesPaise:100000,excludedRows:0,notesThroughAsOf:0,postEventNotes:0};
+const project=(ev=multiEvidence,plan=planning)=>summarizeEventToDate(fullEvent,ev,buildForecast(fullEvent,plan,ev,true),'2026-12-27');
+const cum=project();
+assert.equal(cum.elapsed,9);assert.equal(cum.totalDays,44);assert.equal(cum.remaining,35);assert.equal(cum.net,5000000);assert.equal(cum.gross,5250000);assert.equal(cum.allocated,2700000);assert.equal(cum.recordedProfit,null);assert.equal(cum.matchedCost,2400000);assert.equal(cum.missingDays,2);assert.equal(cum.estimatedCost,3000000);assert.equal(cum.estimatedProfit,-700000);assert.equal(cum.nextRecovery,2500000);assert.equal(cum.averageRecovery,800000);assert.equal(cum.dailyPace,625000);assert.equal(cum.completedDays,8);assert.equal(cum.atCurrentPace,-2450000);
+const netMissing=structuredClone(multiEvidence);netMissing.days[4].netSalesPaise=null;assert.equal(project(netMissing).estimatedProfit,null);assert.equal(project(netMissing).nextRecovery,null);
+assert.equal(project({...multiEvidence,complete:false}).estimatedProfit,null);
+const zeroMissing=structuredClone(multiEvidence);zeroMissing.days[4].netSalesPaise=0;assert.equal(project(zeroMissing).estimatedProfit,null);
+const noCost=structuredClone(multiEvidence);for(const d of noCost.days)if(d.billCount)d.savedCostPaise=null;
+assert.equal(project(noCost).estimatedProfit,null);assert.equal(project(noCost).matchedCost,null);assert.equal(project(noCost,{...planning,marginBasisPoints:4000}).estimatedProfit,-700000);
+const zeroMargin=structuredClone(multiEvidence);for(const d of zeroMargin.days)if(d.savedCostPaise>0)d.savedCostPaise=d.netSalesPaise;assert.equal(project(zeroMargin).estimatedProfit,-2700000);assert.equal(project(zeroMargin).nextRecovery,null);
+const duplicate=structuredClone(multiEvidence);duplicate.days[1]=duplicate.days[0];assert.equal(project(duplicate).net,null);
+const known=structuredClone(multiEvidence);for(const d of known.days)if(d.savedCostPaise===null)d.savedCostPaise=300000;assert.equal(project(known).recordedProfit,-700000);assert.equal(project(known).estimatedProfit,null);
+const surplus=project(known,{...planning,rentTotalPaise:4400000,desiredProfitTotalPaise:440000});assert.equal(surplus.recordedProfit,1100000);assert.equal(surplus.averageRecovery,Math.ceil((3500000-1100000)/0.4/35));assert.equal(surplus.averageGoal,Math.ceil((3500000+440000-1100000)/0.4/35));
+const achieved=project(known,{...planning,rentTotalPaise:0,rentPaidPaise:0,desiredProfitTotalPaise:1000000});assert.equal(achieved.averageRecovery,0);assert.equal(achieved.averageGoal,0);assert.equal(achieved.atCurrentPace,10750000);
+console.log('44-day cumulative model: elapsed/zero days, mixed actual cost, unknown source/GST, zero net/free, optional fallback, zero margin, current pace and exact recovery passed');
+const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
  for(const width of [320,390,768,1280]){
   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);
@@ -109,8 +129,22 @@ try{
   const current=predictor.locator('.recovery-grid').filter({hasText:'Remaining sales on selected day'});
   assert.ok(await current.getByText('₹15,000.00',{exact:true}).first().isVisible());
   assert.ok(await current.getByText('₹5,000.00',{exact:true}).first().isVisible());
-  const next=predictor.locator('.recovery-grid').filter({hasText:'Next-day sales to recover loss'});
+  const next=predictor.locator('.event-recovery').filter({hasText:'next-day sales to recover loss'});
   assert.ok(await next.getByText('₹17,500.00',{exact:true}).first().isVisible());
+  const cumulative=predictor.locator('[aria-label="Event-to-date results"]');
+  assert.ok(await cumulative.getByText('2 of 3 days',{exact:false}).isVisible());
+  assert.ok(await cumulative.getByText('₹20,000.00',{exact:true}).isVisible());
+  assert.ok(await cumulative.getByText('-₹2,000.00',{exact:true}).isVisible());
+  assert.ok(await cumulative.getByText('What to do next',{exact:true}).isVisible());
+  await p.evaluate(()=>window.__predictorPartial=true);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();
+  await cumulative.getByText('Estimated cumulative profit / loss',{exact:true}).waitFor();
+  assert.ok(await cumulative.getByText('-₹2,000.00',{exact:true}).isVisible());
+  assert.ok(await cumulative.getByText(/Recorded-cost P\/L: Unknown/).isVisible());
+  assert.ok(await cumulative.getByText('₹17,500.00',{exact:true}).first().isVisible());
+  assert.equal(await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).inputValue(),'9000');
+  assert.equal(await predictor.getByLabel('Rent already paid (₹)',{exact:true}).inputValue(),'1000');
+  await p.evaluate(()=>window.__predictorPartial=false);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();
+  await cumulative.getByText('Cumulative provisional profit / loss',{exact:true}).waitFor();
   await predictor.getByRole('button',{name:'Save plan',exact:true}).click();
   await predictor.getByRole('button',{name:'Retry same plan',exact:true}).waitFor();
   await predictor.getByRole('button',{name:'Retry same plan',exact:true}).click();
