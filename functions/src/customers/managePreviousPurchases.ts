@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {summarizeLastActualPrices} from './lastActualSellingPrices.js';
 
 type Row={sourceId:string;invoiceNo:string;date:string;mobile:string;name:string;productCode:string;productName:string;quantity:number;paidQuantity:number;paidAmountPaise:number;segment:'retail'|'b2b';sourceChannel:'store'|'online'|'b2b'|'exhibition';sourceUnit:string;fullyPaid:boolean;matchedSku:string;matchedUnit:string;historyOnly:boolean;kind:'purchase'|'free'|'credit_note'};
 const owners=new Set(['owner','super_admin']),readers=new Set(['owner','super_admin','manager','accounts','marketing']);
@@ -23,17 +24,63 @@ function parseRows(v:any):Row[]{
  if(new Set(out.map(r=>r.sourceId)).size!==out.length)throw new HttpsError('invalid-argument','Duplicate source IDs in this chunk.');
  return out;
 }
-function allowed(p:any,write:boolean){return p?.status==='active'&&(write?owners:readers).has(p.role);}
+const actualPriceReaders=new Set(['owner','super_admin','manager','accounts']);
+function allowed(p:any,write:boolean,actualPrices=false){return p?.status==='active'&&(write?owners:actualPrices?actualPriceReaders:readers).has(p.role);}
 export const managePreviousPurchases=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',timeoutSeconds:120},async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
  const d=request.data,db=getFirestore(),actor=db.doc('users/'+uid),history=db.collection('previousPurchases'),customers=db.collection('customers');
- if(!d||typeof d!=='object'||!['preview','commit','history'].includes(d.action))throw new HttpsError('invalid-argument','Invalid historical purchase action.');
- const write=d.action!=='history';if(!allowed((await actor.get()).data(),write))throw new HttpsError('permission-denied','Your role cannot access this operation.');
+ if(!d||typeof d!=='object'||!['preview','commit','history','last_prices'].includes(d.action))throw new HttpsError('invalid-argument','Invalid historical purchase action.');
+ const write=!['history','last_prices'].includes(d.action);if(!allowed((await actor.get()).data(),write,d.action==='last_prices'))throw new HttpsError('permission-denied','Your role cannot access this operation.');
  if(!write){
   if(Object.keys(d).sort().join(',')!=='action,customerId'||!keyOk(d.customerId))throw new HttpsError('invalid-argument','Select a customer.');
   return db.runTransaction(async tx=>{
-   if(!allowed((await tx.get(actor)).data(),false))throw new HttpsError('permission-denied','Your role cannot access this operation.');
+   if(!allowed((await tx.get(actor)).data(),false,d.action==='last_prices'))throw new HttpsError('permission-denied','Your role cannot access this operation.');
    const c=await tx.get(customers.doc(d.customerId));if(!c.exists)throw new HttpsError('not-found','Customer not found.');
+   if(d.action==='last_prices'){
+    // Read the exact customer binding only. Fail explicitly rather than
+    // presenting a partial unordered history as the latest price.
+    const [sales,historical]=await Promise.all([
+     tx.get(db.collection('sales').where('customerId','==',d.customerId).limit(501)),
+     tx.get(history.where('customerId','==',d.customerId).limit(1001))
+    ]);
+    if(sales.size>500||historical.size>1000)throw new HttpsError('resource-exhausted','Full linked history exceeds this view. Latest prices cannot be verified; Accounts review required.');
+    const saleIds=sales.docs.map(s=>s.id),returned=new Map<string,{productIds:Set<string>;unknown:boolean;stockQty:Map<string,number>;proven:boolean}>();
+    let returnRecords=0;
+    // Return quantities are stock units, not necessarily selling units. Only
+    // mark full/partial when a unique explicit stockQuantity and deduplicated
+    // canonical return/credit/progress references agree.
+    for(let i=0;i<saleIds.length;i+=30){
+     const ids=saleIds.slice(i,i+30);
+     const snapshots=await Promise.all(['salesReturns','customerCreditNotes','salesReturnProgress'].map(table=>tx.get(db.collection(table).where('saleId','in',ids).limit(1001))));
+     returnRecords+=snapshots.reduce((n,s)=>n+s.size,0);
+     if(returnRecords>1000)throw new HttpsError('resource-exhausted','Return history exceeds this view; latest prices cannot be verified.');
+     const returns=snapshots[0].docs,credits=snapshots[1].docs,progress=snapshots[2].docs;
+     for(const r of [...returns,...credits,...progress]){
+      const saleId=r.get('saleId'),productId=r.get('productId');
+      if(typeof saleId!=='string')continue;
+      const e=returned.get(saleId)??{productIds:new Set<string>(),unknown:false,stockQty:new Map<string,number>(),proven:true};
+      if(typeof productId==='string'&&productId)e.productIds.add(productId);else e.unknown=true;
+      returned.set(saleId,e);
+     }
+     for(const r of returns){
+      const e=returned.get(r.get('saleId'))!,prod=r.get('productId'),quantity=r.get('quantity'),creditId=r.get('creditNoteId'),movementId=r.get('sourceMovementId');
+      const credit=credits.find(c=>c.id===creditId&&c.get('saleId')===r.get('saleId')&&c.get('productId')===prod&&c.get('quantity')===quantity&&c.get('sourceMovementId')===movementId&&c.get('saleReturnId')===r.id);
+      const p=progress.find(p=>p.id===movementId&&p.get('saleId')===r.get('saleId')&&p.get('productId')===prod);
+      if(typeof prod!=='string'||!prod||typeof quantity!=='number'||!Number.isFinite(quantity)||quantity<=0||!credit||!p)e.proven=false;
+      else e.stockQty.set(prod,(e.stockQty.get(prod)??0)+quantity);
+     }
+     // Orphan notes/progress or incomplete cumulative movement quantities do not
+     // authorize us to infer retained units.
+     for(const c of credits)if(!returns.some(r=>r.id===c.get('saleReturnId')&&r.get('creditNoteId')===c.id))returned.get(c.get('saleId'))!.proven=false;
+     for(const p of progress){
+      const matched=returns.filter(r=>r.get('saleId')===p.get('saleId')&&r.get('productId')===p.get('productId')&&r.get('sourceMovementId')===p.id);
+      const actual=matched.reduce((n,r)=>n+Number(r.get('quantity')??0),0),recorded=p.get('returnedQty'),sourceQty=p.get('sourceQuantity');
+      if(!matched.length||!Number.isFinite(actual)||actual<=0||typeof recorded!=='number'||!Number.isFinite(recorded)||typeof sourceQty!=='number'||!Number.isFinite(sourceQty)||sourceQty<=0||recorded>sourceQty||Math.abs(actual-recorded)>0.00000001)returned.get(p.get('saleId'))!.proven=false;
+     }
+    }
+    const entries=(s:any)=>s.docs.map((d:any)=>({id:d.id,data:d.data()}));
+    return summarizeLastActualPrices(d.customerId,entries(sales),entries(historical),returned);
+   }
    const snap=await tx.get(history.where('customerId','==',d.customerId).limit(1001));
    if(snap.size>1000)throw new HttpsError('resource-exhausted','History is too large for this view.');
    const rows=snap.docs.map(s=>{const v=s.data();return {id:s.id,invoiceNo:v.invoiceNo,date:v.date,productId:v.productId,productName:v.productName,quantity:v.quantity,paidQuantity:v.paidQuantity,paidAmountPaise:v.paidAmountPaise,unitPricePaise:v.unitPricePaise,segment:v.segment,sourceChannel:v.sourceChannel,sourceUnit:v.sourceUnit,matchedUnit:v.matchedUnit,priceEligible:v.priceEligible,historyOnly:v.historyOnly,fullyPaid:v.fullyPaid,kind:v.kind};}).sort((a,b)=>String(b.date).localeCompare(String(a.date))||String(b.invoiceNo).localeCompare(String(a.invoiceNo)));

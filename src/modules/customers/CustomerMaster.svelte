@@ -2,6 +2,7 @@
   import RecordPager from '../shared/RecordPager.svelte';
   import PreviousPurchaseImport from './PreviousPurchaseImport.svelte';
   import PreviousPurchaseHistory from './PreviousPurchaseHistory.svelte';
+  import LastActualSellingPrices from './LastActualSellingPrices.svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
@@ -50,6 +51,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let notice = $state('');
   let authorized = $state(false);
   let canImportPrevious = $state(false);
+  let canViewActualPrices = $state(false);
   let canManageStoreAccess = $state(false);
   let storePinBusy = $state(false);
   let storePinMessage = $state('');
@@ -154,6 +156,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       if(!profile.exists()||!canAccessModule(profile.data().role, 'customers')||profile.data().status!=='active') throw new Error('Your assigned role does not have access to this module.');
       authorized=true;
       canImportPrevious=['super_admin','owner'].includes(String(profile.data().role??''));
+      canViewActualPrices=['super_admin','owner','manager','accounts'].includes(String(profile.data().role??''));
       canManageStoreAccess=['super_admin','owner','manager','cashier'].includes(String(profile.data().role??'').toLowerCase());
       crmAccess=canAccessModule(profile.data().role, 'crm');
       canReconcileChannels=['super_admin','owner','manager'].includes(String(profile.data().role??'').toLowerCase());
@@ -457,7 +460,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
    </div>
    {/if}
 
-   {#key selected.id}<PreviousPurchaseHistory customerId={selected.id}/>{/key}
+   {#key selected.id}{#if canViewActualPrices}<LastActualSellingPrices customerId={selected.id}/>{/if}<PreviousPurchaseHistory customerId={selected.id}/>{/key}
    <div class="history-head"><h3>Purchase history</h3><span>{purchases.length} records</span></div>
    {#if purchaseHistoryLoading}<div class="empty compact">Loading purchase history…</div>{:else if purchases.length===0}<div class="empty compact">No linked sales found. New POS sales selected against this customer will appear here.</div>{:else}<RecordPager page={currentPurchasePage} pageSize={purchasePageSize} total={purchases.length} onPage={(next)=>purchasePage=next} label="sales records"/><div class="table-wrap purchase-history-table"><table><thead><tr><th>Invoice</th><th>Date</th><th>Channel</th><th>Payment</th><th>Status</th><th class="right">Total</th></tr></thead><tbody>{#each visiblePurchases as p (p.id)}<tr><td data-label="Invoice">{p.invoiceNo}</td><td data-label="Date">{p.saleDate||'—'}</td><td data-label="Channel">{p.channel.toUpperCase()}</td><td data-label="Payment">{p.paymentMode}</td><td data-label="Status">{p.status}</td><td class="right" data-label="Total">{fmt(p.total)}</td></tr>{/each}</tbody></table></div><RecordPager page={currentPurchasePage} pageSize={purchasePageSize} total={purchases.length} onPage={(next)=>purchasePage=next} label="sales records"/>{/if}
   {:else}<div class="empty">Select a customer to view their profile and purchase history.</div>{/if}
