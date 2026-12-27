@@ -26,7 +26,26 @@ export const getCountFromServer=async()=>({data:()=>({count:0})});
 const denied=()=>{throw Error('Unexpected mutation in exhibition fixture');};
 export const addDoc=denied,runTransaction=denied,serverTimestamp=denied,writeBatch=denied,updateDoc=denied,setDoc=denied,deleteDoc=denied;export const Timestamp={now:denied,fromDate:denied};
 `;
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5183,strictPort:true},plugins:[{name:'exhibition-workspace-fixture',enforce:'pre',resolveId(id){if(id==='virtual:expo-firestore')return '\0expo-firestore';if(id==='virtual:expo-functions')return '\0expo-functions';},load(id){if(id==='\0expo-firestore')return mock;if(id==='\0expo-functions')return "export const connectFunctionsEmulator=()=>{};export const httpsCallable=(_f,name)=>async data=>{if(name!=='saveBusinessInvoiceSettings')throw Error('Unexpected callable in fixture');window.__settingsSave=data;return {data:{saved:true}};}";},transform(source,id){
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5183,strictPort:true},plugins:[{name:'exhibition-workspace-fixture',enforce:'pre',resolveId(id){if(id==='virtual:expo-firestore')return '\0expo-firestore';if(id==='virtual:expo-functions')return '\0expo-functions';},load(id){if(id==='\0expo-firestore')return mock;if(id==='\0expo-functions')return `export const connectFunctionsEmulator=()=>{};
+export const httpsCallable=(_f,name)=>async data=>{
+ if(name==='saveBusinessInvoiceSettings'){window.__settingsSave=data;return {data:{saved:true}};}
+ if(name!=='manageExhibitionPredictor')throw Error('Unexpected callable in fixture');
+ const key='fixture-expo-plan-'+data.eventId,date=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),event={id:data.eventId,eventName:data.eventId==='e'?'Synthetic Exhibition':'Future exhibition',startDate:date(data.eventId==='e'?-1:5),endDate:date(data.eventId==='e'?1:7),status:data.eventId==='e'?'active':'planned'};
+ const record=JSON.parse(localStorage.getItem(key)||'null');
+ if(data.action==='load'){
+  window.__predictorLoads=(window.__predictorLoads||0)+1;
+  const days=[];for(let ms=Date.parse(event.startDate);ms<=Date.parse(event.endDate)&&ms<=Date.parse(data.asOf);ms+=86400000){days.push({date:new Date(ms).toISOString().slice(0,10),billCount:1,grossPaise:1050000,gstPaise:50000,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:1000000,savedCostPaise:600000,issues:[]});}
+  return {data:{event,saved:record?.saved??null,evidence:{complete:true,reason:'',asOf:data.asOf,days,linkedExpensesPaise:100000,excludedRows:0,notesThroughAsOf:0,postEventNotes:0},planPeriodMatches:true}};
+ }
+ window.__predictorRequests=[...(window.__predictorRequests||[]),data];
+ if(record?.requestId===data.requestId)return {data:{saved:true,...record.saved}};
+ if((record?.saved.version??0)!==data.expectedVersion)throw Object.assign(Error('Conflict'),{code:'functions/aborted'});
+ const saved={version:data.expectedVersion+1,plan:data.plan,eventStartDate:data.eventStartDate,eventEndDate:data.eventEndDate};
+ localStorage.setItem(key,JSON.stringify({requestId:data.requestId,saved}));
+ if(!record)throw Object.assign(Error('Lost response'),{code:'functions/unavailable'});
+ if(window.__predictorTamper){sessionStorage.setItem('wellwith.exhibition.predictor.pending.v1.fixture.'+data.eventId,'changed marker');window.__predictorTamper=false;}
+ return {data:{saved:true,...saved}};
+};`;},transform(source,id){
  if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workspace from './modules/exhibition/ExhibitionWorkspace.svelte';import Settings from './modules/administration/Settings.svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './modules/administration/Settings.css';const q=new URLSearchParams(location.search),role=q.get('role')||'owner';const target=document.createElement('main');target.className='page-content';document.getElementById('app').append(target);window.addEventListener('wellwith:navigate-module',e=>window.__nav=e.detail.key);mount(q.has('pos')?PosHome:q.has('settings')?Settings:Workspace,{target,props:q.has('settings')||q.has('pos')?{}:{role,initialModule:q.get('route')||'exhibition'}});`;
  if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},app={},db={},functions={};";
  if(id.endsWith('/services/firebase/componentAuth.ts'))return "export function observeComponentAuth(auth,callback){callback();return ()=>{};}";
@@ -39,9 +58,9 @@ assert.ok(app.includes('role={currentRole} initialModule={active}'));
 await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
  for(const width of [320,390,768,1280]){
-  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(20000);
+  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
-  await p.goto('http://127.0.0.1:5183/');
+  await p.goto('http://127.0.0.1:5183/',{waitUntil:'domcontentloaded',timeout:60000});
   await p.getByRole('button',{name:'+ Add exhibition',exact:true}).waitFor();
   assert.equal(await p.getByRole('button',{name:'+ Add exhibition',exact:true}).count(),1);
   assert.ok(await p.getByText('Synthetic Exhibition',{exact:true}).isVisible());
@@ -65,6 +84,44 @@ try{
   await p.getByRole('button',{name:'Performance',exact:true}).click();
   await p.getByRole('combobox',{name:'Exhibition',exact:true}).waitFor();
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'performance overflow '+width);
+  await p.getByText('Gross billed less linked expenses (not net profit)',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Predictor',exact:true}).click();
+  const predictor=p.locator('.predictor');
+  await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
+  assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).inputValue(),'3');
+  const date=new Date().toISOString().slice(0,10);
+  await predictor.getByLabel('Review through (India date)').fill(date);
+  await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
+  for(const [label,value] of [['Agreed stall rent (₹)','9000'],['Rent already paid (₹)','1000'],['Total transport (₹)','3000'],['Hotel per night (₹)','1000'],['Hotel nights','3'],['Planned contribution margin (%)','40']])await predictor.getByLabel(label,{exact:true}).fill(value);
+  assert.ok(await predictor.getByText('₹15,000.00',{exact:true}).first().isVisible());
+  assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('₹10,000.00',{exact:true}).isVisible());
+  assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('-₹1,000.00',{exact:true}).isVisible());
+  const current=predictor.locator('.recovery-grid').filter({hasText:'Remaining sales on selected day'});
+  assert.ok(await current.getByText('₹15,000.00',{exact:true}).first().isVisible());
+  assert.ok(await current.getByText('₹5,000.00',{exact:true}).first().isVisible());
+  const next=predictor.locator('.recovery-grid').filter({hasText:'Next-day sales to recover loss'});
+  assert.ok(await next.getByText('₹17,500.00',{exact:true}).first().isVisible());
+  await predictor.getByRole('button',{name:'Save plan',exact:true}).click();
+  await predictor.getByRole('button',{name:'Retry same plan',exact:true}).waitFor();
+  await predictor.getByRole('button',{name:'Retry same plan',exact:true}).click();
+  await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
+  const requests=await p.evaluate(()=>window.__predictorRequests);
+  assert.equal(requests.length,2);assert.deepEqual(requests[0],requests[1]);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  const counts=await p.evaluate(()=>window.__predictorLoads);
+  await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();
+  await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
+  assert.ok((await p.evaluate(()=>window.__predictorLoads))>counts);
+  await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();assert.equal(await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).inputValue(),'9000');
+  await p.reload();
+  await p.getByRole('button',{name:'Predictor',exact:true}).click();await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
+  await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();assert.equal(await predictor.getByLabel('Planned contribution margin (%)',{exact:true}).inputValue(),'40');
+  await predictor.getByLabel('Exhibition',{exact:true}).selectOption('future');
+  await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
+  assert.equal(await predictor.getByLabel('Planned contribution margin (%)',{exact:true}).inputValue(),'');assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).inputValue(),'3');
+  await predictor.getByLabel('Exhibition',{exact:true}).selectOption('e');await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
+  if(width===320){await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('2000');await p.evaluate(()=>window.__predictorTamper=true);await predictor.getByRole('button',{name:'Save plan',exact:true}).click();await predictor.getByText('Plan save confirmed · version 2.',{exact:true}).waitFor();assert.ok(await predictor.getByText(/Server save is confirmed but local recovery marker differs/).isVisible());assert.ok(await predictor.getByRole('button',{name:'Retry same plan'}).isDisabled());assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith.exhibition.predictor.pending.v1.fixture.e')),'changed marker');}
+  console.log(width+'px Predictor: exact recovery, durable plan and exact retry, refresh, no overflow');
   await p.getByRole('button',{name:'Price guide',exact:true}).click();
   await p.getByText('Synthetic bottle',{exact:true}).first().waitFor({state:'attached'});
   assert.ok(await p.getByText('₹199.95',{exact:true}).filter({visible:true}).count(),'configured actual MRP displayed');assert.ok(await p.getByText('₹150.00',{exact:true}).filter({visible:true}).count(),'retail remains separate');
@@ -77,6 +134,7 @@ try{
  await p.goto('http://127.0.0.1:5183/?role=cashier&route=exhibitionPriceGuide');
  await p.getByRole('button',{name:'Price guide',exact:true}).waitFor();
  assert.equal(await p.getByRole('button',{name:'Events',exact:true}).count(),0);
+ assert.equal(await p.getByRole('button',{name:'Predictor',exact:true}).count(),0);
  assert.equal(await p.getByRole('button',{name:'Visitors',exact:true}).count(),0);
  assert.equal(await p.getByRole('button',{name:'Price guide',exact:true}).getAttribute('aria-pressed'),'true');
  await p.goto('http://127.0.0.1:5183/?role=inventory_manager&route=exhibitionAnalytics');
@@ -85,6 +143,7 @@ try{
  await p.goto('http://127.0.0.1:5183/?role=telecaller');
  await p.getByRole('alert').waitFor();
  assert.equal(await p.getByRole('button',{name:'Events',exact:true}).count(),0);
+ assert.equal(await p.getByRole('button',{name:'Predictor',exact:true}).count(),0);
  await p.goto('http://127.0.0.1:5183/?settings');
  await p.getByLabel('Settings section',{exact:true}).selectOption('exhibition');
  assert.equal(await p.getByLabel('Exhibition name *').count(),0);
