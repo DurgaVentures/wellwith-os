@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { canAccessModule, isInventoryProjectionViewer } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
@@ -9,6 +10,7 @@
   import { isValidStockMovementQuantity } from './stockMovementValidation.mjs';
   import { buildSalesIntelligence } from './salesIntelligence.mjs';
   import OpeningStock from './OpeningStock.svelte';
+  import BulkWarehouseTransfer from './BulkWarehouseTransfer.svelte';
 
   type Product = { id: string; sku: string; name: string; unit: string; purchaseCost: number; reorderLevel: number; batchTracking: boolean; expiryTracking: boolean; status: string };
   type SupplierOption = { id: string; name: string; supplierCode: string; status: string };
@@ -58,6 +60,21 @@
   let warehouseTransferSaving = $state(false);
   let warehouseTransferResult = $state('');
   let stockTransferSaving = $state(false);
+  let showBulkTransfer=$state(false),bulkTransferPending=$state(false),bulkTransferUid=$state('');
+  type BulkWarehouse='store'|'exhibition'|'online';
+  let bulkTransferSource=$state<BulkWarehouse>('store');
+  function restoreBulkTransfer(uid:string){
+    if(bulkTransferUid!==uid){showBulkTransfer=false;bulkTransferPending=false;bulkTransferUid=uid;}
+    try{if(localStorage.getItem('wellwith:warehouse-bulk-transfer:'+uid)){bulkTransferPending=true;showBulkTransfer=true;activeInventoryPanel='warehouses';}}catch{bulkTransferPending=true;showBulkTransfer=true;}
+  }
+  function bulkMarkerExists(){const uid=auth?.currentUser?.uid;if(!uid)return false;try{return !!localStorage.getItem('wellwith:warehouse-bulk-transfer:'+uid);}catch{return true;}}
+  function syncBulkMarker(e:StorageEvent){const uid=auth?.currentUser?.uid;if(!uid||e.key!=='wellwith:warehouse-bulk-transfer:'+uid||!canReconcileRto)return;if(bulkMarkerExists())restoreBulkTransfer(uid);else if(!showBulkTransfer)bulkTransferPending=false;}
+  function openBulkTransfer(){
+    if(!canReconcileRto||!auth?.currentUser)return;
+    if(pendingWarehouseTransfer||pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked||stockTransferSaving){error='Resolve the pending stock operation before starting a bulk transfer.';return;}
+    bulkTransferUid=auth.currentUser.uid;bulkTransferSource=['store','exhibition','online'].includes(warehouseFilter)?warehouseFilter as BulkWarehouse:'store';showBulkTransfer=true;showStockTransfer=false;
+  }
+
   type TransferPayload={action:'warehouse_transfer';transferId:string;sourceBatchId:string;destination:string;quantity:number;movementDate:string;note:string};
   let pendingWarehouseTransfer=$state<{uid:string;payload:TransferPayload}|null>(null);
   let transferRecoveryBlocked=$state(false);
@@ -159,6 +176,7 @@
   nearExpiryDate.setDate(nearExpiryDate.getDate() + 90);
   const nearExpiryLimit = nearExpiryDate.toISOString().slice(0, 10);
   const selectedProduct = $derived(products.find(p => p.id === form.productId));
+  const transferSourceBatch = $derived(batches.find(b => b.id === stockTransferForm.batchId));
   const totalUnits = $derived(batches.reduce((sum, b) => sum + (batchStatus(b) === 'depleted' || batchStatus(b) === 'expired' ? 0 : Math.max(0, b.remainingQty)), 0));
   function warehouseKey(batch:Batch) {
     const raw=String(batch.warehouseType||batch.warehouseId||'').toLowerCase().replace(/[^a-z]/g,'');
@@ -342,7 +360,7 @@
       authorized = true;
       warehouseMaster=(await getDoc(doc(db!,'businessSettings','warehouseLocations'))).data()??{};
       if (!isReadOnlyStockViewer) restorePendingCount(auth.currentUser.uid);
-      if(canReconcileRto)restoreWarehouseTransfer(auth.currentUser.uid);else{pendingWarehouseTransfer=null;transferRecoveryBlocked=false;showStockTransfer=false;}
+      if(canReconcileRto){restoreWarehouseTransfer(auth.currentUser.uid);restoreBulkTransfer(auth.currentUser.uid);}else{pendingWarehouseTransfer=null;transferRecoveryBlocked=false;showStockTransfer=false;showBulkTransfer=false;bulkTransferPending=false;}
       if(['super_admin','owner','manager'].includes(currentRole))restoreManualIssue(auth.currentUser.uid);else{pendingManualIssue=null;issueRecoveryBlocked=false;}
       if (['super_admin','owner','manager'].includes(currentRole)) {
         const countSnap = await getDocs(query(collection(db!, 'inventoryCounts'), where('status', '==', 'submitted')));
@@ -437,6 +455,7 @@
   const legacyExhibitionUnits = $derived(legacyExhibitionCandidates.reduce((n,b)=>n+b.remainingQty,0));
   async function transferLegacyStockToExhibition() {
     error=''; notice=''; warehouseTransferResult='';
+    if(bulkTransferPending||bulkMarkerExists()){error='Recover the pending bulk transfer before moving legacy stock.';return;}
     if(!db||!auth?.currentUser||!canReconcileRto||warehouseTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
     const candidates=[...legacyExhibitionCandidates];
     if(!candidates.length){notice='No unassigned legacy stock with remaining quantity was found.';return;}
@@ -467,6 +486,7 @@
   function openWarehouseTransfer(batch:Batch) {
     error='';notice='';
     if(stockTransferSaving)return;
+    if(bulkTransferPending||bulkMarkerExists()){restoreBulkTransfer(auth?.currentUser?.uid??'');showBulkTransfer=true;activeInventoryPanel='warehouses';error='Recover the pending bulk transfer before starting another.';return;}
     if(pendingManualIssue){exposeManualIssueRetry();error='Resolve the pending stock issue before a transfer.';return;}
     if(pendingWarehouseTransfer){exposeWarehouseRetry();error='Retry the previous transfer before starting another one.';return;}
     if(transferRecoveryBlocked){error='Warehouse transfer recovery is unavailable. Review the ledger.';return;}
@@ -476,7 +496,7 @@
   async function transferWarehouseStock() {
     error='';notice='';
     if(!db||!functions||!auth?.currentUser||!canReconcileRto||stockTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
-    if(transferRecoveryBlocked||pendingManualIssue){error='Resolve the pending stock operation before another transfer.';return;}
+    if(transferRecoveryBlocked||pendingManualIssue||bulkTransferPending||bulkMarkerExists()){error='Resolve the pending stock operation before another transfer.';return;}
     const uid=auth.currentUser.uid;
     let pending=pendingWarehouseTransfer;
     const recovering=Boolean(pending);
@@ -689,7 +709,7 @@
     if(issuing)return;
     if(pendingManualIssue){exposeManualIssueRetry();return;}
     if(!['super_admin','owner','manager'].includes(currentRole)){error='An active management role is required for manual stock issue.';return;}
-    if(pendingWarehouseTransfer||issueRecoveryBlocked){error='Resolve the pending stock operation before another issue.';return;}
+    if(pendingWarehouseTransfer||bulkTransferPending||bulkMarkerExists()||issueRecoveryBlocked){error='Resolve the pending stock operation before another issue.';return;}
     setInventoryPanel('issue');
     error='';notice='';
     issueForm={productId:products[0]?.id??'',quantity:1,movementDate:today,channel:'store',referenceNo:'',note:''};showIssue=true;
@@ -697,7 +717,7 @@
   async function issueStock() {
     error='';notice='';
     if(!db||!functions||!auth?.currentUser||!authorized||issuing||!['super_admin','owner','manager'].includes(currentRole)){error='An active management role is required for manual stock issue.';return;}
-    if(issueRecoveryBlocked||pendingWarehouseTransfer){error='Resolve the pending stock operation before another issue.';return;}
+    if(issueRecoveryBlocked||pendingWarehouseTransfer||bulkTransferPending||bulkMarkerExists()){error='Resolve the pending stock operation before another issue.';return;}
     const uid=auth.currentUser.uid;
     let pending=pendingManualIssue;
     const recovering=Boolean(pending);
@@ -822,7 +842,8 @@
     }finally{stockCountSaving=false;}
   }
 
-  if (auth) observeComponentAuth(auth, () => { if(pendingCountAction&&pendingCountAction.uid!==auth?.currentUser?.uid)pendingCountAction=null;if(pendingWarehouseTransfer&&pendingWarehouseTransfer.uid!==auth?.currentUser?.uid){pendingWarehouseTransfer=null;showStockTransfer=false;transferRecoveryBlocked=false;}if(pendingManualIssue&&pendingManualIssue.uid!==auth?.currentUser?.uid){pendingManualIssue=null;issueRecoveryBlocked=false;} void loadData(); });
+  onMount(()=>{window.addEventListener('storage',syncBulkMarker);return()=>window.removeEventListener('storage',syncBulkMarker);});
+  if (auth) observeComponentAuth(auth, () => { if(bulkTransferUid!==auth?.currentUser?.uid){bulkTransferUid='';bulkTransferPending=false;showBulkTransfer=false;}if(pendingCountAction&&pendingCountAction.uid!==auth?.currentUser?.uid)pendingCountAction=null;if(pendingWarehouseTransfer&&pendingWarehouseTransfer.uid!==auth?.currentUser?.uid){pendingWarehouseTransfer=null;showStockTransfer=false;transferRecoveryBlocked=false;}if(pendingManualIssue&&pendingManualIssue.uid!==auth?.currentUser?.uid){pendingManualIssue=null;issueRecoveryBlocked=false;} void loadData(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   import './Inventory.css';
 </script>
@@ -894,7 +915,9 @@
 {/if}
 {#if activeInventoryPanel==='warehouses' && authorized}
 <section class="panel warehouse-stock-panel">
-  <div class="panel-title"><div><h2>Warehouse stock</h2><p>Live batch balances by assigned warehouse. This is a read-only view; it does not move or adjust stock.</p></div><button class="secondary-action" onclick={loadData}>Refresh</button></div>
+  <div class="panel-title"><div><h2>Warehouse stock</h2><p>Live batch balances by assigned warehouse.</p></div><button class="secondary-action" onclick={loadData}>Refresh</button></div>
+  {#if canReconcileRto}<div class="product-toolbar"><button class="primary-action" onclick={openBulkTransfer} disabled={showBulkTransfer||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked}>{bulkTransferPending?"Recover bulk transfer":"＋ Bulk transfer"}</button></div>{/if}
+  {#if showBulkTransfer&&canReconcileRto&&bulkTransferUid}{#key bulkTransferUid}<BulkWarehouseTransfer {batches} uid={bulkTransferUid} initialSource={bulkTransferSource} blocked={!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked||stockTransferSaving} onPending={(v)=>bulkTransferPending=v} onComplete={async(message)=>{notice=message;await loadData();if(error)throw new Error(error);}} onClose={()=>showBulkTransfer=false}/>{/key}{/if}
   <div class="warehouse-tabs" role="tablist" aria-label="Warehouse stock">
     <button class:active={warehouseFilter==='store'} onclick={()=>warehouseFilter='store'}>Store <strong>{warehouseTotals.store.units}</strong></button>
     <button class:active={warehouseFilter==='exhibition'} onclick={()=>warehouseFilter='exhibition'}>Exhibition <strong>{warehouseTotals.exhibition.units}</strong></button>
@@ -923,8 +946,8 @@
     <div class="warehouse-transfer-form">
       <div class="intelligence-section-head"><div><h3>Transfer stock between warehouses</h3><p>Stock moves as a linked batch split. Original batch, expiry, supplier and unit cost are preserved.</p></div><button class="text-button" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving||!!pendingWarehouseTransfer}>Close</button></div>
       <div class="inventory-form-grid">
-        <label><span>Product / batch</span><input value={selectedProduct?.name??batches.find(b=>b.id===stockTransferForm.batchId)?.productName??''} disabled /></label>
-        <label><span>Available in source</span><input value={String(batches.find(b=>b.id===stockTransferForm.batchId)?.remainingQty??0)} disabled /></label>
+        <label><span>Product / batch</span><input value={transferSourceBatch ? transferSourceBatch.productName+' · '+(transferSourceBatch.batchNo||transferSourceBatch.id) : 'Source batch '+stockTransferForm.batchId+' (not in current stock list)'} disabled /></label>
+        <label><span>Available in source</span><input value={transferSourceBatch ? String(transferSourceBatch.remainingQty) : 'Not available'} disabled /></label>
         <label><span>Destination warehouse *</span><select bind:value={stockTransferForm.destination} disabled={stockTransferSaving||!!pendingWarehouseTransfer}><option value="store">Store Warehouse</option><option value="exhibition">Exhibition Warehouse</option><option value="online">Online Orders Warehouse</option></select></label>
         <label><span>Quantity to transfer *</span><input type="number" min="1" step="1" bind:value={stockTransferForm.quantity} disabled={stockTransferSaving||!!pendingWarehouseTransfer} /></label>
         <label><span>Transfer date *</span><input type="date" bind:value={stockTransferForm.movementDate} disabled={stockTransferSaving||!!pendingWarehouseTransfer} /></label>
