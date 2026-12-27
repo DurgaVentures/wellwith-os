@@ -8,7 +8,7 @@ const role=()=>new URLSearchParams(location.search).get('role')||'owner';
 const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
 const date=(offset)=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
 const row=(id,v)=>({id,data:()=>v,exists:()=>true});
-const event={eventName:'Synthetic Exhibition',venue:'Fixture venue',city:'Fixture city',state:'Karnataka',pincode:'575001',startDate:date(-1),endDate:date(1),status:'active',updatedAt:{seconds:1,nanoseconds:0}};
+const event={eventName:'Synthetic Exhibition',venue:'Fixture venue',city:'Fixture city',state:'Karnataka',pincode:'575001',startDate:date(new URLSearchParams(location.search).has('longPredictor')?-8:-1),endDate:date(new URLSearchParams(location.search).has('longPredictor')?35:1),status:'active',updatedAt:{seconds:1,nanoseconds:0}};
 const upcoming={...event,eventName:'Future exhibition',startDate:date(5),endDate:date(7),status:'planned'};
 const config={legalName:'Synthetic entity',registrationType:'regular',gstin:'29ABCDE1234F1Z5',address:'Fixture',stateCode:'29',stateName:'Karnataka',storeInvoicePrefix:'INV-',b2bInvoicePrefix:'B2B-',onlineInvoicePrefix:'ONL-',exhibitionInvoicePrefix:'EX-',activeExhibition:{enabled:true,name:'Legacy fixture',venue:'Legacy venue',city:'Fixture city',state:'Karnataka',pincode:new URLSearchParams(location.search).has('invalidLegacy')?'':'575001',startDate:date(-2),endDate:date(1)},invoiceFooter:'Thanks',printerBaudRate:9600,printerPaperWidthMm:58,printerPortLabel:'COM4',paymentMethods:['Cash','UPI'],defaultPaymentMode:'Cash',timeZone:'Asia/Kolkata',financialYearStart:'04-01'};
 export const doc=(...a)=>({kind:a[1],id:a[2],doc:true});
@@ -21,7 +21,7 @@ const scenario=()=>new URLSearchParams(location.search).get('pos');
 const activation=()=>new URLSearchParams(location.search).has('activation');
 const activationEvents=()=>[row('canonical',{...event,...(new URLSearchParams(location.search).has('indiaBoundary')?{startDate:today,endDate:today}:{}),eventName:'Current planned',status:window.__activated?'active':'planned'}),row('unversioned',{...event,eventName:'Current unversioned',status:'planned',updatedAt:undefined}),row('completed',{...event,eventName:'Current completed',status:'closed',stockReconciliation:{status:'completed'}}),row('malformed',{...event,eventName:'Current malformed',venue:'',status:'planned'}),row('future',upcoming)];
 const managedLegacy={...event,eventName:'  LEGACY FIXTURE  ',startDate:date(-2),endDate:date(1),status:'closed'};
-export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',event),row('future',upcoming)]):[]});
+export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',event),row('future',upcoming),...(new URLSearchParams(location.search).has('longPredictor')?[row('duplicate',{...event,startDate:date(-60),endDate:date(-55),status:'closed'})]:[])]):[]});
 export const onSnapshot=(ref,cb)=>{Promise.resolve(ref.doc?getDoc(ref):getDocs(ref)).then(cb);return ()=>{};};
 export const getDocsFromServer=getDocs;
 export const getCountFromServer=async()=>({data:()=>({count:0})});
@@ -38,11 +38,11 @@ export const httpsCallable=(_f,name)=>async data=>{
  if(name==='enableUpcomingExhibition'){window.__futureActivation=data;return {data:{id:data.eventId,replayed:false}};}
  if(name==='saveBusinessInvoiceSettings'){window.__settingsSave=data;return {data:{saved:true}};}
  if(name!=='manageExhibitionPredictor')throw Error('Unexpected callable in fixture');
- const key='fixture-expo-plan-'+data.eventId,date=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),event={id:data.eventId,eventName:data.eventId==='e'?'Synthetic Exhibition':'Future exhibition',startDate:date(data.eventId==='e'?-1:5),endDate:date(data.eventId==='e'?1:7),status:data.eventId==='e'?'active':'planned'};
+ const key='fixture-expo-plan-'+data.eventId,date=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),event={id:data.eventId,eventName:data.eventId==='e'?'Synthetic Exhibition':'Future exhibition',startDate:date(data.eventId==='e'?(new URLSearchParams(location.search).has('longPredictor')?-8:-1):5),endDate:date(data.eventId==='e'?(new URLSearchParams(location.search).has('longPredictor')?35:1):7),status:data.eventId==='e'?'active':'planned'};
  const record=JSON.parse(localStorage.getItem(key)||'null');
  if(data.action==='load'){
   window.__predictorLoads=(window.__predictorLoads||0)+1;
-  const days=[];for(let ms=Date.parse(event.startDate);ms<=Date.parse(event.endDate)&&ms<=Date.parse(data.asOf);ms+=86400000){days.push({date:new Date(ms).toISOString().slice(0,10),billCount:1,grossPaise:1050000,gstPaise:50000,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:1000000,savedCostPaise:window.__predictorPartial&&days.length===1?null:window.__predictorCostOverride??600000,issues:window.__predictorPartial&&days.length===1?['Missing cost']:[]});}
+  const days=[];for(let ms=Date.parse(event.startDate);ms<=Date.parse(event.endDate)&&ms<=Date.parse(data.asOf);ms+=86400000){days.push({date:new Date(ms).toISOString().slice(0,10),billCount:1,grossPaise:1050000,gstPaise:50000,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:1000000,savedCostPaise:(window.__predictorPartial&&days.length===1||window.__predictorPartialFirst&&days.length===0)?null:window.__predictorCostOverride??600000,issues:(window.__predictorPartial&&days.length===1||window.__predictorPartialFirst&&days.length===0)?['Missing cost']:[]});}
   return {data:{event,saved:record?.saved??null,evidence:{complete:true,reason:'',asOf:data.asOf,days,linkedExpensesPaise:100000,excludedRows:0,notesThroughAsOf:0,postEventNotes:0},planPeriodMatches:true}};
  }
  window.__predictorRequests=[...(window.__predictorRequests||[]),data];
@@ -114,37 +114,51 @@ try{
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'performance overflow '+width);
   await p.getByText('Gross billed less linked expenses (not net profit)',{exact:true}).waitFor();
   await p.getByRole('button',{name:'Predictor',exact:true}).click();
-  const predictor=p.locator('.predictor');
-  await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
-  assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).inputValue(),'3');
+  const predictor=p.locator('.predictor'), cumulative=predictor.locator('[aria-label="Event-to-date results"]');
+  const tab=name=>predictor.getByRole('group',{name:'Predictor section'}).getByRole('button',{name:new RegExp('^'+name+'(?: Unsaved changes)?$')});
+  await cumulative.waitFor();assert.equal(await tab('Overview').getAttribute('aria-pressed'),'true');
+  assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).count(),0);
+  assert.equal(await predictor.locator('.day-row').count(),0);
   const date=new Date().toISOString().slice(0,10);
-  await predictor.getByLabel('Review through (India date)').fill(date);
-  await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
+  await predictor.getByLabel('Review through (India date)').fill(date);await cumulative.waitFor();
+  await tab('Plan').click();await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
+  assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).inputValue(),'3');
   for(const [label,value] of [['Agreed stall rent (₹)','9000'],['Rent already paid (₹)','1000'],['Total transport (₹)','3000'],['Hotel per night (₹)','1000'],['Hotel nights','3']])await predictor.getByLabel(label,{exact:true}).fill(value);
-  assert.ok(await predictor.locator('[aria-label="Calculated product margin"]').getByText('40%',{exact:true}).isVisible());
   assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).count(),0);
   assert.ok(await predictor.getByText('₹15,000.00',{exact:true}).first().isVisible());
+  await tab('Daily').click();
   assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('₹10,000.00',{exact:true}).isVisible());
   assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('-₹1,000.00',{exact:true}).isVisible());
   const current=predictor.locator('.recovery-grid').filter({hasText:'Remaining sales on selected day'});
   assert.ok(await current.getByText('₹15,000.00',{exact:true}).first().isVisible());
   assert.ok(await current.getByText('₹5,000.00',{exact:true}).first().isVisible());
-  const next=predictor.locator('.event-recovery').filter({hasText:'next-day sales to recover loss'});
-  assert.ok(await next.getByText('₹17,500.00',{exact:true}).first().isVisible());
-  const cumulative=predictor.locator('[aria-label="Event-to-date results"]');
+  assert.equal(await predictor.locator('.day-row').count(),2);
+  await predictor.locator('.day-row').first().click();assert.equal(await predictor.locator('.row-details').count(),1);
+  await predictor.locator('.day-row').last().click();assert.equal(await predictor.locator('.row-details').count(),1);
+  await predictor.getByRole('button',{name:'Future (1)',exact:true}).click();assert.equal(await predictor.locator('.day-row').count(),1);
+  await tab('Overview').click();
+  assert.ok(await predictor.locator('[aria-label="Calculated product margin"]').getByText('40%',{exact:true}).isVisible());
   assert.ok(await cumulative.getByText('2 of 3 days',{exact:false}).isVisible());
   assert.ok(await cumulative.getByText('₹20,000.00',{exact:true}).isVisible());
-  assert.ok(await cumulative.getByText('-₹2,000.00',{exact:true}).isVisible());
+  assert.ok(await cumulative.locator('.event-profit').getByText('-₹2,000.00',{exact:true}).isVisible());
   assert.ok(await cumulative.getByText('What to do next',{exact:true}).isVisible());
+  assert.ok(await cumulative.locator('.event-recovery').getByText('₹17,500.00',{exact:true}).first().isVisible());
+  assert.equal(await cumulative.locator('details').getAttribute('open'),null);
+  const overviewHeight=await predictor.evaluate(e=>Math.round(e.getBoundingClientRect().height));assert.ok(overviewHeight<950,'overview compact height '+width+': '+overviewHeight);
+  await cumulative.locator('summary').click();assert.ok(await cumulative.getByText(/Matched 2 of 2 known bills/).isVisible());await cumulative.locator('summary').click();
   await p.evaluate(()=>window.__predictorPartial=true);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();
   await cumulative.getByText('Estimated cumulative profit / loss',{exact:true}).waitFor();
-  assert.ok(await cumulative.getByText('-₹2,000.00',{exact:true}).isVisible());
+  assert.ok(await cumulative.locator('.event-profit').getByText('-₹2,000.00',{exact:true}).isVisible());
   assert.ok(await cumulative.getByText(/Recorded-cost P\/L: Unknown/).isVisible());
   assert.ok(await cumulative.getByText('₹17,500.00',{exact:true}).first().isVisible());
+  await tab('Daily').click();assert.equal(await predictor.locator('.recovery-grid').count(),1); // prior day known; today's own cost unavailable
+  await p.evaluate(()=>{window.__predictorPartial=false;window.__predictorPartialFirst=true;});await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.getByText(/Recorded-only recovery unavailable/).waitFor();assert.equal(await predictor.locator('.recovery-grid').count(),0);assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('-₹1,000.00',{exact:true}).isVisible());
+  await p.evaluate(()=>window.__predictorPartialFirst=false);
+  await tab('Plan').click();
   assert.equal(await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).inputValue(),'9000');
   assert.equal(await predictor.getByLabel('Rent already paid (₹)',{exact:true}).inputValue(),'1000');
   await p.evaluate(()=>window.__predictorPartial=false);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();
-  await cumulative.getByText('Cumulative provisional profit / loss',{exact:true}).waitFor();
+  await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
   await predictor.getByRole('button',{name:'Save plan',exact:true}).click();
   await predictor.getByRole('button',{name:'Retry same plan',exact:true}).waitFor();
   await predictor.getByRole('button',{name:'Retry same plan',exact:true}).click();
@@ -156,32 +170,45 @@ try{
   await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();
   await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
   assert.ok((await p.evaluate(()=>window.__predictorLoads))>counts);
-  await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();assert.equal(await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).inputValue(),'9000');
+  assert.equal(await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).inputValue(),'9000');
   await p.reload();
   await p.getByRole('button',{name:'Predictor',exact:true}).click();await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
-  await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).count(),0);assert.ok(await predictor.locator('[aria-label="Calculated product margin"]').getByText('40%',{exact:true}).isVisible());
-  await predictor.getByLabel('Exhibition',{exact:true}).selectOption('future');
+  assert.ok(await predictor.locator('[aria-label="Calculated product margin"]').getByText('40%',{exact:true}).isVisible());
+  await tab('Plan').click();assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).count(),0);
+  await predictor.getByLabel('Exhibition',{exact:true}).selectOption('future');await cumulative.waitFor();await tab('Plan').click();
   await predictor.getByRole('heading',{name:'Event plan'}).waitFor();
   assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).inputValue(),'');assert.ok(await predictor.getByRole('button',{name:'Save plan',exact:true}).isEnabled());assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).inputValue(),'3');
   if(width===320){await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).fill('60000');await predictor.getByRole('button',{name:'Save plan',exact:true}).click();await predictor.getByRole('button',{name:'Retry same plan',exact:true}).waitFor();await predictor.getByRole('button',{name:'Retry same plan',exact:true}).click();await predictor.getByText('Saved plan v1',{exact:true}).waitFor();const futureRequests=await p.evaluate(()=>window.__predictorRequests.filter(r=>r.eventId==='future'));assert.equal(futureRequests[0].plan.marginBasisPoints,0);}
   await predictor.getByLabel('Exhibition',{exact:true}).selectOption('e');await predictor.getByText('Saved plan v1',{exact:true}).waitFor();
   if(width===320){
-   await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();
+   await tab('Plan').click();
    await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).fill('60000');await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('10000');await predictor.getByLabel('Hotel nights',{exact:true}).fill('44');
-   await p.evaluate(()=>window.__predictorCostOverride=750000);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.locator('[aria-label="Calculated product margin"]').getByText('25%',{exact:true}).waitFor();
+   await p.evaluate(()=>window.__predictorCostOverride=750000);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.getByRole('heading',{name:'Event plan'}).waitFor();await tab('Overview').click();
+   await predictor.locator('[aria-label="Calculated product margin"]').getByText('25%',{exact:true}).waitFor();await tab('Plan').click();
    assert.equal(await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).inputValue(),'60000');assert.equal(await predictor.getByLabel('Rent already paid (₹)',{exact:true}).inputValue(),'10000');assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).inputValue(),'44');
    await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).fill('9000');await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('1000');await predictor.getByLabel('Hotel nights',{exact:true}).fill('3');
-   await p.evaluate(()=>window.__predictorCostOverride=1000000);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.getByText(/Measured margin is zero or negative/).waitFor();assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).count(),0);
-   await p.evaluate(()=>window.__predictorCostOverride=600000);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.locator('[aria-label="Calculated product margin"]').getByText('40%',{exact:true}).waitFor();
+   await p.evaluate(()=>window.__predictorCostOverride=1000000);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.getByRole('heading',{name:'Event plan'}).waitFor();await tab('Overview').click();await predictor.getByText(/Measured margin is zero or negative/).waitFor();await tab('Plan').click();assert.equal(await predictor.getByLabel('Optional margin estimate (%)',{exact:true}).count(),0);
+   await p.evaluate(()=>window.__predictorCostOverride=600000);await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.getByRole('heading',{name:'Event plan'}).waitFor();await tab('Overview').click();await predictor.locator('[aria-label="Calculated product margin"]').getByText('40%',{exact:true}).waitFor();
   }
-  if(width===320){if(await predictor.getByRole('button',{name:'Edit plan',exact:true}).isVisible())await predictor.getByRole('button',{name:'Edit plan',exact:true}).click();await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('2000');await p.evaluate(()=>window.__predictorTamper=true);await predictor.getByRole('button',{name:'Save plan',exact:true}).click();await predictor.getByText('Plan save confirmed · version 2.',{exact:true}).waitFor();assert.ok(await predictor.getByText(/Server save is confirmed but local recovery marker differs/).isVisible());assert.ok(await predictor.getByRole('button',{name:'Retry same plan'}).isDisabled());assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith.exhibition.predictor.pending.v1.fixture.e')),'changed marker');}
-  console.log(width+'px Predictor: automatic weighted margin, optional fallback, exact recovery and durable retry, refresh, no overflow');
+  if(width===320){await tab('Plan').click();await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('2000');await p.evaluate(()=>window.__predictorTamper=true);await predictor.getByRole('button',{name:'Save plan',exact:true}).click();await predictor.getByText('Plan save confirmed · version 2.',{exact:true}).waitFor();assert.ok(await predictor.getByText(/Server save is confirmed but local recovery marker differs/).isVisible());assert.ok(await predictor.getByRole('button',{name:'Retry same plan'}).isDisabled());assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith.exhibition.predictor.pending.v1.fixture.e')),'changed marker');}
+  console.log(width+'px Predictor: compact Overview '+overviewHeight+'px, tabs preserve plan, automatic margin, exact retry, no overflow');
   await p.getByRole('button',{name:'Price guide',exact:true}).click();
   await p.getByText('Synthetic bottle',{exact:true}).first().waitFor({state:'attached'});
   assert.ok(await p.getByText('₹199.95',{exact:true}).filter({visible:true}).count(),'configured actual MRP displayed');assert.ok(await p.getByText('₹150.00',{exact:true}).filter({visible:true}).count(),'retail remains separate');
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'price guide overflow '+width);
   console.log(width+'px: role-aware workspace, single add path, visitor/event draft retained, closing stock modal and performance/price guide');
   await p.close();
+  const long=await browser.newPage({viewport:{width,height:844}});long.setDefaultTimeout(60000);await long.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await long.goto('http://127.0.0.1:5183/?longPredictor');await long.getByRole('button',{name:'Predictor',exact:true}).click();
+  const lp=long.locator('.predictor'),lc=lp.locator('[aria-label="Event-to-date results"]');await lc.waitFor();await lp.getByLabel('Review through (India date)').fill(date);await lc.getByText('9 of 44 days',{exact:true}).waitFor();
+  const choices=await lp.getByLabel('Exhibition',{exact:true}).locator('option').allTextContents();const duplicateLabels=choices.filter(x=>x.startsWith('Synthetic Exhibition · '));assert.equal(duplicateLabels.length,2);assert.equal(new Set(duplicateLabels).size,2);assert.equal(await lp.getByLabel('Exhibition',{exact:true}).inputValue(),'e');
+  const longHeight=await lp.evaluate(e=>Math.round(e.getBoundingClientRect().height));assert.ok(longHeight<950,'44-day compact Overview '+width+': '+longHeight);assert.equal(await lp.locator('.day-row').count(),0);
+  await lp.getByRole('group',{name:'Predictor section'}).getByRole('button',{name:'Daily',exact:true}).click();assert.equal(await lp.locator('.day-row').count(),7);
+  await lp.getByRole('button',{name:'Next ›',exact:true}).click();assert.equal(await lp.locator('.day-row').count(),2);
+  await lp.getByRole('button',{name:'Future (35)',exact:true}).click();assert.equal(await lp.locator('.day-row').count(),7);assert.ok(await lp.getByText('1–7 of 35',{exact:true}).isVisible());
+  assert.ok(await long.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'44-day overflow '+width);
+  const dailyHeight=await lp.evaluate(e=>Math.round(e.getBoundingClientRect().height));console.log(width+'px 44-day Overview '+longHeight+'px, 7-row bounded daily '+dailyHeight+'px; futures hidden/default and paginated');
+  await long.close();
  }
  for(const width of [320,390,768,1280]){
   for(const role of ['owner','manager','super_admin']){
