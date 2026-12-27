@@ -41,7 +41,7 @@
     });
   }
   let dateTimer: ReturnType<typeof setInterval>|undefined;
-  onDestroy(()=>{loadEpoch++;summaryEpoch++;if(dateTimer)clearInterval(dateTimer);});
+  onDestroy(()=>{loadEpoch++;summaryEpoch++;transferEpoch++;if(dateTimer)clearInterval(dateTimer);});
   let loading = $state(true);
   let authorized = $state(false);
   let error = $state('');
@@ -143,217 +143,56 @@
   let billWhatsappMobile = $state('');
   const defaultInvoiceSettings = { legalName: 'DURGA VENTURES', gstin: '29ABAFD3264A1ZV', address: 'SHOP NO 6, KADRI MALLIKATTA MARKET COMPLEX, BESIDE LIONS CLUB, KADRI, MANGALURU 575002', phone: '', stateCode: '29', stateName: 'Karnataka', invoiceFooter: 'Thank you for your business!' };
   let invoiceSettings = $state({...defaultInvoiceSettings});
+  // Read-only replacement review. The old client transaction renumbered
+  // already recorded invoices and is deliberately removed.
   let selectedTransferIds = $state<string[]>([]);
   let showTransferModal = $state(false);
   let transferringInvoices = $state(false);
   let transferError = $state('');
-  let transferNotice = $state('');
-  let transferReason = $state('Corrected sales channel: exhibition sale was mistakenly billed as store sale.');
-  let transferExhibition = $state<{ id: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string } | null>(null);
-  let transferFinancialYear = $state('');
-  let transferPrefix = $state('EX-');
-  let transferStartNumber = $state(0);
-  let transferProgress = $state('');
+  let transferEpoch=0;
+  type ReplacementTarget={batchId:string;batchNo:string;before:number|null;after:number|null;unitCost:number|null;costDifference:number|null;origin:string;mirrorMatches:boolean;hasBalance:boolean;eligibleTransfer:boolean;combinedAvailable:boolean;combinedAfter:number|null;transferIds:string[]};
+  type ReplacementRow={invoiceNo:string;productName:string;batchNo:string;expiryDate:string;quantity:number;source:{batchId:string;before:number;after:number;unitCost:number};targets:ReplacementTarget[]};
+  type ReplacementReview={readOnly:boolean;event:{id:string;name:string};numbering:{nextCandidate:string;numberReserved:boolean};periodOpen:boolean;invoiceReviews:{invoiceNo:string;total:number;paymentMode:string;gstPreserved:boolean;recordedWhatsAppEvidence:boolean;blockers:string[]}[];rows:ReplacementRow[];allRowsHaveUniqueTransferredCandidate:boolean;allRecordsReadyForSeparateApproval:boolean;reviewDigest:string};
+  let replacementReview=$state<ReplacementReview|null>(null);
+  let transferSelectedNumbers=$state<string[]>([]);
+  const canReviewExhibitionCorrection=$derived(authorized&&['owner','super_admin','manager'].includes(invoiceRegisterRole));
   const selectedStoreSales = $derived(sales.filter(sale => selectedTransferIds.includes(sale.id) && sale.channel === 'store' && sale.status === 'completed'));
-  function invoiceFinancialYear(dateValue: string) {
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(dateValue) ? new Date(dateValue + 'T12:00:00+05:30') : new Date();
-    const year = date.getFullYear(), month = date.getMonth() + 1;
-    return month >= 4 ? year + '-' + String(year + 1).slice(-2) : (year - 1) + '-' + String(year).slice(-2);
-  }
   function toggleTransferSelection(id: string, checked: boolean) {
-    if (!registerComplete) return;
-    selectedTransferIds = checked ? [...new Set([...selectedTransferIds, id])] : selectedTransferIds.filter(value => value !== id);
+    if (!registerComplete||!canReviewExhibitionCorrection||transferringInvoices) return;
+    if(checked&&selectedTransferIds.length>=10&&!selectedTransferIds.includes(id)){transferError='Review up to 10 invoices at a time.';return;}
+    transferError='';selectedTransferIds = checked ? [...new Set([...selectedTransferIds, id])] : selectedTransferIds.filter(value => value !== id);
   }
   function toggleVisibleStoreSales(checked: boolean) {
-    if (!registerComplete) return;
+    if (!registerComplete||!canReviewExhibitionCorrection||transferringInvoices) return;
     const ids = eligibleStoreSales.map(sale => sale.id);
-    selectedTransferIds = checked ? [...new Set([...selectedTransferIds, ...ids])] : selectedTransferIds.filter(id => !ids.includes(id));
+    const next=checked ? [...new Set([...selectedTransferIds, ...ids])] : selectedTransferIds.filter(id => !ids.includes(id));
+    if(next.length>10){transferError='Select up to 10 specific Store invoices to review.';return;}
+    transferError='';selectedTransferIds=next;
   }
+  function closeTransferReview(){transferEpoch++;showTransferModal=false;transferringInvoices=false;replacementReview=null;transferError='';}
   async function openBulkTransfer() {
-    transferError = ''; transferNotice = ''; transferProgress = '';
-    if (!db) { transferError = 'Firebase is not connected. Refresh the Sales Register and try again.'; return; }
-    if (!auth?.currentUser) { transferError = 'Your sign-in session is not active. Sign in again and retry.'; return; }
-    if (!canEditInvoices) { transferError = 'Your role does not have permission to transfer invoices.'; return; }
-    if (!registerComplete) { transferError='Wait for the register to finish loading before transferring invoices.';return; }
-    if (!selectedStoreSales.length) { transferError = 'Select at least one completed Store invoice before starting the transfer.'; return; }
-    try {
-      const todayIndia = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-      const [eventsSnap, settingsSnap] = await Promise.all([
-        getDocs(collection(db, 'exhibitionEvents')),
-        getDoc(doc(db, 'businessSettings', 'invoice'))
-      ]);
-      const active = eventsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
-        .filter((event: Record<string, any>) => event.status === 'active' && String(event.startDate ?? '') <= todayIndia && String(event.endDate ?? '') >= todayIndia);
-      if (active.length > 1) throw new Error('More than one exhibition is active today. Close the incorrect event before transferring invoices.');
-      let event: Record<string, any>;
-      if (active.length === 1) {
-        event = active[0] as Record<string, any>;
-      } else {
-        // Match POS behaviour: when no exhibitionEvents record is active, use the
-        // legacy Settings > Exhibition configuration stored in businessSettings/invoice.
-        const cfg = settingsSnap.exists() ? settingsSnap.data() : {};
-        const legacy = cfg.activeExhibition && typeof cfg.activeExhibition === 'object'
-          ? cfg.activeExhibition as Record<string, any> : null;
-        const startDate = String(legacy?.startDate ?? '');
-        const endDate = String(legacy?.endDate ?? '');
-        if (legacy?.enabled !== true || !startDate || !endDate || todayIndia < startDate || todayIndia > endDate) {
-          throw new Error('No active exhibition is configured for today. Check Settings > Exhibition and ensure it is enabled and today is within its dates.');
-        }
-        event = {
-          id: 'settings_active_exhibition',
-          eventName: legacy.name,
-          venue: legacy.venue,
-          city: legacy.city,
-          state: legacy.state,
-          pincode: legacy.pincode,
-          startDate,
-          endDate
-        };
-      }
-      if (!String(event.eventName ?? '').trim() || !String(event.state ?? '').trim()) throw new Error('The active exhibition is missing its name or state. Complete the exhibition details first.');
-      const years = [...new Set(selectedStoreSales.map(sale => invoiceFinancialYear(sale.saleDate)))];
-      if (years.length !== 1) throw new Error('Selected invoices belong to different financial years. Transfer them in separate batches.');
-      transferFinancialYear = years[0];
-      transferExhibition = {
-        id: event.id, name: String(event.eventName), venue: String(event.venue ?? ''),
-        city: String(event.city ?? ''), state: String(event.state), pincode: String(event.pincode ?? ''),
-        startDate: String(event.startDate ?? ''), endDate: String(event.endDate ?? '')
-      };
-      const cfg = settingsSnap.exists() ? settingsSnap.data() : {};
-      transferPrefix = String(cfg.exhibitionInvoicePrefix ?? 'EX-');
-      const sequenceId = 'exhibition_' + transferFinancialYear.replace('-', '_');
-      const sequenceSnap = await getDoc(doc(db, 'invoiceSequences', sequenceId));
-      const lastNumber = sequenceSnap.exists() ? Number(sequenceSnap.data().lastNumber ?? 0) : 0;
-      if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error('The Exhibition invoice sequence is invalid. Ask Super Admin to review it.');
-      transferStartNumber = lastNumber;
-      const ordered = [...selectedStoreSales].sort((a,b) => (a.saleDate || '').localeCompare(b.saleDate || '') || a.id.localeCompare(b.id));
-      transferProgress = ordered.map((sale,index) => sale.invoiceNo + ' → ' + transferPrefix + transferFinancialYear + '/' + String(lastNumber + index + 1).padStart(6,'0')).join('\n');
-      showTransferModal = true;
-    } catch (e) {
-      transferError = e instanceof Error ? e.message : 'Unable to prepare the invoice transfer.';
-    }
+    transferError='';replacementReview=null;
+    if(!db||!functions||!auth?.currentUser||!canReviewExhibitionCorrection||!registerComplete||transferringInvoices){transferError='Connect with an active management account and refresh the register before reviewing.';return;}
+    if(!selectedStoreSales.length||selectedStoreSales.length>10){transferError='Select 1–10 completed Store invoices.';return;}
+    const uid=auth.currentUser.uid,epoch=++transferEpoch;
+    const current=()=>transferEpoch===epoch&&auth?.currentUser?.uid===uid&&canReviewExhibitionCorrection;
+    const invoices=selectedStoreSales.map(sale=>({saleId:sale.id,invoiceNo:sale.invoiceNo})).sort((a,b)=>a.invoiceNo.localeCompare(b.invoiceNo));
+    transferSelectedNumbers=invoices.map(s=>s.invoiceNo);showTransferModal=true;transferringInvoices=true;
+    try{
+      const day=indiaDay(new Date());
+      const events=await getDocsFromServer(query(collection(db,'exhibitionEvents'),where('status','==','active'),limit(51)));
+      if(!current())return;
+      const active=events.docs.filter(event=>event.data().isPosConfig!==true&&String(event.data().startDate??'')<=day&&String(event.data().endDate??'')>=day);
+      if(events.size>50||active.length!==1)throw Error('Exactly one current canonical exhibition must be active. Review Exhibition settings.');
+      const {data:r}=await httpsCallable<{eventId:string;invoices:{saleId:string;invoiceNo:string}[]},ReplacementReview>(functions,'reviewExhibitionStockCorrection')({eventId:active[0].id,invoices});
+      if(!current())return;
+      if(r?.readOnly!==true||r.numbering?.numberReserved!==false||r.event?.id!==active[0].id||!Array.isArray(r.invoiceReviews)||r.invoiceReviews.length!==invoices.length||!Array.isArray(r.rows)||!Array.isArray(r.invoiceReviews)||!invoices.every(s=>r.invoiceReviews.some(i=>i.invoiceNo===s.invoiceNo))||typeof r.reviewDigest!=='string')throw Error('Read-only review could not be verified. Refresh and try again.');
+      replacementReview=r;
+    }catch(e){if(current())transferError=e instanceof Error?e.message:'Review unavailable.';}
+    finally{if(current())transferringInvoices=false;}
   }
-  async function transferSelectedInvoices() {
-    if (!db || !auth?.currentUser || !canEditInvoices || transferringInvoices || !transferExhibition || selectedStoreSales.length === 0) return;
-    if (transferReason.trim().length < 8) { transferError = 'Enter a correction reason of at least 8 characters.'; return; }
-    const firestore = db, uid = auth.currentUser.uid;
-    const exhibition = transferExhibition;
-    if (!exhibition) { transferError = 'Select an active exhibition before transferring invoices.'; return; }
-    const ordered = [...selectedStoreSales].sort((a,b) => (a.saleDate || '').localeCompare(b.saleDate || '') || a.id.localeCompare(b.id));
-    const sequenceId = 'exhibition_' + transferFinancialYear.replace('-', '_');
-    const sequenceRef = doc(firestore, 'invoiceSequences', sequenceId);
-    const successful: string[] = [];
-    transferringInvoices = true; transferError = ''; transferNotice = '';
-    try {
-      await runTransaction(firestore, async tx => {
-        const snap = await tx.get(sequenceRef);
-        if (!snap.exists()) tx.set(sequenceRef, {
-          series: 'exhibition', financialYear: transferFinancialYear, lastNumber: 0,
-          lastInvoiceNo: '', lastSaleId: '', createdAt: serverTimestamp(),
-          createdBy: uid, updatedAt: serverTimestamp(), updatedBy: uid
-        });
-        else if (snap.data().series !== 'exhibition' || snap.data().financialYear !== transferFinancialYear) throw new Error('The Exhibition invoice sequence metadata is inconsistent.');
-      });
-      await Promise.all(ordered.map(async sale => {
-        const [returns, creditNotes] = await Promise.all([
-          getDocs(query(collection(firestore, 'salesReturns'), where('saleId', '==', sale.id))),
-          getDocs(query(collection(firestore, 'customerCreditNotes'), where('saleId', '==', sale.id)))
-        ]);
-        if (returns.size > 0 || creditNotes.size > 0) {
-          throw new Error(sale.invoiceNo + ': return or credit-note history exists. This invoice requires manual review.');
-        }
-      }));
-      for (let index = 0; index < ordered.length; index += 1) {
-        const sale = ordered[index];
-        transferProgress = 'Transferring ' + (index + 1) + ' of ' + ordered.length + ': ' + sale.invoiceNo;
-        const saleRef = doc(firestore, 'sales', sale.id);
-        const auditRef = doc(collection(firestore, 'salesEditHistory'));
-        await runTransaction(firestore, async tx => {
-          const [saleSnap, sequenceSnap, auditSnap] = await Promise.all([tx.get(saleRef), tx.get(sequenceRef), tx.get(auditRef)]);
-          if (!saleSnap.exists()) throw new Error(sale.invoiceNo + ': invoice no longer exists.');
-          if (!sequenceSnap.exists()) throw new Error('The Exhibition sequence disappeared. Refresh and retry.');
-          if (auditSnap.exists()) throw new Error(sale.invoiceNo + ': a channel-transfer audit already exists. Manual review is required.');
-          const current = saleSnap.data(), sequence = sequenceSnap.data();
-          if (current.channel !== 'store' || current.status !== 'completed' || String(current.invoiceNo ?? '') !== sale.invoiceNo) throw new Error(sale.invoiceNo + ': it is no longer an unchanged completed Store invoice.');
-          const customerId = String(current.customerId ?? '').trim();
-          const customerMobile = normalizeIndianMobile(current.customerMobile ?? '');
-          const customerIdRef = customerId ? doc(firestore, 'customers', customerId) : null;
-          const customerMobileRef = customerMobile.length === 10 ? doc(firestore, 'customers', 'mobile_' + customerMobile) : null;
-          const [customerIdSnap, customerMobileSnap] = await Promise.all([
-            customerIdRef ? tx.get(customerIdRef) : Promise.resolve(null),
-            customerMobileRef && customerMobileRef.id !== customerIdRef?.id ? tx.get(customerMobileRef) : Promise.resolve(null)
-          ]);
-          const idCustomerMobile = customerIdSnap?.exists()
-            ? normalizeIndianMobile(customerIdSnap.data().mobileNormalized ?? customerIdSnap.data().mobile ?? '')
-            : '';
-          const idCustomerMatchesSale = Boolean(customerIdSnap?.exists())
-            && (!customerMobile || !idCustomerMobile || idCustomerMobile === customerMobile);
-          const customerRef = idCustomerMatchesSale ? customerIdRef : customerMobileRef;
-          const customerSnap = idCustomerMatchesSale ? customerIdSnap : customerMobileSnap;
-          if (current.lastCreditNoteId || current.lastSalesReturnId || Number(current.creditNoteAmount ?? 0) > 0) throw new Error(sale.invoiceNo + ': payment receipt, return or credit-note adjustments require manual review.');
-          if (sequence.series !== 'exhibition' || sequence.financialYear !== transferFinancialYear || !Number.isSafeInteger(Number(sequence.lastNumber)) || Number(sequence.lastNumber) < 0) throw new Error('The Exhibition sequence is invalid. Refresh and retry.');
-          const nextNumber = Number(sequence.lastNumber) + 1;
-          if (nextNumber !== transferStartNumber + index + 1) throw new Error('The Exhibition sequence changed after preview. Reopen the transfer preview and confirm the updated numbers.');
-          const nextInvoiceNo = transferPrefix + transferFinancialYear + '/' + String(nextNumber).padStart(6,'0');
-          const after = {
-            channel: 'exhibition', transactionChannel: 'exhibition',
-            invoiceNo: nextInvoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextNumber,
-            exhibitionId: exhibition.id, exhibitionName: exhibition.name,
-            exhibitionVenue: exhibition.venue, exhibitionCity: exhibition.city,
-            exhibitionState: exhibition.state, exhibitionPincode: exhibition.pincode,
-            exhibitionStartDate: exhibition.startDate, exhibitionEndDate: exhibition.endDate,
-            lastEditHistoryId: auditRef.id
-          };
-          tx.set(auditRef, {
-            saleId: sale.id, invoiceNo: String(current.invoiceNo),
-            transferType: 'store_to_exhibition', reason: transferReason.trim(),
-            before: {
-              invoiceNo: String(current.invoiceNo), customerId: current.customerId ?? null,
-              lastEditHistoryId: current.lastEditHistoryId ?? '',
-              updatedAt: current.updatedAt ?? current.createdAt ?? null
-            },
-            after: {
-              ...after, total: current.total ?? current.subtotal ?? 0,
-              items: current.items ?? [], customerId: current.customerId ?? null,
-              lastEditHistoryId: auditRef.id
-            },
-            stockMovementIds: [], createdAt: serverTimestamp(), createdBy: uid
-          });
-          tx.update(saleRef, { ...after, lastEditHistoryId: auditRef.id, updatedAt: serverTimestamp(), updatedBy: uid });
-          if (customerRef && customerSnap?.exists()) {
-            const customer = customerSnap.data();
-            const saleTime = current.createdAt && typeof current.createdAt.toMillis === 'function' ? current.createdAt.toMillis() : 0;
-            const lastTime = customer.lastPurchaseAt && typeof customer.lastPurchaseAt.toMillis === 'function' ? customer.lastPurchaseAt.toMillis() : 0;
-            const isLatestPurchase = !lastTime || (saleTime && saleTime >= lastTime);
-            tx.update(customerRef, {
-              // CRM segment is an explicit operational assignment made by this
-              // transfer. Original acquisitionChannel remains unchanged.
-              crmSegmentChannel: 'exhibition',
-              ...(isLatestPurchase ? {
-                lastPurchaseChannel: 'exhibition',
-                lastInvoiceNo: nextInvoiceNo,
-                ...(current.createdAt ? { lastPurchaseAt: current.createdAt } : {})
-              } : {}),
-              updatedAt: serverTimestamp(),
-              updatedBy: uid
-            });
-          }
-          tx.update(sequenceRef, { lastNumber: nextNumber, lastInvoiceNo: nextInvoiceNo, lastSaleId: sale.id, updatedAt: serverTimestamp(), updatedBy: uid });
-        });
-        successful.push(sale.invoiceNo);
-      }
-      transferNotice = successful.length + ' invoice(s) transferred to Exhibition successfully. Original Store invoice numbers are preserved in the transfer audit; the Store sequence was not changed.';
-      selectedTransferIds = selectedTransferIds.filter(id => !ordered.some(sale => sale.id === id));
-      showTransferModal = false;
-      await loadSales();
-    } catch (e) {
-      transferError = (e instanceof Error ? e.message : 'Invoice transfer failed.') + (successful.length ? ' ' + successful.length + ' invoice(s) were transferred before this error; refresh the register and retry only the remaining Store invoices.' : '');
-      await loadSales();
-    } finally {
-      transferringInvoices = false;
-      transferProgress = '';
-    }
-  }  const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value || 0);
+  const targetStatus=(t:ReplacementTarget,unique:boolean)=>!t.mirrorMatches?'Stock and POS mirror need review · not eligible':!t.hasBalance?'Insufficient stock · not eligible':t.eligibleTransfer&&!t.combinedAvailable?'Combined selected quantity exceeds available stock · not eligible':t.origin==='linked-source-transfer'&&t.eligibleTransfer&&t.combinedAvailable?(unique?'Verified prior transfer · candidate':'Multiple verified transfer candidates · review required'):t.origin==='independent-lot'?'Independent opening lot · not eligible':t.origin==='independent-transfer-root'?'Transfer not linked to original lot · not eligible':'Transfer ancestry invalid or later than sale · not eligible';
+  const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value || 0);
   const timestampDate = (value: unknown): Date | null => {
     if (value && typeof value === 'object' && 'toDate' in value && typeof (value as {toDate?: unknown}).toDate === 'function') {
       return (value as {toDate: () => Date}).toDate();
@@ -459,7 +298,7 @@
     const uid=auth?.currentUser?.uid??'';
     loading=true;error='';authorized=false;
     canEditInvoices=false;canDeleteInvoices=false;canManageCustomerProfiles=false;invoiceRegisterRole='';
-    sales=[];selectedTransferIds=[];selectedSale=null;showDetails=false;showDateCorrection=false;dateReview=null;pendingDateRequest=null;renderLimit=pageSize;
+    sales=[];selectedTransferIds=[];closeTransferReview();selectedSale=null;showDetails=false;showDateCorrection=false;dateReview=null;pendingDateRequest=null;renderLimit=pageSize;
     registerComplete=false;registerMoreLoading=false;registerPartialError='';
     summaryEpoch++;summaryLoading=false;summaryError='';summaryByChannel=null;
     invoiceConfigReady=false;invoiceSettings={...defaultInvoiceSettings};
@@ -906,7 +745,7 @@
 {#if error}<div class="sr-message error">{error}</div>{/if}
 {#if deleteNotice}<div class="sr-message success">{deleteNotice}</div>{/if}
 {#if dateCorrectionNotice}<div class="sr-message success" role="status">{dateCorrectionNotice}</div>{/if}
-{#if transferNotice}<div class="sr-message success">{transferNotice}</div>{/if}
+
 {#if transferError && !showTransferModal}<div class="sr-message error" role="alert">{transferError}</div>{/if}
 
 {#if authorized}
@@ -941,11 +780,11 @@
     <section class="sr-tender-card sr-summary-placeholder" aria-label="Today's payment split">{summaryLoading?'Loading today’s payment split…':'Payment split unavailable.'}</section>
   {/if}
   <section class="sr-panel" class:sr-transfer-visible={showMobileFilters || selectedStoreSales.length > 0}>
-    {#if canEditInvoices && eligibleStoreSales.length > 0}
-      <details class="sr-transfer-options" class:sr-transfer-revealed={showMobileFilters || selectedStoreSales.length > 0}><summary>Transfer to Exhibition <span>{selectedStoreSales.length} selected</span></summary><div class="bulk-transfer-toolbar">
-        <label><input type="checkbox" disabled={!registerComplete} checked={eligibleStoreSales.length > 0 && eligibleStoreSales.every(sale => selectedTransferIds.includes(sale.id))} onchange={(event) => toggleVisibleStoreSales(event.currentTarget.checked)} /> Select visible completed Store invoices ({eligibleStoreSales.length})</label>
+    {#if canReviewExhibitionCorrection && eligibleStoreSales.length > 0}
+      <details class="sr-transfer-options" class:sr-transfer-revealed={showMobileFilters || selectedStoreSales.length > 0}><summary>Review incorrect Store billing <span>{selectedStoreSales.length} selected</span></summary><div class="bulk-transfer-toolbar">
+        <label><input type="checkbox" disabled={!registerComplete} checked={eligibleStoreSales.length > 0 && eligibleStoreSales.every(sale => selectedTransferIds.includes(sale.id))} onchange={(event) => toggleVisibleStoreSales(event.currentTarget.checked)} /> Select visible Store invoices ({eligibleStoreSales.length})</label>
         <span>{selectedStoreSales.length} selected</span>
-        <button class="invoice-edit-button" onclick={openBulkTransfer} disabled={!registerComplete||!selectedStoreSales.length || transferringInvoices}>Transfer selected to Exhibition</button>
+        <button class="invoice-edit-button" onclick={openBulkTransfer} disabled={!registerComplete||!selectedStoreSales.length || transferringInvoices}>Review Exhibition replacement</button>
       </div></details>
     {/if}
 
@@ -984,7 +823,7 @@
           <tbody>
             {#each visibleSales as sale (sale.id)}
               <tr>
-                <td data-label="Select">{#if canEditInvoices && sale.channel === 'store' && sale.status === 'completed'}<input aria-label="Select invoice for Exhibition transfer" type="checkbox" disabled={!registerComplete} checked={selectedTransferIds.includes(sale.id)} onchange={(event) => toggleTransferSelection(sale.id, event.currentTarget.checked)} />{/if}</td>
+                <td data-label="Select">{#if canReviewExhibitionCorrection && sale.channel === 'store' && sale.status === 'completed'}<input aria-label="Select invoice for Exhibition review" type="checkbox" disabled={!registerComplete} checked={selectedTransferIds.includes(sale.id)} onchange={(event) => toggleTransferSelection(sale.id, event.currentTarget.checked)} />{/if}</td>
                 <td data-label="Invoice"><strong>{sale.invoiceNo}</strong></td>
                 <td data-label="Date">{displayDate(sale)}</td>
                 <td data-label="Customer"><strong>{sale.customerName || 'Walk-in customer'}</strong>{#if sale.customerMobile}<small>{sale.customerMobile}</small>{/if}</td>
@@ -1001,7 +840,7 @@
       </div>
       <div class="sr-mobile-sales-list" aria-label="Sales invoices">
         {#each visibleSales as sale (sale.id)}
-          <div class="sr-mobile-sale-wrap">{#if canEditInvoices && sale.channel === 'store' && sale.status === 'completed'}<input aria-label="Select invoice for Exhibition transfer" type="checkbox" disabled={!registerComplete} checked={selectedTransferIds.includes(sale.id)} onchange={(event) => toggleTransferSelection(sale.id, event.currentTarget.checked)} />{/if}<button class="sr-mobile-sale-row" onclick={() => openDetails(sale)}>
+          <div class="sr-mobile-sale-wrap">{#if canReviewExhibitionCorrection && sale.channel === 'store' && sale.status === 'completed'}<input aria-label="Select invoice for Exhibition review" type="checkbox" disabled={!registerComplete} checked={selectedTransferIds.includes(sale.id)} onchange={(event) => toggleTransferSelection(sale.id, event.currentTarget.checked)} />{/if}<button class="sr-mobile-sale-row" onclick={() => openDetails(sale)}>
             <span class="sr-mobile-sale-main">
               <strong>{sale.invoiceNo}</strong>
               <small>{sale.customerName || 'Walk-in customer'}</small>
@@ -1018,16 +857,32 @@
   </section>
 {/if}
 
-{#if showTransferModal && transferExhibition}
-  <div class="sr-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget && !transferringInvoices) showTransferModal = false; }}>
-    <dialog class="sr-drawer sr-transfer-dialog" open aria-label="Transfer Store invoices to Exhibition">
-      <div class="drawer-head"><div><p class="eyebrow">BULK CHANNEL CORRECTION</p><h2>Transfer to Exhibition</h2><p class="muted">{selectedStoreSales.length} selected Store invoice(s)</p></div><button class="close-button" onclick={() => { if (!transferringInvoices) showTransferModal = false; }}>Close</button></div>
-      <div class="sr-transfer-summary"><div><span>Exhibition</span><strong>{transferExhibition.name}</strong></div><div><span>Venue</span><strong>{[transferExhibition.venue, transferExhibition.city, transferExhibition.state].filter(Boolean).join(', ')}</strong></div><div><span>Financial year</span><strong>{transferFinancialYear}</strong></div></div>
-      <h3>Invoice number preview</h3><pre class="sr-transfer-preview">{transferProgress}</pre>
-      <p class="sr-transfer-warning">Each invoice is transferred in its own atomic Firestore transaction. Payment evidence, GST values and stock movements remain unchanged. Original Store invoice numbers are retained in an append-only audit. The Store sequence is never decremented. Invoices with return or credit-note adjustments require manual review.</p>
-      <label class="delete-reason-label">Correction reason<textarea bind:value={transferReason} rows="3" disabled={transferringInvoices}></textarea></label>
-      {#if transferError}<div class="sr-message error">{transferError}</div>{/if}
-      <div class="invoice-edit-actions"><button class="subtle-button" onclick={() => { if (!transferringInvoices) showTransferModal = false; }} disabled={transferringInvoices}>Cancel</button><button class="invoice-edit-save" onclick={transferSelectedInvoices} disabled={transferringInvoices || !selectedStoreSales.length}>{transferringInvoices ? 'Transferring…' : 'Confirm transfer (' + selectedStoreSales.length + ')'}</button></div>
+{#if showTransferModal}
+  <div class="sr-overlay sr-replacement-overlay" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)closeTransferReview();}}>
+    <dialog class="sr-drawer sr-transfer-dialog" open aria-label="Review Exhibition invoice replacement">
+      <div class="drawer-head"><div><p class="eyebrow">READ-ONLY CORRECTION REVIEW</p><h2>Review Exhibition replacement</h2><p class="muted">{transferSelectedNumbers.length} selected invoice(s)</p></div><button class="close-button" onclick={closeTransferReview}>Close</button></div>
+      <div class="sr-transfer-warning"><b>No changes are made.</b> The original INV numbers remain permanently in history. A separately approved correction may cancel those originals and issue linked EX replacements, without a new payment or double-counted stock.</div>
+      {#if transferringInvoices}<p role="status">Checking exact invoice, stock and finance evidence…</p>{/if}
+      {#if transferError}<div class="sr-message error" role="alert">{transferError}</div>{/if}
+      {#if replacementReview}
+        <div class="sr-transfer-summary"><div><span>Exhibition</span><strong>{replacementReview.event.name}</strong></div><div><span>Accounting & GST</span><strong>{replacementReview.periodOpen?'Owner-verified open':'Owner review needed'}</strong></div><div><span>Possible next EX number</span><strong>{replacementReview.numbering.nextCandidate}</strong><small>Not reserved · may change</small></div><div><span>Physical batch confirmation</span><strong>Required before approval</strong></div></div>
+        {#each replacementReview.invoiceReviews as invoice (invoice.invoiceNo)}
+          <section class="sr-review-card"><h3>{invoice.invoiceNo}</h3><p class="muted">{money(invoice.total)} · {invoice.paymentMode} · original number retained</p><p>{invoice.gstPreserved?'GST snapshot verified for Karnataka':'GST evidence needs review'} · {invoice.recordedWhatsAppEvidence?'Existing WhatsApp evidence':'No recorded WhatsApp delivery evidence'}</p><small>Confirm separately that the original was never issued, printed or shared. No automatic replacement.</small>
+          {#if invoice.blockers.length}<ul class="sr-review-blockers">{#each invoice.blockers as blocker}<li>{blocker}</li>{/each}</ul>{:else}<p class="sr-review-ok">Recorded invoice evidence passed.</p>{/if}</section>
+        {/each}
+        {#each replacementReview.rows as row,idx (idx)}
+          <section class="sr-review-card"><h3>{row.productName} · {row.quantity} unit(s)</h3><p class="muted">{row.invoiceNo} · Batch {row.batchNo} · expiry {row.expiryDate}</p>
+          <div class="sr-review-stock"><span>Original Store lot <small>Proposed restoration · {money(row.source.unitCost)}/unit</small></span><strong>{row.source.before} → {row.source.after}</strong></div>
+          {#if row.targets.length===0}<p class="sr-transfer-warning">No matching Exhibit lot was found. Do not adjust stock.</p>{/if}
+          {#each row.targets as target (target.batchId)}
+            {@const unique=row.targets.filter(t=>t.eligibleTransfer&&t.combinedAvailable).length===1}
+            <div class="sr-review-stock"><span>Exhibition lot · {target.batchNo}<small>{targetStatus(target,unique)}</small><small>{target.unitCost===null?'Cost unknown':money(target.unitCost)+'/unit'}{target.costDifference===null?'':' · Cost difference '+money(target.costDifference)}</small></span><strong>{#if unique&&target.eligibleTransfer&&target.combinedAvailable&&target.combinedAfter!==null}{target.before??'—'} → {target.combinedAfter}{:else}{target.before??'—'} available{/if}</strong></div>
+          {/each}
+          </section>
+        {/each}
+        <div class="sr-transfer-warning">{replacementReview.allRecordsReadyForSeparateApproval?'Evidence passed for separate management review; physical batch and never-issued confirmation still required.':'Unresolved invoice or stock evidence. Do not cancel or re-bill. Review the blockers and exact physical lot first.'}</div>
+      {/if}
+      <div class="invoice-edit-actions"><button class="subtle-button" onclick={closeTransferReview}>Close review</button></div>
     </dialog>
   </div>
 {/if}
@@ -1181,7 +1036,7 @@
 display:flex;justify-content:flex-end;margin:10px 0}
   .invoice-edit-button,.invoice-edit-save{border:1px solid #315d45;border-radius:8px;background:#315d45;color:#fff;padding:9px 13px;font-size:12px;font-weight:700}
   .invoice-edit-actions{display:flex;justify-content:flex-end;gap:8px}
-  .bulk-transfer-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 12px;margin-bottom:12px;border:1px solid #dfe8df;border-radius:9px;background:#f8fbf8;font-size:11px;color:#526458}.bulk-transfer-toolbar label{display:flex;align-items:center;gap:7px}.bulk-transfer-toolbar span{font-weight:700}.bulk-transfer-toolbar button{margin-left:auto}.sr-transfer-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px 0}.sr-transfer-summary span,.sr-transfer-summary strong{display:block}.sr-transfer-summary span{font-size:10px;color:#849087;margin-bottom:4px}.sr-transfer-summary strong{font-size:12px;color:#2c3b31}.sr-transfer-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid #e4eae4;border-radius:8px;background:#f8faf7;font:11px/1.8 ui-monospace,monospace;color:#344239}.sr-transfer-warning{padding:11px;border-radius:8px;background:#fff6e9;color:#76521e;font-size:10px;line-height:1.5}.sr-transfer-dialog{max-width:680px}.sr-mobile-sale-wrap{display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid #edf0ec}.sr-mobile-sale-wrap .sr-mobile-sale-row{border-bottom:0}
+  .bulk-transfer-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 12px;margin-bottom:12px;border:1px solid #dfe8df;border-radius:9px;background:#f8fbf8;font-size:11px;color:#526458}.bulk-transfer-toolbar label{display:flex;align-items:center;gap:7px}.bulk-transfer-toolbar span{font-weight:700}.bulk-transfer-toolbar button{margin-left:auto}.sr-transfer-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px 0}.sr-transfer-summary span,.sr-transfer-summary strong{display:block}.sr-transfer-summary span{font-size:10px;color:#849087;margin-bottom:4px}.sr-transfer-summary strong{font-size:12px;color:#2c3b31}.sr-transfer-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid #e4eae4;border-radius:8px;background:#f8faf7;font:11px/1.8 ui-monospace,monospace;color:#344239}.sr-transfer-warning{padding:11px;border-radius:8px;background:#fff6e9;color:#76521e;font-size:10px;line-height:1.5}.sr-transfer-dialog{max-width:680px;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}.sr-replacement-overlay{z-index:45}.sr-transfer-dialog .invoice-edit-actions button{min-height:44px}.sr-review-card{border:1px solid #e4eae4;border-radius:12px;padding:12px;margin:10px 0;overflow-wrap:anywhere}.sr-review-card h3{margin:0 0 5px}.sr-review-card p{font-size:12px;margin:6px 0}.sr-review-card small{color:#626e65;font-size:11px}.sr-review-stock{display:flex;gap:12px;justify-content:space-between;align-items:center;border-top:1px solid #edf1ed;padding:10px 0;font-size:12px}.sr-review-stock small{display:block}.sr-review-stock strong{white-space:nowrap}.sr-review-blockers{background:#fff3e6;border-radius:8px;padding:10px 10px 10px 26px;font-size:12px;color:#775322}.sr-review-ok{color:#39734a;font-weight:650}.sr-mobile-sale-wrap{display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid #edf0ec}.sr-mobile-sale-wrap .sr-mobile-sale-row{border-bottom:0}
 
 
   /* Modern register: one search, compact channel navigation, visible invoice detail items. */
