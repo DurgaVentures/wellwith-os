@@ -86,6 +86,11 @@ try{
  await db.doc('inventoryMovements/initial').set({type:'opening_stock_inward',sourceType:'opening_stock_balance',sourceId:openingId,openingStockId:openingId,batchId:'independent',productId:'caps',batchNo:'MFG1',warehouseId:'exhibition',warehouseType:'exhibition',unitCost:722.86,quantity:2,movementDate:day,createdAt:earlier});
  const proven=pass(await call(req,admin)).rows[0].targets.find(t=>t.batchId==='independent');
  assert.equal(proven.independentOpeningEvidence.state,'verified-independent-opening-lot');assert.equal(proven.eligibleTransfer,false);assert.equal(proven.independentOpeningEvidence.reviewOnly,true);
+ // With no proven linked transfer, an exact independently verified opening lot can be used.
+ await db.doc('warehouseTransfers/transfer').update({createdAt:later});
+ const openingCandidate=pass(await call(req,admin));assert.equal(openingCandidate.allRecordsReadyForTransfer,true);
+ assert.equal(openingCandidate.rows[0].targets.find(t=>t.batchId==='independent').eligibleTransfer,true);
+ await db.doc('warehouseTransfers/transfer').set(transfer);
  await db.doc('inventoryMovements/initial').update({createdAt:later});
  assert.equal(pass(await call(req,admin)).rows[0].targets.find(t=>t.batchId==='independent').independentOpeningEvidence.state,'opening-evidence-conflict');
  await db.doc('inventoryMovements/initial').delete();
@@ -109,7 +114,7 @@ try{
  await db.doc('whatsappInvoiceSendAttempts/'+attemptId).set({saleId:'a',attemptId,phoneNumberId,accountId:'222',recipientHash:sha(waId),createdAt:sendingAt});
  await db.doc('whatsappConversations/'+conversationId).set({waId,phoneNumberId});
  await db.doc('whatsappConversations/'+conversationId+'/messages/'+messageId).set({wamid:providerMessageId,direction:'outbound',type:'template',content:{type:'template',name:'invoice',language:'en',documentName:'original.pdf'},invoiceOutboxId:'a',status:'read',statusAt,waId,phoneNumberId,messageAt:sendingAt});
- const exactIssued=pass(await call(req,admin));assert.equal(exactIssued.invoiceReviews[0].issuedPdfEvidence.state,'original-pdf-metadata-verified');assert.match(exactIssued.invoiceReviews[0].issuedPdfEvidence.metadataProofDigest,/^[a-f0-9]{64}$/);assert.equal(exactIssued.invoiceReviews[0].issuedPdfEvidence.downloadVerified,false);assert.equal(exactIssued.allRecordsReadyForSeparateApproval,false);
+ const exactIssued=pass(await call(req,admin));assert.equal(exactIssued.invoiceReviews[0].issuedPdfEvidence.state,'original-pdf-metadata-verified');assert.match(exactIssued.invoiceReviews[0].issuedPdfEvidence.metadataProofDigest,/^[a-f0-9]{64}$/);assert.equal(exactIssued.invoiceReviews[0].issuedPdfEvidence.downloadVerified,false);assert.equal(exactIssued.allRecordsReadyForSeparateApproval,false);assert.equal(exactIssued.allRecordsReadyForTransfer,true);
  await db.doc('sales/a').set(sale);await db.doc('customers/'+customerId).delete();await db.doc(reservationPath).delete();await db.doc('whatsappConversations/'+conversationId+'/messages/'+messageId).delete();await db.doc('whatsappConversations/'+conversationId).delete();
  assert.ok(!JSON.stringify(verified.invoiceReviews[0].delivery).includes(providerMessageId));assert.ok(!JSON.stringify(verified.invoiceReviews[0].delivery).includes(phoneNumberId+':'));
  await db.doc('whatsappInvoiceOutbox/a').delete();await db.doc('whatsappInvoiceSendAttempts/'+attemptId).delete();await db.doc(providerPath).delete();
@@ -124,14 +129,14 @@ try{
  await db.doc('warehouseTransfers/transfer').set(transfer);
  await db.doc('salesReturns/r').set({saleId:'a'});deny(await call(req,owner),'FAILED_PRECONDITION');await db.doc('salesReturns/r').delete();
  await db.doc('sales/a').update({stockDeficitId:'short'});deny(await call(req,owner),'FAILED_PRECONDITION');await db.doc('sales/a').set(sale);
- await db.doc('sales/a').update({paymentMode:'Cash'});deny(await call(req,owner),'FAILED_PRECONDITION');await db.doc('sales/a').set(sale);
+ await db.doc('sales/a').update({paymentMode:'Cash'});assert.equal(pass(await call(req,admin)).allRecordsReadyForTransfer,true);await db.doc('sales/a').set(sale);
  await db.doc('whatsappInvoiceOutbox/a').set({saleId:'a',state:'sent'});const sent=pass(await call(req,owner));assert.ok(sent.invoiceReviews[0].recordedWhatsAppEvidence);assert.equal(sent.allRecordsReadyForSeparateApproval,false);await db.doc('whatsappInvoiceOutbox/a').delete();
  await db.doc('invoiceCorrectionPeriods/'+period).update({status:'closed'});const closed=pass(await call(req,owner));assert.equal(closed.periodOpen,false);assert.equal(closed.allRecordsReadyForSeparateApproval,false);await db.doc('invoiceCorrectionPeriods/'+period).set(gate);
  await db.doc('sales/a').update({'gstSnapshot.placeOfSupplyStateCode':'33'});const tax=pass(await call(req,owner));assert.equal(tax.invoiceReviews[0].gstPreserved,false);assert.equal(tax.allRecordsReadyForSeparateApproval,false);await db.doc('sales/a').set(sale);
  await db.doc('sales/duplicateCandidate').set({invoiceNo:'EX-'+fy+'/000513'});deny(await call(req,owner),'FAILED_PRECONDITION');await db.doc('sales/duplicateCandidate').delete();
  await db.doc('exhibitionEvents/event').update({status:'closed'});deny(await call(req,owner),'FAILED_PRECONDITION');await db.doc('exhibitionEvents/event').set(event);
  for(const c of ['salesReportingCorrectionRequests','inventoryStockCorrectionRequests','customerCreditNotes'])assert.equal((await db.collection(c).get()).size,0);
- console.log('PASS granular read-only diagnostics and all original preflight regressions: exact lot reasons, independent opening proof not eligibility, verified provider read state and no identifier leak; no writes by preview');
+ console.log('PASS granular read-only diagnostics and all original preflight regressions: exact lot reasons, independent opening proof with linked-transfer preference, verified provider read state and no identifier leak; no writes by preview');
  // Write phase is separately authorized and uses the exact read-only digest.
  const phone='9999999999',cid='correction-customer',posLead='pos_mobile_'+phone;
  const validSale={...issuedSale,customerId:cid,customerMobile:phone,customerName:'Synthetic customer',customerAlternateMobile:'',customerType:'retail',subtotal:900,currency:'INR',dueDate:'',createdBy:'admin',customerAddress:'',customerGstin:'',items:[{...issuedSale.items[0],costSnapshot:{unitCost:722.86,lineCost:722.86,source:'product_master_at_sale'}}]};
@@ -151,22 +156,37 @@ try{
  await db.doc('whatsappInvoiceOutbox/a').set({saleId:'a',state:'sent'});
  deny(await call(await makeRequest(),admin,true),'FAILED_PRECONDITION');
  await db.doc('whatsappInvoiceOutbox/a').delete();
- const final=await makeRequest();
+ // The simple transfer accepts a delivered original with a split payment, keeps
+ // the exact old provider records and does not archive or download PDF bytes.
+ const split=[{method:'Cash',amount:300},{method:'UPI',amount:600,reference:'synthetic-ref'}];
+ const sentSale={...validSale,paymentMode:'Split',paymentBreakdown:split};
+ await db.doc('sales/a').set(sentSale);const sentVersion=(await db.doc('sales/a').get()).updateTime;
+ await db.doc(reservationPath).set({saleId:'a',kind:'original'});
+ const job={kind:'original',state:'read',saleId:'a',invoiceNo:invoice,providerMessageId,attemptId,customerId:cid,needsReview:false,providerStatusAt:statusAt,providerStatusUpdatedAt:statusAt,sendingAt,saleVersion:sentVersion,modelDigest:sha(JSON.stringify(invoicePrintModel(sentSale,company))),sellerSnapshot:company,pdfMediaId:'123456',pdfSha256:'c'.repeat(64),templateName:'invoice',templateLanguage:'en'};
+ await db.doc('whatsappInvoiceOutbox/a').set(job);
+ await db.doc('whatsappInvoiceSendAttempts/'+attemptId).set({saleId:'a',attemptId,phoneNumberId,accountId:'222',recipientHash:sha(waId),createdAt:sendingAt});
+ await db.doc(providerPath).set({attemptId});
+ await db.doc('whatsappConversations/'+conversationId).set({waId,phoneNumberId});
+ await db.doc('whatsappConversations/'+conversationId+'/messages/'+messageId).set({wamid:providerMessageId,direction:'outbound',type:'template',content:{type:'template',name:'invoice',language:'en',documentName:'original.pdf'},invoiceOutboxId:'a',status:'read',statusAt,waId,phoneNumberId,messageAt:sendingAt});
+ const simpleReview=pass(await call(req,admin));assert.equal(simpleReview.allRecordsReadyForTransfer,true);
+ const final={eventId:'event',saleId:'a',invoiceNo:invoice,reviewDigest:simpleReview.reviewDigest,transferConfirmed:true};
+ deny(await call(final,owner,true),'PERMISSION_DENIED');
+ deny(await call({...final,transferConfirmed:false},admin,true),'INVALID_ARGUMENT');
  const results=await Promise.all([call(final,admin,true),call(final,admin,true)]);
  const [r1,r2]=results.map(pass);assert.equal(r1.replacementSaleId,r2.replacementSaleId);assert.equal(r1.replacementInvoiceNo,'EX-'+fy+'/000513');assert.equal([r1.alreadySaved,r2.alreadySaved].filter(Boolean).length,1);
  const original=(await db.doc('sales/a').get()).data(),replace=(await db.doc('sales/'+r1.replacementSaleId).get()).data();
- assert.equal(original.status,'cancelled');assert.equal(original.invoiceNo,invoice);assert.equal(original.replacementInvoiceNo,replace.invoiceNo);assert.equal(replace.replacesInvoiceNo,invoice);assert.equal(replace.status,'completed');assert.equal(replace.channel,'exhibition');assert.equal(replace.exhibitionId,'event');assert.deepEqual(replace.items,validSale.items);assert.deepEqual(replace.gstSnapshot,validSale.gstSnapshot);assert.equal(replace.paidAmount,900);assert.equal(replace.saleDate,day);assert.ok(replace.originalSaleCreatedAt.isEqual(issued));assert.ok(replace.createdAt.isEqual(replace.invoiceIssuedAt));
+ assert.equal(original.status,'cancelled');assert.equal(original.invoiceNo,invoice);assert.equal(original.replacementInvoiceNo,replace.invoiceNo);assert.equal(replace.replacesInvoiceNo,invoice);assert.equal(replace.status,'completed');assert.equal(replace.channel,'exhibition');assert.equal(replace.exhibitionId,'event');assert.deepEqual(replace.items,validSale.items);assert.deepEqual(replace.gstSnapshot,validSale.gstSnapshot);assert.equal(replace.paidAmount,900);assert.equal(replace.paymentMode,'Split');assert.deepEqual(replace.paymentBreakdown,split);assert.deepEqual((await db.doc('whatsappInvoiceOutbox/a').get()).data(),job);assert.equal(replace.saleDate,day);assert.ok(replace.originalSaleCreatedAt.isEqual(issued));assert.ok(replace.createdAt.isEqual(replace.invoiceIssuedAt));
  assert.equal((await db.doc('invoiceSequences/'+counterId).get()).get('lastNumber'),513);
  for(const [id,n] of [['s',6],['x',1]])for(const col of ['inventoryBatches','posStockBatches'])assert.equal((await db.doc(col+'/'+id).get()).get('remainingQty'),n);
- const audit=(await db.doc('invoiceCancellationAudits/a').get()).data();assert.equal(audit.paymentRetained,true);assert.equal(audit.reversalMovementIds.length,1);assert.equal(audit.replacementMovementIds.length,1);
+ const audit=(await db.doc('invoiceCancellationAudits/a').get()).data();assert.equal(audit.paymentRetained,true);assert.equal(audit.originalDeliveryState,'read');assert.equal(audit.originalPdfArchived,false);assert.equal(audit.neverIssued,undefined);assert.equal(audit.physicalBatchConfirmed,undefined);assert.equal(audit.reversalMovementIds.length,1);assert.equal(audit.replacementMovementIds.length,1);
  const rev=(await db.doc('inventoryMovements/'+audit.reversalMovementIds[0]).get()).data(),out=(await db.doc('inventoryMovements/'+audit.replacementMovementIds[0]).get()).data();assert.equal(rev.reversalOfMovementId,'original');assert.equal(rev.type,'invoice_cancel_reversal');assert.equal(out.sourceId,r1.replacementSaleId);assert.equal(out.type,'sales_out');assert.equal(out.batchId,'x');
  const c=(await db.doc('customers/'+cid).get()).data();assert.equal(c.totalOrders,1);assert.equal(c.lastInvoiceNo,replace.invoiceNo);assert.equal(c.acquisitionChannel,'exhibition');
  const p=(await db.doc('leads/'+posLead).get()).data();assert.equal(p.leadNo,'POS-'+invoice);assert.equal(p.latestInvoiceNo,replace.invoiceNo);assert.deepEqual(p.convertedInvoiceNos,[replace.invoiceNo]);
  const lead=(await db.doc('leads/exh_event_'+cid).get()).data();assert.equal(lead.estimatedValue,900);assert.deepEqual(lead.convertedInvoiceNos,[replace.invoiceNo]);assert.equal(replace.crmFollowUp.status,'pending');
  assert.equal((await db.collection('sales').where('status','==','completed').get()).size,1);
  assert.equal((await db.doc('whatsappInvoiceOutbox/'+r1.replacementSaleId).get()).exists,false);
- deny(await call({...final,reason:'Different correction reason'},admin,true),'FAILED_PRECONDITION');
+ deny(await call({...final,reviewDigest:'0'.repeat(64)},admin,true),'FAILED_PRECONDITION');
  assert.equal(pass(await call(final,admin,true)).alreadySaved,true);
- console.log('PASS Super Admin-only atomic Store to Exhibition correction, stale/issued denial, duplicate-safe retry, linked invoice/stock/CRM and unchanged payment');
+ console.log('PASS Super Admin-only atomic Store to Exhibition correction, stale/uncertain denial, issued transfer, duplicate-safe retry, linked invoice/stock/CRM and unchanged payment');
 
 }finally{await db.terminate();}
