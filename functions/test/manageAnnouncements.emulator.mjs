@@ -50,11 +50,20 @@ test('deploy target includes callable',()=>{
 });
 
 const archive=(noticeId,expectedUpdatedAt,requestId=randomUUID(),reason='Superseded notice')=>({action:'archive',noticeId,expectedUpdatedAt,requestId,reason});
-test('archive is disabled until verified release; no production-like invocation mutates',async()=>{
+test('verified-release archive is enabled without an emulator-only override and retains the synthetic notice',async()=>{
  const {id}=await run(make(),'owner'),ref=db.doc('announcements/'+id),before=(await ref.get()).data();
  delete process.env.ANNOUNCEMENT_ARCHIVE_EMULATOR_TEST;
- await assert.rejects(run(archive(id,before.updatedAt.toMillis()),'hr'),{code:'failed-precondition'});
- assert.deepEqual((await ref.get()).data(),before);
+ const request=archive(id,before.updatedAt.toMillis());
+ const result=await run(request,'hr');
+ assert.equal(result.archived,true);assert.equal(result.id,id);
+ const stored=(await ref.get()).data();
+ const {status,archivedAt,archivedBy,archiveReason,archiveReceiptId,...unchanged}=stored;
+ const {status:previousStatus,...original}=before;
+ assert.deepEqual(unchanged,original);assert.equal(previousStatus,'published');assert.equal(status,'archived');
+ assert.ok(archivedAt);assert.equal(archivedBy,'hr');assert.equal(archiveReason,request.reason);
+ const receipt=(await db.doc('announcementArchiveReceipts/'+archiveReceiptId).get()).data();
+ assert.equal(receipt.actorUid,'hr');assert.equal(receipt.noticeId,id);
+ assert.equal((await run(request,'hr')).replayed,true);
 });
 test('archive is role-restricted, exact-revision checked, rejects injected fields and request reuse; preserves every original field and acknowledgement',async()=>{
  process.env.ANNOUNCEMENT_ARCHIVE_EMULATOR_TEST='true';

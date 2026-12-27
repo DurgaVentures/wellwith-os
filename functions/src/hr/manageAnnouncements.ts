@@ -22,7 +22,7 @@ const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 // Archive activation stays off until direct browser deletion is independently
 // retired and verified in production. Only the exact loopback demo fixture
 // can exercise the prepared archive operation with this flag off.
-const ANNOUNCEMENT_ARCHIVE_ENABLED=false;
+const ANNOUNCEMENT_ARCHIVE_ENABLED=true;
 function archiveEnabled(){
  return ANNOUNCEMENT_ARCHIVE_ENABLED || (
   process.env.ANNOUNCEMENT_ARCHIVE_EMULATOR_TEST==='true' &&
