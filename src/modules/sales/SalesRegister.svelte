@@ -19,7 +19,7 @@
     id: string; invoiceNo: string; channel: string; status: string; paymentMode: string;
     customerName: string; customerMobile: string; customerId?: string; customerAddress?: string; customerState?: string; customerStateCode?: string; customerGstin?: string; items: SaleItem[];
     subtotal: number; total: number; currency: string; saleDate: string; invoiceIssueDate?: string;
-    createdAt?: unknown; createdBy: string;
+    createdAt?: unknown; createdBy: string; replacementInvoiceNo?: string; replacesInvoiceNo?: string;
     paymentTerminal?: { provider?: string; integrationStatus?: string; transactionReference?: string; rrn?: string; approvalCode?: string; cardLast4?: string; recordedAt?: unknown; recordedBy?: string };
   };
 
@@ -143,16 +143,19 @@
   let billWhatsappMobile = $state('');
   const defaultInvoiceSettings = { legalName: 'DURGA VENTURES', gstin: '29ABAFD3264A1ZV', address: 'SHOP NO 6, KADRI MALLIKATTA MARKET COMPLEX, BESIDE LIONS CLUB, KADRI, MANGALURU 575002', phone: '', stateCode: '29', stateName: 'Karnataka', invoiceFooter: 'Thank you for your business!' };
   let invoiceSettings = $state({...defaultInvoiceSettings});
-  // Read-only replacement review. The old client transaction renumbered
-  // already recorded invoices and is deliberately removed.
+  // The existing read-only review is the source of truth for the separately
+  // authorized server-side replacement. Never mutate the original number.
   let selectedTransferIds = $state<string[]>([]);
   let showTransferModal = $state(false);
   let transferringInvoices = $state(false);
   let transferError = $state('');
   let transferEpoch=0;
+  let transferReason=$state(''), neverIssued=$state(false), physicalBatchConfirmed=$state(false), transferNotice=$state('');
+  type ReplacementInput={eventId:string;saleId:string;invoiceNo:string;reviewDigest:string;reason:string;neverIssued:true;physicalBatchConfirmed:true};
+  let pendingTransfer=$state.raw<ReplacementInput|null>(null);
   type ReplacementTarget={lotIssues?:string[];originReason?:string;independentOpeningEvidence?:{state:string;reviewOnly:boolean}|null;mfgDate?:string;expiryDate?:string;receivedDate?:string;batchId:string;batchNo:string;before:number|null;after:number|null;unitCost:number|null;costDifference:number|null;origin:string;mirrorMatches:boolean;hasBalance:boolean;eligibleTransfer:boolean;combinedAvailable:boolean;combinedAfter:number|null;transferIds:string[]};
   type ReplacementRow={invoiceNo:string;productName:string;batchNo:string;expiryDate:string;quantity:number;source:{mfgDate?:string;expiryDate?:string;receivedDate?:string;batchId:string;before:number;after:number;unitCost:number};targets:ReplacementTarget[]};
-  type ReplacementReview={readOnly:boolean;event:{id:string;name:string};numbering:{nextCandidate:string;numberReserved:boolean};periodOpen:boolean;invoiceReviews:{invoiceNo:string;total:number;paymentMode:string;gstPreserved:boolean;recordedWhatsAppEvidence:boolean;delivery?:{state:string;recordedState?:string;verifiedProviderBinding:boolean};issuedPdfEvidence?:{state:string;downloadVerified:false};blockers:string[]}[];rows:ReplacementRow[];allRowsHaveUniqueTransferredCandidate:boolean;allRecordsReadyForSeparateApproval:boolean;reviewDigest:string};
+  type ReplacementReview={readOnly:boolean;event:{id:string;name:string};numbering:{nextCandidate:string;numberReserved:boolean};periodOpen:boolean;invoiceReviews:{saleId:string;invoiceNo:string;total:number;paymentMode:string;gstPreserved:boolean;recordedWhatsAppEvidence:boolean;delivery?:{state:string;recordedState?:string;verifiedProviderBinding:boolean};issuedPdfEvidence?:{state:string;downloadVerified:false};blockers:string[]}[];rows:ReplacementRow[];allRowsHaveUniqueTransferredCandidate:boolean;allRecordsReadyForSeparateApproval:boolean;reviewDigest:string};
   let replacementReview=$state<ReplacementReview|null>(null);
   let transferSelectedNumbers=$state<string[]>([]);
   const canReviewExhibitionCorrection=$derived(authorized&&['owner','super_admin','manager'].includes(invoiceRegisterRole));
@@ -169,9 +172,39 @@
     if(next.length>10){transferError='Select up to 10 specific Store invoices to review.';return;}
     transferError='';selectedTransferIds=next;
   }
-  function closeTransferReview(){transferEpoch++;showTransferModal=false;transferringInvoices=false;replacementReview=null;transferError='';}
+  function closeTransferReview(){transferEpoch++;showTransferModal=false;transferringInvoices=false;replacementReview=null;transferError='';transferReason='';neverIssued=false;physicalBatchConfirmed=false;pendingTransfer=null;}
+  function dismissTransferReview(){if(!transferringInvoices)closeTransferReview();}
+  const canReplaceStoreInvoice=$derived(authorized&&invoiceRegisterRole==='super_admin');
+  async function startChannelCorrection(sale:Sale){
+    if(!canReplaceStoreInvoice||!registerComplete||sale.status!=='completed'||sale.channel!=='store')return;
+    selectedTransferIds=[sale.id];closeDetails();await openBulkTransfer();
+  }
+  async function confirmChannelCorrection(){
+    const uid=auth?.currentUser?.uid,r=replacementReview;
+    if(!uid||!functions||!canReplaceStoreInvoice||transferringInvoices||!r||r.invoiceReviews.length!==1||!r.allRecordsReadyForSeparateApproval)return;
+    if(!pendingTransfer){
+      if(!neverIssued||!physicalBatchConfirmed||transferReason.trim().length<12)return;
+      const i=r.invoiceReviews[0];
+      pendingTransfer={saleId:i.saleId,invoiceNo:i.invoiceNo,eventId:r.event.id,reviewDigest:r.reviewDigest,reason:transferReason.trim(),neverIssued:true,physicalBatchConfirmed:true};
+    }
+    const payload=pendingTransfer,epoch=transferEpoch;
+    const current=()=>transferEpoch===epoch&&auth?.currentUser?.uid===uid&&canReplaceStoreInvoice;
+    transferringInvoices=true;transferError='';
+    try{
+      const {data:result}=await httpsCallable<ReplacementInput,{saved:boolean;originalInvoiceNo:string;replacementInvoiceNo:string;replacementSaleId:string}>(functions,'replaceStoreInvoiceWithExhibition')(payload);
+      if(!current())return;
+      if(!result?.saved||result.originalInvoiceNo!==payload.invoiceNo||!result.replacementInvoiceNo||!result.replacementSaleId)throw Error('Replacement outcome not confirmed.');
+      transferNotice=payload.invoiceNo+' cancelled and replaced by '+result.replacementInvoiceNo+'. Store restored, Exhibition deducted; existing payment retained.';
+      pendingTransfer=null;await loadSales();
+    }catch(e){
+      if(current()){
+        const code=(e as {code?:string})?.code;
+        transferError=(e instanceof Error?e.message:'Replacement not confirmed.')+' '+(code==='functions/failed-precondition'||code==='functions/invalid-argument'||code==='functions/permission-denied'?'No new correction confirmed. Close and refresh to review records.':'Outcome uncertain. Retry the same correction or refresh the original invoice to check its replacement link.');
+      }
+    }finally{if(current())transferringInvoices=false;}
+  }
   async function openBulkTransfer() {
-    transferError='';replacementReview=null;
+    transferError='';replacementReview=null;transferReason='';neverIssued=false;physicalBatchConfirmed=false;pendingTransfer=null;
     if(!db||!functions||!auth?.currentUser||!canReviewExhibitionCorrection||!registerComplete||transferringInvoices){transferError='Connect with an active management account and refresh the register before reviewing.';return;}
     if(!selectedStoreSales.length||selectedStoreSales.length>10){transferError='Select 1–10 completed Store invoices.';return;}
     const uid=auth.currentUser.uid,epoch=++transferEpoch;
@@ -239,7 +272,7 @@
     return matchesSearch && matchesChannel && matchesPayment && matchesStatus && matchesFrom && matchesTo;
   }));
   const visibleSales=$derived(filteredSales.slice(0,renderLimit));
-  const loadedRegisterValue=$derived(filteredSales.reduce((sum,sale)=>sum+Number(sale.total??sale.subtotal??0),0));
+  const loadedRegisterValue=$derived(filteredSales.filter(sale=>sale.status==='completed').reduce((sum,sale)=>sum+Number(sale.total??sale.subtotal??0),0));
   $effect(()=>{void searchText;void channelFilter;void paymentFilter;void statusFilter;void fromDate;void toDate;renderLimit=pageSize;});
   const eligibleStoreSales = $derived(filteredSales.filter(sale => sale.channel === 'store' && sale.status === 'completed'));
 
@@ -263,7 +296,7 @@
           customerName: String(v.customerName ?? ''), customerMobile: String(v.customerMobile ?? ''), customerId: String(v.customerId ?? ''), customerAddress: String(v.customerAddress ?? ''), customerState: String(v.customerState ?? ''), customerStateCode: String(v.customerStateCode ?? ''), customerGstin: String(v.customerGstin ?? ''),
           items, subtotal: Number(v.subtotal ?? 0), total: Number(v.total ?? v.subtotal ?? 0),
           currency: String(v.currency ?? 'INR'), saleDate: String(v.saleDate ?? ''), invoiceIssueDate: String(v.invoiceIssueDate ?? ''),
-          createdAt: v.createdAt, createdBy: String(v.createdBy ?? ''),
+          createdAt: v.createdAt, createdBy: String(v.createdBy ?? ''), replacementInvoiceNo: String(v.replacementInvoiceNo??''), replacesInvoiceNo: String(v.replacesInvoiceNo??''),
           paymentTerminal: v.paymentTerminal && typeof v.paymentTerminal === 'object' ? {
             provider: String(v.paymentTerminal.provider ?? ''), integrationStatus: String(v.paymentTerminal.integrationStatus ?? ''),
             transactionReference: String(v.paymentTerminal.transactionReference ?? ''), rrn: String(v.paymentTerminal.rrn ?? ''),
@@ -692,7 +725,7 @@
     }finally{dateCorrectionBusy=false;}
   }
   function closeDetails() { showDetails = false; selectedSale = null; }
-  function beginEditInvoice() { if (!selectedSale || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
+  function beginEditInvoice() { if (!selectedSale || selectedSale.status!=='completed' || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
   let cancellationAttested=$state(false);
   function openPermanentDelete(){if(!selectedSale||!canDeleteInvoices)return;deleteReason='';deleteError='';cancellationAttested=false;showDeleteConfirm=true;}
   function closePermanentDelete(){if(deletingInvoice)return;showDeleteConfirm=false;deleteReason='';deleteError='';cancellationAttested=false;}
@@ -764,6 +797,7 @@
 
 {#if error}<div class="sr-message error">{error}</div>{/if}
 {#if deleteNotice}<div class="sr-message success">{deleteNotice}</div>{/if}
+{#if transferNotice}<div class="sr-message success" role="status">{transferNotice}</div>{/if}
 {#if dateCorrectionNotice}<div class="sr-message success" role="status">{dateCorrectionNotice}</div>{/if}
 
 {#if transferError && !showTransferModal}<div class="sr-message error" role="alert">{transferError}</div>{/if}
@@ -872,22 +906,22 @@
         {/each}
       </div>
       {#if visibleSales.length<filteredSales.length}<button class="sr-load-more" onclick={()=>renderLimit+=pageSize}>Show more invoices · {filteredSales.length-visibleSales.length} remaining</button>{/if}
-      <div class="sr-footnote">Showing {visibleSales.length} of {filteredSales.length} matching loaded invoices · register up to 500 most recent, loaded value {money(loadedRegisterValue)}. Daily/monthly totals use the full business month and selected channel.</div>
+      <div class="sr-footnote">Showing {visibleSales.length} of {filteredSales.length} matching loaded invoices · register up to 500 most recent, completed value {money(loadedRegisterValue)}. Daily/monthly totals use the full business month and selected channel.</div>
     {/if}
   </section>
 {/if}
 
 {#if showTransferModal}
-  <div class="sr-overlay sr-replacement-overlay" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)closeTransferReview();}}>
+  <div class="sr-overlay sr-replacement-overlay" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)dismissTransferReview();}}>
     <dialog class="sr-drawer sr-transfer-dialog" open aria-label="Review Exhibition invoice replacement">
-      <div class="drawer-head"><div><p class="eyebrow">READ-ONLY CORRECTION REVIEW</p><h2>Review Exhibition replacement</h2><p class="muted">{transferSelectedNumbers.length} selected invoice(s)</p></div><button class="close-button" onclick={closeTransferReview}>Close</button></div>
-      <div class="sr-transfer-warning"><b>No changes are made.</b> The original INV numbers remain permanently in history. A separately approved correction may cancel those originals and issue linked EX replacements, without a new payment or double-counted stock.</div>
+      <div class="drawer-head"><div><p class="eyebrow">READ-ONLY CORRECTION REVIEW</p><h2>Review Exhibition replacement</h2><p class="muted">{transferSelectedNumbers.length} selected invoice(s)</p></div><button class="close-button" onclick={dismissTransferReview} disabled={transferringInvoices}>Close</button></div>
+      <div class="sr-transfer-warning"><b>No changes are made.</b> The original INV numbers remain permanently in history. Super Admin may correct one eligible, never-issued invoice at a time after reviewing the exact stock and finance evidence, without new payment or double-counted stock.</div>
       {#if transferringInvoices}<p role="status">Checking exact invoice, stock and finance evidence…</p>{/if}
       {#if transferError}<div class="sr-message error" role="alert">{transferError}</div>{/if}
       {#if replacementReview}
         <div class="sr-transfer-summary"><div><span>Exhibition</span><strong>{replacementReview.event.name}</strong></div><div><span>Accounting & GST</span><strong>{replacementReview.periodOpen?'Owner-verified open':'Owner review needed'}</strong></div><div><span>Possible next EX number</span><strong>{replacementReview.numbering.nextCandidate}</strong><small>Not reserved · may change</small></div><div><span>Physical batch confirmation</span><strong>Required before approval</strong></div></div>
         {#each replacementReview.invoiceReviews as invoice (invoice.invoiceNo)}
-          <section class="sr-review-card"><h3>{invoice.invoiceNo}</h3><p class="muted">{money(invoice.total)} · {invoice.paymentMode} · original number retained</p><p>{invoice.gstPreserved?'GST snapshot verified for Karnataka':'GST evidence needs review'} · {invoice.recordedWhatsAppEvidence?'Existing WhatsApp evidence':'No recorded WhatsApp delivery evidence'}</p>{#if invoice.delivery}<p>{evidenceLabel(invoice.delivery.state)}{invoice.delivery.recordedState?' · recorded '+evidenceLabel(invoice.delivery.recordedState):''}</p>{/if}{#if invoice.issuedPdfEvidence&&invoice.issuedPdfEvidence.state!=='not-applicable-or-unresolved'}<small>{evidenceLabel(invoice.issuedPdfEvidence.state)}</small>{/if}<small>{invoice.recordedWhatsAppEvidence?'Issued or potentially issued invoice. Do not attest never issued or delete/reissue without separately approved finance review.':'Confirm separately that the original was never issued, printed or shared.'} No automatic replacement.</small>
+          <section class="sr-review-card"><h3>{invoice.invoiceNo}</h3><p class="muted">{money(invoice.total)} · {invoice.paymentMode} · original number retained</p><p>{invoice.gstPreserved?'GST snapshot verified for Karnataka':'GST evidence needs review'} · {invoice.recordedWhatsAppEvidence?'Existing WhatsApp evidence':'No recorded WhatsApp delivery evidence'}</p>{#if invoice.delivery}<p>{evidenceLabel(invoice.delivery.state)}{invoice.delivery.recordedState?' · recorded '+evidenceLabel(invoice.delivery.recordedState):''}</p>{/if}{#if invoice.issuedPdfEvidence&&invoice.issuedPdfEvidence.state!=='not-applicable-or-unresolved'}<small>{evidenceLabel(invoice.issuedPdfEvidence.state)}</small>{/if}<small>{invoice.recordedWhatsAppEvidence?'Issued or potentially issued invoice. Do not attest never issued or delete/reissue without separately approved finance review.':'Confirm separately that the original was never issued, printed or shared.'} No replacement occurs without explicit confirmation.</small>
           {#if invoice.blockers.length}<ul class="sr-review-blockers">{#each invoice.blockers as blocker}<li>{blocker}</li>{/each}</ul>{:else}<p class="sr-review-ok">Recorded invoice evidence passed.</p>{/if}</section>
         {/each}
         {#each replacementReview.rows as row,idx (idx)}
@@ -900,9 +934,19 @@
           {/each}
           </section>
         {/each}
-        <div class="sr-transfer-warning">{replacementReview.allRecordsReadyForSeparateApproval?'Evidence passed for separate management review; physical batch and never-issued confirmation still required.':'Unresolved invoice or stock evidence. Do not cancel or re-bill. Review the blockers and exact physical lot first.'}</div>
+        <div class="sr-transfer-warning">{replacementReview.allRecordsReadyForSeparateApproval?'Evidence passed for correction review; physical batch and never-issued confirmation still required.':'Unresolved invoice or stock evidence. Do not cancel or re-bill. Review the blockers and exact physical lot first.'}</div>
+        {#if canReplaceStoreInvoice&&replacementReview.invoiceReviews.length===1&&replacementReview.allRecordsReadyForSeparateApproval}
+          <section class="sr-review-card">
+            <h3>Change sales channel · Store → Exhibition</h3>
+            <p class="muted">Cancel the original number, issue the linked EX bill, restore and deduct the reviewed batches. Payment and original sale date stay unchanged.</p>
+            <label class="delete-reason-label">Correction reason<textarea bind:value={transferReason} maxlength="500" disabled={transferringInvoices||!!pendingTransfer} rows="2" placeholder="Explain the billing-channel mistake"></textarea></label>
+            <label><input type="checkbox" bind:checked={neverIssued} disabled={transferringInvoices||!!pendingTransfer}/> I confirm the original bill was never printed, sent, shared or supplied to the customer.</label>
+            <label><input type="checkbox" bind:checked={physicalBatchConfirmed} disabled={transferringInvoices||!!pendingTransfer}/> I verified the actual products and physical batch numbers match this review.</label>
+            <button class="invoice-edit-button" onclick={confirmChannelCorrection} disabled={transferringInvoices||(!pendingTransfer&&(!neverIssued||!physicalBatchConfirmed||transferReason.trim().length<12))}>{transferringInvoices?'Checking and saving…':pendingTransfer?'Retry same correction':'Confirm channel correction'}</button>
+          </section>
+        {:else if canReplaceStoreInvoice&&replacementReview.invoiceReviews.length>1}<p class="muted">Select one invoice to confirm a correction.</p>{/if}
       {/if}
-      <div class="invoice-edit-actions"><button class="subtle-button" onclick={closeTransferReview}>Close review</button></div>
+      <div class="invoice-edit-actions"><button class="subtle-button" onclick={dismissTransferReview} disabled={transferringInvoices}>Close review</button></div>
     </dialog>
   </div>
 {/if}
@@ -918,8 +962,10 @@
         <div class="sr-detail-amount"><span>Invoice total</span><strong>{money(selectedSale.total)}</strong></div>
         <div class="sr-detail-tags"><span class="status-pill" class:status-complete={selectedSale.status === 'completed'}>{selectedSale.status}</span><span class="channel-pill">{selectedSale.channel}</span><span class="channel-pill">{selectedSale.paymentMode}</span></div>
       </div>
+      {#if selectedSale.replacementInvoiceNo}<div class="sr-message success">Cancelled and replaced by {selectedSale.replacementInvoiceNo}. The original invoice number remains in history.</div>{/if}
+      {#if selectedSale.replacesInvoiceNo}<div class="sr-message success">Replacement for cancelled invoice {selectedSale.replacesInvoiceNo}. Existing payment retained.</div>{/if}
       {#if customerProfileNotice}<div class="sr-message success">{customerProfileNotice}</div>{/if}
-      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={!invoiceConfigReady||selectedSale.status !== 'completed'}>{@render srIcon('receipt')}<span>View bill</span></button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked} aria-label="Edit Customer Details" title="Edit Customer Details">{@render srIcon('person')}<span>Customer</span></button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice}>{@render srIcon('edit')}<span>Edit in POS</span></button>{/if}</div>
+      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={!invoiceConfigReady||selectedSale.status !== 'completed'}>{@render srIcon('receipt')}<span>View bill</span></button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked} aria-label="Edit Customer Details" title="Edit Customer Details">{@render srIcon('person')}<span>Customer</span></button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice} disabled={selectedSale.status!=='completed'}>{@render srIcon('edit')}<span>Edit in POS</span></button>{/if}</div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
         <section class="terminal-detail" aria-label="Card terminal payment details">
           <div class="terminal-detail-head"><div><p class="eyebrow">CARD PAYMENT TRACE</p><h3>Terminal details</h3></div><span class="terminal-status">{selectedSale.paymentTerminal?.integrationStatus === 'manual_terminal_confirmation' ? 'Manual terminal confirmation' : selectedSale.paymentTerminal ? 'Recorded' : 'No terminal details'}</span></div>
@@ -952,6 +998,7 @@
       {#if selectedSale.status==='completed'&&(canDeleteInvoices||canCorrectSaleDate(selectedSale))}
         <details class="sr-more-actions"><summary>More actions</summary>
           {#if canCorrectSaleDate(selectedSale)}<p class="drawer-note">Wrong business sale date? Correct only the actual sale date; issue date, payment and stock stay unchanged.</p><button class="invoice-edit-button" onclick={openDateCorrection}>Correct actual sale date</button>{/if}
+          {#if canReplaceStoreInvoice&&selectedSale.channel==='store'}<p class="drawer-note">Wrong sales channel? Review a linked Exhibition replacement with stock reversal and the existing payment.</p><button class="invoice-edit-button" onclick={()=>selectedSale&&startChannelCorrection(selectedSale)} disabled={!registerComplete}>Change Sales Channel</button>{/if}
           {#if canDeleteInvoices}<p class="drawer-note">Cancel a genuinely void, unpaid Credit/COD invoice. The original remains in the register. Paid or tax-locked invoices require formal adjustment.</p><button class="invoice-delete-button" onclick={openPermanentDelete}>Cancel invoice</button>{/if}
         </details>
       {/if}

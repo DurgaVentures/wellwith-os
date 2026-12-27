@@ -9,7 +9,7 @@ const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.
  * server-only config is intentionally enabled. Outbox staging is idempotent. */
 export const captureEligibleInvoice=onDocumentCreated({document:'sales/{saleId}',region:'asia-south1',serviceAccount:runtime,retry:true},async event=>{
  const saleId=event.params.saleId;
- if(!id(saleId)||event.data?.data().status!=='completed')return;
+ if(!id(saleId)||event.data?.data().status!=='completed'||event.data?.data().channelCorrectionId)return;
  await enqueueOriginalInvoice(getFirestore(),saleId);
 });
 /** The first invoice can follow actual staff-attested permission recorded just

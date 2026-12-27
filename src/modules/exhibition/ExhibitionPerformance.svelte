@@ -8,7 +8,7 @@
 
   let {embedded=false}:{embedded?:boolean}=$props();
   type Event = { id:string; eventName:string; venue:string; city:string; startDate:string; endDate:string; status:string; dailySalesTarget?:number; isPosConfig?:boolean };
-  type Sale = { id:string; invoiceNo:string; exhibitionId?:string; exhibitionName?:string; channel:string; status:string; saleDate:string; createdAt?:any; total:number; paidAmount?:number; paymentMode:string; paymentStatus?:string; paymentBreakdown?:{method:string;amount:number}[]; items:{productId?:string;productName?:string;sku?:string;quantity?:number;lineTotal?:number;isFree?:boolean}[] };
+  type Sale = { id:string; invoiceNo:string; exhibitionId?:string; exhibitionName?:string; channel:string; status:string; saleDate:string; createdAt?:any; originalSaleCreatedAt?:any; total:number; paidAmount?:number; paymentMode:string; paymentStatus?:string; paymentBreakdown?:{method:string;amount:number}[]; items:{productId?:string;productName?:string;sku?:string;quantity?:number;lineTotal?:number;isFree?:boolean}[] };
   type Expense = {id:string;expenseDate:string;businessUnit:string;exhibitionId?:string;exhibitionName?:string;totalAmount:number;description?:string;category?:string};
   let events = $state<Event[]>([]);
   let sales = $state<Sale[]>([]);
@@ -94,7 +94,8 @@
   };
   // Aggregate the selected reporting period by clock hour, across all exhibition dates.
   const hourlyRows = $derived(reportSales.reduce((rows,s)=>{
-    const d=s.createdAt?.toDate?s.createdAt.toDate():null;
+    const at=s.originalSaleCreatedAt??s.createdAt;
+    const d=at?.toDate?at.toDate():null;
     if(!d)return rows;
     const hour=new Intl.DateTimeFormat('en-IN',{hour:'numeric',hour12:true,timeZone:'Asia/Kolkata'}).format(d);
     const hourSort=Number(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hour12:false,timeZone:'Asia/Kolkata'}).format(d));
