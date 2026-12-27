@@ -9,47 +9,62 @@
     onSelect: (tab: WorkspaceTab) => void;
   };
   let { activeTab, dueCount, unassignedCount, showTelecaller, showManagement, onSelect }: Props = $props();
-  const items: { id: WorkspaceTab; icon: string; title: string; description: string; manager?: boolean; telecaller?: boolean }[] = [
-    { id: 'leads', icon: '◫', title: 'Leads', description: 'Pipeline & enquiries' },
-    { id: 'followups', icon: '▦', title: 'Follow-ups', description: 'Calendar & agenda' },
-    { id: 'post_sale', icon: '✓', title: 'Post-Sale', description: 'Invoice-linked customer care' },
-    { id: 'telecaller', icon: '☎', title: 'My Workbench', description: 'Calling queue', telecaller: true },
-    { id: 'team', icon: '♧', title: 'Team & Assignment', description: 'Ownership & workload', manager: true },
-    { id: 'manager', icon: '▤', title: 'Manager Centre', description: 'Live operations', manager: true },
-    { id: 'reports', icon: '▥', title: 'Reports & Quality', description: 'Analytics & governance', manager: true }
+  type Group = 'queue' | 'team' | 'reports';
+  const workItems: {id: WorkspaceTab; label: string; personal?: boolean}[] = [
+    {id: 'leads', label: 'Leads'},
+    {id: 'followups', label: 'Follow-ups'},
+    {id: 'post_sale', label: 'Post-Sale'},
+    {id: 'telecaller', label: 'My Workbench', personal: true}
   ];
+  const managerItems: {id: WorkspaceTab; label: string}[] = [
+    {id: 'team', label: 'Team & Assignment'},
+    {id: 'manager', label: 'Manager Centre'}
+  ];
+  const group = $derived<Group>(activeTab === 'reports' ? 'reports' : activeTab === 'team' || activeTab === 'manager' ? 'team' : 'queue');
+  const visibleWork = $derived(workItems.filter(item => !item.personal || showTelecaller));
+  function selectGroup(next: Group) {
+    if (next === group) return;
+    if (next === 'queue') onSelect(showTelecaller ? 'telecaller' : 'leads');
+    else if (showManagement) onSelect(next === 'team' ? 'team' : 'reports');
+  }
 </script>
 
-<nav class="crm-workspace-tabs crm-workspace-tabs-full" aria-label="CRM workspace">
-  {#each items as item (item.id)}
-    {#if (!item.manager || showManagement) && (!item.telecaller || showTelecaller)}
-      <button
-        type="button"
-        class:active={activeTab === item.id}
-        aria-pressed={activeTab === item.id}
-        onclick={() => onSelect(item.id)}
-      >
-        <span class="tab-icon" aria-hidden="true">{item.icon}</span>
-        <span class="tab-copy"><strong>{item.title}</strong><small>{item.description}</small></span>
-        {#if item.id === 'followups' && dueCount > 0}
-          <span class="tab-count" aria-label={`${dueCount} follow-ups need attention`}>{dueCount}</span>
-        {:else if item.id === 'team' && unassignedCount > 0}
-          <span class="tab-count" aria-label={`${unassignedCount} unassigned leads`}>{unassignedCount}</span>
-        {/if}
+<nav class="crm-workspace-nav" aria-label="CRM workspace">
+  <div class="primary-nav" role="group" aria-label="Workspace views">
+    <button type="button" class={group === 'queue' ? 'active' : ''} aria-pressed={group === 'queue'} onclick={() => selectGroup('queue')}>
+      <span aria-hidden="true" class="icon">▤</span><span>Work Queue</span>{#if dueCount > 0}<span class="count" aria-label={`${dueCount} follow-ups need attention`}>{dueCount}</span>{/if}
+    </button>
+    {#if showManagement}
+      <button type="button" class={group === 'team' ? 'active' : ''} aria-pressed={group === 'team'} onclick={() => selectGroup('team')}>
+        <span aria-hidden="true" class="icon">♧</span><span>Team</span>{#if unassignedCount > 0}<span class="count" aria-label={`${unassignedCount} unassigned leads`}>{unassignedCount}</span>{/if}
+      </button>
+      <button type="button" class={group === 'reports' ? 'active' : ''} aria-pressed={group === 'reports'} onclick={() => selectGroup('reports')}>
+        <span aria-hidden="true" class="icon">▥</span><span>Reports &amp; Quality</span>
       </button>
     {/if}
-  {/each}
+  </div>
+  {#if group === 'queue'}
+    <div class="secondary-nav" role="group" aria-label="Work queue views">
+      {#each visibleWork as item (item.id)}
+        <button type="button" class={activeTab === item.id ? 'selected' : ''} aria-pressed={activeTab === item.id} onclick={() => onSelect(item.id)}>{item.label}{#if item.id === 'followups' && dueCount > 0}<span class="sub-count">{dueCount}</span>{/if}</button>
+      {/each}
+    </div>
+  {:else if group === 'team' && showManagement}
+    <div class="secondary-nav" role="group" aria-label="Team views">
+      {#each managerItems as item (item.id)}
+        <button type="button" class={activeTab === item.id ? 'selected' : ''} aria-pressed={activeTab === item.id} onclick={() => onSelect(item.id)}>{item.label}{#if item.id === 'team' && unassignedCount > 0}<span class="sub-count">{unassignedCount}</span>{/if}</button>
+      {/each}
+    </div>
+  {/if}
 </nav>
 
 <style>
-  .crm-workspace-tabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:7px;margin:14px 0 18px;padding:6px;background:#f4f7f3;border:1px solid #e4ebe3;border-radius:12px}
-  .crm-workspace-tabs>button{min-width:0;min-height:58px;display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px solid transparent;border-radius:9px;background:transparent;color:#526357;text-align:left;cursor:pointer;transition:background .15s,border-color .15s,box-shadow .15s}
-  .crm-workspace-tabs>button:hover{background:#fff;border-color:#e5ece4}
-  .crm-workspace-tabs>button.active{background:#fff;border-color:#d8e5d9;color:#285b45;box-shadow:0 2px 7px rgba(24,59,38,.06)}
-  .tab-icon{width:30px;height:30px;display:grid;place-items:center;flex:0 0 30px;border-radius:8px;background:#e8f0e8;color:#315d45;font-size:16px}
-  .tab-copy{display:grid;gap:3px;min-width:0}.tab-copy strong{font-size:11px;font-weight:750;white-space:normal;line-height:1.25}.tab-copy small{font-size:9px;color:#849087;line-height:1.25}
-  .tab-count{margin-left:auto;display:grid;place-items:center;flex:0 0 auto;min-width:21px;height:21px;padding:0 5px;border-radius:20px;background:#edf3ed;color:#315d45;font-size:10px;font-weight:800}
-  @media(max-width:1250px){.crm-workspace-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}}
-  @media(max-width:700px){.crm-workspace-tabs{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.crm-workspace-tabs>button{padding:8px;min-height:54px}.tab-copy small{font-size:8px}}
-  @media(prefers-reduced-motion:reduce){.crm-workspace-tabs>button{transition:none}}
+  .crm-workspace-nav{box-sizing:border-box;display:grid;gap:6px;min-width:0;max-width:100%;padding:6px;margin:8px 0 12px;background:#f3f7f3;border:1px solid #dde9df;border-radius:12px}
+  .primary-nav,.secondary-nav{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+  button{box-sizing:border-box;min-width:0;max-width:100%;min-height:38px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid transparent;background:transparent;border-radius:8px;color:#496152;padding:7px 10px;cursor:pointer;font:inherit;font-size:12px;font-weight:700;text-align:center;overflow-wrap:anywhere}
+  button:hover{background:#fff;color:#285b45}button:focus-visible{outline:2px solid #2b7553;outline-offset:2px}
+  .primary-nav button{flex:1 1 130px}.primary-nav button.active{background:#285b45;color:#fff;border-color:#285b45;box-shadow:0 2px 6px #184a2e20}
+  .icon{display:grid;place-items:center;flex:0 0 18px;font-size:15px;line-height:1}.count,.sub-count{font-size:10px;font-weight:800;display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 4px;border-radius:10px;background:#e4efe5;color:#285b45;white-space:nowrap}
+  .primary-nav .active .count{background:#fff;color:#285b45}.secondary-nav{border-top:1px solid #dfe9e0;padding-top:5px}.secondary-nav button{background:white;border-color:#e0e9e1;min-height:36px;font-size:11px}.secondary-nav button.selected{color:#285b45;background:#deede2;border-color:#94b49d}
+  @media(max-width:520px){.crm-workspace-nav{gap:5px;padding:5px;margin:7px 0 9px}.primary-nav button{flex:1 1 76px;font-size:11px;min-height:40px;padding:5px 4px;gap:3px}.primary-nav .icon{display:none}.secondary-nav button{flex:1 1 auto;min-height:38px;padding:5px 7px;font-size:11px}.count,.sub-count{height:17px;min-width:17px;padding:0 3px;font-size:9px}}
 </style>
