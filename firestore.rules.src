@@ -1502,9 +1502,8 @@ service cloud.firestore {
     // ==========================================
     match /announcements/{announcementId} {
       allow read: if isOwnerOrHr() || (isAllActiveStaff() && resource.data.status == 'published');
-      // Publish, edit and acknowledgement are handled by manageAnnouncements.
-      // Preserve the pre-existing direct delete pending the separate archive review.
-      allow delete: if isOwnerOrHr();
+      // Publish, edit, acknowledgement and archival are callable-only.
+      // Do not allow a cached legacy browser to erase published or archived notices.
     }
 
     // ==========================================
