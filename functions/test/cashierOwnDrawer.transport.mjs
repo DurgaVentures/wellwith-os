@@ -74,5 +74,19 @@ try{
  assert.ok((await call('closeCashierShift',cls,t)).body.result.replayed);assert.ok((await call('recordCashierPettyCash',petty,t)).body.result.replayed);
  assert.equal((await shift.get()).data().closingCash,90);assert.equal((await exp.get()).data().totalAmount,13);
  assert.equal((await db.collection('expenses').get()).size,2);assert.equal((await db.collection('sales').get()).size,5);assert.equal((await db.collection('journalEntries').get()).size,0);assert.ok((await call('manageStaffCounterExpenses',pay,t)).body.result.replayed);
+ // Finance emergency close and correction over the real authenticated registered transport.
+ const managerShift='manager-intervention';await db.doc('cashierShifts/'+managerShift).set({cashierUid:uid,status:'open',openingCash:25,openedAt:Timestamp.now()});
+ await db.doc('cashierShifts/active-control').set({status:'open',activeShiftId:managerShift,lastClosedShiftId:shiftId});
+ const mgr={action:'preview',kind:'emergency_close',shiftId:managerShift,closingCash:0,reason:'Synthetic emergency reviewed count'};
+ deny(await call('manageCashierShiftIntervention',mgr,t),'PERMISSION_DENIED');
+ const preview=await call('manageCashierShiftIntervention',mgr,c);assert.ok(preview.ok,JSON.stringify(preview.body));assert.equal(preview.body.result.electronicReviewRequired,true);
+ const commit={...mgr,action:'commit',requestId:randomUUID(),reviewDigest:preview.body.result.reviewDigest};
+ const [ma,mb]=await Promise.all([call('manageCashierShiftIntervention',commit,c),call('manageCashierShiftIntervention',commit,c)]);assert.ok(ma.ok&&mb.ok,JSON.stringify([ma.body,mb.body]));assert.equal([ma,mb].filter(r=>!r.body.result.replayed).length,1);
+ assert.equal((await db.doc('cashierShifts/'+managerShift).get()).data().closingCash,0);assert.equal((await db.doc('cashierShifts/'+managerShift).get()).data().closingReconciliation,undefined);
+ const correct={...mgr,kind:'cash_count_correction',closingCash:5,reason:'Synthetic manager corrected actual count'};
+ const cp=await call('manageCashierShiftIntervention',correct,c);assert.ok(cp.ok,JSON.stringify(cp.body));
+ const cc=await call('manageCashierShiftIntervention',{...correct,action:'commit',requestId:randomUUID(),reviewDigest:cp.body.result.reviewDigest},c);assert.ok(cc.ok,JSON.stringify(cc.body));
+ assert.equal((await db.doc('cashierShifts/'+managerShift).get()).data().status,'pending_review');assert.equal((await db.doc('cashierShifts/'+managerShift).get()).data().closingCash,5);assert.equal((await db.doc('cashierShifts/'+managerShift).collection('managerEvents').get()).size,2);
+ assert.equal((await db.collection('journalEntries').get()).size,0);assert.equal((await db.collection('expenses').get()).size,2);
  console.log('PASS own drawer, staff request/payment role separation, exact idempotent payouts and proof, split/credit/other-channel closing, stale review denial, exact closure replay, no duplicate journals');
 }finally{await db.terminate();}

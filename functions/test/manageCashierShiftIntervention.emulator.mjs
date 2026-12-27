@@ -1,0 +1,54 @@
+import {test,after} from 'node:test';import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8787');
+const {manageCashierShiftIntervention}=await import('../lib/pos/manageCashierShiftIntervention.js');
+const {closeCashierShift}=await import('../lib/pos/closeCashierShift.js');
+initializeApp({projectId:'demo-drawer-intervention-'+randomUUID().slice(0,8)});const db=getFirestore();after(()=>db.terminate());
+const start=Timestamp.fromMillis(1700000000000),uid='manager';
+for(const [id,role,status] of [['manager','manager','active'],['owner','owner','active'],['accounts','accounts','active'],['cashier','cashier','active'],['inactive','owner','inactive']])await db.doc('users/'+id).set({role,status,displayName:'Synthetic '+id});
+const control=db.doc('cashierShifts/active-control'),s=db.doc('cashierShifts/s1');
+const run=(data,actor=uid)=>manageCashierShiftIntervention.run({data,auth:actor?{uid:actor}:undefined});
+const preview=(kind='emergency_close',shiftId='s1',closingCash=0)=>({action:'preview',kind,shiftId,closingCash,reason:'Synthetic detailed physical count reason'});
+const commit=(d,p,requestId=randomUUID())=>({...d,action:'commit',reviewDigest:p.reviewDigest,requestId});
+test('manager foreign emergency cash-only preview, role and current-control denial, stale check, exact replay',async()=>{
+ await s.set({cashierUid:'cashier',status:'open',openingCash:150,openedAt:start});await control.set({status:'open',activeShiftId:'s1',lastClosedShiftId:null});
+ const d=preview();
+ for(const actor of ['cashier','inactive','missing'])await assert.rejects(run(d,actor),{code:'permission-denied'});
+ await assert.rejects(run(d,''),{code:'unauthenticated'});await assert.rejects(run({...d,reason:'short'}),{code:'invalid-argument'});
+ await assert.rejects(run({...d,shiftId:'active-control'}),{code:'invalid-argument'});
+ await assert.rejects(run({...d,closingCash:1.0001}),{code:'invalid-argument'});
+ await assert.rejects(closeCashierShift.run({auth:{uid},data:{shiftId:'s1',closingCash:0,reason:d.reason,requestId:randomUUID()}}),{code:'permission-denied'});
+ const p=await run(d);assert.equal(p.cashOnlyIntervention,true);assert.equal(p.financeReviewOutstanding,true);assert.equal(p.electronicReviewRequired,true);assert.equal(p.originalCounterSnapshot,null);assert.equal((await s.collection('managerEvents').get()).size,0);
+ await control.update({updatedBy:'synthetic-stale'});await assert.rejects(run(commit(d,p)),{code:'failed-precondition'});
+ const fresh=await run(d),request=commit(d,fresh);const a=await Promise.all([run(request),run(request)]);assert.equal(a.filter(x=>!x.replayed).length,1);assert.ok(a.every(x=>x.financeReviewOutstanding&&x.electronicReviewRequired));
+ const closed=(await s.get()).data();assert.equal(closed.closingCash,0);assert.equal(closed.openingCash,150);assert.equal(closed.status,'pending_review');assert.equal(closed.closedBy,'manager');assert.equal(closed.closingReconciliation,undefined);
+ assert.equal((await control.get()).get('lastClosedShiftId'),'s1');assert.equal((await s.collection('managerEvents').get()).size,1);assert.equal((await s.collection('managerEvents').doc(a[0].eventId).get()).get('originalCounterSnapshot'),null);assert.equal((await s.collection('managerEvents').doc(a[0].eventId).get()).get('electronicReviewRequired'),true);
+ await assert.rejects(run({...request,closingCash:10}),{code:'already-exists'});await assert.rejects(run(commit(d,fresh)),{code:'failed-precondition'});
+ await assert.rejects(run(request,'owner'),{code:'failed-precondition'});
+});
+test('pending correction preserves original read-only counter snapshot including expected and observed tenders, only current pending drawer',async()=>{
+ const snap={expectedCashPaise:10000,observedCashPaise:9000,observedUpiPaise:2500,observedCardPaise:500,shift:{cash:10000,upi:2500,card:500,bank:0},variances:{cashPaise:-1000,upiPaise:0,cardPaise:0},reviewDigest:'a'.repeat(64)};
+ await s.set({cashierUid:'cashier',status:'pending_review',openingCash:150,closingCash:90,openedAt:start,closedAt:start,closingNote:'Original count',closingReconciliation:snap});await control.set({status:'closed',activeShiftId:null,lastClosedShiftId:'s1'});
+ const d=preview('cash_count_correction','s1',0);const p=await run(d,'accounts');assert.deepEqual(p.originalCounterSnapshot,snap);assert.equal(p.previousClosingCash,90);
+ await s.update({closingNote:'Changed elsewhere'});await assert.rejects(run(commit(d,p),'accounts'),{code:'failed-precondition'});
+ const f=await run(d,'accounts'),request=commit(d,f);const [a,b]=await Promise.all([run(request,'accounts'),run(request,'accounts')]);assert.equal([a,b].filter(v=>!v.replayed).length,1);
+ const corrected=(await s.get()).data();assert.deepEqual(corrected.closingReconciliation,snap);assert.equal(corrected.closingCash,0);assert.equal(corrected.managerCorrectionOldCash,90);assert.equal(corrected.managerCorrectionNewCash,0);assert.equal(corrected.status,'pending_review');assert.equal(corrected.closedAt.isEqual(start),true);
+ const event=(await s.collection('managerEvents').doc(a.eventId).get()).data();assert.deepEqual(event.originalCounterSnapshot,snap);assert.equal(event.previousClosingCash,90);assert.equal(event.correctedClosingCash,0);
+ await assert.rejects(run(commit(d,f),'accounts'),{code:'invalid-argument'});
+ await s.update({status:'reviewed'});assert.equal((await run(request,'accounts')).replayed,true);await assert.rejects(run(d,'accounts'),{code:'failed-precondition'});
+ await control.set({status:'open',activeShiftId:'s2',lastClosedShiftId:'s1'});await s.update({status:'pending_review'});await assert.rejects(run(d,'accounts'),{code:'failed-precondition'});
+ for(const col of ['sales','expenses','journalEntries','customerReceipts','inventoryMovements','customerCreditNotes'])assert.equal((await db.collection(col).get()).size,0);
+});
+test('finance own drawer must use normal close; old normal close still replayable',async()=>{
+ const own=db.doc('cashierShifts/s2');await own.set({cashierUid:'manager',status:'open',openingCash:0,openedAt:start});await control.set({status:'open',activeShiftId:'s2',lastClosedShiftId:'s1'});
+ await assert.rejects(run(preview('emergency_close','s2')), {code:'failed-precondition'});
+ const request={shiftId:'s2',closingCash:0,reason:'',requestId:randomUUID()};assert.equal((await closeCashierShift.run({auth:{uid},data:request})).closed,true);assert.equal((await closeCashierShift.run({auth:{uid},data:request})).replayed,true);
+});
+test('concurrent different reviewed correction attempts: exactly one event and no overwrite',async()=>{
+ const target=db.doc('cashierShifts/s3');await target.set({cashierUid:'cashier',status:'pending_review',openingCash:50,closingCash:50,openedAt:start,closedAt:start,closingNote:'Synthetic original'});await control.set({status:'closed',activeShiftId:null,lastClosedShiftId:'s3'});
+ const a=preview('cash_count_correction','s3',40),b=preview('cash_count_correction','s3',30),[pa,pb]=await Promise.all([run(a),run(b,'owner')]);
+ const result=await Promise.allSettled([run(commit(a,pa)),run(commit(b,pb),'owner')]);
+ assert.equal(result.filter(r=>r.status==='fulfilled').length,1);assert.equal(result.filter(r=>r.status==='rejected'&&r.reason.code==='failed-precondition').length,1);
+ assert.equal((await target.collection('managerEvents').get()).size,1);assert.ok([30,40].includes((await target.get()).get('closingCash')));
+});

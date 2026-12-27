@@ -6,21 +6,28 @@ const chromium=pw.chromium??pw.default?.chromium;
 const port=Number(process.env.CASHIER_BROWSER_PORT||5192);
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{
  name:'cashier-expense-fixture',enforce:'pre',transform(source,id){
-  if(id.endsWith('/src/main.ts'))return `import{mount}from'svelte';import Shift from './modules/pos/CashierShiftPanel.svelte';import Expenses from './modules/expenses/Expenses.svelte';import Staff from './modules/expenses/StaffCounterExpenses.svelte';import './styles/global.css';const mode=new URLSearchParams(location.search).get('mode');const target=document.getElementById('app');target.classList.add('page-content');mount(mode==='expenses'?Expenses:mode==='staff'?Staff:Shift,{target});`;
-  if(!['CashierShiftPanel.svelte','Expenses.svelte','StaffCounterExpenses.svelte'].some(f=>id.endsWith('/'+f)))return;
+  if(id.endsWith('/src/main.ts'))return `import{mount}from'svelte';import './styles/global.css';const mode=new URLSearchParams(location.search).get('mode');const target=document.getElementById('app');target.classList.add('page-content');const mod=mode==='expenses'?await import('./modules/expenses/Expenses.svelte'):mode==='staff'?await import('./modules/expenses/StaffCounterExpenses.svelte'):mode==='books'?await import('./modules/books/Books.svelte'):await import('./modules/pos/CashierShiftPanel.svelte');mount(mod.default,{target});`;
+  if(!['CashierShiftPanel.svelte','Expenses.svelte','StaffCounterExpenses.svelte','Books.svelte'].some(f=>id.endsWith('/'+f)))return;
   const auth=`const auth={currentUser:{uid:'fixture',displayName:'Synthetic staff'}},db={},functions={};`;
   const firestore=`
    const snap=(data:any)=>({id:data?.id??'fixture',exists:()=>data!==null,data:()=>data});
    const collection=(_d:any,name:string,...args:any[])=>({name,args}),doc=(_d:any,name:string,id:string)=>({name,id});
    const query=(r:any,..._args:any[])=>r,where=(...v:any[])=>v,orderBy=(...v:any[])=>v,limit=(...v:any[])=>v;
-   const role=new URLSearchParams(location.search).get('mode')==='expenses'?'owner':'cashier';
-   const fixtureShift={id:'shift',cashierUid:'fixture',cashierName:'Synthetic cashier',status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',openingCash:100,closedAtClient:'2026-12-26T12:00:00Z',closingCash:115,openedAtClient:'2026-12-26T08:00:00Z'};
+   const mode=new URLSearchParams(location.search).get('mode');const role=['expenses','manager','books'].includes(mode??'')?'owner':'cashier';
+   const fixtureShift={id:'shift',cashierUid:['manager','books'].includes(mode??'')?'foreign-cashier':'fixture',cashierName:'Synthetic cashier',status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',openingCash:100,closedAtClient:'2026-12-26T12:00:00Z',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined,closingReconciliation:sessionStorage.getItem('fixture-normal-review')?{date:'2026-12-26',expectedCashPaise:10000,observedCashPaise:10000,shift:{cash:0,upi:3300,card:1500,bank:0},observedUpiPaise:3300,observedCardPaise:1500,pettyCashPaise:0,otherCashMovements:0,unresolvedPayments:0,variances:{cashPaise:0,upiPaise:0,cardPaise:0}}:undefined,openedAtClient:'2026-12-26T08:00:00Z'};
    const getDoc=async(r:any)=>r.name==='users'?snap({role,status:'active',displayName:'Synthetic staff'}):r.name==='cashierShifts'&&r.id==='active-control'?snap(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'}):r.name==='cashierShifts'?snap({...fixtureShift,status:sessionStorage.getItem('fixture-closed')?'pending_review':'open'}):snap(null);
    const rows:Record<string,any[]>={
+    cashierShifts:[{id:'active-control',...(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'})},fixtureShift],
     expenseCategories:[{id:'cat',businessUnit:'general',category:'Office supplies',subcategories:[]}],
-    expenses:[{id:'pc',expenseNo:'PC-FIX',expenseDate:'2026-12-26',businessUnit:'store',category:'Other',description:'Synthetic counter payout',totalAmount:15,paidAmount:15,paymentStatus:'paid',paymentMode:'Cash',cashierShiftId:'shift',recordedFrom:'cashier_shift',reviewStatus:'pending_review',supplierInvoiceNo:'PROOF'},...Array.from({length:63},(_,i)=>({id:'e'+i,expenseNo:'EXP-'+i,expenseDate:'2026-12-26',businessUnit:'general',category:'Office supplies',description:'Synthetic office expense '+i,totalAmount:5,paidAmount:5,paymentMode:'UPI',paymentStatus:'paid',reviewStatus:'approved'}))]};
-   const getDocs=async(r:any)=>({docs:(rows[r.name]??[]).map(snap)});
-   const runTransaction=async()=>{throw Error('unexpected legacy transaction')},deleteDoc=runTransaction,updateDoc=runTransaction,writeBatch=runTransaction,serverTimestamp=()=>null;
+    expenses:[{id:'pc',expenseNo:'PC-FIX',expenseDate:'2026-12-26',createdAt:'2026-12-26T07:00:00Z',businessUnit:'store',category:'Other',description:'Synthetic counter payout',totalAmount:15,paidAmount:15,paymentStatus:'paid',paymentMode:'Cash',cashierShiftId:'shift',recordedFrom:'cashier_shift',reviewStatus:'pending_review',supplierInvoiceNo:'PROOF'},...Array.from({length:63},(_,i)=>({id:'e'+i,expenseNo:'EXP-'+i,expenseDate:'2026-12-26',businessUnit:'general',category:'Office supplies',description:'Synthetic office expense '+i,totalAmount:5,paidAmount:5,paymentMode:'UPI',paymentStatus:'paid',reviewStatus:'approved'}))]};
+   const getDocs=async(r:any)=>({docs:(r.name==='cashierShifts'?[{id:'active-control',...(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'})},{...fixtureShift,status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined}]:(rows[r.name]??[])).map(snap)});
+   const unexpected=async()=>{throw Error('unexpected legacy transaction')},deleteDoc=unexpected,updateDoc=unexpected,writeBatch=unexpected,serverTimestamp=()=>null;
+   const runTransaction=async(_d:any,fn:any)=>{
+     if(mode!=='books'||!sessionStorage.getItem('fixture-enable-review'))throw Error('unexpected legacy transaction');
+     const writes:any[]=[];
+     await fn({get:async(r:any)=>r.id==='active-control'?getDoc(r):snap({...fixtureShift,status:'pending_review',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined}),update:(r:any,data:any)=>writes.push({id:r.id,data})});
+     sessionStorage.setItem('fixture-review-writes',JSON.stringify(writes));
+   };
   `;
   const calls=`
    const httpsCallable=<Req,Res>(_f:any,name:string)=>async(payload:Req):Promise<{data:Res}>=>{
@@ -32,6 +39,13 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,st
     if(name==='manageStaffCounterExpenses'&&p.action==='request'){
      sessionStorage.setItem('fixture-requests',JSON.stringify([{id:'syn',requesterUid:'fixture',requesterName:'Synthetic staff',amountPaise:p.amount*100,category:p.category,description:p.description,proofReference:p.proofReference,status:'pending',expenseNo:'',resolutionNote:'',createdAt:1}]));
      return {data:{saved:true,status:'pending',id:'syn'} as Res};
+    }
+    if(name==='manageCashierShiftIntervention'){
+     if(p.action==='preview')return {data:{ready:true,shiftId:p.shiftId,kind:p.kind,closingCash:p.closingCash,previousClosingCash:sessionStorage.getItem('fixture-manager-count')===null?null:Number(sessionStorage.getItem('fixture-manager-count')),openingCash:100,reviewDigest:'b'.repeat(64),financeReviewOutstanding:true,electronicReviewRequired:true} as Res};
+     if(p.action!=='commit'||p.reviewDigest!=='b'.repeat(64))throw Error('Unexpected manager action');
+     sessionStorage.setItem('fixture-closed','yes');sessionStorage.setItem('fixture-manager-count',String(p.closingCash));sessionStorage.setItem('fixture-manager-event',p.kind==='emergency_close'?'synthetic-emergency-event':'synthetic-correction-event');
+     if(mode==='manager'&&!sessionStorage.getItem('fixture-manager-response-lost')){sessionStorage.setItem('fixture-manager-response-lost','yes');throw Error('Synthetic lost response');}
+     return {data:{saved:true,shiftId:p.shiftId,eventId:'synthetic-manager-event',status:'pending_review',financeReviewOutstanding:true,electronicReviewRequired:true} as Res};
     }
     if(name==='closeCashierShift'){sessionStorage.setItem('fixture-closed','yes');return {data:{closed:true,status:'pending_review'} as Res};}
     if(name==='saveExpenseEntry')return {data:{id:'new',expenseNo:'EXP-NEW'} as Res};
@@ -48,7 +62,7 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,st
 },svelte()]});await vite.listen();
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox']});
 try{
- const open=async(width,mode='shift')=>{const p=await browser.newPage({viewport:{width,height:850}});p.setDefaultTimeout(18000);await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await p.goto('http://127.0.0.1:'+port+'/?mode='+mode);return p;};
+ const open=async(width,mode='shift')=>{const p=await browser.newPage({viewport:{width,height:850}});p.setDefaultTimeout(45000);await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await p.goto('http://127.0.0.1:'+port+'/?mode='+mode,{waitUntil:'commit',timeout:60000});return p;};
  for(const width of [320,390,768,1280]){
   const p=await open(width);
   await p.getByRole('button',{name:/Store cash counter/}).click();
@@ -66,6 +80,22 @@ try{
   const calls=await p.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));
   assert.equal(calls.length,1);assert.equal(calls[0].name,'closeCashierShift');assert.deepEqual(calls[0].payload.reconciliation,{reviewDigest:'a'.repeat(64),observedUpi:33,observedCard:15});assert.equal(calls[0].payload.closingCash,115);
   await p.close();
+  const m=await open(width,'manager');await m.getByRole('button',{name:/Store cash counter/}).click();await m.getByRole('button',{name:/Close counter/}).click();await m.getByLabel('Physical cash counted at close').fill('0');await m.getByLabel(/Closing note/).fill('Synthetic detailed emergency count reason');assert.equal(await m.getByLabel('Actual UPI collected (₹)').count(),0);await m.getByText(/Electronic checks outstanding/i).waitFor();assert.ok(await m.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  m.once('dialog',dialog=>dialog.accept());await m.getByRole('button',{name:'Emergency close counter',exact:true}).click();await m.getByText(/Manager action not confirmed/).waitFor();await m.reload();await m.getByRole('button',{name:'Retry same manager action'}).click();await m.getByText(/Emergency physical cash count recorded/).waitFor();const callsM=await m.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));assert.equal(callsM.length,3);assert.deepEqual(callsM[1].payload,callsM[2].payload);assert.equal(callsM[1].payload.closingCash,0);assert.equal(Object.hasOwn(callsM[1].payload,'observedUpi'),false);await m.close();
+  const b=await open(width,'books');await b.getByRole('button',{name:'Cash Control',exact:true}).click();await b.getByRole('button',{name:'Manager action',exact:true}).click();await b.getByLabel('Physical cash count (₹)').fill('0');await b.getByLabel('Mandatory reason').fill('Synthetic manager emergency closure');b.once('dialog',dialog=>dialog.accept());await b.getByRole('button',{name:'Emergency close & submit for review'}).click();await b.getByText(/Emergency physical cash count recorded/).waitFor();await b.getByRole('button',{name:'Manager action',exact:true}).click();await b.getByLabel('Physical cash count (₹)').fill('5');await b.getByLabel('Mandatory reason').fill('Synthetic pending cash count correction');b.once('dialog',dialog=>dialog.accept());await b.getByRole('button',{name:'Save audited cash-count correction'}).click();await b.getByText(/Audited physical count correction saved/).waitFor();const callsB=await b.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));assert.deepEqual(callsB.map(x=>x.payload.action),['preview','commit','preview','commit']);assert.equal(callsB[3].payload.kind,'cash_count_correction');assert.equal(callsB[3].payload.closingCash,5);assert.ok(await b.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Books overflow '+width);
+  await b.getByText(/No cashier-submitted UPI\/card evidence/).waitFor();
+  await b.evaluate(()=>sessionStorage.setItem('fixture-enable-review','yes'));
+  b.once('dialog',async dialog=>{assert.match(dialog.message(),/manually verifying.*UPI and card/);await dialog.dismiss();});
+  await b.getByRole('button',{name:'Review & save',exact:true}).click();assert.equal(await b.evaluate(()=>sessionStorage.getItem('fixture-review-writes')),null);
+  await b.evaluate(()=>sessionStorage.setItem('fixture-manager-count','6'));
+  b.once('dialog',dialog=>dialog.accept());await b.getByRole('button',{name:'Review & save',exact:true}).click();await b.getByText(/Physical closing count or manager event changed/).waitFor();assert.equal(await b.evaluate(()=>sessionStorage.getItem('fixture-review-writes')),null);
+  await b.evaluate(()=>{sessionStorage.setItem('fixture-manager-count','5');sessionStorage.setItem('fixture-manager-event','synthetic-concurrent-event');});
+  b.once('dialog',dialog=>dialog.accept());await b.getByRole('button',{name:'Review & save',exact:true}).click();await b.getByText(/Physical closing count or manager event changed/).waitFor();assert.equal(await b.evaluate(()=>sessionStorage.getItem('fixture-review-writes')),null);
+  await b.evaluate(()=>sessionStorage.setItem('fixture-manager-event','synthetic-correction-event'));
+  b.once('dialog',dialog=>dialog.accept());await b.getByRole('button',{name:'Review & save',exact:true}).click();await b.getByText(/reconciled. Variance/).waitFor();
+  const reviewWrites=await b.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-review-writes')));assert.equal(reviewWrites[0].data.status,'reviewed');assert.equal(reviewWrites[0].data.reviewedBy,'fixture');assert.equal(Object.hasOwn(reviewWrites[0].data,'closingCash'),false);assert.equal(Object.hasOwn(reviewWrites[0].data,'closingReconciliation'),false);
+  await b.evaluate(()=>{sessionStorage.setItem('fixture-normal-review','yes');sessionStorage.setItem('fixture-manager-count','100');sessionStorage.removeItem('fixture-manager-event');sessionStorage.removeItem('fixture-review-writes');});await b.reload();await b.getByRole('button',{name:'Cash Control',exact:true}).click();await b.getByText(/Cashier-submitted Store counter check/).waitFor();assert.equal(await b.getByText(/No cashier-submitted UPI\/card evidence/).count(),0);
+  b.once('dialog',async dialog=>{await dialog.dismiss();throw Error('Clean normal review unexpectedly prompted');});await b.getByRole('button',{name:'Review & save',exact:true}).click();await b.getByText(/reconciled. Variance/).waitFor();assert.equal(await b.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-review-writes'))[0].data.status),'reviewed');await b.close();
   const e=await open(width,'expenses');
   await e.getByRole('button',{name:'＋ Expense'}).click();
   const form=e.getByRole('region',{name:'Record expense'});
