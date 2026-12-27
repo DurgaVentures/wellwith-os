@@ -150,9 +150,9 @@
   let transferringInvoices = $state(false);
   let transferError = $state('');
   let transferEpoch=0;
-  type ReplacementTarget={batchId:string;batchNo:string;before:number|null;after:number|null;unitCost:number|null;costDifference:number|null;origin:string;mirrorMatches:boolean;hasBalance:boolean;eligibleTransfer:boolean;combinedAvailable:boolean;combinedAfter:number|null;transferIds:string[]};
-  type ReplacementRow={invoiceNo:string;productName:string;batchNo:string;expiryDate:string;quantity:number;source:{batchId:string;before:number;after:number;unitCost:number};targets:ReplacementTarget[]};
-  type ReplacementReview={readOnly:boolean;event:{id:string;name:string};numbering:{nextCandidate:string;numberReserved:boolean};periodOpen:boolean;invoiceReviews:{invoiceNo:string;total:number;paymentMode:string;gstPreserved:boolean;recordedWhatsAppEvidence:boolean;blockers:string[]}[];rows:ReplacementRow[];allRowsHaveUniqueTransferredCandidate:boolean;allRecordsReadyForSeparateApproval:boolean;reviewDigest:string};
+  type ReplacementTarget={lotIssues?:string[];originReason?:string;independentOpeningEvidence?:{state:string;reviewOnly:boolean}|null;mfgDate?:string;expiryDate?:string;receivedDate?:string;batchId:string;batchNo:string;before:number|null;after:number|null;unitCost:number|null;costDifference:number|null;origin:string;mirrorMatches:boolean;hasBalance:boolean;eligibleTransfer:boolean;combinedAvailable:boolean;combinedAfter:number|null;transferIds:string[]};
+  type ReplacementRow={invoiceNo:string;productName:string;batchNo:string;expiryDate:string;quantity:number;source:{mfgDate?:string;expiryDate?:string;receivedDate?:string;batchId:string;before:number;after:number;unitCost:number};targets:ReplacementTarget[]};
+  type ReplacementReview={readOnly:boolean;event:{id:string;name:string};numbering:{nextCandidate:string;numberReserved:boolean};periodOpen:boolean;invoiceReviews:{invoiceNo:string;total:number;paymentMode:string;gstPreserved:boolean;recordedWhatsAppEvidence:boolean;delivery?:{state:string;recordedState?:string;verifiedProviderBinding:boolean};issuedPdfEvidence?:{state:string;downloadVerified:false};blockers:string[]}[];rows:ReplacementRow[];allRowsHaveUniqueTransferredCandidate:boolean;allRecordsReadyForSeparateApproval:boolean;reviewDigest:string};
   let replacementReview=$state<ReplacementReview|null>(null);
   let transferSelectedNumbers=$state<string[]>([]);
   const canReviewExhibitionCorrection=$derived(authorized&&['owner','super_admin','manager'].includes(invoiceRegisterRole));
@@ -192,6 +192,26 @@
     finally{if(current())transferringInvoices=false;}
   }
   const targetStatus=(t:ReplacementTarget,unique:boolean)=>!t.mirrorMatches?'Stock and POS mirror need review · not eligible':!t.hasBalance?'Insufficient stock · not eligible':t.eligibleTransfer&&!t.combinedAvailable?'Combined selected quantity exceeds available stock · not eligible':t.origin==='linked-source-transfer'&&t.eligibleTransfer&&t.combinedAvailable?(unique?'Verified prior transfer · candidate':'Multiple verified transfer candidates · review required'):t.origin==='independent-lot'?'Independent opening lot · not eligible':t.origin==='independent-transfer-root'?'Transfer not linked to original lot · not eligible':'Transfer ancestry invalid or later than sale · not eligible';
+  const correctionEvidenceLabels:Record<string,string> = {
+    'inventory-last-movement-missing-initial-matches-mirror':'Inventory has only its initial movement; POS references that same movement. Exact movement history still needs review.',
+    'last-movement-mirror-mismatch':'Inventory and POS latest movement references differ.',
+    'quantity-mismatch-or-invalid':'Inventory / POS quantity differs or is invalid.',
+    'transfer-after-sale':'This recorded transfer occurred after the original sale.',
+    'paired-movement-after-sale':'A recorded transfer movement occurred after the original sale.',
+    'verified-prior-source-transfer':'Prior transfer ancestry matches original lot.',
+    'no-recorded-transfer-ancestry':'No recorded transfer ancestry for this lot.',
+    'verified-independent-opening-lot':'Independent opening receipt is verified. Separate physical confirmation and policy required; not eligible for automatic replacement.',
+    'opening-evidence-conflict':'Opening-stock evidence has a timing, identity or cost conflict.',
+    'not-proven':'Independent opening receipt not verified.',
+    'original-pdf-metadata-verified':'Original published PDF metadata and digest verified. Exact PDF bytes not yet retrieved or archived.',
+    'exact-original-pdf-evidence-needs-review':'Exact published invoice PDF evidence needs finance review.',
+    'delivery-bound-proof-incomplete':'Recorded message identity or delivery requires finance review.',
+    'owner-review-required':'Owner review required for an issued invoice.',
+    'read':'Read by customer','delivered':'Delivered to customer','sent':'Accepted for sending by provider',
+    'provider-binding-needs-review':'Recorded provider state needs identity verification','ready_for_delivery':'Queued for delivery','claimed':'Preparing delivery',
+    'held':'Delivery held','sending':'Delivery in progress','uncertain':'Provider outcome uncertain','rejected':'Rejected','failed':'Delivery failed','no-original-record':'No original delivery record'
+  };
+  const evidenceLabel=(code:string)=>correctionEvidenceLabels[code]??code.replaceAll('-',' ');
   const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value || 0);
   const timestampDate = (value: unknown): Date | null => {
     if (value && typeof value === 'object' && 'toDate' in value && typeof (value as {toDate?: unknown}).toDate === 'function') {
@@ -867,16 +887,16 @@
       {#if replacementReview}
         <div class="sr-transfer-summary"><div><span>Exhibition</span><strong>{replacementReview.event.name}</strong></div><div><span>Accounting & GST</span><strong>{replacementReview.periodOpen?'Owner-verified open':'Owner review needed'}</strong></div><div><span>Possible next EX number</span><strong>{replacementReview.numbering.nextCandidate}</strong><small>Not reserved · may change</small></div><div><span>Physical batch confirmation</span><strong>Required before approval</strong></div></div>
         {#each replacementReview.invoiceReviews as invoice (invoice.invoiceNo)}
-          <section class="sr-review-card"><h3>{invoice.invoiceNo}</h3><p class="muted">{money(invoice.total)} · {invoice.paymentMode} · original number retained</p><p>{invoice.gstPreserved?'GST snapshot verified for Karnataka':'GST evidence needs review'} · {invoice.recordedWhatsAppEvidence?'Existing WhatsApp evidence':'No recorded WhatsApp delivery evidence'}</p><small>Confirm separately that the original was never issued, printed or shared. No automatic replacement.</small>
+          <section class="sr-review-card"><h3>{invoice.invoiceNo}</h3><p class="muted">{money(invoice.total)} · {invoice.paymentMode} · original number retained</p><p>{invoice.gstPreserved?'GST snapshot verified for Karnataka':'GST evidence needs review'} · {invoice.recordedWhatsAppEvidence?'Existing WhatsApp evidence':'No recorded WhatsApp delivery evidence'}</p>{#if invoice.delivery}<p>{evidenceLabel(invoice.delivery.state)}{invoice.delivery.recordedState?' · recorded '+evidenceLabel(invoice.delivery.recordedState):''}</p>{/if}{#if invoice.issuedPdfEvidence&&invoice.issuedPdfEvidence.state!=='not-applicable-or-unresolved'}<small>{evidenceLabel(invoice.issuedPdfEvidence.state)}</small>{/if}<small>{invoice.recordedWhatsAppEvidence?'Issued or potentially issued invoice. Do not attest never issued or delete/reissue without separately approved finance review.':'Confirm separately that the original was never issued, printed or shared.'} No automatic replacement.</small>
           {#if invoice.blockers.length}<ul class="sr-review-blockers">{#each invoice.blockers as blocker}<li>{blocker}</li>{/each}</ul>{:else}<p class="sr-review-ok">Recorded invoice evidence passed.</p>{/if}</section>
         {/each}
         {#each replacementReview.rows as row,idx (idx)}
           <section class="sr-review-card"><h3>{row.productName} · {row.quantity} unit(s)</h3><p class="muted">{row.invoiceNo} · Batch {row.batchNo} · expiry {row.expiryDate}</p>
-          <div class="sr-review-stock"><span>Original Store lot <small>Proposed restoration · {money(row.source.unitCost)}/unit</small></span><strong>{row.source.before} → {row.source.after}</strong></div>
+          <div class="sr-review-stock"><span>Original Store lot <small>Proposed restoration · {money(row.source.unitCost)}/unit{row.source.mfgDate?' · Mfg '+row.source.mfgDate:''}</small></span><strong>{row.source.before} → {row.source.after}</strong></div>
           {#if row.targets.length===0}<p class="sr-transfer-warning">No matching Exhibit lot was found. Do not adjust stock.</p>{/if}
           {#each row.targets as target (target.batchId)}
             {@const unique=row.targets.filter(t=>t.eligibleTransfer&&t.combinedAvailable).length===1}
-            <div class="sr-review-stock"><span>Exhibition lot · {target.batchNo}<small>{targetStatus(target,unique)}</small><small>{target.unitCost===null?'Cost unknown':money(target.unitCost)+'/unit'}{target.costDifference===null?'':' · Cost difference '+money(target.costDifference)}</small></span><strong>{#if unique&&target.eligibleTransfer&&target.combinedAvailable&&target.combinedAfter!==null}{target.before??'—'} → {target.combinedAfter}{:else}{target.before??'—'} available{/if}</strong></div>
+            <div class="sr-review-stock"><span>Exhibition lot · {target.batchNo}<small>{targetStatus(target,unique)}</small>{#each target.lotIssues??[] as code}<small>{evidenceLabel(code)}</small>{/each}{#if target.originReason}<small>{evidenceLabel(target.originReason)}</small>{/if}{#if target.independentOpeningEvidence}<small>{evidenceLabel(target.independentOpeningEvidence.state)}</small>{/if}{#if target.mfgDate&&target.expiryDate}<small>Mfg {target.mfgDate} · expiry {target.expiryDate}</small>{/if}<small>{target.unitCost===null?'Cost unknown':money(target.unitCost)+'/unit'}{target.costDifference===null?'':' · Cost difference '+money(target.costDifference)}</small></span><strong>{#if unique&&target.eligibleTransfer&&target.combinedAvailable&&target.combinedAfter!==null}{target.before??'—'} → {target.combinedAfter}{:else}{target.before??'—'} available{/if}</strong></div>
           {/each}
           </section>
         {/each}
