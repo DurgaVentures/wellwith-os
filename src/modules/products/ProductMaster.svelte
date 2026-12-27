@@ -19,6 +19,7 @@
     imageUrl: string;
     gstRate: number;
     unit: string;
+    mrp?: number;
     retailPrice: number;
     b2bPrice: number;
     onlinePrice: number;
@@ -69,7 +70,7 @@
 
   const blank = () => ({
     sku: '', name: '', category: 'Juice & Pulp', subcategory: '', hsnCode: '', barcode: '', description: '', imageUrl: '', healthConcernTags: [] as string[],
-    gstRate: 5, unit: 'pcs', purchaseCost: 0, retailPrice: 0, b2bPrice: 0, onlinePrice: 0, minimumOnlinePrice: 0, isFeatured: false,
+    gstRate: 5, unit: 'pcs', purchaseCost: 0, mrp: undefined as number|undefined, retailPrice: 0, b2bPrice: 0, onlinePrice: 0, minimumOnlinePrice: 0, isFeatured: false,
     batchTracking: true, expiryTracking: false, reorderLevel: 0, piecesPerPack: 0, piecePrice: 0
   });
   let form = $state(blank());
@@ -126,6 +127,7 @@
           imageUrl: String(v.imageUrl ?? ''),
           gstRate: Number(v.gstRate ?? 0),
           unit: String(v.unit ?? 'pcs'),
+          mrp: typeof v.mrp==='number'&&Number.isFinite(v.mrp)&&v.mrp>0?v.mrp:undefined,
           retailPrice: Number(v.retailPrice ?? 0),
           b2bPrice: Number(v.b2bPrice ?? 0),
           onlinePrice: Number(v.onlinePrice ?? 0),
@@ -165,7 +167,7 @@
       sku: product.sku, name: product.name, category: product.category, subcategory: product.subcategory,
       hsnCode: product.hsnCode, barcode: product.barcode, description: product.description, imageUrl: product.imageUrl,
       gstRate: product.gstRate, unit: product.unit, purchaseCost: product.purchaseCost,
-      retailPrice: product.retailPrice, b2bPrice: product.b2bPrice,
+      mrp: product.mrp, retailPrice: product.retailPrice, b2bPrice: product.b2bPrice,
       onlinePrice: product.onlinePrice, minimumOnlinePrice: product.minimumOnlinePrice ?? 0, isFeatured: product.isFeatured, batchTracking: product.batchTracking,
       expiryTracking: product.expiryTracking, reorderLevel: product.reorderLevel,
       piecesPerPack: product.piecesPerPack ?? 0, piecePrice: product.piecePrice ?? 0, healthConcernTags: product.healthConcernTags ?? []
@@ -184,9 +186,10 @@
     const selectedCategory=useCustomCategory?customCategory.trim():form.category.trim(),operator=auth.currentUser.uid;
     if(!form.sku.trim()||!form.name.trim()||!selectedCategory){error='SKU, product name and category are required.';return;}
     if([form.gstRate,form.purchaseCost,form.retailPrice,form.b2bPrice,form.onlinePrice,form.minimumOnlinePrice,form.reorderLevel,form.piecesPerPack,form.piecePrice].some(v=>!Number.isFinite(v)||v<0)){error='Tax rate and prices must be valid non-negative numbers.';return;}
+    if(form.mrp!=null&&(!Number.isFinite(form.mrp)||form.mrp<=0||!Number.isSafeInteger(Math.round(form.mrp*100))||Math.round(form.mrp*100)/100!==form.mrp)){error='MRP must be a positive amount with up to two decimal places, or leave it blank.';return;}
     if((Number(form.piecesPerPack)>0&&(!Number.isInteger(Number(form.piecesPerPack))||Number(form.piecePrice)<=0))||(Number(form.piecesPerPack)===0&&Number(form.piecePrice)>0)){error='Set a whole-number pieces-per-pack value and a positive piece price, or leave both as zero.';return;}
     if(products.some(p=>p.sku.toLowerCase()===form.sku.trim().toLowerCase()&&p.id!==editingId)){error='This SKU already exists. Use a unique SKU.';return;}
-    const product={sku:form.sku.trim(),name:form.name.trim(),category:selectedCategory,subcategory:form.subcategory.trim(),hsnCode:form.hsnCode.trim(),barcode:form.barcode.trim(),description:form.description.trim(),imageUrl:form.imageUrl.trim(),gstRate:Number(form.gstRate),unit:form.unit.trim()||'pcs',retailPrice:Number(form.retailPrice),b2bPrice:Number(form.b2bPrice),onlinePrice:Number(form.onlinePrice),minimumOnlinePrice:Number(form.minimumOnlinePrice),isFeatured:Boolean(form.isFeatured),piecesPerPack:Number(form.piecesPerPack),piecePrice:Number(form.piecePrice),purchaseCost:Number(form.purchaseCost),batchTracking:Boolean(form.batchTracking),expiryTracking:Boolean(form.expiryTracking),reorderLevel:Number(form.reorderLevel),healthConcernTags:Array.isArray(form.healthConcernTags)?form.healthConcernTags:[]};
+    const product={sku:form.sku.trim(),name:form.name.trim(),category:selectedCategory,subcategory:form.subcategory.trim(),hsnCode:form.hsnCode.trim(),barcode:form.barcode.trim(),description:form.description.trim(),imageUrl:form.imageUrl.trim(),gstRate:Number(form.gstRate),unit:form.unit.trim()||'pcs',mrp:form.mrp??null,retailPrice:Number(form.retailPrice),b2bPrice:Number(form.b2bPrice),onlinePrice:Number(form.onlinePrice),minimumOnlinePrice:Number(form.minimumOnlinePrice),isFeatured:Boolean(form.isFeatured),piecesPerPack:Number(form.piecesPerPack),piecePrice:Number(form.piecePrice),purchaseCost:Number(form.purchaseCost),batchTracking:Boolean(form.batchTracking),expiryTracking:Boolean(form.expiryTracking),reorderLevel:Number(form.reorderLevel),healthConcernTags:Array.isArray(form.healthConcernTags)?form.healthConcernTags:[]};
     const p:ProductSave={uid:operator,payload:{productId:editingId,expectedVersion:editExpectedVersion,requestId:crypto.randomUUID(),product}};
     try{sessionStorage.setItem(productKey(p.uid),JSON.stringify(p));pendingProduct=p;}catch{recoveryBlocked=true;error='Product save not sent: browser recovery storage is unavailable.';return;}
     await submitPendingProduct();
@@ -264,9 +267,10 @@
       <label><span>Product image URL</span><input type="url" bind:value={form.imageUrl} disabled={saving||!!pendingProduct} placeholder="https://…" /></label>
       <label><span>Description</span><input bind:value={form.description} disabled={saving||!!pendingProduct} placeholder="Short product description" /></label>
     </div></div>
-    <div class="form-section"><div class="form-section-heading"><span class="section-number">02</span><div><h3>Pricing</h3><p>Purchase cost and channel selling prices</p></div></div>
+    <div class="form-section"><div class="form-section-heading"><span class="section-number">02</span><div><h3>Pricing</h3><p>Printed MRP, purchase cost and channel selling prices</p></div></div>
     <div class="product-form-grid price-grid">
       <label><span>Purchase cost</span><input type="number" min="0" step="0.01" bind:value={form.purchaseCost} disabled={saving||!!pendingProduct} /></label>
+      <label><span>MRP (₹)</span><input type="number" min="0.01" step="0.01" placeholder="Not set" bind:value={form.mrp} disabled={saving||!!pendingProduct} /><small>Printed maximum retail price. Leave blank if unknown; does not set selling prices.</small></label>
       <label><span>Retail / Store</span><input type="number" min="0" step="0.01" bind:value={form.retailPrice} disabled={saving||!!pendingProduct} /></label>
       <label><span>B2B</span><input type="number" min="0" step="0.01" bind:value={form.b2bPrice} disabled={saving||!!pendingProduct} /></label>
       <label><span>Online / D2C selling price</span><input type="number" min="0" step="0.01" bind:value={form.onlinePrice} disabled={saving||!!pendingProduct} /></label>
@@ -318,6 +322,7 @@
           <div class="catalog-card-foot">
             <div class="catalog-price"><small>Cost</small><strong>{money(product.purchaseCost)}</strong></div>
             <div class="catalog-price"><small>Retail</small><strong>{money(product.retailPrice)}</strong></div>
+            <div class="catalog-price"><small>MRP</small><strong>{product.mrp==null?'Not set':money(product.mrp)}</strong></div>
             <button class="catalog-edit" aria-label={'Edit '+product.name} onclick={()=>openEdit(product)} disabled={!authorized||!!pendingProduct||recoveryBlocked||saving}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m4 16 11-11 4 4-11 11H4v-4Zm9-9 4 4"/></svg><span>Edit</span></button>
           </div>
           {#if expandedId===product.id}
@@ -388,7 +393,7 @@
   .product-monogram{display:grid;place-items:center;flex:0 0 36px;height:36px;border-radius:10px;background:linear-gradient(145deg,#e7f5e7,#cfe6d4);color:#2b6441;font-weight:800;font-size:13px;letter-spacing:-.25px}
   .catalog-identity-text{flex:1;min-width:0;display:grid;gap:3px}.catalog-identity-text strong{font-size:13px;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;color:#20372a}.catalog-identity-text small{font-size:10px;color:#6c8073;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .catalog-status{display:flex;align-items:center;gap:4px;flex:0 0 auto;font-size:10px;font-weight:700;background:#eaf5ed;color:#23633e;padding:4px 7px;border-radius:999px;white-space:nowrap}.catalog-status.is-inactive{background:#fff1df;color:#8a5200}.catalog-status.is-inactive i{background:#bc7d24}.catalog-chevron{font-size:13px;color:#718678;flex:0 0 auto}
-  .catalog-card-foot{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:7px;align-items:center;border-top:1px solid #edf1ed;padding:4px 10px}.catalog-price{min-width:0;display:grid;gap:2px}.catalog-price small{font-size:10px;color:#687c6e}.catalog-price strong{font-size:13px;font-variant-numeric:tabular-nums;color:#274632;overflow-wrap:anywhere}.catalog-edit{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:44px;padding:0 8px;border:0;background:#eef5ef;color:#315d45;border-radius:8px;font-size:12px;font-weight:750;cursor:pointer}.catalog-edit svg{width:15px;height:15px}
+  .catalog-card-foot{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:7px;align-items:center;border-top:1px solid #edf1ed;padding:4px 10px}.catalog-price{min-width:0;display:grid;gap:2px}.catalog-price small{font-size:10px;color:#687c6e}.catalog-price strong{font-size:13px;font-variant-numeric:tabular-nums;color:#274632;overflow-wrap:anywhere}.catalog-edit{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:44px;padding:0 8px;border:0;background:#eef5ef;color:#315d45;border-radius:8px;font-size:12px;font-weight:750;cursor:pointer}.catalog-edit svg{width:15px;height:15px}
   .catalog-details{display:grid;gap:9px;padding:10px 12px 12px;border-top:1px solid #e8efe8;background:#f8fbf8}.catalog-details h3{font-size:13px;margin:0;overflow-wrap:anywhere}.catalog-facts{display:flex;flex-wrap:wrap;gap:5px;font-size:10px}.catalog-facts span{padding:4px 6px;background:white;border:1px solid #dfeae0;border-radius:6px;overflow-wrap:anywhere;min-width:0;max-width:100%}.catalog-extra-prices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.catalog-status-action{min-height:44px;background:#fff;border:1px solid #dbe5db;border-radius:8px;color:#315d45;font-size:12px;font-weight:700;cursor:pointer}
   .catalog-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;font-size:12px;color:#547063}.catalog-footer button{min-height:44px}
   .empty-state{min-height:150px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;text-align:center;color:var(--muted);font-size:12px}.empty-state strong{color:#26372d;font-size:14px}

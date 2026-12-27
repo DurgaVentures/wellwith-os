@@ -9,7 +9,7 @@ const run=(d,uid='manager')=>saveProductMaster.run({data:d,auth:uid?{uid}:undefi
 const input=(extra={})=>({productId:null,expectedVersion:null,requestId:randomUUID(),product,...extra});
 test('role/input denial, no arbitrary stock or status fields',async()=>{
  await assert.rejects(run(input(),''),{code:'unauthenticated'});for(const uid of ['cashier','inactive','missing'])await assert.rejects(run(input(),uid),{code:'permission-denied'});
- for(const p of [{...product,retailPrice:-1},{...product,gstRate:101},{...product,piecesPerPack:2,piecePrice:0},{...product,stock:10},{...product,status:'active'},{...product,healthConcernTags:['invalid']}])await assert.rejects(run(input({product:p})),{code:'invalid-argument'});
+ for(const p of [{...product,retailPrice:-1},{...product,mrp:-1},{...product,mrp:0},{...product,mrp:99.999},{...product,mrp:'100'},{...product,mrp:Number.MAX_SAFE_INTEGER},{...product,gstRate:101},{...product,piecesPerPack:2,piecePrice:0},{...product,stock:10},{...product,status:'active'},{...product,healthConcernTags:['invalid']}])await assert.rejects(run(input({product:p})),{code:'invalid-argument'});
  assert.equal((await db.collection('products').get()).size,0);
 });
 test('atomic canonical category/product create, concurrent retry, unique case-insensitive SKU',async()=>{
@@ -35,4 +35,18 @@ test('concurrent distinct product requests cannot create the same SKU',async()=>
  const results=await Promise.allSettled([run(a),run(b,'inventory')]);
  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
  assert.equal(results.filter(x=>x.status==='rejected'&&x.reason.code==='already-exists').length,1);
+});
+
+test('optional printed MRP persists exact cents, old client omission preserves it, explicit blank clears only MRP',async()=>{
+ const created=await run(input({product:{...product,sku:'MRP-1',mrp:129.95}}));
+ const ref=db.doc('products/'+created.id);const prior=(await ref.get()).data();assert.equal(prior.mrp,129.95);assert.equal(prior.retailPrice,100);assert.equal(prior.onlinePrice,90);
+ await db.doc('sales/mrp-history').set({items:[{productId:created.id,unitPrice:88}],total:88});
+ const version=p=>p.updatedAt.seconds+':'+p.updatedAt.nanoseconds;
+ const old=input({productId:created.id,expectedVersion:version(prior),product:{...product,sku:'MRP-1'}});
+ await run(old);assert.equal((await run(old)).replayed,true);
+ const retained=(await ref.get()).data();assert.equal(retained.mrp,129.95);
+ await run(input({productId:created.id,expectedVersion:version(retained),product:{...product,sku:'MRP-1',mrp:null}}));
+ const cleared=(await ref.get()).data();assert.equal(cleared.mrp,null);assert.equal(cleared.retailPrice,100);assert.equal(cleared.onlinePrice,90);
+ assert.equal((await db.doc('sales/mrp-history').get()).data().items[0].unitPrice,88);
+ const legacy=await run(input({product:{...product,sku:'MRP-UNKNOWN'}}));assert.equal(Object.hasOwn((await db.doc('products/'+legacy.id).get()).data(),'mrp'),false);
 });
