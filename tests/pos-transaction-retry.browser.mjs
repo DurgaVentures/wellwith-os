@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'vite';
+import {svelte} from '@sveltejs/vite-plugin-svelte';
+import {chromium} from 'playwright-core';
+const port=5220;
+const fixtures=`
+const indiaDay=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
+const products=[{id:'p',name:'Synthetic retry bottle',sku:'RETRY-01',category:'Fixture',status:'active',unit:'pcs',retailPrice:750,onlinePrice:750,b2bPrice:750,purchaseCost:400,gstRate:5}];
+const customers=[{id:'a',name:'First Fixture',mobile:'9000000001',status:'active',type:'retail',totalOrders:3}];
+const locations=Object.fromEntries(['store','exhibition','online'].map(id=>[id,{id,type:id,status:'active'}]));
+const stock=['store','exhibition','online'].map(warehouseId=>({id:'batch-'+warehouseId,productId:'p',batchNo:'SYN',remainingQty:10,status:'active',warehouseId,warehouseType:warehouseId,...(warehouseId==='exhibition'?{exhibitionId:'fixture-event'}:{})}));
+const datasets={users:[{id:'fixture',role:'cashier',status:'active'}],products,customers,posStockBatches:stock.map(x=>({...x})),inventoryBatches:stock.map(x=>({...x})),businessSettings:[{id:'invoice',paymentMethods:['Cash','UPI','Card'],defaultPaymentMode:'UPI'},{id:'warehouseLocations',channelIsolation:{version:1,status:'active',b2bWarehouse:'store'},locations},{id:'crmAssignment'}],invoiceSequences:[],leads:[],exhibitionEvents:[{id:'fixture-event',eventName:'Fixture exhibition',startDate:indiaDay,endDate:indiaDay,venue:'Fixture',city:'Mangalore',state:'Karnataka',pincode:'575001',status:'active'}],posHeldBills:[],sales:[],inventoryMovements:[]};
+let seq=0;const cloned=x=>JSON.parse(JSON.stringify(x));const find=r=>(datasets[r.table]??[]).find(d=>d.id===r.id);
+export const collection=(_d,table)=>({table,filters:[]});export const doc=(_d,table,id)=>_d?.table&&table===undefined?{table:_d.table,id:'generated-'+(++seq)}:{table,id};
+export const where=(field,op,value)=>({field,op,value});export const query=(r,...filters)=>({...r,filters});export const limit=(n)=>({n});
+export const getDoc=async(r)=>{const v=find(r);return{id:r.id,ref:r,exists:()=>!!v,data:()=>cloned(v??{})};};export const getDocFromServer=getDoc;
+export const getDocs=async(r)=>{const docs=(datasets[r.table]??[]).filter(d=>(r.filters??[]).every(f=>!f.field||f.op!=='=='||d[f.field]===f.value)).map(d=>({id:d.id,data:()=>cloned(d)}));return{docs,size:docs.length,empty:!docs.length};};export const getDocsFromServer=getDocs;
+export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUser));return()=>{};};
+export const serverTimestamp=()=>({seconds:1,nanoseconds:0});export const Timestamp={fromDate:v=>v,fromMillis:v=>({seconds:Math.floor(v/1000),nanoseconds:0})};export const connectFunctionsEmulator=()=>{};
+const deny=async()=>{throw Error('Unexpected direct write in fixture')};export const addDoc=deny,deleteDoc=deny,setDoc=deny,updateDoc=deny;
+const attempts=[];const commits=[];window.__retryFixture={attempts,commits,datasets};
+const runAttempt=async fn=>{const writes=[];const tx={get:getDoc,set:(ref,data,options)=>writes.push({kind:'set',ref,data:cloned(data),merge:!!options?.merge}),update:(ref,data)=>writes.push({kind:'update',ref,data:cloned(data)})};await fn(tx);return writes;};
+export const runTransaction=async(_db,fn)=>{try{
+ let writes=await runAttempt(fn);
+ if(writes.some(w=>w.ref.table==='sales')){
+  attempts.push(cloned(writes));
+  // A competing counter update invalidates the first attempt. Firestore retries
+  // the same callback; abandoned writes must never affect the committed state.
+  const counter=writes.find(w=>w.ref.table==='invoiceSequences');find(counter.ref).lastNumber++;
+  writes=await runAttempt(fn);attempts.push(cloned(writes));
+ }
+ for(const w of writes){const list=datasets[w.ref.table]??(datasets[w.ref.table]=[]);const index=list.findIndex(d=>d.id===w.ref.id);if(w.kind==='update'&&index<0)throw Error('Missing fixture update target '+w.ref.table);const row={...(w.kind==='update'||w.merge?list[index]??{}:{}),id:w.ref.id,...w.data};if(index<0)list.push(row);else list[index]=row;commits.push(cloned(w));}
+}catch(e){window.__retryFixture.error=e.stack;throw e;}};
+export const httpsCallable=(_f,name)=>async(payload)=>{
+ if(name==='getPreviousPurchasePrices')return{data:{prices:{},actualPrices:[],lookupStatus:'complete',message:''}};
+ if(name==='manageWhatsAppInvoiceDelivery'&&payload.action==='permissionStatus')return{data:{eligible:false,enabled:false}};
+ throw Error('Unexpected callable '+name);
+};`;
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'pos-price-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/functions','firebase/auth'].includes(id))return '\0fixture-data';},load(id){if(id==='\0fixture-data')return fixtures;},transform(source,id){if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><div class="page-content" id="fixture"></div></main></div>';mount(PosHome,{target:document.getElementById('fixture')});`;if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture'}},db={},functions={},app={options:{projectId:'demo-pos-price'}},hasConfig=true;`;if(id.endsWith('/services/firebase/componentAuth.ts'))return `export function observeComponentAuth(auth,cb){queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}`;if(id.endsWith('/services/offline/connectivityMonitor.ts'))return `export const createConnectivityMonitor=({onStateChange})=>({start(){onStateChange('online')},stop(){}});`;if(id.endsWith('/services/offline/offlineOrderQueue.ts'))return `export const getOfflineOrderQueue=async()=>[],enqueueOfflineOrder=async()=>{throw Error('Fixture denies queued orders')},getOfflineSaleDocumentId=()=>'',updateOfflineOrder=enqueueOfflineOrder;`;}},svelte()]});await vite.listen();
+const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});
+
+try {
+ for(const [width,channel] of [[390,'Exhibition'],[1280,'Store']]){
+  const p=await browser.newPage({viewport:{width,height:950},serviceWorkers:'block'});
+  p.setDefaultTimeout(60000);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:'+port+'/');
+  await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).waitFor();
+  if(channel==='Exhibition'){await p.locator('.channel-switch button').filter({hasText:'Exhibition'}).click();await p.getByText('Fixture exhibition',{exact:true}).first().waitFor();}
+  await p.getByPlaceholder('Search name or mobile…').fill('First Fixture');
+  await p.getByRole('button',{name:/First Fixture 9000000001/}).click();
+  await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).click();
+  if(width<768)await p.locator('.mobile-checkout-button').click();
+  const cart=width<768?p.locator('.mobile-cart-drawer'):p.locator('.cart-panel');
+  await cart.getByRole('button',{name:'UPI',exact:true}).click();
+  if(width>=768)await p.getByRole('button',{name:'Review bill & payment'}).click();
+  const review=width<768?cart:p.locator('.checkout-sheet');
+  await review.locator('.payment-confirm-check input').check();
+  await review.getByRole('button',{name:/Confirm & complete sale/}).click();
+  try{await p.waitForFunction(()=>window.__retryFixture.datasets.sales.length>0,{},{timeout:15000});}catch(e){throw Error('Synthetic checkout did not commit: '+(await p.locator('body').innerText()).slice(-3000)+' '+await p.evaluate(()=>window.__retryFixture.error));}
+  await p.getByText(/Sale completed\. Invoice .* recorded and stock deducted/).waitFor({timeout:15000});
+  const state=await p.evaluate(()=>window.__retryFixture);
+  const {attempts,commits,datasets}=state;
+  assert.equal(attempts.length,2);assert.notEqual(attempts[0].find(w=>w.ref.table==='sales').data.invoiceNo,attempts[1].find(w=>w.ref.table==='sales').data.invoiceNo);
+  for(const attempt of attempts){const sale=attempt.find(w=>w.ref.table==='sales').data;assert.equal(sale.items.length,1,'each callback must construct its own invoice lines');assert.equal(sale.items[0].lineTotal,750);assert.equal(sale.total,750);assert.equal(sale.paidAmount,750);assert.equal(sale.gstSnapshot.grossValue,750);assert.equal(sale.gstSnapshot.taxableValue,714.29);assert.equal(sale.gstSnapshot.totalTax,35.71);assert.equal(sale.gstSnapshot.cgst,17.86);assert.equal(sale.gstSnapshot.sgst,17.85);}
+  assert.equal(datasets.sales.length,1);const sale=datasets.sales[0];assert.equal(sale.items.length,1);assert.equal(sale.invoiceSequenceNumber,2);assert.equal(sale.paymentMode,'UPI');
+  assert.equal(datasets.inventoryMovements.length,1);assert.equal(datasets.inventoryMovements[0].quantity,1);assert.equal(datasets.inventoryMovements[0].sourceId,sale.id);assert.equal(datasets.inventoryMovements[0].referenceNo,sale.invoiceNo);
+  assert.equal(datasets.customers[0].totalOrders,4);assert.equal(datasets.customers[0].lastInvoiceNo,sale.invoiceNo);
+  for(const table of ['inventoryBatches','posStockBatches']){assert.equal(datasets[table].find(b=>b.warehouseId===channel.toLowerCase()).remainingQty,9);assert.ok(datasets[table].filter(b=>b.warehouseId!==channel.toLowerCase()).every(b=>b.remainingQty===10));}
+  for(const table of ['sales','inventoryMovements','customers','inventoryBatches','posStockBatches'])assert.equal(commits.filter(w=>w.ref.table===table).length,1,table+' must only commit once');
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  console.log('PASS '+channel+' '+width+'px forced transaction retry: one committed invoice line, exact GST/tender, one movement and customer update');
+  await p.close();
+ }
+}finally{await browser.close();await vite.close();}

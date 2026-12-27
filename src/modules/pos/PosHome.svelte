@@ -2258,7 +2258,6 @@ authorized = true;
       const sequenceId = `${channel}_${financialYear.replace('-', '_')}`;
       const sequenceRef = doc(db, 'invoiceSequences', sequenceId);
       let invoiceNo = '';
-      const saleLines: Array<Record<string, unknown>> = [];
 
       // Firestore client transactions can read document references, not queries.
       // Discover candidate batch references first, then re-read every candidate
@@ -2525,6 +2524,8 @@ authorized = true;
             ? resolveStateCode(activeExhibition.state)
             : (matchedCustomer?.stateCode || resolveStateCode(matchedCustomer?.state ?? 'Karnataka', '29'));
         const intraStateSale = salePlaceStateCode === '29';
+        // Firestore may retry this callback. Never retain invoice lines from an abandoned attempt.
+        const saleLines: Array<Record<string, unknown>> = [];
         for (const row of cart) {
           const lineGross = Math.round(row.qty * row.unitPrice * 100) / 100;
           const gstRate = Math.max(0, Number(row.product.gstRate) || 0);

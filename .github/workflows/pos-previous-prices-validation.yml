@@ -7,6 +7,7 @@ on:
       - 'functions/src/customers/getPreviousPurchasePrices.ts'
       - 'tests/pos-previous-prices.browser.mjs'
       - 'tests/pos-split-confirmation.browser.mjs'
+      - 'tests/pos-transaction-retry.browser.mjs'
       - '.github/workflows/pos-previous-prices-validation.yml'
 permissions:
   contents: read
@@ -30,3 +31,4 @@ jobs:
           test -x "$CHROMIUM_PATH"
           node tests/pos-previous-prices.browser.mjs
           node tests/pos-split-confirmation.browser.mjs
+          node tests/pos-transaction-retry.browser.mjs
