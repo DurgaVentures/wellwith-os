@@ -163,3 +163,30 @@ test('POS one-invoice consent queues exactly today’s bill and never grants fut
  assert.equal((await outbox.doc('single-third').get()).exists,false);
  assert.equal((await db.doc('whatsappInvoicePermissions/'+singleCustomer).get()).exists,false);
 });
+
+test('verified paid Exhibition replacement never queues automatically, even after permission; explicit authorized register send still uses consent',async()=>{
+ const {enqueueOriginalInvoice,queueSalesRegisterInvoice}=await import('../lib/whatsapp/invoiceOutboxRuntime.js');
+ const customer='replacement-fixture',mobile='9000026666',phone='fixture-replacement-phone',account='fixture-replacement-account',templateId='fixture-replacement-template',enabledAt=Timestamp.fromMillis(Date.now()-20000);
+ await Promise.all([
+  db.doc('businessSettings/invoice').set(company),db.doc('users/replacement-admin').set({role:'super_admin',status:'active'}),db.doc('customers/'+customer).set({name:'Synthetic replacement customer',status:'active',mobile,mobileNormalized:mobile}),
+  db.doc('whatsappInvoiceConfig/intake').set({enabled:true,version:9,phoneNumberId:phone,accountId:account,enabledAt}),
+  db.doc('whatsappInvoiceConfig/delivery').set({enabled:true,version:9,phoneNumberId:phone,accountId:account,enabledAt,templateId,templateName:'invoice_pdf',templateLanguage:'en',templateBody:'Your WELLWITH invoice {{1}} is attached.'})
+ ]);
+ const oldId='replacement-old',newId='replacement-new',receiptId='a'.repeat(64),oldNo='INV-2026-27/000701',newNo='EX-2026-27/000701';
+ await db.doc('sales/'+oldId).set({channel:'store',status:'cancelled',invoiceNo:oldNo,cancellationId:oldId,replacementSaleId:newId,replacementInvoiceNo:newNo,replacementReceiptId:receiptId,total:105.21,paidAmount:105.21,paymentMode:'UPI'});
+ await db.doc('paidExhibitionReplacementReceipts/'+receiptId).set({status:'committed',replacements:[{originalSaleId:oldId,originalInvoiceNo:oldNo,replacementSaleId:newId,replacementInvoiceNo:newNo}]});
+ const ref=db.doc('sales/'+newId);
+ await ref.set({...fixture('exhibition'),channel:'exhibition',transactionChannel:'exhibition',exhibitionId:'fixture-event',invoiceNo:newNo,invoiceSequenceId:'exhibition_2026_27',invoiceSequenceNumber:701,customerId:customer,customerMobile:mobile,createdBy:'replacement-admin',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp(),invoiceReplacement:{version:1,receiptId,originalSaleId:oldId,originalInvoiceNo:oldNo}});
+ const newSale=await ref.get();
+ const forged=db.doc('sales/replacement-forged');await forged.set({...newSale.data(),invoiceNo:'EX-2026-27/000702',invoiceSequenceNumber:702});
+ assert.equal((await enqueueOriginalInvoice(db,forged.id)).reason,'replacement-link-review');
+ await captureEligibleInvoice.run({params:{saleId:newId},data:newSale});assert.equal((await outbox.doc(newId).get()).exists,false);
+ const req={saleId:newId,invoiceNo:newNo,customerId:customer,mobile};
+ assert.equal((await queueSalesRegisterInvoice(db,'replacement-admin',req)).reason,'permission');
+ await recordInPersonInvoicePermission(db,'replacement-admin',{saleId:newId,requestId:randomUUID(),priorRevision:0,attested:true},Timestamp.now(),true);
+ const grant=(await db.doc('whatsappInvoiceSalePermissions/'+newId).get()).data(),permissionReceipt=await db.doc('whatsappInvoicePermissionReceipts/'+grant.evidenceId).get();
+ await captureInvoiceAfterPermission.run({params:{receiptId:permissionReceipt.id},data:permissionReceipt});
+ assert.equal((await outbox.doc(newId).get()).exists,false);assert.equal((await enqueueOriginalInvoice(db,newId)).reason,'replacement-manual-review');
+ const result=await queueSalesRegisterInvoice(db,'replacement-admin',req);assert.equal(result.queued,true);assert.equal((await outbox.doc(newId).get()).data().state,'ready_for_delivery');
+ assert.ok((await ref.get()).updateTime.isEqual(newSale.updateTime));assert.equal((await outbox.doc(oldId).get()).exists,false);
+});

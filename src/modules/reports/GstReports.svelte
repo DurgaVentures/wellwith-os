@@ -1,5 +1,7 @@
 <script lang="ts">
   import RecordPager from '../shared/RecordPager.svelte';
+  import {onDestroy} from 'svelte';
+  import { gstIssuedDocuments, documentCsvCell, type IssuedDocumentRow } from './gstIssuedDocuments';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
@@ -19,7 +21,7 @@
     tax: number; total: number; itcEligible?: boolean; itcAmount?: number; source: string;
   };
   type HsnRow = { hsn: string; description: string; uqc: string; quantity: number; rate: number; taxable: number; cgst: number; sgst: number; igst: number; totalTax: number; total: number };
-  type Tab = 'overview' | 'outward' | 'creditNotes' | 'inward' | 'hsn' | 'gstr3b';
+  type Tab = 'overview' | 'outward' | 'creditNotes' | 'inward' | 'hsn' | 'gstr3b' | 'documents';
 
   const today = () => {
     const d = new Date();
@@ -51,6 +53,16 @@
   let toDate = $state(today());
   let search = $state('');
   let outwardRows = $state<TaxRow[]>([]);
+  let issuedRows=$state<IssuedDocumentRow[]>([]),issuedServerVerified=$state(false),issuedOwnerUid=$state('');
+  let gstLoadEpoch=0;onDestroy(()=>{gstLoadEpoch++;issuedRows=[];issuedServerVerified=false;issuedOwnerUid='';});
+  const filteredIssued=$derived(issuedRows.filter(r=>r.issueDate&&(!fromDate||r.issueDate>=fromDate)&&(!toDate||r.issueDate<=toDate)&&(!search.trim()||[r.invoiceNo,r.channel,r.status,r.cancellationId,r.originalInvoiceNo,r.replacementInvoiceNo].join(' ').toLowerCase().includes(search.trim().toLowerCase()))));
+  const undatedIssued=$derived(issuedRows.filter(r=>!r.issueDate||!r.invoiceNo).length);
+  const cancelledIssued=$derived(filteredIssued.filter(r=>r.status==='cancelled').length);
+  const uncertainIssued=$derived(filteredIssued.filter(r=>r.duplicate||r.linkStatus==='Link requires review'||!['completed','cancelled'].includes(r.status)).length);
+  function exportIssuedDocuments(){
+    if(!authorized||!issuedServerVerified||!issuedOwnerUid||issuedOwnerUid!==auth?.currentUser?.uid)return;
+    downloadCsv('gst-documents-issued-history.csv', [['Issue date','Invoice number','Channel','Status','Cancelled on','Cancellation reference','Linked replacement invoice','Original invoice','Link review','Duplicate number'],...filteredIssued.map(r=>[r.issueDate,r.invoiceNo,r.channel,r.status,r.cancelledAt,r.cancellationId,r.replacementInvoiceNo,r.originalInvoiceNo,r.linkStatus,r.duplicate?'Review':''].map(documentCsvCell))]);
+  }
   let creditRows = $state<TaxRow[]>([]);
   let purchaseRows = $state<TaxRow[]>([]);
   let purchaseReturnRows = $state<TaxRow[]>([]);
@@ -311,22 +323,27 @@
   }
 
   async function load() {
+    const epoch=++gstLoadEpoch,uid=auth?.currentUser?.uid??'',current=()=>epoch===gstLoadEpoch&&auth?.currentUser?.uid===uid;
+    issuedRows=[];issuedServerVerified=false;issuedOwnerUid='';
     if (!db || !auth?.currentUser) { authorized = false; loading = false; error = 'Sign in with an active WELLWITH OS account assigned to this module.'; return; }
-    loading = true; error = ''; notice = '';
+    loading = true; error = ''; notice = '';issuedRows=[];issuedServerVerified=false;
     try {
-      const profile = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      const profile = await getDoc(doc(db, 'users', uid));
+      if(!current())return;
       if (!profile.exists() || !canAccessModule(profile.data().role, 'gstReports') || profile.data().status !== 'active') throw new Error('Your assigned role does not have access to GST Reports.');
       authorized = true;
       const names = ['sales', 'salesReturns', 'purchaseInvoices', 'supplierDebitNotes', 'expenses', 'products'];
       const snaps = await Promise.all(names.map(name => getDocs(collection(db!, name))));
       const raw = (i: number): Raw[] => snaps[i].docs.map(d => ({ id: d.id, data: d.data() }));
       const settings = await getDoc(doc(db, 'businessSettings', 'invoice'));
+      if(!current())return;
       if (settings.exists()) {
         const v = settings.data();
         sellerGstin = String(v.gstin ?? sellerGstin);
         sellerStateCode = String(v.stateCode ?? '29');
         sellerStateName = String(v.stateName ?? 'Karnataka');
       }
+      issuedRows=gstIssuedDocuments(raw(0));issuedOwnerUid=uid;issuedServerVerified=snaps[0].metadata?.fromCache===false;
       const built = buildRows({ sales: raw(0), salesReturns: raw(1), purchases: raw(2), purchaseReturns: raw(3), expenses: raw(4), products: raw(5) });
       buildWarnings = built.warnings;
       outwardRows = built.outward.sort((a, b) => a.date.localeCompare(b.date) || a.documentNo.localeCompare(b.documentNo));
@@ -337,9 +354,9 @@
       sourceCounts = { sales: raw(0).length, salesReturns: raw(1).length, purchases: raw(2).length, purchaseReturns: raw(3).length, expenses: raw(4).length };
       if (built.warnings.length) notice = `${built.warnings.length} source data item(s) need GST classification review. See the review panel below.`;
     } catch (e) {
-      authorized = false;
+      if(!current())return;authorized = false;issuedRows=[];issuedServerVerified=false;issuedOwnerUid='';
       error = e instanceof Error ? e.message : 'Unable to load GST records.';
-    } finally { loading = false; }
+    } finally { if(current())loading = false; }
   }
 
   function clearFilters() { fromDate = ''; toDate = ''; search = ''; }
@@ -379,7 +396,7 @@
   </div>
 
   <nav class="tabs gst-tabs" aria-label="GST report sections">
-    {#each [['overview','Overview'],['outward','Outward supplies'],['creditNotes','Credit notes'],['inward','Inward supplies'],['hsn','HSN summary'],['gstr3b','GSTR-3B workpaper']] as item}
+    {#each [['overview','Overview'],['outward','Outward supplies'],['creditNotes','Credit notes'],['inward','Inward supplies'],['hsn','HSN summary'],['gstr3b','GSTR-3B workpaper'],['documents','Issued documents']] as item}
       <button class:active={tab===item[0]} aria-pressed={tab===item[0]} onclick={()=>tab=item[0] as Tab}>{item[1]}</button>
     {/each}
   </nav>
@@ -404,6 +421,18 @@
     {#if noHsnCount || missingPlaceCount || buildWarnings.length}
       <section class="panel warning-panel"><h2>Data quality review</h2><p>These are data completeness checks, not errors in a filed return.</p>{#if noHsnCount}<div class="warning-line">{noHsnCount} outward line(s) have no HSN/SAC in the sale record or Product Master.</div>{/if}{#if missingPlaceCount}<div class="warning-line">{missingPlaceCount} outward invoice(s) have no customer state code. Confirm place of supply before classifying CGST/SGST or IGST.</div>{/if}</section>
     {/if}
+  {:else if tab === 'documents'}
+    <section class="panel" aria-label="Issued invoice number history">
+      <div class="panel-title"><div><h2>Issued invoice number history</h2><p>Document numbers by original issue date. Cancelled numbers remain visible and are not reused. This is a review register, not a filed GST return.</p></div><button class="secondary" onclick={exportIssuedDocuments} disabled={!issuedServerVerified||!issuedOwnerUid||issuedOwnerUid!==auth?.currentUser?.uid}>Export dated documents</button></div>
+      <div class="summary-list"><div><span>Matching dated records</span><b>{filteredIssued.length}</b></div><div><span>Cancelled documents retained</span><b>{cancelledIssued}</b></div><div><span>Link, duplicate or status review</span><b>{uncertainIssued}</b></div><div><span>Missing original issue date or number (all loaded records)</span><b>{undatedIssued}</b></div></div>
+      {#if !issuedServerVerified}<p class="hint">Server completeness not verified. Refresh online before exporting.</p>{/if}
+      <p class="hint">Cancelled invoice numbers have no taxable amount in this register. Check undated records, numbering gaps and duplicates against your accountant's documents-issued workpaper; no gaps are guessed.</p>
+      <RecordPager page={currentGSTPage(filteredIssued.length)} pageSize={gstPageSize} total={filteredIssued.length} onPage={(next)=>gstPage=next} label="issued documents"/>
+      <div class="table-wrap"><table><thead><tr><th>Issue date</th><th>Invoice number</th><th>Channel</th><th>Status</th><th>Cancelled on</th><th>Cancellation reference</th><th>Linked invoice</th><th>Review</th></tr></thead><tbody>
+      {#each pageGST(filteredIssued) as r (r.id)}<tr><td>{fmtDate(r.issueDate)}</td><td><b>{r.invoiceNo||'Missing number'}</b></td><td>{r.channel||'Review'}</td><td>{r.status}</td><td>{fmtDate(r.cancelledAt)}</td><td>{r.cancellationId||'—'}</td><td>{r.replacementInvoiceNo||r.originalInvoiceNo||'—'}</td><td>{[r.linkStatus,r.duplicate?'Duplicate invoice number':''].filter(Boolean).join(' · ')||'—'}</td></tr>{:else}<tr><td colspan="8" class="empty-cell">No dated invoice records for the selected period.</td></tr>{/each}
+      </tbody></table></div>
+      <RecordPager page={currentGSTPage(filteredIssued.length)} pageSize={gstPageSize} total={filteredIssued.length} onPage={(next)=>gstPage=next} label="issued documents"/>
+    </section>
   {:else if tab === 'outward'}
     <section class="panel">
       <div class="panel-title"><div><h2>Outward supplies register</h2><p>Invoice line level, GST-inclusive POS pricing decomposed into taxable value and tax.</p></div><button class="secondary" onclick={()=>exportRows('outward')}>Export outward CSV</button></div>
