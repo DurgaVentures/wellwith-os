@@ -11,15 +11,10 @@ const validRecord=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/
 const categories=new Set<string>(counterExpenseCategories);
 const finance=new Set(['owner','super_admin','manager','accounts']);
 const moneyRoles=new Set(['cashier',...finance]);
-// Activation is deliberately off until #541 rules protecting paid records are
-// verified in production. Only the exact isolated synthetic emulator can
-// exercise the fully enabled path; no browser/client input changes this flag.
-const STAFF_COUNTER_PAYOUT_ENABLED=false;
-const payoutEnabled=()=>STAFF_COUNTER_PAYOUT_ENABLED || (
- process.env.FUNCTIONS_EMULATOR==='true' &&
- process.env.GCLOUD_PROJECT==='demo-cashier-own-transport' &&
- process.env.FIRESTORE_EMULATOR_HOST==='127.0.0.1:8080'
-);
+// Activate only after the protective expense rules are verified live and the
+// owner authorizes activation. This is a server-only, deployment-time flag.
+const STAFF_COUNTER_PAYOUT_ENABLED=true;
+const payoutEnabled=()=>STAFF_COUNTER_PAYOUT_ENABLED;
 const keys=(v:any)=>Object.keys(v).sort().join(',');
 function bounded(v:unknown,n:number,required=false){if(typeof v!=='string'||v.trim().length>n||required&&!v.trim())throw new HttpsError('invalid-argument','Check the expense description and reference.');return v.trim();}
 function indiaDate(){return new Date(Date.now()+19800000).toISOString().slice(0,10);}

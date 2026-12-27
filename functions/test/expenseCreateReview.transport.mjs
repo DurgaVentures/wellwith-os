@@ -40,15 +40,28 @@ try{
  const cashResult=await call('saveExpenseEntry',cash,t);assert.ok(cashResult.ok,JSON.stringify(cashResult.body));
  const cashRecord=(await db.doc('expenses/'+cashResult.body.result.id).get()).data();assert.equal(cashRecord.paymentMode,'Cash');assert.equal(cashRecord.paymentSource,'other_cash');assert.equal(cashRecord.cashierShiftId,undefined);
  deny(await call('saveExpenseEntry',{...cash,requestId:randomUUID(),form:{...cash.form,paymentMode:'counter_cash'}},t),'INVALID_ARGUMENT');
- // Deployment staging must not enable staff cash payouts in any other environment,
- // even a different demo project with a valid assigned cashier.
+ // After rule protection is live, independent authenticated demo projects
+ // must exercise the same enabled path. An unpaid request is not an expense.
  const countBefore=(await db.collection('expenses').get()).size;
  await db.doc('cashierShifts/active-control').set({status:'open',activeShiftId:'staged'});
  await db.doc('cashierShifts/staged').set({status:'open',cashierUid:cashier,openingCash:25,openedAt:Timestamp.now()});
- const staffRequest=await call('manageStaffCounterExpenses',{action:'request',requestId:randomUUID(),amount:2,category:'Other',description:'Payout gate test',proofReference:''},c);
+ const staffRequest=await call('manageStaffCounterExpenses',{action:'request',requestId:randomUUID(),amount:2,category:'Other',description:'Activation regression',proofReference:''},t);
  assert.ok(staffRequest.ok,JSON.stringify(staffRequest.body));
- const listing=await call('manageStaffCounterExpenses',{action:'list'},c);assert.ok(listing.ok);assert.equal(listing.body.result.payoutsEnabled,false);assert.equal(listing.body.result.canPay,false);
- deny(await call('manageStaffCounterExpenses',{action:'pay',id:staffRequest.body.result.id,shiftId:'staged',amountPaise:200},c),'FAILED_PRECONDITION');
+ const id=staffRequest.body.result.id;
  assert.equal((await db.collection('expenses').get()).size,countBefore);
+ const listing=await call('manageStaffCounterExpenses',{action:'list'},c);assert.ok(listing.ok);assert.equal(listing.body.result.payoutsEnabled,true);assert.equal(listing.body.result.canPay,true);
+ const personal=await call('manageStaffCounterExpenses',{action:'list',scope:'own'},c);assert.ok(personal.ok);assert.equal(personal.body.result.canPay,false);assert.deepEqual(personal.body.result.pending,[]);
+ const pay={action:'pay',id,shiftId:'staged',amountPaise:200};
+ deny(await call('manageStaffCounterExpenses',pay,t),'PERMISSION_DENIED');
+ deny(await call('manageStaffCounterExpenses',{...pay,amountPaise:201},c),'FAILED_PRECONDITION');
+ assert.equal((await db.collection('expenses').get()).size,countBefore);
+ const [paidA,paidB]=await Promise.all([call('manageStaffCounterExpenses',pay,c),call('manageStaffCounterExpenses',pay,c)]);
+ assert.ok(paidA.ok&&paidB.ok,JSON.stringify([paidA.body,paidB.body]));assert.equal(paidA.body.result.expenseNo,paidB.body.result.expenseNo);
+ assert.equal([paidA,paidB].filter(v=>!v.body.result.replayed).length,1);
+ const paid=(await db.collection('expenses').where('staffExpenseRequestId','==',id).get()).docs;
+ assert.equal(paid.length,1);assert.equal(paid[0].data().cashierShiftId,'staged');assert.equal(paid[0].data().paidAmount,2);
+ assert.equal((await db.collection('expenses').get()).size,countBefore+1);
+ deny(await call('manageStaffCounterExpenses',{action:'cancel',id},t),'FAILED_PRECONDITION');
+ assert.equal((await db.collection('journalEntries').get()).size,0);
  console.log('PASS registered expense create and review: roles, canonical sequence and exact retry, unchanged monetary values');
 }finally{await db.terminate();}
