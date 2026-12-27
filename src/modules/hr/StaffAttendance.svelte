@@ -11,6 +11,48 @@
   type Site={siteId:'store'|'exhibition';siteName:string};
   type ShiftSession = { id:string; employeeId:string; staffUid:string; employeeName:string; date:string; checkInAt?:any; checkOutAt?:any; checkInLocation?:{latitude:number;longitude:number;accuracy:number}; checkOutLocation?:{latitude:number;longitude:number;accuracy:number};checkInSite?:Site|null;checkOutSite?:Site|null;status:'checked_in'|'completed'; };
   type TodayStatus={date:string;shouldRemind:boolean;status:string;siteNames:string[]};
+  type CounterStatus={version:1;ownDrawerShiftId:string|null;counterState:'open'|'closed'|'unavailable'};
+  type PunchAttempt={action:'check_out';date:string;location:{latitude:number;longitude:number;accuracy:number}|null;counterProtocolVersion:1;requestId:string;counterException:{drawerShiftId:string;reason:string}|null};
+  let counter=$state<CounterStatus|null>(null),counterPrompt=$state<string|null>(null),exceptionReason=$state(''),pendingPunch=$state<PunchAttempt|null>(null),punchRecoveryBlocked=$state(false);
+  const attemptKey=(uid:string)=>'wellwith:staff-counter-punch:'+uid;
+  const validSavedDate=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v&&v<=today();
+  function recoverPunch(uid:string){pendingPunch=null;punchRecoveryBlocked=false;try{const raw=sessionStorage.getItem(attemptKey(uid));if(raw){const p=JSON.parse(raw) as PunchAttempt;if(p.action!=='check_out'||!validSavedDate(p.date)||p.counterProtocolVersion!==1||typeof p.requestId!=='string')throw Error('Invalid saved punch');pendingPunch=p;}}catch{punchRecoveryBlocked=true;}}
+  async function fetchCounter(uid:string){if(!functions)return null;const seq=generation;try{const r=await httpsCallable<{action:string},CounterStatus>(functions,'recordStaffAttendance')({action:'get_counter_status'});if(auth?.currentUser?.uid===uid&&seq===generation&&r.data.version===1){counter=r.data;return r.data;}}catch{/* Final versioned punch verifies drawer ownership independently. */}if(auth?.currentUser?.uid===uid&&seq===generation)counter=null;return null;}
+  function clearExactPunch(uid:string,attempt:PunchAttempt){const key=attemptKey(uid);if(sessionStorage.getItem(key)!==JSON.stringify(attempt))throw Error('Saved punch differs from confirmed attempt. Review the saved result before continuing.');sessionStorage.removeItem(key);}
+  async function commitPunch(attempt:PunchAttempt,uid:string,seq:number){
+    if(!functions||auth?.currentUser?.uid!==uid||generation!==seq)throw Error('Account or attendance view changed. Sign in again to recover the saved punch.');
+    const call=httpsCallable<PunchAttempt,{action?:string;status?:string;siteName?:string|null;counterExceptionRecorded?:boolean;counterState?:string;replayed?:boolean}>(functions,'recordStaffAttendance');
+    const result=(await call(attempt)).data;if(result.action!=='check_out'||result.status!=='completed'||!['open','closed','unavailable'].includes(result.counterState??'')||typeof result.counterExceptionRecorded!=='boolean')throw Error('Attendance response did not confirm the counter protocol. Refresh and ask HR to verify before retrying.');
+    if(auth?.currentUser?.uid!==uid||generation!==seq)return;
+    let markerWarning=false;try{clearExactPunch(uid,attempt);}catch{markerWarning=true;}
+    pendingPunch=null;counterPrompt=null;exceptionReason='';await load();if(markerWarning&&auth?.currentUser?.uid===uid)punchRecoveryBlocked=true;
+    if(auth?.currentUser?.uid===uid)notice=(attempt.date===today()?'Punch out recorded':'Saved punch out for '+attempt.date+' confirmed')+(result.siteName?' at '+result.siteName:'')+(result.counterExceptionRecorded?'. Manager handover exception saved; the drawer was open at punch-out and needs separate review.':'.')+(result.counterState==='unavailable'?' Counter status was unavailable; manager must verify separately.':'')+(markerWarning?' The saved attempt could not be safely cleared. Ask HR to verify it; do not repeat the punch.':'');
+  }
+  async function punchOut(withException=false){
+    if(!auth?.currentUser||!employee||busy||punchRecoveryBlocked)return;
+    const uid=auth.currentUser.uid,seq=generation,workday=today();busy=true;error='';notice='';
+    let attempt:PunchAttempt|null=null;
+    const current=()=>auth?.currentUser?.uid===uid&&generation===seq;
+    try{
+      if(pendingPunch){attempt=pendingPunch;await commitPunch(attempt,uid,seq);return;}
+      const status=await fetchCounter(uid),own=status?.ownDrawerShiftId??null;
+      if(!current())throw Error('Account changed. Sign in again.');
+      if(!withException&&own){counterPrompt=own;return;}
+      if(withException&&(!counterPrompt||exceptionReason.trim().length<12||exceptionReason.trim().length>1000))throw Error('Enter a detailed reason (12–1,000 characters).');
+      if(withException&&status&&own!==counterPrompt){counterPrompt=own;exceptionReason='';throw Error('Store drawer changed. Review and punch out again.');}
+      const location=await validatedLocation();if(!current())throw Error('Account changed. Sign in again.');
+      if(today()!==workday)throw Error('India work date changed. Ask HR to review the previous date.');
+      attempt={action:'check_out',date:workday,location,counterProtocolVersion:1,requestId:crypto.randomUUID(),counterException:withException?{drawerShiftId:counterPrompt!,reason:exceptionReason.trim()}:null};
+      try{if(sessionStorage.getItem(attemptKey(uid)))throw Error('Existing saved punch');sessionStorage.setItem(attemptKey(uid),JSON.stringify(attempt));}catch{throw Error('Unable to safely save the punch attempt. Refresh the browser and recover any saved result first.');}
+      pendingPunch=attempt;await commitPunch(attempt,uid,seq);
+    }catch(e){
+      if(!current())return;
+      const details=(e as {details?:{notApplied?:boolean;handoverRequired?:boolean;drawerShiftId?:string}})?.details;
+      if(details?.notApplied&&attempt){try{clearExactPunch(uid,attempt);pendingPunch=null;}catch{punchRecoveryBlocked=true;}if(details.handoverRequired&&details.drawerShiftId)counterPrompt=details.drawerShiftId;else{counterPrompt=null;exceptionReason='';}}
+      error=e instanceof Error?e.message:'Unable to record attendance.';
+    }finally{busy=false;}
+  }
+
   let {onNavigate = (key:ModuleKey)=>window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key}}))}: {onNavigate?:(key:ModuleKey)=>void}=$props();
   const shortcuts: {key:ModuleKey; icon:string; label:string; description:string}[] = [
     {key:'payslips',icon:'▤',label:'Payslips',description:'View salary slips'},
@@ -37,7 +79,7 @@
   async function currentLocation() { if(!navigator.geolocation) throw new Error('This device does not provide GPS location. Enable location services and try again.'); return await new Promise<GeolocationPosition>((resolve,reject)=>navigator.geolocation.getCurrentPosition(resolve,()=>reject(new Error('Location permission is required to punch attendance. Enable location access and try again.')),{enableHighAccuracy:true,timeout:15000,maximumAge:0})); }
   async function validatedLocation() { if(!employee?.gpsRequired)return null; const pos=await currentLocation(); const {latitude,longitude,accuracy}=pos.coords; if(accuracy>100)throw new Error('GPS accuracy is too low. Move to an open area and try again.'); return {latitude,longitude,accuracy}; }
   async function recordAttendance(action:'check_in'|'check_out'|'start_lunch'|'end_lunch',location:{latitude:number;longitude:number;accuracy:number}|null=null) { if(!functions)throw new Error('Attendance service is unavailable.');const call=httpsCallable<unknown,{siteName?:string|null}>(functions,'recordStaffAttendance');return (await call({action,date:today(),location})).data; }
-  async function punch(action:'check_in'|'check_out') { if(!db||!auth?.currentUser||!employee||busy)return; const uid=auth.currentUser.uid; busy=true;error='';notice=''; try { const location=await validatedLocation(); if(auth?.currentUser?.uid!==uid)throw new Error('Account changed. Sign in and try again.'); const result=await recordAttendance(action,location); await load(); if(auth?.currentUser?.uid===uid)notice=(action==='check_in'?'Punch in recorded':'Punch out recorded')+(result.siteName?' at '+result.siteName:'')+'.'; } catch(e){error=e instanceof Error?e.message:'Unable to record attendance.';} finally{busy=false;} }
+  async function punch(action:'check_in'|'check_out') { if(action==='check_out'){await punchOut();return;}if(!db||!auth?.currentUser||!employee||busy)return; const uid=auth.currentUser.uid; busy=true;error='';notice=''; try { const location=await validatedLocation(); if(auth?.currentUser?.uid!==uid)throw new Error('Account changed. Sign in and try again.'); const result=await recordAttendance(action,location); await load(); if(auth?.currentUser?.uid===uid)notice='Punch in recorded'+(result.siteName?' at '+result.siteName:'')+'.'; } catch(e){error=e instanceof Error?e.message:'Unable to record attendance.';} finally{busy=false;} }
   const started = $derived(asDate(session?.lunchStartedAt));
   const ended = $derived(asDate(session?.lunchEndedAt));
   const elapsed = $derived(started ? Math.max(0,Math.floor(((ended?.getTime()??now)-started.getTime())/60000)) : 0);
@@ -47,7 +89,7 @@
 
   async function load() {
     const seq=++generation;
-    loading=true; error=''; notice=''; employee=null; shift=null; session=null; role=null; siteNames=[];
+    loading=true; error=''; notice=''; employee=null; shift=null; session=null; role=null; siteNames=[];counter=null;counterPrompt=null;exceptionReason='';pendingPunch=null;punchRecoveryBlocked=false;
     const uid=auth?.currentUser?.uid; const firestore=db;
     const current=()=>seq===generation&&auth?.currentUser?.uid===uid;
     try {
@@ -65,7 +107,7 @@
       employee={id:String(staffProfile.data().employeeId),name:String(staffProfile.data().employeeName??'Staff'),allowance:Math.min(1440,Math.max(0,Number(staffProfile.data().lunchAllowanceMinutes??60))),gpsRequired:staffProfile.data().gpsRequired!==false};
       shift=shiftSnap.exists()?({id:shiftSnap.id,...shiftSnap.data()} as ShiftSession):null;
       session=lunchSnap.exists()?({id:lunchSnap.id,...lunchSnap.data()} as LunchSession):null;
-      now=Date.now();loadedDate=workday;
+      now=Date.now();loadedDate=workday;recoverPunch(uid);void fetchCounter(uid);
       if(functions&&employee.gpsRequired) hGetSites(seq,uid);
     } catch(e) { if(current()){error=e instanceof Error?e.message:'Unable to load attendance.';session=null;employee=null;shift=null;siteNames=[];} }
     finally { if(current())loading=false; }
@@ -114,11 +156,21 @@
         <div class="punch-cell"><span class="punch-symbol">↙</span><div><small>PUNCH OUT</small><strong>{timeLabel(shiftOut)}</strong>{#if shift?.checkOutSite}<span class="site-name">{shift.checkOutSite.siteName}</span>{/if}</div></div>
       </div>
       {#if !shift}
+        {#if pendingPunch}<div class="counter-prompt"><strong>Saved punch-out for {pendingPunch.date}</strong><p>Confirm the earlier result without creating a new attendance entry.</p><button class="secondary-action" onclick={()=>punchOut()} disabled={busy||punchRecoveryBlocked}>Confirm saved punch-out result →</button></div>{/if}
+        {#if counter?.counterState==='unavailable'}<p class="counter-hint">Store counter status is unavailable. Attendance can still be recorded; a manager must verify the drawer separately.</p>{/if}
+        {#if punchRecoveryBlocked}<p class="counter-hint">Saved attendance recovery is unavailable. Ask HR to review the earlier result; today’s punch in is still available.</p>{/if}
         <button class="primary-action" onclick={()=>punch('check_in')} disabled={busy}><span>{busy?'Please wait…':'Punch in'}</span><span>→</span></button>
       {:else if shift.status==='checked_in'}
-        <button class="primary-action" onclick={()=>punch('check_out')} disabled={busy}><span>{busy?'Please wait…':'Punch out'}</span><span>→</span></button>
+        {#if counterPrompt&&!pendingPunch}
+          <div class="counter-prompt"><strong>Your Store counter is still open</strong><p>Close it with the actual cash, UPI and card checks. If you cannot count the drawer (for example, after moving to Exhibition), record the reason and punch out at your current authorized site. No cash changes automatically.</p><button class="secondary-action" onclick={()=>onNavigate('dashboard')}>Go to Store counter →</button><label>Unable to close? Tell the manager why<textarea rows="3" bind:value={exceptionReason} maxlength="1000" placeholder="Explain why you cannot close the Store counter"></textarea></label><button class="primary-action" disabled={busy||exceptionReason.trim().length<12} onclick={()=>punchOut(true)}>Punch out & record manager exception →</button><button class="counter-link" onclick={()=>{counterPrompt=null;exceptionReason='';}}>Back</button></div>
+        {:else}
+          <button class="primary-action" onclick={()=>punchOut()} disabled={busy||punchRecoveryBlocked}><span>{busy?'Please wait…':pendingPunch?'Retry saved punch out':'Punch out'}</span><span>→</span></button>
+        {/if}
+        {#if !counterPrompt&&!pendingPunch&&counter?.ownDrawerShiftId}<p class="counter-hint">You own the open Store drawer. Close it before leaving, or record a manager exception.</p><button class="counter-link" onclick={()=>onNavigate('dashboard')}>Store counter →</button>{:else if !counterPrompt&&!pendingPunch&&counter?.counterState==='closed'&&shift.checkInSite?.siteId==='store'&&role&&canAccessModule(role,'pos')}<p class="counter-hint">Handling the Store counter today? Open it only if you are taking responsibility for the actual cash.</p><button class="counter-link" onclick={()=>onNavigate('dashboard')}>Optional: open Store counter →</button>{/if}
+        {#if counter?.counterState==='unavailable'}<p class="counter-hint">Store counter status is unavailable. Attendance can still be recorded; a manager must verify the drawer separately.</p>{/if}
+        {#if punchRecoveryBlocked}<p class="counter-hint">Saved attendance recovery is unavailable. Do not repeat an uncertain punch; ask HR to review.</p>{/if}
       {:else}
-        <div class="complete-banner"><span>✓</span> Your shift is completed for today</div>
+        <div class="complete-banner"><span>✓</span> Your shift is completed for today</div>{#if pendingPunch}<button class="primary-action" disabled={busy||punchRecoveryBlocked} onclick={()=>punchOut()}>Confirm saved punch-out result →</button>{/if}
       {/if}
       <div class="gps-info"><span>◎</span><p>{#if employee.gpsRequired}GPS verification enabled · Punch at Store or the authorized Exhibition area.{#if siteNames.length} Active: {siteNames.join(' · ')}.{/if}{:else}GPS verification is not required for your account{/if}</p></div>
     </section>
@@ -169,5 +221,5 @@
 @media(min-width:650px){.staff-workspace{gap:19px}.attendance-card{padding:25px}.lunch-panel,.activity-panel{padding:21px}.welcome h1{font-size:34px}}
 @media(max-width:420px){.staff-workspace{gap:13px}.attendance-card{padding:17px;border-radius:18px}.lunch-panel,.activity-panel{padding:15px;border-radius:16px}.live-clock{font-size:44px}.panel-heading{gap:8px}.status-pill{font-size:9px;padding:5px 7px}}
 .site-name{display:block;color:#d2e9db;font-size:10px;margin-top:3px;overflow-wrap:anywhere}.punch-cell>div{min-width:0}.quick-panel{display:grid;gap:12px}.quick-panel h2{margin:0;color:var(--ink);font-size:18px}.quick-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.quick-grid button{display:flex;min-width:0;align-items:center;text-align:left;gap:8px;border:1px solid #e1e9e3;border-radius:12px;background:#f9fbf9;padding:10px;color:#315c42;cursor:pointer;font:inherit}.quick-grid button:focus-visible{outline:2px solid #85b493;outline-offset:2px}.quick-icon{display:grid;place-items:center;width:32px;height:32px;flex-shrink:0;background:#e5f0e6;border-radius:10px;font-size:15px}.quick-copy{display:grid;min-width:0;gap:3px}.quick-copy strong{font-size:11px;line-height:1.35;overflow-wrap:anywhere}.quick-copy small{font-size:10px;line-height:1.25;color:#6b8171}.quick-arrow{margin-left:auto;color:#92a99a}@media(max-width:430px){.quick-grid{grid-template-columns:1fr}.quick-panel{padding:14px}}
-@media(prefers-reduced-motion:reduce){.spinning,.progress-fill{animation:none;transition:none}}
+.counter-prompt{margin-top:14px;padding:12px;border:1px solid #c1d7c7;border-radius:13px;background:#f5f8f4;color:#234933}.counter-prompt p,.counter-hint{font-size:11px;line-height:1.5;margin:8px 0}.counter-prompt label{display:grid;gap:6px;font-size:11px;font-weight:750;margin-top:12px}.counter-prompt textarea{width:100%;box-sizing:border-box;max-width:100%;font:inherit;padding:8px;border:1px solid #d8e5dc;border-radius:8px}.counter-link{margin-top:8px;padding:8px;border:0;border-radius:8px;background:#e7efe7;color:#245337;font:inherit;font-size:11px;font-weight:750;cursor:pointer}.counter-prompt .primary-action{color:white;background:#335f43}.counter-hint{color:#dce9df}@media(prefers-reduced-motion:reduce){.spinning,.progress-fill{animation:none;transition:none}}
 </style>
