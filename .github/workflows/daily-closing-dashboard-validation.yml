@@ -1,0 +1,35 @@
+name: Daily Closing dashboard validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/books/Books.svelte'
+      - 'src/modules/books/DailyClosingDashboard.svelte'
+      - 'src/modules/books/dailyClosingView.ts'
+      - 'functions/src/pos/cashierClosingSummary.ts'
+      - 'functions/src/pos/closingPayments.ts'
+      - 'tests/daily-closing-*.mjs'
+      - '.github/workflows/daily-closing-dashboard-validation.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify evidence view and real Books role integration
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node --experimental-strip-types --test tests/daily-closing-view.test.mjs
+          node tests/daily-closing-dashboard.browser.mjs
+          node tests/daily-closing-books.browser.mjs

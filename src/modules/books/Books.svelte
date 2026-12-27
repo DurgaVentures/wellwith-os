@@ -7,6 +7,8 @@
   import {restoreManager,storeManager,clearManager,managerNotApplied,managerConfirm,managerCommit,managerNotice,type ManagerPending,type ManagerPreview,type ManagerReview,type ManagerResult,type ManagerKind} from '../pos/managerInterventionRecovery';
   import { httpsCallable } from 'firebase/functions';
   import { auth, db, functions } from '../../services/firebase/client';
+  import DailyClosingDashboard from './DailyClosingDashboard.svelte';
+  import { currentDrawer, type ClosingData } from './dailyClosingView';
 
   type AccountType = 'Asset' | 'Liability' | 'Equity' | 'Income' | 'Expense';
   type Account = { code:string; name:string; type:AccountType; normal:'debit'|'credit'; description:string };
@@ -371,6 +373,18 @@
   let paymentIssues=$state<PaymentIssue[]>([]);
   let paymentAuditTotals=$state({card:0,upi:0,cash:0,transfer:0,credit:0,cod:0,paidSales:0,receipts:0});
   let cashierShifts=$state<CashierShift[]>([]);
+  // Dashboard data is scoped to a completed authorized Books load. Never reuse
+  // a prior account or an overlapping load response for the new read-only view.
+  let dailyClosingData=$state<ClosingData|null>(null);
+  let booksLoadGeneration=0;
+  async function readDashboardSummary(uid:string,shiftId:string):Promise<unknown>{
+    const snapshot=dailyClosingData, generation=booksLoadGeneration;
+    const active=snapshot?currentDrawer(snapshot):null;
+    if(!snapshot||!authorized||!canManageCashShifts||loading||snapshot.viewerUid!==uid||auth?.currentUser?.uid!==uid||!functions||active?.state!=='open'||active.shift.id!==shiftId)throw new Error('Current Store drawer unavailable.');
+    const result=await httpsCallable<{shiftId:string},CounterClosingSummary>(functions,'getCashierClosingSummary')({shiftId});
+    if(generation!==booksLoadGeneration||snapshot!==dailyClosingData||auth?.currentUser?.uid!==uid||!authorized||!canManageCashShifts)throw new Error('Drawer summary is no longer current.');
+    return result.data;
+  }
   let managerShiftId=$state(''); let managerCashAmount=$state(''); let managerReason=$state('');
   let shiftAuditExpenses=$state<Raw[]>([]);
   let selectedAccount=$state('1100'); let showJournalForm=$state(false);
@@ -570,7 +584,7 @@
   async function reviewCashierShift(shift:CashierShift){
     if(pendingJournal||journalRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving){error='Resolve the pending journal or manager action before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!authorized||shift.status!=='pending_review')return;
-    const reviewerUid=auth.currentUser.uid;const calc=calculateShiftCash(shift);if(calc.variance===null){error='This shift has no valid closing count or timestamp window.';return;}if(calc.unmatched>0){error=`Cannot finalize this shift: ${calc.unmatched} cash movement(s) on the shift date have no usable timestamp. Correct or investigate those source records first.`;return;}
+    const reviewerUid=auth.currentUser.uid;const dashboardGeneration=booksLoadGeneration;const calc=calculateShiftCash(shift);if(calc.variance===null){error='This shift has no valid closing count or timestamp window.';return;}if(calc.unmatched>0){error=`Cannot finalize this shift: ${calc.unmatched} cash movement(s) on the shift date have no usable timestamp. Correct or investigate those source records first.`;return;}
     const savedCounter=shift.closingReconciliation;
     if(!savedCounter){
       if(!window.confirm('There is no cashier-submitted UPI/card check for this shift. Confirm only after manually verifying the actual recorded UPI and card collections (and any differences) against your payment evidence, and checking the all-source Books cash ledger and current physical count. This does not verify bank settlement or create payment records. Mark Finance review complete?'))return;
@@ -592,6 +606,10 @@
         }
       });
       cashierShifts=cashierShifts.map(item=>item.id===shift.id?{...item,...calc,variance:calc.variance as number,status:'reviewed',reviewedBy:reviewerUid}:item);notice=`Shift for ${shift.cashierName} reconciled. Variance: ${money(calc.variance)}.`;
+      // Mirror only the confirmed review status in the dashboard's own loaded snapshot.
+      if(dailyClosingData?.viewerUid===reviewerUid&&auth?.currentUser?.uid===reviewerUid&&dashboardGeneration===booksLoadGeneration){
+        dailyClosingData={...dailyClosingData,shifts:dailyClosingData.shifts.map(item=>item.id===shift.id?{...item,status:'reviewed'}:item)};
+      }
     }catch(e){error=e instanceof Error?e.message:'Unable to save shift reconciliation.';}finally{saving=false;}
   }
   const manualDebit=$derived(round(draftLines.reduce((s,l)=>s+num(l.debit),0)));
@@ -653,18 +671,20 @@
     }finally{saving=false;}
   }
   async function load(){
+    const generation=++booksLoadGeneration;
+    dailyClosingData=null;
     loading=true;error='';canManageCashShifts=false;managerControl=null;managerUid='';
     if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
     try{
       const loadUid=auth.currentUser.uid;
       const profile=await getDoc(doc(db,'users',loadUid));
-      if(auth?.currentUser?.uid!==loadUid)return;
+      if(auth?.currentUser?.uid!==loadUid||generation!==booksLoadGeneration)return;
       if(!profile.exists()||!canAccessModule(profile.data().role, 'books')||profile.data().status!=='active')throw new Error('Your assigned role does not have access to this module.');
       authorized=true;
       canManageCashShifts=['super_admin','owner','manager','accounts'].includes(String(profile.data().role??''));
       const names=['sales','customerReceipts','customerCreditNotes','purchaseInvoices','supplierPayments','supplierDebitNotes','expenses','inventoryMovements','inventoryBatches','journalEntries'];
       const [snaps,shiftSnap]=await Promise.all([Promise.all(names.map(name=>getDocs(collection(db!,name)))),getDocs(collection(db!,'cashierShifts'))]);
-      if(auth?.currentUser?.uid!==loadUid)return;
+      if(auth?.currentUser?.uid!==loadUid||generation!==booksLoadGeneration)return;
       managerUid=loadUid;const ctl=shiftSnap.docs.find(d=>d.id==='active-control')?.data();
       if(ctl)managerControl={status:String(ctl.status??''),activeShiftId:typeof ctl.activeShiftId==='string'?ctl.activeShiftId:null,lastClosedShiftId:typeof ctl.lastClosedShiftId==='string'?ctl.lastClosedShiftId:null};
       cashierShifts=shiftSnap.docs.filter(d=>d.id!=='active-control').map(d=>({id:d.id,...d.data()} as CashierShift)).sort((a,b)=>{const ad=a.openedAt?.toDate?a.openedAt.toDate().getTime():0;const bd=b.openedAt?.toDate?b.openedAt.toDate().getTime():0;return bd-ad;});
@@ -676,8 +696,11 @@
       const paymentAudit=buildPaymentAudit({sales:raw(0),receipts:raw(1)});
       paymentIssues=paymentAudit.issues; paymentAuditTotals=paymentAudit.totals;
       manualEntries=raw(9).map(r=>{const v=r.data;const lines=Array.isArray(v.lines)?v.lines as JournalLine[]:[];return{id:r.id,entryNo:String(v.entryNo??r.id),date:String(v.entryDate??''),reference:String(v.reference??''),description:String(v.description??''),source:'Manual journal',lines,debitTotal:num(v.totalDebit),creditTotal:num(v.totalCredit),createdAt:v.createdAt,manual:true};}).filter(e=>e.lines.length>0);
-    }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load accounting books.';}
-    finally{loading=false;}
+      if(canManageCashShifts&&generation===booksLoadGeneration&&auth?.currentUser?.uid===loadUid){
+        dailyClosingData={viewerUid:loadUid,control:ctl??null,shifts:cashierShifts,expenses:shiftAuditExpenses,loadedAt:Date.now()};
+      }
+    }catch(e){if(generation!==booksLoadGeneration)return;authorized=false;error=e instanceof Error?e.message:'Unable to load accounting books.';}
+    finally{if(generation===booksLoadGeneration)loading=false;}
   }
   if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid){restoreJournal(uid);restoreManagerAction(uid);}else{pendingJournal=null;showJournalForm=false;journalRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;managerControl=null;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
   import './Books.css';
@@ -831,6 +854,11 @@
     <p class="hint">Audit limitations: the report only classifies records loaded by the existing Books module. It does not verify that a receipt image is genuine, prove a cash expense was legitimate, reverse rejected expenses, or establish bank / Paytm settlement. An expense marked approved means its supporting document passed the app's review workflow.</p>
   </section>
 {:else if tab==='cashdaily'}
+  {#if canManageCashShifts&&dailyClosingData&&dailyClosingData.viewerUid===auth?.currentUser?.uid}
+    {#key dailyClosingData.viewerUid}
+      <DailyClosingDashboard data={dailyClosingData} readSummary={readDashboardSummary} refreshBooks={load}/>
+    {/key}
+  {/if}
   <section class="panel daily-cash-report">
     <div class="panel-title daily-report-controls"><div><h2>Daily Cashier & Drawer Report</h2><p>Shift-level cash activity and exception summary for the selected local business date.</p></div><div class="daily-report-actions"><label>Business date<input type="date" bind:value={dailyCashReportDate}/></label><button class="primary" onclick={printDailyCashReport} disabled={dailyCashReportRows.length===0}>Print / Save PDF</button></div></div>
     <div class="daily-report-brand"><b>WELLWITH STORE · MANGALURU</b><span>Daily Cashier & Drawer Report · {dailyCashReportDate}</span></div>
