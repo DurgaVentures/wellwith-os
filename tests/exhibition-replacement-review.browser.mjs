@@ -77,7 +77,10 @@ try{
    assert.match(await modal.innerText(),new RegExp(reviewInvoice.replace('/','\/')));
    assert.match(await modal.innerText(),/5 → 6/);assert.match(await modal.innerText(),/2 → 1/);assert.match(await modal.innerText(),/Verified prior transfer/);
    assert.match(await modal.innerText(),/Independent opening lot · not eligible/);assert.match(await modal.innerText(),/Independent opening receipt not verified/);assert.match(await modal.innerText(),/Inventory has only its initial movement; POS references that same movement/);assert.match(await modal.innerText(),/No recorded transfer ancestry for this lot/);assert.match(await modal.innerText(),/3 available/);assert.match(await modal.innerText(),/Not reserved/);assert.match(await modal.innerText(),/No changes are made/);assert.match(await modal.innerText(),/Confirm separately/);
-   assert.equal(await modal.getByRole('button',{name:/confirm|post|save|cancel invoice/i}).count(),0);
+   if(role==='super_admin'){
+     const confirm=modal.getByRole('button',{name:'Confirm channel correction',exact:true});
+     assert.equal(await confirm.count(),1);assert.equal(await confirm.isDisabled(),true);
+   }else assert.equal(await modal.getByRole('button',{name:/confirm|post|save|cancel invoice/i}).count(),0);
    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'replacement preview overflow '+width);
    await modal.getByRole('button',{name:'Close review'}).click();
    assert.equal(await p.getByRole('dialog',{name:'Review Exhibition invoice replacement'}).count(),0);
@@ -105,5 +108,29 @@ try{
  assert.deepEqual(calls[3].invoices.map(i=>i.invoiceNo),[reviewInvoice,secondNo]);assert.deepEqual(calls[4].invoices.map(i=>i.invoiceNo),[reviewInvoice,secondNo,thirdNo]);
  assert.deepEqual(await snapshot(),before);for(const c of ['invoiceCancellationAudits','paidExhibitionReplacementReceipts','whatsappInvoiceOutbox','whatsappInvoiceOriginals'])assert.equal((await db.collection(c).get()).size,0);
  console.log('Replacement preview: 320/390/1280 management review over actual authenticated callable; 768 cashier denied, original invoice/sequence/stock/mirror unchanged.');
+ // Separate single-invoice success using a complete, synthetic original snapshot.
+ await db.doc('sales/review-replacement').update({customerId:null,customerName:'Walk-in Customer',customerMobile:'',customerState:'Karnataka',dueDate:'',items:[{...sale.items[0],sku:'CAP',unit:'pcs',unitPrice:900,gstRate:5,gstSnapshot:{...sale.gstSnapshot,taxType:'cgst_sgst'}}],gstSnapshot:{...sale.gstSnapshot,taxType:'cgst_sgst'}});
+ const page=await browser.newPage({viewport:{width:1280,height:844}});page.setDefaultTimeout(25000);
+ await page.route('**/*',r=>['localhost','127.0.0.1'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await page.goto('http://localhost:5175/?super_admin');await page.getByText(/Showing 3 of 3 matching loaded invoices/).waitFor();
+ await page.getByRole('textbox',{name:'Search sales'}).fill(reviewInvoice);
+ await page.getByRole('row').filter({hasText:reviewInvoice}).getByRole('button',{name:'View',exact:true}).click();
+ await page.getByText('More actions',{exact:true}).click();
+ await page.getByRole('button',{name:'Change Sales Channel',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'Review Exhibition invoice replacement'});
+ const confirm=dialog.getByRole('button',{name:'Confirm channel correction',exact:true});await confirm.waitFor();assert.equal(await confirm.isDisabled(),true);
+ await dialog.getByLabel('Correction reason').fill('Store selected instead of Exhibition');
+ await dialog.getByLabel(/I confirm the original bill was never/).check();
+ assert.equal(await confirm.isDisabled(),true);
+ await dialog.getByLabel(/I verified the actual products/).check();
+ assert.equal(await confirm.isEnabled(),true);
+ await confirm.click();
+ await page.getByRole('status').filter({hasText:'cancelled and replaced by EX-'}).waitFor();
+ const cancelled=(await db.doc('sales/review-replacement').get()).data();assert.equal(cancelled.status,'cancelled');
+ const changed=(await db.doc('sales/'+cancelled.replacementSaleId).get()).data();assert.equal(changed.invoiceNo,'EX-'+fy+'/000513');assert.equal(changed.paidAmount,900);
+ assert.equal((await db.doc('inventoryBatches/review-source').get()).get('remainingQty'),6);
+ assert.equal((await db.doc('inventoryBatches/review-target').get()).get('remainingQty'),1);
+ await page.close();
+ console.log('Super Admin confirmed one eligible invoice over registered transport; invoice linked, original cancelled, paired stock and payment correct.');
 
 }finally{await browser.close();await vite.close();}
