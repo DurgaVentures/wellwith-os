@@ -125,6 +125,9 @@
   let form = $state<LeadForm>(blank());
   let editingId = $state('');
   let formOpen = $state(false);
+  let formReviewBaseline:LeadForm|null=null;
+  let formCorrectionReview=$state<{uid:string;leadId:string;previousSelection:string[]}|null>(null);
+  const openPipelineStages=new Set<Stage>(['new','contacted','follow_up']);
   // Only route edits whose existing full save payload would leave every
   // non-metadata field untouched. Legacy/malformed records stay on their
   // existing path; an attempted callable is never retried as a direct write.
@@ -943,7 +946,7 @@
 
   onMount(() => {
     if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
-    const stop = onAuthStateChanged(auth, user => { metadataPending=null;legacyMetadataVersions.clear();editingLegacyMetadataVersion=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);}});} });
+    const stop = onAuthStateChanged(auth, user => { if(formCorrectionReview){formCorrectionReview=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;correctionPlan=null;selectedLeadIds=[];}formReviewBaseline=null;metadataPending=null;legacyMetadataVersions.clear();editingLegacyMetadataVersion=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);}});} });
     return stop;
   });
 
@@ -959,7 +962,7 @@
     return { utmSource, utmMedium, utmCampaign, utmContent, utmTerm, campaignId };
   }
   function openNew() {
-    editingLegacyMetadataVersion=null; editingId=''; form=blank(); form.assignedTo=userName; form.assignedToUid=uid;
+    formReviewBaseline=null;editingLegacyMetadataVersion=null; editingId=''; form=blank(); form.assignedTo=userName; form.assignedToUid=uid;
     const tracking = readUtmParams();
     form.utmSource=tracking.utmSource; form.utmMedium=tracking.utmMedium; form.utmCampaign=tracking.utmCampaign; form.utmContent=tracking.utmContent; form.utmTerm=tracking.utmTerm;
     const matched = campaignOptions.find(c => (tracking.campaignId && c.id===tracking.campaignId) || (tracking.utmCampaign && c.campaignCode.toLowerCase()===tracking.utmCampaign.toLowerCase()));
@@ -971,14 +974,14 @@
     editingLegacyMetadataVersion=legacyMetadataVersions.get(l.id)??null;
     const { id, leadNo, createdAt, updatedAt, ...data } = l;
     void id; void leadNo; void createdAt; void updatedAt;
-    form={...data}; formOpen=true; error=''; success='';
+    form={...data};formReviewBaseline=$state.snapshot(form); formOpen=true; error=''; success='';
   }
   function handleLeadPinInput(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     form.pincode = input.value.replace(/\\D/g, '').slice(0, 6);
     form.postOffice = '';
   }
-  function closeForm() { if(metadataPending)return;editingLegacyMetadataVersion=null;formOpen=false; editingId=''; form=blank(); }
+  function closeForm() { if(metadataPending||formCorrectionReview)return;formReviewBaseline=null;editingLegacyMetadataVersion=null;formOpen=false; editingId=''; form=blank(); }
 
   async function saveLead() {
     if (!db || !uid || !authorized || saving) return;
@@ -996,6 +999,36 @@
       if(!Object.keys(patch).length){closeForm();return;}
       metadataPending={uid,payload:{leadId:editingId,expectedVersion,requestId:crypto.randomUUID(),patch}};
       saving=true;error='';try{await submitMetadataCorrection();}finally{saving=false;}return;
+    }
+    // Existing manager correction owns ordinary open-pipeline stage/date
+    // changes. Never invent call activity or split an unsaved mixed form.
+    const baseline=formReviewBaseline;
+    // The existing POS Exhibition preparation exception (stage + notes)
+    // remains separate until its specific legacy scope is migrated.
+    const legacyExhibitionPreparation=existingLead?.source==='POS Exhibition'&&baseline?.stage==='new'&&form.stage==='follow_up';
+    if(editingId&&existingLead&&baseline&&!legacyExhibitionPreparation&&openPipelineStages.has(baseline.stage)&&openPipelineStages.has(form.stage)){
+      const changedStage=form.stage!==baseline.stage,changedDate=form.followUpDate!==baseline.followUpDate;
+      if(changedStage||changedDate){
+        const changedOther=Object.keys({...baseline,...form}).some(key=>key!=='stage'&&key!=='followUpDate'&&!valueEqual((form as unknown as Record<string,unknown>)[key],(baseline as unknown as Record<string,unknown>)[key]));
+        if(changedOther){error='Your draft has both status/follow-up and other changes. Nothing was saved. Restore the original status and follow-up to save other details, then use the reviewed status correction separately.';return;}
+        if(!isCorrectionManager){error='Your draft is unchanged. Record a genuine call outcome or ask a CRM manager to review a manual status/follow-up correction.';return;}
+        if(form.followUpDate&&form.followUpDate<today()){error='Follow-up date cannot be in the past. Review the date before continuing.';return;}
+        if(!functions||correctionRetryLocked||savingBulkCorrection||bulkCorrectionOpen){error='Resolve the earlier correction before reviewing this draft.';return;}
+        saving=true;error='';success='';
+        try{
+          const live=await getDocFromServer(doc(db,'leads',editingId));
+          if(auth?.currentUser?.uid!==saveAccount||uid!==saveAccount||editingId!==saveLeadId||!isCorrectionManager)return;
+          const data=live.data();
+          if(!live.exists()||!data||data.leadNo!==existingLead.leadNo||data.stage!==baseline.stage||String(data.followUpDate??'')!==baseline.followUpDate||existingLead.stage!==baseline.stage||existingLead.followUpDate!==baseline.followUpDate){error='Lead status or follow-up changed. Nothing was saved; reopen the current record before reviewing the correction.';return;}
+          const previousSelection=[...selectedLeadIds];selectedLeadIds=[existingLead.id];openBulkCorrection();
+          formCorrectionReview={uid:saveAccount,leadId:saveLeadId,previousSelection};
+          bulkCorrectionStageEnabled=changedStage;bulkCorrectionStage=form.stage;
+          bulkCorrectionFollowUpEnabled=changedDate;bulkCorrectionFollowUpDate=form.followUpDate;
+          formOpen=false;
+        }catch(e){error=firebaseErrorMessage(e,'Unable to review current lead status. Your draft is unchanged.');}
+        finally{saving=false;}
+        return;
+      }
     }
     if(userRole==='cashier'){form.stage='new';form.campaignId='';form.assignedTo=userName;form.assignedToUid=uid;}
     if (!name) { error='Enter the lead/customer name.'; return; }
@@ -1842,6 +1875,15 @@
     bulkCorrectionOpen = true;
   }
 
+  function closeBulkCorrectionReview(){
+    if(savingBulkCorrection||correctionRetryLocked)return;
+    bulkCorrectionOpen=false;
+    if(formCorrectionReview){
+      const review=formCorrectionReview;formCorrectionReview=null;
+      selectedLeadIds=[...review.previousSelection];correctionPlan=null;bulkCorrectionPreviewed=false;
+      if(uid===review.uid&&auth?.currentUser?.uid===review.uid&&editingId===review.leadId)formOpen=true;
+    }
+  }
   function previewBulkCorrection() {
     if (!isCorrectionManager || !bulkCorrectionTargets.length) return;
     if (!bulkCorrectionFields.length) { error = 'Select at least one field to correct.'; return; }
@@ -1882,6 +1924,7 @@
         const task=plan.tasks[plan.next];
         if(task.payload){
           const result=(await submit($state.snapshot(task.payload))).data;
+          if(formCorrectionReview&&(auth?.currentUser?.uid!==plan.uid||uid!==plan.uid)){plan.ambiguous=true;return;}
           if(result?.processed!==1||!Number.isInteger(result.changed)||result.changed<0||result.changed>1)throw new Error('Correction confirmation unavailable.');
           plan.changed+=result.changed;
         }
@@ -1890,8 +1933,11 @@
       }
       const done=plan.tasks.map(t=>t.id),count=plan.next,changed=plan.changed;
       selectedLeadIds=selectedLeadIds.filter(id=>!done.includes(id));
+      const formReview=formCorrectionReview;
       correctionPlan=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;
+      if(formReview){formCorrectionReview=null;selectedLeadIds=[...formReview.previousSelection];if(uid===formReview.uid&&auth?.currentUser?.uid===formReview.uid&&editingId===formReview.leadId)closeForm();}
       await load();
+      if(formReview&&uid===formReview.uid&&auth?.currentUser?.uid===formReview.uid&&selectedLead?.id===formReview.leadId){const fresh=leads.find(l=>l.id===formReview.leadId);if(fresh){selectedLead=fresh;await loadLeadTimeline(fresh);}else selectedLead=null;}
       bulkCorrectionResult=`${count} leads processed; ${changed} changed with individual audit records.`;
       success=bulkCorrectionResult;
     }catch(e){
@@ -1902,6 +1948,7 @@
         selectedLeadIds=selectedLeadIds.filter(id=>!plan.tasks.slice(0,plan.next).some(t=>t.id===id));
         const completed=plan.next;
         correctionPlan=null;bulkCorrectionPreviewed=false;
+        if(formCorrectionReview){const review=formCorrectionReview;formCorrectionReview=null;bulkCorrectionOpen=false;selectedLeadIds=[...review.previousSelection];if(uid===review.uid&&auth?.currentUser?.uid===review.uid&&editingId===review.leadId)formOpen=true;}
         await load();
         error=`Stopped at ${failNo}. ${completed} lead(s) processed; remaining leads were not changed. ${firebaseErrorMessage(e,'Review the record again.')}`;
       }else{
@@ -2398,26 +2445,26 @@
 {/if}
 
 {#if bulkCorrectionOpen}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkCorrection && !correctionRetryLocked)bulkCorrectionOpen=false;}}>
+  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkCorrection && !correctionRetryLocked)closeBulkCorrectionReview();}}>
     <section class="modal bulk-correction-modal" role="dialog" aria-modal="true" aria-labelledby="bulk-correction-title">
-      <div class="modal-head"><div><p class="eyebrow">MANAGER-ONLY DATA CORRECTION</p><h2 id="bulk-correction-title">Bulk correct {bulkCorrectionTargets.length} selected leads</h2><p class="form-intro">Choose only the fields that need correction. Nothing is changed until you review the preview and confirm.</p></div><button class="icon-button" onclick={()=>bulkCorrectionOpen=false} aria-label="Close" disabled={savingBulkCorrection||correctionRetryLocked}>×</button></div>
+      <div class="modal-head"><div><p class="eyebrow">MANAGER-ONLY DATA CORRECTION</p><h2 id="bulk-correction-title">{formCorrectionReview?'Review lead status correction':'Bulk correct '+bulkCorrectionTargets.length+' selected leads'}</h2><p class="form-intro">Choose only the fields that need correction. Nothing is changed until you review the preview and confirm.</p></div><button class="icon-button" onclick={()=>closeBulkCorrectionReview()} aria-label="Close" disabled={savingBulkCorrection||correctionRetryLocked}>×</button></div>
       {#if !bulkCorrectionPreviewed}
         <div class="form-grid">
-          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionSourceEnabled}/> Correct lead source</span><select bind:value={bulkCorrectionSource} disabled={!bulkCorrectionSourceEnabled}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>
-          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionPriorityEnabled}/> Correct priority</span><select bind:value={bulkCorrectionPriority} disabled={!bulkCorrectionPriorityEnabled}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
-          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionFollowUpEnabled}/> Correct follow-up date</span><input type="date" bind:value={bulkCorrectionFollowUpDate} disabled={!bulkCorrectionFollowUpEnabled}/><small class="muted">Leave the date empty to clear the follow-up date.</small></label>
-          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionStageEnabled}/> Correct lead stage</span><select bind:value={bulkCorrectionStage} disabled={!bulkCorrectionStageEnabled}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="lost">Lost</option></select><small class="muted">Converted is recorded automatically after a successful POS invoice.</small></label>
+          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionSourceEnabled} disabled={!!formCorrectionReview}/> Correct lead source</span><select bind:value={bulkCorrectionSource} disabled={!bulkCorrectionSourceEnabled||!!formCorrectionReview}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>
+          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionPriorityEnabled} disabled={!!formCorrectionReview}/> Correct priority</span><select bind:value={bulkCorrectionPriority} disabled={!bulkCorrectionPriorityEnabled||!!formCorrectionReview}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
+          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionFollowUpEnabled} disabled={!!formCorrectionReview}/> Correct follow-up date</span><input type="date" bind:value={bulkCorrectionFollowUpDate} disabled={!bulkCorrectionFollowUpEnabled||!!formCorrectionReview}/><small class="muted">Leave the date empty to clear the follow-up date.</small></label>
+          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionStageEnabled} disabled={!!formCorrectionReview}/> Correct lead stage</span><select bind:value={bulkCorrectionStage} disabled={!bulkCorrectionStageEnabled||!!formCorrectionReview}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="lost">Lost</option></select><small class="muted">Converted is recorded automatically after a successful POS invoice.</small></label>
           <label class="wide">Reason for correction <em>Required</em><textarea bind:value={bulkCorrectionReason} rows="3" maxlength="500" placeholder="Explain why these lead records need correction…"></textarea></label>
         </div>
         <p class="kpi-note">Maximum 200 leads. Preview is required. Each changed lead receives its own immutable audit record. A Lost-stage correction requires an existing lost reason.</p>
-        <div class="modal-foot"><button class="secondary" onclick={()=>bulkCorrectionOpen=false}>Cancel</button><button class="primary" onclick={previewBulkCorrection} disabled={!bulkCorrectionFields.length || bulkCorrectionReason.trim().length<3}>Preview corrections</button></div>
+        <div class="modal-foot"><button class="secondary" onclick={()=>closeBulkCorrectionReview()}>Cancel</button><button class="primary" onclick={previewBulkCorrection} disabled={!bulkCorrectionFields.length || bulkCorrectionReason.trim().length<3}>Preview corrections</button></div>
       {:else}
         <div class="message">Review the proposed changes below. Only selected fields will be updated.</div>
         <div class="source-table-wrap"><table class="performance-table"><thead><tr><th>Lead</th>{#each bulkCorrectionFields as field}<th>{field==='followUpDate'?'Follow-up date':field==='source'?'Source':field==='priority'?'Priority':'Stage'}</th>{/each}</tr></thead><tbody>
           {#each bulkCorrectionTargets as lead (lead.id)}<tr><td><strong>{lead.leadNo}</strong><small>{lead.name}</small></td>{#each bulkCorrectionFields as field}<td>{field==='source'?`${lead.source} → ${correctionValue(lead,field)}`:field==='priority'?`${lead.priority} → ${correctionValue(lead,field)}`:field==='followUpDate'?`${lead.followUpDate||'—'} → ${correctionValue(lead,field)}`:`${stageName(lead.stage)} → ${correctionValue(lead,field)}`}</td>{/each}</tr>{/each}
         </tbody></table></div>
         <p class="kpi-note">Reason: {bulkCorrectionReason}. No automatic or silent corrections will be performed.</p>
-        <div class="modal-foot"><button class="secondary" onclick={()=>{bulkCorrectionPreviewed=false;correctionPlan=null;}} disabled={savingBulkCorrection||correctionRetryLocked}>Back to edit</button><button class="secondary" onclick={()=>bulkCorrectionOpen=false} disabled={savingBulkCorrection||correctionRetryLocked}>Cancel</button><button class="primary" onclick={confirmBulkCorrection} disabled={savingBulkCorrection}>{savingBulkCorrection?'Applying…':correctionRetryLocked?'Retry unchanged correction':'Confirm and apply corrections'}</button></div>
+        <div class="modal-foot"><button class="secondary" onclick={()=>{bulkCorrectionPreviewed=false;correctionPlan=null;}} disabled={savingBulkCorrection||correctionRetryLocked}>Back to edit</button><button class="secondary" onclick={()=>closeBulkCorrectionReview()} disabled={savingBulkCorrection||correctionRetryLocked}>Cancel</button><button class="primary" onclick={confirmBulkCorrection} disabled={savingBulkCorrection}>{savingBulkCorrection?'Applying…':correctionRetryLocked?'Retry unchanged correction':'Confirm and apply corrections'}</button></div>
       {/if}
     </section>
   </div>
