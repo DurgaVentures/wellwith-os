@@ -221,6 +221,9 @@
   let success = $state('');
   let search = $state('');
   let stageFilter = $state('all');
+  // Presentation only: last call outcome is separate from authoritative pipeline stage.
+  let lastOutcomeFilter = $state('all');
+  const queueOutcomeOptions = [{value:'all',label:'All call results'},{value:'none',label:'No result recorded'},{value:'answered',label:'Answered'},{value:'no_answer',label:'No answer'},{value:'busy',label:'Busy'},{value:'switched_off',label:'Switched off'},{value:'interested',label:'Interested'},{value:'not_interested',label:'Not interested'},{value:'callback',label:'Callback'}];
   let sourceFilter = $state('all');
   let ageFilter = $state('all');
   let leadSort = $state<'priority'|'newest'|'oldest'|'name'|'value'|'followup'>('priority');
@@ -538,7 +541,7 @@
     const csv=rows.map(row=>row.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
     const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8;'})); const a=document.createElement('a'); a.href=url; a.download=`wellwith-crm-recovery-queue-${today()}.csv`; a.click(); URL.revokeObjectURL(url);
   }
-  const filtered = $derived(leads.filter(l => {
+  const queueBaseMatches = $derived(leads.filter(l => {
     const q = search.trim().toLowerCase();
     const match = !q || `${l.leadNo} ${l.name} ${l.mobile} ${l.email} ${l.interest} ${l.source}`.toLowerCase().includes(q);
     const age = leadAgeDays(l);
@@ -547,6 +550,9 @@
     const activeForTelecaller = managerCanReviewClosed || !['converted','lost'].includes(l.stage);
     return activeForTelecaller && match && ageMatch && (stageFilter === 'all' || l.stage === stageFilter) && (sourceFilter === 'all' || l.source === sourceFilter);
   }));
+  const outcomeMatches = (l:Lead,value:string) => value==='all' || (value==='none' ? !l.lastCallOutcome : l.lastCallOutcome===value);
+  const queueOutcomeCounts = $derived(Object.fromEntries(queueOutcomeOptions.map(o=>[o.value,queueBaseMatches.filter(l=>outcomeMatches(l,o.value)).length])));
+  const filtered = $derived(queueBaseMatches.filter(l=>outcomeMatches(l,lastOutcomeFilter)));
   const openLeads = $derived(leads.filter(l => !['converted','lost'].includes(l.stage)));
   const dueToday = $derived(leads.filter(l => l.stage !== 'converted' && l.stage !== 'lost' && l.followUpDate === today()));
   const pipelineValue = $derived(openLeads.reduce((n,l) => n + l.estimatedValue, 0));
@@ -610,7 +616,7 @@
   let leadPage=$state(1);const leadPageSize=12;
   const currentLeadPage=$derived(Math.min(leadPage,Math.max(1,Math.ceil(workbenchLeads.length/leadPageSize))));
   const visibleLeadPage=$derived(workbenchLeads.slice((currentLeadPage-1)*leadPageSize,currentLeadPage*leadPageSize));
-  $effect(()=>{void search;void stageFilter;void sourceFilter;void ageFilter;void leadSort;void workbenchFilter;void managerQuickFilter;void crmWorkspaceTab;void callbacksOnly;void callbackSearch;leadPage=1;});
+  $effect(()=>{void search;void stageFilter;void lastOutcomeFilter;void sourceFilter;void ageFilter;void leadSort;void workbenchFilter;void managerQuickFilter;void crmWorkspaceTab;void callbacksOnly;void callbackSearch;leadPage=1;});
   const selectedVisibleLeadIds = $derived(workbenchLeads.filter(l => selectedLeadIds.includes(l.id)).map(l => l.id));
   const allVisibleSelected = $derived(workbenchLeads.length > 0 && selectedVisibleLeadIds.length === workbenchLeads.length);
 
@@ -2088,16 +2094,14 @@
     <article class="crm-lead-metric is-alert"><span>Overdue follow-ups</span><strong>{overdueLeads.length}</strong><small>Require attention</small></article>
     <article class="crm-lead-metric is-positive"><span>Converted</span><strong>{leads.filter(l=>l.stage==='converted').length}</strong><small>Successful conversions</small></article>
   </section>
-  <section class="panel filters crm-lead-filters" aria-label="Lead search and filters">
-    <input aria-label="Search leads" bind:value={search} placeholder="Search name, mobile, lead number, email or interest…"/>
+  <section class="panel crm-queue-controls" aria-label="Lead search and filters">
+    <div class="crm-queue-primary"><input aria-label="Search leads" bind:value={search} placeholder="Search name, mobile, lead number, email or interest…"/>
     <select aria-label="Filter stage" bind:value={stageFilter}><option value="all">All stages</option><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted</option><option value="lost">Lost</option></select>
-    <select aria-label="Filter source" bind:value={sourceFilter}><option value="all">All sources</option>{#each sources as s}<option value={s}>{s}</option>{/each}</select>
-    <select aria-label="Filter lead age" bind:value={ageFilter}><option value="all">All lead ages</option><option value="0-2">0–2 days</option><option value="3-7">3–7 days</option><option value="8-14">8–14 days</option><option value="15+">15+ days</option></select>
-    <select aria-label="Sort leads" bind:value={leadSort}><option value="priority">Priority & urgency</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Customer name A–Z</option><option value="value">Highest estimated value</option><option value="followup">Next follow-up date</option></select>
-    <button class="secondary" onclick={load} disabled={loading}>↻ Refresh</button>
+    <select aria-label="Filter last call result" title="Counts match search, stage, source and age filters before date queue selection" bind:value={lastOutcomeFilter}>{#each queueOutcomeOptions as result}<option value={result.value}>{result.label} ({queueOutcomeCounts[result.value] ?? 0})</option>{/each}</select><button class="secondary crm-queue-refresh" onclick={load} disabled={loading} aria-label="Refresh leads">↻</button></div>
+    <details class="crm-queue-advanced" open={sourceFilter!=='all'||ageFilter!=='all'||leadSort!=='priority'}><summary>More filters {sourceFilter!=='all'||ageFilter!=='all'||leadSort!=='priority'?'· Active':''}</summary><div class="crm-queue-extra"><select aria-label="Filter source" bind:value={sourceFilter}><option value="all">All sources</option>{#each sources as s}<option value={s}>{s}</option>{/each}</select><select aria-label="Filter lead age" bind:value={ageFilter}><option value="all">All lead ages</option><option value="0-2">0–2 days</option><option value="3-7">3–7 days</option><option value="8-14">8–14 days</option><option value="15+">15+ days</option></select><select aria-label="Sort leads" bind:value={leadSort}><option value="priority">Priority & urgency</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Customer name A–Z</option><option value="value">Highest estimated value</option><option value="followup">Next follow-up date</option></select></div></details>
   </section>
   {#if managerQuickFilter !== 'all'}<div class="panel crm-quick-filter-notice"><span>Manager view: <strong>{managerQuickFilter === 'open_pipeline' ? 'Open pipeline leads' : managerQuickFilter === 'new_today' ? 'New leads created today' : managerQuickFilter === 'converted_today' ? 'Leads converted today' : 'Unassigned open leads'}</strong></span><button class="text-button" onclick={()=>managerQuickFilter='all'}>Clear dashboard filter ×</button></div>{/if}
-  <div class="crm-lead-filter-summary"><span><strong>{workbenchLeads.length}</strong> of {leads.length} leads shown</span><div><button type="button" class:active={workbenchFilter==='all'} onclick={()=>workbenchFilter='all'}>All</button><button type="button" class:active={workbenchFilter==='today'} onclick={()=>workbenchFilter='today'}>Due today <b>{dueToday.length}</b></button><button type="button" class:active={workbenchFilter==='overdue'} onclick={()=>workbenchFilter='overdue'}>Overdue <b>{overdueLeads.length}</b></button><button type="button" class:active={workbenchFilter==='upcoming'} onclick={()=>workbenchFilter='upcoming'}>Upcoming <b>{upcomingLeads.length}</b></button><button type="button" class:active={workbenchFilter==='uncontacted'} onclick={()=>workbenchFilter='uncontacted'}>New <b>{uncontactedLeads.length}</b></button></div></div>
+  <div class="crm-lead-filter-summary"><span><strong>{workbenchLeads.length}</strong> of {leads.length} leads shown</span><div><button type="button" class:active={workbenchFilter==='all'} aria-pressed={workbenchFilter==='all'} onclick={()=>workbenchFilter='all'}>All</button><button type="button" class:active={workbenchFilter==='today'} aria-pressed={workbenchFilter==='today'} onclick={()=>workbenchFilter='today'}>Due today <b>{dueToday.length}</b></button><button type="button" class:active={workbenchFilter==='overdue'} aria-pressed={workbenchFilter==='overdue'} onclick={()=>workbenchFilter='overdue'}>Overdue <b>{overdueLeads.length}</b></button><button type="button" class:active={workbenchFilter==='upcoming'} aria-pressed={workbenchFilter==='upcoming'} onclick={()=>workbenchFilter='upcoming'}>Upcoming <b>{upcomingLeads.length}</b></button><button type="button" class:active={workbenchFilter==='uncontacted'} aria-pressed={workbenchFilter==='uncontacted'} onclick={()=>workbenchFilter='uncontacted'}>New <b>{uncontactedLeads.length}</b></button></div></div>
   {#if isManagerView}
     <section class="panel filters" aria-label="Bulk lead actions">
       <label class="bulk-select-label"><input type="checkbox" checked={allVisibleSelected} onchange={(e)=>toggleVisibleLeadSelection((e.currentTarget as HTMLInputElement).checked)} /> Select all {workbenchLeads.length} filtered leads (all pages)</label>
@@ -2152,13 +2156,13 @@
         <span class="workbench-date">{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short'})}</span>
       </div>
       <div class="telecaller-kpis">
-        <button class:active={workbenchFilter==='all'} onclick={()=>workbenchFilter='all'}>
+        <button class:active={workbenchFilter==='all'} aria-pressed={workbenchFilter==='all'} onclick={()=>workbenchFilter='all'}>
           <span>My open leads</span><strong>{openLeads.length}</strong>
         </button>
-        <button class:active={workbenchFilter==='today'} onclick={()=>workbenchFilter='today'}>
+        <button class:active={workbenchFilter==='today'} aria-pressed={workbenchFilter==='today'} onclick={()=>workbenchFilter='today'}>
           <span>Due today</span><strong>{dueToday.length}</strong>
         </button>
-        <button class:active={workbenchFilter==='overdue'} onclick={()=>workbenchFilter='overdue'}>
+        <button class:active={workbenchFilter==='overdue'} aria-pressed={workbenchFilter==='overdue'} onclick={()=>workbenchFilter='overdue'}>
           <span>Overdue</span><strong>{overdueLeads.length}</strong>
         </button>
         <div><span>Calls today</span><strong>{crmPerformanceLoaded?dailyCalls.filter(c=>timestampDateKey(c.createdAt)===today() && c.createdBy===uid).length:'—'}</strong></div>
@@ -2167,18 +2171,18 @@
         <div><h3>Next customers to contact</h3><p class="muted">Overdue leads and callbacks are prioritised automatically.</p></div>
         <span>{workbenchLeads.length} shown</span>
       </div>
-      <section class="panel telecaller-filters">
-        <input aria-label="Search my leads" bind:value={search} placeholder="Find a customer by name, mobile or lead number…"/>
+      <section class="panel crm-queue-controls" aria-label="My lead search and filters">
+        <div class="crm-queue-primary"><input aria-label="Search my leads" bind:value={search} placeholder="Find a customer by name, mobile or lead number…"/>
         <select aria-label="Filter my lead stage" bind:value={stageFilter}>
           <option value="all">All stages</option><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted</option><option value="lost">Lost</option>
         </select>
-        <select aria-label="Filter my lead source" bind:value={sourceFilter}>
+<select aria-label="Filter last call result" title="Counts match search, stage, source and age filters before date queue selection" bind:value={lastOutcomeFilter}>{#each queueOutcomeOptions as result}<option value={result.value}>{result.label} ({queueOutcomeCounts[result.value] ?? 0})</option>{/each}</select></div><details class="crm-queue-advanced" open={sourceFilter!=='all'||ageFilter!=='all'}><summary>More filters {sourceFilter!=='all'||ageFilter!=='all'?'· Active':''}</summary><div class="crm-queue-extra">        <select aria-label="Filter my lead source" bind:value={sourceFilter}>
           <option value="all">All sources</option>{#each sources as s}<option value={s}>{s}</option>{/each}
         </select>
         <select aria-label="Filter my lead age" bind:value={ageFilter}>
-          <option value="all">All lead ages</option><option value="0-2">0–2 days</option><option value="3-6">3–6 days</option><option value="7-14">7–14 days</option><option value="15+">15+ days</option>
+          <option value="all">All lead ages</option><option value="0-2">0–2 days</option><option value="3-7">3–7 days</option><option value="8-14">8–14 days</option><option value="15+">15+ days</option>
         </select>
-      </section>
+      </div></details></section>
       <RecordPager page={currentLeadPage} pageSize={leadPageSize} total={workbenchLeads.length} onPage={(next)=>leadPage=next} label="leads"/><div class="telecaller-lead-list">
         {#each visibleLeadPage as l (l.id)}
           <article class="panel telecaller-lead-card">
@@ -2203,7 +2207,7 @@
           <div class="panel empty telecaller-empty">
             <strong>{workbenchFilter==='all' ? 'Your queue is clear' : 'No customers in this queue'}</strong>
             <span>{workbenchFilter==='all' ? 'New assigned enquiries will appear here.' : 'Try another queue or adjust your search filters.'}</span>
-            <button class="text-button" onclick={()=>{workbenchFilter='all';search='';stageFilter='all';sourceFilter='all';ageFilter='all';}}>Show all my leads</button>
+            <button class="text-button" onclick={()=>{workbenchFilter='all';search='';stageFilter='all';sourceFilter='all';ageFilter='all';lastOutcomeFilter='all';}}>Show all my leads</button>
           </div>
         {/each}
       </div><RecordPager page={currentLeadPage} pageSize={leadPageSize} total={workbenchLeads.length} onPage={(next)=>leadPage=next} label="leads"/>
@@ -2269,13 +2273,13 @@
           {callbacksOnly ? 'Show regular queue' : 'WhatsApp callbacks'} · {whatsappCallbacks.length}
         </button>
         {#if callbacksOnly}
-          <p class="muted">My WhatsApp leads due today, overdue or new without a date. Find chat searches recent conversations without sending a message.</p>
+          <p class="muted">My WhatsApp leads due today, overdue or new without a date. Find chat searches recent conversations without sending a message. Regular queue filters are retained separately.</p>
           <input type="search" aria-label="Search WhatsApp callbacks" bind:value={callbackSearch} placeholder="Name, mobile or lead number"/>
         {/if}
       </section>
       {#if !callbacksOnly}
       <div class="crm-workspace-kpis"><button onclick={()=>workbenchFilter='all'}><small>My open leads</small><strong>{openLeads.length}</strong></button><button onclick={()=>workbenchFilter='today'}><small>Due today</small><strong>{dueToday.length}</strong></button><button onclick={()=>workbenchFilter='overdue'}><small>Overdue</small><strong>{overdueLeads.length}</strong></button><button onclick={()=>workbenchFilter='upcoming'}><small>Upcoming</small><strong>{upcomingLeads.length}</strong></button></div>
-      <section class="panel telecaller-filters"><input aria-label="Search my leads" bind:value={search} placeholder="Find customer by name, mobile or lead number…"/><select aria-label="Filter my calling queue" bind:value={workbenchFilter}><option value="all">All open leads</option><option value="today">Due today</option><option value="overdue">Overdue</option><option value="upcoming">Upcoming</option><option value="uncontacted">Not contacted</option></select></section>
+      <section class="panel crm-queue-controls" aria-label="Calling queue filters"><div class="crm-queue-primary"><input aria-label="Search my leads" bind:value={search} placeholder="Find customer by name, mobile or lead number…"/><select aria-label="Filter my calling queue" bind:value={workbenchFilter}><option value="all">All open leads</option><option value="today">Due today</option><option value="overdue">Overdue</option><option value="upcoming">Upcoming</option><option value="uncontacted">Not contacted</option></select><select aria-label="Filter last call result" title="Counts match search, stage, source and age filters before date queue selection" bind:value={lastOutcomeFilter}>{#each queueOutcomeOptions as result}<option value={result.value}>{result.label} ({queueOutcomeCounts[result.value] ?? 0})</option>{/each}</select></div><details class="crm-queue-advanced" open={stageFilter!=='all'||sourceFilter!=='all'||ageFilter!=='all'||leadSort!=='priority'}><summary>More filters {stageFilter!=='all'||sourceFilter!=='all'||ageFilter!=='all'||leadSort!=='priority'?'· Active':''}</summary><div class="crm-queue-extra"><select aria-label="Filter stage" bind:value={stageFilter}><option value="all">All stages</option><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted</option><option value="lost">Lost</option></select><select aria-label="Filter source" bind:value={sourceFilter}><option value="all">All sources</option>{#each sources as s}<option value={s}>{s}</option>{/each}</select><select aria-label="Filter lead age" bind:value={ageFilter}><option value="all">All lead ages</option><option value="0-2">0–2 days</option><option value="3-7">3–7 days</option><option value="8-14">8–14 days</option><option value="15+">15+ days</option></select><select aria-label="Sort leads" bind:value={leadSort}><option value="priority">Priority & urgency</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Customer name A–Z</option><option value="value">Highest estimated value</option><option value="followup">Next follow-up date</option></select></div></details></section>
       {/if}
       <RecordPager page={currentLeadPage} pageSize={leadPageSize} total={workbenchLeads.length} onPage={(next)=>leadPage=next} label="leads"/><div class="crm-workspace-lead-list">{#each visibleLeadPage as l (l.id)}<article class="panel crm-workspace-lead"><div><strong>{l.name}</strong><small>{l.leadNo} · {l.mobile}</small><span>{l.interest || 'Interest not recorded'} · {l.source}</span>{#if callbacksOnly && l.latestInvoiceNo}<small>Last linked invoice · {l.latestInvoiceNo}</small>{/if}</div><span class={`stage ${l.stage}`}>{stageName(l.stage)}</span><div class="crm-workspace-lead-actions"><small>{l.followUpDate ? `Follow-up ${l.followUpDate}` : 'No follow-up scheduled'}</small><a class="secondary" href={`tel:${normalizeIndianMobile(l.mobile)}`}>☎ Call</a><button class="primary" onclick={()=>openCallLog(l)}>Log outcome</button><button class="secondary" onclick={()=>openWhatsApp(l)}>WhatsApp</button>{#if callbacksOnly && canAccessModule(userRole,'whatsappInbox') && inboxNumber(l.mobile)}
           <button class="secondary" onclick={()=>findWhatsAppChat(uid,l.mobile)}>Find chat</button>
