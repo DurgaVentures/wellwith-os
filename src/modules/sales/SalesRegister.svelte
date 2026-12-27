@@ -778,16 +778,16 @@
       customerProfileError = e instanceof Error ? e.message : 'Unable to update the customer profile.';
     } finally { savingCustomerProfile = false; }
   }
-  type DateReview={version:string;saleDate:string;issueDate:string;earliestDate:string;latestDate:string;invoiceNo:string;periodAuditId:string};
-  type DateRequest={action:'dateSave';saleId:string;invoiceNo:string;version:string;originalSaleDate:string;saleDate:string;periodAuditId:string;reason:string;actualSaleConfirmed:true;ownerAuthorized:true};
+  type DateReview={version:string;saleDate:string;issueDate:string;earliestDate:string;latestDate:string;invoiceNo:string;periodAuditId:string;deliveryProofDigest?:string;deliveryState?:'delivered'|'read'};
+  type DateRequest={action:'dateSave';saleId:string;invoiceNo:string;version:string;originalSaleDate:string;saleDate:string;periodAuditId:string;reason:string;actualSaleConfirmed:true;ownerAuthorized:true;deliveredOriginalConfirmed?:true;deliveryProofDigest?:string};
   let showDateCorrection=$state(false), dateCorrectionBusy=$state(false), dateCorrectionError=$state(''), dateCorrectionNotice=$state('');
-  let dateReview=$state<DateReview|null>(null), newSaleDate=$state(''), dateCorrectionReason=$state(''), actualSaleConfirmed=$state(false), ownerAuthorized=$state(false), pendingDateRequest=$state<DateRequest|null>(null);
+  let dateReview=$state<DateReview|null>(null), newSaleDate=$state(''), dateCorrectionReason=$state(''), actualSaleConfirmed=$state(false), ownerAuthorized=$state(false), deliveredOriginalConfirmed=$state(false), pendingDateRequest=$state<DateRequest|null>(null);
   const canCorrectSaleDate=(sale:Sale)=>invoiceRegisterRole==='owner'&&sale.status==='completed'&&sale.channel==='store'&&['upi','card'].includes(sale.paymentMode.toLowerCase())&&!wasDateDifferent(sale);
   async function openDateCorrection(){
     const sale=selectedSale, uid=auth?.currentUser?.uid;
     if(!sale||!uid||!functions||!canCorrectSaleDate(sale)||dateCorrectionBusy)return;
     showDateCorrection=true;dateCorrectionBusy=true;dateCorrectionError='';dateReview=null;pendingDateRequest=null;
-    newSaleDate=sale.saleDate;dateCorrectionReason='';actualSaleConfirmed=false;ownerAuthorized=false;
+    newSaleDate=sale.saleDate;dateCorrectionReason='';actualSaleConfirmed=false;ownerAuthorized=false;deliveredOriginalConfirmed=false;
     try {
       const response=(await httpsCallable(functions,'correctInvoice')({action:'dateReview',saleId:sale.id,invoiceNo:sale.invoiceNo})).data as DateReview;
       if(auth?.currentUser?.uid!==uid||selectedSale?.id!==sale.id||!showDateCorrection)return;
@@ -796,19 +796,37 @@
     }catch(e){if(auth?.currentUser?.uid===uid&&selectedSale?.id===sale.id)dateCorrectionError=e instanceof Error?e.message:'Could not review actual sale date.';}
     finally{dateCorrectionBusy=false;}
   }
+  async function reviewDeliveredDate(){
+    const sale=selectedSale,uid=auth?.currentUser?.uid;
+    if(!sale||!uid||!functions||!canCorrectSaleDate(sale)||dateCorrectionBusy||dateReview)return;
+    dateCorrectionBusy=true;dateCorrectionError='';
+    try{
+      const response=(await httpsCallable(functions,'manageWhatsAppInvoiceDelivery',{timeout:120000})({action:'ownerReviewDeliveredInvoiceDate',input:{saleId:sale.id,invoiceNo:sale.invoiceNo}})).data as DateReview;
+      if(auth?.currentUser?.uid!==uid||selectedSale?.id!==sale.id||!showDateCorrection)return;
+      if(response.invoiceNo!==sale.invoiceNo||!response.version||!response.periodAuditId||response.saleDate!==sale.saleDate||
+         !/^[a-f0-9]{64}$/.test(response.deliveryProofDigest??'')||!['delivered','read'].includes(response.deliveryState??''))throw Error('Original delivery proof not confirmed. Review again.');
+      dateReview=response;newSaleDate=response.saleDate;deliveredOriginalConfirmed=false;
+    }catch(e){if(auth?.currentUser?.uid===uid&&selectedSale?.id===sale.id)dateCorrectionError=e instanceof Error?e.message:'The original delivered invoice PDF could not be verified.';}
+    finally{dateCorrectionBusy=false;}
+  }
   function closeDateCorrection(){if(dateCorrectionBusy)return;showDateCorrection=false;dateCorrectionError='';dateReview=null;pendingDateRequest=null;}
   async function saveDateCorrection(){
     const sale=selectedSale,uid=auth?.currentUser?.uid;
     if(!sale||!uid||!functions||!dateReview||dateCorrectionBusy)return;
-    if(!pendingDateRequest&&(!actualSaleConfirmed||!ownerAuthorized||dateCorrectionReason.trim().length<12||newSaleDate===dateReview.saleDate||newSaleDate<dateReview.earliestDate||newSaleDate>dateReview.latestDate)){dateCorrectionError='Choose a different true sale date and attest the reason (12+ characters).';return;}
-    const payload=pendingDateRequest||{action:'dateSave' as const,saleId:sale.id,invoiceNo:sale.invoiceNo,version:dateReview.version,originalSaleDate:dateReview.saleDate,saleDate:newSaleDate,periodAuditId:dateReview.periodAuditId,reason:dateCorrectionReason.trim(),actualSaleConfirmed:true as const,ownerAuthorized:true as const};
+    if(!pendingDateRequest&&(!actualSaleConfirmed||!ownerAuthorized||(!!dateReview.deliveryProofDigest&&!deliveredOriginalConfirmed)||dateCorrectionReason.trim().length<12||newSaleDate===dateReview.saleDate||newSaleDate<dateReview.earliestDate||newSaleDate>dateReview.latestDate)){dateCorrectionError='Choose a different true sale date and attest the reason (12+ characters).';return;}
+    const payload=pendingDateRequest||{action:'dateSave' as const,saleId:sale.id,invoiceNo:sale.invoiceNo,version:dateReview.version,originalSaleDate:dateReview.saleDate,saleDate:newSaleDate,periodAuditId:dateReview.periodAuditId,reason:dateCorrectionReason.trim(),actualSaleConfirmed:true as const,ownerAuthorized:true as const,...(dateReview.deliveryProofDigest?{deliveryProofDigest:dateReview.deliveryProofDigest,deliveredOriginalConfirmed:true as const}:{})};
     pendingDateRequest=payload;dateCorrectionBusy=true;dateCorrectionError='';
     try{
-      const result=(await httpsCallable(functions,'correctInvoice')(payload)).data as {saved:boolean;saleDate:string;invoiceNo:string};
+      const {action,...input}=payload;
+      const response=payload.deliveryProofDigest
+        ?await httpsCallable(functions,'manageWhatsAppInvoiceDelivery',{timeout:120000})({action:'ownerSaveDeliveredInvoiceDate',input})
+        :await httpsCallable(functions,'correctInvoice')(payload);
+      const result=response.data as {saved:boolean;saleDate:string;invoiceNo:string;originalPdfArchived?:boolean};
+      if(payload.deliveryProofDigest&&result.originalPdfArchived!==true)throw Error('Original PDF archive confirmation missing. Review before retrying.');
       if(!result.saved||result.saleDate!==payload.saleDate||result.invoiceNo!==sale.invoiceNo)throw Error('Date correction not confirmed.');
       if(auth?.currentUser?.uid!==uid)return;
       pendingDateRequest=null;showDateCorrection=false;dateReview=null;
-      dateCorrectionNotice='Actual sale date corrected on '+sale.invoiceNo+' to '+displayBusinessDay(payload.saleDate)+'. Issue timestamp and payment/stock evidence retained.';
+      dateCorrectionNotice='Actual sale date corrected on '+sale.invoiceNo+' to '+displayBusinessDay(payload.saleDate)+'. Issue timestamp and payment/stock evidence retained.'+(payload.deliveryProofDigest?' Original delivered PDF preserved; no message sent.':'');
       await loadSales();
     }catch(e){
       if(auth?.currentUser?.uid===uid){dateCorrectionError=(e instanceof Error?e.message:'Not confirmed.')+' If connection was interrupted, retry this exact request or refresh the invoice before taking any further action.';}
@@ -1085,13 +1103,18 @@
       <div class="drawer-head"><div><p class="eyebrow">AUDITED DATE CORRECTION</p><h2>{selectedSale.invoiceNo}</h2></div><button class="close-button" onclick={closeDateCorrection} disabled={dateCorrectionBusy}>Close</button></div>
       <p>Correct the true business sale date only. The original invoice issue date, recorded timestamp, customer, payment, GST amounts and stock movements are not changed; no new invoice or payment is created. Previously issued copies remain unchanged, and no WhatsApp message is sent.</p>
       {#if dateReview}
+        {#if dateReview.deliveryProofDigest}<div role="status" class="sr-message success">Delivered original PDF verified. Saving will preserve the exact sent bytes privately; the earlier WhatsApp message will not be changed or resent.</div>{/if}
         <div class="drawer-meta"><div><span>Original sale date</span><strong>{dateReview.saleDate}</strong></div><div><span>Issue date (retained)</span><strong>{dateReview.issueDate}</strong></div><div><span>Invoice total (retained)</span><strong>{money(selectedSale.total)}</strong></div></div>
         <label class="delete-reason-label">Correct actual sale date<input aria-label="Correct actual sale date" type="date" bind:value={newSaleDate} min={dateReview.earliestDate} max={dateReview.latestDate} disabled={dateCorrectionBusy||!!pendingDateRequest}/></label>
         <label class="delete-reason-label">Correction reason<textarea rows="3" maxlength="500" bind:value={dateCorrectionReason} disabled={dateCorrectionBusy||!!pendingDateRequest} placeholder="Explain when the sale actually took place and why the original date was wrong."></textarea></label>
         <label><input type="checkbox" bind:checked={actualSaleConfirmed} disabled={dateCorrectionBusy||!!pendingDateRequest}/> I confirm this is the actual date of the sale, not a change to the invoice's issue or payment date.</label>
         <label><input type="checkbox" bind:checked={ownerAuthorized} disabled={dateCorrectionBusy||!!pendingDateRequest}/> As Owner, I authorize only this invoice and these dates in the verified open accounting and GST period. No other correction is enabled.</label>
-        <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeDateCorrection} disabled={dateCorrectionBusy}>Cancel</button><button class="invoice-edit-button" onclick={saveDateCorrection} disabled={dateCorrectionBusy||(!pendingDateRequest&&(!actualSaleConfirmed||!ownerAuthorized||newSaleDate===dateReview.saleDate||dateCorrectionReason.trim().length<12))}>{dateCorrectionBusy?'Checking and saving…':pendingDateRequest?'Retry same correction':'Confirm date correction'}</button></div>
-      {:else if dateCorrectionBusy}<p role="status">Checking eligibility and accounting period…</p>{/if}
+        {#if dateReview.deliveryProofDigest}<label><input type="checkbox" bind:checked={deliveredOriginalConfirmed} disabled={dateCorrectionBusy||!!pendingDateRequest}/> I confirm the original delivered PDF stays unchanged. This is an internal business-date adjustment only; do not send another message.</label>{/if}
+        <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeDateCorrection} disabled={dateCorrectionBusy}>Cancel</button><button class="invoice-edit-button" onclick={saveDateCorrection} disabled={dateCorrectionBusy||(!pendingDateRequest&&(!actualSaleConfirmed||!ownerAuthorized||(!!dateReview.deliveryProofDigest&&!deliveredOriginalConfirmed)||newSaleDate===dateReview.saleDate||dateCorrectionReason.trim().length<12))}>{dateCorrectionBusy?'Checking and saving…':pendingDateRequest?'Retry same correction':'Confirm date correction'}</button></div>
+      {:else if dateCorrectionBusy}<p role="status">Checking eligibility, accounting period and original document…</p>
+      {:else if dateCorrectionError.includes('This invoice has WhatsApp delivery evidence')}
+        <button class="invoice-edit-button" onclick={reviewDeliveredDate}>Review delivered invoice adjustment</button>
+      {/if}
       {#if dateCorrectionError}<div class="sr-message error" role="alert">{dateCorrectionError}</div>{/if}
     </dialog>
   </div>

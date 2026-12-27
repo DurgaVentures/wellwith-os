@@ -4,6 +4,7 @@ import {createRequire} from 'node:module';
 import {createServer} from 'vite';
 import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
+import {seedDeliveredDate,fakeOriginalProvider,fixturePhone,fixtureToken} from '../functions/test/deliveredInvoiceDate.fixture.mjs';
 import {indiaSaleWindow,formatRegisterMoney} from '../src/modules/sales/salesRegisterMetrics.mjs';
 const requireFunctions=createRequire(new URL('../functions/package.json',import.meta.url));
 const {initializeApp}=requireFunctions('firebase-admin/app');
@@ -100,6 +101,39 @@ try{
      await p.close();
      console.log('390px owner real Sales Register date correction, payment/issue retained and actual day displayed.');
    }finally{await new Promise(resolve=>transport.close(resolve));}
+   const f=await seedDeliveredDate(db,'browser-sent-date','owner');
+   process.env.WHATSAPP_ACCESS_TOKEN=fixtureToken;process.env.WHATSAPP_PHONE_NUMBER_ID=fixturePhone;
+   const {manageWhatsAppInvoiceDelivery}=await import('../functions/lib/whatsapp/invoiceConsentCallable.js');
+   const savedFetch=globalThis.fetch,providerCalls=[];
+   globalThis.fetch=async (url,opts)=>/^http:\/\/127\.0\.0\.1:/.test(String(url))?savedFetch(url,opts):fakeOriginalProvider(f,'ok',providerCalls)(url,opts);
+   const deliveredTransport=express().use(express.json()).all('/demo-sales-kpi/asia-south1/correctInvoice',correctInvoice)
+     .all('/demo-sales-kpi/asia-south1/manageWhatsAppInvoiceDelivery',manageWhatsAppInvoiceDelivery).listen(5001,'127.0.0.1');
+   try{
+     const p=await browser.newPage({viewport:{width:390,height:844}});p.setDefaultTimeout(25000);
+     await p.route('**/*',r=>['localhost','127.0.0.1'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+     await p.goto('http://localhost:5175/?owner');
+     await p.getByRole('button',{name:new RegExp('^'+f.invoiceNo+' ')}).click();
+     await p.getByText('More actions',{exact:true}).click();
+     await p.getByRole('button',{name:'Correct actual sale date',exact:true}).click();
+     const modal=p.getByRole('dialog',{name:'Correct actual sale date'});
+     await modal.getByRole('button',{name:'Review delivered invoice adjustment',exact:true}).click();
+     await modal.getByText(/Delivered original PDF verified/).waitFor();
+     assert.equal((await f.archiveRef.get()).exists,false);
+     await modal.getByLabel('Correct actual sale date').fill(priorDay);
+     await modal.getByLabel('Correction reason').fill('Synthetic delivered invoice date-only mistake');
+     await modal.getByLabel(/I confirm this is the actual date/).check();
+     await modal.getByLabel(/As Owner, I authorize only/).check();
+     assert.equal(await modal.getByRole('button',{name:'Confirm date correction'}).isEnabled(),false);
+     await modal.getByLabel(/I confirm the original delivered PDF stays unchanged/).check();
+     await modal.getByRole('button',{name:'Confirm date correction'}).click();
+     await p.getByText(/Original delivered PDF preserved; no message sent/).waitFor();
+     assert.equal((await f.saleRef.get()).data().saleDate,priorDay);
+     assert.deepEqual((await f.archiveRef.get()).data().bytes,f.pdf);
+     assert.equal(providerCalls.length,4);assert.ok(providerCalls.every(x=>x.method==='GET'));
+     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+     await p.close();
+     console.log('390px Owner delivered invoice adjustment: original PDF verified and privately archived, exact third attestation, no resend.');
+   }finally{globalThis.fetch=savedFetch;await new Promise(resolve=>deliveredTransport.close(resolve));}
  }
 
 }finally{await browser.close();await vite.close();}

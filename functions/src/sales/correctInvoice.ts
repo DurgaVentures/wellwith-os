@@ -10,6 +10,7 @@ import {
 } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {checkDeliveredDateEvidence,downloadDeliveredDatePdf,verifyArchiveBytes,type DeliveredDateEvidence} from '../whatsapp/deliveredInvoiceDateEvidence.js';
 
 const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 const version = (s: DocumentSnapshot) => hash([s.id, s.updateTime?.seconds, s.updateTime?.nanoseconds]);
@@ -383,7 +384,7 @@ async function checkRelease(db: Firestore, tx: Transaction, saleId: string, s: D
 // Common finance and original-document protections. Owner date approvals have their own
 // one-record authorization, never enable or consult broad stock/COD capabilities.
 async function checkPeriodAndDelivery(db: Firestore, tx: Transaction, saleId: string, s: DocumentData,
-  rollout: DocumentData | null, ownerDate = false) {
+  rollout: DocumentData | null, ownerDate = false, deliveredSnapshot?: DocumentSnapshot) {
   const periods = new Set<string>();
   for (const day of [s.saleDate, s.invoiceIssueDate ?? s.saleDate, today()]) {
     requireState(
@@ -420,6 +421,13 @@ async function checkPeriodAndDelivery(db: Firestore, tx: Transaction, saleId: st
     stockEnabled = stockEnabled && gate.returnsReconciled === true;
     codEnabled = codEnabled && gate.codReceivableVerified === true;
   }
+  // Separate owner-only archive-backed route. The ordinary correction and
+  // adjusted-return gate still reject ANY delivery evidence below.
+  if(deliveredSnapshot){
+    requireState(ownerDate && rollout===null && deliveredSnapshot.id===saleId,'Invalid delivered adjustment scope.');
+    const deliveredEvidence=await checkDeliveredDateEvidence(db,tx,deliveredSnapshot,s);
+    return {stockEnabled:false,codEnabled:false,periodAuditId,deliveredEvidence};
+  }
   const numberKey = createHash('sha256').update(s.invoiceNo).digest('hex');
   const [reservation, original, outbox, attempts] = await Promise.all([
     tx.get(db.doc('whatsappInvoiceOriginals/' + numberKey)),
@@ -441,7 +449,7 @@ const indiaDay = (value: Timestamp) => new Date(value.toMillis() + 19800000).toI
 
 // A deliberately narrow business-date correction. No new stock, tender, or sequence
 // writes. The actual issue/creation timestamps remain immutable evidence.
-async function checkDateCorrection(db: Firestore, tx: Transaction, snap: DocumentSnapshot, s: DocumentData) {
+async function checkDateCorrection(db: Firestore, tx: Transaction, snap: DocumentSnapshot, s: DocumentData, archivedRoute=false) {
   const current = today(), period = current.slice(0, 7);
   requireState(s.channel === 'store' && s.transactionChannel === 'store' &&
     s.paymentStatus === 'paid' && ['UPI', 'Card'].includes(s.paymentMode) &&
@@ -467,7 +475,7 @@ async function checkDateCorrection(db: Firestore, tx: Transaction, snap: Documen
     !['shortage_pending','historical_fulfilled_at_opening'].includes(s.stockFulfilmentStatus) &&
     s.source !== 'customer_store_order',
   'Locked, linked, adjusted or previously corrected documents require formal finance review.');
-  const { periodAuditId } = await checkPeriodAndDelivery(db, tx, snap.id, s, null, true);
+  const { periodAuditId, deliveredEvidence } = await checkPeriodAndDelivery(db, tx, snap.id, s, null, true,archivedRoute?snap:undefined);
   const [numbered, dispatch, movements, ...linked] = await Promise.all([
     tx.get(db.collection('sales').where('invoiceNo','==',s.invoiceNo).limit(2)),
     tx.get(db.doc('dispatchOrders/' + snap.id)),
@@ -508,39 +516,67 @@ async function checkDateCorrection(db: Firestore, tx: Transaction, snap: Documen
   }
   requireState(expected.size === actual.size && [...expected].every(([key,qty]) => actual.get(key) === qty),
     'The original stock movement quantities do not match the invoice.');
-  return { current, period, periodAuditId, movementIds: movements.docs.map(row => row.id) };
+  return { current, period, periodAuditId, deliveredEvidence, movementIds: movements.docs.map(row => row.id) };
 }
 
-async function dateCorrection(db: Firestore, tx: Transaction, uid: string, d: any, snap: DocumentSnapshot, s: DocumentData) {
+type DeliveredCommit={proofDigest:string;bytes?:Buffer};
+function validateDateSave(d:any,delivered?:DeliveredCommit){
+ valid(typeof d.version === 'string' && /^[a-f0-9]{64}$/.test(d.version) &&
+    validBusinessDay(d.saleDate) && typeof d.reason === 'string' && d.reason.trim().length >= 12 &&
+    d.reason.length <= 500 && !/[\x00-\x1f<>]/.test(d.reason) && d.actualSaleConfirmed === true && d.ownerAuthorized === true &&
+    validBusinessDay(d.originalSaleDate) && typeof d.periodAuditId === 'string' && /^[a-f0-9]{64}$/.test(d.periodAuditId));
+ if(delivered)valid(d.deliveredOriginalConfirmed===true && typeof d.deliveryProofDigest==='string' &&
+   /^[a-f0-9]{64}$/.test(d.deliveryProofDigest) && delivered.proofDigest===d.deliveryProofDigest);
+}
+function dateSaveKey(uid:string,saleId:string,version:string){return hash(['business-date',uid,saleId,version]);}
+function dateSaveDigest(uid:string,saleId:string,d:any,delivered?:DeliveredCommit){
+ const base=[uid,saleId,d.invoiceNo,d.version,d.originalSaleDate,d.saleDate,d.periodAuditId,d.reason.trim(),true,true];
+ return hash(delivered?[...base,'delivered-original-archive',delivered.proofDigest,true]:base);
+}
+function assertDateRequest(snap:DocumentSnapshot,s:DocumentData,d:any,eligibility:Awaited<ReturnType<typeof checkDateCorrection>>){
+ requireState(eligibility.periodAuditId===d.periodAuditId&&s.saleDate===d.originalSaleDate,'Owner period approval or original sale date changed. Review again.');
+ requireState(version(snap)===d.version,'Invoice changed on another device. Review again.');
+ requireState(d.saleDate!==s.saleDate&&d.saleDate.slice(0,7)===eligibility.period&&d.saleDate<=s.invoiceIssueDate,
+   'Choose a different actual sale date in the current month, no later than original issue.');
+}
+async function dateCorrection(db: Firestore, tx: Transaction, uid: string, d: any, snap: DocumentSnapshot, s: DocumentData, delivered?:DeliveredCommit) {
   if (d.action === 'dateReview') {
     const eligibility = await checkDateCorrection(db, tx, snap, s);
     return { version:version(snap), saleDate:s.saleDate, issueDate:s.invoiceIssueDate,
       earliestDate:eligibility.period + '-01', latestDate:s.invoiceIssueDate, invoiceNo:s.invoiceNo, periodAuditId:eligibility.periodAuditId };
   }
-  valid(typeof d.version === 'string' && /^[a-f0-9]{64}$/.test(d.version) &&
-    validBusinessDay(d.saleDate) && typeof d.reason === 'string' && d.reason.trim().length >= 12 &&
-    d.reason.length <= 500 && !/[\x00-\x1f<>]/.test(d.reason) && d.actualSaleConfirmed === true && d.ownerAuthorized === true &&
-    validBusinessDay(d.originalSaleDate) && typeof d.periodAuditId === 'string' && /^[a-f0-9]{64}$/.test(d.periodAuditId));
-  const key = hash(['business-date',uid,snap.id,d.version]), digest = hash([uid,snap.id,d.invoiceNo,d.version,d.originalSaleDate,d.saleDate,d.periodAuditId,d.reason.trim(),true,true]);
+  validateDateSave(d,delivered);
+  const key=dateSaveKey(uid,snap.id,d.version),digest=dateSaveDigest(uid,snap.id,d,delivered);
   const receiptRef = db.doc('invoiceCorrectionReceipts/' + key);
   const approvalRef = db.doc('invoiceDateCorrectionApprovals/' + key);
   const prior = (await tx.get(receiptRef)).data();
   const approval = (await tx.get(approvalRef)).data();
-  const result = {saved:true, saleId:snap.id, receiptId:key, invoiceNo:s.invoiceNo, saleDate:d.saleDate, issueDate:s.invoiceIssueDate};
+  const archiveRef=db.doc('whatsappOriginalInvoiceDateArchives/'+snap.id);
+  const archived=delivered?(await tx.get(archiveRef)).data():undefined;
+  const result = {saved:true, saleId:snap.id, receiptId:key, invoiceNo:s.invoiceNo, saleDate:d.saleDate, issueDate:s.invoiceIssueDate,...(delivered?{originalPdfArchived:true}:{})};
   if (prior) {
     requireState(approval?.digest === digest && approval?.ownerUid === uid && approval?.consumed === true &&
       prior.digest === digest && prior.saleId === snap.id && prior.invoiceNo === s.invoiceNo &&
       s.saleDate === d.saleDate && s.saleDateCorrectionId === key,
       'The invoice has another or conflicting adjustment. Refresh and review.');
+    if(delivered)requireState(archived?.correctionId===key&&archived.saleId===snap.id&&archived.invoiceNo===s.invoiceNo&&
+      archived.proofDigest===delivered.proofDigest&&archived.ownerUid===uid&&verifyArchiveBytes(archived.bytes,archived.pdfSha256)&&
+      approval.archiveId===snap.id&&approval.deliveryProofDigest===delivered.proofDigest,
+      'The original PDF archive could not be verified. Contact finance.');
     return result;
   }
   requireState(!approval, 'This authorization is already recorded. Review the invoice.');
-  const eligibility = await checkDateCorrection(db, tx, snap, s);
-  requireState(eligibility.periodAuditId === d.periodAuditId && s.saleDate === d.originalSaleDate,
-    'Owner period approval or original sale date changed. Review again.');
-  requireState(version(snap) === d.version, 'Invoice changed on another device. Review again.');
-  requireState(d.saleDate !== s.saleDate && d.saleDate.slice(0,7) === eligibility.period &&
-    d.saleDate <= s.invoiceIssueDate, 'Choose a different actual sale date in the current month, no later than original issue.');
+  const eligibility = await checkDateCorrection(db, tx, snap, s,!!delivered);
+  assertDateRequest(snap,s,d,eligibility);
+  const evidence=eligibility.deliveredEvidence;
+  let archivedAudit:{archiveId:string;deliveryProofDigest:string;originalPdfSha256:string;deliveryState:string}|Record<string,never>={};
+  if(delivered){
+    requireState(!archived&&evidence&&evidence.proofDigest===delivered.proofDigest&&
+      verifyArchiveBytes(delivered.bytes,evidence.pdfSha256),'Original delivery changed or PDF archive could not be verified. Review again.');
+    archivedAudit={archiveId:snap.id,deliveryProofDigest:evidence.proofDigest,originalPdfSha256:evidence.pdfSha256,deliveryState:evidence.state};
+    tx.create(archiveRef,{...evidence,correctionId:key,ownerUid:uid,periodAuditId:d.periodAuditId,
+      correctedSaleDate:d.saleDate,bytes:delivered.bytes,createdAt:stamp()});
+  }
   const patch = {
     saleDate:d.saleDate, saleDateBackdated:d.saleDate < s.invoiceIssueDate, saleDateReason:d.reason.trim(),
     saleDateChangedAt:stamp(), saleDateChangedBy:uid, saleDateCorrectionId:key, lastEditHistoryId:key,
@@ -552,17 +588,78 @@ async function dateCorrection(db: Firestore, tx: Transaction, uid: string, d: an
     scope:'one_invoice_actual_sale_date_only', ownerUid:uid, digest, consumed:true,
     saleId:snap.id, invoiceNo:s.invoiceNo, version:d.version, originalSaleDate:s.saleDate,
     correctedSaleDate:d.saleDate, period:eligibility.period, periodAuditId:d.periodAuditId,
-    reason:d.reason.trim(), actualSaleConfirmed:true, ownerAuthorized:true, createdAt:stamp(),
+    reason:d.reason.trim(), actualSaleConfirmed:true, ownerAuthorized:true, ...archivedAudit, createdAt:stamp(),
   });
   tx.create(db.doc('salesEditHistory/' + key), {
     saleId:snap.id, invoiceNo:s.invoiceNo, correctionType:'actual_sale_date_only',
-    actualSaleConfirmed:true, ownerApprovalId:key, periodAuditId:d.periodAuditId, reason:d.reason.trim(), before, after:{...before,...patch},
+    actualSaleConfirmed:true, ownerApprovalId:key, periodAuditId:d.periodAuditId, reason:d.reason.trim(), ...archivedAudit, before, after:{...before,...patch},
     stockMovementIds:[], retainedOriginalStockMovementIds:eligibility.movementIds,
     createdAt:stamp(), createdBy:uid,
   });
   tx.update(snap.ref, patch);
-  tx.create(receiptRef,{...result,digest,uid,version:d.version,ownerApprovalId:key,createdAt:stamp()});
+  tx.create(receiptRef,{...result,digest,uid,version:d.version,ownerApprovalId:key,...archivedAudit,createdAt:stamp()});
   return result;
+}
+
+async function getOwnerDeliveredTarget(db:Firestore,tx:Transaction,uid:string,input:any){
+ const actor=(await tx.get(db.doc('users/'+uid))).data();
+ if(actor?.status!=='active'||actor.role!=='owner')throw new HttpsError('permission-denied','Active Owner required for a documented delivered invoice adjustment.');
+ const snap=await tx.get(db.doc('sales/'+input.saleId)),s=snap.data();
+ requireState(s&&s.status==='completed'&&s.invoiceNo===input.invoiceNo,'Reopen the exact original completed invoice.');
+ return {snap,s};
+}
+function validDeliveredTarget(uid:string,input:any){
+ valid(id(uid)&&input&&typeof input==='object'&&!Array.isArray(input)&&id(input.saleId)&&
+   typeof input.invoiceNo==='string'&&input.invoiceNo.length>0&&input.invoiceNo.length<=100);
+}
+async function readDeliveredReview(db:Firestore,uid:string,input:any){
+ return db.runTransaction(async tx=>{
+   const {snap,s}=await getOwnerDeliveredTarget(db,tx,uid,input);
+   const eligibility=await checkDateCorrection(db,tx,snap,s,true);
+   requireState(eligibility.deliveredEvidence,'Original delivered invoice evidence is missing.');
+   const archive=await tx.get(db.doc('whatsappOriginalInvoiceDateArchives/'+snap.id));
+   requireState(!archive.exists,'An original PDF archive already exists. Review finance history.');
+   return {evidence:eligibility.deliveredEvidence,review:{version:version(snap),saleDate:s.saleDate,issueDate:s.invoiceIssueDate,
+     earliestDate:eligibility.period+'-01',latestDate:s.invoiceIssueDate,invoiceNo:s.invoiceNo,periodAuditId:eligibility.periodAuditId,
+     deliveryProofDigest:eligibility.deliveredEvidence.proofDigest,deliveryState:eligibility.deliveredEvidence.state}};
+ },{readOnly:true});
+}
+/** Review the exact delivered PDF by GET and recheck evidence. No writes or PDF bytes in response. */
+export async function reviewDeliveredInvoiceDate(db:Firestore,uid:string,input:any,phoneId:string,providerToken:string,fetcher:typeof fetch=fetch){
+ validDeliveredTarget(uid,input);exact(input,'saleId invoiceNo');
+ const first=await readDeliveredReview(db,uid,input);
+ await downloadDeliveredDatePdf(first.evidence,phoneId,providerToken,fetcher);
+ const second=await readDeliveredReview(db,uid,input);
+ requireState(second.evidence.proofDigest===first.evidence.proofDigest&&second.review.periodAuditId===first.review.periodAuditId,
+   'Original delivered invoice or period changed during PDF verification. Review again.');
+ return second.review;
+}
+/** Existing WhatsApp callable only: retrieval outside transaction; exact proof,
+ * archive bytes, approval/audit/receipt and date update committed atomically. */
+export async function saveDeliveredInvoiceDate(db:Firestore,uid:string,input:any,phoneId:string,providerToken:string,fetcher:typeof fetch=fetch){
+ validDeliveredTarget(uid,input);
+ exact(input,'saleId invoiceNo version originalSaleDate saleDate periodAuditId reason actualSaleConfirmed ownerAuthorized deliveredOriginalConfirmed deliveryProofDigest');
+ const d={...input,action:'dateSave'},delivered={proofDigest:d.deliveryProofDigest};
+ validateDateSave(d,delivered);
+ const preflight=await db.runTransaction(async tx=>{
+   const {snap,s}=await getOwnerDeliveredTarget(db,tx,uid,d);
+   const key=dateSaveKey(uid,snap.id,d.version);
+   if((await tx.get(db.doc('invoiceCorrectionReceipts/'+key))).exists){
+     return {result:await dateCorrection(db,tx,uid,d,snap,s,delivered)};
+   }
+   const eligibility=await checkDateCorrection(db,tx,snap,s,true);
+   assertDateRequest(snap,s,d,eligibility);
+   requireState(eligibility.deliveredEvidence?.proofDigest===delivered.proofDigest,'Original delivered invoice evidence changed. Review again.');
+   requireState(!(await tx.get(db.doc('whatsappOriginalInvoiceDateArchives/'+snap.id))).exists,'An original PDF archive already exists. Review finance history.');
+   return {evidence:eligibility.deliveredEvidence};
+ });
+ if(preflight.result)return preflight.result;
+ requireState(preflight.evidence,'Original delivered invoice evidence is missing.');
+ const bytes=await downloadDeliveredDatePdf(preflight.evidence,phoneId,providerToken,fetcher);
+ return db.runTransaction(async tx=>{
+  const {snap,s}=await getOwnerDeliveredTarget(db,tx,uid,d);
+  return dateCorrection(db,tx,uid,d,snap,s,{...delivered,bytes});
+ });
 }
 
 const financialFields = new Set(

@@ -5,6 +5,7 @@ import {lookupInboxCustomer} from './customerContextIdentity.js';
 import {invoicePrintModel} from './invoicePrintModel.js';
 import {renderInvoicePdf} from './invoicePdfRenderer.js';
 import {retrieveInboundMedia} from './inboundMedia.js';
+import {verifyArchiveBytes} from './deliveredInvoiceDateEvidence.js';
 
 const digest=(s:string|Buffer)=>createHash('sha256').update(s).digest('hex');
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -42,6 +43,27 @@ export async function retrieveSentTemplatePdf(db:Firestore,conversationId:unknow
  if(!attempt||attempt.attemptId!==job.attemptId||attempt.saleId!==job.saleId||(attempt.jobId??attempt.saleId)!==m.invoiceOutboxId||attempt.phoneNumberId!==phoneId||attempt.recipientHash!==digest(c.waId))throw notFound();
  const identity=await lookupInboxCustomer(db,c.waId,conversationId);
  if(identity.status!=='verified'||identity.customer.id!==job.customerId)throw new HttpsError('permission-denied','The invoice customer cannot be uniquely verified in this conversation.');
+ // Archive lookup is permitted only after all existing exact chat, provider,
+ // attempt, customer and role/line checks above. It NEVER returns a revised PDF.
+ if(job.kind==='original'){
+  const archiveSnap=await db.doc('whatsappOriginalInvoiceDateArchives/'+job.saleId).get();
+  if(archiveSnap.exists){
+   const a=archiveSnap.data(),sale=(await db.doc('sales/'+job.saleId).get()).data();
+   const audit=hex(a?.correctionId)?(await db.doc('salesEditHistory/'+a.correctionId).get()).data():undefined;
+   if(!a||a.saleId!==job.saleId||a.invoiceNo!==job.invoiceNo||a.customerId!==job.customerId||
+      a.attemptId!==job.attemptId||a.providerMessageId!==m.wamid||a.conversationId!==conversationId||
+      a.messageId!==messageId||a.phoneNumberId!==phoneId||a.recipientHash!==attempt.recipientHash||
+      a.pdfMediaId!==job.pdfMediaId||a.pdfSha256!==job.pdfSha256||a.modelDigest!==job.modelDigest||
+      !hex(a.proofDigest)||!sale||sale.saleDateCorrectionId!==a.correctionId||sale.invoiceNo!==a.invoiceNo||
+      sale.saleDate!==a.correctedSaleDate||sale.invoiceIssueDate!==a.originalIssueDate||
+      !audit||audit.correctionType!=='actual_sale_date_only'||audit.archiveId!==job.saleId||
+      audit.deliveryProofDigest!==a.proofDigest||audit.originalPdfSha256!==a.pdfSha256||
+      audit.before?.saleDate!==a.originalSaleDate||audit.after?.saleDate!==a.correctedSaleDate||
+      !verifyArchiveBytes(a.bytes,a.pdfSha256))
+    throw new HttpsError('data-loss','The preserved original invoice PDF could not be verified.');
+   return {base64:a.bytes.toString('base64'),mimeType:'application/pdf',fileName:filename,source:'original' as const};
+  }
+ }
  if(numeric(job.pdfMediaId)&&hex(job.pdfSha256)){
   try{return await download(job.pdfMediaId,job.pdfSha256);}catch(error){if(!(error instanceof HttpsError)||error.code!=='not-found')throw error;}
  }
