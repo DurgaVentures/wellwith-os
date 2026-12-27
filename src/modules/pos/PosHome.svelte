@@ -85,20 +85,40 @@
   let customerAlternateMobile = $state('');
   let customerSearch = $state('');
   let selectedCustomerId = $state('');
-  type PriorPrice={price:number;source:'wellwith'|'vyapar';originalPrice:number};
-  let previousPrices=$state<Record<string,PriorPrice>>({}),previousPriceContext=$state(''),previousPriceBusy=$state(false),previousPriceError=$state('');
+  type PriorPrice={price:number;source:'wellwith'|'vyapar';originalPrice:number;basis?:'invoice'|'paid_order'|'history'};
+  type ActualPrice={productId:string;unit:'pack'|'piece';unitLabel:string;pricePaise:number;source:'wellwith'|'vyapar';reviewRequired:boolean};
+  let previousPrices=$state<Record<string,PriorPrice>>({}),actualPrices=$state<ActualPrice[]>([]),previousPriceContext=$state(''),previousPriceUid=$state(''),previousPriceBusy=$state(false),previousPriceError=$state('');
   let previousPriceEpoch=0;
+  function clearAppliedPriorPrices(){
+    untrack(()=>{if(cart.some(r=>r.previousPriceContext)){cart=cart.map(r=>r.previousPriceContext?{...r,unitPrice:r.unitPrice===r.previousAppliedPrice?(r.isFree?0:r.masterPrice):r.unitPrice,previousPriceContext:undefined,previousAppliedPrice:undefined}:r);}});
+  }
   async function loadPriorPrices(customerId:string,selectedChannel:Channel,edit:boolean){
-    const epoch=++previousPriceEpoch,uid=auth?.currentUser?.uid;previousPrices={};previousPriceContext='';previousPriceError='';previousPriceBusy=false;
+    const epoch=++previousPriceEpoch,uid=auth?.currentUser?.uid;clearAppliedPriorPrices();previousPrices={};actualPrices=[];previousPriceContext='';previousPriceUid='';previousPriceError='';previousPriceBusy=false;
     if(!customerId||edit||!uid||!functions)return;
     previousPriceBusy=true;
-    try{const result=(await httpsCallable<{customerId:string;channel:Channel},{prices:Record<string,PriorPrice>}>(functions,'getPreviousPurchasePrices')({customerId,channel:selectedChannel})).data;
-      if(epoch===previousPriceEpoch&&auth?.currentUser?.uid===uid){previousPrices=result.prices??{};previousPriceContext=customerId+':'+selectedChannel;}
-    }catch{if(epoch===previousPriceEpoch)previousPriceError='Previous prices unavailable';}finally{if(epoch===previousPriceEpoch)previousPriceBusy=false;}
+    try{const result=(await httpsCallable<{customerId:string;channel:Channel},{prices:Record<string,PriorPrice>;actualPrices?:ActualPrice[];lookupStatus?:'complete'|'review'|'unavailable';message?:string}>(functions,'getPreviousPurchasePrices')({customerId,channel:selectedChannel})).data;
+      if(epoch===previousPriceEpoch&&auth?.currentUser?.uid===uid){
+        if(!result.lookupStatus||result.lookupStatus==='unavailable'){previousPriceError=result.message||'Previous prices unavailable. Review history or retry.';return;}
+        previousPrices=result.prices??{};actualPrices=Array.isArray(result.actualPrices)?result.actualPrices:[];previousPriceContext=customerId+':'+selectedChannel;previousPriceUid=uid;
+        previousPriceError=result.lookupStatus==='review'?(result.message||'Some previous prices require review.'):'';
+      }
+    }catch{if(epoch===previousPriceEpoch&&auth?.currentUser?.uid===uid)previousPriceError='Previous prices unavailable. Review history or retry.';}finally{if(epoch===previousPriceEpoch)previousPriceBusy=false;}
   }
+  function priorContextMatches(){return !editingExistingInvoice&&previousPriceUid===auth?.currentUser?.uid&&previousPriceContext===selectedCustomerId+':'+channel;}
   function priorPrice(productId:string,saleUnit:'pack'|'piece'){
-    if(editingExistingInvoice||saleUnit!=='pack'||previousPriceContext!==selectedCustomerId+':'+channel)return null;
+    if(!priorContextMatches()||saleUnit!=='pack')return null;
     const p=previousPrices[productId];return p&&Number.isFinite(p.price)&&p.price>0&&p.price<=10000000?p:null;
+  }
+  function actualPrice(productId:string,saleUnit:'pack'|'piece'){
+    if(!priorContextMatches())return null;
+    const p=actualPrices.find(r=>r.productId===productId&&r.unit===saleUnit);return p&&Number.isSafeInteger(p.pricePaise)&&p.pricePaise>0?p:null;
+  }
+  function priorCheckoutWarning(){
+    if(!selectedCustomerId||editingExistingInvoice)return '';
+    if(previousPriceBusy||previousPriceError)return 'Previous selling price could not be verified. Review the master or manually entered prices before completing this bill. You can continue using the displayed prices if intended.';
+    if(cart.some(r=>!r.isFree&&actualPrice(r.product.id,r.saleUnit)?.reviewRequired))return 'A previous selling price requires review. Check the entered prices before completing; you can continue if intended.';
+    if(cart.some(r=>!r.isFree&&r.saleUnit==='piece'&&actualPrice(r.product.id,'piece')))return 'Loose-piece previous prices are not automatically applied. Confirm the displayed prices are intentional before completing.';
+    return '';
   }
   function adoptPriorPrice(row:CartLine){const p=priorPrice(row.product.id,row.saleUnit);if(p&&!row.isFree&&!editingExistingInvoice){changeSellingPrice(row.product.id,String(p.price));cart=cart.map(r=>r.product.id===row.product.id?{...r,previousPriceContext,previousAppliedPrice:p.price}:r);}}
   $effect(()=>{const context=selectedCustomerId+':'+channel,edit=editingExistingInvoice;untrack(()=>{if(!edit&&cart.some(r=>r.previousPriceContext&&r.previousPriceContext!==context)){cart=cart.map(r=>r.previousPriceContext&&r.previousPriceContext!==context?{...r,unitPrice:r.unitPrice===r.previousAppliedPrice? (r.isFree?0:r.masterPrice):r.unitPrice,previousPriceContext:undefined,previousAppliedPrice:undefined}:r);}});void loadPriorPrices(selectedCustomerId,channel,edit);});
@@ -2924,6 +2944,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
 <div class="pos-layout">
   <section class="panel product-panel">
     <div class="panel-title"><div><h2>Select products</h2><p>Search, scan or tap a product.</p></div></div>
+    {#if previousPriceBusy||previousPriceError}<div class="previous-price-state" role="status">{previousPriceBusy?'Checking previous prices…':previousPriceError}{#if !previousPriceBusy&&selectedCustomerId}<button type="button" onclick={()=>loadPriorPrices(selectedCustomerId,channel,editingExistingInvoice)}>Retry</button>{/if}</div>{/if}
     <div class="product-search-row">
       <input class="search-input" bind:value={queryText} onkeydown={handleProductSearchKeydown} placeholder="Search product or enter barcode…" autocomplete="off" inputmode="search" aria-label="Search products or enter barcode" />
       <button type="button" class="camera-scan-button" onclick={startCameraBarcodeScanner} disabled={editingExistingInvoice && invoiceEditPaid} aria-label="Scan barcode using camera" title="Scan barcode using camera">▣ <span>Scan</span></button>
@@ -2955,7 +2976,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
               onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (canAddProduct(product)) addProduct(product); } }}>
               <strong>{product.name}</strong><small>{product.sku} · {product.piecesPerPack > 1 ? Math.floor(availableFor(product.id) * product.piecesPerPack) + ' pieces / ' + availableFor(product.id) + ' packs' : availableFor(product.id) + ' ' + product.unit} available</small>
             </div>
-            <div class="product-price">{money(priceFor(product))}</div>
+            <div class="product-price">{money(priceFor(product))}{#if actualPrice(product.id,'pack')}<small class="product-previous-price">Last billed {money(actualPrice(product.id,'pack')!.pricePaise/100)}</small>{/if}</div>
             <button class="add-symbol" onclick={() => addProduct(product)} disabled={!canAddProduct(product)}>+</button>
             {#if product.piecesPerPack > 1 && product.piecePrice > 0}<button class="piece-add-button" onclick={() => addProduct(product, 'piece')} disabled={!canAddProduct(product, 'piece')}>+ 1 pc · {money(product.piecePrice)}</button>{/if}
           </div>
@@ -2970,6 +2991,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <div><h2>{editingExistingInvoice ? 'Revised invoice' : 'Current bill'}</h2><p>{channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? 'Exhibition sale · ' + ((invoiceEditExhibition ?? activeExhibition)?.name ?? '') : 'Online / D2C sale'}</p></div>
       <span class="tag">{cartUnits} units</span>
     </div>
+
     {#if !editingExistingInvoice}
       <details class="held-bills-panel">
         <summary class="held-bills-heading"><strong>Held bills</strong><span>{heldBills.length} waiting <i aria-hidden="true">⌄</i></span></summary>
@@ -2996,9 +3018,13 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           <div class="cart-line-info">
             <strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong>
             <small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)}</small>
+            {#if !row.isFree&&actualPrice(row.product.id,row.saleUnit)}
+              {@const last=actualPrice(row.product.id,row.saleUnit)!}
+              <div class="previous-actual-price"><small>Last billed: {money(last.pricePaise/100)} / {last.unitLabel} · {last.source==='vyapar'?'Vyapar':'WELLWITH'}</small>{#if last.reviewRequired}<small>Price requires review before reuse.</small>{:else if row.saleUnit==='piece'}<small>Loose-piece price: review manually; no automatic price.</small>{/if}</div>
+            {/if}
             {#if !row.isFree&&priorPrice(row.product.id,row.saleUnit)}
               {@const p=priorPrice(row.product.id,row.saleUnit)!}
-              <div class="previous-unit-price"><small>Previous purchase: {money(p.originalPrice)} · {p.source==='vyapar'?'Vyapar':'WELLWITH'}{p.price!==p.originalPrice?' · current floor '+money(p.price):''}</small><button type="button" disabled={row.unitPrice===p.price} onclick={()=>adoptPriorPrice(row)}>{row.unitPrice===p.price?'✓ Applied':'Use previous price'}</button></div>
+              <div class="previous-unit-price"><small>Suggested next price: {money(p.price)}{p.basis==='paid_order'?' · captured order':p.basis==='history'?' · Vyapar': ' · repeat purchase'}{p.price!==p.originalPrice?' · current floor':p.basis==='invoice'&&actualPrice(row.product.id,row.saleUnit)&&p.originalPrice!==actualPrice(row.product.id,row.saleUnit)!.pricePaise/100?' · promotion base':''}</small><button type="button" disabled={row.unitPrice===p.price} onclick={()=>adoptPriorPrice(row)}>{row.unitPrice===p.price?'✓ Applied':'Use suggested price'}</button></div>
             {/if}
             <div class="invoice-edit-line-fields">
               <label class="line-selling-price">Selling price (₹)
@@ -3169,13 +3195,17 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
       <button type="button" onclick={() => mobileCartOpen = false} aria-label="Close cart">×</button>
     </div>
     <div class="mobile-drawer-content">
-      {#if previousPriceBusy||previousPriceError}<small role="status">{previousPriceBusy?'Checking previous prices…':previousPriceError}</small>{/if}
+      {#if previousPriceBusy||previousPriceError}<div class="previous-price-state" role="status">{previousPriceBusy?'Checking previous prices…':previousPriceError}{#if !previousPriceBusy&&selectedCustomerId}<button type="button" onclick={()=>loadPriorPrices(selectedCustomerId,channel,false)}>Retry</button>{/if}</div>{/if}
       <div class="mobile-cart-lines">
         {#each cart as row (row.product.id)}
           <div class="mobile-cart-line">
-            <div class="mobile-cart-line-main"><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)}</small>{#if !row.isFree&&priorPrice(row.product.id,row.saleUnit)}
+            <div class="mobile-cart-line-main"><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>Master price: {money(row.masterPrice)} · {row.qty} {displayUnit(row)}</small>{#if !row.isFree&&actualPrice(row.product.id,row.saleUnit)}
+              {@const last=actualPrice(row.product.id,row.saleUnit)!}
+              <div class="previous-actual-price"><small>Last billed: {money(last.pricePaise/100)} / {last.unitLabel} · {last.source==='vyapar'?'Vyapar':'WELLWITH'}</small>{#if last.reviewRequired}<small>Price requires review before reuse.</small>{:else if row.saleUnit==='piece'}<small>Loose-piece price: review manually; no automatic price.</small>{/if}</div>
+            {/if}
+            {#if !row.isFree&&priorPrice(row.product.id,row.saleUnit)}
               {@const p=priorPrice(row.product.id,row.saleUnit)!}
-              <div class="previous-unit-price"><small>Previous purchase: {money(p.originalPrice)} · {p.source==='vyapar'?'Vyapar':'WELLWITH'}{p.price!==p.originalPrice?' · current floor '+money(p.price):''}</small><button type="button" disabled={row.unitPrice===p.price} onclick={()=>adoptPriorPrice(row)}>{row.unitPrice===p.price?'✓ Applied':'Use previous price'}</button></div>
+              <div class="previous-unit-price"><small>Suggested next price: {money(p.price)}{p.basis==='paid_order'?' · captured order':p.basis==='history'?' · Vyapar': ' · repeat purchase'}{p.price!==p.originalPrice?' · current floor':p.basis==='invoice'&&actualPrice(row.product.id,row.saleUnit)&&p.originalPrice!==actualPrice(row.product.id,row.saleUnit)!.pricePaise/100?' · promotion base':''}</small><button type="button" disabled={row.unitPrice===p.price} onclick={()=>adoptPriorPrice(row)}>{row.unitPrice===p.price?'✓ Applied':'Use suggested price'}</button></div>
             {/if}<label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
             <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : 'Free item'}</button></div></div>
             <strong class="mobile-line-total">{money(row.qty * row.unitPrice)}</strong>
@@ -3254,6 +3284,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
         </button>
       {/if}
       {@render invoiceConsentPanel()}
+      {#if priorCheckoutWarning()}<div class="previous-price-state previous-checkout-warning" role="alert">{priorCheckoutWarning()}</div>{/if}
       <button class="primary-button" onclick={completeSale}
         disabled={saving || loading || !authorized || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
         {saving ? 'Saving sale…' : 'Confirm & complete sale'} <span>· {money(subtotal)}</span>
@@ -3310,6 +3341,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           <span>No new invoice will be created and the original invoice number/sequence will not change.</span>
         </div>
       {/if}
+      {#if priorCheckoutWarning()}<div class="previous-price-state previous-checkout-warning" role="alert">{priorCheckoutWarning()}</div>{/if}
       <div class="checkout-lines">
         {#each cart as row (row.product.id)}
           <div class="checkout-line"><div><strong>{row.product.name}{row.isFree ? ' · FREE ITEM' : ''}</strong><small>{row.qty} {displayUnit(row)} × {money(row.unitPrice)}</small></div><strong>{money(row.qty * row.unitPrice)}</strong></div>
@@ -3432,4 +3464,10 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     .pos-sale-date-compact, .pos-next-bill { padding: 9px; }
     .pos-sale-date-compact input[type="date"] { font-size: 11px; }
   }
+  .previous-actual-price{display:grid;gap:2px;margin:4px 0;min-width:0;overflow-wrap:anywhere}
+  .previous-actual-price small{color:#344054;font-size:.74rem;line-height:1.35}
+  .previous-price-state{font-size:.76rem;padding:8px;border-radius:8px;background:#f1f5f9;color:#334155;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere}
+  .previous-checkout-warning{background:#fff8e1;border:1px solid #eed9a1;color:#6b4913}
+  .previous-price-state button{border:1px solid #cbd5e1;background:white;border-radius:8px;padding:5px 10px;cursor:pointer}
+  .product-previous-price{display:block;font-size:.68rem;font-weight:500;line-height:1.25;color:#64748b;white-space:normal}
 </style>
