@@ -66,7 +66,7 @@ export const manageExhibitionPredictor=onCall(
     return {event,saved,evidence,planPeriodMatches:!saved||saved.eventStartDate===event.startDate&&saved.eventEndDate===event.endDate};
    },{readOnly:true});
   }
-  if(d.action!=='save'||!exactKeys(d,'action,eventEndDate,eventId,eventStartDate,expectedVersion,plan,requestId')||!isDate(d.eventStartDate)||!isDate(d.eventEndDate)||!Number.isSafeInteger(d.expectedVersion)||d.expectedVersion<0||d.expectedVersion>=1000000||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!isPlan(d.plan))throw new HttpsError('invalid-argument','Enter valid plan amounts and a contribution margin above 0% and at most 100%.');
+  if(d.action!=='save'||!exactKeys(d,'action,eventEndDate,eventId,eventStartDate,expectedVersion,plan,requestId')||!isDate(d.eventStartDate)||!isDate(d.eventEndDate)||!Number.isSafeInteger(d.expectedVersion)||d.expectedVersion<0||d.expectedVersion>=1000000||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!isPlan(d.plan))throw new HttpsError('invalid-argument','Enter valid plan amounts. An optional fallback margin must be between 0% and 100%.');
   const plan=canonicalPlan(d.plan),requestId=d.requestId.toLowerCase(),requestRef=planRef.collection('requests').doc(hash(uid+':'+requestId));
   const digest=hash(JSON.stringify([uid,d.eventId,d.eventStartDate,d.eventEndDate,d.expectedVersion,plan]));
   return db.runTransaction(async tx=>{

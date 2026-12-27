@@ -42,7 +42,7 @@ try{
  const before=await Promise.all(['exhibitionEvents/expo','exhibitionEvents/overlap','sales/sale','sales/other','sales/legacy','sales/void','customerCreditNotes/credit','expenses/rent'].map(x=>db.doc(x).get()));
  deny(await call(load),'UNAUTHENTICATED');for(const t of denied){deny(await call(load,t),'PERMISSION_DENIED');deny(await call(save,t),'PERMISSION_DENIED');}
  deny(await call({...load,eventId:'__pos_active_exhibition__'},owner),'INVALID_ARGUMENT');deny(await call({...load,asOf:'2099-01-01'},owner),'INVALID_ARGUMENT');
- deny(await call({...save,plan:{...plan,marginBasisPoints:0}},owner),'INVALID_ARGUMENT');deny(await call({...save,plan:{...plan,extra:1}},owner),'INVALID_ARGUMENT');
+ deny(await call({...save,plan:{...plan,marginBasisPoints:-1}},owner),'INVALID_ARGUMENT');deny(await call({...save,plan:{...plan,extra:1}},owner),'INVALID_ARGUMENT');
  const view=good(await call(load,manager));assert.equal(view.saved,null);assert.equal(view.evidence.days[0].grossPaise,1050000);assert.equal(view.evidence.days[0].netSalesPaise,900000);assert.equal(view.evidence.days[0].savedCostPaise,null);assert.equal(view.evidence.days[1].netSalesPaise,0);assert.equal(view.evidence.linkedExpensesPaise,100000);assert.ok(!JSON.stringify(view).includes('9999999999')&&!JSON.stringify(view).includes('Do not return this customer'));
  const results=await Promise.all([call(save,owner),call(save,owner)]);assert.deepEqual(good(results[0]),good(results[1]));assert.equal(good(results[0]).version,1);
  const refs=db.collection('exhibitionPredictorPlans').doc('expo');assert.equal((await refs.collection('revisions').get()).size,1);assert.equal((await refs.collection('requests').get()).size,1);
@@ -54,7 +54,7 @@ try{
  // No operational mutation or unrelated records, exact snapshots unchanged.
  for(const old of before)assert.deepEqual((await old.ref.get()).data(),old.data());
  assert.equal((await db.collection('journalEntries').get()).size,0);assert.equal((await db.collection('supplierPayments').get()).size,0);assert.equal((await db.collection('inventoryMovements').get()).size,0);assert.equal((await db.collection('exhibitionPredictorPlans').get()).size,1);
- for(const eventId of ['draft-future','upcoming-future']){const p={...save,eventId,eventStartDate:'2099-01-01',eventEndDate:'2099-01-03',requestId:randomUUID()};assert.equal(good(await call(p,owner)).version,1);const r=good(await call({...load,eventId},manager));assert.deepEqual(r.saved.plan,plan);assert.equal(r.evidence.days.length,0);assert.equal((await db.doc('exhibitionEvents/'+eventId).get()).data().status,eventId.startsWith('draft')?'draft':'upcoming');}
+ for(const eventId of ['draft-future','upcoming-future']){const p={...save,eventId,eventStartDate:'2099-01-01',eventEndDate:'2099-01-03',requestId:randomUUID(),plan:{...plan,marginBasisPoints:0}};assert.equal(good(await call(p,owner)).version,1);const r=good(await call({...load,eventId},manager));assert.deepEqual(r.saved.plan,{...plan,marginBasisPoints:0});assert.equal(r.evidence.days.length,0);assert.equal((await db.doc('exhibitionEvents/'+eventId).get()).data().status,eventId.startsWith('draft')?'draft':'upcoming');}
  assert.equal((await db.collection('exhibitionPredictorPlans').get()).size,3);
  await db.doc('exhibitionEvents/expo').update({endDate:'2026-01-04'});assert.equal(good(await call(load,owner)).planPeriodMatches,false);
  deny(await call({...next,expectedVersion:2,requestId:randomUUID()},owner),'FAILED_PRECONDITION');

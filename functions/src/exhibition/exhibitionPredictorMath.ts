@@ -10,7 +10,7 @@ const keys=['rentTotalPaise','rentPaidPaise','transportPaise','hotelPerNightPais
 export function isPlan(v:unknown):v is Plan{
  if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!==[...keys].sort().join(','))return false;
  const p=v as Plan;
- return keys.every(k=>Number.isSafeInteger(p[k])&&p[k]>=0&&p[k]<=(k==='hotelNights'?366:k==='marginBasisPoints'?10000:MAX_MONEY))&&p.marginBasisPoints>0&&p.rentPaidPaise<=p.rentTotalPaise;
+ return keys.every(k=>Number.isSafeInteger(p[k])&&p[k]>=0&&p[k]<=(k==='hotelNights'?366:k==='marginBasisPoints'?10000:MAX_MONEY))&&p.rentPaidPaise<=p.rentTotalPaise;
 }
 export function isDate(v:unknown):v is string{return typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;}
 export function eventDays(start:string,end:string):string[]{
@@ -72,34 +72,67 @@ export function reconcileEvidence(event:EventPeriod,asOf:string,sales:Raw[],note
  if(amountKeys.some(k=>{const values=days.map(d=>d[k]??0);const total=values.reduce((a,b)=>a+b,0);return values.some(n=>!Number.isSafeInteger(n)||n<0)||!Number.isSafeInteger(total)||total>MAX_AGGREGATE;})||evidence.linkedExpensesPaise!==null&&(!Number.isSafeInteger(evidence.linkedExpensesPaise)||evidence.linkedExpensesPaise>MAX_AGGREGATE))return noSources(asOf,'Evidence amounts exceed safe precision');
  return evidence;
 }
+// Forecast ratio from paired evidence only. An old positive plan percentage is
+// retained solely as optional fallback; zero means no manual estimate.
+type MarginBasis={source:'observed'|'observed-partial'|'manual'|'unavailable';percent:number|null;numerator:number|null;denominator:number|null;matchedSalesPaise:number;matchedCostPaise:number;matchedDays:number;unmatchedDays:number;matchedBills:number;knownBills:number};
+function observedBasis(event:EventPeriod,plan:Pick<Plan,'marginBasisPoints'>,evidence:Evidence):MarginBasis{
+ const dates=eventDays(event.startDate,event.endDate).filter(d=>d<=evidence.asOf),map=new Map(evidence.days.map(d=>[d.date,d]));
+ let matchedSalesPaise=0,matchedCostPaise=0,matchedDays=0,unmatchedDays=0,matchedBills=0,knownBills=0;
+ const valid=(n:number|null|undefined):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=MAX_AGGREGATE;
+ if(evidence.complete){
+  for(const date of dates){
+   const d=map.get(date);
+   if(!d||!Number.isSafeInteger(d.billCount)||d.billCount<0){unmatchedDays++;continue;}
+   knownBills+=d.billCount;
+   // A verified zero-bill zero-sales day is known, but does not inflate
+   // matched sales-day coverage. Billed freebies still consume saved costs.
+   if(d.billCount===0&&d.netSalesPaise===0&&d.savedCostPaise===0)continue;
+   if(d.billCount===0||!valid(d.netSalesPaise)||!valid(d.savedCostPaise)){unmatchedDays++;continue;}
+   matchedDays++;matchedBills+=d.billCount;matchedSalesPaise+=d.netSalesPaise;matchedCostPaise+=d.savedCostPaise;
+  }
+ }else unmatchedDays=dates.length;
+ const coverage={matchedSalesPaise,matchedCostPaise,matchedDays,unmatchedDays,matchedBills,knownBills};
+ if(evidence.complete&&matchedSalesPaise>0&&Number.isSafeInteger(matchedSalesPaise)&&Number.isSafeInteger(matchedCostPaise)&&matchedSalesPaise<=MAX_AGGREGATE&&matchedCostPaise<=MAX_AGGREGATE){
+  const numerator=matchedSalesPaise-matchedCostPaise,denominator=matchedSalesPaise;
+  return {...coverage,source:unmatchedDays?'observed-partial':'observed',percent:100*numerator/denominator,numerator,denominator};
+ }
+ return plan.marginBasisPoints>0?{...coverage,source:'manual',percent:plan.marginBasisPoints/100,numerator:plan.marginBasisPoints,denominator:10000}:{...coverage,source:'unavailable',percent:null,numerator:null,denominator:null};
+}
+export {observedBasis};
 // Exact paise split, never double-count paid rent or separately recorded expenses.
 const split=(total:number,n:number,index:number)=>Math.floor(total/n)+(index<total%n?1:0);
-const ceilSales=(need:number,margin:number)=>{const n=(BigInt(Math.max(0,need))*10000n+BigInt(margin)-1n)/BigInt(margin);return n>BigInt(Number.MAX_SAFE_INTEGER)?null:Number(n);};
-const marginCost=(net:number,margin:number)=>Number((BigInt(net)*BigInt(margin)+5000n)/10000n);
-export function buildForecast(event:EventPeriod,plan:Plan,evidence:Evidence){
+const ceilSales=(need:number,margin:MarginBasis)=>{if(margin.numerator===null||margin.denominator===null||margin.numerator<=0||margin.denominator<=0||!Number.isSafeInteger(need))return null;const n=(BigInt(Math.max(0,need))*BigInt(margin.denominator)+BigInt(margin.numerator)-1n)/BigInt(margin.numerator);return n>BigInt(Number.MAX_SAFE_INTEGER)?null:Number(n);};
+// Keep the legacy default while the old Predictor bundle is deployed. New UI
+// opts into observed mode explicitly; both routes share allocations/targets.
+export function buildForecast(event:EventPeriod,plan:Plan,evidence:Evidence,automatic=false){
  const span=eventDays(event.startDate,event.endDate);
- if(!span.length||!isPlan(plan))return null;
+ if(!span.length||!isPlan(plan)||!automatic&&plan.marginBasisPoints===0)return null;
  const n=span.length,totalCost=plan.rentTotalPaise+plan.transportPaise+plan.hotelPerNightPaise*plan.hotelNights+plan.otherFixedPaise+plan.otherDailyPaise*n;
  if(!Number.isSafeInteger(totalCost)||totalCost*10000>Number.MAX_SAFE_INTEGER)return null;
- const dayMap=new Map(evidence.days.map(d=>[d.date,d]));let sumProfit=0,sumGoal=0,known=evidence.complete,elapsed=0,sumSavedCostEstimate=0,savedCostKnown=evidence.complete;
+ const margin:MarginBasis=automatic?observedBasis(event,plan,evidence):{source:'manual',percent:plan.marginBasisPoints/100,numerator:plan.marginBasisPoints,denominator:10000,matchedSalesPaise:0,matchedCostPaise:0,matchedDays:0,unmatchedDays:0,matchedBills:0,knownBills:0};
+ const dayMap=new Map(evidence.days.map(d=>[d.date,d]));let sumProfit=0,sumGoal=0,known=evidence.complete,elapsed=0,sumSaved=0,savedKnown=evidence.complete;
  const nextIndex=span.findIndex(d=>d>evidence.asOf);
  const rows=span.map((date,i)=>{
   const cost=split(totalCost,n,i),goal=split(plan.desiredProfitTotalPaise,n,i),actual=date<=evidence.asOf?dayMap.get(date):undefined;
   const started=date<=evidence.asOf;
-  const marginProfit=actual?.netSalesPaise!=null&&evidence.complete?marginCost(actual.netSalesPaise,plan.marginBasisPoints)-cost:null;
+  // Each day's contribution is its own matched saved invoice cost, never a
+  // retrospective application of a changing event-wide forecast percentage.
+  const savedContribution=actual?.netSalesPaise!=null&&actual.savedCostPaise!=null&&evidence.complete?actual.netSalesPaise-actual.savedCostPaise:null;
+  const savedCostProfit=savedContribution===null?null:savedContribution-cost;
+  const legacyContribution=!automatic&&actual?.netSalesPaise!=null&&evidence.complete?Number((BigInt(actual.netSalesPaise)*BigInt(plan.marginBasisPoints)+5000n)/10000n):null;
+  const marginProfit=legacyContribution===null?null:legacyContribution-cost;
+  const contribution=automatic?savedContribution:legacyContribution,profit=automatic?savedCostProfit:marginProfit;
   const priorKnown=known&&(started||i===nextIndex);
   const priorLossGap=priorKnown?Math.max(0,-sumProfit):null,priorGoalGap=priorKnown?Math.max(0,sumGoal-sumProfit):null;
-  const dayRecoveryTarget=priorLossGap===null?null:ceilSales(cost+priorLossGap,plan.marginBasisPoints);
-  const dayGoalRecoveryTarget=priorGoalGap===null?null:ceilSales(cost+goal+priorGoalGap,plan.marginBasisPoints);
-  const estimatedContribution=actual?.netSalesPaise!=null&&evidence.complete?marginCost(actual.netSalesPaise,plan.marginBasisPoints):null;
-  const remainingRecoverySales=priorLossGap!==null&&estimatedContribution!==null?ceilSales(cost+priorLossGap-estimatedContribution,plan.marginBasisPoints):null;
-  const remainingGoalSales=priorGoalGap!==null&&estimatedContribution!==null?ceilSales(cost+goal+priorGoalGap-estimatedContribution,plan.marginBasisPoints):null;
-  const savedCostProfit=actual?.netSalesPaise!=null&&actual.savedCostPaise!=null&&evidence.complete?actual.netSalesPaise-actual.savedCostPaise-cost:null;
-  if(started){elapsed++;sumGoal+=goal;if(marginProfit===null)known=false;else sumProfit+=marginProfit;if(savedCostProfit===null)savedCostKnown=false;else sumSavedCostEstimate+=savedCostProfit;}
-  return {date,cost,goal,breakEven:ceilSales(cost,plan.marginBasisPoints),salesTarget:ceilSales(cost+goal,plan.marginBasisPoints),actual:actual??null,marginProfit,savedCostProfit,priorLossGap,priorGoalGap,dayRecoveryTarget,dayGoalRecoveryTarget,remainingRecoverySales,remainingGoalSales};
+  const dayRecoveryTarget=priorLossGap===null?null:ceilSales(cost+priorLossGap,margin);
+  const dayGoalRecoveryTarget=priorGoalGap===null?null:ceilSales(cost+goal+priorGoalGap,margin);
+  const remainingRecoverySales=priorLossGap!==null&&contribution!==null?ceilSales(cost+priorLossGap-contribution,margin):null;
+  const remainingGoalSales=priorGoalGap!==null&&contribution!==null?ceilSales(cost+goal+priorGoalGap-contribution,margin):null;
+  if(started){elapsed++;sumGoal+=goal;if(profit===null)known=false;else sumProfit+=profit;if(savedCostProfit===null)savedKnown=false;else sumSaved+=savedCostProfit;}
+  return {date,cost,goal,breakEven:ceilSales(cost,margin),salesTarget:ceilSales(cost+goal,margin),actual:actual??null,marginProfit,savedCostProfit,priorLossGap,priorGoalGap,dayRecoveryTarget,dayGoalRecoveryTarget,remainingRecoverySales,remainingGoalSales};
  });
  const next=rows[elapsed],lossGap=known?Math.max(0,-sumProfit):null,goalGap=known?Math.max(0,sumGoal-sumProfit):null;
  const remaining=rows.slice(elapsed),restCost=remaining.reduce((a,r)=>a+r.cost,0),restGoal=remaining.reduce((a,r)=>a+r.goal,0);
- const averageTarget=(need:number)=>{const target=ceilSales(need,plan.marginBasisPoints);return target===null?null:Math.ceil(target/remaining.length);};
- return {totalCost,rentRemaining:plan.rentTotalPaise-plan.rentPaidPaise,totalBreakEven:ceilSales(totalCost,plan.marginBasisPoints),totalSalesTarget:ceilSales(totalCost+plan.desiredProfitTotalPaise,plan.marginBasisPoints),rows,elapsed,estimatedProfit:known?sumProfit:null,savedCostEstimatedProfit:savedCostKnown?sumSavedCostEstimate:null,lossGap,goalGap,nextDate:next?.date??null,nextRecoveryTarget:next&&lossGap!==null?ceilSales(next.cost+lossGap,plan.marginBasisPoints):null,nextPlannedRecoveryTarget:next&&goalGap!==null?ceilSales(next.cost+next.goal+goalGap,plan.marginBasisPoints):null,remainingDailyRecoveryTarget:remaining.length&&lossGap!==null?averageTarget(restCost+lossGap):null,remainingDailyGoalTarget:remaining.length&&goalGap!==null?averageTarget(restCost+restGoal+goalGap):null};
+ const averageTarget=(need:number)=>{const target=ceilSales(need,margin);return target===null?null:Math.ceil(target/remaining.length);};
+ return {margin,totalCost,rentRemaining:plan.rentTotalPaise-plan.rentPaidPaise,totalBreakEven:ceilSales(totalCost,margin),totalSalesTarget:ceilSales(totalCost+plan.desiredProfitTotalPaise,margin),rows,elapsed,estimatedProfit:known?sumProfit:null,savedCostEstimatedProfit:savedKnown?sumSaved:null,lossGap,goalGap,nextDate:next?.date??null,nextRecoveryTarget:next&&lossGap!==null?ceilSales(next.cost+lossGap,margin):null,nextPlannedRecoveryTarget:next&&goalGap!==null?ceilSales(next.cost+next.goal+goalGap,margin):null,remainingDailyRecoveryTarget:remaining.length&&lossGap!==null?averageTarget(restCost+lossGap):null,remainingDailyGoalTarget:remaining.length&&goalGap!==null?averageTarget(restCost+restGoal+goalGap):null};
 }
