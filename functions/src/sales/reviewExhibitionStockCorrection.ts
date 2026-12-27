@@ -2,6 +2,8 @@ import {createHash} from 'node:crypto';
 import {getFirestore,Timestamp,type DocumentSnapshot,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {checkDeliveredDateEvidence} from '../whatsapp/deliveredInvoiceDateEvidence.js';
+import {lotIssueCodes,invoiceDeliveryEvidence,independentOpeningLotEvidence} from './exhibitionCorrectionDiagnostics.js';
 import {channelWarehouse} from '../inventory/channelWarehouse.js';
 import {eventDays,isDate} from '../exhibition/exhibitionPredictorMath.js';
 
@@ -34,26 +36,22 @@ async function ancestry(db:Firestore,tx:Transaction,lot:DocumentSnapshot,sourceI
  const chain:string[]=[],versions:string[]=[];
  for(let i=0;i<5;i++){
   const b=current.data()!;
-  if(!b.sourceTransferId&&!b.sourceBatchId)return {kind:chain.length?'independent-transfer-root':'independent-lot',chain,versions};
-  if(!key(b.sourceTransferId)||!key(b.sourceBatchId)||chain.includes(b.sourceTransferId))return {kind:'invalid',chain,versions};
+  if(!b.sourceTransferId&&!b.sourceBatchId)return {kind:chain.length?'independent-transfer-root':'independent-lot',chain,versions,reason:chain.length?'different-source-root':'no-recorded-transfer-ancestry'};
+  if(!key(b.sourceTransferId)||!key(b.sourceBatchId)||chain.includes(b.sourceTransferId))return {kind:'invalid',chain,versions,reason:'missing-or-cyclic-transfer-reference'};
   const [transfer,parent]=await Promise.all([tx.get(db.doc('warehouseTransfers/'+b.sourceTransferId)),tx.get(db.doc('inventoryBatches/'+b.sourceBatchId))]);
   const t=transfer.data();
-  if(!t||!parent.exists||t.status!=='completed'||t.sourceBatchId!==parent.id||t.destinationBatchId!==current.id||t.productId!==b.productId||t.batchNo!==b.batchNo||t.fromWarehouse!==parent.get('warehouseId')||t.toWarehouse!==b.warehouseId||t.fromWarehouse===t.toWarehouse||scaled(t.quantity)===null||t.quantity<=0||!isDate(t.movementDate)||t.movementDate>saleDate||!(t.createdAt instanceof Timestamp)||t.createdAt.toMillis()>saleCreatedAt.toMillis()||!key(t.sourceMovementId)||!key(t.destinationMovementId))return {kind:'invalid',chain,versions};
+  if(!t||!parent.exists||t.status!=='completed'||t.sourceBatchId!==parent.id||t.destinationBatchId!==current.id||t.productId!==b.productId||t.batchNo!==b.batchNo||t.fromWarehouse!==parent.get('warehouseId')||t.toWarehouse!==b.warehouseId||t.fromWarehouse===t.toWarehouse||scaled(t.quantity)===null||t.quantity<=0||!isDate(t.movementDate)||t.movementDate>saleDate||!(t.createdAt instanceof Timestamp)||t.createdAt.toMillis()>saleCreatedAt.toMillis()||!key(t.sourceMovementId)||!key(t.destinationMovementId))return {kind:'invalid',chain,versions,reason:!t||!parent.exists?'transfer-or-parent-missing':t.movementDate>saleDate||(t.createdAt instanceof Timestamp&&t.createdAt.toMillis()>saleCreatedAt.toMillis())?'transfer-after-sale':'transfer-identity-or-metadata-conflict'};
   const [out,into]=await Promise.all([tx.get(db.doc('inventoryMovements/'+t.sourceMovementId)),tx.get(db.doc('inventoryMovements/'+t.destinationMovementId))]);
   const o=out.data(),n=into.data();
-  if(!o||!n||!(o.createdAt instanceof Timestamp)||!(n.createdAt instanceof Timestamp)||o.createdAt.toMillis()>saleCreatedAt.toMillis()||n.createdAt.toMillis()>saleCreatedAt.toMillis()||o.type!=='warehouse_transfer_out'||n.type!=='warehouse_transfer_in'||o.sourceType!=='warehouse_transfer'||n.sourceType!=='warehouse_transfer'||o.sourceId!==transfer.id||n.sourceId!==transfer.id||o.batchId!==parent.id||n.batchId!==current.id||o.relatedBatchId!==current.id||n.relatedBatchId!==parent.id||o.productId!==b.productId||n.productId!==b.productId||o.quantity!==t.quantity||n.quantity!==t.quantity||o.movementDate!==t.movementDate||n.movementDate!==t.movementDate)return {kind:'invalid',chain,versions};
+  if(!o||!n||!(o.createdAt instanceof Timestamp)||!(n.createdAt instanceof Timestamp)||o.createdAt.toMillis()>saleCreatedAt.toMillis()||n.createdAt.toMillis()>saleCreatedAt.toMillis()||o.type!=='warehouse_transfer_out'||n.type!=='warehouse_transfer_in'||o.sourceType!=='warehouse_transfer'||n.sourceType!=='warehouse_transfer'||o.sourceId!==transfer.id||n.sourceId!==transfer.id||o.batchId!==parent.id||n.batchId!==current.id||o.relatedBatchId!==current.id||n.relatedBatchId!==parent.id||o.productId!==b.productId||n.productId!==b.productId||o.quantity!==t.quantity||n.quantity!==t.quantity||o.movementDate!==t.movementDate||n.movementDate!==t.movementDate)return {kind:'invalid',chain,versions,reason:!o||!n?'paired-transfer-movement-missing':(o.createdAt instanceof Timestamp&&o.createdAt.toMillis()>saleCreatedAt.toMillis())||(n.createdAt instanceof Timestamp&&n.createdAt.toMillis()>saleCreatedAt.toMillis())?'paired-movement-after-sale':'paired-transfer-movement-conflict'};
   chain.push(transfer.id);versions.push(version(transfer)!,version(parent)!,version(out)!,version(into)!);
-  if(parent.id===sourceId)return {kind:'linked-source-transfer',chain,versions};
+  if(parent.id===sourceId)return {kind:'linked-source-transfer',chain,versions,reason:'verified-prior-source-transfer'};
   current=parent;
  }
- return {kind:'invalid',chain,versions};
+ return {kind:'invalid',chain,versions,reason:'transfer-depth-limit'};
 }
-export const reviewExhibitionStockCorrection=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async req=>{
- const uid=req.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
- const db=getFirestore(),actor=db.doc('users/'+uid),d=req.data;
- if(!allowed((await actor.get()).data()))throw new HttpsError('permission-denied','Active management role required.');
- if(!exact(d,'eventId,invoices')||!key(d.eventId)||!Array.isArray(d.invoices)||d.invoices.length<1||d.invoices.length>10||new Set(d.invoices.map((x:any)=>x?.saleId)).size!==d.invoices.length||new Set(d.invoices.map((x:any)=>x?.invoiceNo)).size!==d.invoices.length||d.invoices.some((x:any)=>!exact(x,'invoiceNo,saleId')||!key(x.saleId)||typeof x.invoiceNo!=='string'||!x.invoiceNo.trim()||x.invoiceNo.length>120))throw new HttpsError('invalid-argument','Choose one to ten original invoices and an exhibition.');
- return db.runTransaction(async tx=>{
+export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Transaction,uid:string,d:{eventId:string;invoices:{saleId:string;invoiceNo:string}[]}){
+ const actor=db.doc('users/'+uid);
   const [u,master,event]=await Promise.all([tx.get(actor),tx.get(db.doc('businessSettings/warehouseLocations')),tx.get(db.doc('exhibitionEvents/'+d.eventId))]);
   if(!allowed(u.data()))throw new HttpsError('permission-denied','Active management role required.');
   if(channelWarehouse(master.data(),'store')!=='store'||channelWarehouse(master.data(),'exhibition')!=='exhibition')fail('Canonical Store and Exhibition warehouse policy is not active.');
@@ -111,7 +109,20 @@ export const reviewExhibitionStockCorrection=onCall({cors:callableCors,region:'a
    if(reservation.exists||outbox.exists||!attempts.empty||!linkedOutbox.empty||archive.exists)blockers.push('Original WhatsApp reservation, outbox, send attempt or archive evidence exists. Do not replace automatically.');
    if(dispatch.exists||cancelAudit.exists||deletionAudit.exists||financialLinks.some(x=>!x.empty)||s!.sourceLeadId||s!.sourceLeadCampaignId||s!.sourcePaymentId||s!.paymentTerminal||s!.crmFollowUp)blockers.push('Linked financial, CRM, payment-terminal, dispatch or cancellation evidence requires finance review.');
    if(s!.cashierShiftId)blockers.push('Linked cashier shift must be reconciled separately.');
-   invoiceReviews.push({saleId:sale.id,invoiceNo:s!.invoiceNo,invoiceVersion:version(sale),status:s!.status,issueDate:s!.invoiceIssueDate,saleDate:s!.saleDate,total:s!.total,paidAmount:s!.paidAmount,paymentMode:s!.paymentMode,gstPreserved:gstOk(s,s!.total),recordedWhatsAppEvidence:reservation.exists||outbox.exists||!attempts.empty||!linkedOutbox.empty||archive.exists,manualNeverDeliveredConfirmationRequired:true,blockers});
+   const delivery=await invoiceDeliveryEvidence(db,tx,sale.id,identity.invoiceNo,outbox,reservation.exists||!attempts.empty||!linkedOutbox.empty||archive.exists);
+   let issuedPdfEvidence:{state:string;metadataProofDigest?:string;downloadVerified:false}={state:'not-applicable-or-unresolved',downloadVerified:false};
+   if(['sent','delivered','read'].includes(String(delivery.state))||['sent','delivered','read'].includes(String(delivery.recordedState))){
+    if(!['owner','super_admin'].includes(String(u.get('role'))))issuedPdfEvidence={state:'owner-review-required',downloadVerified:false};
+    else if(!['delivered','read'].includes(String(delivery.state))||!delivery.verifiedProviderBinding)issuedPdfEvidence={state:'delivery-bound-proof-incomplete',downloadVerified:false};
+    else try{
+     const proof=await checkDeliveredDateEvidence(db,tx,sale,s!);
+     issuedPdfEvidence={state:'original-pdf-metadata-verified',metadataProofDigest:proof.proofDigest,downloadVerified:false};
+    }catch(error){
+     if(!(error instanceof HttpsError)||error.code!=='failed-precondition')throw error;
+     issuedPdfEvidence={state:'exact-original-pdf-evidence-needs-review',downloadVerified:false};
+    }
+   }
+   invoiceReviews.push({delivery,issuedPdfEvidence,saleId:sale.id,invoiceNo:s!.invoiceNo,invoiceVersion:version(sale),status:s!.status,issueDate:s!.invoiceIssueDate,saleDate:s!.saleDate,total:s!.total,paidAmount:s!.paidAmount,paymentMode:s!.paymentMode,gstPreserved:gstOk(s,s!.total),recordedWhatsAppEvidence:reservation.exists||outbox.exists||!attempts.empty||!linkedOutbox.empty||archive.exists,manualNeverDeliveredConfirmationRequired:true,blockers});
    const expected=new Map<string,number>(),actual=new Map<string,number>();
    for(const i of s!.items){const q=scaled(i.stockQuantity??(i.saleUnit==='piece'?null:i.quantity));if(!key(i.productId)||q===null||q<=0||expected.has(i.productId))fail(label+'Unsupported or ambiguous stock quantity.');expected.set(i.productId,q!);}
    for(const m of movements.docs){
@@ -134,10 +145,12 @@ export const reviewExhibitionStockCorrection=onCall({cors:callableCors,region:'a
      const dm=await tx.get(db.doc('posStockBatches/'+dest.id));
      const ready=lotOk(v,dm.data(),'exhibition'),available=scaled(v.remainingQty),hasBalance=available!==null&&available>=q!;
      const origin=await ancestry(db,tx,dest,source.id,s!.saleDate,s!.createdAt);
-     targets.push({batchId:dest.id,batchNo:v.batchNo,before:available===null?null:available/1e8,after:hasBalance?(available!-q!)/1e8:null,unitCost:validCost(v.unitCost)?v.unitCost:null,costDifference:validCost(v.unitCost)?(v.unitCost-b!.unitCost)*q!/1e8:null,mirrorMatches:ready,hasBalance,eligibleTransfer:ready&&hasBalance&&origin.kind==='linked-source-transfer',origin:origin.kind,transferIds:origin.chain,version:version(dest),mirrorVersion:version(dm),ancestryVersions:origin.versions});
+     const lotIssues=lotIssueCodes(v,dm.data(),'exhibition',today);
+     const independentOpeningEvidence=origin.kind==='independent-lot'?await independentOpeningLotEvidence(db,tx,dest,dm,master.get('channelIsolation.openingStockId'),b!.unitCost,s!.createdAt,s!.saleDate):null;
+     targets.push({lotIssues,independentOpeningEvidence,mfgDate:v.mfgDate,expiryDate:v.expiryDate,receivedDate:v.receivedDate,batchId:dest.id,batchNo:v.batchNo,before:available===null?null:available/1e8,after:hasBalance?(available!-q!)/1e8:null,unitCost:validCost(v.unitCost)?v.unitCost:null,costDifference:validCost(v.unitCost)?(v.unitCost-b!.unitCost)*q!/1e8:null,mirrorMatches:ready,hasBalance,eligibleTransfer:ready&&hasBalance&&origin.kind==='linked-source-transfer',origin:origin.kind,originReason:origin.reason,transferIds:origin.chain,version:version(dest),mirrorVersion:version(dm),ancestryVersions:origin.versions});
     }
     const eligible=targets.filter(t=>t.eligibleTransfer);if(eligible.length===1)destDemand.set(eligible[0].batchId,(destDemand.get(eligible[0].batchId)??0)+q!);
-    rows.push({saleId:sale.id,invoiceNo:s!.invoiceNo,saleDate:s!.saleDate,total:s!.total,paidAmount:s!.paidAmount,paymentMode:s!.paymentMode,invoiceVersion:version(sale),movementId:m.id,movementVersion:version(m),productId:a.productId,productName:a.productName,batchNo:b!.batchNo,expiryDate:b!.expiryDate,quantity:q!/1e8,source:{batchId:source.id,lastMovementId:b!.lastMovementId,quantityReceived:b!.quantityReceived,before:b!.remainingQty,after:(before+q!)/1e8,unitCost:b!.unitCost,version:version(source),mirrorVersion:version(mirror)},targets});
+    rows.push({saleId:sale.id,invoiceNo:s!.invoiceNo,saleDate:s!.saleDate,total:s!.total,paidAmount:s!.paidAmount,paymentMode:s!.paymentMode,invoiceVersion:version(sale),movementId:m.id,movementVersion:version(m),productId:a.productId,productName:a.productName,batchNo:b!.batchNo,expiryDate:b!.expiryDate,quantity:q!/1e8,source:{mfgDate:b!.mfgDate,expiryDate:b!.expiryDate,receivedDate:b!.receivedDate,batchId:source.id,lastMovementId:b!.lastMovementId,quantityReceived:b!.quantityReceived,before:b!.remainingQty,after:(before+q!)/1e8,unitCost:b!.unitCost,version:version(source),mirrorVersion:version(mirror)},targets});
    }
    if(expected.size!==actual.size||[...expected].some(([k,q])=>actual.get(k)!==q))fail(label+'Stock movement quantities do not match the invoice.');
   }
@@ -145,5 +158,12 @@ export const reviewExhibitionStockCorrection=onCall({cors:callableCors,region:'a
   const allRowsHaveUniqueTransferredCandidate=normalized.every(r=>r.targets.filter(t=>t.eligibleTransfer&&t.combinedAvailable).length===1);
   const numbering={series:series,sequenceId,sequenceVersion:version(sequence),settingsVersion:version(settings),currentNumber:counter!.lastNumber,nextCandidate:candidate,numberReserved:false};
   return {event:{id:event.id,name:e!.eventName,version:version(event)},warehouseVersion:version(master),numbering,periodOpen,invoiceReviews,rows:normalized,requiresPhysicalBatchConfirmation:true,readOnly:true,allRowsHaveUniqueTransferredCandidate,allRecordsReadyForSeparateApproval:periodOpen&&allRowsHaveUniqueTransferredCandidate&&invoiceReviews.every(i=>i.blockers.length===0),reviewDigest:hash([uid,version(event),version(master),numbering,version(period),invoiceReviews,normalized])};
- },{readOnly:true});
+}
+export const reviewExhibitionStockCorrection=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async req=>{
+ const uid=req.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
+ const db=getFirestore(),actor=db.doc('users/'+uid),d=req.data;
+ if(!allowed((await actor.get()).data()))throw new HttpsError('permission-denied','Active management role required.');
+ if(!exact(d,'eventId,invoices')||!key(d.eventId)||!Array.isArray(d.invoices)||d.invoices.length<1||d.invoices.length>10||new Set(d.invoices.map((x:any)=>x?.saleId)).size!==d.invoices.length||new Set(d.invoices.map((x:any)=>x?.invoiceNo)).size!==d.invoices.length||d.invoices.some((x:any)=>!exact(x,'invoiceNo,saleId')||!key(x.saleId)||typeof x.invoiceNo!=='string'||!x.invoiceNo.trim()||x.invoiceNo.length>120))throw new HttpsError('invalid-argument','Choose one to ten original invoices and an exhibition.');
+ return db.runTransaction(tx=>buildExhibitionStockCorrectionReview(db,tx,uid,d),{readOnly:true});
 });
+

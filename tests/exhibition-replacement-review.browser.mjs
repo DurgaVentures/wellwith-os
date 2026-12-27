@@ -31,6 +31,7 @@ try{
  const sale={...base,invoiceNo:reviewInvoice,invoiceSequenceId:'store_'+fy.replace('-','_'),invoiceSequenceNumber:526,transactionChannel:'store',saleDate:w.today,invoiceIssueDate:w.today,createdAt:issued,invoiceIssuedAt:issued,total:900,subtotal:900,paidAmount:900,paymentMode:'UPI',customerStateCode:'29',items:[{productId:'review-caps',productName:'Synthetic replacement caps',quantity:1,stockQuantity:1,lineTotal:900}],gstSnapshot:{version:1,calculation:'inclusive',sellerStateCode:'29',placeOfSupplyStateCode:'29',grossValue:900,taxableValue:857.14,totalTax:42.86,cgst:21.43,sgst:21.43,igst:0}};
  const source={productId:'review-caps',productName:'Synthetic replacement caps',batchNo:'MFG1',mfgDate:w.today,expiryDate:expiry,receivedDate:w.today,quantityReceived:10,remainingQty:5,unitCost:722.86,status:'active',warehouseId:'store',warehouseType:'store',lastMovementId:'review-original',exhibitionId:''};
  const destination={...source,warehouseId:'exhibition',warehouseType:'exhibition',quantityReceived:2,remainingQty:2,sourceBatchId:'review-source',sourceTransferId:'review-transfer',lastMovementId:'review-in'};
+ const {lastMovementId:unusedLast,...untouchedTarget}={...destination,initialMovementId:'review-in'};
  const movement={productId:source.productId,productName:source.productName,batchNo:source.batchNo,quantity:1,createdAt:issued,movementDate:w.today};
  const transferMovement={...movement,sourceType:'warehouse_transfer',sourceId:'review-transfer',quantity:2,createdAt:earlier};
  const fixture={
@@ -44,6 +45,7 @@ try{
   ['invoiceCorrectionPeriodHistory/'+reviewAudit]:{actor:'owner',after:gate},
   'inventoryBatches/review-source':source,'posStockBatches/review-source':source,
   'inventoryBatches/review-target':destination,'posStockBatches/review-target':destination,
+  'inventoryBatches/untouched-target':untouchedTarget,'posStockBatches/untouched-target':destination,
   'inventoryBatches/independent-target':{...destination,sourceBatchId:'',sourceTransferId:'',quantityReceived:3,remainingQty:3,lastMovementId:'opening'},
   'posStockBatches/independent-target':{...destination,sourceBatchId:'',sourceTransferId:'',quantityReceived:3,remainingQty:3,lastMovementId:'opening'},
   'inventoryMovements/review-original':{...movement,type:'sales_out',sourceType:'pos_sale',sourceId:'review-replacement',channel:'store',referenceNo:reviewInvoice,batchId:'review-source'},
@@ -74,7 +76,7 @@ try{
    await modal.getByText('Synthetic Exhibition',{exact:true}).waitFor();
    assert.match(await modal.innerText(),new RegExp(reviewInvoice.replace('/','\/')));
    assert.match(await modal.innerText(),/5 → 6/);assert.match(await modal.innerText(),/2 → 1/);assert.match(await modal.innerText(),/Verified prior transfer/);
-   assert.match(await modal.innerText(),/Independent opening lot · not eligible/);assert.match(await modal.innerText(),/3 available/);assert.match(await modal.innerText(),/Not reserved/);assert.match(await modal.innerText(),/No changes are made/);assert.match(await modal.innerText(),/Confirm separately/);
+   assert.match(await modal.innerText(),/Independent opening lot · not eligible/);assert.match(await modal.innerText(),/Independent opening receipt not verified/);assert.match(await modal.innerText(),/Inventory has only its initial movement; POS references that same movement/);assert.match(await modal.innerText(),/No recorded transfer ancestry for this lot/);assert.match(await modal.innerText(),/3 available/);assert.match(await modal.innerText(),/Not reserved/);assert.match(await modal.innerText(),/No changes are made/);assert.match(await modal.innerText(),/Confirm separately/);
    assert.equal(await modal.getByRole('button',{name:/confirm|post|save|cancel invoice/i}).count(),0);
    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'replacement preview overflow '+width);
    await modal.getByRole('button',{name:'Close review'}).click();
