@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -19,6 +20,7 @@ const batchId = `batch-${suffix}`;
 const transferId = `transfer-${suffix}`;
 const docs = [];
 const users = [];
+const bulkMaster=db.doc('businessSettings/warehouseLocations');let previousBulkMaster=null;
 
 async function tokenFor(id) {
   const token = await auth.createCustomToken(id);
@@ -115,8 +117,25 @@ try {
   await db.collection('users').doc(ownerUid).update({status:'active'});
 
   await rejected(await call(ownerToken, { ...payload, transferId: `${transferId}-bad`, sourceBatchId: 'missing-batch' }), 'missing source');
+
+  // Native HTTP registration of the new typed bulk actions, with authenticated role separation.
+  const secondId=batchId+'-bulk',sourceSeed=(await db.doc('inventoryBatches/'+batchId).get()).data();
+  await db.doc('inventoryBatches/'+secondId).set({...sourceSeed,batchNo:'B-002',remainingQty:5,quantityReceived:5});
+  await db.doc('posStockBatches/'+secondId).set({...sourceSeed,batchNo:'B-002',remainingQty:5,quantityReceived:5});
+  docs.push(['inventoryBatches',secondId],['posStockBatches',secondId]);
+  previousBulkMaster=await bulkMaster.get();await bulkMaster.set({channelIsolation:{version:1,status:'active'},locations:{store:{id:'store',type:'store',status:'active'},online:{id:'online',type:'online',status:'active'},exhibition:{id:'exhibition',type:'exhibition',status:'active'}}});
+  const group={action:'warehouse_bulk_transfer_preview',source:'store',destination:'online',movementDate:new Date(Date.now()+19800000).toISOString().slice(0,10),note:'Synthetic bulk transfer',lines:[{sourceBatchId:batchId,quantity:2},{sourceBatchId:secondId,quantity:3}]};
+  await rejected(await call(cashierToken,group),'cashier bulk preview');
+  const review=await call(ownerToken,group),reviewBody=await review.json();assert.equal(review.ok,true,JSON.stringify(reviewBody));assert.equal(reviewBody.result.quantity,5);
+  const bulk={...group,action:'warehouse_bulk_transfer',requestId:randomUUID(),reviewDigest:reviewBody.result.reviewDigest};
+  const committed=await call(ownerToken,bulk),committedBody=await committed.json();assert.equal(committed.ok,true,JSON.stringify(committedBody));assert.equal(committedBody.result.results.length,2);
+  const repeat=await call(ownerToken,bulk),repeatBody=await repeat.json();assert.equal(repeat.ok,true);assert.equal(repeatBody.result.replayed,true);assert.deepEqual(repeatBody.result.results,committedBody.result.results);
+  for(const row of committedBody.result.results){docs.push(['warehouseTransfers',row.transferId],['inventoryBatches',row.destinationBatchId],['posStockBatches',row.destinationBatchId]);const out=await db.collection('inventoryMovements').where('sourceId','==',row.transferId).get();assert.equal(out.size,2);for(const mv of out.docs)docs.push(['inventoryMovements',mv.id]);}
+  const requests=await db.collection('warehouseBulkTransferRequests').where('requestId','==',bulk.requestId).get();assert.equal(requests.size,1);for(const request of requests.docs)docs.push(['warehouseBulkTransferRequests',request.id]);
+  assert.equal((await db.doc('inventoryBatches/'+batchId).get()).get('remainingQty'),4);assert.equal((await db.doc('inventoryBatches/'+secondId).get()).get('remainingQty'),2);
   console.log('PASS: inventory callable auth, role/status, payload validation, warehouse constraints, atomic ledger/projection writes, and idempotent retry.');
 } finally {
+  if(previousBulkMaster){if(previousBulkMaster.exists)await bulkMaster.set(previousBulkMaster.data());else await bulkMaster.delete();}
   for (const [collection, id] of docs.reverse()) await db.collection(collection).doc(id).delete().catch(() => undefined);
   for (const id of users) await auth.deleteUser(id).catch(() => undefined);
   await app.delete();
