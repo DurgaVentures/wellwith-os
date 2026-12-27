@@ -40,4 +40,14 @@ describe('Retire direct expense creation and sequence allocation; preserve legac
   await assertSucceeds(batch.commit());await assertSucceeds(getDoc(doc(db,'expenseReviewHistory','history')));
   await assertSucceeds(deleteDoc(doc(db,'expenses','delete')));
  });
+ it('preserves linked physical counter payouts and limits direct request access',async()=>{
+  await env.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore();await setDoc(doc(db,'expenses','counter-paid'),{...oldExpense,recordedFrom:'cashier_shift',cashierShiftId:'shift',paymentMode:'Cash',supplierInvoiceNo:'PROOF'});await setDoc(doc(db,'expenses','legacy-counter'),{...oldExpense,recordedFrom:'cashier_shift'});await setDoc(doc(db,'staffCounterExpenseRequests','request'),{requesterUid:'cashier',status:'pending'});});
+  const db=env.authenticatedContext('accounts').firestore();
+  for(const id of ['counter-paid','legacy-counter']){
+   await assertFails(deleteDoc(doc(db,'expenses',id)));
+   await assertFails(updateDoc(doc(db,'expenses',id),{totalAmount:101,paidAmount:101,updatedAt:serverTimestamp(),updatedBy:'accounts'}));
+  }
+  await assertSucceeds(updateDoc(doc(db,'expenses','counter-paid'),{reviewStatus:'approved',reviewNote:'',reviewedAt:serverTimestamp(),reviewedBy:'accounts',updatedAt:serverTimestamp(),updatedBy:'accounts'}));
+  for(const role of ['cashier','telecaller','accounts']){const user=env.authenticatedContext(role).firestore();await assertFails(getDoc(doc(user,'staffCounterExpenseRequests','request')));await assertFails(setDoc(doc(user,'staffCounterExpenseRequests','new'),{status:'paid'}));}
+ });
 });
