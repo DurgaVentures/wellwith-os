@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'src/modules/whatsapp/WhatsAppInbox.svelte'
+      - 'src/modules/whatsapp/WhatsAppCrmContext.svelte'
+      - 'src/modules/whatsapp/crmLeadLink.ts'
+      - 'src/modules/crm/CrmLeads.svelte'
+      - 'tests/whatsapp-crm-context.browser.mjs'
       - 'src/modules/whatsapp/WhatsAppInboundAttachment.svelte'
       - 'tests/whatsapp-chat.browser.mjs'
       - '.github/workflows/whatsapp-chat-validation.yml'
@@ -28,3 +32,4 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node tests/whatsapp-chat.browser.mjs
+          node tests/whatsapp-crm-context.browser.mjs

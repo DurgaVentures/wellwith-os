@@ -5,6 +5,9 @@ import {createWhatsAppCrmLead} from './crmLeadWorkflow.js';
 
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const actorRoles=new Set(['owner','super_admin','manager','telecaller']);
+// Read-only intersection of isWhatsAppStaff() and canReadLead() || isCashier().
+// Never use this role list for Sales Desk profiles, quotations or writes.
+const leadContextReadRoles=new Set(['owner','super_admin','manager','marketing','cashier','telecaller']);
 const docId=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 const digest=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const uuid=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(s);
@@ -42,18 +45,18 @@ async function lookup(db:Firestore,tx:Transaction,n:string) {
  results.forEach((result,i)=>result.docs.forEach(d=>(queries[i].collection==='leads'?leadMatches:customerMatches).set(d.id,d)));
  return {leads:leadMatches,customers:customerMatches};
 }
-async function readConversation(db:Firestore,tx:Transaction,uid:string,conversationId:string){
+async function readConversation(db:Firestore,tx:Transaction,uid:string,conversationId:string,readContext=false){
  if(!docId(uid)||!digest(conversationId))fail('Invalid Sales Desk request.');
  const [p,c]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.doc('whatsappConversations/'+conversationId))]);
  const profile=p.data(),conv=c.data();
- if(profile?.status!=='active'||!actorRoles.has(profile.role))fail('Sales Desk access denied.');
+ if(profile?.status!=='active'||!(readContext?leadContextReadRoles:actorRoles).has(profile.role))fail('Sales Desk access denied.');
  if(!conv||typeof conv.waId!=='string'||typeof conv.phoneNumberId!=='string'||hash(conv.phoneNumberId+':'+conv.waId)!==conversationId)fail('Conversation unavailable.');
  const number=mobile(conv.waId);
  if(!number||!(conv.waId===number||conv.waId==='91'+number))fail('Verify WhatsApp identity.');
  return {number,profile,conv};
 }
-export async function resolveSalesDeskIdentity(db:Firestore,tx:Transaction,uid:string,conversationId:string){
- const {number,profile}=await readConversation(db,tx,uid,conversationId);
+async function resolveIdentity(db:Firestore,tx:Transaction,uid:string,conversationId:string,readContext=false){
+ const {number,profile,conv}=await readConversation(db,tx,uid,conversationId,readContext);
  const matches=await lookup(db,tx,number);
  if(matches.customers.size>1)fail('Multiple customer records match this WhatsApp number. Review CRM before continuing.');
  if(matches.leads.size>1)fail('Multiple CRM leads match this WhatsApp number. Review CRM before continuing.');
@@ -69,7 +72,33 @@ export async function resolveSalesDeskIdentity(db:Firestore,tx:Transaction,uid:s
   if(byCustomer.docs.some(d=>d.id!==lead.id))fail('Customer lead link needs review.');}
  const workflowLink=await tx.get(db.doc('whatsappWorkflowLeadLinks/'+hash(number)));
  if(workflowLink.exists&&workflowLink.data()?.leadId!==lead.id)fail('WhatsApp lead link needs review.');
- return {lead,customer,number,role:profile.role};
+ return {lead,customer,number,role:profile.role,conv,workflowLink};
+}
+export async function resolveSalesDeskIdentity(db:Firestore,tx:Transaction,uid:string,conversationId:string){
+ const {lead,customer,number,role}=await resolveIdentity(db,tx,uid,conversationId);
+ return {lead,customer,number,role};
+}
+
+const contextStages=new Set(['new','contacted','follow_up','converted','lost']);
+const contextOutcomes=new Set(['answered','no_answer','busy','switched_off','interested','not_interested','callback']);
+/** Review-only, not registered with any callable. The caller must authenticate uid and supply the configured phone ID from server configuration, never request data.
+ * No writes or expanded Sales Desk permissions. Do not disclose identity or denial reasons to the inbox. */
+export async function readWhatsAppCrmLeadContext(db:Firestore,uid:string,conversationId:string,expectedPhoneId:string){
+ if(!expectedPhoneId||typeof expectedPhoneId!=='string'||!digest(conversationId)||!docId(uid))return null;
+ return db.runTransaction(async tx=>{
+  try{
+   const c=await resolveIdentity(db,tx,uid,conversationId,true);
+   if(c.conv.phoneNumberId!==expectedPhoneId)return null;
+   const l=c.lead.data()!;
+   // Primary mobile + unique customer/lead identity alone is insufficient for a chat link.
+   if(l.whatsappConversationId&&l.whatsappConversationId!==conversationId)return null;
+   if(l.mobileNormalized!==undefined&&l.mobileNormalized!==''&&l.mobileNormalized!==c.number)return null;
+   if(l.whatsappConversationId!==conversationId&&!c.workflowLink.exists)return null;
+   const conversationLinks=await tx.get(db.collection('leads').where('whatsappConversationId','==',conversationId).limit(2));
+   if(conversationLinks.docs.some(d=>d.id!==c.lead.id)||!docId(c.lead.id)||!contextStages.has(l.stage))return null;
+   return {leadId:c.lead.id,stage:l.stage as string,lastCallOutcome:contextOutcomes.has(l.lastCallOutcome)?l.lastCallOutcome as string:null};
+  }catch{ return null; }
+ });
 }
 
 // A missing lead is a separate, actionable state, not an identity conflict.

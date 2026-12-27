@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {takeLinkedCrmLead} from '../whatsapp/crmLeadLink';
   import RecordPager from '../shared/RecordPager.svelte';
   import { onMount } from 'svelte';
   import { onAuthStateChanged } from 'firebase/auth';
@@ -950,10 +951,26 @@
     }
   }
 
+  // One-use chat handoff waits for normal CRM role/list loading and a new server-authorized read.
+  let linkedCrmMounted=false,linkedCrmGeneration=0;
+  async function openLinkedCrmLead(actorUid:string){
+    const generation=linkedCrmGeneration;
+    const target=takeLinkedCrmLead(actorUid);
+    if(!target||!linkedCrmMounted||!db||!authorized||uid!==actorUid||auth?.currentUser?.uid!==actorUid||selectedLead||!leads.some(l=>l.id===target.leadId))return;
+    try{
+      const snap=await getDocFromServer(doc(db,'leads',target.leadId));
+      if(!linkedCrmMounted||generation!==linkedCrmGeneration||!snap.exists()||snap.metadata?.fromCache||!authorized||uid!==actorUid||auth?.currentUser?.uid!==actorUid||Date.now()>target.expires||selectedLead)return;
+      const latest=mapLead(snap.id,snap.data());
+      if(userRole==='telecaller'&&latest.assignedToUid!==actorUid)return;
+      if(!leads.some(l=>l.id===latest.id))return;
+      openLeadDetail(latest);
+    }catch{if(linkedCrmMounted&&generation===linkedCrmGeneration&&uid===actorUid&&auth?.currentUser?.uid===actorUid)error='Linked CRM lead is no longer available.';}
+  }
   onMount(() => {
+    linkedCrmMounted=true;
     if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
-    const stop = onAuthStateChanged(auth, user => { if(formCorrectionReview){formCorrectionReview=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;correctionPlan=null;selectedLeadIds=[];}formReviewBaseline=null;metadataPending=null;legacyMetadataVersions.clear();editingLegacyMetadataVersion=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);}});} });
-    return stop;
+    const stop = onAuthStateChanged(auth, user => { linkedCrmGeneration++;selectedLead=null; if(formCorrectionReview){formCorrectionReview=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;correctionPlan=null;selectedLeadIds=[];}formReviewBaseline=null;metadataPending=null;legacyMetadataVersions.clear();editingLegacyMetadataVersion=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);void openLinkedCrmLead(user.uid);}});} });
+    return ()=>{linkedCrmMounted=false;linkedCrmGeneration++;stop();};
   });
 
   function readUtmParams() {
