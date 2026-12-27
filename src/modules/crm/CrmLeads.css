@@ -768,3 +768,109 @@
 @media(max-width:900px){.crm-leads-module .crm-queue-primary,.crm-leads-module .crm-queue-primary:has(> :last-child:nth-child(3)){grid-template-columns:repeat(2,minmax(0,1fr))}.crm-leads-module .crm-queue-primary input{grid-column:1/-1}.crm-leads-module .crm-queue-refresh{grid-column:1/-1;min-height:36px}}
 @media(max-width:650px){.crm-leads-module .crm-queue-controls{top:48px;padding:6px;gap:4px;margin:6px 0}.crm-leads-module .crm-queue-controls input,.crm-leads-module .crm-queue-controls select{min-height:40px;font-size:16px}.crm-leads-module .crm-queue-extra{grid-template-columns:repeat(2,minmax(0,1fr))}.crm-leads-module .crm-queue-primary:has(.crm-queue-refresh){grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}.crm-leads-module .crm-queue-primary:has(.crm-queue-refresh) input{grid-column:1/-1}.crm-leads-module .crm-queue-refresh{grid-column:auto;min-height:40px;min-width:34px;padding:4px 7px}.crm-leads-module .crm-lead-filter-summary button{min-height:38px}}
 @media(max-height:600px){.crm-leads-module .crm-queue-controls{position:static}}
+
+/* Compact CRM heading. Grid is intentional: the shared mobile shell assigns
+   direct page-heading divs flex:1 1 180px; a column flex header turns this
+   into a 180px vertical blank area. Keep the correction local to CRM. */
+.crm-leads-module .crm-compact-heading{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
+  gap:10px;padding:12px 14px;margin:0 0 10px;border-radius:12px;
+  min-height:0;position:relative;overflow:visible;
+}
+.crm-leads-module .crm-compact-heading:has(.crm-heading-tools[open]){z-index:4}
+.crm-leads-module .crm-compact-heading > .crm-heading-content,
+.crm-leads-module .crm-compact-heading > .crm-heading-controls{flex:none;min-height:0;min-width:0}
+.crm-leads-module .crm-compact-heading > .crm-heading-content:only-child{grid-column:1/-1}
+.crm-leads-module .crm-heading-content h1{font-size:clamp(21px,2.1vw,27px);line-height:1.13;overflow-wrap:anywhere}
+.crm-leads-module .crm-heading-content .eyebrow{margin:0 0 4px}
+.crm-leads-module .crm-heading-content p.muted{margin-top:4px;font-size:11px;line-height:1.35}
+.crm-leads-module .crm-heading-controls{display:flex;align-items:center;justify-content:flex-end;gap:7px;white-space:nowrap}
+.crm-leads-module .crm-heading-controls .crm-add-lead,
+.crm-leads-module .crm-heading-tools > summary{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:44px;padding:8px 12px;
+  font-size:12px;font-weight:750;line-height:1.25;box-sizing:border-box;border-radius:9px;
+}
+.crm-leads-module .crm-heading-tools{position:relative;min-width:0}
+.crm-leads-module .crm-heading-tools > summary{
+  cursor:pointer;list-style:none;border:1px solid #d7e4da;background:#fff;color:#315d45;
+}
+.crm-leads-module .crm-heading-tools > summary::-webkit-details-marker{display:none}
+.crm-leads-module .crm-heading-tools > summary span{font-size:14px;line-height:1}
+.crm-leads-module .crm-heading-tools[open] > summary{background:#e7f1e9;border-color:#aecbb7}
+.crm-leads-module .crm-heading-tools[open] > summary span{transform:rotate(180deg)}
+.crm-leads-module .crm-heading-tool-list{
+  position:absolute;top:calc(100% + 6px);right:0;z-index:4;width:min(255px,calc(100vw - 32px));
+  min-width:0;padding:6px;display:grid;gap:5px;border:1px solid #dce7df;border-radius:11px;
+  background:#fff;box-shadow:0 8px 24px rgba(27,55,37,.16);
+}
+.crm-leads-module .crm-heading-tools:not([open]) > .crm-heading-tool-list{display:none}
+.crm-leads-module .crm-heading-tool-list button{
+  width:100%;min-width:0;min-height:44px;text-align:left;white-space:normal;overflow-wrap:anywhere;
+  padding:9px 10px;font-size:12px;border-radius:7px;
+}
+.crm-leads-module .crm-heading-tools > summary:focus-visible,
+.crm-leads-module .crm-heading-tool-list button:focus-visible,
+.crm-leads-module .crm-add-lead:focus-visible{outline:2px solid #397b55;outline-offset:2px}
+.crm-leads-module .crm-leads-overview{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 9px}
+.crm-leads-module .crm-lead-metric{
+  grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 7px;
+  min-width:0;min-height:52px;padding:10px 12px;border-radius:10px;
+}
+.crm-leads-module .crm-lead-metric > span{font-size:11px;line-height:1.25;overflow-wrap:anywhere}
+.crm-leads-module .crm-lead-metric > strong{font-size:23px;line-height:1.05;margin:0}
+.crm-leads-module .crm-lead-metric > small{grid-column:1/-1;margin:0;line-height:1.2}
+.crm-leads-module .telecaller-home{gap:8px;margin:7px 0 15px}
+.crm-leads-module .telecaller-welcome{align-items:center;gap:6px;padding:0 2px}
+.crm-leads-module .telecaller-welcome h2{font-size:18px;margin:0;line-height:1.2}
+.crm-leads-module .telecaller-kpis{gap:7px}
+.crm-leads-module .telecaller-kpis > button,.crm-leads-module .telecaller-kpis > div{
+  display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:6px;
+  min-height:52px;min-width:0;padding:10px 12px;border-radius:10px;
+}
+.crm-leads-module .telecaller-kpis span{font-size:11px;line-height:1.3;text-align:left;overflow-wrap:anywhere}
+.crm-leads-module .telecaller-kpis strong{font-size:23px;line-height:1.05;font-variant-numeric:tabular-nums;flex:none}
+.crm-leads-module .telecaller-queue-head{align-items:center;gap:5px}
+.crm-leads-module .telecaller-queue-head h3{font-size:14px;margin:0;line-height:1.3}
+@media(max-width:900px){
+  .crm-leads-module .crm-lead-metric > small{display:none}
+}
+@media(max-width:650px){
+  .crm-leads-module .crm-compact-heading{gap:6px;padding:7px 9px;margin-bottom:7px}
+  .crm-leads-module .crm-heading-content h1{font-size:21px;line-height:1.13}
+  .crm-leads-module .crm-heading-content .eyebrow,.crm-leads-module .crm-compact-heading:has(.crm-heading-controls) .crm-heading-content p.muted{display:none}
+  .crm-leads-module .crm-heading-controls{gap:5px}
+  .crm-leads-module .crm-heading-controls .crm-add-lead,
+  .crm-leads-module .crm-heading-tools > summary{min-height:44px;padding:7px 9px;font-size:11px}
+  .crm-leads-module .crm-leads-overview,.crm-leads-module .telecaller-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .crm-leads-module .crm-lead-metric,
+  .crm-leads-module .telecaller-kpis > button,.crm-leads-module .telecaller-kpis > div{min-height:47px;padding:8px 10px}
+  .crm-leads-module .crm-lead-metric > strong,.crm-leads-module .telecaller-kpis strong{font-size:21px}
+  .crm-leads-module .telecaller-welcome,.crm-leads-module .telecaller-queue-head{flex-direction:row;align-items:center}
+  .crm-leads-module .telecaller-welcome .eyebrow,.crm-leads-module .telecaller-welcome .muted,.crm-leads-module .telecaller-queue-head p{display:none}
+  .crm-leads-module .telecaller-welcome h2{font-size:15px}
+  .crm-leads-module .telecaller-welcome .workbench-date{font-size:10px;white-space:nowrap}
+}
+/* Keep the existing urgency filters readable at narrow widths; don't shrink
+   labels/counts into single letters. All choices remain in the same rail. */
+@media(max-width:900px){
+  .crm-leads-module .crm-lead-filter-summary > div{
+    display:flex;flex-wrap:nowrap;gap:5px;overflow-x:auto;overflow-y:hidden;
+    scrollbar-width:thin;min-width:0;padding-bottom:2px;
+  }
+  .crm-leads-module .crm-lead-filter-summary > div > button{
+    flex:0 0 auto;min-width:max-content;min-height:38px;white-space:nowrap;
+    overflow-wrap:normal;gap:4px;padding:5px 8px;font-size:10px;
+  }
+  .crm-leads-module .crm-lead-filter-summary > div > button b{white-space:nowrap;overflow-wrap:normal;flex:none}
+}
+
+/* At tablet widths the persistent sidebar still leaves a narrow work area.
+   Keep the existing refresh control beside the two selects, not on its own row. */
+@media(min-width:651px) and (max-width:900px){
+  .crm-leads-module .crm-compact-heading:has(.crm-heading-controls) .crm-heading-content p.muted{display:none}
+  .crm-leads-module .crm-queue-primary:has(.crm-queue-refresh){grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+  .crm-leads-module .crm-queue-primary:has(.crm-queue-refresh) input{grid-column:1/-1}
+  .crm-leads-module .crm-queue-refresh{grid-column:auto;min-width:36px;min-height:40px;padding:4px 7px}
+  .crm-leads-module .telecaller-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .crm-leads-module .telecaller-kpis > button,.crm-leads-module .telecaller-kpis > div{padding:8px;gap:4px}
+}

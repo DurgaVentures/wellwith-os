@@ -2032,8 +2032,8 @@
 <svelte:head><title>{selectedLead ? `${selectedLead.name} · CRM` : 'CRM & Leads · WELLWITH OS'}</title></svelte:head>
 <div class="crm-leads-module">
 {#if !selectedLead}
-  <div class="page-heading crm-page-heading">
-    <div>
+  <div class="page-heading crm-page-heading crm-compact-heading">
+    <div class="crm-heading-content">
       <p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p>
       {#if crmWorkspaceTab === 'leads'}
         <h1>Leads</h1><p class="muted">Capture enquiries, manage your pipeline and convert prospects.</p>
@@ -2052,7 +2052,19 @@
       {/if}
     </div>
     {#if crmWorkspaceTab === 'leads'}
-      <div class="actions">{#if isManagerView}<button class="secondary" onclick={syncHistoricalPosSalesToLeads} disabled={posSalesSyncBusy || loading}>{posSalesSyncBusy ? 'Syncing POS customers…' : 'Sync past POS customers'}</button>{/if}{#if userRole === 'super_admin'}<button class="secondary" onclick={syncExhibitionConversions} disabled={exhibitionSyncBusy}>{exhibitionSyncBusy ? 'Syncing exhibition sales…' : 'Sync exhibition conversions'}</button>{/if}{#if userRole!=='cashier'}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button>{/if}<button class="primary" onclick={openNew} disabled={!authorized}>＋ Add lead</button></div>
+      <div class="crm-heading-controls">
+        <button type="button" class="primary crm-add-lead" onclick={openNew} disabled={!authorized}>＋ Add lead</button>
+        {#if userRole!=='cashier'}
+          <details class="crm-heading-tools">
+            <summary>Tools <span aria-hidden="true">⌄</span></summary>
+            <div class="crm-heading-tool-list">
+              {#if isManagerView}<button type="button" class="secondary" onclick={syncHistoricalPosSalesToLeads} disabled={posSalesSyncBusy || loading}>{posSalesSyncBusy ? 'Syncing POS customers…' : 'Sync past POS customers'}</button>{/if}
+              {#if userRole === 'super_admin'}<button type="button" class="secondary" onclick={syncExhibitionConversions} disabled={exhibitionSyncBusy}>{exhibitionSyncBusy ? 'Syncing exhibition sales…' : 'Sync exhibition conversions'}</button>{/if}
+              <button type="button" class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button>
+            </div>
+          </details>
+        {/if}
+      </div>
     {/if}
   </div>
   {#if exhibitionSyncError}<div class="message error">{exhibitionSyncError}</div>{/if}
@@ -2134,7 +2146,6 @@
       <label class="bulk-select-label"><input type="checkbox" checked={allVisibleSelected} onchange={(e)=>toggleVisibleLeadSelection((e.currentTarget as HTMLInputElement).checked)} /> Select all filtered leads (all pages)</label>
       <button class="secondary" onclick={openBulkAssignment} disabled={!selectedLeadIds.length || loadingAssignableStaff}>Assign selected</button>
       {#if isCorrectionManager}<button class="secondary" onclick={openBulkCorrection} disabled={!selectedLeadIds.length}>Correct selected data</button>{/if}
-      {#if userRole!=='cashier'}<button class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button>{/if}
       <button class="text-button" onclick={()=>selectedLeadIds=[]} disabled={!selectedLeadIds.length}>Clear selection</button>
     </div>
   </details>
