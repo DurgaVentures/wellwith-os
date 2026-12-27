@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { exhibitionEnableVersion } from './exhibitionEnableVersion';
+  import { currentExhibitionActivationEligible, exhibitionEnableVersion, indiaExhibitionDateKey } from './exhibitionEnableVersion';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, query, where, setDoc, addDoc, updateDoc, serverTimestamp, orderBy, limit } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
@@ -32,7 +32,7 @@
   type EventRequest={action:'create'|'import';event:EventDetails;requestId:string};
   let pendingEvent=$state<{uid:string;request:EventRequest}|null>(null);
   type EnableRequest={eventId:string;expectedStatus:string;expectedVersion:string;requestId:string};
-  let pendingEnable=$state<{uid:string;request:EnableRequest}|null>(null);
+  let pendingEnable=$state<{uid:string;operation:'enableUpcomingExhibition'|'activateCurrentExhibition';request:EnableRequest}|null>(null);
   let eventLocked=$derived(Boolean(pendingEvent||pendingEnable));
   function upcomingEnableEligible(event:ExhibitionEvent){
     return eventDisplayStatus(event)==='Upcoming'&&['closed','draft','planned','upcoming'].includes(event.status)&&!!exhibitionEnableVersion(event)&&event.stockReconciliation===undefined&&event.closedAt===undefined&&event.closedBy===undefined;
@@ -42,7 +42,7 @@
     if(!saved||saved.uid!==auth?.currentUser?.uid||!functions||!canManageExhibitions||eventSaving)return;
     eventSaving=true;error='';notice='';
     try{
-      const result=await httpsCallable<EnableRequest,{id:string;replayed:boolean}>(functions,'enableUpcomingExhibition')(saved.request);
+      const result=await httpsCallable<EnableRequest,{id:string;replayed:boolean}>(functions,saved.operation)(saved.request);
       if(result.data?.id!==saved.request.eventId)throw new Error('Exhibition activation not confirmed.');
       if(auth?.currentUser?.uid!==saved.uid||pendingEnable?.request.requestId!==saved.request.requestId)return;
       pendingEnable=null;await load();notice='Exhibition activated.';
@@ -271,9 +271,10 @@
   async function setExhibitionStatus(event: ExhibitionEvent, status: 'active' | 'closed') {
     if (!db || !auth?.currentUser || !canManageExhibitions || event.isPosConfig || eventSaving || eventLocked) return;
     if (status === 'closed') { openExhibitionClose(event); return; }
-    if(upcomingEnableEligible(event)){
+    const future=upcomingEnableEligible(event),current=currentExhibitionActivationEligible(event,indiaExhibitionDateKey());
+    if(future||current){
       if(!functions){error='Exhibition enable service unavailable. No change was saved.';return;}
-      pendingEnable={uid:auth.currentUser.uid,request:{eventId:event.id,expectedStatus:event.status,expectedVersion:exhibitionEnableVersion(event),requestId:crypto.randomUUID()}};
+      pendingEnable={uid:auth.currentUser.uid,operation:current?'activateCurrentExhibition':'enableUpcomingExhibition',request:{eventId:event.id,expectedStatus:event.status,expectedVersion:exhibitionEnableVersion(event),requestId:crypto.randomUUID()}};
       await retryEnable();return;
     }
     // Other event states and legacy unversioned records keep their current
