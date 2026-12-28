@@ -486,6 +486,7 @@
     </header>
 
     <section class="page-content">
+      <div id="staff-release-update-slot" class="staff-release-slot"></div>
       {#if sessionState === 'ready' && currentRole && canAccessModule(currentRole,'staffAttendance')}
         <StaffPunchReminder hidden={active==='staffAttendance'} onOpen={()=>selectModule('staffAttendance')}/>
       {/if}

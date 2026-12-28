@@ -1,0 +1,33 @@
+name: Staff release banner validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/app/appUpdate.ts'
+      - 'src/app/AppShell.svelte'
+      - 'src/main.ts'
+      - 'src/styles/global.css'
+      - 'src/styles/mobile-foundation.css'
+      - 'tests/staff-release-banner.browser.mjs'
+      - '.github/workflows/staff-release-banner-validation.yml'
+permissions:
+  contents: read
+jobs:
+  banner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify inline responsive release notice and explicit update actions
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/staff-release-banner.browser.mjs
