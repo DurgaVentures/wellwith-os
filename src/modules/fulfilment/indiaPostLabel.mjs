@@ -1,0 +1,109 @@
+// User-confirmed India Post billing customer identifier; not credentials.
+export const INDIA_POST_LABEL_CONFIG=Object.freeze({customerId:'1309075351',sender:'DURGA VENTURES',address:['Shop No. 6, Upper Ground Floor','Kadri Mallikatte Market Complex','Mangaluru, Karnataka - 575002'],mobile:'8618486377'});
+/** India Post UAT specifies a 13-character article identifier; inspect, do not guess, the physical sticker. */
+export function normalizeArticle(value){
+ const raw=String(value??'').trim().toUpperCase();
+ if(!/^[A-Z0-9]{13}$/.test(raw))return {value:'',error:'Enter the 13-character article number exactly as printed on the India Post sticker.',warning:''};
+ let warning='';
+ if(/^[A-Z]{2}\d{9}[A-Z]{2}$/.test(raw)){
+  const weights=[8,6,4,2,3,5,9,7];
+  const remainder=11-raw.slice(2,10).split('').reduce((sum,d,i)=>sum+Number(d)*weights[i],0)%11;
+  const check=remainder===10?0:remainder===11?5:remainder;
+  if(Number(raw[10])!==check)warning='This S10-shaped number has an unexpected check digit. Confirm it against the original sticker before saving.';
+ }
+ return {value:raw,error:'',warning};
+}
+export function isIndiaPostCourier(value){return /\b(?:india\s+post|speed\s+post)\b/i.test(String(value??''));}
+export function findDuplicateArticle(records,saleId,value){
+ const article=normalizeArticle(value).value;
+ return !!article&&Object.values(records).some(r=>r.saleId!==saleId&&r.id!==saleId&&normalizeArticle(r.trackingNumber).value===article);
+}
+const patterns=('212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 114131 311141 411131 211412 211214 211232 2331112').split(' ');
+/** Code128-B representation of the very same article number (not a new postal booking barcode). */
+export function code128Modules(value){
+ const validation=normalizeArticle(value);if(!validation.value)throw Error(validation.error);
+ const chars=Array.from(validation.value,c=>c.charCodeAt(0)-32);
+ const check=(104+chars.reduce((sum,n,i)=>sum+n*(i+1),0))%103;
+ const codes=[104,...chars,check,106];
+ const bits=Array(10).fill(false);
+ for(const c of codes){let bar=true;for(const width of patterns[c]){for(let i=0;i<Number(width);i++)bits.push(bar);bar=!bar;}}
+ return bits.concat(Array(10).fill(false));
+}
+export function labelReady(draft,saved,confirmed){
+ if(!draft||!saved||!confirmed||!isIndiaPostCourier(draft.courier)||!isIndiaPostCourier(saved.courier))return false;
+ if(!normalizeArticle(confirmed).value||normalizeArticle(draft.trackingNumber).value!==confirmed||normalizeArticle(saved.trackingNumber).value!==confirmed)return false;
+ if(['cancelled','returned'].includes(draft.status)||draft.status!==saved.status)return false;
+ return ['recipientName','recipientMobile','addressLine','city','state','pincode','postOffice','courier','codAmount'].every(k=>String(draft[k]??'').trim()===String(saved[k]??'').trim());
+}
+const clean=v=>String(v??'').normalize('NFC').replace(/[\r\n\t]+/g,' ').replace(/ +/g,' ').trim();
+const num=n=>Number(n.toFixed(3));
+const W=419.53,H=595.28;
+const text=(value,x,y,size,bold=false)=>({kind:'text',value:clean(value),x,y,size,bold});
+const box=(x,y,w,h,fill=false)=>({kind:'box',x,y,w,h,fill});
+function wrap(value,chars){
+ const input=clean(value);const result=[];let line='';
+ for(const word of input.split(' ')){
+  let remaining=Array.from(word);
+  while(remaining.length){
+   const capacity=chars-Array.from(line).length-(line?1:0);
+   if(capacity<1){result.push(line);line='';continue;}
+   if(remaining.length<=capacity){line+=(line?' ':'')+remaining.join('');remaining=[];}
+   else if(line){result.push(line);line='';}
+   else{result.push(remaining.splice(0,chars).join(''));}
+  }
+ }
+ if(line)result.push(line);return result;
+}
+function wrapFields(fields,size){const count=Math.floor(344/size);return fields.flatMap(v=>wrap(v,count));}
+export function createLabelModel(draft,sale,placement='a5'){
+ const article=normalizeArticle(draft.trackingNumber);if(!article.value)throw Error(article.error);
+ const name=clean(draft.recipientName),mobile=clean(draft.recipientMobile),address=clean(draft.addressLine),city=clean(draft.city),state=clean(draft.state),pin=clean(draft.pincode),locality=clean(draft.postOffice),invoice=clean(sale.invoiceNo);
+ if(!name||!mobile||!address||!city||!state||!invoice||!/^\d{6}$/.test(pin))throw Error('Complete the recipient and 6-digit PIN before generating the label.');
+ const mode=String(sale.paymentMode??'').toLowerCase();const isCod=mode.includes('cod')||mode.includes('cash on delivery');
+ const cod=Number(draft.codAmount||sale.total);if(isCod&&(!Number.isFinite(cod)||cod<=0))throw Error('Confirm COD amount before generating the label.');
+ const payment=isCod?'COD - Rs. '+cod.toFixed(2):'PREPAID';
+ if(!['a5','left','right'].includes(placement))throw Error('Choose A4 Left, A4 Right or A5.');
+ // Conservative 1em width wrapping; never truncate text. Shrink only as far as readable 9pt.
+ let font=12,lines=[];
+ for(;font>=9;font--){lines=wrapFields([name,'Mobile: '+mobile,address,[locality,city,state].filter(Boolean).join(', ')],font);if(lines.length*(font+3)<=194)break;}
+ if(font<9)throw Error('Recipient address is too long for one readable A5 label. Shorten repeated locality text without removing delivery details.');
+ const ops=[box(25,25,W-50,58),text('INDIA POST CUSTOMER ID',36,33,9,true),text(INDIA_POST_LABEL_CONFIG.customerId,36,48,18,true),text('ORDER PAYMENT',226,33,8,true),text(payment,226,45,isCod?12:21,true),text('INDIA POST - SPEED POST',34,93,15,true),text('TO / RECIPIENT',34,119,11,true)];
+ let y=139;for(let i=0;i<lines.length;i++){ops.push(text(lines[i],34,y,font,i===0));y+=font+3;}
+ ops.push(text('PIN: '+pin,34,y+5,22,true));y+=35;
+ // Sender is always beneath recipient. Reserve fixed bottom area for invoice and barcode.
+ if(y>366)throw Error('Recipient address exceeds the readable A5 area.');
+ const senderY=Math.max(350,y+5);
+ ops.push(box(25,senderY-4,W-50,88),text('FROM / SENDER',34,senderY+4,10,true),text(INDIA_POST_LABEL_CONFIG.sender,34,senderY+19,12,true));
+ INDIA_POST_LABEL_CONFIG.address.forEach((line,i)=>ops.push(text(line,34,senderY+35+i*11,9)));
+ ops.push(text('Mobile: '+INDIA_POST_LABEL_CONFIG.mobile,34,senderY+68,9));
+ const footerY=senderY+91;
+ ops.push(text('INVOICE: '+invoice,34,footerY,9,true),text('CONSIGNMENT: '+article.value,34,footerY+15,13,true));
+ const bits=code128Modules(article.value),unit=Math.min(1.65,344/bits.length),left=(W-bits.length*unit)/2,barHeight=Math.max(36,Math.ceil((bits.length-20)*unit*.15));
+ bits.forEach((bar,i)=>{if(bar)ops.push(box(left+i*unit,footerY+34,unit,barHeight,true));});
+ if(footerY+34+barHeight>H-24)throw Error('Address exceeds one A5 label.');
+ if(placement==='a5')return {width:W,height:H,article:article.value,ops,placement};
+ const pageWidth=841.89,half=pageWidth/2,offset=(placement==='right'?half:0)+(half-W)/2;
+ return {width:pageWidth,height:H,article:article.value,ops:ops.map(op=>({...op,x:op.x+offset})),placement};
+}
+
+export function combineA4Labels(left,right){
+ if(left?.placement!=='left'||right?.placement!=='right'||left.width!==right.width||left.height!==right.height||left.article===right.article)throw Error('Choose two distinct confirmed dispatch records.');
+ return {width:left.width,height:left.height,article:left.article+'-'+right.article,ops:[...left.ops,...right.ops],placement:'two'};
+}
+// WinAnsi encoding supports Latin-1 and common punctuation. Never silently discard unsupported characters.
+const winansi={'€':128,'‚':130,'ƒ':131,'„':132,'…':133,'†':134,'‡':135,'ˆ':136,'‰':137,'Š':138,'‹':139,'Œ':140,'Ž':142,'‘':145,'’':146,'“':147,'”':148,'•':149,'–':150,'—':151,'˜':152,'™':153,'š':154,'›':155,'œ':156,'ž':158,'Ÿ':159};
+function hexPdf(value){return Array.from(value,c=>{const n=c.charCodeAt(0);const cp=winansi[c]??(n>=32&&n<=126||n>=160&&n<=255?n:undefined);if(cp===undefined||c.length!==1)throw Error('Unicode print rendering required.');return cp.toString(16).padStart(2,'0');}).join('');}
+const enc=new TextEncoder();
+function assemblePdf(objects){let pdf='%PDF-1.4\n',offsets=[0];for(let i=0;i<objects.length;i++){offsets.push(enc.encode(pdf).length);pdf+=(i+1)+' 0 obj\n'+objects[i]+'\nendobj\n';}const xref=enc.encode(pdf).length;pdf+='xref\n0 '+offsets.length+'\n0000000000 65535 f \n'+offsets.slice(1).map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF';return enc.encode(pdf);}
+export function buildLabelPdf(model){
+ const stream=['0 g 0 G 0.7 w',...model.ops.map(op=>op.kind==='text'?'BT /'+(op.bold?'F2':'F1')+' '+op.size+' Tf 1 0 0 1 '+num(op.x)+' '+num(model.height-op.y-op.size)+' Tm <'+hexPdf(op.value)+'> Tj ET':[num(op.x),num(model.height-op.y-op.h),num(op.w),num(op.h),'re',op.fill?'f':'S'].join(' '))].join('\n');
+ return assemblePdf(['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+model.width+' '+model.height+'] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>','<< /Length '+enc.encode(stream).length+' >>\nstream\n'+stream+'\nendstream']);
+}
+const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export function labelSvg(model){
+ return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+model.width+' '+model.height+'" role="img" aria-label="India Post label"><rect width="'+model.width+'" height="'+model.height+'" fill="white"/>'+model.ops.map(op=>op.kind==='text'?'<text x="'+op.x+'" y="'+(op.y+op.size)+'" font-size="'+op.size+'" font-weight="'+(op.bold?'700':'400')+'" fill="#000">'+esc(op.value)+'</text>':'<rect x="'+op.x+'" y="'+op.y+'" width="'+op.w+'" height="'+op.h+'" fill="'+(op.fill?'black':'none')+'" stroke="'+(op.fill?'none':'black')+'" stroke-width=".7"/>').join('')+'</svg>';
+}
+export function labelPrintDocument(model){
+ const isA4=model.placement==='left'||model.placement==='right'||model.placement==='two';const paper=isA4?'A4':'A5',width=isA4?'297mm':'148mm',height='210mm',orientation=isA4?'landscape':'portrait';
+ return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>India Post '+paper+' label '+esc(model.article)+'</title><style>@page{size:'+paper+' '+orientation+';margin:0}html,body{margin:0;background:white;color:black;font-family:Arial,"Noto Sans Kannada",sans-serif}main{width:'+width+';height:'+height+';margin:0 auto}svg{width:100%;height:100%;display:block}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print / Save '+paper+' PDF</button><main>'+labelSvg(model)+'</main></body></html>';
+}

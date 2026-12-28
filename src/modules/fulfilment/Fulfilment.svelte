@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { tick, onDestroy } from 'svelte';
+  import { INDIA_POST_LABEL_CONFIG, normalizeArticle, isIndiaPostCourier, findDuplicateArticle, labelReady, createLabelModel, combineA4Labels, buildLabelPdf, labelPrintDocument } from './indiaPostLabel.mjs';
+  import { takeLabelTarget } from './dispatchLabelNavigation.mjs';
   import RecordPager from '../shared/RecordPager.svelte';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
@@ -36,7 +39,8 @@
   let page=$state(1);const pageSize=12;
   let error = $state(''); let notice = $state(''); let search = $state(''); let filter = $state('all');
   let selected = $state<Sale | null>(null); let draft = $state<DispatchRecord | null>(null);
-  let cameraOpen = $state(false); let cameraError = $state(''); let videoElement = $state<HTMLVideoElement>(); let cameraStream: MediaStream | null = null; let scanActive = false;
+  let cameraOpen = $state(false); let cameraError = $state(''); let videoElement = $state<HTMLVideoElement>(); let cameraStream: MediaStream | null = null; let scanEpoch=0; let scannerControls: {stop:()=>void}|null=null; let confirmedTracking=$state(''); let scanOpening=$state(false);
+  let labelPlacement=$state<'left'|'right'|'two'|'a5'>('left');let secondSaleId=$state('');let secondConfirmed=$state('');
   const pendingPreparations=new Map<string,{requestId:string;message:string;uid:string}>();
   const activePreparations=new Set<string>();
   let currentUid = ''; let currentRole = $state<AppRole | null>(null);
@@ -133,6 +137,7 @@
       const profile = await getDoc(doc(firestore, 'users', user.uid));
       if (!profile.exists() || profile.data().status !== 'active' || !canAccessModule(profile.data().role as AppRole, 'fulfilment')) throw new Error('Your role does not have access to Fulfilment & Dispatch.');
       authorized = true; currentUid = user.uid; currentRole = profile.data().role as AppRole;
+      const labelTarget=!isTelecaller?takeLabelTarget(user.uid):null;
       // Telecallers receive a narrowly scoped, read-only queue: only completed
       // online sales attributed to their Firebase UID. Managers/dispatch retain
       // the existing operational queue and editing workflow.
@@ -140,7 +145,9 @@
         ? query(collection(firestore, 'sales'), where('channel', '==', 'online'), where('status', '==', 'completed'), where('sourceLeadAssignedToUid', '==', user.uid), limit(500))
         : query(collection(firestore, 'sales'), limit(500));
       const salesSnap = await getDocs(salesQuery);
-      sales = salesSnap.docs.map(d => { const v=d.data(); return {
+      const targetSale=labelTarget&&!salesSnap.docs.some(d=>d.id===labelTarget)?await getDoc(doc(firestore,'sales',labelTarget)):null;
+      const salesDocs=[...salesSnap.docs,...(targetSale?.exists()?[targetSale]:[])];
+      sales = salesDocs.map(d => { const v=d.data()!; return {
         id:d.id, invoiceNo:String(v.invoiceNo??d.id), channel:String(v.channel??'store'), status:String(v.status??''),
         paymentMode:String(v.paymentMode??''), customerName:String(v.customerName??''), customerMobile:String(v.customerMobile??''), customerAlternateMobile:String(v.customerAlternateMobile??''),
         customerAddress:String(v.customerAddress??''),
@@ -172,7 +179,9 @@
         }
       } else {
         const dispatchSnap = await getDocs(query(collection(firestore, 'dispatchOrders'), limit(500)));
-        for (const d of dispatchSnap.docs) { const v=d.data(); next[d.id] = {
+        const targetDispatch=labelTarget&&!dispatchSnap.docs.some(d=>d.id===labelTarget)?await getDoc(doc(firestore,'dispatchOrders',labelTarget)):null;
+        const dispatchDocs=[...dispatchSnap.docs,...(targetDispatch?.exists()?[targetDispatch]:[])];
+        for (const d of dispatchDocs) { const v=d.data()!; next[d.id] = {
           id:d.id, saleId:String(v.saleId??d.id), invoiceNo:String(v.invoiceNo??''), recipientName:String(v.recipientName??''),
           recipientMobile:String(v.recipientMobile??''), addressLine:String(v.addressLine??''), city:String(v.city??''),
           state:String(v.state??''), pincode:String(v.pincode??''), postOffice:String(v.postOffice??''),
@@ -200,11 +209,13 @@
         });
       }));
       eventHistory = histories;
+      if(labelTarget&&auth?.currentUser?.uid===user.uid&&!isTelecaller){const target=sales.find(row=>row.id===labelTarget);if(target){openOrder(target);notice='Scan or enter the physical India Post sticker before generating the label.';}else error='This online invoice is not available in the authorised dispatch queue.';}
     } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load dispatch orders.'; }
     finally { loading = false; }
   }
 
   function openOrder(sale: Sale) {
+    stopCameraScan(); confirmedTracking=''; secondSaleId='';secondConfirmed='';cameraError='';
     selected = sale;
     const existing = records[sale.id];
     draft = existing ? { ...existing } : {
@@ -231,89 +242,106 @@
   }
 
 
-  type BarcodeDetectorLike = { detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>> };
-  type BarcodeDetectorConstructor = new (options?: { formats?: string[] }) => BarcodeDetectorLike;
+  function acceptScannedArticle(raw: string, epoch: number) {
+    if(epoch!==scanEpoch||!draft||!selected||isTelecaller||auth?.currentUser?.uid!==currentUid)return;
+    const result=normalizeArticle(raw);
+    if(!result.value){cameraError=result.error;return;}
+    if(findDuplicateArticle(records,selected.id,result.value)){cameraError='This article number is already assigned to another dispatch order.';return;}
+    draft.trackingNumber=result.value;confirmedTracking='';
+    if(!draft.courier.trim())draft.courier='India Post';
+    stopCameraScan();cameraError=result.warning;notice='Article number scanned. Compare it with the sticker, then confirm and save dispatch details.';
+  }
   async function startCameraScan() {
-    cameraError = '';
-    const Detector = (window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }).BarcodeDetector;
-    if (!Detector) { cameraError = 'Camera barcode scanning is not supported by this browser. Use a USB/Bluetooth 2D scanner or enter the number manually.'; return; }
-    if (!navigator.mediaDevices?.getUserMedia) { cameraError = 'Camera access requires HTTPS or localhost and browser permission.'; return; }
-    try {
-      cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
-      cameraOpen = true;
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-      if (!videoElement) throw new Error('Camera preview could not be initialized.');
-      videoElement.srcObject = cameraStream;
-      await videoElement.play();
-      scanActive = true;
-      const detector = new Detector({ formats: ['qr_code','code_128','code_39','code_93','ean_13','ean_8','itf','data_matrix','pdf417','aztec','codabar','upc_a','upc_e'] });
-      const scan = async () => {
-        if (!scanActive || !videoElement) return;
-        try {
-          const hits = await detector.detect(videoElement);
-          const value = hits.find(hit => hit.rawValue?.trim())?.rawValue?.trim();
-          if (value && draft) { draft.trackingNumber = value; stopCameraScan(); notice = 'Consignment number scanned. Save dispatch details to keep it.'; return; }
-        } catch { /* Continue scanning while the camera adjusts. */ }
-        if (scanActive) window.setTimeout(() => { void scan(); }, 250);
-      };
-      void scan();
-    } catch (e) { stopCameraScan(); cameraError = e instanceof Error ? e.message : 'Unable to access the camera.'; }
+    if(scanOpening||cameraOpen||!draft||!selected||isTelecaller||saving)return;
+    cameraError='';confirmedTracking='';
+    if(!navigator.mediaDevices?.getUserMedia){cameraError='Camera requires HTTPS and permission. Enter the number manually if unavailable.';return;}
+    const epoch=++scanEpoch;scanOpening=true;cameraOpen=true;
+    try{
+      await tick();
+      if(epoch!==scanEpoch||!videoElement)return;
+      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+      if(epoch!==scanEpoch){stream.getTracks().forEach(track=>track.stop());return;}
+      cameraStream=stream;
+      const {BrowserMultiFormatReader}=await import('@zxing/browser');
+      const {BarcodeFormat,DecodeHintType}=await import('@zxing/library');
+      if(epoch!==scanEpoch||!videoElement){stream.getTracks().forEach(track=>track.stop());return;}
+      const hints=new Map();hints.set(DecodeHintType.POSSIBLE_FORMATS,[BarcodeFormat.CODE_128,BarcodeFormat.CODE_39,BarcodeFormat.CODE_93,BarcodeFormat.ITF,BarcodeFormat.QR_CODE,BarcodeFormat.DATA_MATRIX]);
+      const reader=new BrowserMultiFormatReader(hints);
+      const controls=await reader.decodeFromStream(stream,videoElement,(result)=>{
+        if(result)acceptScannedArticle(result.getText(),epoch);
+      });
+      if(epoch!==scanEpoch){controls.stop();stream.getTracks().forEach(track=>track.stop());return;}
+      scannerControls=controls;
+    }catch(e){
+      if(epoch===scanEpoch){stopCameraScan();cameraError=e instanceof Error?'Camera unavailable: '+e.message+'. Enter the article number manually.':'Camera unavailable; enter manually.';}
+    }finally{if(epoch===scanEpoch)scanOpening=false;}
   }
   function stopCameraScan() {
-    scanActive = false; cameraOpen = false;
-    cameraStream?.getTracks().forEach(track => track.stop()); cameraStream = null;
-    if (videoElement) videoElement.srcObject = null;
+    scanEpoch++;scanOpening=false;cameraOpen=false;
+    scannerControls?.stop();scannerControls=null;
+    cameraStream?.getTracks().forEach(track=>track.stop());cameraStream=null;
+    if(videoElement)videoElement.srcObject=null;
+  }
+  function confirmArticleNumber() {
+    if(!draft||!selected||isTelecaller||saving)return;
+    const result=normalizeArticle(draft.trackingNumber);confirmedTracking='';cameraError='';
+    if(!result.value){cameraError=result.error;return;}
+    if(draft.courier.trim()&&!isIndiaPostCourier(draft.courier)){cameraError='Choose India Post or Speed Post as the courier first.';return;}
+    if(findDuplicateArticle(records,selected.id,result.value)){cameraError='This article number is already assigned to another dispatch order.';return;}
+    if(result.warning&&!window.confirm(result.warning+' Is this exactly what is printed on the sticker?'))return;
+    draft.trackingNumber=result.value;if(!draft.courier.trim())draft.courier='India Post';
+    confirmedTracking=result.value;
+    notice='Article number confirmed. Save dispatch details before downloading or printing.';
+  }
+  function onTrackingInput(event:Event) {
+    if(!draft)return;draft.trackingNumber=(event.currentTarget as HTMLInputElement).value;confirmedTracking='';cameraError='';
+  }
+  const readyForLabel=$derived(!!selected&&labelReady(draft,records[selected.id],confirmedTracking));
+  const secondCandidates=$derived(sales.filter(s=>s.id!==selected?.id&&!!records[s.id]&&isIndiaPostCourier(records[s.id].courier)&&!!normalizeArticle(records[s.id].trackingNumber).value&&normalizeArticle(records[s.id].trackingNumber).value!==confirmedTracking&&!['returned','cancelled'].includes(records[s.id].status)));
+  const secondSale=$derived(secondCandidates.find(s=>s.id===secondSaleId));
+  const secondRecord=$derived(secondSale?records[secondSale.id]:null);
+  const readyForOutput=$derived(readyForLabel&&(labelPlacement!=='two'||!!secondRecord&&labelReady(secondRecord,secondRecord,secondConfirmed)));
+  function confirmSecondSticker(){
+    if(!secondRecord||saving||findDuplicateArticle(records,secondRecord.saleId,secondRecord.trackingNumber))return;
+    const value=normalizeArticle(secondRecord.trackingNumber).value;
+    if(!value)return;
+    if(window.confirm('Confirm the second physical India Post sticker: '+value+' for '+secondRecord.invoiceNo+'. Is this the exact article number?'))secondConfirmed=value;
+  }
+  function buildSelectedLabel(){
+    if(!draft||!selected||!readyForOutput)throw Error('Confirm and save all required article numbers first.');
+    if(labelPlacement==='two'){
+      if(!secondRecord||!secondSale)throw Error('Select a second saved order.');
+      return combineA4Labels(createLabelModel(draft,selected,'left'),createLabelModel(secondRecord,secondSale,'right'));
+    }
+    return createLabelModel(draft,selected,labelPlacement);
+  }
+  function openLabelPrint(model:ReturnType<typeof createLabelModel>){
+    const preview=window.open('','_blank');
+    if(!preview){cameraError='Your browser blocked the label preview. Allow pop-ups and try again.';return;}
+    preview.document.open(); preview.document.write(labelPrintDocument(model)); preview.document.close();
   }
   function printParcelLabel() {
-    if (!draft) return;
-    const label = document.querySelector<HTMLElement>('.print-label');
-    if (!label) { error = 'Parcel label preview is not ready. Close and reopen this order, then try again.'; return; }
-
-    // Open synchronously from the click so browser popup blockers allow printing.
-    const printWindow = window.open('', '_blank', 'width=900,height=700');
-    if (!printWindow) {
-      error = 'The print window was blocked. Allow pop-ups for localhost and click Print parcel label again.';
-      return;
-    }
-
-    const labelMarkup = label.outerHTML;
-    const printDocument = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Parcel label - ${draft.invoiceNo.replace(/[&<>"']/g, '')}</title>
-<style>
-  @page { size: A5 portrait; margin: 0; }
-  * { box-sizing: border-box; }
-  html, body { width: 148mm; height: 210mm; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
-  body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  .print-label { width: 148mm; height: 210mm; margin: 0; padding: 8mm; border: 0.35mm solid #111; background: #fff; color: #000; display: flex; flex-direction: column; overflow: hidden; }
-  .label-booking-instructions { display:grid; grid-template-columns:1fr 1.35fr; gap:4mm; padding:4mm; margin-bottom:5mm; border:0.7mm solid #000; background:#fff; }
-  .label-booking-instructions > div { display:flex; flex-direction:column; gap:2mm; min-width:0; }
-  .label-booking-instructions span { font-size:8pt; font-weight:800; letter-spacing:.2mm; }
-  .label-booking-instructions strong { font-size:19pt; line-height:1.15; overflow-wrap:anywhere; }
-  .label-booking-instructions .label-payment { border-left:0.4mm solid #000; padding-left:4mm; }
-  .label-booking-instructions .label-payment strong { font-size:17pt; }
-  .label-brand { display:flex; justify-content:space-between; align-items:flex-start; gap:5mm; border-bottom:0.5mm solid #000; padding-bottom:5mm; font-size:12pt; line-height:1.25; }
-  .label-brand strong { font-size:15pt; font-weight:800; }
-  .label-brand span { font-size:9pt; font-weight:700; text-align:right; }
-  .label-grid { display:grid; grid-template-columns:1fr 1fr; gap:7mm; padding:7mm 0; }
-  .label-grid > div { display:flex; flex-direction:column; gap:2mm; min-width:0; font-size:10pt; line-height:1.35; overflow-wrap:anywhere; }
-  .label-grid > div > b { font-size:9pt; border-bottom:0.3mm solid #555; padding-bottom:2mm; margin-bottom:1mm; }
-  .label-grid strong { font-size:12pt; line-height:1.3; }
-  .label-bottom { margin-top:auto; border-top:0.5mm solid #000; padding-top:5mm; display:flex; flex-direction:column; gap:3mm; font-size:10pt; line-height:1.35; }
-  .label-bottom strong { font-size:14pt; letter-spacing:.15mm; overflow-wrap:anywhere; }
-  @media screen { body { margin: 16px auto; box-shadow: 0 2px 18px #0002; } }
-</style></head><body>${labelMarkup}</body></html>`;
-
-    printWindow.addEventListener('load', () => {
-      printWindow.focus();
-      printWindow.print();
-    }, { once: true });
-    printWindow.document.open();
-    printWindow.document.write(printDocument);
-    printWindow.document.close();
+    if(!draft||!selected||!readyForOutput||saving||auth?.currentUser?.uid!==currentUid)return;
+    try{openLabelPrint(buildSelectedLabel());}catch(e){cameraError=e instanceof Error?e.message:'Unable to create the label.';}
   }
-
-  function closeOrder() { stopCameraScan(); selected = null; draft = null; }
+  async function downloadParcelLabel() {
+    if(!draft||!selected||!readyForLabel||saving||auth?.currentUser?.uid!==currentUid)return;
+    try{
+      const model=buildSelectedLabel();
+      let bytes:Uint8Array;
+      try{bytes=buildLabelPdf(model);}catch(e){
+        if(e instanceof Error&&e.message==='Unicode print rendering required.'){openLabelPrint(model);notice='Use Print / Save PDF to preserve your address characters.';return;}
+        throw e;
+      }
+      const file=new File([new Uint8Array(bytes)],'India-Post-'+model.article+'-'+labelPlacement+'.pdf',{type:'application/pdf'});
+      if(navigator.share&&navigator.canShare?.({files:[file]})){
+        try{await navigator.share({files:[file],title:'India Post parcel label'});return;}catch(e){if(e instanceof Error&&e.name==='AbortError')return;}
+      }
+      const url=URL.createObjectURL(file),link=document.createElement('a');link.href=url;link.download=file.name;document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),30000);
+      notice='Parcel PDF generated. Print at actual size (100%). No order status or stock was changed.';
+    }catch(e){cameraError=e instanceof Error?e.message:'Unable to generate the A5 label.';}
+  }
+  function closeOrder() { if(saving)return; stopCameraScan(); selected = null; draft = null; confirmedTracking=''; }
 
   async function saveDispatch() {
     if (isTelecaller || !db || !draft || !selected || !currentUid || saving) return;
@@ -322,11 +350,18 @@
       error='Complete recipient name, mobile, address, city, state and 6-digit PIN code.'; return;
     }
     if (draft.trackingNumber.trim() && !draft.courier.trim()) { error='Select or enter the courier before adding a tracking number.'; return; }
+    const isPostal=isIndiaPostCourier(draft.courier)&&!!draft.trackingNumber.trim();
+    const previousArticle=records[selected.id]?.trackingNumber??'';
+    if(isPostal&&(normalizeArticle(draft.trackingNumber).value!==normalizeArticle(previousArticle).value||!isIndiaPostCourier(records[selected.id]?.courier))&&confirmedTracking!==normalizeArticle(draft.trackingNumber).value){error='Confirm the India Post article number before saving.';return;}
+    if(isPostal&&!normalizeArticle(draft.trackingNumber).value){error=normalizeArticle(draft.trackingNumber).error;return;}
+    const reopenSaleId=selected.id,reopenArticle=confirmedTracking,saveUid=currentUid;
     if (draft.codAmount < 0 || draft.shippingCharge < 0) { error='COD amount and shipping charge cannot be negative.'; return; }
     if (draft.status === 'returned' && !draft.rtoReason.trim()) { error='Enter the RTO reason before saving a returned shipment.'; return; }
     if (['received','inspected','closed'].includes(draft.rtoStatus) && (!draft.rtoReceivedCondition || !draft.rtoStockDisposition)) { error='Record the returned parcel condition and stock disposition before marking this RTO stage complete.'; return; }
-    saving=true;
+    stopCameraScan();saving=true;
     try {
+      if(isPostal){const duplicates=await getDocs(query(collection(db,'dispatchOrders'),where('trackingNumber','==',normalizeArticle(draft.trackingNumber).value),limit(2)));if(duplicates.docs.some(row=>row.id!==selected!.id))throw new Error('This article number is already assigned to another dispatch order.');}
+      if(auth?.currentUser?.uid!==saveUid||!draft||selected?.id!==reopenSaleId)throw new Error('Order or account changed before saving. Reopen and review.');
       const ref=doc(db,'dispatchOrders',selected.id); const previousStatus = records[selected.id]?.status ?? '';
       const existingRecord = records[selected.id];
       const exists=Boolean(existingRecord);
@@ -340,7 +375,7 @@
         saleId:selected.id, invoiceNo:selected.invoiceNo, recipientName:draft.recipientName.trim(), recipientMobile:draft.recipientMobile.trim(),
         addressLine:draft.addressLine.trim(), city:draft.city.trim(), state:draft.state.trim(), pincode:draft.pincode.trim(),
         postOffice:draft.postOffice.trim(),
-        courier:draft.courier.trim(), trackingNumber:draft.trackingNumber.trim(), status:draft.status,
+        courier:draft.courier.trim(), trackingNumber:isPostal?normalizeArticle(draft.trackingNumber).value:draft.trackingNumber.trim(), status:draft.status,
         codAmount:Number(draft.codAmount||0), shippingCharge:Number(draft.shippingCharge||0), notes:draft.notes.trim(),
         rtoReason:draft.rtoReason.trim(), rtoStatus:draft.status === 'returned' ? draft.rtoStatus : (draft.rtoStatus || 'not_started'),
         rtoTrackingNumber:draft.rtoTrackingNumber.trim(), rtoReceivedCondition:draft.rtoReceivedCondition,
@@ -393,12 +428,16 @@
       notice = walletRef && nextStatus === 'dispatched' && previousStatus !== 'dispatched'
         ? `Dispatch details saved. ₹35 incentive credited to your staff wallet for ${selected.invoiceNo}.`
         : `Dispatch details saved for ${selected.invoiceNo}.`;
-      closeOrder(); await load();
+      const completedNotice=notice;
+      saving=false;closeOrder();await load();
+      if(reopenArticle&&auth?.currentUser?.uid===saveUid&&records[reopenSaleId]?.trackingNumber===reopenArticle){const sale=sales.find(row=>row.id===reopenSaleId);if(sale){openOrder(sale);confirmedTracking=reopenArticle;}}
+      notice=completedNotice;
     } catch(e) { error=e instanceof Error?e.message:'Unable to save dispatch details.'; }
     finally { saving=false; }
   }
 
-  if (auth) observeComponentAuth(auth, () => { void load(); });
+  onDestroy(()=>stopCameraScan());
+  if (auth) observeComponentAuth(auth, () => { stopCameraScan();confirmedTracking='';selected=null;draft=null; void load(); });
   else { loading=false; error='Firebase Authentication is not configured.'; }
   import './Fulfilment.css';
 </script>
@@ -470,7 +509,7 @@
   <div class="overlay" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)closeOrder();}}>
     <dialog open class="drawer" aria-label="Dispatch order details">
       <div class="drawer-head"><div><p class="eyebrow">SHIPMENT WORKSPACE</p><h2>{selected.invoiceNo}</h2><p class="muted">{selected.customerName} · {money(selected.total)}</p></div><button class="close" onclick={closeOrder}>Close</button></div>
-      <div class="form-grid">
+      <fieldset class="form-grid" disabled={saving} style="border:0;padding:0;margin:0;min-width:0">
         <label>Recipient name *<input bind:value={draft.recipientName}/></label>
         <label>Mobile number *<input bind:value={draft.recipientMobile}/></label>
         <label class="wide">Full address *<textarea rows="2" bind:value={draft.addressLine}></textarea></label>
@@ -479,8 +518,14 @@
         <label>Area / locality (optional)<input bind:value={draft.postOffice} placeholder="Neighbourhood or delivery locality"/></label>
         <label>Dispatch status<select bind:value={draft.status}>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></label>
         <label>Courier / service<input bind:value={draft.courier} placeholder="Enter courier / service name"/></label>
-        <label class="wide">Tracking / Consignment number<input bind:value={draft.trackingNumber} placeholder="Scan or enter courier tracking number"/><span class="field-help">A USB/Bluetooth 2D scanner works here like a keyboard. Click the camera option to scan with a supported mobile browser.</span></label>
-        <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan}>▣ Scan with camera</button><button type="button" class="secondary" onclick={printParcelLabel} disabled={draft.status === 'pending' || draft.status === 'cancelled' || draft.status === 'returned'}>Download / Print A5 India Post label</button></div>
+        <label class="wide">Tracking / Consignment number<input value={draft.trackingNumber} oninput={onTrackingInput} placeholder="Scan or enter courier tracking number" disabled={saving}/><span class="field-help">Scan the physical India Post sticker, or enter its 13-character number manually. Confirm, then save dispatch details.</span></label>
+        <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan} disabled={saving||cameraOpen||scanOpening}>▣ Scan India Post sticker</button><button type="button" class="secondary" onclick={confirmArticleNumber} disabled={saving||!draft.trackingNumber.trim()}>Confirm article number</button><button type="button" class="secondary" onclick={downloadParcelLabel} disabled={!readyForOutput||saving}>Download label PDF</button><button type="button" class="secondary" onclick={printParcelLabel} disabled={!readyForOutput||saving}>Print label</button></div>
+        <label class="wide">Sticker sheet / placement<select bind:value={labelPlacement} onchange={()=>{secondSaleId='';secondConfirmed='';}}><option value="left">A4 landscape - left A5 sticker</option><option value="right">A4 landscape - right A5 sticker</option><option value="two">A4 landscape - two orders (left + right)</option><option value="a5">A5 - one portrait label</option></select><span class="field-help">A4 landscape · two portrait A5 stickers. Print at Actual size / 100%. Re-feed a partial sheet only if its label stock and laser printer allow it.</span></label>
+        {#if labelPlacement==='two'}
+          <label class="wide">Second saved order (right sticker)<select bind:value={secondSaleId} onchange={()=>secondConfirmed=''}><option value="">Choose another order with saved tracking</option>{#each secondCandidates as row}<option value={row.id}>{row.invoiceNo} · {records[row.id].trackingNumber}</option>{/each}</select></label>
+          <button type="button" class="secondary wide" disabled={!secondRecord||saving} onclick={confirmSecondSticker}>{secondConfirmed?'Second sticker confirmed':'Confirm second physical sticker'}</button>
+        {/if}
+        <p class="field-help wide" role="status">{readyForOutput?'Confirmed and saved. Ready for label.':readyForLabel&&labelPlacement==='two'?'Confirm the second saved sticker to enable the two-order sheet.':confirmedTracking?'Confirmed. Save dispatch details to enable the label.':'Label requires a confirmed, saved India Post article number.'}</p>
         {#if cameraError}<p class="camera-error wide">{cameraError}</p>{/if}
         {#if cameraOpen}<div class="camera-panel wide"><video bind:this={videoElement} playsinline muted></video><div><span>Align the consignment barcode or QR code inside the camera view.</span><button type="button" class="close" onclick={stopCameraScan}>Stop camera</button></div></div>{/if}
         <label>COD amount (₹)<input type="number" min="0" step="0.01" bind:value={draft.codAmount}/></label>
@@ -500,19 +545,10 @@
             <p class="rto-warning">Important: RTO receipt and stock disposition are recorded here only. Inventory quantities are not adjusted automatically; complete a separate verified stock receipt / adjustment.</p>
           </div>
         {/if}
-      </div>
-      <section class="print-label" aria-label="A5 India Post Speed Post label">
-        <div class="label-booking-instructions">
-          <div><span>INDIA POST CUSTOMER ID</span><strong>13090751</strong></div>
-          <div class="label-payment"><span>BOOKING PAYMENT METHOD</span><strong>{(selected.paymentMode.toLowerCase().includes('cod') || selected.paymentMode.toLowerCase().includes('cash on delivery')) ? `COD – ${money(draft.codAmount || selected.total)}` : 'PREPAID'}</strong></div>
-        </div>
-        <div class="label-brand"><strong>INDIA POST · SPEED POST</strong><span>DOMESTIC CONSIGNMENT</span></div>
-        <div class="label-grid">
-          <div><b>FROM / SENDER</b><strong>DURGA VENTURES</strong><span>Shop No. 6, Upper Ground Floor</span><span>Kadri Mallikatte Market Complex</span><span>Mangaluru, Karnataka – 575002</span><span>Mobile: 8618486377</span></div>
-          <div><b>TO / RECIPIENT</b><strong>{selected.customerName}</strong><span>Mobile: {selected.customerMobile}</span><span>{selected.shippingAddress || selected.customerAddress}</span><span>{selected.shippingCity}, {selected.shippingState}</span><strong>PIN: {selected.shippingPincode}</strong><span>{selected.shippingPostOffice}</span></div>
-        </div>
-        <div class="label-bottom"><span>Order / Invoice: {selected.invoiceNo}</span><strong>CONSIGNMENT NO.: {draft.trackingNumber || 'TO BE ENTERED AFTER BOOKING'}</strong></div>
-      </section>
+      </fieldset>
+      {#if readyForLabel}
+        <div class="postal-label-preview"><p>India Post · Customer ID {INDIA_POST_LABEL_CONFIG.customerId}</p><p>Confirmed article: {confirmedTracking}</p><small>Use the original India Post sticker on the parcel. The label contains the same number and its Code128 representation.</small></div>
+      {/if}
       <div class="drawer-foot"><span class="hint">This updates the separate dispatch record; the original sales invoice and stock movements remain unchanged.</span><button class="primary" onclick={saveDispatch} disabled={saving}>{saving?'Saving…':'Save dispatch details'}</button></div>
     </dialog>
   </div>
