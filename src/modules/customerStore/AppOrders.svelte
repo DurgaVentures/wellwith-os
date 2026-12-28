@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
+  import {readStaffOrderPush,enableStaffOrderPush,disableStaffOrderPush} from './staffOrderPush';
   import { auth, functions } from '../../services/firebase/client';
   import { requestLabelTarget } from '../fulfilment/dispatchLabelNavigation.mjs';
 
@@ -107,7 +108,10 @@
   function clearSelection(){if(saving)return;selectedId='';staffNote='';mobileDetail=false;}
   async function choose(order:AppOrder) { if(saving)return; selectedId=order.id; staffNote=order.staffNote??''; mobileDetail=true; await tick(); if(window.matchMedia('(max-width:1000px)').matches){detailElement?.scrollIntoView({block:'start'});detailElement?.querySelector<HTMLElement>('.back-order')?.focus({preventScroll:true});} }
   async function backToOrders(){mobileDetail=false;await tick();listElement?.scrollIntoView({block:'start'});const row=Array.from(listElement?.querySelectorAll<HTMLElement>('.order')??[]).find(el=>el.dataset.orderId===selectedId);row?.focus({preventScroll:true});}
-  void load();
+  let alertsEnabled=$state(false),alertsBusy=$state(false),alertsMessage=$state('');
+  async function refreshAlerts(){alertsEnabled=await readStaffOrderPush();}
+  async function toggleAlerts(){if(alertsBusy)return;alertsBusy=true;alertsMessage='';try{if(alertsEnabled){await disableStaffOrderPush();alertsEnabled=false;}else{alertsEnabled=await enableStaffOrderPush();}}catch(e){alertsEnabled=false;alertsMessage=e instanceof Error?e.message:'Unable to change alerts.';}finally{alertsBusy=false;}}
+  void load();void refreshAlerts();
 </script>
 
 <svelte:head><title>App Orders · WELLWITH OS</title></svelte:head>
@@ -117,6 +121,7 @@
     <div><p class="eyebrow">ONLINE STORE</p><h1>App Orders</h1></div>
     <button class="refresh" onclick={()=>void load()} disabled={loading||saving} aria-label="Refresh app orders" title="Refresh app orders">{@render icon('refresh')}</button>
   </div>
+  <div class="order-alert-control"><button type="button" aria-pressed={alertsEnabled} disabled={alertsBusy} onclick={toggleAlerts}>{alertsBusy?'Checking…':alertsEnabled?'Disable order alerts':'Enable order alerts'}</button><small>This device only. WhatsApp changes may require re-enabling.</small>{#if alertsMessage}<small role="status">{alertsMessage}</small>{/if}</div>
   <nav class="stage-rail" aria-label="Order stages">
     {#each stages as stage (stage.key)}
       <button type="button" class:active={activeStage===stage.key} class:attention={stage.key==='prebookings'&&stageCounts[stage.key]>0} aria-pressed={activeStage===stage.key} aria-label={stage.label+' '+(loading?'':stageCounts[stage.key])} disabled={saving} onclick={()=>changeStage(stage.key)}>
@@ -272,4 +277,5 @@
     .actions .primary{flex-basis:100%}
   }
   @media(max-width:380px){.order-avatar{width:27px;height:27px;flex-basis:27px}.order{gap:6px}.top strong,.top b{font-size:13px}.sub small,.sub span{font-size:9px}.list-head{font-size:12px}.paid-caption{font-size:9px}}
+.order-alert-control{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.35rem 0}.order-alert-control button{min-height:44px;padding:.4rem .65rem;border:1px solid #b4c0aa;border-radius:9px;background:#f4f7f1;color:#284326}.order-alert-control small{font-size:.75rem;color:#616c5e;max-width:100%}
 </style>
