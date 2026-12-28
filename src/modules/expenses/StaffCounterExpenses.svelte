@@ -1,9 +1,10 @@
 <script lang="ts">
+ import type {Snippet} from 'svelte';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
  import {observeComponentAuth} from '../../services/firebase/componentAuth';
  import {counterExpenseCategories} from '../../../functions/src/expenses/counterExpenseCategories';
- let {ownOnly=false,onChanged=()=>{}}: {ownOnly?:boolean;onChanged?:()=>void}=$props();
+ let {ownOnly=false,onChanged=()=>{},drawerShiftId='',parentBlocked=false,directForm}: {ownOnly?:boolean;onChanged?:()=>void;drawerShiftId?:string;parentBlocked?:boolean;directForm?:Snippet<[boolean]>}=$props();
  type Row={id:string;requesterUid:string;requesterName:string;amountPaise:number;category:string;description:string;proofReference:string;status:string;expenseNo:string;resolutionNote:string;createdAt:number};
  type Listing={own:Row[];pending:Row[];canPay:boolean;mayReview:boolean;payoutsEnabled:boolean;activeShiftId:string|null;more:boolean};
  type Action={action:'request';requestId:string;amount:number;category:string;description:string;proofReference:string}
@@ -11,12 +12,14 @@
   |{action:'cancel';id:string}|{action:'decline';id:string;reason:string};
  let uid=$state(''),data=$state<Listing|null>(null),loading=$state(false),saving=$state(false),error=$state(''),notice=$state(''),expanded=$state(false),showForm=$state(false),recovery=$state<Action|null>(null),blocked=$state(false),blockedByCashierAction=$state(false);
  let category=$state('Other'),amount=$state<number|undefined>(),description=$state(''),proofReference=$state('');
- let declineId=$state(''),declineReason=$state('');
+ let declineId=$state(''),declineReason=$state(''),showOwn=$state(false);
  const key=(u:string)=>'wellwith-staff-counter-expense-v1:'+u;
  const money=(paise:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(paise/100);
  const requestCount=$derived(data?.pending?.length??0);
  const ownPending=$derived(data?.own?.filter(r=>r.status==='pending').length??0);
- const busy=$derived(saving||loading||!!recovery||blocked);
+ const embedded=$derived(!!drawerShiftId);
+ const exactDrawer=$derived(!embedded||!!data?.canPay&&data.activeShiftId===drawerShiftId);
+ const busy=$derived(saving||loading||!!recovery||blocked||parentBlocked||!exactDrawer);
  const label=(status:string)=>({pending:'Awaiting payment',paid:'Paid from counter',declined:'Declined',cancelled:'Cancelled'}[status]??status);
  async function load(){
   if(!uid||!functions||auth?.currentUser?.uid!==uid)return;
@@ -26,7 +29,7 @@
   finally{if(uid===user)loading=false;}
  }
  function restore(user:string){
-  if(uid!==user){showForm=false;amount=undefined;description='';proofReference='';category='Other';declineId='';declineReason='';notice='';error='';}
+  if(uid!==user){showOwn=false;showForm=false;amount=undefined;description='';proofReference='';category='Other';declineId='';declineReason='';notice='';error='';}
   uid=user;data=null;recovery=null;blocked=false;blockedByCashierAction=false;
   if(!user)return;
   try{const raw=sessionStorage.getItem(key(user));if(raw){const value=JSON.parse(raw);if(value.uid!==user||!['request','pay','cancel','decline'].includes(value.action?.action))throw new Error('Invalid request recovery');if(ownOnly&&['pay','decline'].includes(value.action.action)){blocked=true;blockedByCashierAction=true;}else recovery=value.action;expanded=true;}}
@@ -34,7 +37,7 @@
   void load();
  }
  async function submit(){
-  if(!uid||!recovery||saving||loading||!functions||auth?.currentUser?.uid!==uid)return;
+  if(!uid||!recovery||saving||loading||parentBlocked||!functions||auth?.currentUser?.uid!==uid)return;
   const user=uid,p=$state.snapshot(recovery);if(ownOnly&&['pay','decline'].includes(p.action))return;saving=true;error='';notice='';
   try{
    const r=await httpsCallable<Action,{saved:boolean;status:string;expenseNo?:string}>(functions,'manageStaffCounterExpenses')(p);
@@ -64,24 +67,26 @@
   await begin({action:'request',requestId:crypto.randomUUID(),amount:Math.round(amount*100)/100,category,description:description.trim(),proofReference:proofReference.trim()});
  }
  async function confirmPaid(row:Row){
-  if(ownOnly||!data?.canPay||!data.activeShiftId||busy)return;
+  if(ownOnly||!data?.canPay||!data.activeShiftId||busy||!exactDrawer)return;
   if(!window.confirm('Confirm '+money(row.amountPaise)+' has physically been handed to '+row.requesterName+' from this Store cash drawer. Do not confirm before handing over the cash.'))return;
   await begin({action:'pay',id:row.id,shiftId:data.activeShiftId,amountPaise:row.amountPaise});
  }
  if(auth)observeComponentAuth(auth,u=>restore(u?.uid??''));
 </script>
-<section class="counter-requests" aria-label="Staff counter expenses">
+<section class="counter-requests" class:embedded aria-label={embedded?'Add counter expense':'Staff counter expenses'}>
+ {#if !embedded}
  <button class="counter-heading" aria-expanded={expanded} onclick={()=>{expanded=!expanded;if(expanded)void load();}}>
   <span class="counter-icon" aria-hidden="true">₹</span><span class="counter-title"><b>Small expenses / counter cash</b><small>{!ownOnly&&(data?.canPay||data?.mayReview)?requestCount+' awaiting payment':ownPending+' of your requests awaiting payment'}</small></span>
   <span class="chevron" aria-hidden="true">{expanded?'−':'+'}</span>
  </button>
- {#if expanded}
+ {/if}
+ {#if expanded||embedded}
  <div class="counter-body">
   {#if error}<p class="warn" role="alert">{error}</p>{/if}{#if notice}<p class="good" role="status">{notice}</p>{/if}
-  {#if recovery}<div class="warn">Request awaiting confirmation. <button type="button" onclick={submit} disabled={loading||saving}>Retry saved action</button></div>{/if}
+  {#if recovery}<div class="warn">Request awaiting confirmation. <button type="button" onclick={submit} disabled={loading||saving||parentBlocked}>Retry saved action</button></div>{/if}
   {#if blocked}<p class="warn">{blockedByCashierAction?'An existing cashier / finance action is awaiting confirmation. Reopen that workspace to resolve it before making another request.':'Recovery storage unavailable. No new action will be sent.'}</p>{/if}
-  <div class="counter-actions"><button class="primary" onclick={()=>{showForm=!showForm;error='';}} disabled={busy||!data}>{showForm?'Hide form':'＋ Request cash expense'}</button><button class="secondary" onclick={load} disabled={loading||saving}>↻ Refresh</button></div>
-  {#if showForm}
+  <div class="counter-actions">{#if embedded}<b>Check pending staff expenses first</b>{:else}<button class="primary" onclick={()=>{showForm=!showForm;error='';}} disabled={busy||!data}>{showForm?'Hide form':'＋ Request cash expense'}</button>{/if}<button class="secondary" onclick={load} disabled={loading||saving}>↻ Refresh</button></div>
+  {#if showForm&&!embedded}
    <div class="counter-form">
     <p>Submit the real amount needed. The assigned Store cashier records payment when handing over the cash.</p>
     <label>Category<select bind:value={category}>{#each counterExpenseCategories as c}<option value={c}>{c}</option>{/each}</select></label>
@@ -103,14 +108,23 @@
      </article>
     {:else}<p class="muted">No expenses awaiting payment.</p>{/each}
    {/if}
+   {#if embedded}<button class="secondary own-history" onclick={()=>showOwn=!showOwn} aria-expanded={showOwn}>{showOwn?'Hide':'View'} my request history ({data.own.length})</button>{/if}
+   {#if !embedded||showOwn}
    <div class="list-heading"><b>My requests</b><small>Payment status and receipt</small></div>
    {#each data.own as row (row.id)}<article class="request-card"><div class="request-content"><strong>{money(row.amountPaise)}</strong><b>{row.description}</b><small>{row.category} · {label(row.status)}{row.expenseNo?' · '+row.expenseNo:''}{row.resolutionNote?' · '+row.resolutionNote:''}</small></div>{#if row.status==='pending'}<button class="secondary" onclick={()=>void begin({action:'cancel',id:row.id})} disabled={busy}>Cancel</button>{/if}</article>{:else}<p class="muted">No requests submitted.</p>{/each}
+   {/if}
+  {/if}
+  {#if embedded&&directForm}
+   {#if !loading&&data&&!exactDrawer}<p class="warn" role="alert">The pending request list is not confirmed for this drawer. Refresh before recording a new expense.</p>{/if}
+   {#if requestCount>0}<p class="warn">If this expense is already requested above, confirm that request instead. Record a new expense only for separate cash already paid.</p>{/if}
+   {@render directForm(!!data&&exactDrawer&&!busy)}
   {/if}
  </div>
  {/if}
 </section>
 <style>
  .counter-requests{color:#1f3a2e;min-width:0;background:#fff;border:1px solid #dce8df;border-radius:15px;overflow:hidden;margin:6px 0 10px}
+ .counter-requests.embedded{margin:0;border:0;background:transparent;overflow:visible}.embedded .counter-body{padding:0}.counter-actions>b{font-size:12px}.own-history{margin:6px 0}
  .counter-heading{width:100%;display:flex;align-items:center;gap:10px;text-align:left;border:0;padding:9px 11px;background:#f8fcf9;color:inherit;min-height:50px;cursor:pointer}
  .counter-icon{width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;background:#e4f0e7;border-radius:10px;font-weight:850;font-size:20px}
  .counter-title{display:grid;flex:1;min-width:0;gap:3px}.counter-title b{font-size:14px}.counter-title small,.muted,.list-heading small{font-size:11px;color:#687e70}.chevron{font-size:20px}
