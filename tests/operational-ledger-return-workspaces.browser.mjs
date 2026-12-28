@@ -25,6 +25,8 @@ export const where=(...a)=>a;export const limit=(...a)=>a;export const orderBy=(
 export const serverTimestamp=()=>({seconds:1730000000});export class Timestamp{};
 export const getDoc=async(ref)=>{if(ref.startsWith('users/'))return {exists:()=>true,data:()=>({role:location.search.includes('denied')?'telecaller':location.search.includes('readonly')?'accounts':'owner',status:'active'})};const [name,id]=ref.split('/');const v=(datasets[name]??[]).find(d=>d.id===id);return {id,exists:()=>!!v,data:()=>v??{}};};
 export const getDocs=async(name)=>({docs:(datasets[name]??[]).map(x=>({id:x.id,data:()=>x}))});
+// Server-fresh read APIs remain isolated from production in this fixture.
+export const getDocFromServer=getDoc; export const getDocsFromServer=getDocs;
 export const runTransaction=async()=>{throw Error('Fixture prevents direct writes');};
 export const httpsCallable=(_f,name)=>async(payload)=>{(window.__calls??=[]).push({name,payload});throw Error('Fixture prevents financial, stock and message writes');};`;
 const modules=`import CustomerLedger from './modules/customers/CustomerLedger.svelte';import SupplierLedger from './modules/suppliers/SupplierLedger.svelte';import PurchaseReturns from './modules/returns/PurchaseReturns.svelte';import PurchaseOrders from './modules/purchases/PurchaseOrders.svelte';import Fulfilment from './modules/fulfilment/Fulfilment.svelte';`;
