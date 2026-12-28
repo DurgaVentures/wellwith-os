@@ -1,9 +1,11 @@
 <script lang="ts">
+  import {onMount,untrack} from 'svelte';
+  import {verifiedStaffSession,type StaffSessionReader,type VerifiedStaffSession} from '../../services/firebase/verifiedStaffSession';
   import {counterExpenseDuplicateVoid} from '../../../functions/src/expenses/counterExpenseDuplicateVoid';
   import RecordPager from '../shared/RecordPager.svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, limit, query } from 'firebase/firestore';
+  import { collection, doc, getDocFromServer, getDocs, getDocsFromServer, limit, query } from 'firebase/firestore';
   import { auth, db } from '../../services/firebase/client';
   import { customerAcquisitionSegment, normalizeIndianMobile } from '../../services/customerIdentity';
 
@@ -46,6 +48,10 @@
   };
   const inRange = (date: string, from: string, to: string) => Boolean(date) && (!from || date >= from) && (!to || date <= to);
 
+  let {readStaffSession}:{readStaffSession?:StaffSessionReader}=$props();
+  const crmRoles=['super_admin','owner','manager','marketing'];
+  let reportEpoch=0,crmEpoch=0,reportAccess:VerifiedStaffSession|null=null;
+  let crmLoading=$state(false),crmLoaded=$state(false),crmError=$state(''),crmCapped=$state(false),crmLoadedAt=$state(''),coreLoadedAt=$state('');
   let loading = $state(true);
   let authorized = $state(false);
   let error = $state('');
@@ -369,15 +375,63 @@
   const maxExpense = $derived(Math.max(1, ...expenseGroups.map(x => x.amount)));
   const periodLabel = $derived(`${fromDate || 'All dates'} to ${toDate || 'All dates'}`);
 
+  function resetCrm(){
+    crmEpoch++;crmLeads=[];crmLoading=false;crmLoaded=false;crmError='';crmCapped=false;crmLoadedAt='';
+  }
+  function invalidateReports(message:string){
+    reportEpoch++;reportAccess=null;resetCrm();authorized=false;loading=false;crmMetricsAvailable=false;payrollMetricsAvailable=false;coreLoadedAt='';error=message;
+    sales=[];salesReturns=[];products=[];batches=[];movements=[];expenses=[];purchases=[];purchaseReturns=[];customerRecords=[];campaigns=[];payrollEntries=[];payrollTestEntries=[];voidedRunIds=new Set();customersCount=0;suppliersCount=0;activeEmployeesCount=0;
+  }
+  const sessionMatches=(access:VerifiedStaffSession|null)=>!!access&&navigator.onLine&&auth?.currentUser?.uid===access.uid&&(!readStaffSession||readStaffSession()?.uid===access.uid&&readStaffSession()?.role===access.role);
+  const reportTime=()=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date());
+  async function standaloneRole(uid:string){
+    if(!db)return null;
+    const p=await getDocFromServer(doc(db,'users',uid));
+    return verifiedStaffSession(null,uid,p.exists()?p.data():null,p.metadata,navigator.onLine);
+  }
+  async function loadCrm(){
+    const access=reportAccess,epoch=reportEpoch;
+    if(!db||!authorized||loading||!crmMetricsAvailable||activeTab!=='crm'||crmLoaded||crmLoading)return;
+    if(!access||!sessionMatches(access)||!crmRoles.includes(access.role)){crmError='Verified online CRM report access is unavailable. Reconnect and refresh.';return;}
+    const generation=++crmEpoch;
+    const current=()=>reportEpoch===epoch&&crmEpoch===generation&&authorized&&activeTab==='crm'&&sessionMatches(access);
+    crmLoading=true;crmError='';
+    try{
+      // Standalone fallback proves the exact role before and after a protected
+      // read. The real shell uses its live verified-session reader instead.
+      if(!readStaffSession){const fresh=await standaloneRole(access.uid);if(!current())return;if(fresh?.role!==access.role)throw Error('CRM reporting access changed. Refresh reports.');}
+      const leadSnapshot=await getDocsFromServer(query(collection(db,'leads'),limit(5000)));
+      if(!current())return;
+      if(!readStaffSession){const fresh=await standaloneRole(access.uid);if(!current())return;if(fresh?.role!==access.role)throw Error('CRM reporting access changed. Refresh reports.');}
+      if(leadSnapshot.metadata.fromCache!==false||leadSnapshot.metadata.hasPendingWrites!==false)throw Error('Current server lead records could not be confirmed.');
+      crmLeads = leadSnapshot.docs.map(d => { const data=d.data(); return {
+        id:d.id, leadNo:s(data.leadNo || d.id), name:s(data.name), mobile:s(data.mobile), source:s(data.source),
+        stage:s(data.stage || 'new'), priority:s(data.priority || 'normal'), assignedTo:s(data.assignedTo), assignedToUid:s(data.assignedToUid),
+        followUpDate:s(data.followUpDate), createdAt:dateFromUnknown(data.createdAt), lostReason:s(data.lostReason), estimatedValue:n(data.estimatedValue)
+      }; });
+
+      crmCapped=leadSnapshot.docs.length>=5000;crmLoadedAt=reportTime();crmLoaded=true;
+    }catch(e){if(current()){crmLeads=[];crmError=e instanceof Error?e.message:'CRM report data unavailable.';}}
+    finally{if(current())crmLoading=false;}
+  }
+  function selectTab(tab:Tab){
+    if(activeTab==='crm'&&tab!=='crm'&&crmLoading)resetCrm();
+    activeTab=tab;
+    if(tab==='crm'&&!crmLoaded&&!crmLoading)void loadCrm();
+  }
+
   async function load() {
+    const epoch=++reportEpoch,uid=auth?.currentUser?.uid;reportAccess=null;resetCrm();authorized=false;coreLoadedAt='';
     loading = true; error = ''; notice = '';
-    if (!db || !auth?.currentUser) { authorized = false; loading = false; error = 'Sign in with an active WELLWITH OS account assigned to Reports & Analytics.'; return; }
+    const shared=readStaffSession?.();
+    const current=()=>reportEpoch===epoch&&auth?.currentUser?.uid===uid&&navigator.onLine&&(!readStaffSession||readStaffSession()===shared);
+    if (!db || !uid || !navigator.onLine) { invalidateReports('Sign in and connect online with an active WELLWITH OS account assigned to Reports & Analytics.'); return; }
     try {
-      const profile = await getDoc(doc(db, 'users', auth.currentUser.uid));
-      if (!profile.exists() || !canAccessModule(profile.data().role, 'reports') || profile.data().status !== 'active') throw new Error('Your assigned role does not have access to this module.');
-      authorized = true;
-      const includePayroll = profile.data().role === 'super_admin' || profile.data().role === 'owner';
-      const includeCrm = ['super_admin','owner','manager','marketing'].includes(String(profile.data().role));
+      const access=await standaloneRole(uid!);
+      if(!current())return;
+      if(!access||!canAccessModule(access.role,'reports')||(readStaffSession&&(!shared||shared.uid!==access.uid||shared.role!==access.role)))throw Error('Verified active Reports & Analytics access is unavailable.');
+      const includePayroll=access.role==='super_admin'||access.role==='owner';
+      const includeCrm=crmRoles.includes(access.role);
       payrollMetricsAvailable = includePayroll;
       crmMetricsAvailable = includeCrm;
       const names = [
@@ -386,16 +440,9 @@
         'marketingCampaigns'
       ];
       if (includePayroll) names.push('hrRecords');
-      const [snapshots, leadSnapshot] = await Promise.all([
-        Promise.all(names.map(name => getDocs(query(collection(db!, name), limit(5000))))),
-        includeCrm ? getDocs(query(collection(db!, 'leads'), limit(5000))) : Promise.resolve(null)
-      ]);
+      const snapshots=await Promise.all(names.map(name=>getDocs(query(collection(db!,name),limit(5000)))));
+      if(!current())return;
       const rows = (index: number): RawDoc[] => snapshots[index]?.docs.map(d => ({ id: d.id, data: d.data() as Record<string, unknown> })) ?? [];
-      crmLeads = leadSnapshot?.docs.map(d => { const data=d.data(); return {
-        id:d.id, leadNo:s(data.leadNo || d.id), name:s(data.name), mobile:s(data.mobile), source:s(data.source),
-        stage:s(data.stage || 'new'), priority:s(data.priority || 'normal'), assignedTo:s(data.assignedTo), assignedToUid:s(data.assignedToUid),
-        followUpDate:s(data.followUpDate), createdAt:dateFromUnknown(data.createdAt), lostReason:s(data.lostReason), estimatedValue:n(data.estimatedValue)
-      }; }) ?? [];
       const saleRows = rows(0);
       sales = saleRows.map(({ id, data }) => ({
         id, invoiceNo: s(data.invoiceNo || id), date: s(data.saleDate) || dateFromUnknown(data.createdAt),
@@ -443,14 +490,17 @@
       const entries = hrRows.filter(x => s(x.data.recordType) === 'payrollEntry').map(mapPayroll).filter(x => !voidedRunIds.has(x.runId));
       payrollEntries = entries.filter(x => !x.testMode);
       payrollTestEntries = entries.filter(x => x.testMode);
+      reportAccess=access;coreLoadedAt=reportTime();authorized=true;
+      if(activeTab==='crm'&&!includeCrm)activeTab='overview';
     } catch (e) {
-      authorized = false;
-      error = e instanceof Error ? e.message : 'Unable to load reporting data.';
-    } finally { loading = false; }
+      if(current()){authorized=false;error=e instanceof Error?e.message:'Unable to load reporting data.';}
+    } finally {if(current())loading=false;}
+    if(current()&&authorized&&activeTab==='crm')void loadCrm();
   }
 
   function resetDates() { fromDate = monthStart(); toDate = today(); }
   function exportCsv() {
+    if(!authorized||loading||!sessionMatches(reportAccess)||(activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped)))return;
     let rows: unknown[][] = [];
     let filename = 'wellwith-reports-overview';
     if (activeTab === 'crm') {
@@ -502,8 +552,9 @@
     a.href = url; a.download = `${filename}-${today()}.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
   }
 
-  if (auth) observeComponentAuth(auth, user => { if (user) void load(); else { authorized = false; loading = false; error = 'Sign in with an active account assigned to Reports & Analytics.'; } });
-  else { loading = false; error = 'Firebase Authentication is not configured.'; }
+  $effect(()=>{if(readStaffSession){const session=readStaffSession();untrack(()=>{if(session)void load();else invalidateReports('Verified online Reports & Analytics access is unavailable. Reconnect or sign in again.');});}});
+  if(!readStaffSession){if(auth)observeComponentAuth(auth,user=>{if(user)void load();else invalidateReports('Sign in with an active account assigned to Reports & Analytics.');});else invalidateReports('Firebase Authentication is not configured.');}
+  onMount(()=>{const offline=()=>invalidateReports('Connect online and refresh to review Reports & Analytics.');window.addEventListener('offline',offline);return()=>{reportEpoch++;crmEpoch++;window.removeEventListener('offline',offline);};});
   import './ReportsAnalytics.css';
   // These limits apply to displayed rows only, never report calculations or CSV exports.
   let reportPages=$state<Record<string,number>>({});const reportPageSize=20;
@@ -535,18 +586,18 @@
     <button class="text-button" onclick={resetDates}>This month</button>
     <span class="filter-spacer"></span>
     <span class="period-label">{periodLabel}</span>
-    <button class="secondary" onclick={exportCsv}>Export {activeTab === 'overview' ? 'summary' : activeTab} CSV</button>
+    <button class="secondary" onclick={exportCsv} disabled={activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped)}>Export {activeTab === 'overview' ? 'summary' : activeTab} CSV</button>
   </section>
 
   <nav class="tabs reports-tabs" aria-label="Reporting sections">
-    <button class:active={activeTab === 'overview'} aria-pressed={activeTab === 'overview'} onclick={() => activeTab = 'overview'}>Overview</button>
-    {#if crmMetricsAvailable}<button class:active={activeTab === 'crm'} aria-pressed={activeTab === 'crm'} onclick={() => activeTab = 'crm'}>CRM performance</button>{/if}
-    <button class:active={activeTab === 'sales'} aria-pressed={activeTab === 'sales'} onclick={() => activeTab = 'sales'}>Sales & products</button>
-    <button class:active={activeTab === 'customers'} aria-pressed={activeTab === 'customers'} onclick={() => activeTab = 'customers'}>Customers & retention</button>
-    <button class:active={activeTab === 'inventory'} aria-pressed={activeTab === 'inventory'} onclick={() => activeTab = 'inventory'}>Inventory</button>
-    <button class:active={activeTab === 'profitability'} aria-pressed={activeTab === 'profitability'} onclick={() => activeTab = 'profitability'}>POS profitability</button>
-    <button class:active={activeTab === 'finance'} aria-pressed={activeTab === 'finance'} onclick={() => activeTab = 'finance'}>Finance</button>
-    <button class:active={activeTab === 'marketing'} aria-pressed={activeTab === 'marketing'} onclick={() => activeTab = 'marketing'}>Marketing & people</button>
+    <button class:active={activeTab === 'overview'} aria-pressed={activeTab === 'overview'} onclick={()=>selectTab('overview')}>Overview</button>
+    {#if crmMetricsAvailable}<button class:active={activeTab === 'crm'} aria-pressed={activeTab === 'crm'} onclick={()=>selectTab('crm')}>CRM performance</button>{/if}
+    <button class:active={activeTab === 'sales'} aria-pressed={activeTab === 'sales'} onclick={()=>selectTab('sales')}>Sales & products</button>
+    <button class:active={activeTab === 'customers'} aria-pressed={activeTab === 'customers'} onclick={()=>selectTab('customers')}>Customers & retention</button>
+    <button class:active={activeTab === 'inventory'} aria-pressed={activeTab === 'inventory'} onclick={()=>selectTab('inventory')}>Inventory</button>
+    <button class:active={activeTab === 'profitability'} aria-pressed={activeTab === 'profitability'} onclick={()=>selectTab('profitability')}>POS profitability</button>
+    <button class:active={activeTab === 'finance'} aria-pressed={activeTab === 'finance'} onclick={()=>selectTab('finance')}>Finance</button>
+    <button class:active={activeTab === 'marketing'} aria-pressed={activeTab === 'marketing'} onclick={()=>selectTab('marketing')}>Marketing & people</button>
   </nav>
 
   {#if activeTab === 'overview'}
@@ -594,7 +645,8 @@
       </section>
     </div>
   {:else if activeTab === 'crm'}
-    {#if !crmMetricsAvailable}<section class="panel"><p class="empty">CRM performance reports are restricted to management roles.</p></section>{:else}
+    {#if !crmMetricsAvailable}<section class="panel"><p class="empty">CRM performance reports are restricted to management roles.</p></section>{:else if crmLoading}<section class="panel" role="status">Loading CRM lead evidence…</section>{:else if !crmLoaded}<section class="panel"><p role="status">{crmError||"CRM lead evidence has not been loaded."}</p><button class="secondary" onclick={()=>void loadCrm()}>Retry CRM report</button></section>{:else}
+      <p class="hint">Lead snapshot loaded {crmLoadedAt} IST · Sales attribution snapshot loaded {coreLoadedAt} IST. These are separate source snapshots.</p>{#if crmCapped}<div class="dev-banner" role="status"><b>LIMITED SOURCE COVERAGE</b><span>The first 5,000 lead records were loaded. Additional records may exist; CRM totals are partial and CSV export is disabled.</span></div>{/if}
       <div class="crm-summary-strip">
         <div><span>Leads</span><b>{integer(periodLeads.length)}</b></div>
         <div><span>Converted</span><b>{integer(crmConverted.length)} <small>{crmConversionRate.toFixed(1)}%</small></b></div>

@@ -1,0 +1,31 @@
+name: Reports deferred CRM browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/reports/ReportsAnalytics.svelte'
+      - 'src/app/AppShell.svelte'
+      - 'src/services/firebase/verifiedStaffSession.ts'
+      - 'tests/reports-deferred-crm.browser.mjs'
+      - '.github/workflows/reports-deferred-crm-validation.yml'
+permissions:
+  contents: read
+jobs:
+  reports-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Reports actual browser initial read count and CRM evidence
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/reports-deferred-crm.browser.mjs
