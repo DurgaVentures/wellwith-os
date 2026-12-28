@@ -219,6 +219,12 @@ jobs:
       - name: Test registered held POS bill draft recovery in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-held-bill-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-held-bill-transport node functions/test/heldBillSave.transport.mjs"
 
+      - name: Verify Books all-source cash projection exact parity and preview only
+        run: node --test functions/test/booksCashProjectionParity.test.mjs
+
+      - name: Test registered read-only Books cash review preview in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-books-cash-preview --only auth,firestore,functions "GCLOUD_PROJECT=demo-books-cash-preview node functions/test/booksCashReviewPreview.transport.mjs"
+
       - name: Test registered own cashier drawer callables in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-cashier-own-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-cashier-own-transport node functions/test/cashierOwnDrawer.transport.mjs"
 
