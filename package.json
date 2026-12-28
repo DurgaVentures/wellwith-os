@@ -21,6 +21,8 @@
     "test:offline": "node --experimental-strip-types --test tests/offline-stock-allocation.test.mjs tests/offline-reservation-planner.test.mjs tests/offline-order-queue.test.mjs"
   },
   "dependencies": {
+    "@zxing/browser": "0.1.5",
+    "@zxing/library": "0.21.3",
     "firebase": "^12.5.0",
     "svelte": "^5.0.0"
   },
