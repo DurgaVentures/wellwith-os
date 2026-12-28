@@ -148,3 +148,16 @@
   .fulfilment-module .dispatch-register-toolbar{grid-template-columns:minmax(0,1fr) 108px}
 }
 @media print{.fulfilment-module .dispatch-status-chips{display:none!important}}
+
+/* Override global generic toolbar/mobile heading layout only in this register. */
+@media screen {
+  .fulfilment-module .dispatch-hub-heading .dispatch-header-actions{flex:0 0 auto;min-width:0}
+  .fulfilment-module .dispatch-register-panel .dispatch-register-toolbar{display:grid;align-items:center}
+  .fulfilment-module .dispatch-register-panel .dispatch-register-toolbar>input,.fulfilment-module .dispatch-register-panel .dispatch-register-toolbar>select{width:100%;margin:0}
+  .fulfilment-module .dispatch-register-panel>.pager{padding:3px 0;gap:4px;margin:0}
+}
+@media screen and (max-width:650px){
+  .fulfilment-module .dispatch-register-panel>.pager{font-size:11px;justify-content:space-between;flex-wrap:nowrap}
+  .fulfilment-module .dispatch-register-panel>.pager .controls{gap:4px}
+  .fulfilment-module .dispatch-register-panel>.pager .controls button{width:36px;min-height:38px}
+}
