@@ -43,7 +43,7 @@
 <section class="knowledge-page">
   <header class="knowledge-hero">
     <span class="eyebrow">THE WELLWITH JOURNAL</span>
-    <h1>Learn a little.<br/><em>Live well.</em></h1>
+    <h1>Learn a little. <em>Live well.</em></h1>
     <p>Clear, practical reading about ingredients, product formats and getting help with your WELLWITH purchases.</p>
     <div class="hero-mark" aria-hidden="true">W</div>
   </header>
@@ -52,7 +52,7 @@
     <label class="search-label"><span>Search the knowledge centre</span><input bind:value={query} placeholder="Try “sea buckthorn” or “storage”…"/></label>
     <div class="category-tabs" aria-label="Article categories">
       {#each categories as category}
-        <button class:active={selectedCategory===category} onclick={()=>selectedCategory=category}>{category}</button>
+        <button class:active={selectedCategory===category} aria-pressed={selectedCategory===category} onclick={()=>selectedCategory=category}>{category}</button>
       {/each}
     </div>
   </div>
@@ -72,7 +72,7 @@
               {#if article.note}<aside>{article.note}</aside>{/if}
             </div>
           {/if}
-          <button class="read-button" onclick={()=>toggle(article.id)}>{expandedId===article.id?'Close article':'Read article'} <span>{expandedId===article.id?'−':'↗'}</span></button>
+          <button class="read-button" aria-expanded={expandedId===article.id} onclick={()=>toggle(article.id)}>{expandedId===article.id?'Close article':'Read article'} <span>{expandedId===article.id?'−':'↗'}</span></button>
         </article>
       {/each}
     </div>
@@ -145,4 +145,31 @@
  .knowledge-help{background:#e5f2ea;border-radius:16px}.knowledge-help p{font-size:13px;color:#53645c}.knowledge-help button{background:#17634b;min-height:44px;border-radius:12px;font-size:14px}
  @media(max-width:1100px){.article-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
  @media(max-width:700px){.knowledge-page{padding:14px 0 20px}.article-grid{grid-template-columns:1fr}.knowledge-hero{padding:22px 18px}.knowledge-hero h1{font-size:34px}.article-card{padding:16px}}
+
+ .knowledge-page{padding:7px 0 20px}
+ .knowledge-hero{padding:13px 16px;border-radius:12px;margin:0 0 9px}
+ .knowledge-hero h1{font-size:clamp(24px,3vw,35px);line-height:1.15;margin:5px 0 6px;letter-spacing:-.6px}
+ .knowledge-hero>p{font-size:13px;line-height:1.35}
+ .hero-mark{font-size:130px;bottom:-40px}
+ .knowledge-tools{gap:6px;margin:0 0 9px}
+ .search-label{gap:3px;margin:0}
+ .search-label input{min-height:44px;margin:0}
+ .category-tabs{flex-wrap:wrap;gap:5px;overflow:visible;padding:0}
+ .category-tabs button{min-height:44px;min-width:44px;padding:6px 9px;white-space:normal;overflow-wrap:anywhere;font-size:12px}
+ .knowledge-heading{margin:0 0 6px;align-items:baseline;gap:8px}
+ .knowledge-heading h2,.knowledge-help h2{font-size:18px;margin:3px 0 0}
+ .article-grid{gap:8px;align-items:start}
+ .article-card{padding:11px;border-radius:12px;box-shadow:none}
+ .article-topline{gap:6px;font-size:10px;letter-spacing:.6px}
+ .article-card h3{font-size:17px;line-height:1.25;margin:7px 0 4px}
+ .article-summary{font-size:13px;line-height:1.4;margin:0 0 6px}
+ .read-button{margin-top:auto;padding:5px 0;min-height:44px}
+ .article-body{padding:3px 0 8px}
+ .article-body p{font-size:14px;line-height:1.55}
+ .article-body aside{padding:8px 10px}
+ .knowledge-disclaimer{margin:9px 0;padding:10px;border-radius:9px}
+ .knowledge-disclaimer p{font-size:12px}
+ .knowledge-help{padding:12px;gap:8px}
+ .knowledge-empty{padding:16px 10px}
+ .knowledge-empty button{min-height:44px}
 </style>

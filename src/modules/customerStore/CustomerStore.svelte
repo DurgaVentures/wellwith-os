@@ -563,13 +563,10 @@
       <div><small>Completed</small><strong>{onlineOrders.filter(o=>o.status==='delivered').length+history.filter(h=>h.status==='completed').length}</strong><span>Delivered & past purchases</span></div>
     </section>
     <section class="orders-filter-section">
-      <div class="orders-filter-heading"><h2>Purchases</h2><small>{onlineOrders.length+history.length} records</small></div>
-      <div class="orders-filter-tabs" aria-label="Filter purchases">
-        <button class:active={orderFilter==='all'} onclick={()=>orderFilter='all'}>All <span>{onlineOrders.length+history.length}</span></button>
-        <button class:active={orderFilter==='processing'} onclick={()=>orderFilter='processing'}>Processing</button>
-        <button class:active={orderFilter==='dispatched'} onclick={()=>orderFilter='dispatched'}>On the way</button>
-        <button class:active={orderFilter==='delivered'} onclick={()=>orderFilter='delivered'}>Delivered</button>
-        <button class:active={orderFilter==='history'} onclick={()=>orderFilter='history'}>Past purchases</button>
+      <div class="orders-filter-heading"><div><h2>Purchases</h2><small>{onlineOrders.length+history.length} records</small></div>
+        <select class="orders-filter-select" aria-label="Filter purchases" bind:value={orderFilter}>
+          <option value="all">All purchases</option><option value="processing">Processing</option><option value="dispatched">On the way</option><option value="delivered">Delivered</option><option value="history">Past purchases</option>
+        </select>
       </div>
     </section>
     {#if onlineOrders.filter(matchesOnlineOrderFilter).length===0 && (orderFilter==='history' ? history.length===0 : matchesHistoryFilter() ? history.length===0 : true)}
@@ -589,7 +586,7 @@
             {#if orderStageIndex(o.status)>=0}
               <div class="premium-progress" aria-label="Order progress">
                 {#each orderStages as stage,i}
-                  <div class:completed={i<=orderStageIndex(o.status)} class:current={i===orderStageIndex(o.status)} class="premium-progress-step"><span>{i<orderStageIndex(o.status)?'✓':i+1}</span><small>{stage.label}</small></div>
+                  <div class:completed={i<=orderStageIndex(o.status)} class:current={i===orderStageIndex(o.status)} class="premium-progress-step" aria-current={i===orderStageIndex(o.status)?'step':undefined}><span>{i<orderStageIndex(o.status)?'✓':i+1}</span><small>{stage.label}</small></div>
                 {/each}
               </div>
             {:else if ['rejected','returned','cancelled'].includes(o.status)}
@@ -1423,5 +1420,53 @@
   .home-product-card{grid-template-columns:72px minmax(0,1fr);padding:8px;gap:7px}
   .home-product-image{width:72px;height:84px}
  }
+
+ /* Purchase history presentation: all status/filter/amount decisions remain unchanged. */
+ .orders-hero{margin:4px 0 6px;padding-bottom:5px;min-width:0}
+ .orders-refresh{min-height:44px;padding:6px 12px}
+ .orders-hero h1{font-size:clamp(23px,3vw,32px);line-height:1.2;letter-spacing:-.6px}
+ .orders-overview{gap:5px;margin:0 0 7px}
+ .orders-overview>div{padding:7px 8px;gap:2px;min-width:0}
+ .orders-overview strong{font-size:22px;line-height:1.05;overflow-wrap:anywhere}
+ .orders-overview small,.orders-overview span{line-height:1.2;overflow-wrap:anywhere}
+ .orders-filter-section{margin-bottom:6px}
+ .orders-filter-heading{margin:0;align-items:center;gap:10px}
+ .orders-filter-heading>div{min-width:0}
+ .orders-filter-heading h2{margin:0;font-size:17px;line-height:1.15}
+ .orders-filter-heading>div>small{font-size:11px;color:var(--store-muted)}
+ .orders-filter-heading .orders-filter-select{width:min(58%,250px);margin:0;min-width:0;min-height:44px;padding:7px 9px;font-size:16px}
+ .orders-list-premium{gap:8px;align-items:start}
+ .customer-order-premium{min-width:0;padding:11px;border-radius:12px}
+ .premium-order-top{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start;gap:10px;padding-bottom:6px}
+ .premium-order-reference .orders-eyebrow{font-size:10px;line-height:1.2;letter-spacing:.5px;overflow-wrap:anywhere}
+ .premium-order-reference>strong{margin:3px 0 2px;font-size:15px;line-height:1.25}
+ .premium-order-reference>small,.premium-order-amount>small,.premium-payment-state,.premium-history-note{font-size:11px;line-height:1.25;overflow-wrap:anywhere}
+ .premium-order-amount{min-width:0;white-space:normal}
+ .premium-order-amount>strong{font-size:17px;line-height:1.2;margin:0;overflow-wrap:anywhere}
+ .premium-order-amount>small{margin-top:3px}
+ .premium-order-status-row{gap:4px 8px;padding:6px 0}
+ .premium-order-status{max-width:100%;padding:5px 8px;line-height:1.25;overflow-wrap:anywhere}
+ .premium-order-status i{flex:none}
+ .premium-progress{gap:6px 4px;margin:3px 0 7px;padding:8px 5px}
+ .premium-progress-step{gap:4px}
+ .premium-progress-step>span{width:21px;height:21px;font-size:10px}
+ .premium-progress-step>small{font-size:11px;line-height:1.2;overflow-wrap:anywhere}
+ .premium-progress-step.current>small{font-weight:800;color:var(--store-ink)}
+ .premium-tracking{gap:7px 16px;margin:0 0 6px;padding:8px 10px}
+ .premium-tracking>div{min-width:0;gap:2px}
+ .premium-tracking small{font-size:10px;letter-spacing:.4px}
+ .premium-tracking strong{font-size:12px;overflow-wrap:anywhere}
+ .premium-order-note,.premium-purchase-location{margin:3px 0 5px;font-size:12px;line-height:1.3}
+ .premium-order-actions{margin-top:2px}
+ .premium-order-actions>button{min-height:44px}
+ .premium-invoice-details{padding:10px;margin-top:7px;overflow-wrap:anywhere}
+ .premium-invoice-details .invoice-item{gap:8px;min-width:0}
+ .premium-invoice-details .invoice-item>div,.premium-invoice-details .invoice-item>b{min-width:0;overflow-wrap:anywhere}
+ .orders-empty{padding:18px 14px;margin:6px 0 14px}
+ .orders-empty-mark{width:38px;height:38px;margin-bottom:8px;font-size:21px;border-radius:11px;box-shadow:none}
+ .orders-empty h2{font:750 21px/1.2 Inter,ui-sans-serif,system-ui,sans-serif}
+ .orders-shop-button{min-height:44px}
+ @media(min-width:900px){.orders-list-premium{grid-template-columns:repeat(2,minmax(0,1fr))}}
+ @media(max-width:760px){.orders-overview>div{padding:6px;gap:2px}.orders-overview small{font-size:11px}.orders-overview span{font-size:10px}.orders-overview strong{font-size:21px}.premium-progress{grid-template-columns:repeat(4,minmax(0,1fr))}.premium-order-reference>strong{font-size:14px}}
 </style>
 

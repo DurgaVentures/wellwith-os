@@ -65,32 +65,24 @@
 </script>
 
 <section class="support-page">
-  <div class="support-heading"><div><p class="eyebrow">WELLWITH CUSTOMER CARE</p><h1>My support tickets</h1><p>Raise a request and continue the conversation here. Our team will respond in your ticket.</p></div><button class="refresh" onclick={()=>void loadTickets()} disabled={loading}>↻ Refresh</button></div>
-  {#if error}<div class="feedback error">{error}</div>{/if}
-  {#if notice}<div class="feedback success">{notice}</div>{/if}
+  <div class="support-heading"><div><h1>My support tickets</h1><p>Raise a request or follow your existing tickets.</p></div><button class="refresh" onclick={()=>void loadTickets()} disabled={loading}>↻ Refresh</button></div>
+  {#if error}<div class="feedback error" role="alert">{error}</div>{/if}
+  {#if notice}<div class="feedback success" role="status">{notice}</div>{/if}
   <div class="support-grid">
-    <section class="ticket-card new-ticket">
-      <div class="card-title"><span class="title-icon">＋</span><div><h2>Raise a new ticket</h2><p>Tell us how we can help.</p></div></div>
-      <label>What do you need help with?<select bind:value={category}>{#each categories as item}<option value={item}>{item}</option>{/each}</select></label>
-      <label>Subject<input bind:value={subject} maxlength="100" placeholder="Briefly describe your issue"/></label>
-      <label>Message<textarea bind:value={message} maxlength="2000" rows="5" placeholder="Share the details so our team can help you faster…"></textarea></label>
-      <button class="primary" onclick={createTicket} disabled={busy}>{busy?'Submitting…':'Submit ticket'}</button>
-      <small class="hint">You can track our response and reply from this page.</small>
-    </section>
+    <div class="ticket-review">
     <section class="ticket-card ticket-list">
       <div class="card-title"><span class="title-icon">▤</span><div><h2>Your tickets</h2><p>{tickets.length} support request(s)</p></div></div>
       {#if loading}<p class="empty">Loading your tickets…</p>
       {:else if tickets.length===0}<div class="empty"><strong>No tickets yet</strong><p>When you raise a support request, it will appear here.</p></div>
       {:else}
         <div class="ticket-items">{#each tickets as ticket}
-          <button class:chosen={selectedId===ticket.id} class="ticket-item" onclick={()=>selectedId=ticket.id}>
+          <button class:chosen={selectedId===ticket.id} class="ticket-item" aria-pressed={selectedId===ticket.id} onclick={()=>selectedId=ticket.id}>
             <span class="ticket-item-top"><strong>{ticket.ticketNumber}</strong><span class:closed={closed(ticket.status)} class="status">{statusLabel(ticket.status)}</span></span>
             <b>{ticket.subject}</b><small>{ticket.category} · Updated {date(ticket.updatedAt)}</small>
           </button>
         {/each}</div>
       {/if}
     </section>
-  </div>
   {#if selected}
     <section class="ticket-card conversation">
       <div class="conversation-head"><div><p class="eyebrow">{selected.ticketNumber}</p><h2>{selected.subject}</h2><small>{selected.category} · <span class="status-inline">{statusLabel(selected.status)}</span></small></div></div>
@@ -102,10 +94,20 @@
       {#if closed(selected.status)}
         <p class="closed-note">This ticket has been marked {statusLabel(selected.status).toLowerCase()}. Raise a new ticket if you need further help.</p>
       {:else}
-        <div class="reply-row"><textarea bind:value={reply} rows="2" maxlength="2000" placeholder="Write a reply…"></textarea><button class="primary" onclick={sendReply} disabled={busy||!reply.trim()}>{busy?'Sending…':'Send reply'}</button></div>
+        <div class="reply-row"><textarea aria-label="Write a reply" bind:value={reply} rows="2" maxlength="2000" placeholder="Write a reply…"></textarea><button class="primary" onclick={sendReply} disabled={busy||!reply.trim()}>{busy?'Sending…':'Send reply'}</button></div>
       {/if}
     </section>
   {/if}
+    </div>
+    <section class="ticket-card new-ticket">
+      <div class="card-title"><span class="title-icon">＋</span><div><h2>Raise a new ticket</h2><p>Tell us how we can help.</p></div></div>
+      <label>What do you need help with?<select bind:value={category}>{#each categories as item}<option value={item}>{item}</option>{/each}</select></label>
+      <label>Subject<input bind:value={subject} maxlength="100" placeholder="Briefly describe your issue"/></label>
+      <label>Message<textarea bind:value={message} maxlength="2000" rows="5" placeholder="Share the details so our team can help you faster…"></textarea></label>
+      <button class="primary" onclick={createTicket} disabled={busy}>{busy?'Submitting…':'Submit ticket'}</button>
+      <small class="hint">You can track our response and reply from this page.</small>
+    </section>
+  </div>
 </section>
 
 <style>
@@ -130,4 +132,35 @@
  .message p{font-size:14px}
  .reply-row{grid-template-columns:minmax(0,1fr) 150px}
  @media(max-width:760px){.support-page{padding:14px 0 20px}.support-heading{align-items:flex-start;gap:8px}.support-heading p:not(.eyebrow){font-size:12px}.refresh{padding:8px 10px;white-space:nowrap;font-size:12px}.ticket-card{padding:15px}.reply-row{grid-template-columns:1fr}}
+
+ .support-page{padding:7px 0 20px}
+ .support-heading{align-items:center;gap:8px;margin-bottom:10px}
+ .support-heading h1{font-size:clamp(23px,3vw,31px);line-height:1.2;margin:0 0 3px;letter-spacing:-.5px}
+ .support-heading p:not(.eyebrow){font-size:12px;line-height:1.3}
+ .refresh{min-height:44px;flex:none;padding:6px 10px}
+ .support-grid{align-items:start;gap:10px}
+ .ticket-review{min-width:0;display:grid;gap:8px}
+ .ticket-card{min-width:0;padding:11px;border-radius:12px;box-shadow:none}
+ .card-title{gap:8px;margin-bottom:8px}
+ .title-icon{width:32px;height:32px;border-radius:9px}
+ .card-title h2,.conversation h2{font-size:17px;line-height:1.2;margin:0 0 3px}
+ .ticket-card label{gap:4px;margin:0 0 9px}
+ .ticket-card input,.ticket-card select,.ticket-card textarea{min-height:44px;margin:0;padding:8px 10px}
+ .ticket-items{gap:6px;max-height:380px;overflow:auto}
+ .ticket-item{padding:9px;gap:3px;min-height:44px;border-radius:9px}
+ .status{font-size:11px;line-height:1.2;white-space:normal;overflow-wrap:anywhere}
+ .ticket-item-top>*{min-width:0;overflow-wrap:anywhere}
+ .ticket-item small{font-size:11px;line-height:1.3}
+ .empty{padding:8px 5px;margin:0}
+ .conversation{margin:0}
+ .conversation-head{padding-bottom:8px}
+ .conversation-head .eyebrow{margin:0 0 3px;letter-spacing:.7px}
+ .messages{gap:8px;padding:10px 0;max-height:340px}
+ .message{padding:8px 10px}
+ .message-meta{flex-wrap:wrap;gap:3px 9px;font-size:11px}
+ .message p{margin-top:5px}
+ .reply-row{padding-top:8px;gap:7px}
+ .feedback{margin-bottom:8px;overflow-wrap:anywhere}
+ .hint{margin-top:6px}
+ @media(max-width:760px){.support-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
