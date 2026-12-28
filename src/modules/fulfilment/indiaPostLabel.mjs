@@ -95,15 +95,42 @@ const winansi={'€':128,'‚':130,'ƒ':131,'„':132,'…':133,'†':134,'‡':
 function hexPdf(value){return Array.from(value,c=>{const n=c.charCodeAt(0);const cp=winansi[c]??(n>=32&&n<=126||n>=160&&n<=255?n:undefined);if(cp===undefined||c.length!==1)throw Error('Unicode print rendering required.');return cp.toString(16).padStart(2,'0');}).join('');}
 const enc=new TextEncoder();
 function assemblePdf(objects){let pdf='%PDF-1.4\n',offsets=[0];for(let i=0;i<objects.length;i++){offsets.push(enc.encode(pdf).length);pdf+=(i+1)+' 0 obj\n'+objects[i]+'\nendobj\n';}const xref=enc.encode(pdf).length;pdf+='xref\n0 '+offsets.length+'\n0000000000 65535 f \n'+offsets.slice(1).map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF';return enc.encode(pdf);}
-export function buildLabelPdf(model){
- const stream=['0 g 0 G 0.7 w',...model.ops.map(op=>op.kind==='text'?'BT /'+(op.bold?'F2':'F1')+' '+op.size+' Tf 1 0 0 1 '+num(op.x)+' '+num(model.height-op.y-op.size)+' Tm <'+hexPdf(op.value)+'> Tj ET':[num(op.x),num(model.height-op.y-op.h),num(op.w),num(op.h),'re',op.fill?'f':'S'].join(' '))].join('\n');
- return assemblePdf(['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+model.width+' '+model.height+'] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>','<< /Length '+enc.encode(stream).length+' >>\nstream\n'+stream+'\nendstream']);
+export function buildBulkLabelModels(orders,oddSide='left'){
+ if(!Array.isArray(orders)||orders.length<1||orders.length>50||!['left','right'].includes(oddSide))throw Error('Select 1–50 confirmed orders and choose the final sticker side.');
+ const articles=new Set(),invoices=new Set(),saleIds=new Set(),models=[];
+ for(const row of orders){
+  const {saved,sale,confirmed}=row,article=normalizeArticle(saved?.trackingNumber).value;
+  if(!saved||!sale||saved.saleId!==sale.id||saved.invoiceNo!==sale.invoiceNo||sale.channel!=='online'||sale.status!=='completed'||!labelReady(saved,saved,confirmed)||!article||articles.has(article)||invoices.has(sale.invoiceNo)||saleIds.has(sale.id))throw Error('Each selected order must have a distinct invoice and confirmed saved article number.');
+  articles.add(article);invoices.add(sale.invoiceNo);saleIds.add(sale.id);
+ }
+ for(let i=0;i<orders.length;i+=2){
+  const a=orders[i],b=orders[i+1];
+  if(!b)models.push(createLabelModel(a.saved,a.sale,oddSide));
+  else models.push(combineA4Labels(createLabelModel(a.saved,a.sale,'left'),createLabelModel(b.saved,b.sale,'right')));
+ }
+ return models;
+}
+function pdfStream(model){
+ return ['0 g 0 G 0.7 w',...model.ops.map(op=>op.kind==='text'?'BT /'+(op.bold?'F2':'F1')+' '+op.size+' Tf 1 0 0 1 '+num(op.x)+' '+num(model.height-op.y-op.size)+' Tm <'+hexPdf(op.value)+'> Tj ET':[num(op.x),num(model.height-op.y-op.h),num(op.w),num(op.h),'re',op.fill?'f':'S'].join(' '))].join('\n');
+
+}
+export function buildLabelPdf(model){return buildBulkLabelPdf([model]);}
+export function buildBulkLabelPdf(models){
+ if(!Array.isArray(models)||!models.length||models.length>25)throw Error('Select 1–50 labels.');
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids ['+models.map((_,i)=>(5+i*2)+' 0 R').join(' ')+'] /Count '+models.length+' >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
+ for(const model of models){
+  const stream=pdfStream(model),contentId=objects.length+2;
+  objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+model.width+' '+model.height+'] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents '+contentId+' 0 R >>','<< /Length '+enc.encode(stream).length+' >>\nstream\n'+stream+'\nendstream');
+ }
+ return assemblePdf(objects);
 }
 const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function labelSvg(model){
  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+model.width+' '+model.height+'" role="img" aria-label="India Post label"><rect width="'+model.width+'" height="'+model.height+'" fill="white"/>'+model.ops.map(op=>op.kind==='text'?'<text x="'+op.x+'" y="'+(op.y+op.size)+'" font-size="'+op.size+'" font-weight="'+(op.bold?'700':'400')+'" fill="#000">'+esc(op.value)+'</text>':'<rect x="'+op.x+'" y="'+op.y+'" width="'+op.w+'" height="'+op.h+'" fill="'+(op.fill?'black':'none')+'" stroke="'+(op.fill?'none':'black')+'" stroke-width=".7"/>').join('')+'</svg>';
 }
-export function labelPrintDocument(model){
+export function labelPrintDocument(model){return bulkLabelPrintDocument([model]);}
+export function bulkLabelPrintDocument(models){
+ const model=models[0];
  const isA4=model.placement==='left'||model.placement==='right'||model.placement==='two';const paper=isA4?'A4':'A5',width=isA4?'297mm':'148mm',height='210mm',orientation=isA4?'landscape':'portrait';
- return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>India Post '+paper+' label '+esc(model.article)+'</title><style>@page{size:'+paper+' '+orientation+';margin:0}html,body{margin:0;background:white;color:black;font-family:Arial,"Noto Sans Kannada",sans-serif}main{width:'+width+';height:'+height+';margin:0 auto}svg{width:100%;height:100%;display:block}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print / Save '+paper+' PDF</button><main>'+labelSvg(model)+'</main></body></html>';
+ return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>India Post '+paper+' label '+esc(model.article)+'</title><style>@page{size:'+paper+' '+orientation+';margin:0}html,body{margin:0;background:white;color:black;font-family:Arial,"Noto Sans Kannada",sans-serif}main{width:'+width+';height:'+height+';margin:0 auto;break-after:page;page-break-after:always}main:last-child{break-after:auto;page-break-after:auto}svg{width:100%;height:100%;display:block}@media print{button{display:none}}</style></head><body><button onclick="window.print()">Print / Save '+paper+' PDF</button>'+models.map(page=>'<main>'+labelSvg(page)+'</main>').join('')+'</body></html>';
 }

@@ -3,7 +3,7 @@ import {writeFileSync,mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {normalizeArticle,code128Modules,createLabelModel,combineA4Labels,buildLabelPdf,labelReady,findDuplicateArticle,labelPrintDocument} from '../src/modules/fulfilment/indiaPostLabel.mjs';
+import {normalizeArticle,code128Modules,createLabelModel,combineA4Labels,buildLabelPdf,buildBulkLabelModels,buildBulkLabelPdf,bulkLabelPrintDocument,labelReady,findDuplicateArticle,labelPrintDocument} from '../src/modules/fulfilment/indiaPostLabel.mjs';
 import {requestLabelTarget,takeLabelTarget} from '../src/modules/fulfilment/dispatchLabelNavigation.mjs';
 import {Code128Reader,BitArray} from '@zxing/library';
 const draft={id:"synthetic",saleId:"synthetic",recipientName:"Synthetic O’Neil (Customer)",recipientMobile:"9000000000",addressLine:"Unit 12 / Block (B) – Test Road; A&B, Backslash \\ Test. Long-address line with multiple words, repeated for verification.",city:"Mangaluru",state:"Karnataka",pincode:"575002",postOffice:"Kadri",trackingNumber:"EA123456785IN",courier:"India Post",status:"pending",codAmount:0};
@@ -42,6 +42,9 @@ const temp=mkdtempSync(join(tmpdir(),"india-post-label-"));try{
  const scanY=Math.round((filled[0].y+filled[0].h/2)*150/72);const pixelRow=new BitArray(width);for(let x=0;x<width;x++)if(pixels[scanY*width+x]<128)pixelRow.set(x);assert.equal(new Code128Reader().decodeRow(scanY,pixelRow).getText(),draft.trackingNumber);
  const extracted=execFileSync("pdftotext",["-layout",pdf,"-"],{encoding:"utf8"}).replace(/\s+/g," ");
  for(const value of ["1309075351","PREPAID","Synthetic O’Neil (Customer)","Unit 12 / Block (B) – Test Road; A&B, Backslash \\ Test.","Long-address line with multiple words, repeated for verification.","PIN: 575002","DURGA VENTURES","ONL-2026-27/TEST1","EA123456785IN"])assert.ok(extracted.includes(value),value+" absent: "+extracted);
+ const entries=Array.from({length:5},(_,i)=>{const id='bulk-'+i,trackingNumber='123456789012'+i,invoiceNo='ONL-BULK-'+i;return {saved:{...draft,id,saleId:id,invoiceNo,trackingNumber},confirmed:trackingNumber,sale:{...sale,id,invoiceNo,channel:'online',status:'completed'}};});
+ const sheets=buildBulkLabelModels(entries,'right');assert.equal(sheets.length,3);assert.equal(sheets[2].placement,'right');assert.equal(buildBulkLabelModels(entries.slice(0,4)).length,2);assert.throws(()=>buildBulkLabelModels([entries[0],entries[0]]));assert.throws(()=>buildBulkLabelModels([{...entries[0],confirmed:''}]));assert.throws(()=>buildBulkLabelModels([{...entries[0],sale:{...entries[0].sale,status:'cancelled'}}]));
+ const multi=join(temp,'bulk.pdf');writeFileSync(multi,buildBulkLabelPdf(sheets));assert.match(execFileSync('pdfinfo',[multi],{encoding:'utf8'}),/Pages:\s+3/);const finalPage=execFileSync('pdftotext',['-f','3','-l','3','-layout',multi,'-'],{encoding:'utf8'});assert.ok(finalPage.includes('ONL-BULK-4'));assert.ok(!finalPage.includes('ONL-BULK-3'));assert.equal((bulkLabelPrintDocument(sheets).match(/<main>/g)??[]).length,3);
  const a4=join(temp,"two.pdf");writeFileSync(a4,buildLabelPdf(both));const landscape=execFileSync("pdfinfo",[a4],{encoding:"utf8"});assert.match(landscape,/Pages:\s+1/);assert.match(landscape,/841\.89 x 595\.28 pts/);
  const pair=execFileSync("pdftotext",["-layout",a4,"-"],{encoding:"utf8"});for(const value of ["Synthetic Right","Synthetic O’Neil (Customer)","EA123456785IN","1234567890123","ONL-TEST2","ONL-2026-27/TEST1"])assert.ok(pair.includes(value),value);
  console.log("A4 landscape left/right two-distinct-order extraction and die-cut margins passed.");
