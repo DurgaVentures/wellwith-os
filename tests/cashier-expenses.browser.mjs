@@ -8,26 +8,26 @@ const chromium=pw.chromium??pw.default?.chromium;
 const port=Number(process.env.CASHIER_BROWSER_PORT||5192);
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{
  name:'cashier-expense-fixture',enforce:'pre',transform(source,id){
-  if(id.endsWith('/src/main.ts'))return `import{mount}from'svelte';import './styles/global.css';const mode=new URLSearchParams(location.search).get('mode');const target=document.getElementById('app');target.classList.add('page-content');const mod=['expenses','void-expenses'].includes(mode??'')?await import('./modules/expenses/Expenses.svelte'):mode==='staff'?await import('./modules/expenses/StaffCounterExpenses.svelte'):mode==='books'?await import('./modules/books/Books.svelte'):await import('./modules/pos/CashierShiftPanel.svelte');mount(mod.default,{target});`;
-  if(!['CashierShiftPanel.svelte','Expenses.svelte','StaffCounterExpenses.svelte','Books.svelte'].some(f=>id.endsWith('/'+f)))return;
+  if(id.endsWith('/src/main.ts'))return `import{mount}from'svelte';import './styles/global.css';const mode=new URLSearchParams(location.search).get('mode');const target=document.getElementById('app');target.classList.add('page-content');const mod=['expenses','void-expenses','correction-expenses'].includes(mode??'')?await import('./modules/expenses/Expenses.svelte'):mode==='staff'?await import('./modules/expenses/StaffCounterExpenses.svelte'):mode==='books'?await import('./modules/books/Books.svelte'):await import('./modules/pos/CashierShiftPanel.svelte');mount(mod.default,{target});`;
+  if(!['CashierShiftPanel.svelte','Expenses.svelte','StaffCounterExpenses.svelte','Books.svelte','CounterDuplicateCorrection.svelte'].some(f=>id.endsWith('/'+f)))return;
   const auth=`const auth={get currentUser(){return {uid:sessionStorage.getItem('fixture-uid')||'fixture',displayName:'Synthetic staff'}}},db={},functions={};`;
   const firestore=`
    const snap=(data:any)=>({id:data?.id??'fixture',exists:()=>data!==null,data:()=>data});
    const collection=(_d:any,name:string,...args:any[])=>({name,args}),doc=(_d:any,name:string,id:string)=>({name,id});
    const query=(r:any,..._args:any[])=>r,where=(...v:any[])=>v,orderBy=(...v:any[])=>v,limit=(...v:any[])=>v;
-   const mode=new URLSearchParams(location.search).get('mode');const role=['expenses','void-expenses','manager','books'].includes(mode??'')?'owner':mode==='rotation'?'telecaller':'cashier';
+   const mode=new URLSearchParams(location.search).get('mode');const role=['expenses','void-expenses','correction-expenses','manager','books'].includes(mode??'')?'owner':mode==='rotation'?'telecaller':'cashier';
    const fixtureShift={id:'shift',cashierUid:['manager','books'].includes(mode??'')?'foreign-cashier':'fixture',cashierName:'Synthetic cashier',status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',openingCash:mode==='balance'?1110:100,closedAtClient:'2026-12-26T12:00:00Z',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined,closingReconciliation:sessionStorage.getItem('fixture-normal-review')?{date:'2026-12-26',expectedCashPaise:10000,observedCashPaise:10000,shift:{cash:0,upi:3300,card:1500,bank:0},observedUpiPaise:3300,observedCardPaise:1500,pettyCashPaise:0,otherCashMovements:0,unresolvedPayments:0,variances:{cashPaise:0,upiPaise:0,cardPaise:0}}:undefined,openedAtClient:'2026-12-26T08:00:00Z'};
    const getDoc=async(r:any)=>mode==='rotation'&&r.name==='cashierShifts'?(r.id==='active-control'?snap(sessionStorage.getItem('fixture-rotation-open')?{status:'open',activeShiftId:'new-shift',lastClosedShiftId:'shift'}:{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}):r.id==='shift'?snap({...fixtureShift,status:'pending_review',cashierUid:'old-cashier',closedBy:'old-cashier',closedAt:{toDate:()=>new Date()},closingCash:115,closingReconciliation:{shiftId:'shift',observedCashPaise:11500,observedUpiPaise:0,observedCardPaise:0}}):snap({...fixtureShift,id:'new-shift',cashierUid:'fixture',status:'open',openingCash:115,handoverFromShiftId:'shift',handoverPriorStatus:'pending_review'})):r.name==='users'?snap({role,status:'active',displayName:'Synthetic staff'}):r.name==='cashierShifts'&&r.id==='active-control'?snap(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'}):r.name==='cashierShifts'?snap({...fixtureShift,status:sessionStorage.getItem('fixture-closed')?'pending_review':'open'}):snap(null);
    const rows:Record<string,any[]>={
     cashierShifts:[{id:'active-control',...(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'})},fixtureShift],
     expenseCategories:[{id:'cat',businessUnit:'general',category:'Office supplies',subcategories:[]}],
     expenses:[{id:'pc',expenseNo:'PC-FIX',expenseDate:'2026-12-26',createdAt:'2026-12-26T07:00:00Z',businessUnit:'store',category:'Other',description:'Synthetic counter payout',totalAmount:15,paidAmount:15,paymentStatus:'paid',paymentMode:'Cash',cashierShiftId:'shift',recordedFrom:'cashier_shift',reviewStatus:'pending_review',supplierInvoiceNo:'PROOF'},...Array.from({length:63},(_,i)=>({id:'e'+i,expenseNo:'EXP-'+i,expenseDate:'2026-12-26',businessUnit:'general',category:'Office supplies',description:'Synthetic office expense '+i,totalAmount:5,paidAmount:5,paymentMode:'UPI',paymentStatus:'paid',reviewStatus:'approved'}))]};
-   if(mode==='void-expenses'){
+   if(['void-expenses','correction-expenses'].includes(mode??'')){
     const base={expenseDate:new Date(Date.now()+19800000).toISOString().slice(0,10),businessUnit:'store',exhibitionId:'',exhibitionName:'',allocationType:'direct',recordedFrom:'cashier_shift',paymentSource:'store_counter',cashierShiftId:'shift',category:'Fuel',paymentMode:'Cash',paymentStatus:'paid',status:'paid',totalAmount:100,paidAmount:100,amountEntered:100,taxableAmount:100,outstandingAmount:0,gstRate:0,gstAmount:0,itcAmount:0,itcEligible:false,reviewStatus:'awaiting_document'};
     const retained='PC-20261228-BBBBBBCCCC';
-    rows.expenses=[{...base,id:'retained',expenseNo:retained,staffExpenseRequestId:'synthetic-staff-request',description:'Synthetic genuine delivery'},...['PC-20261228-AAAAAA','PC-20261228-CCCCCC'].map((expenseNo,i)=>({...base,id:'void-'+i,expenseNo,description:'Synthetic duplicate delivery',counterExpenseDuplicateVoid:{version:1,eventId:'a'.repeat(64),shiftId:'shift',expenseNo,retainedExpenseNo:retained,paidPaise:10000}}))];
+    rows.expenses=[{...base,id:'retained',expenseNo:retained,staffExpenseRequestId:'synthetic-staff-request',description:'Synthetic genuine delivery'},...['PC-20261228-AAAAAA','PC-20261228-CCCCCC'].map((expenseNo,i)=>({...base,id:'void-'+i,expenseNo,description:'Synthetic duplicate delivery',...(mode==='void-expenses'?{counterExpenseDuplicateVoid:{version:1,eventId:'a'.repeat(64),shiftId:'shift',expenseNo,retainedExpenseNo:retained,paidPaise:10000}}:{})}))];
    }
-   const getDocs=async(r:any)=>({docs:(r.name==='cashierShifts'?[{id:'active-control',...(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'})},{...fixtureShift,status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined}]:(rows[r.name]??[])).map(snap)});
+   const getDocs=async(r:any)=>{if(r.name==='expenses'&&mode==='correction-expenses'&&sessionStorage.getItem('fixture-duplicate-void'))rows.expenses=rows.expenses.map(e=>e.id.startsWith('void-')?{...e,counterExpenseDuplicateVoid:{version:1,eventId:'a'.repeat(64),shiftId:'shift',expenseNo:e.expenseNo,retainedExpenseNo:'PC-20261228-BBBBBBCCCC',paidPaise:10000}}:e);return ({docs:(r.name==='cashierShifts'?[{id:'active-control',...(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'})},{...fixtureShift,status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined}]:(rows[r.name]??[])).map(snap)});};
    const unexpected=async()=>{throw Error('unexpected legacy transaction')},deleteDoc=unexpected,updateDoc=unexpected,writeBatch=unexpected,serverTimestamp=()=>null;
    const runTransaction=async(_d:any,fn:any)=>{
      if(mode!=='books'||!sessionStorage.getItem('fixture-enable-review'))throw Error('unexpected legacy transaction');
@@ -69,6 +69,14 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,st
      if(p.id!=='staff-payout'||p.shiftId!=='shift'||p.amountPaise!==10000)throw Error('Unexpected payout');
      if(!sessionStorage.getItem('fixture-paid')){sessionStorage.setItem('fixture-paid','yes');sessionStorage.setItem('fixture-petty',String(Number(sessionStorage.getItem('fixture-petty')||0)+p.amountPaise));}
      return {data:{saved:true,status:'paid',expenseNo:'PC-SYNTHETIC'} as Res};
+    }
+    if(name==='voidDuplicateCounterExpenses'){
+     const result={shiftId:p.shiftId,retainedExpenseNo:p.retainedExpenseNo,duplicateExpenseNos:p.duplicateExpenseNos,paidPaise:10000,correctionPaise:20000,recordedBeforePaise:81000,recordedAfterPaise:101000,pettyBeforePaise:30000,pettyAfterPaise:10000,otherCashMovements:0,unresolvedPayments:0,businessDayChanged:false,reviewDigest:'c'.repeat(64)};
+     if(p.shiftId!=='shift'||p.retainedExpenseNo!=='PC-20261228-BBBBBBCCCC'||JSON.stringify(p.duplicateExpenseNos)!==JSON.stringify(['PC-20261228-AAAAAA','PC-20261228-CCCCCC']))throw Error('Wrong receipt selection');
+     if(p.action==='preview')return {data:{...result,ready:true,saved:false} as Res};
+     if(p.reviewDigest!==result.reviewDigest||p.action!=='commit')throw Error('Wrong saved preview');
+     if(!sessionStorage.getItem('fixture-duplicate-void')){sessionStorage.setItem('fixture-duplicate-void','yes');throw Error('Synthetic lost confirmation');}
+     return {data:{...result,eventId:'a'.repeat(64),saved:true,replayed:true} as Res};
     }
     if(name==='manageCashierShiftIntervention'){
      if(p.action==='preview')return {data:{ready:true,shiftId:p.shiftId,kind:p.kind,closingCash:p.closingCash,previousClosingCash:sessionStorage.getItem('fixture-manager-count')===null?null:Number(sessionStorage.getItem('fixture-manager-count')),openingCash:100,reviewDigest:'b'.repeat(64),financeReviewOutstanding:true,electronicReviewRequired:true} as Res};
@@ -193,6 +201,20 @@ try{
   if(width<=650)assert.equal(await v.locator('.expense-mobile-list').getByText('Voided duplicate',{exact:true}).count(),2);
   else assert.equal(await v.locator('tbody').getByText('Voided duplicate',{exact:true}).count(),2);
   await v.close();
+  const fix=await open(width,'correction-expenses');await fix.getByRole('button',{name:'Counter cash',exact:true}).click();
+  if(width<=650){await fix.locator('.expense-mobile-list .expense-card-main').filter({hasText:'PC-20261228-AAAAAA'}).click();}
+  else{await fix.locator('tbody tr').filter({hasText:'PC-20261228-AAAAAA'}).getByRole('button',{name:'View',exact:true}).click();}
+  await fix.getByRole('button',{name:'Correct duplicate receipt',exact:true}).click();
+  const correction=fix.getByRole('region',{name:'Correct duplicate counter expense'});
+  await correction.getByLabel('Duplicate receipt 2 (optional)').fill('PC-20261228-CCCCCC');
+  await correction.getByLabel('Retain actual paid staff receipt').fill('PC-20261228-BBBBBBCCCC');await correction.getByLabel('Correction reason').fill('Synthetic owner confirmed only one actual delivery payment');
+  await correction.getByRole('button',{name:'Review exact receipts'}).click();await correction.getByText('After correction',{exact:true}).waitFor();assert.match(await correction.locator('.amounts').innerText(),/810[.]00.*1,010[.]00/s);
+  fix.once('dialog',dialog=>dialog.dismiss());await correction.getByRole('button',{name:'Confirm duplicate record correction'}).click();assert.equal(await fix.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')).filter(v=>v.name==='voidDuplicateCounterExpenses'&&v.payload.action==='commit').length),0);
+  fix.once('dialog',dialog=>dialog.accept());await correction.getByRole('button',{name:'Confirm duplicate record correction'}).click();await correction.getByText(/Correction outcome not confirmed/).waitFor();
+  await fix.reload();await correction.getByRole('button',{name:'Retry same correction'}).click();await correction.getByText(/Correction confirmed/).waitFor();
+  const commits=await fix.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')).filter(v=>v.name==='voidDuplicateCounterExpenses'&&v.payload.action==='commit'));assert.equal(commits.length,2);assert.deepEqual(commits[0].payload,commits[1].payload);
+  await correction.getByRole('button',{name:'Close',exact:true}).click();await fix.getByRole('button',{name:'Counter cash',exact:true}).click();assert.match(await fix.locator('.register-bottom').innerText(),/3 displayed.*₹100[.]00 effective total/);
+  assert.ok(await fix.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'correction confirmation overflow '+width);await fix.close();
   const f=await open(width,'staff');
   await f.getByRole('button',{name:/Small expenses \/ counter cash/}).click();
   await f.getByRole('button',{name:/Request cash expense/}).click();

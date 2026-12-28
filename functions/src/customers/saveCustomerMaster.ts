@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {prepareTelecallerPosCrm} from '../pos/telecallerPosCrm.js';
 const createRoles=new Set(['super_admin','owner','manager','accounts','marketing']);
 const editRoles=new Set(['super_admin','owner','manager']);
 const allowed=(p:any,edit:boolean)=>p?.status==='active'&&(edit?editRoles:createRoles).has(p.role);
@@ -27,7 +28,7 @@ const snapshot=(v:any):Form=>Object.fromEntries(fields.map(k=>[k,String(v[k]??(k
 // retain their existing narrower role checks below.
 const posRoles=new Set(['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller']);
 const posChannels=new Set(['store','exhibition','online','b2b']);
-const canQuickSave=(staff:any,channel:string)=>staff?.status==='active'&&posRoles.has(staff.role)&&(staff.role!=='telecaller'||channel==='online');
+const canQuickSave=(staff:any,channel:string)=>staff?.status==='active'&&posRoles.has(staff.role)&&(staff.role!=='telecaller'||['online','store','exhibition'].includes(channel));
 async function posQuickSave(uid:string,d:any){
  if(Object.keys(d).sort().join(',')!=='action,channel,mobile,name'||typeof d.channel!=='string'||!posChannels.has(d.channel)||typeof d.name!=='string'||!d.name.trim()||d.name.length>200||typeof d.mobile!=='string'||d.mobile.length>30||!/^\+?[0-9 ()-]+$/.test(d.mobile.trim()))throw new HttpsError('invalid-argument','Enter a customer name and valid mobile number.');
  const mobile=normalizeIndianMobile(d.mobile),name=d.name.trim(),channel=d.channel;
@@ -62,6 +63,7 @@ export const saveCustomerMaster=onCall({cors:callableCors,region:'asia-south1',s
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
  const d=request.data;
  if(d&&typeof d==='object'&&!Array.isArray(d)&&d.action==='posQuickSave')return posQuickSave(uid,d);
+ if(d&&typeof d==='object'&&!Array.isArray(d)&&d.action==='prepareTelecallerPosCrm')return prepareTelecallerPosCrm(getFirestore(),uid,d);
  if(!d||typeof d!=='object'||Array.isArray(d)||!['create','edit'].includes(d.action)||Object.keys(d).sort().join(',')!==(d.action==='create'?'action,profile,requestId':'action,before,customerId,profile,requestId')||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||(d.action==='edit'&&!idOk(d.customerId)))throw new HttpsError('invalid-argument','Invalid customer save request.');
  const edit=d.action==='edit',db=getFirestore(),staff=db.collection('users').doc(uid);
  if(!allowed((await staff.get()).data(),edit))throw new HttpsError('permission-denied','Your role cannot perform this customer master action.');

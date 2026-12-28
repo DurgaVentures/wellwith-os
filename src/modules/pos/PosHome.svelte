@@ -1980,6 +1980,7 @@ authorized = true;
   }
 
   function changeChannel(next: Channel) {
+    if(isTelecaller&&appliedCrmLeadId&&next!=='online'){error='Select a Customer Master customer for Store or Exhibition billing. Assigned CRM opportunities remain Online.';return;}
     if (next === 'exhibition' && exhibitionSelectionError && !invoiceEditExhibition) { error = exhibitionSelectionError; return; }
     if (next === 'exhibition' && !activeExhibition && !invoiceEditExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
     channel = next;
@@ -2318,7 +2319,14 @@ authorized = true;
       const resolvedCustomerId = customerRef?.id ?? null;
       // Every identifiable POS customer gets one persistent CRM follow-up lead.
       // The deterministic ID prevents repeat invoices from creating duplicate leads.
-      const posLeadRef = normalizedMobile.length === 10 ? doc(db, 'leads', `pos_mobile_${normalizedMobile}`) : null;
+      const telecallerServerCrm=isTelecaller&&!!resolvedCustomerId&&!!customerName.trim()&&normalizedMobile.length===10&&['store','exhibition','online'].includes(channel);
+      if(telecallerServerCrm){
+        billingStep='preparing customer follow-up';
+        if(!functions)throw new Error('Customer follow-up is unavailable. Refresh POS and retry.');
+        const result=(await httpsCallable(functions,'saveCustomerMaster')({action:'prepareTelecallerPosCrm',saleId:saleRef.id,customerId:resolvedCustomerId,mobile:normalizedMobile,channel})).data as {prepared?:boolean};
+        if(result?.prepared!==true)throw new Error('Customer follow-up was not confirmed. Retry before billing.');
+      }
+      const posLeadRef = !telecallerServerCrm&&normalizedMobile.length === 10 ? doc(db, 'leads', `pos_mobile_${normalizedMobile}`) : null;
       const crmAssignmentRef = doc(db, 'businessSettings', 'crmAssignment');
 
       billingStep = 'initializing the invoice sequence';
@@ -2391,8 +2399,10 @@ authorized = true;
         }
         billingStep = 'reading the customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
+        billingStep = 'reading the customer follow-up';
         const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
         const appliedCrmLeadRef = appliedCrmLeadId ? doc(db!, 'leads', appliedCrmLeadId) : null;
+        billingStep = 'reading the selected CRM opportunity';
         const appliedCrmLeadSnapshot = appliedCrmLeadRef ? await tx.get(appliedCrmLeadRef) : null;
         if (appliedCrmLeadId && (!appliedCrmLeadSnapshot?.exists()
           || String(appliedCrmLeadSnapshot.data().stage ?? '') === 'lost'
@@ -2400,6 +2410,7 @@ authorized = true;
           || (isTelecaller && appliedCrmLeadSnapshot.data().assignedToUid !== auth!.currentUser!.uid))) {
           throw new Error('This CRM opportunity is no longer open or assigned to you. Refresh CRM and select an active opportunity before billing.');
         }
+        billingStep = 'reading CRM assignment settings';
         const crmAssignmentSnapshot = await tx.get(crmAssignmentRef);
         const crmAssignment = crmAssignmentSnapshot.exists() ? crmAssignmentSnapshot.data() : {};
         const defaultAssigneeUid = crmAssignment.enabled === true && typeof crmAssignment.defaultAssigneeUid === 'string' ? crmAssignment.defaultAssigneeUid : '';
@@ -2613,6 +2624,7 @@ authorized = true;
         tx.set(saleRef, {
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
+          ...(telecallerServerCrm?{crmFollowUpMaterialization:'telecaller_server_v1'}:{}),
           ...(isExhibitionOverstockBilling() ? { stockOverride: { type: 'exhibition_overstock', date: selectedSaleDate, expiresOn: exhibitionOverstockEndDate, enabled: true, note: 'Temporary exhibition billing override through the end of the next business date; unallocated quantity requires fulfilment.' }, stockFulfilmentStatus: exhibitionStockShortages.size > 0 ? 'shortage_pending' : 'stock_fulfilled', stockShortageLines: [...exhibitionStockShortages.entries()].map(([productId, quantity]) => ({ productId, quantity })) } : {}),
           ...(offlineSyncQueueId ? { offlineQueueId: offlineSyncQueueId, offlineQueuedByUid, offlineQueuedByName } : {}),
           ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
@@ -2623,7 +2635,7 @@ authorized = true;
           dueDate: paymentMode === 'Credit' ? creditDueDate : '',
           customerId: resolvedCustomerId,
           customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : (matchedCustomer?.type ?? 'retail'),
-          customerName: customerName.trim() || 'Walk-in Customer', customerMobile: customerMobile.trim(), customerAlternateMobile: customerAlternateMobile.trim(),
+          customerName: customerName.trim() || 'Walk-in Customer', customerMobile: telecallerServerCrm?normalizedMobile:customerMobile.trim(), customerAlternateMobile: customerAlternateMobile.trim(),
           customerGstin: matchedCustomer?.gstin ?? '',
           customerAddress: channel === 'online'
             ? [shippingAddress.trim(), shippingCity.trim(), shippingState.trim(), shippingPincode.trim()].filter(Boolean).join(', ')
@@ -2676,8 +2688,8 @@ authorized = true;
 
       // Exhibition sales are completed conversions, not open prospects.
       // One lead per customer/event; repeat invoices update the same lead once per invoice.
-      let exhibitionLeadMessage = '';
-if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
+      let exhibitionLeadMessage = telecallerServerCrm?' CRM follow-up will be processed securely in the background.':'';
+if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telecallerServerCrm) {
   const exhibition = activeExhibition;
   try {
           const uid = auth!.currentUser!.uid;
