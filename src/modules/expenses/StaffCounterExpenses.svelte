@@ -3,7 +3,7 @@
  import {auth,functions} from '../../services/firebase/client';
  import {observeComponentAuth} from '../../services/firebase/componentAuth';
  import {counterExpenseCategories} from '../../../functions/src/expenses/counterExpenseCategories';
- let {ownOnly=false}: {ownOnly?:boolean}=$props();
+ let {ownOnly=false,onChanged=()=>{}}: {ownOnly?:boolean;onChanged?:()=>void}=$props();
  type Row={id:string;requesterUid:string;requesterName:string;amountPaise:number;category:string;description:string;proofReference:string;status:string;expenseNo:string;resolutionNote:string;createdAt:number};
  type Listing={own:Row[];pending:Row[];canPay:boolean;mayReview:boolean;payoutsEnabled:boolean;activeShiftId:string|null;more:boolean};
  type Action={action:'request';requestId:string;amount:number;category:string;description:string;proofReference:string}
@@ -39,7 +39,9 @@
   try{
    const r=await httpsCallable<Action,{saved:boolean;status:string;expenseNo?:string}>(functions,'manageStaffCounterExpenses')(p);
    if(!r.data.saved)throw new Error('Request not confirmed.');
-   if(uid!==user)return;
+   if(uid!==user||auth?.currentUser?.uid!==user)return;
+   // A successful request does not deduct cash, but only a confirmed payout can change the summary.
+   if(r.data.status==='paid'||r.data.status==='pending'){try{onChanged();}catch{/* Receipt remains authoritative; refresh is independent. */}}
    sessionStorage.removeItem(key(user));recovery=null;
    notice=r.data.status==='paid'?'Cash payout recorded · '+r.data.expenseNo:r.data.status==='pending'?'Request submitted. No cash has been deducted yet.':'Expense request '+r.data.status+'.';
    showForm=false;amount=undefined;description='';proofReference='';declineId='';declineReason='';await load();
@@ -108,15 +110,15 @@
  {/if}
 </section>
 <style>
- .counter-requests{color:#1f3a2e;min-width:0;background:#fff;border:1px solid #dce8df;border-radius:15px;overflow:hidden;margin:12px 0}
- .counter-heading{width:100%;display:flex;align-items:center;gap:10px;text-align:left;border:0;padding:12px;background:#f8fcf9;color:inherit;min-height:58px;cursor:pointer}
+ .counter-requests{color:#1f3a2e;min-width:0;background:#fff;border:1px solid #dce8df;border-radius:15px;overflow:hidden;margin:6px 0 10px}
+ .counter-heading{width:100%;display:flex;align-items:center;gap:10px;text-align:left;border:0;padding:9px 11px;background:#f8fcf9;color:inherit;min-height:50px;cursor:pointer}
  .counter-icon{width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;background:#e4f0e7;border-radius:10px;font-weight:850;font-size:20px}
  .counter-title{display:grid;flex:1;min-width:0;gap:3px}.counter-title b{font-size:14px}.counter-title small,.muted,.list-heading small{font-size:11px;color:#687e70}.chevron{font-size:20px}
  .counter-body{padding:12px;min-width:0}.counter-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
  button{min-height:38px;font:inherit;padding:7px 11px;font-size:12px;cursor:pointer;border-radius:9px;font-weight:700}button:disabled{opacity:.5;cursor:not-allowed}.primary{border:1px solid #32664c;background:#32664c;color:#fff}.secondary{border:1px solid #ccdfcf;background:white;color:#32664c}
  .counter-form{margin:12px 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px;border:1px solid #deebe0;border-radius:12px;background:#f8faf8}.counter-form p{margin:0;grid-column:1/-1;font-size:12px;line-height:1.5}
  label{display:grid;gap:5px;font-size:11px;min-width:0;font-weight:650}.wide{grid-column:1/-1}input,select{min-height:40px;border:1px solid #cfddd3;background:white;border-radius:8px;padding:7px;box-sizing:border-box;width:100%;min-width:0;color:#1f3a2e;font:inherit;font-size:14px}
- .list-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:14px 0 6px}.list-heading b{font-size:12px}.request-card{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px;border:1px solid #e4eae5;border-radius:10px;margin-bottom:6px}.request-content{display:grid;flex:1;gap:3px;min-width:120px;overflow-wrap:anywhere}.request-content strong{font-size:18px;font-weight:800}.request-content b{font-size:12px}.request-content small{font-size:11px;color:#687e70}.row-actions{display:flex;gap:5px;flex-wrap:wrap}
+ .list-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:14px 0 6px}.list-heading b{font-size:12px}.request-card{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px;border:1px solid #e4eae5;border-radius:10px;margin-bottom:6px}.request-content{display:grid;flex:1;gap:3px;min-width:120px;overflow-wrap:anywhere}.request-content strong{font-size:18px;font-weight:800}.request-content b{font-size:12px}.request-content small{font-size:11px;color:#687e70}.row-actions{display:flex;gap:5px;flex-wrap:wrap}
  .warn,.good{font-size:12px;padding:8px 10px;border-radius:8px;line-height:1.45}.warn{background:#fff4e5;color:#895621}.good{background:#e7f3e9;color:#2e6746}.muted{margin:10px 0}
  @media(max-width:380px){.counter-form{grid-template-columns:1fr}.counter-body{padding:9px}.request-card{padding:8px}.list-heading{display:grid;gap:2px}}
 </style>
