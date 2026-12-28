@@ -1,11 +1,11 @@
 <script lang="ts">
   import { thermalReceiptHtml, createThermalReceiptPng } from './thermalReceipt.mjs';
   import InvoicePeriod from './InvoicePeriod.svelte';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { indiaSaleWindow, summarizeSales, formatRegisterMoney, type RegisterMetricRow, type RegisterSummary } from './salesRegisterMetrics.mjs';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, getDoc, getDocFromServer, getDocs, getDocsFromServer, onSnapshot, limit, startAfter, orderBy, query, where, doc, runTransaction, serverTimestamp, type QuerySnapshot, type DocumentData } from 'firebase/firestore';
+  import { collection, getDoc, getDocFromServer, getDocs, getDocsFromServer, onSnapshot, limit, startAfter, orderBy, documentId, query, where, doc, runTransaction, serverTimestamp, type QuerySnapshot, type DocumentData } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
@@ -50,7 +50,7 @@
     });
   }
   let dateTimer: ReturnType<typeof setInterval>|undefined;
-  onDestroy(()=>{loadEpoch++;summaryEpoch++;todayEpoch++;headRevision++;detailEpoch++;transferEpoch++;stopHead?.();if(headTimer)clearTimeout(headTimer);if(summaryTimer)clearTimeout(summaryTimer);if(todayTimer)clearTimeout(todayTimer);if(dateTimer)clearInterval(dateTimer);verifiedHead=[];verifiedUid='';verifiedRole='';});
+  onDestroy(()=>{historyAttempt++;loadEpoch++;summaryEpoch++;todayEpoch++;headRevision++;detailEpoch++;transferEpoch++;stopHead?.();if(headTimer)clearTimeout(headTimer);if(summaryTimer)clearTimeout(summaryTimer);if(todayTimer)clearTimeout(todayTimer);if(dateTimer)clearInterval(dateTimer);verifiedHead=[];verifiedUid='';verifiedRole='';});
   let loading = $state(true);
   let authorized = $state(false);
   let error = $state('');
@@ -187,7 +187,7 @@
   function dismissTransferReview(){if(!transferringInvoices)closeTransferReview();}
   const canReplaceStoreInvoice=$derived(authorized&&invoiceRegisterRole==='super_admin');
   async function startChannelCorrection(sale:Sale){
-    if(!canReplaceStoreInvoice||!detailVerified||!registerComplete||sale.status!=='completed'||sale.channel!=='store')return;
+    if(!canReplaceStoreInvoice||!detailVerified||!registerComplete||sale.status!=='completed'||sale.channel!=='store'||(historyDetail&&!sales.some(s=>s.id===sale.id)))return;
     selectedTransferIds=[sale.id];closeDetails();await openBulkTransfer();
   }
   async function confirmChannelCorrection(){
@@ -270,17 +270,99 @@
     return Boolean(sale.saleDate && (sale.invoiceIssueDate || (date ? indiaDay(date) : '')) && sale.saleDate !== (sale.invoiceIssueDate || (date ? indiaDay(date) : '')));
   };
   const displayDate = (sale: Sale) => wasDateDifferent(sale) ? displayBusinessDay(sale.saleDate) + ' · actual sale' : timestampDate(sale.createdAt) ? recordedAt(sale) : sale.saleDate || '—';
-  const filteredSales = $derived(sales.filter(sale => {
-    const term = searchText.trim().toLowerCase();
+  type SearchFilters={term:string;channel:string;payment:string;status:string;from:string;to:string};
+  function currentSearchFilters():SearchFilters {
+    return {term:searchText.trim().toLowerCase(),channel:channelFilter,payment:paymentFilter,status:statusFilter,from:fromDate,to:toDate};
+  }
+  function matchesRegisterFilters(sale:Sale, filters:SearchFilters){
+    const {term,channel,payment,status,from,to}=filters;
     const matchesSearch = !term || [sale.invoiceNo, sale.customerName, sale.customerMobile, sale.channel, ...sale.items.map(item => `${item.productName ?? ''} ${item.sku ?? ''}`)].join(' ').toLowerCase().includes(term);
-    const matchesChannel = channelFilter === 'all' || sale.channel === channelFilter;
-    const matchesPayment = paymentFilter === 'all' || sale.paymentMode === paymentFilter;
-    const matchesStatus = statusFilter === 'all' || sale.status === statusFilter;
     const date = sale.saleDate || timestampDate(sale.createdAt)?.toISOString().slice(0, 10) || '';
-    const matchesFrom = !fromDate || date >= fromDate;
-    const matchesTo = !toDate || date <= toDate;
-    return matchesSearch && matchesChannel && matchesPayment && matchesStatus && matchesFrom && matchesTo;
-  }));
+    return matchesSearch && (channel==='all'||sale.channel===channel) && (payment==='all'||sale.paymentMode===payment) && (status==='all'||sale.status===status) && (!from||date>=from) && (!to||date<=to);
+  }
+  const filteredSales=$derived.by(()=>{const filters=currentSearchFilters();return sales.filter(sale=>matchesRegisterFilters(sale,filters));});
+  // Historical lookup is deliberately separate: never add rows to the latest-500
+  // register, summaries, bulk correction selection or CSV export.
+  const historyPageSize=100;
+  let historyAttempt=0;
+  let historyActive=$state(false),historyLoading=$state(false),historyError=$state('');
+  let historyReadAt=$state(''),historyFound=$state<Sale[]>([]);
+  let historyCursor=$state<string|null>(null),historyNext=$state<string|null>(null);
+  let historyStarts=$state<(string|null)[]>([null]),historyPageIndex=$state(0);
+  let historyExamined=$state(0),historyFinished=$state(false),historyPageReady=$state(false);
+  let historyUnreviewable=$state<number[]>([]);
+  let historyKey=$state(''),historyDetail=$state(false),historyNotice=$state('');
+  function resetHistory(notice=''){
+    historyNotice=notice;historyAttempt++;historyActive=false;historyLoading=false;historyError='';historyReadAt='';historyFound=[];
+    historyCursor=null;historyNext=null;historyStarts=[null];historyPageIndex=0;historyExamined=0;
+    historyFinished=false;historyPageReady=false;historyKey='';historyUnreviewable=[];
+  }
+  $effect(()=>{
+    const key=JSON.stringify(currentSearchFilters()),fresh=registerFresh,access=authorized;
+    untrack(()=>{if(historyActive&&(!fresh||!access||historyKey!==key))resetHistory(!fresh||!access?'Historical search cleared because connection or access changed.':'Historical search cleared because filters changed.');});
+  });
+  class HistoricalAccessError extends Error{}
+  function historyAccessLost(e:unknown){return e instanceof HistoricalAccessError||['permission-denied','unauthenticated','firestore/permission-denied','firestore/unauthenticated'].includes(String((e as {code?:unknown})?.code??''));}
+  async function verifyHistoryRole(uid:string,role:string){
+    if(!db)throw Error('Sales Register is not connected.');
+    const profile=await bounded(getDocFromServer(doc(db,'users',uid)),'Could not verify your current access.');
+    if(profile.metadata.fromCache||profile.metadata.hasPendingWrites||!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'sales')||String(profile.data().role??'').trim().toLowerCase()!==role){
+      throw new HistoricalAccessError('Your assigned role needs to be verified again. Refresh the register.');
+    }
+  }
+  async function readHistoryPage(cursor:string|null,index:number){
+    const uid=auth?.currentUser?.uid??'',epoch=loadEpoch,role=invoiceRegisterRole,filters=currentSearchFilters(),key=JSON.stringify(filters);
+    if(!db||!uid||!authorized||!registerFresh||historyLoading||registerMoreLoading||!historyActive||key!==historyKey)return;
+    const attempt=++historyAttempt;
+    const current=()=>isCurrent(epoch,uid)&&historyAttempt===attempt&&authorized&&registerFresh&&invoiceRegisterRole===role&&JSON.stringify(currentSearchFilters())===key;
+    historyLoading=true;historyError='';historyPageReady=false;historyFound=[];historyReadAt='';historyFinished=false;historyNext=null;
+    historyCursor=cursor;historyPageIndex=index;historyExamined=index*historyPageSize;
+    try{
+      await verifyHistoryRole(uid,role);
+      if(!current())return;
+      const ordered=query(collection(db,'sales'),orderBy(documentId(),'asc'));
+      const page=await bounded(getDocsFromServer(cursor===null?query(ordered,limit(historyPageSize)):query(ordered,startAfter(cursor),limit(historyPageSize))),'Historical search took too long. Retry this page.');
+      if(!current())return;
+      if(page.metadata.fromCache||page.metadata.hasPendingWrites)throw Error('Historical invoices were not confirmed by the server.');
+      if(new Set(page.docs.map(row=>row.id)).size!==page.size||(cursor!==null&&page.docs.some(row=>row.id===cursor)))throw Error('Historical cursor changed. Restart the search.');
+      const matches:Sale[]=[];let unreviewable=0;
+      for(const row of page.docs){
+        try{
+          const sale=decodeSale(row);
+          const date=sale.saleDate||timestampDate(sale.createdAt)?.toISOString().slice(0,10)||'';
+          if((filters.from||filters.to)&&(!date||!/^\d{4}-\d{2}-\d{2}$/.test(date))){unreviewable++;continue;}
+          if(matchesRegisterFilters(sale,filters))matches.push(sale);
+        }catch{unreviewable++;}
+      }
+      historyFound=matches;historyUnreviewable=[...historyUnreviewable.slice(0,index),unreviewable];
+      historyExamined=index*historyPageSize+page.size;historyReadAt=verifiedTime();historyPageReady=true;
+      historyFinished=page.size<historyPageSize;historyNext=historyFinished?null:page.docs[page.docs.length-1].id;
+      historyStarts=historyStarts.slice(0,index+1);
+    }catch(e){if(current()){if(historyAccessLost(e)){void loadSales();return;}historyError=e instanceof Error?e.message:'Unable to verify historical invoices.';historyFound=[];historyPageReady=false;}}
+    finally{if(current())historyLoading=false;}
+  }
+  function startHistory(){
+    if(!authorized||!registerFresh||registerMoreLoading)return;
+    resetHistory();historyActive=true;historyKey=JSON.stringify(currentSearchFilters());void readHistoryPage(null,0);
+  }
+  function continueHistory(){
+    if(!historyPageReady||historyNext===null||historyLoading)return;
+    const next=historyNext,index=historyPageIndex+1;
+    historyStarts=[...historyStarts.slice(0,index),next];void readHistoryPage(next,index);
+  }
+  async function openHistoricalDetail(sale:Sale){
+    const uid=auth?.currentUser?.uid??'',epoch=loadEpoch,role=invoiceRegisterRole,attempt=historyAttempt,key=historyKey;
+    const current=()=>isCurrent(epoch,uid)&&historyActive&&historyAttempt===attempt&&authorized&&registerFresh&&historyKey===key&&JSON.stringify(currentSearchFilters())===key&&invoiceRegisterRole===role;
+    if(!current()||!historyPageReady||historyLoading)return;
+    historyLoading=true;historyError='';
+    try{
+      await verifyHistoryRole(uid,role);
+      if(!current())return;
+      // The row reflects an earlier read. Always verify its exact current document.
+      openDetails(sale,true);
+    }catch(e){if(current()){if(historyAccessLost(e)){void loadSales();return;}historyError=e instanceof Error?e.message:'Unable to verify current access.';historyFound=[];historyPageReady=false;}}
+    finally{if(current())historyLoading=false;}
+  }
   const visibleSales=$derived(filteredSales.slice(0,renderLimit));
   const loadedRegisterValue=$derived(filteredSales.filter(sale=>sale.status==='completed').reduce((sum,sale)=>sum+Number(sale.total??sale.subtotal??0),0));
   $effect(()=>{const filtered=!!(searchText.trim()||channelFilter!=='all'||paymentFilter!=='all'||statusFilter!=='all'||fromDate||toDate);renderLimit=pageSize;if(filtered)olderWanted=true;});
@@ -383,9 +465,11 @@
     canDeleteInvoices=value&&invoiceRegisterRole==='super_admin';
   }
   function clearVerifiedRegister(){
+    resetHistory();
     sales=[];verifiedHead=[];verifiedUid='';verifiedRole='';headVerifiedAt='';olderVerifiedAt='';todayByChannel=null;summaryByChannel=null;todayVerifiedAt='';monthVerifiedAt='';
   }
   async function loadSales() {
+    resetHistory();
     const epoch=++loadEpoch,uid=auth?.currentUser?.uid??'';
     const retain=uid!==''&&uid===verifiedUid;
     stopHead?.();stopHead=undefined;if(headTimer)clearTimeout(headTimer);if(summaryTimer)clearTimeout(summaryTimer);if(todayTimer)clearTimeout(todayTimer);summaryTimer=undefined;todayTimer=undefined;todayRefreshPending=false;monthRefreshPending=false;
@@ -653,9 +737,9 @@
     }catch(e){if(current())detailError=e instanceof Error?e.message:'Unable to verify invoice details.';}
     finally{if(current())detailLoading=false;}
   }
-  function openDetails(sale: Sale) {
-    detailEpoch++;selectedSale=sale;billWhatsappMobile=normalizeIndianMobile(sale.customerMobile||'');customerProfileNotice='';customerProfileError='';showDetails=true;detailError='';detailLoading=false;
-    detailVerified=registerFresh&&verifiedHead.some(r=>r.id===sale.id);
+  function openDetails(sale: Sale, historical=false) {
+    historyDetail=historical;detailEpoch++;selectedSale=sale;billWhatsappMobile=normalizeIndianMobile(sale.customerMobile||'');customerProfileNotice='';customerProfileError='';showDetails=true;detailError='';detailLoading=false;
+    detailVerified=!historical&&registerFresh&&verifiedHead.some(r=>r.id===sale.id);
     if(registerFresh&&!detailVerified)void verifySelectedDetail(sale.id);
   }
   async function openCustomerProfileEditor() {
@@ -818,7 +902,7 @@
       if(auth?.currentUser?.uid===uid){dateCorrectionError=(e instanceof Error?e.message:'Not confirmed.')+' If connection was interrupted, retry this exact request or refresh the invoice before taking any further action.';}
     }finally{dateCorrectionBusy=false;}
   }
-  function closeDetails() { detailEpoch++;detailVerified=false;detailLoading=false;detailError='';showDetails=false;selectedSale=null; }
+  function closeDetails() { historyDetail=false;detailEpoch++;detailVerified=false;detailLoading=false;detailError='';showDetails=false;selectedSale=null; }
   function beginEditInvoice() { if (!selectedSale || !detailVerified || selectedSale.status!=='completed' || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
   let cancellationAttested=$state(false);
   function openPermanentDelete(){if(!selectedSale||!detailVerified||!canDeleteInvoices)return;deleteReason='';deleteError='';cancellationAttested=false;showDeleteConfirm=true;}
@@ -972,10 +1056,39 @@
       <label>To <input type="date" bind:value={toDate} /></label>
       <button class="subtle-button" onclick={clearFilters}>Clear filters</button>
       <span class="toolbar-spacer"></span>
-      <button class="export-button" onclick={exportCsv} disabled={!registerComplete||filteredSales.length === 0}>Export CSV</button>
+      <button class="export-button" onclick={exportCsv} disabled={!registerComplete||filteredSales.length === 0} aria-label="Export CSV" title="Export matching invoices from the latest 500 only">Export CSV · latest 500</button>
     </div>
     </div>
 
+    <div class="sr-history-panel">
+      {#if !historyActive}
+        <button class="sr-load-more" onclick={startHistory} disabled={!registerFresh||registerMoreLoading}>Search full invoice history</button>
+        <small>Optional · searches 100 records per request, including older and undated invoices.</small>{#if historyNotice}<small role="status">{historyNotice}</small>{/if}
+      {:else}
+        <div class="sr-history-title"><strong>Historical invoice search</strong><button class="subtle-button" onclick={()=>resetHistory('Historical search canceled. No complete result is claimed.')}>Cancel / clear</button></div>
+        <p class="sr-history-caption">Current filters · document order, not date order. Separate from recent invoice export and totals.</p>
+        <div role="status" class="sr-history-progress">
+          {#if historyLoading}Checking the server…{:else if historyError}Partial search · {historyError}{:else if historyPageReady}
+            {historyFinished?'Search reached the end':'Partial search · more records available'} · {historyExamined} examined · {historyFound.length} matching this page.
+            Last page verified {historyReadAt} IST. Pages are read separately, not a single atomic snapshot.
+            {#if historyUnreviewable.reduce((sum,n)=>sum+n,0)}<b>{historyUnreviewable.reduce((sum,n)=>sum+n,0)} records could not be evaluated. Results are incomplete; clear date filters to check undated invoices.</b>{/if}
+          {:else}Historical search is not verified.{/if}
+        </div>
+        {#if historyPageReady}
+          <div class="sr-history-results">
+            {#each historyFound as sale (sale.id)}
+              <button class="sr-history-row" onclick={()=>openHistoricalDetail(sale)} disabled={historyLoading||!registerFresh}><span><strong>{sale.invoiceNo}</strong><small>{sale.customerName||'Walk-in customer'} · {sale.channel} · {sale.status}</small><small>{displayDate(sale)}</small></span><b>{money(sale.total)}</b></button>
+            {/each}
+          </div>
+          {#if !historyFound.length}<small>No matches on this page.{historyFinished?' End of scan.':' Continue to check the next page.'}</small>{/if}
+        {/if}
+        <div class="sr-history-actions">
+          <button class="subtle-button" disabled={historyLoading||historyPageIndex===0} onclick={()=>void readHistoryPage(historyStarts[historyPageIndex-1]??null,historyPageIndex-1)}>Previous page</button>
+          {#if historyError}<button class="subtle-button" disabled={historyLoading} onclick={()=>void readHistoryPage(historyCursor,historyPageIndex)}>Retry page</button>{/if}
+          <button class="subtle-button" disabled={historyLoading||!historyPageReady||historyFinished} onclick={continueHistory}>Continue search</button>
+        </div>
+      {/if}
+    </div>
     <details class="sr-status-disclosure sr-list-status">
       <summary><span class="sr-status-sr-only">Invoice list verification details</span><span class="sr-status-badges">
         {@render srReadBadge('Recent',headVerifiedAt,loading,!registerFresh)}
@@ -995,7 +1108,7 @@
     {:else if !authorized}
       <div class="sr-empty">Sales Register access unavailable.</div>
     {:else if filteredSales.length === 0}
-      <div class="sr-empty"><strong>{registerComplete?'No sales found':'No matching loaded invoices yet'}</strong><span>Try changing your filters or complete a sale in Point of Sale.</span></div>
+      <div class="sr-empty"><strong>{registerComplete?'No sales found in latest 500':'No matching loaded invoices yet'}</strong><span>Try changing your filters or complete a sale in Point of Sale.</span></div>
     {:else}
       <div class="sr-table-wrap">
         <table class="sr-table">
@@ -1122,7 +1235,7 @@
         <details class="sr-more-actions"><summary>More actions</summary>
           {#if canReviewDuplicate(selectedSale)}<p class="drawer-note">This exact invoice has a possible duplicate retry line. Review before any correction.</p><button class="invoice-edit-button" onclick={openDuplicateReview}>Review duplicate line</button>{/if}
           {#if canCorrectSaleDate(selectedSale)}<p class="drawer-note">Wrong business sale date? Correct only the actual sale date; issue date, payment and stock stay unchanged.</p><button class="invoice-edit-button" onclick={openDateCorrection}>Correct actual sale date</button>{/if}
-          {#if canReplaceStoreInvoice&&selectedSale.channel==='store'}<p class="drawer-note">Wrong sales channel? Move this sale to Exhibition.</p><button class="invoice-edit-button" onclick={()=>selectedSale&&startChannelCorrection(selectedSale)} disabled={!detailVerified||!registerComplete}>Transfer to Exhibition</button>{/if}
+          {#if canReplaceStoreInvoice&&selectedSale.channel==='store'}{#if !historyDetail||sales.some(s=>s.id===selectedSale?.id)}<p class="drawer-note">Wrong sales channel? Move this sale to Exhibition.</p><button class="invoice-edit-button" onclick={()=>selectedSale&&startChannelCorrection(selectedSale)} disabled={!detailVerified||!registerComplete}>Transfer to Exhibition</button>{:else}<p class="drawer-note">Exhibition transfer review uses the latest 500 verified invoices only. This historical result is outside that selection.</p>{/if}{/if}
           {#if canDeleteInvoices}<p class="drawer-note">Cancel a genuinely void, unpaid Credit/COD invoice. The original remains in the register. Paid or tax-locked invoices require formal adjustment.</p><button class="invoice-delete-button" onclick={openPermanentDelete} disabled={!detailVerified}>Cancel invoice</button>{/if}
         </details>
       {/if}
@@ -1196,6 +1309,15 @@
 {/if}
 
 <style>
+  .sr-history-panel{border:1px solid var(--border-color,#dbe3ec);border-radius:12px;padding:10px;margin:8px 0;display:grid;gap:8px;min-width:0}
+  .sr-history-panel small,.sr-history-caption{color:var(--text-muted,#64748b);font-size:.78rem;overflow-wrap:anywhere;margin:0}
+  .sr-history-title,.sr-history-actions{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+  .sr-history-panel button{min-height:44px}
+  .sr-history-progress{font-size:.8rem;line-height:1.45;overflow-wrap:anywhere}
+  .sr-history-results{display:grid;gap:4px}
+  .sr-history-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;background:var(--surface,#fff);border:1px solid var(--border-color,#dbe3ec);border-radius:8px;padding:8px;color:inherit}
+  .sr-history-row>span{min-width:0;display:grid;gap:3px;overflow-wrap:anywhere}
+  .sr-history-row>b{flex-shrink:0}
   .register-row-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .register-wa-action{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
   .register-wa-button{border:1px solid #b9e4ca;background:#e9f8ef;color:#136b37;font-size:11px;font-weight:700;border-radius:8px;padding:8px 10px;white-space:nowrap;cursor:pointer;min-height:34px}
