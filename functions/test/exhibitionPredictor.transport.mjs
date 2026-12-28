@@ -52,6 +52,14 @@ try{
  assert.equal(day.savedCostPaise,null);assert.equal(day.planningCostPaise,500000);assert.equal(day.masterFallbackBills,1);assert.equal(day.masterFallbackLines,1);
  assert.equal(estimated.evidence.days[0].planningCostPaise,null);assert.ok(!JSON.stringify(estimated).includes('not returned')&&!JSON.stringify(estimated).includes('master-cost-product'));
  assert.deepEqual((await db.doc('sales/master-cost-sale').get()).data(),legacyCostSale);assert.deepEqual((await db.doc('products/master-cost-product').get()).data(),masterCost);
+ // Completed invoice with pending stock, saved cost must not be treated as actual.
+ const pending={...legacyCostSale,stockFulfilmentStatus:'shortage_pending',items:[{...legacyCostSale.items[0],costSnapshot:{lineCost:4400,source:'product_master_at_sale'}}]};
+ await db.doc('sales/master-cost-sale').set(pending);
+ const pendingDay=good(await call(load,manager)).evidence.days[1];assert.equal(pendingDay.savedCostPaise,null);assert.equal(pendingDay.planningCostPaise,500000);assert.equal(pendingDay.pairedPlanning.bills,1);assert.equal(pendingDay.masterFallbackBills,1);
+ // A contradictory bill sharing that day reduces coverage, not valid bill margin.
+ await db.doc('sales/malformed-sibling').set({...pending,invoiceNo:'EX-malformed-sibling',gstSnapshot:null});
+ const partialDay=good(await call(load,manager)).evidence.days[1];assert.equal(partialDay.planningCostPaise,null);assert.equal(partialDay.netSalesPaise,null);assert.equal(partialDay.billCount,2);assert.equal(partialDay.pairedPlanning.bills,1);assert.equal(partialDay.pairedPlanning.costPaise,500000);
+ await db.doc('sales/malformed-sibling').delete();assert.deepEqual((await db.doc('sales/master-cost-sale').get()).data(),pending);
  await db.doc('products/master-cost-product').update({purchaseCost:0});assert.equal(good(await call(load,manager)).evidence.days[1].planningCostPaise,null);
  await db.doc('sales/master-cost-sale').delete();await db.doc('products/master-cost-product').delete();
  const results=await Promise.all([call(save,owner),call(save,owner)]);assert.deepEqual(good(results[0]),good(results[1]));assert.equal(good(results[0]).version,1);

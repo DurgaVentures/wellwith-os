@@ -66,7 +66,7 @@ export const manageExhibitionPredictor=onCall(
      const productIds=new Set<string>();
      for(const {data:s} of sales){
       if(s.exhibitionId!==event.id||s.channel!=='exhibition'||s.status!=='completed'||!isDate(s.saleDate)||s.saleDate<event.startDate||s.saleDate>event.endDate||s.saleDate>d.asOf||!Array.isArray(s.items))continue;
-      for(const item of s.items)if(validId(item?.productId)&&needsProductMasterCost(item))productIds.add(item.productId);
+      for(const item of s.items)if(validId(item?.productId)&&needsProductMasterCost(item,s))productIds.add(item.productId);
      }
      const products=new Map<string,Record<string,any>>();
      if(productIds.size<=PRODUCT_CAP){

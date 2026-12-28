@@ -68,13 +68,39 @@ test('Product Master fills missing costs per exact product/stock unit without al
  const r=buildForecast(event,plan,e,true);assert.equal(r.margin.percent,43.75);assert.equal(r.margin.matchedBills,2);assert.equal(r.margin.masterFallbackBills,1);
  assert.equal(r.rows[0].savedCostProfit,null);assert.equal(r.rows[0].planningProfit,-25000);assert.equal(r.savedCostEstimatedProfit,null);assert.equal(r.estimatedProfit,-125000);assert.ok(r.nextRecoveryTarget>0);
 });
-test('Master estimate rejects missing cost/identity, invalid or ambiguous unit factors, GST, line total, credit and shortage evidence',()=>{
+test('Master estimate rejects missing cost/identity, invalid or ambiguous unit factors, GST, line total, credit and adjusted stock evidence',()=>{
  const p=new Map([['p',{purchaseCost:1500,piecesPerPack:10}],['zero',{purchaseCost:0,piecesPerPack:0}]]);
  const base={productId:'p',quantity:1,saleUnit:'pack',stockQuantity:1,lineTotal:10500};
- for(const item of [{...base,productId:'unknown'},{...base,productId:'zero'},{...base,stockQuantity:.5},{...base,saleUnit:'piece',piecesPerPack:0},{...base,saleUnit:undefined,stockQuantity:undefined},{...base,quantity:-1},{...base,lineTotal:9000},{...base,stockFulfilment:{status:'shortage_pending'}}]){
+ for(const item of [{...base,productId:'unknown'},{...base,productId:'zero'},{...base,stockQuantity:.5},{...base,saleUnit:'piece',piecesPerPack:0},{...base,saleUnit:undefined,stockQuantity:undefined},{...base,quantity:-1},{...base,lineTotal:9000}]){
   const e=reconcileEvidence(event,'2026-12-01',[sale('bad','2026-12-01',10000,{items:[item]})],[],[],p);assert.equal(e.days[0].planningCostPaise,null,JSON.stringify(item));assert.equal(e.days[0].savedCostPaise,null);
  }
- for(const patch of [{gstSnapshot:null},{creditNoteAmount:100},{stockFulfilmentStatus:'shortage_pending'},{adjustedStock:true}]){
+ for(const patch of [{gstSnapshot:null},{creditNoteAmount:100},{adjustedStock:true}]){
   const e=reconcileEvidence(event,'2026-12-01',[sale('bad','2026-12-01',10000,{items:[base],...patch})],[],[],p);assert.equal(e.days[0].planningCostPaise,null);
  }
+});
+
+test('pending stock uses precise Product Master estimate even when saved cost existed; never marks recorded cost known',()=>{
+ const p=new Map([['p',{purchaseCost:240,piecesPerPack:1}]]);
+ const line={productId:'p',quantity:1,saleUnit:'pack',stockQuantity:1,lineTotal:300,costSnapshot:{lineCost:200,source:'product_master_at_sale'}};
+ const invoice=sale('pain','2026-12-01',0,{total:300,gstSnapshot:{calculation:'inclusive',grossValue:300,taxableValue:285.71,totalTax:14.29,cgst:7.14,sgst:7.15,igst:0},items:[line],stockFulfilmentStatus:'shortage_pending'});
+ for(const s of [invoice,{...invoice,data:{...invoice.data,stockFulfilmentStatus:undefined,items:[{...line,stockFulfilment:{status:'shortage_pending'}}]}}]){
+  const e=reconcileEvidence(event,'2026-12-01',[s],[],[],p),d=e.days[0];
+  assert.equal(d.savedCostPaise,null);assert.equal(d.planningCostPaise,24000);assert.equal(d.masterFallbackBills,1);assert.equal(d.pairedPlanning.bills,1);assert.equal(d.pairedPlanning.netPaise,28571);assert.equal(d.pairedPlanning.costPaise,24000);
+  assert.equal(buildForecast(event,plan,e,true).rows[0].planningProfit,28571-24000-500000);
+ }
+ const bad=reconcileEvidence(event,'2026-12-01',[invoice],[],[],new Map());assert.equal(bad.days[0].planningCostPaise,null);assert.equal(bad.days[0].pairedPlanning.bills,0);
+});
+test('one malformed invoice no longer discards valid pairs for the entire day; day and recovery remain unknown',()=>{
+ const good=sale('good','2026-12-01',10000),bad=sale('bad','2026-12-01',10000,{gstSnapshot:null});
+ for(const invoices of [[good,bad],[bad,good]]){
+  const e=run(invoices),r=buildForecast(event,plan,e,true);
+  assert.equal(e.days[0].netSalesPaise,null);assert.equal(e.days[0].planningCostPaise,null);
+  assert.equal(r.margin.source,'observed-partial');assert.equal(r.margin.matchedBills,1);assert.equal(r.margin.knownBills,2);assert.equal(r.margin.percent,40);assert.equal(r.margin.unmatchedDays,1);assert.equal(r.margin.matchedDays,1);
+  assert.equal(r.estimatedProfit,null);assert.equal(r.nextRecoveryTarget,null);
+ }
+});
+test('duplicate billed line total, adjusted stock or credit cannot enter partial pair',()=>{
+ const line={lineTotal:10500,costSnapshot:{lineCost:6000,source:'product_master_at_sale'}};
+ const bad=[sale('duplicate','2026-12-01',10000,{items:[line,line]}),sale('adjusted','2026-12-01',10000,{adjustedStock:true,items:[line]}),sale('credit','2026-12-01',10000,{creditNoteAmount:100,items:[line]})];
+ for(const b of bad){const e=run([b]);assert.equal(e.days[0].pairedPlanning.bills,0);assert.equal(e.days[0].planningCostPaise,null);}
 });

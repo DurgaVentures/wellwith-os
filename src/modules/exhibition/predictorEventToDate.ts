@@ -16,22 +16,28 @@ export function summarizeEventToDate(event:EventPeriod,evidence:Evidence,forecas
  const cost=(d:typeof days[number])=>d?planningCost(d):null;
  const matched=complete?days.filter(d=>amount(d?.netSalesPaise)&&amount(cost(d))):[],unmatched=complete?days.filter(d=>!amount(cost(d))):[],missingDays=complete?unmatched.length:null;
  const matchedCost=complete?safeSum(matched.map(d=>cost(d)!)):null;
- const masterFallbackBills=complete?matched.reduce((sum,d)=>sum+(d?.masterFallbackBills??0),0):0;
- const masterFallbackLines=complete?matched.reduce((sum,d)=>sum+(d?.masterFallbackLines??0),0):0;
+ const masterFallbackBills=complete?(forecast?.margin.masterFallbackBills??matched.reduce((sum,d)=>sum+(d?.masterFallbackBills??0),0)):0;
+ const masterFallbackLines=complete?(forecast?.margin.masterFallbackLines??matched.reduce((sum,d)=>sum+(d?.masterFallbackLines??0),0)):0;
  const allPlanningCost=complete&&days.every(d=>amount(cost(d)))?safeSum(days.map(d=>cost(d)!)):null;
  const ratio=forecast?.margin;
- // No extrapolation from unknown GST/credit/source evidence or a zero-net
- // billed day with missing cost (free/fully returned goods may still cost us).
- // Match known costs exactly; estimate only the unmatched positive net sales.
- const canEstimate=Boolean(complete&&elapsed.length&&missingDays&&net!==null&&allocated!==null&&matchedCost!==null&&ratio?.numerator!=null&&ratio.denominator!=null&&ratio.denominator>0&&unmatched.every(d=>amount(d?.netSalesPaise)&&d!.netSalesPaise!>0));
+ // Preserve the actual matched pairs inside partially known days. Extrapolate
+ // only the positive net remainder of unmatched days; never estimate unknown GST,
+ // inconsistent credits, or a zero-net residual with outstanding cost.
+ const residuals=unmatched.map(d=>{
+  if(!d||!amount(d.netSalesPaise)||d.netSalesPaise===0)return null;
+  const p=d.pairedPlanning;
+  if(!p)return {net:d.netSalesPaise,knownCost:0};
+  if(!amount(p.netPaise)||!amount(p.costPaise)||!amount(p.bills)||p.bills>=d.billCount||p.netPaise>=d.netSalesPaise)return null;
+  return {net:d.netSalesPaise-p.netPaise,knownCost:p.costPaise};
+ });
+ const canEstimate=Boolean(complete&&elapsed.length&&missingDays&&net!==null&&allocated!==null&&matchedCost!==null&&ratio?.numerator!=null&&ratio.denominator!=null&&ratio.denominator>0&&residuals.every(d=>d!==null));
  let estimatedCost:number|null=allPlanningCost!==null&&masterFallbackBills>0?allPlanningCost:null, estimatedProfit:number|null=estimatedCost!==null&&net!==null&&allocated!==null&&elapsed.length?net-estimatedCost-allocated:null;
  if(canEstimate&&ratio?.numerator!=null&&ratio.denominator!=null&&matchedCost!==null&&net!==null&&allocated!==null){
-  const unmatchedNet=safeSum(unmatched.map(d=>d!.netSalesPaise!));
-  if(unmatchedNet!==null){
+  const unmatchedNet=safeSum(residuals.map(d=>d!.net)),partialCost=safeSum(residuals.map(d=>d!.knownCost));
+  if(unmatchedNet!==null&&partialCost!==null){
    const denominator=BigInt(ratio.denominator),costNumerator=BigInt(unmatchedNet)*(denominator-BigInt(ratio.numerator));
    if(costNumerator>=0n){
-    // Nearest paise, once for the unmatched period; never round per day.
-    const cost=(costNumerator+denominator/2n)/denominator+BigInt(matchedCost);
+    const cost=(costNumerator+denominator/2n)/denominator+BigInt(matchedCost)+BigInt(partialCost);
     if(cost<=BigInt(Number.MAX_SAFE_INTEGER)){const candidate=net-Number(cost)-allocated;if(Number.isSafeInteger(candidate)){estimatedCost=Number(cost);estimatedProfit=candidate;}}
    }
   }
@@ -55,5 +61,5 @@ export function summarizeEventToDate(event:EventPeriod,evidence:Evidence,forecas
   const projected=BigInt(profit)-BigInt(restCost)+contribution;if(projected<=BigInt(Number.MAX_SAFE_INTEGER)&&projected>=BigInt(Number.MIN_SAFE_INTEGER))atCurrentPace=Number(projected);
  }
  const multiplier=requiredAverage!==null&&dailyPace!==null&&dailyPace>0?requiredAverage/dailyPace:null;
- return {completedDays:completedDays.length,dailyPace,goalDelta,requiredAverage,atCurrentPace,multiplier,complete,elapsed:elapsed.length,totalDays:span.length,through:elapsed.at(-1)??null,remaining,gross,credits,net,bills,recordedCost,matchedCost:matched.some(d=>d!.billCount>0)?matchedCost:recordedCost===0?0:null,allocated,recordedProfit,estimatedProfit,estimatedCost,estimated,missingDays,masterFallbackBills,masterFallbackLines,profit,loss,nextDate:next?.date??null,nextRecovery,averageRecovery,nextGoal,averageGoal};
+ return {completedDays:completedDays.length,dailyPace,goalDelta,requiredAverage,atCurrentPace,multiplier,complete,elapsed:elapsed.length,totalDays:span.length,through:elapsed.at(-1)??null,remaining,gross,credits,net,bills,recordedCost,matchedCost:ratio&&ratio.matchedBills>0?ratio.matchedCostPaise:matched.some(d=>d!.billCount>0)?matchedCost:recordedCost===0?0:null,allocated,recordedProfit,estimatedProfit,estimatedCost,estimated,missingDays,masterFallbackBills,masterFallbackLines,profit,loss,nextDate:next?.date??null,nextRecovery,averageRecovery,nextGoal,averageGoal};
 }
