@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {isAutomaticallyClosed,counterReviewStatusLabel,counterReviewReasonLabels} from '../../../functions/src/pos/automaticCounterClose';
  import { untrack } from 'svelte';
  import type { CounterClosingSummary } from '../../../functions/src/pos/closingPayments';
  import {closedAt,closedRows,currentDrawer,expenseFlags,indiaDate,openedAt,paiseLabel,rupeePaise,savedSummary,timestampLabel,validSummary,type ClosingData} from './dailyClosingView';
@@ -11,8 +12,9 @@
  const openId=$derived(drawer.state==='open'?drawer.shift.id:'');
  const summary=$derived(received&&received.uid===data.viewerUid&&received.shiftId===openId&&received.loadedAt===data.loadedAt?received.summary:null);
  const rows=$derived(closedRows(data,historyDate));
- const undated=$derived(data.shifts.filter(s=>(s.status==='pending_review'||s.status==='reviewed')&&closedAt(s)===null).length);
+ const undated=$derived(data.shifts.filter(s=>(s.status==='pending_review'||s.status==='reviewed'||s.status==='auto_closed')&&closedAt(s)===null).length);
  const pendingAll=$derived(data.shifts.filter(s=>s.status==='pending_review').length);
+ const automatedAll=$derived(data.shifts.filter(s=>isAutomaticallyClosed(s.id,s)).length);
  async function checkCurrent(){
    const id=openId,uid=data.viewerUid,loadedAt=data.loadedAt,request=++generation;
    received=null;failed=false;loading=!!id;
@@ -38,7 +40,7 @@
 </script>
 <section class="daily-closing" aria-label="Daily closing dashboard">
  <header class="closing-head"><div><h2>Daily closing</h2><p>Store cash drawer · read-only</p></div><button type="button" class="refresh-books" onclick={refreshBooks}>↻ Refresh records</button></header>
- <div class="closing-status"><span>Pending manager / Accounts review</span><strong>{pendingAll}</strong><small>All loaded drawer records</small></div>
+ <div class="closing-status"><span>Pending manager / Accounts review</span><strong>{pendingAll}</strong><small>All loaded drawer records · {automatedAll} automatically balanced</small></div>
  <article class="drawer-card" aria-label="Current Store drawer">
   <div class="card-head"><div><h3>Current Store drawer</h3>{#if drawer.state==='open'}<p>{drawer.shift.cashierName||'Cashier'} · Opened {timestampLabel(openedAt(drawer.shift))}</p>{:else}<p>Shared Store counter</p>{/if}</div><span class:warning={drawer.state!=='open'} class="badge">{drawer.state==='open'?'OPEN':drawer.state==='closed'?'CLOSED':'CHECK RECORDS'}</span></div>
   {#if drawer.state==='open'}
@@ -70,7 +72,9 @@
   {@const saved=savedSummary(shift)}
   {@const flags=expenseFlags(data,shift.id)}
   <article class="drawer-card" aria-label={'Closing check for '+(shift.cashierName||'cashier')}>
-   <div class="card-head"><div><h3>{shift.cashierName||'Cashier'}</h3><p>Opened {timestampLabel(openedAt(shift))}<br/>Closed {timestampLabel(closedAt(shift))}</p></div><span class:warning={shift.status==='pending_review'} class="badge">{shift.status==='reviewed'?'Reviewed':'Awaiting review'}</span></div>
+   <div class="card-head"><div><h3>{shift.cashierName||'Cashier'}</h3><p>Opened {timestampLabel(openedAt(shift))}<br/>Closed {timestampLabel(closedAt(shift))}</p></div><span class:warning={shift.status==='pending_review'||(shift.status==='auto_closed'&&!isAutomaticallyClosed(shift.id,shift))} class="badge">{counterReviewStatusLabel(shift.id,shift)}</span></div>
+   {#if isAutomaticallyClosed(shift.id,shift)}<p class="muted">Automatically balanced from original Store counter checks, not human Finance review or bank settlement.</p>{:else if shift.status==='auto_closed'}<p class="warning-box">Automatic-close evidence unavailable. Investigate the source record.</p>{/if}
+   {#if counterReviewReasonLabels(shift).length}<p class="warning-box">Review required: {counterReviewReasonLabels(shift).join(' · ')}.</p>{/if}
    {#if saved}<p class="muted">Cashier submitted check · {saved.date} · {timestampLabel(saved.asOf)}{saved.businessDayChanged?' · Spans India dates':''}</p>{:else}<p class="warning-box">No verified complete cashier-submit snapshot. Electronic checks, paid petty and expected cash unavailable.</p>{/if}
    <div class="metric-grid">
     <div><small>Opening cash</small><strong>{paiseLabel(saved?saved.openingCashPaise:rupeePaise(shift.openingCash))}</strong></div>

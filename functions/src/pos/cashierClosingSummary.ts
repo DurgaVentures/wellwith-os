@@ -25,6 +25,13 @@ function cashPaid(d:any){const total=moneyPaise(d.totalAmount??d.amountEntered);
 function onlyCashJournal(d:any){
  return Array.isArray(d.lines)&&d.lines.some((v:any)=>String(v?.accountCode)==='1000'&&(Number(v.debit)>0||Number(v.credit)>0));
 }
+function unclearCashJournal(d:any){
+ return !Array.isArray(d.lines)||d.lines.some((v:any)=>String(v?.accountCode)==='1000'&&(moneyPaise(v.debit??0)===null||moneyPaise(v.credit??0)===null));
+}
+function uncertainVoidedCollection(s:any){
+ const mode=String(s?.paymentMode??'').trim().toLowerCase();
+ return s?.status!==undefined&&s.status!=='completed'&&!['credit','cod'].includes(mode)&&(s.paymentStatus==='paid'||(moneyPaise(s.paidAmount)??0)>0);
+}
 function storeSale(s:any){return String(s?.channel??s?.transactionChannel??'').trim().toLowerCase()==='store';}
 function relevant(d:QueryDocumentSnapshot){return [d.ref.path,d.updateTime.seconds,d.updateTime.nanoseconds];}
 // Snapshot of the currently open shared Store counter. All tender figures are in paise.
@@ -51,6 +58,8 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  for(const snap of extra)if(snap.exists)storeBySale.set(snap.id,snap.data()!);
  const shiftTotals=blank(),todayTotals=blank(),revisions:any[]=[];
  let otherCash=0,unresolved=0,pettyCash=0,pettyCount=0,todayPettyCash=0;
+ const automaticUnclear=new Set<string>();
+ const flagAutomatic=(d:QueryDocumentSnapshot)=>{if(includeExpenseEvidence)automaticUnclear.add(d.ref.path);};
  const itemized:Array<{id:string;row:CounterExpenseRow}>=[];let uncertainCount=0,uncertainPaidPaise=0;
  const bySource:CounterExpenseEvidence['bySource']={direct:{count:0,paidPaise:0},staff_request:{count:0,paidPaise:0},legacy_unknown:{count:0,paidPaise:0}};
  // Legacy records with business dates but without payment timestamps cannot
@@ -61,11 +70,22 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
    missing.add(doc.ref.path);unresolved++;revisions.push(relevant(doc));
   }
  };
- for(const doc of datedSales.docs)if(storeSale(doc.data())&&String(doc.data().status??'completed')==='completed')flagMissing(doc);
+ for(const doc of datedSales.docs){
+  const d=doc.data();if(storeSale(d)&&String(d.status??'completed')==='completed')flagMissing(doc);
+  if(storeSale(d)&&uncertainVoidedCollection(d)&&typeof d.createdAt?.toMillis!=='function')flagAutomatic(doc);
+ }
  for(const doc of datedReceipts.docs)flagMissing(doc);
- for(const doc of datedExpenses.docs)if(!counterExpenseDuplicateVoid(doc.data())&&canonicalTender(doc.data().paymentMode)==='Cash')flagMissing(doc);
- for(const doc of datedSuppliers.docs)if(canonicalTender(doc.data().paymentMode)==='Cash')flagMissing(doc);
- for(const doc of datedJournals.docs)if(onlyCashJournal(doc.data()))flagMissing(doc);
+ for(const doc of datedExpenses.docs)if(!counterExpenseDuplicateVoid(doc.data())){
+  const d=doc.data(),method=canonicalTender(d.paymentMode);
+  if(method==='Cash')flagMissing(doc);
+  if(!method&&typeof d.createdAt?.toMillis!=='function'&&cashPaid(d)!==0)flagAutomatic(doc);
+ }
+ for(const doc of datedSuppliers.docs){
+  const d=doc.data(),method=canonicalTender(d.paymentMode);
+  if(method==='Cash')flagMissing(doc);
+  if(!method&&typeof d.createdAt?.toMillis!=='function'&&moneyPaise(d.amount)!==0)flagAutomatic(doc);
+ }
+ for(const doc of datedJournals.docs){const d=doc.data();if(onlyCashJournal(d))flagMissing(doc);if(unclearCashJournal(d)&&typeof d.createdAt?.toMillis!=='function')flagAutomatic(doc);}
  const countParts=(d:QueryDocumentSnapshot,parts:PaidPart[],store:boolean)=>{
   const at=millis(d.data().createdAt),inShift=at>=started,inToday=at>=day;
   if(!store){if(inShift&&cashParts(parts)>0){otherCash++;revisions.push(relevant(d));}return;}
@@ -75,8 +95,12 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  };
  for(const doc of sales.docs){
   const s=doc.data(),parts=directPaidParts(s);
+  if(storeSale(s)&&millis(s.createdAt)>=started&&uncertainVoidedCollection(s))flagAutomatic(doc);
   if(parts.issue&&(storeSale(s)||millis(s.createdAt)>=started)){unresolved++;revisions.push(relevant(doc));}
-  if(parts.parts.length)countParts(doc,parts.parts,storeSale(s));
+  if(parts.parts.length){
+   if(storeSale(s)&&millis(s.createdAt)>=started&&(s.status!=='completed'||s.paymentStatus!=='paid'||moneyPaise(s.paidAmount)!==moneyPaise(s.total??s.subtotal)||(s.balanceDue!==undefined&&moneyPaise(s.balanceDue)!==0)))flagAutomatic(doc);
+   countParts(doc,parts.parts,storeSale(s));
+  }
  }
  for(const doc of receipts.docs){
   const r=doc.data(),sale=storeBySale.get(String(r.saleId??'')),amount=moneyPaise(r.amount),method=canonicalTender(r.paymentMode);
@@ -84,6 +108,7 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
    &&typeof sale.customerId==='string'&&sale.customerId!==''&&r.customerId===sale.customerId&&(!r.invoiceNo||r.invoiceNo===sale.invoiceNo);
   if(!valid||amount===null||!method){unresolved++;revisions.push(relevant(doc));continue;}
   if(amount<=0)continue;
+  if(storeSale(sale)&&millis(r.createdAt)>=started&&(typeof r.receiptNo!=='string'||!r.receiptNo.trim()||typeof r.createdBy!=='string'||!r.createdBy.trim()||(r.status!==undefined&&!['paid','completed','received','recorded'].includes(String(r.status)))))flagAutomatic(doc);
   countParts(doc,[{method,paise:amount}],storeSale(sale));
  }
  for(const doc of linkedPetty.docs){
@@ -101,6 +126,7 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
    const receiptNo=typeof d.expenseNo==='string'&&/^PC-\d{8}-[A-F0-9]{6,10}$/.test(d.expenseNo)?d.expenseNo:null;
    const paymentEvidence:CounterExpenseRow['paymentEvidence']=d.status==='paid'&&d.paymentStatus==='paid'&&moneyPaise(d.paidAmount)===amt&&amt>0?'recorded_paid':'status_unclear';
    if(paymentEvidence==='status_unclear'){uncertainCount++;uncertainPaidPaise+=amt;}
+   if(paymentEvidence==='status_unclear'||source==='legacy_unknown'||d.businessUnit!=='store'||d.createdBy!==shift.cashierUid||d.reviewStatus==='rejected'||!receiptNo)flagAutomatic(doc);
    itemized.push({id:doc.id,row:{receiptNo,category,paidPaise:amt,paidAt:at,source,paymentEvidence}});
    bySource[source].count++;bySource[source].paidPaise+=amt;
   }
@@ -110,14 +136,15 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
   const d=doc.data();
   if(counterExpenseDuplicateVoid(d))continue;
   if(d.cashierShiftId&&millis(d.createdAt)>=day&&canonicalTender(d.paymentMode)==='Cash'){const paid=cashPaid(d);if(paid!==null){todayPettyCash+=paid;revisions.push(relevant(doc));}}
+  if(!linkedIds.has(doc.id)&&millis(d.createdAt)>=started&&!canonicalTender(d.paymentMode)&&cashPaid(d)!==0)flagAutomatic(doc);
   if(!linkedIds.has(doc.id)&&millis(d.createdAt)>=started&&canonicalTender(d.paymentMode)==='Cash'){
    // Never subtract an expense twice or assume a general cash expense came from this drawer.
    const amt=cashPaid(d);if(amt===null){unresolved++;revisions.push(relevant(doc));}
    else if(amt>0){otherCash++;revisions.push(relevant(doc));}
   }
  }
- for(const doc of supplierPayments.docs){const d=doc.data();if(millis(d.createdAt)>=started&&canonicalTender(d.paymentMode)==='Cash'&&Number(d.amount)>0){otherCash++;revisions.push(relevant(doc));}}
- for(const doc of journals.docs){if(millis(doc.data().createdAt)>=started&&onlyCashJournal(doc.data())){otherCash++;revisions.push(relevant(doc));}}
+ for(const doc of supplierPayments.docs){const d=doc.data();if(millis(d.createdAt)>=started){if(canonicalTender(d.paymentMode)==='Cash'&&Number(d.amount)>0){otherCash++;revisions.push(relevant(doc));}else if((!canonicalTender(d.paymentMode)&&moneyPaise(d.amount)!==0)||(canonicalTender(d.paymentMode)==='Cash'&&moneyPaise(d.amount)===null))flagAutomatic(doc);}}
+ for(const doc of journals.docs){const d=doc.data();if(millis(d.createdAt)>=started){if(onlyCashJournal(d)){otherCash++;revisions.push(relevant(doc));}if(unclearCashJournal(d))flagAutomatic(doc);}}
  for(const doc of extra)if(doc.exists&&doc.updateTime)revisions.push([doc.ref.path,doc.updateTime.seconds,doc.updateTime.nanoseconds]);
  const summary={version:1 as const,shiftId,date:dateInIndia(now),shiftStartedAt:started,openingCashPaise:opening,shift:shiftTotals,today:todayTotals,pettyCashPaise:pettyCash,pettyCount,todayPettyCashPaise:todayPettyCash,
   expectedCashPaise:opening+shiftTotals.cash-pettyCash,otherCashMovements:otherCash,unresolvedPayments:unresolved,businessDayChanged:started<day};
@@ -128,7 +155,7 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  if(!includeExpenseEvidence)return original;
  const rows=itemized.sort((a,b)=>b.row.paidAt-a.row.paidAt||a.id.localeCompare(b.id)).slice(0,expenseDisplayLimit).map(v=>v.row);
  const expenseEvidence:CounterExpenseEvidence={rows,totalCount:pettyCount,totalPaidPaise:pettyCash,omittedCount:pettyCount-rows.length,omittedPaidPaise:pettyCash-rows.reduce((sum,r)=>sum+r.paidPaise,0),uncertainCount,uncertainPaidPaise,bySource};
- return {...original,expenseEvidence};
+ return {...original,expenseEvidence,automaticCloseEvidence:{version:1,unclearSourceCount:automaticUnclear.size}};
 }
 export const getCashierClosingSummary=onCall(config,async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');

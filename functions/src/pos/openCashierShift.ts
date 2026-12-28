@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {isAutomaticallyClosed} from './automaticCounterClose.js';
 const roles=new Set(['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller']);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 const idOk=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
@@ -56,7 +57,7 @@ export const openCashierShift=onCall(
    const closing=previous?.closingReconciliation;
    const expected=paise(previous?.closingCash);
    const ordinaryCount=versioned&&previous?.status==='pending_review'&&!previous.lastManagerEventId&&previous.closedBy===previous.cashierUid&&previous.closedAt&&closing?.shiftId===previousId&&closing?.observedCashPaise===expected&&Number.isSafeInteger(closing.observedUpiPaise)&&closing.observedUpiPaise>=0&&Number.isSafeInteger(closing.observedCardPaise)&&closing.observedCardPaise>=0;
-   if(!previous||!(previous.status==='reviewed'||ordinaryCount))throw new HttpsError('failed-precondition','Previous drawer requires Accounts / Manager review before handover.');
+   if(!previous||!(previous.status==='reviewed'||isAutomaticallyClosed(previousId,previous)||ordinaryCount))throw new HttpsError('failed-precondition','Previous drawer requires Accounts / Manager review before handover.');
    if(expected===null)throw new HttpsError('failed-precondition','Previous physical cash count is unavailable.');
    if(expected!==amount){
     if(!versioned||reason.length<12)throw new HttpsError('failed-precondition','Physical opening cash differs. Recount or record a detailed mismatch reason.',{handoverMismatch:true,expectedCash:expected/100,countedCash:amount/100});

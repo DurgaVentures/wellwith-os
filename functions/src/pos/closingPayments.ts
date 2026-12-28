@@ -47,4 +47,4 @@ export type CounterExpenseRow={receiptNo:string|null;category:string;paidPaise:n
 export type CounterExpenseEvidence={rows:CounterExpenseRow[];totalCount:number;totalPaidPaise:number;omittedCount:number;omittedPaidPaise:number;uncertainCount:number;uncertainPaidPaise:number;bySource:Record<CounterExpenseSource,{count:number;paidPaise:number}>};
 export type CounterClosingSummary={version:1;shiftId:string;date:string;shiftStartedAt:number;openingCashPaise:number;
  shift:CounterTenderTotals;today:CounterTenderTotals;pettyCashPaise:number;pettyCount:number;todayPettyCashPaise:number;expectedCashPaise:number;
- otherCashMovements:number;unresolvedPayments:number;businessDayChanged:boolean;reviewDigest:string;asOf:number;expenseEvidence?:CounterExpenseEvidence};
+ otherCashMovements:number;unresolvedPayments:number;businessDayChanged:boolean;reviewDigest:string;asOf:number;expenseEvidence?:CounterExpenseEvidence;automaticCloseEvidence?:{version:1;unclearSourceCount:number}};

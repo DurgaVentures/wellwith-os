@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
-import {buildCounterClosingSummary} from './cashierClosingSummary.js';
+import {buildCounterClosingSummary,indiaDayStart} from './cashierClosingSummary.js';
+import {automaticCounterReview,type AutomaticCounterReview} from './automaticCounterClose.js';
 const roles=new Set(['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller']);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v)&&v!=='active-control';
@@ -15,8 +16,9 @@ export const closeCashierShift=onCall(
  const db=getFirestore(),profileRef=db.collection('users').doc(uid);
  if(!allowed((await profileRef.get()).data()))throw new HttpsError('permission-denied','Active POS staff access required.');
  const d=request.data;
- if(!d||typeof d!=='object'||Array.isArray(d)||!['closingCash,reason,requestId,shiftId','closingCash,reason,reconciliation,requestId,shiftId'].includes(Object.keys(d).sort().join(','))||!validId(d.shiftId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||paise(d.closingCash)===null||typeof d.reason!=='string'||d.reason.trim().length>3000)throw new HttpsError('invalid-argument','Check physical closing cash and reason.');
- const reconciliation=d.reconciliation;
+ if(!d||typeof d!=='object'||Array.isArray(d)||!['closingCash,reason,requestId,shiftId','closingCash,reason,reconciliation,requestId,shiftId','autoBalanceVersion,closingCash,reason,reconciliation,requestId,shiftId'].includes(Object.keys(d).sort().join(','))||!validId(d.shiftId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||paise(d.closingCash)===null||typeof d.reason!=='string'||d.reason.trim().length>3000)throw new HttpsError('invalid-argument','Check physical closing cash and reason.');
+ const reconciliation=d.reconciliation,versioned=Object.hasOwn(d,'autoBalanceVersion');
+ if(versioned&&(d.autoBalanceVersion!==1||!reconciliation))throw new HttpsError('invalid-argument','Submit the current full counter checks for automatic balancing.');
  if(reconciliation!==undefined&&(!reconciliation||typeof reconciliation!=='object'||Array.isArray(reconciliation)
   ||Object.keys(reconciliation).sort().join(',')!=='observedCard,observedUpi,reviewDigest'
   ||paise(reconciliation.observedCard)===null||paise(reconciliation.observedUpi)===null
@@ -24,7 +26,7 @@ export const closeCashierShift=onCall(
    throw new HttpsError('invalid-argument','Enter the actual UPI/card collections and refresh the counter summary.');
  const value=paise(d.closingCash)!,reason=d.reason.trim(),requestHash=createHash('sha256').update(uid+':'+d.requestId.toLowerCase()).digest('hex');
  const shifts=db.collection('cashierShifts'),shift=shifts.doc(d.shiftId),control=shifts.doc('active-control'),receipt=db.collection('cashierClosureRequests').doc(requestHash);
- const digest=createHash('sha256').update(JSON.stringify({shiftId:d.shiftId,value,reason,...(reconciliation?{reconciliation}: {})})).digest('hex');
+ const digest=createHash('sha256').update(JSON.stringify({shiftId:d.shiftId,value,reason,...(reconciliation?{reconciliation}: {}),...(versioned?{autoBalanceVersion:1}:{})})).digest('hex');
  return db.runTransaction(async tx=>{
   const [profile,snap,ctl,prior]=await Promise.all([tx.get(profileRef),tx.get(shift),tx.get(control),tx.get(receipt)]);
   const actor=profile.data(),record=snap.data(),state=ctl.data();
@@ -33,20 +35,24 @@ export const closeCashierShift=onCall(
   if(prior.exists){const p=prior.data()!;if(p.uid!==uid||p.digest!==digest)throw new HttpsError('already-exists','Closure request already used with different details.');return {closed:true,replayed:true,status:record.status};}
   if(record.status!=='open'||state?.status!=='open'||state?.activeShiftId!==d.shiftId)throw new HttpsError('failed-precondition','The shift is not the current open drawer. Refresh and review.');
   if(record.counterExpenseCorrectionVersion!=null&&!reconciliation)throw new HttpsError('failed-precondition','Refresh the counter and submit all current cash/payment checks after the duplicate-expense correction.');
-  let closingReconciliation:Record<string,any>|undefined;
+  let closingReconciliation:Record<string,any>|undefined,automaticReview:AutomaticCounterReview|undefined;
   if(reconciliation){
-   const preview=await buildCounterClosingSummary(db,tx,d.shiftId,record,Date.now());
+   const preview=await buildCounterClosingSummary(db,tx,d.shiftId,record,Date.now(),versioned);
+   if(versioned&&indiaDayStart(Date.now())!==indiaDayStart(preview.asOf))throw new HttpsError('failed-precondition','India business date changed. Refresh the counter checks.');
    if(preview.reviewDigest!==reconciliation.reviewDigest)throw new HttpsError('failed-precondition','Counter activity changed. Refresh the closing summary, check the figures and submit again.');
    const actualUpi=paise(reconciliation.observedUpi)!,actualCard=paise(reconciliation.observedCard)!;
    const variances={cashPaise:value-preview.expectedCashPaise,upiPaise:actualUpi-preview.shift.upi,cardPaise:actualCard-preview.shift.card};
    if((Object.values(variances).some(value=>value!==0)||preview.unresolvedPayments>0||preview.otherCashMovements>0||preview.businessDayChanged)&&reason.length<5)
     throw new HttpsError('invalid-argument','Add a short note for mismatches, uncertain cash sources or a cross-day shift.');
-   closingReconciliation={...preview,observedCashPaise:value,observedUpiPaise:actualUpi,observedCardPaise:actualCard,variances};
+   if(versioned)automaticReview=automaticCounterReview(preview,variances,record);
+   const {expenseEvidence,automaticCloseEvidence,...snapshot}=preview;
+   closingReconciliation={...snapshot,observedCashPaise:value,observedUpiPaise:actualUpi,observedCardPaise:actualCard,variances};
   }
   const name=String(actor?.displayName??actor?.name??actor?.employeeName??'POS cashier'),stamp=FieldValue.serverTimestamp();
-  tx.update(shift,{status:'pending_review',closingCash:value/100,closedAt:stamp,closedAtClient:new Date().toISOString(),closingNote:reason,closedBy:uid,closedByName:name,...(closingReconciliation?{closingReconciliation}:{})});
+  const status=automaticReview?.outcome==='balanced'?'auto_closed':'pending_review';
+  tx.update(shift,{status,closingCash:value/100,closedAt:stamp,closedAtClient:new Date().toISOString(),closingNote:reason,closedBy:uid,closedByName:name,...(closingReconciliation?{closingReconciliation}:{}),...(automaticReview?{automaticCounterReview:automaticReview}:{})});
   tx.set(control,{status:'closed',activeShiftId:null,lastClosedShiftId:d.shiftId,updatedAt:stamp,updatedBy:uid});
   tx.create(receipt,{uid,digest,shiftId:d.shiftId,createdAt:stamp});
-  return {closed:true,replayed:false,status:'pending_review'};
+  return {closed:true,replayed:false,status};
  });
  });
