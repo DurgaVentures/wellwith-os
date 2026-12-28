@@ -990,9 +990,38 @@ service cloud.firestore {
           && next.createdBy == request.auth.uid;
       }
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || canReadPostSaleTaskSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
+      // Optional server-prepared CRM materialization is only for an active
+      // telecaller's exact committed sale. This adds a restriction, not a grant.
+      function validTelecallerPosCrmMaterialization() {
+        let marker = request.resource.data.get('crmFollowUpMaterialization', '');
+        return marker == '' || (marker == 'telecaller_server_v1' && validTelecallerPosCrmEvidence());
+      }
+      function validTelecallerPosCrmEvidence() {
+        let sale = request.resource.data;
+        let receipt = get(/databases/$(database)/documents/telecallerPosCrmRequests/$(saleId)).data;
+        let customer = getAfter(/databases/$(database)/documents/customers/$(sale.customerId)).data;
+        let sequence = getAfter(/databases/$(database)/documents/invoiceSequences/$(sale.invoiceSequenceId)).data;
+        return hasAnyRole(['telecaller']) && sale.createdBy == request.auth.uid
+          && sale.status == 'completed' && sale.channel in ['store','exhibition','online']
+          && sale.transactionChannel == sale.channel && sale.createdAt == request.time
+          && sale.invoiceIssuedAt == request.time && sale.customerId is string && sale.customerId.size() > 0
+          && receipt.version == 'telecaller_server_v1' && receipt.actor == request.auth.uid
+          && receipt.saleId == saleId && receipt.customerId == sale.customerId && receipt.channel == sale.channel
+          && receipt.mobile.matches('^[6-9][0-9]{9}$') && sale.customerMobile == receipt.mobile
+          && receipt.createdAt is timestamp && receipt.createdAt <= request.time
+          && request.time <= receipt.createdAt + duration.value(30, 'm')
+          && customer.get('status','active') == 'active'
+          && customer.lastPurchaseAt == request.time && customer.updatedAt == request.time
+          && customer.updatedBy == request.auth.uid && customer.lastInvoiceNo == sale.invoiceNo
+          && customer.lastPurchaseChannel == sale.channel && customer.totalOrders is number && customer.totalOrders >= 1
+          && sequence.lastNumber == sale.invoiceSequenceNumber && sequence.lastSaleId == saleId
+          && sequence.lastInvoiceNo == sale.invoiceNo && sequence.updatedBy == request.auth.uid
+          && sequence.updatedAt == request.time;
+      }
       allow create: if validInvoiceSequence()
         && validCrmSalesAttribution()
         && validExhibitionPostSaleTaskCreate()
+        && validTelecallerPosCrmMaterialization()
         && isAllActiveStaff();
 
       allow update: if validPostSaleTaskUpdate()
@@ -1250,6 +1279,7 @@ service cloud.firestore {
       }
       function validExpenseReviewUpdate() {
         return isFinanceLeadership()
+          && resource.data.get('counterExpenseDuplicateVoid',null) == null
           && getChangedKeys().hasOnly(['reviewStatus','reviewNote','reviewedAt','reviewedBy','updatedAt','updatedBy'])
           && request.resource.data.reviewStatus in ['approved','rejected']
           && resource.data.get('reviewStatus', 'legacy_unreviewed') in ['pending_review','awaiting_document','legacy_unreviewed']
@@ -2223,6 +2253,7 @@ service cloud.firestore {
       // New own-drawer opening and control activation are callable-only.
       function validShiftClose() {
         return resource.data.status == 'open'
+          && resource.data.get('counterExpenseCorrectionVersion',null) == null
           && request.resource.data.status == 'pending_review'
           && getChangedKeys().hasOnly([
             'status', 'closingCash', 'closedAt', 'closedAtClient', 'closingNote', 'closedBy', 'closedByName'
@@ -2241,8 +2272,13 @@ service cloud.firestore {
             && request.resource.data.status == 'reviewed'
             && getChangedKeys().hasOnly([
               'status', 'expectedCash', 'cashIn', 'cashOut', 'variance', 'unmatchedCashEntries',
-              'matchedCashEntries', 'reviewedAt', 'reviewedBy'
+              'matchedCashEntries', 'reviewedAt', 'reviewedBy', 'reviewedExpenseCorrectionVersion'
             ])
+            && ((resource.data.get('counterExpenseCorrectionVersion',null) == null
+                 && !getChangedKeys().hasAny(['reviewedExpenseCorrectionVersion']))
+                || (resource.data.get('counterExpenseCorrectionVersion',null) is string
+                    && resource.data.counterExpenseCorrectionVersion.matches('^[a-f0-9]{64}$')
+                    && request.resource.data.get('reviewedExpenseCorrectionVersion',null) == resource.data.counterExpenseCorrectionVersion))
             && request.resource.data.reviewedBy == request.auth.uid
             && request.resource.data.expectedCash is number
             && request.resource.data.cashIn is number
