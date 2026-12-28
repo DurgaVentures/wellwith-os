@@ -48,18 +48,29 @@ try{
  const a=await call(owner,input),b=await call(owner,input),c=await call(accounts,input);
  assert.ok(a.ok&&b.ok&&c.ok,JSON.stringify([a.body,b.body,c.body]));
  assert.deepEqual(a.body.result.calc,{cashIn:180,cashOut:20,expectedCash:260,variance:0,unmatched:0,matched:7});
- assert.equal(a.body.result.ready,true);assert.equal(a.body.result.previewOnly,true);assert.equal(a.body.result.reviewDigest,b.body.result.reviewDigest);assert.notEqual(a.body.result.reviewDigest,c.body.result.reviewDigest);
+ assert.equal(a.body.result.evidenceStatus,'no_detected_blockers');assert.equal(a.body.result.finalWriteEligible,false);assert.equal('ready' in a.body.result,false);assert.equal(a.body.result.previewOnly,true);assert.equal(a.body.result.reviewDigest,b.body.result.reviewDigest);assert.notEqual(a.body.result.reviewDigest,c.body.result.reviewDigest);
  await db.doc('sales/no-timestamp').set({status:'completed',paymentMode:'Cash',total:1,paidAmount:1,saleDate:date,items:[]});
- const blocked=await call(owner,input);assert.equal(blocked.body.result.ready,false);assert.equal(blocked.body.result.blockers.unmatched,1);
+ const blocked=await call(owner,input);assert.equal(blocked.body.result.evidenceStatus,'uncertain');assert.equal(blocked.body.result.blockers.unmatched,1);
  await db.doc('sales/no-timestamp').delete();
  await db.doc('sales/invalid-time').set({...sale('Cash',2),createdAt:'invalid'});
- const malformed=await call(owner,input);assert.equal(malformed.body.result.ready,false);assert.ok(malformed.body.result.blockers.invalidCashEvidence>0);
+ const malformed=await call(owner,input);assert.equal(malformed.body.result.evidenceStatus,'uncertain');assert.ok(malformed.body.result.blockers.invalidCashEvidence>0);
  await db.doc('sales/invalid-time').delete();
+ for(const value of ['2026-12-23T10:30:00','2026-12-23','2026-02-30T10:30:00Z','12/23/2026 10:30:00']){
+  await db.doc('sales/ambiguous-time').set({...sale('Cash',2),createdAt:value});
+  const uncertain=await call(owner,input);assert.equal(uncertain.body.result.evidenceStatus,'uncertain');assert.equal(uncertain.body.result.finalWriteEligible,false);assert.ok(uncertain.body.result.blockers.invalidCashEvidence>0);
+ }
+ await db.doc('sales/ambiguous-time').delete();
+ await db.doc('sales/qualified-time').set({...sale('Cash',2),createdAt:'2026-12-23T16:00:00+05:30'});
+ const qualified=await call(owner,input);assert.equal(qualified.body.result.evidenceStatus,'no_detected_blockers');assert.equal(qualified.body.result.finalWriteEligible,false);assert.equal(qualified.body.result.calc.cashIn,182);
+ await db.doc('sales/qualified-time').delete();
+ await shift.update({openedAt:'2026-12-23T08:00:00'});
+ deny(await call(owner,input),'FAILED_PRECONDITION');
+ await shift.set(shiftData);
  await db.doc('sales/invalid-tender').set({...sale('cash',2),paidAmount:1});
- const ambiguous=await call(owner,input);assert.equal(ambiguous.body.result.ready,false);assert.ok(ambiguous.body.result.blockers.ambiguousTenderEvidence>0);assert.equal(ambiguous.body.result.calc.cashIn,182);
+ const ambiguous=await call(owner,input);assert.equal(ambiguous.body.result.evidenceStatus,'uncertain');assert.ok(ambiguous.body.result.blockers.ambiguousTenderEvidence>0);assert.equal(ambiguous.body.result.calc.cashIn,182);
  await db.doc('sales/invalid-tender').delete();
  await db.doc('sales/old-missing-time').set({...sale('Cash',2),createdAt:null,saleDate:'2025-01-01'});
- const legacy=await call(owner,input);assert.equal(legacy.body.result.legacyOutsideBusinessWindow,1);assert.equal(legacy.body.result.calc.expectedCash,260);
+ const legacy=await call(owner,input);assert.equal(legacy.body.result.legacyOutsideBusinessWindow,1);assert.equal(legacy.body.result.evidenceStatus,'uncertain');assert.equal(legacy.body.result.finalWriteEligible,false);assert.equal(legacy.body.result.calc.expectedCash,260);
  await db.doc('sales/old-missing-time').delete();
 
  assert.deepEqual((await shift.get()).data(),shiftData);

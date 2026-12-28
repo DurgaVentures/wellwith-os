@@ -12,7 +12,10 @@ const perCollection=1200,totalLimit=3000,maxBytes=6000000;
 const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const indiaDay=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
 function timestamp(v:any):number|null{
- const val=typeof v?.toMillis==='function'?v.toMillis():v instanceof Date?v.getTime():typeof v==='string'?Date.parse(v):NaN;
+ // A browser and server may parse an unqualified local datetime in different timezones.
+ // Date-only values are business dates, not proof of an actual cash instant.
+ const qualified=typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(v)&&validDay(v);
+ const val=typeof v?.toMillis==='function'?v.toMillis():v instanceof Date?v.getTime():qualified?Date.parse(v):NaN;
  return Number.isFinite(val)?val:null;
 }
 function validDay(v:unknown):v is string{
@@ -92,8 +95,8 @@ export async function buildBooksCashReviewPreview(db:Firestore,tx:Transaction,ui
  const version=shiftSnap.updateTime.seconds+':'+shiftSnap.updateTime.nanoseconds;
  const controlVersion=control.updateTime?control.updateTime.seconds+':'+control.updateTime.nanoseconds:null;
  const blockers={unmatched:calc.unmatched,invalidCashEvidence,projectionWarnings:built.warnings.length,ambiguousTenderEvidence:ambiguousTender.size};
- const ready=!Object.values(blockers).some(Boolean);
- return {version:1,previewOnly:true,ready,shiftId,shiftVersion:version,controlVersion,openingCash:shift.openingCash,closingCash:shift.closingCash,calc,blockers,legacyOutsideBusinessWindow:legacyOutsideWindow.size,sourceRecordCount:records,scope:'all_source_books_cash_not_store_provenance',reviewDigest:hash([uid,shiftId,version,controlVersion,day,calc,blockers,legacyOutsideWindow.size,revisions])};
+ const evidenceStatus=Object.values(blockers).some(Boolean)||legacyOutsideWindow.size?'uncertain':'no_detected_blockers';
+ return {version:1,previewOnly:true,finalWriteEligible:false,evidenceStatus,shiftId,shiftVersion:version,controlVersion,openingCash:shift.openingCash,closingCash:shift.closingCash,calc,blockers,legacyOutsideBusinessWindow:legacyOutsideWindow.size,sourceRecordCount:records,scope:'all_source_books_cash_not_store_provenance',reviewDigest:hash([uid,shiftId,version,controlVersion,day,calc,blockers,legacyOutsideWindow.size,revisions])};
 }
 export const getBooksCashReviewPreview=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
