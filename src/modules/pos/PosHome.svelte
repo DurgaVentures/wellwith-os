@@ -85,6 +85,35 @@
   let customerAlternateMobile = $state('');
   let customerSearch = $state('');
   let selectedCustomerId = $state('');
+  let quickCustomerBusy=$state(false), quickCustomerError=$state('');
+  let quickCustomerDestroyed=false;
+  const quickCustomerValid=$derived(!!customerName.trim()&&customerName.trim().length<=200&&customerMobile.trim().length<=30&&/^\+?[0-9 ()-]+$/.test(customerMobile.trim())&&/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile)));
+  async function saveQuickCustomer(){
+    if(quickCustomerBusy||!quickCustomerValid||!authorized||!functions||!db||connectivityState!=='online'||editingExistingInvoice||walkInSale||selectedCustomerId||selectedCrmLeadId||saving)return;
+    const uid=auth?.currentUser?.uid;if(!uid)return;
+    const name=customerName.trim(),mobile=normalizeIndianMobile(customerMobile),currentChannel=channel;
+    const sameContext=()=>!quickCustomerDestroyed&&auth?.currentUser?.uid===uid&&channel===currentChannel&&!editingExistingInvoice&&!walkInSale&&!selectedCustomerId&&!selectedCrmLeadId&&customerName.trim()===name&&normalizeIndianMobile(customerMobile)===mobile;
+    quickCustomerBusy=true;quickCustomerError='';
+    try{
+      const result=(await httpsCallable<{action:'posQuickSave';name:string;mobile:string;channel:Channel},{saved:boolean;customerId:string;created:boolean}>(functions,'saveCustomerMaster')({action:'posQuickSave',name,mobile,channel:currentChannel})).data;
+      if(!sameContext())return;
+      if(result?.saved!==true||!result.customerId)throw Error('Customer save was not confirmed. Try again.');
+      const snap=await getDocFromServer(doc(db,'customers',result.customerId));
+      if(!sameContext())return;
+      const v=snap.data();
+      if(!snap.exists()||!v||String(v.status??'active')!=='active'||normalizeIndianMobile(v.mobile)!==mobile)throw Error('Customer saved but unavailable for selection. Try again.');
+      const customer:Customer={id:snap.id,name:String(v.name??''),mobile:String(v.mobile??''),alternateMobile:String(v.alternateMobile??''),type:String(v.type??'retail'),gstin:String(v.gstin??''),billingAddress:String(v.billingAddress??''),shippingAddress:String(v.shippingAddress??''),city:String(v.city??''),state:String(v.state??''),stateCode:String(v.stateCode??''),pincode:String(v.pincode??''),postOffice:String(v.postOffice??''),status:'active'};
+      // Keep the current bill's delivery details if manually entered; customer
+      // master data remains unchanged on an existing customer match.
+      const entered={address:shippingAddress,city:shippingCity,state:shippingState,pincode:shippingPincode,postOffice:shippingPostOffice,alternate:customerAlternateMobile};
+      customers=[...customers.filter(c=>c.id!==customer.id),customer].sort((a,b)=>a.name.localeCompare(b.name));
+      chooseCustomer(customer);customerMobile=mobile;
+      shippingAddress=entered.address||shippingAddress;shippingCity=entered.city||shippingCity;shippingState=entered.state||shippingState;shippingPincode=entered.pincode||customer.pincode||'';shippingPostOffice=entered.postOffice||customer.postOffice||'';customerAlternateMobile=entered.alternate||customerAlternateMobile;
+      notice=result.created?'Customer saved and selected for this bill.':'Existing customer selected. No duplicate created.';
+    }catch(e){if(sameContext())quickCustomerError=e instanceof Error?e.message:'Unable to save customer. Try again.';}
+    finally{quickCustomerBusy=false;}
+  }
+
   type PriorPrice={price:number;source:'wellwith'|'vyapar';originalPrice:number;basis?:'invoice'|'paid_order'|'history'};
   type ActualPrice={productId:string;unit:'pack'|'piece';unitLabel:string;pricePaise:number;source:'wellwith'|'vyapar';reviewRequired:boolean};
   let previousPrices=$state<Record<string,PriorPrice>>({}),actualPrices=$state<ActualPrice[]>([]),previousPriceContext=$state(''),previousPriceUid=$state(''),previousPriceBusy=$state(false),previousPriceError=$state('');
@@ -1746,6 +1775,7 @@ authorized = true;
   }
 
   function clearCustomer() {
+    quickCustomerError='';
     walkInSale = false;
     selectedCustomerId = '';
     selectedCrmLeadId = '';
@@ -1880,6 +1910,7 @@ authorized = true;
   }
 
   onDestroy(() => {
+    quickCustomerDestroyed=true;
     window.removeEventListener('storage',handleStoreCashStorage);
     stopCameraBarcodeScanner();
     connectivityMonitor?.stop();
@@ -2151,6 +2182,7 @@ authorized = true;
   }
 
   async function completeSaleInternal() {
+    if(quickCustomerBusy){error='Wait for the customer to finish saving.';return;}
     if(heldPending()){error='Confirm the saved held-bill request first.';return;}
 
     let billingStep = 'validating bill';
@@ -2201,7 +2233,7 @@ authorized = true;
     }
     if (cart.some(row => row.qty <= 0 || row.unitPrice < 0 || !Number.isFinite(row.unitPrice) || (row.unitPrice === 0 && row.isFree !== true))) { error = 'Check product quantities and selling prices. Zero-price lines must be marked as free items.'; return; }
     if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) { error = 'Enter a valid customer mobile number or leave it blank.'; return; }
-    if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales must be linked to a saved customer in Customer Master.'; return; }
+    if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales need a saved customer. Select an existing customer or use Save customer in the POS customer details.'; return; }
     if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) { error = 'Select a valid credit due date.'; return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > (channel === 'exhibition' ? exhibitionOverstockEndDate : today)) { error = `Sale date must be between ${earliestBackdate} and ${today}.`; return; }
     if (channel === 'exhibition') {
@@ -2857,10 +2889,14 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
     <div class="selected-customer"><div><strong>{selectedCustomer.name}</strong><small>{selectedCustomer.mobile} · {selectedCustomer.type.toUpperCase()}{selectedCustomer.gstin ? ` · GSTIN ${selectedCustomer.gstin}` : ''}</small></div><button type="button" onclick={clearCustomer}>Change</button></div>
   {:else if channel === 'b2b' || channel === 'online' || showCustomerDetails}
     <div class="manual-customer">
-      <label>Customer name <input bind:value={customerName} placeholder="Walk-in / one-time customer" /></label>
+      <label>Customer name <input bind:value={customerName} placeholder="Walk-in / one-time customer" disabled={quickCustomerBusy} oninput={()=>quickCustomerError=''} /></label>
       <label>Customer mobile
-        <input bind:value={customerMobile} placeholder="Optional" inputmode="tel" autocomplete="tel" />
+        <input bind:value={customerMobile} placeholder="Optional" inputmode="tel" autocomplete="tel" disabled={quickCustomerBusy} oninput={()=>quickCustomerError=''} />
       </label>
+      <div class="quick-customer-action">
+        <button type="button" class="quick-customer-save" disabled={!quickCustomerValid||quickCustomerBusy||saving||!authorized||connectivityState!=='online'} onclick={()=>void saveQuickCustomer()}>{quickCustomerBusy?'Saving…':matchingMobileCustomer?'Use saved customer':'＋ Save customer'}</button>
+        {#if quickCustomerError}<small role="alert">{quickCustomerError}</small>{:else if connectivityState!=='online'}<small>Connect to the internet to save a customer.</small>{/if}
+      </div>
       {#if matchingMobileCustomer}
         <div class="customer-search-results" role="status">
           <p>Existing customer found for this mobile number:</p>
@@ -2871,7 +2907,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
           </button>
         </div>
       {:else if normalizeIndianMobile(customerMobile).length === 10 && !selectedCustomerId}
-        <p class="muted" role="status">No registered customer found with this mobile number. You can continue with the entered details.</p>
+        <p class="muted" role="status">Save customer to use this record for repeat or credit billing.</p>
       {/if}
       <label>Alternate mobile <input bind:value={customerAlternateMobile} placeholder="Optional" inputmode="tel" /></label>
     </div>
@@ -3471,5 +3507,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId) {
   .previous-price-state{font-size:.76rem;padding:8px;border-radius:8px;background:#f1f5f9;color:#334155;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere}
   .previous-checkout-warning{background:#fff8e1;border:1px solid #eed9a1;color:#6b4913}
   .previous-price-state button{border:1px solid #cbd5e1;background:white;border-radius:8px;padding:5px 10px;cursor:pointer}
+  .quick-customer-action{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+  .quick-customer-save{min-height:40px;padding:8px 14px;border:1px solid #176b3d;border-radius:10px;background:#176b3d;color:white;font:inherit;font-weight:700;cursor:pointer}
+  .quick-customer-save:disabled{opacity:.55;cursor:not-allowed}
+  .quick-customer-action small{font-size:.76rem;color:#a33a31;overflow-wrap:anywhere}
   .product-previous-price{display:block;font-size:.68rem;font-weight:500;line-height:1.25;color:#64748b;white-space:normal}
 </style>
