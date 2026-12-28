@@ -32,6 +32,7 @@ export const closeCashierShift=onCall(
   if(record.cashierUid!==uid)throw new HttpsError('permission-denied','Only the opening cashier can close this shift through this endpoint.');
   if(prior.exists){const p=prior.data()!;if(p.uid!==uid||p.digest!==digest)throw new HttpsError('already-exists','Closure request already used with different details.');return {closed:true,replayed:true,status:record.status};}
   if(record.status!=='open'||state?.status!=='open'||state?.activeShiftId!==d.shiftId)throw new HttpsError('failed-precondition','The shift is not the current open drawer. Refresh and review.');
+  if(record.counterExpenseCorrectionVersion!=null&&!reconciliation)throw new HttpsError('failed-precondition','Refresh the counter and submit all current cash/payment checks after the duplicate-expense correction.');
   let closingReconciliation:Record<string,any>|undefined;
   if(reconciliation){
    const preview=await buildCounterClosingSummary(db,tx,d.shiftId,record,Date.now());

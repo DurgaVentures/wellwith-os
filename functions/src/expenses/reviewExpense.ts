@@ -31,6 +31,7 @@ export const reviewExpense=onCall(
    return {reviewed:true,replayed:true,status:d.action};
   }
   if(!record)throw new HttpsError('not-found','Expense not found.');
+  if(record.counterExpenseDuplicateVoid!=null)throw new HttpsError('failed-precondition','Duplicate-void expense is retained for audit only.');
   const rawLegacy=legacy?legacyExpenseReviewSnapshot(record):null;
   const liveLegacy=rawLegacy?'legacy-sha256:'+createHash('sha256').update(rawLegacy).digest('hex'):null;
   if(legacy?liveLegacy!==d.expectedVersion:JSON.stringify(version(record.updatedAt??record.createdAt))!==JSON.stringify(reviewedVersion))throw new HttpsError('failed-precondition','Expense changed since review. Refresh and review current evidence.');

@@ -108,7 +108,7 @@ export const manageStaffCounterExpenses=onCall({cors:callableCors,region:'asia-s
    const [snap,prior]=await Promise.all([tx.get(ref),tx.get(receipt)]);
    const old=snap.data(),digest=hash([d.expenseId,supplierInvoiceNo,paymentReference]);
    if(prior.exists){if(prior.data()?.digest!==digest)throw new HttpsError('already-exists','Proof request already used.');return {saved:true,id:ref.id,replayed:true};}
-   if(!old||(!old.cashierShiftId&&old.recordedFrom!=='cashier_shift')||!['pending_review','awaiting_document','legacy_unreviewed'].includes(String(old.reviewStatus??'legacy_unreviewed')))throw new HttpsError('failed-precondition','Counter expense is not awaiting supporting proof.');
+   if(!old||old.counterExpenseDuplicateVoid!=null||(!old.cashierShiftId&&old.recordedFrom!=='cashier_shift')||!['pending_review','awaiting_document','legacy_unreviewed'].includes(String(old.reviewStatus??'legacy_unreviewed')))throw new HttpsError('failed-precondition','Counter expense is not awaiting supporting proof.');
    if(old.supplierInvoiceNo&&supplierInvoiceNo&&old.supplierInvoiceNo!==supplierInvoiceNo||old.paymentReference&&paymentReference&&old.paymentReference!==paymentReference)throw new HttpsError('failed-precondition','Existing proof cannot be replaced. Accounts must review the correction.');
    const stamp=FieldValue.serverTimestamp();
    tx.update(ref,{supplierInvoiceNo:old.supplierInvoiceNo||supplierInvoiceNo,paymentReference:old.paymentReference||paymentReference,updatedAt:stamp,updatedBy:uid});

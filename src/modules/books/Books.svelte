@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {counterExpenseDuplicateVoid,validCounterCorrectionVersion} from '../../../functions/src/expenses/counterExpenseDuplicateVoid';
   import { directPaidParts } from '../../../functions/src/pos/closingPayments';
   import type { CounterClosingSummary } from '../../../functions/src/pos/closingPayments';
   import { canAccessModule } from '../../permissions/rbac';
@@ -21,7 +22,7 @@
   type Tab = 'godown'|'overview'|'reconcile'|'payments'|'daybook'|'outstanding'|'journal'|'cashbank'|'cashcontrol'|'shiftaudit'|'cashdaily'|'trial'|'pl'|'balance'|'accounts'|'ledger';
   type ReconciliationIssue = { id:string; severity:'error'|'warning'|'info'; area:string; reference:string; detail:string };
   type PaymentIssue = { id:string; severity:'error'|'warning'|'info'; reference:string; customer:string; mode:string; detail:string; amount:number };
-  type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; openingCash:number; closingCash?:number; lastManagerEventId?:string; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string; closingReconciliation?:CounterClosingSummary & {observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number;variances:{cashPaise:number;upiPaise:number;cardPaise:number}} };
+  type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; openingCash:number; closingCash?:number; lastManagerEventId?:string; counterExpenseCorrectionVersion?:string; counterExpenseCorrectionIds?:string[]; counterExpenseCorrectionPaidPaise?:number; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string; closingReconciliation?:CounterClosingSummary & {observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number;variances:{cashPaise:number;upiPaise:number;cardPaise:number}} };
   type CashShiftCalc = { cashIn:number; cashOut:number; expectedCash:number; variance:number|null; unmatched:number; matched:number };
 
   const accounts:Account[] = [
@@ -239,7 +240,7 @@
 
     // OPERATING EXPENSES.
     for(const row of data.expenses){
-      const v=row.data; const total=num(v.totalAmount); if(total<=0) continue;
+      const v=row.data;if(counterExpenseDuplicateVoid(v))continue; const total=num(v.totalAmount); if(total<=0) continue;
       const taxable=num(v.taxableAmount); const gst=num(v.gstAmount); const itc=v.itcEligible?Math.min(gst,num(v.itcAmount)||gst):0;
       const expenseCode=String(v.expenseNature??'operating')==='capital'?'1500':(String(v.ledgerAccountCode??'') && accountByCode.get(String(v.ledgerAccountCode))?.type==='Expense' ? String(v.ledgerAccountCode) : expenseAccount[String(v.category??'Other')]??'6190');
       const expenseValue=round(total-itc);
@@ -389,7 +390,7 @@
     return result.data;
   }
   let managerShiftId=$state(''); let managerCashAmount=$state(''); let managerReason=$state('');
-  let shiftAuditExpenses=$state<Raw[]>([]);
+  let shiftAuditExpenses=$state<Raw[]>([]),voidedCounterExpenseAudit=$state<Raw[]>([]);
   let selectedAccount=$state('1100'); let showJournalForm=$state(false);
   let dailyCashReportDate=$state(today()); let cashControlDate=$state(today()); let cashOpeningFloat=$state(''); let cashCountedClosing=$state(''); let cashCountNote=$state('');
   let journalDate=$state(today()); let journalReference=$state(''); let journalDescription=$state('');
@@ -587,6 +588,11 @@
   async function reviewCashierShift(shift:CashierShift){
     if(pendingJournal||journalRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving){error='Resolve the pending journal or manager action before changing a cash shift.';return;}
     if(!db||!auth?.currentUser||!authorized||shift.status!=='pending_review')return;
+    if(shift.counterExpenseCorrectionVersion!=null){
+      const ids=shift.counterExpenseCorrectionIds,rows=voidedCounterExpenseAudit.filter(r=>{const m=counterExpenseDuplicateVoid(r.data);return !!m&&m.eventId===shift.counterExpenseCorrectionVersion&&m.shiftId===shift.id;});
+      const valid=validCounterCorrectionVersion(shift.counterExpenseCorrectionVersion)&&Array.isArray(ids)&&ids.length>0&&ids.length<=2&&new Set(ids).size===ids.length&&rows.length===ids.length&&rows.every(r=>ids.includes(r.id))&&rows.reduce((sum,r)=>sum+(counterExpenseDuplicateVoid(r.data)?.paidPaise??0),0)===shift.counterExpenseCorrectionPaidPaise;
+      if(!valid){error='The exact duplicate-expense correction evidence is not loaded. Refresh Books; no review was saved.';return;}
+    }
     const reviewerUid=auth.currentUser.uid;const dashboardGeneration=booksLoadGeneration;const calc=calculateShiftCash(shift);if(calc.variance===null){error='This shift has no valid closing count or timestamp window.';return;}if(calc.unmatched>0){error=`Cannot finalize this shift: ${calc.unmatched} cash movement(s) on the shift date have no usable timestamp. Correct or investigate those source records first.`;return;}
     const savedCounter=shift.closingReconciliation;
     if(!savedCounter){
@@ -602,8 +608,9 @@
         const [shiftSnap,controlSnap]=await Promise.all([tx.get(shiftRef),tx.get(controlRef)]);
         if(!shiftSnap.exists()||shiftSnap.data().status!=='pending_review')throw new Error('This shift has already been reviewed or changed. Refresh the page.');
         const current=shiftSnap.data();
-        if(current.closingCash!==shift.closingCash||(current.lastManagerEventId??null)!==(shift.lastManagerEventId??null))throw new Error('Physical closing count or manager event changed since your review. Refresh and verify the latest count and payment evidence before saving.');
-        tx.update(shiftRef,{status:'reviewed',expectedCash:calc.expectedCash,cashIn:calc.cashIn,cashOut:calc.cashOut,variance:calc.variance,unmatchedCashEntries:calc.unmatched,matchedCashEntries:calc.matched,reviewedAt:serverTimestamp(),reviewedBy:reviewerUid});
+        if(current.closingCash!==shift.closingCash||(current.lastManagerEventId??null)!==(shift.lastManagerEventId??null)||(current.counterExpenseCorrectionVersion??null)!==(shift.counterExpenseCorrectionVersion??null)||JSON.stringify(current.counterExpenseCorrectionIds??[])!==JSON.stringify(shift.counterExpenseCorrectionIds??[])||(current.counterExpenseCorrectionPaidPaise??null)!==(shift.counterExpenseCorrectionPaidPaise??null))throw new Error('Physical closing count or manager event changed since your review. Refresh and verify the latest count and payment evidence before saving.');
+        if(current.counterExpenseCorrectionVersion!=null&&!validCounterCorrectionVersion(current.counterExpenseCorrectionVersion))throw new Error('Counter correction version is not valid. Accounts must review.');
+        tx.update(shiftRef,{status:'reviewed',...(current.counterExpenseCorrectionVersion?{reviewedExpenseCorrectionVersion:current.counterExpenseCorrectionVersion}:{}),expectedCash:calc.expectedCash,cashIn:calc.cashIn,cashOut:calc.cashOut,variance:calc.variance,unmatchedCashEntries:calc.unmatched,matchedCashEntries:calc.matched,reviewedAt:serverTimestamp(),reviewedBy:reviewerUid});
         if(latestClosed?.id===shift.id&&controlSnap.exists()&&controlSnap.data().status==='closed'&&!controlSnap.data().activeShiftId&&(controlSnap.data().lastClosedShiftId===null||controlSnap.data().lastClosedShiftId===shift.id)){
           tx.update(controlRef,{lastClosedShiftId:shift.id,updatedAt:serverTimestamp(),updatedBy:reviewerUid});
         }
@@ -692,7 +699,8 @@
       if(ctl)managerControl={status:String(ctl.status??''),activeShiftId:typeof ctl.activeShiftId==='string'?ctl.activeShiftId:null,lastClosedShiftId:typeof ctl.lastClosedShiftId==='string'?ctl.lastClosedShiftId:null};
       cashierShifts=shiftSnap.docs.filter(d=>d.id!=='active-control').map(d=>({id:d.id,...d.data()} as CashierShift)).sort((a,b)=>{const ad=a.openedAt?.toDate?a.openedAt.toDate().getTime():0;const bd=b.openedAt?.toDate?b.openedAt.toDate().getTime():0;return bd-ad;});
       const raw=(idx:number):Raw[]=>snaps[idx].docs.map(d=>({id:d.id,data:d.data()}));
-      shiftAuditExpenses=raw(6).filter(r=>r.data.recordedFrom==='cashier_shift'||Boolean(r.data.cashierShiftId));
+      voidedCounterExpenseAudit=raw(6).filter(r=>!!counterExpenseDuplicateVoid(r.data));
+      shiftAuditExpenses=raw(6).filter(r=>!counterExpenseDuplicateVoid(r.data)&&(r.data.recordedFrom==='cashier_shift'||Boolean(r.data.cashierShiftId)));
       const built=buildOperationalEntries({sales:raw(0),receipts:raw(1),creditNotes:raw(2),purchases:raw(3),supplierPayments:raw(4),debitNotes:raw(5),expenses:raw(6),movements:raw(7),batches:raw(8)});
       generatedEntries=built.entries;warnings=built.warnings;
       reconciliationIssues=buildReconciliationIssues({sales:raw(0),receipts:raw(1),creditNotes:raw(2),movements:raw(7)});
