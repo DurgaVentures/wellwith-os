@@ -235,7 +235,7 @@
     'verified-independent-opening-lot':'Independent opening receipt verified.',
     'opening-evidence-conflict':'Opening-stock evidence has a timing, identity or cost conflict.',
     'not-proven':'Independent opening receipt not verified.',
-    'original-pdf-metadata-verified':'Original published PDF metadata and digest verified. Exact PDF bytes not yet retrieved or archived.',
+    'original-pdf-metadata-verified':'Original PDF metadata verified. The exact sent PDF will be preserved when you confirm. If unavailable, no transfer is made.',
     'exact-original-pdf-evidence-needs-review':'Exact published invoice PDF evidence needs finance review.',
     'delivery-bound-proof-incomplete':'Recorded message identity or delivery requires finance review.',
     'owner-review-required':'Owner review required for an issued invoice.',

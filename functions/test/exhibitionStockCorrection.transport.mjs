@@ -157,12 +157,13 @@ try{
  deny(await call(await makeRequest(),admin,true),'FAILED_PRECONDITION');
  await db.doc('whatsappInvoiceOutbox/a').delete();
  // The simple transfer accepts a delivered original with a split payment, keeps
- // the exact old provider records and does not archive or download PDF bytes.
+ // the exact old provider records; archive the original bytes before commit.
  const split=[{method:'Cash',amount:300},{method:'UPI',amount:600,reference:'synthetic-ref'}];
  const sentSale={...validSale,paymentMode:'Split',paymentBreakdown:split};
  await db.doc('sales/a').set(sentSale);const sentVersion=(await db.doc('sales/a').get()).updateTime;
  await db.doc(reservationPath).set({saleId:'a',kind:'original'});
- const job={kind:'original',state:'read',saleId:'a',invoiceNo:invoice,providerMessageId,attemptId,customerId:cid,needsReview:false,providerStatusAt:statusAt,providerStatusUpdatedAt:statusAt,sendingAt,saleVersion:sentVersion,modelDigest:sha(JSON.stringify(invoicePrintModel(sentSale,company))),sellerSnapshot:company,pdfMediaId:'123456',pdfSha256:'c'.repeat(64),templateName:'invoice',templateLanguage:'en'};
+ const pdfBytes=Buffer.from('%PDF-1.4\n'+'synthetic original invoice bytes '.repeat(12));
+ const job={kind:'original',state:'read',saleId:'a',invoiceNo:invoice,providerMessageId,attemptId,customerId:cid,needsReview:false,providerStatusAt:statusAt,providerStatusUpdatedAt:statusAt,sendingAt,saleVersion:sentVersion,modelDigest:sha(JSON.stringify(invoicePrintModel(sentSale,company))),sellerSnapshot:company,pdfMediaId:'123456',pdfSha256:sha(pdfBytes),templateName:'invoice',templateLanguage:'en'};
  await db.doc('whatsappInvoiceOutbox/a').set(job);
  await db.doc('whatsappInvoiceSendAttempts/'+attemptId).set({saleId:'a',attemptId,phoneNumberId,accountId:'222',recipientHash:sha(waId),createdAt:sendingAt});
  await db.doc(providerPath).set({attemptId});
@@ -172,13 +173,35 @@ try{
  const final={eventId:'event',saleId:'a',invoiceNo:invoice,reviewDigest:simpleReview.reviewDigest,transferConfirmed:true};
  deny(await call(final,owner,true),'PERMISSION_DENIED');
  deny(await call({...final,transferConfirmed:false},admin,true),'INVALID_ARGUMENT');
- const results=await Promise.all([call(final,admin,true),call(final,admin,true)]);
- const [r1,r2]=results.map(pass);assert.equal(r1.replacementSaleId,r2.replacementSaleId);assert.equal(r1.replacementInvoiceNo,'EX-'+fy+'/000513');assert.equal([r1.alreadySaved,r2.alreadySaved].filter(Boolean).length,1);
+ // Registered transport must fail closed without a usable bound provider line.
+ // The successful path runs on the same real Firestore emulator with a fake
+ // provider GET (never contact a real provider in CI).
+ const {replaceStoreInvoice}=await import('../lib/sales/replaceStoreInvoiceWithExhibition.js');
+ const never=async()=>{throw Error('Unexpected external provider access');};
+ if(!local)deny(await call(final,admin,true),'FAILED_PRECONDITION');
+ await assert.rejects(replaceStoreInvoice(db,'admin',final,'999','synthetic',never),/provider line is unavailable/);
+ assert.equal((await db.doc('sales/a').get()).get('status'),'completed');
+ assert.equal((await db.doc('invoiceSequences/'+counterId).get()).get('lastNumber'),512);
+ assert.equal((await db.doc('issuedExhibitionReplacementArchives/a').get()).exists,false);
+ const fetchPdf=async url=>String(url).startsWith('https://graph.facebook.com/')?new Response(JSON.stringify({id:'123456',url:'https://lookaside.fbsbx.com/synthetic',mime_type:'application/pdf',file_size:pdfBytes.length,sha256:sha(pdfBytes)}),{status:200,headers:{'content-type':'application/json'}}):new Response(pdfBytes,{status:200,headers:{'content-type':'application/pdf'}});
+ const absent=async()=>new Response('',{status:404});
+ await assert.rejects(replaceStoreInvoice(db,'admin',final,phoneNumberId,'synthetic',absent),/expired or is unavailable/);
+ const corrupt=async url=>String(url).startsWith('https://graph.facebook.com/')?fetchPdf(url):new Response(Buffer.alloc(pdfBytes.length,65),{status:200,headers:{'content-type':'application/pdf'}});
+ await assert.rejects(replaceStoreInvoice(db,'admin',final,phoneNumberId,'synthetic',corrupt),/integrity/);
+ assert.equal((await db.doc('sales/a').get()).get('status'),'completed');
+ const [r1,r2]=await Promise.all([replaceStoreInvoice(db,'admin',final,phoneNumberId,'synthetic',fetchPdf),replaceStoreInvoice(db,'admin',final,phoneNumberId,'synthetic',fetchPdf)]);assert.equal(r1.replacementSaleId,r2.replacementSaleId);assert.equal(r1.replacementInvoiceNo,'EX-'+fy+'/000513');assert.equal([r1.alreadySaved,r2.alreadySaved].filter(Boolean).length,1);
  const original=(await db.doc('sales/a').get()).data(),replace=(await db.doc('sales/'+r1.replacementSaleId).get()).data();
  assert.equal(original.status,'cancelled');assert.equal(original.invoiceNo,invoice);assert.equal(original.replacementInvoiceNo,replace.invoiceNo);assert.equal(replace.replacesInvoiceNo,invoice);assert.equal(replace.status,'completed');assert.equal(replace.channel,'exhibition');assert.equal(replace.exhibitionId,'event');assert.deepEqual(replace.items,validSale.items);assert.deepEqual(replace.gstSnapshot,validSale.gstSnapshot);assert.equal(replace.paidAmount,900);assert.equal(replace.paymentMode,'Split');assert.deepEqual(replace.paymentBreakdown,split);assert.deepEqual((await db.doc('whatsappInvoiceOutbox/a').get()).data(),job);assert.equal(replace.saleDate,day);assert.ok(replace.originalSaleCreatedAt.isEqual(issued));assert.ok(replace.createdAt.isEqual(replace.invoiceIssuedAt));
  assert.equal((await db.doc('invoiceSequences/'+counterId).get()).get('lastNumber'),513);
  for(const [id,n] of [['s',6],['x',1]])for(const col of ['inventoryBatches','posStockBatches'])assert.equal((await db.doc(col+'/'+id).get()).get('remainingQty'),n);
- const audit=(await db.doc('invoiceCancellationAudits/a').get()).data();assert.equal(audit.paymentRetained,true);assert.equal(audit.originalDeliveryState,'read');assert.equal(audit.originalPdfArchived,false);assert.equal(audit.neverIssued,undefined);assert.equal(audit.physicalBatchConfirmed,undefined);assert.equal(audit.reversalMovementIds.length,1);assert.equal(audit.replacementMovementIds.length,1);
+ const audit=(await db.doc('invoiceCancellationAudits/a').get()).data();assert.equal(audit.paymentRetained,true);assert.equal(audit.originalDeliveryState,'read');assert.equal(audit.originalPdfArchived,true);assert.equal(audit.originalPdfSha256,sha(pdfBytes));assert.equal(audit.neverIssued,undefined);assert.equal(audit.physicalBatchConfirmed,undefined);assert.equal(audit.reversalMovementIds.length,1);assert.equal(audit.replacementMovementIds.length,1);
+ const {retrieveSentTemplatePdf}=await import('../lib/whatsapp/sentTemplatePdf.js');
+ const archived=await retrieveSentTemplatePdf(db,conversationId,messageId,phoneNumberId,'synthetic',never,never);
+ assert.equal(archived.source,'original');assert.deepEqual(Buffer.from(archived.base64,'base64'),pdfBytes);
+ const archiveRef=db.doc('issuedExhibitionReplacementArchives/a');
+ await archiveRef.update({bytes:Buffer.from('tampered')});
+ await assert.rejects(retrieveSentTemplatePdf(db,conversationId,messageId,phoneNumberId,'synthetic',never,never),/preserved original invoice PDF/);
+ await archiveRef.update({bytes:pdfBytes});
  const rev=(await db.doc('inventoryMovements/'+audit.reversalMovementIds[0]).get()).data(),out=(await db.doc('inventoryMovements/'+audit.replacementMovementIds[0]).get()).data();assert.equal(rev.reversalOfMovementId,'original');assert.equal(rev.type,'invoice_cancel_reversal');assert.equal(out.sourceId,r1.replacementSaleId);assert.equal(out.type,'sales_out');assert.equal(out.batchId,'x');
  const c=(await db.doc('customers/'+cid).get()).data();assert.equal(c.totalOrders,1);assert.equal(c.lastInvoiceNo,replace.invoiceNo);assert.equal(c.acquisitionChannel,'exhibition');
  const p=(await db.doc('leads/'+posLead).get()).data();assert.equal(p.leadNo,'POS-'+invoice);assert.equal(p.latestInvoiceNo,replace.invoiceNo);assert.deepEqual(p.convertedInvoiceNos,[replace.invoiceNo]);

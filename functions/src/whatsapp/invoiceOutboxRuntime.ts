@@ -47,6 +47,9 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
    tx.get(db.doc('sales/'+saleId)),tx.get(db.doc('businessSettings/invoice')),tx.get(db.doc('whatsappInvoiceOutbox/'+saleId))
   ]);
   const gate=delivery.data(),account=line.data(),sale=saleSnap.data(),seller=settings.data();
+  // Replacement invoices must only be sent through an explicit staff action.
+  // Covers both sale-created and later permission-receipt triggers.
+  if(sale?.channelCorrectionId&&!expected&&!inspectOnly&&!register)return no('manual-replacement-only');
   // Exact register action: authorize against current server-side staff and
   // the actual invoice snapshot, in the same transaction as the reservation.
   if(register){

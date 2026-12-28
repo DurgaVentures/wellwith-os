@@ -100,6 +100,14 @@ test('POS one-invoice consent queues exactly today’s bill and never grants fut
  assert.equal((await outbox.doc(unpaid.id).get()).exists,false);
  console.log('PASS paid stock-pending Exhibition original queued after exact consent; no stock or sale writes; unpaid pending blocked');
  const {queueSalesRegisterInvoice}=await import('../lib/whatsapp/invoiceOutboxRuntime.js');
+ const corrected=await bill('manual-only-corrected',106,'exhibition',{channelCorrectionId:'original-store-sale'});
+ await captureEligibleInvoice.run({params:{saleId:corrected.id},data:corrected});
+ await recordInPersonInvoicePermission(db,'cashier',{saleId:corrected.id,requestId:randomUUID(),priorRevision:0,attested:true},Timestamp.now(),true);
+ const correctedGrant=(await db.doc('whatsappInvoiceSalePermissions/'+corrected.id).get()).data();
+ const correctedReceipt=await db.doc('whatsappInvoicePermissionReceipts/'+correctedGrant.evidenceId).get();
+ await captureInvoiceAfterPermission.run({params:{receiptId:correctedReceipt.id},data:correctedReceipt});
+ assert.equal((await outbox.doc(corrected.id).get()).exists,false);
+ assert.equal((await queueSalesRegisterInvoice(db,'diagnostic-owner',{saleId:corrected.id,invoiceNo:corrected.data().invoiceNo,customerId:singleCustomer,mobile})).queued,true);
  const registerSale=await bill('register-send',105,'exhibition',{stockFulfilmentStatus:'shortage_pending'});
  const registerInput={saleId:registerSale.id,invoiceNo:registerSale.data().invoiceNo,customerId:singleCustomer,mobile};
  await assert.rejects(queueSalesRegisterInvoice(db,'other-cashier',registerInput),/access denied/);

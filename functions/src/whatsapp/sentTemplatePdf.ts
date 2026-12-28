@@ -46,6 +46,31 @@ export async function retrieveSentTemplatePdf(db:Firestore,conversationId:unknow
  // Archive lookup is permitted only after all existing exact chat, provider,
  // attempt, customer and role/line checks above. It NEVER returns a revised PDF.
  if(job.kind==='original'){
+  const transferArchive=await db.doc('issuedExhibitionReplacementArchives/'+job.saleId).get();
+  if(transferArchive.exists){
+   const a=transferArchive.data();
+   const [original,audit,replacement]=await Promise.all([
+    db.doc('sales/'+job.saleId).get(),
+    db.doc('invoiceCancellationAudits/'+job.saleId).get(),
+    id(a?.replacementSaleId)?db.doc('sales/'+a.replacementSaleId).get():Promise.resolve(undefined)
+   ]);
+   const o=original.data(),r=audit.data(),n=replacement?.data();
+   if(!a||a.saleId!==job.saleId||a.invoiceNo!==job.invoiceNo||a.customerId!==job.customerId||
+     a.attemptId!==job.attemptId||a.providerMessageId!==m.wamid||a.conversationId!==conversationId||
+     a.messageId!==messageId||a.phoneNumberId!==phoneId||a.accountId!==attempt.accountId||a.recipientHash!==attempt.recipientHash||
+     a.pdfMediaId!==job.pdfMediaId||a.pdfSha256!==job.pdfSha256||a.modelDigest!==job.modelDigest||
+     !hex(a.proofDigest)||!o||o.status!=='cancelled'||o.invoiceNo!==a.invoiceNo||
+     o.replacementSaleId!==a.replacementSaleId||o.replacementInvoiceNo!==a.replacementInvoiceNo||
+     !n||n.replacesSaleId!==job.saleId||n.replacesInvoiceNo!==job.invoiceNo||n.invoiceNo!==a.replacementInvoiceNo||
+     !r||r.correctionType!=='store_to_exhibition'||r.saleId!==job.saleId||r.invoiceNo!==job.invoiceNo||r.originalPdfArchived!==true||r.originalPdfArchiveId!==job.saleId||
+     r.originalPdfMetadataProofDigest!==a.proofDigest||r.originalPdfSha256!==a.pdfSha256||
+     r.replacementSaleId!==a.replacementSaleId||r.replacementInvoiceNo!==a.replacementInvoiceNo||
+     !verifyArchiveBytes(a.bytes,a.pdfSha256))
+    throw new HttpsError('data-loss','The preserved original invoice PDF could not be verified.');
+   return {base64:a.bytes.toString('base64'),mimeType:'application/pdf',fileName:filename,source:'original' as const};
+  }
+  const transferAudit=(await db.doc('invoiceCancellationAudits/'+job.saleId).get()).data();
+  if(transferAudit?.correctionType==='store_to_exhibition'&&transferAudit.originalPdfArchived===true)throw new HttpsError('data-loss','The preserved original invoice PDF is missing.');
   const archiveSnap=await db.doc('whatsappOriginalInvoiceDateArchives/'+job.saleId).get();
   if(archiveSnap.exists){
    const a=archiveSnap.data(),sale=(await db.doc('sales/'+job.saleId).get()).data();
