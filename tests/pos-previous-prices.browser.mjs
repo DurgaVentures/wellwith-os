@@ -14,7 +14,12 @@ export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUs
 export const serverTimestamp=()=>({seconds:1});export const Timestamp={fromDate:v=>v};export const connectFunctionsEmulator=()=>{};
 const deny=async()=>{window.__writes=(window.__writes??0)+1;throw Error('No writes allowed in fixture')};export const addDoc=deny,deleteDoc=deny,runTransaction=deny,setDoc=deny,updateDoc=deny;
 export const httpsCallable=(_f,name)=>async(payload)=>{
- (window.__calls??=[]).push({name,payload});if(name!=='getPreviousPurchasePrices')throw Error('Only read-only history allowed');
+ (window.__calls??=[]).push({name,payload});
+ if(name==='saveCustomerMaster'){
+  if(payload.action!=='posQuickSave'||payload.name!=='New Fixture'||payload.mobile!=='9000000003'||payload.channel!=='store')throw Error('Bad fixture request');
+  const id='mobile_'+payload.mobile;customers.push({id,name:payload.name,mobile:payload.mobile,status:'active',type:'retail'});return{data:{saved:true,customerId:id,created:true}};
+ }
+ if(name!=='getPreviousPurchasePrices')throw Error('Only read-only history allowed');
  if(payload.customerId==='b')return{data:{prices:{},actualPrices:[],lookupStatus:'unavailable',message:'Full history requires review.'}};
  const segment=payload.channel==='b2b'?'b2b':'retail',b=segment==='b2b';
  return{data:{prices:{p:{price:b?600:820,originalPrice:b?600:820,source:'wellwith',basis:'invoice'}},actualPrices:[{productId:'p',unit:'pack',unitLabel:'pack',pricePaise:b?58000:68000,source:'wellwith',reviewRequired:false},{productId:'p',unit:'piece',unitLabel:'piece',pricePaise:5500,source:'wellwith',reviewRequired:false}],lookupStatus:'complete',message:''}};
@@ -65,6 +70,34 @@ try{
   const c=width<768?loose.locator('.mobile-cart-drawer'):loose.locator('.cart-panel');
   await c.getByText(/Last billed:.*55/).waitFor();await c.getByText(/Loose-piece price: review manually/).waitFor();assert.equal(await c.getByLabel('Selling price for Fixture pack').inputValue(),'90');assert.equal(await c.getByRole('button',{name:'Use suggested price'}).count(),0);
   assert.equal(await loose.evaluate(()=>window.__writes??0),0);await loose.close();
+  const quick=await browser.newPage({viewport:{width,height:950}});quick.setDefaultTimeout(60000);
+  await quick.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await quick.goto(`http://127.0.0.1:${port}/`);
+  await quick.getByRole('button',{name:'Add Fixture pack to current bill'}).waitFor();
+  await quick.getByRole('button',{name:'＋ Add details'}).click();
+  const save=quick.getByRole('button',{name:'＋ Save customer'});
+  assert.equal(await save.isEnabled(),false);
+  await quick.getByLabel('Customer name',{exact:true}).fill('New Fixture');
+  assert.equal(await save.isEnabled(),false);
+  await quick.getByLabel('Customer mobile',{exact:true}).fill('+91 90000 00003');
+  await save.click();
+  await quick.locator('.selected-customer').getByText('New Fixture',{exact:true}).waitFor();
+  assert.equal(await quick.evaluate(()=>window.__calls.filter(x=>x.name==='saveCustomerMaster').length),1);
+  assert.equal(await quick.evaluate(()=>window.__writes??0),0);
+  assert.ok(await quick.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  await quick.getByRole('button',{name:'Add Fixture pack to current bill'}).click();
+  if(width<768)await quick.locator('.mobile-checkout-button').click();
+  const qc=width<768?quick.locator('.mobile-cart-drawer'):quick.locator('.cart-panel');
+  await qc.getByLabel('Other payment methods').selectOption('Credit');
+  await qc.getByLabel('Credit due date').waitFor();
+  if(width>=768)await qc.getByRole('button',{name:'Review bill & payment'}).click();
+  const qreview=width<768?qc:quick.locator('.checkout-sheet');
+  await qreview.getByText('Credit sale',{exact:true}).waitFor();
+  assert.equal(await qreview.getByRole('button',{name:/Confirm & complete sale/}).isEnabled(),true);
+  assert.equal(await quick.evaluate(()=>window.__writes??0),0);
+  await quick.close();
+  console.log('PASS POS quick customer save and credit review at '+width);
   console.log('PASS POS exact invoice/next price, customer switch, unavailable, piece manual at '+width);
  }
 }finally{await browser.close();await vite.close();}
+
