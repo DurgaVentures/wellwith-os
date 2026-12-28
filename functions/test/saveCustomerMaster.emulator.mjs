@@ -58,6 +58,8 @@ test('POS quick save uses exact legacy active identity and refuses duplicates, c
  await assert.rejects(run({...d,profile:{name:'Injected'}},'cashier'),{code:'invalid-argument'});
  await assert.rejects(run({...d,mobile:'abc9000000002'},'cashier'),{code:'invalid-argument'});
  await db.doc('users/telecaller-pos').set({role:'telecaller',status:'active'});
- await assert.rejects(run({...d,mobile:'9000000005'},'telecaller-pos'),{code:'permission-denied'});
+ await assert.rejects(run({...d,mobile:'9000000005',channel:'b2b'},'telecaller-pos'),{code:'permission-denied'});
+ assert.equal((await run({...d,mobile:'9000000006',channel:'store'},'telecaller-pos')).created,true);
+ assert.equal((await run({...d,mobile:'9000000007',channel:'exhibition'},'telecaller-pos')).created,true);
  assert.equal((await run({...d,mobile:'9000000005',channel:'online'},'telecaller-pos')).created,true);
 });

@@ -12,7 +12,7 @@ async function token(uid,role){await auth.createUser({uid,email:uid+'@example.te
 async function call(data,token){const headers={'Content-Type':'application/json'};if(token)headers.Authorization='Bearer '+token;const r=await fetch('http://127.0.0.1:5001/'+projectId+'/asia-south1/saveCustomerMaster',{method:'POST',headers,body:JSON.stringify({data})});return{ok:r.ok,body:await r.json()};}
 function deny(r,code){assert.equal(r.ok,false);assert.equal(r.body.error?.status,code);}
 try{
- const t=await token(uid,'manager'),c=await token(cashier,'cashier');
+ const t=await token(uid,'manager'),c=await token(cashier,'cashier'),tele=await token('tele-'+randomUUID(),'telecaller');
  const profile={name:'Synthetic account',mobile:'0000000001',type:'retail',email:'',gstin:'',billingAddress:'',shippingAddress:'',city:'',state:'Karnataka',stateCode:'29',pincode:'',notes:''};
  const d={action:'create',requestId:randomUUID(),profile};
  deny(await call(d),'UNAUTHENTICATED');deny(await call(d,c),'PERMISSION_DENIED');
@@ -43,7 +43,11 @@ try{
  deny(await call({...q,mobile:'9000000002'},c),'FAILED_PRECONDITION');
  await db.doc('users/'+cashier).update({status:'inactive'});
  deny(await call({...q,mobile:'9000000003'},c),'PERMISSION_DENIED');
+ const txSave=await call({...q,channel:'exhibition',mobile:'9000000004'},tele);assert.ok(txSave.ok,JSON.stringify(txSave.body));
+ const stSave=await call({...q,channel:'store',mobile:'9000000005'},tele);assert.ok(stSave.ok,JSON.stringify(stSave.body));
+ deny(await call({...q,channel:'b2b',mobile:'9000000006'},tele),'PERMISSION_DENIED');
  assert.equal((await db.collection('leads').get()).size,0);
+ console.log('PASS telecaller authenticated Store/Exhibition quick save; B2B remains denied');
  console.log('PASS POS quick save on actual authenticated HTTP: cashier, concurrent normalized retry, existing legacy, duplicate, revoked staff, no sale or CRM lead');
  assert.equal((await db.collection('customerStoreCredentials').get()).size,0);assert.equal((await db.collection('sales').get()).size,0);
  console.log('PASS registered Customer Master: canonical create, same-identity edit, legacy duplicate denial, role and exact replay, no credential changes');
