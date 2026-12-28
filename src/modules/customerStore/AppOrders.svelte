@@ -108,9 +108,9 @@
   function clearSelection(){if(saving)return;selectedId='';staffNote='';mobileDetail=false;}
   async function choose(order:AppOrder) { if(saving)return; selectedId=order.id; staffNote=order.staffNote??''; mobileDetail=true; await tick(); if(window.matchMedia('(max-width:1000px)').matches){detailElement?.scrollIntoView({block:'start'});detailElement?.querySelector<HTMLElement>('.back-order')?.focus({preventScroll:true});} }
   async function backToOrders(){mobileDetail=false;await tick();listElement?.scrollIntoView({block:'start'});const row=Array.from(listElement?.querySelectorAll<HTMLElement>('.order')??[]).find(el=>el.dataset.orderId===selectedId);row?.focus({preventScroll:true});}
-  let alertsEnabled=$state(false),alertsBusy=$state(false),alertsMessage=$state('');
-  async function refreshAlerts(){alertsEnabled=await readStaffOrderPush();}
-  async function toggleAlerts(){if(alertsBusy)return;alertsBusy=true;alertsMessage='';try{if(alertsEnabled){await disableStaffOrderPush();alertsEnabled=false;}else{alertsEnabled=await enableStaffOrderPush();}}catch(e){alertsEnabled=false;alertsMessage=e instanceof Error?e.message:'Unable to change alerts.';}finally{alertsBusy=false;}}
+  let alertsEnabled=$state(false),alertsBusy=$state(false),alertsChecking=$state(true),alertsMessage=$state('');
+  async function refreshAlerts(){try{alertsEnabled=await readStaffOrderPush();}catch(e){alertsEnabled=false;alertsMessage=e instanceof Error?e.message:'Unable to check order alerts.';}finally{alertsChecking=false;}}
+  async function toggleAlerts(){if(alertsBusy||alertsChecking)return;alertsBusy=true;alertsMessage='';try{if(alertsEnabled){await disableStaffOrderPush();alertsEnabled=false;}else{alertsEnabled=await enableStaffOrderPush();}}catch(e){alertsEnabled=false;alertsMessage=e instanceof Error?e.message:'Unable to change alerts.';}finally{alertsBusy=false;}}
   void load();void refreshAlerts();
 </script>
 
@@ -119,9 +119,14 @@
 <div class="order-overview">
   <div class="heading">
     <div><p class="eyebrow">ONLINE STORE</p><h1>App Orders</h1></div>
-    <button class="refresh" onclick={()=>void load()} disabled={loading||saving} aria-label="Refresh app orders" title="Refresh app orders">{@render icon('refresh')}</button>
+    <div class="heading-actions">
+      <button type="button" class="order-alert-control" class:alert-on={alertsEnabled&&!alertsChecking&&!alertsBusy} aria-label={alertsChecking||alertsBusy?'Checking order alerts':alertsEnabled?'Disable order alerts':'Enable order alerts'} aria-pressed={alertsChecking||alertsBusy?'mixed':alertsEnabled} aria-busy={alertsChecking||alertsBusy} disabled={alertsChecking||alertsBusy} onclick={toggleAlerts} title="Order alerts for this device only. WhatsApp changes may require re-enabling.">
+        {@render icon('bell')}<span class="alert-copy"><strong>Alerts <span class="alert-state">{alertsChecking||alertsBusy?'…':alertsEnabled?'ON':'OFF'}</span></strong><small>This device</small></span>
+      </button>
+      <button class="refresh" onclick={()=>void load()} disabled={loading||saving} aria-label="Refresh app orders" title="Refresh app orders">{@render icon('refresh')}</button>
+    </div>
   </div>
-  <div class="order-alert-control"><button type="button" aria-pressed={alertsEnabled} disabled={alertsBusy} onclick={toggleAlerts}>{alertsBusy?'Checking…':alertsEnabled?'Disable order alerts':'Enable order alerts'}</button><small>This device only. WhatsApp changes may require re-enabling.</small>{#if alertsMessage}<small role="status">{alertsMessage}</small>{/if}</div>
+  {#if alertsMessage}<p class="alert-message" role="status"><span>{alertsMessage}</span><small>WhatsApp changes may require re-enabling alerts.</small></p>{/if}
   <nav class="stage-rail" aria-label="Order stages">
     {#each stages as stage (stage.key)}
       <button type="button" class:active={activeStage===stage.key} class:attention={stage.key==='prebookings'&&stageCounts[stage.key]>0} aria-pressed={activeStage===stage.key} aria-label={stage.label+' '+(loading?'':stageCounts[stage.key])} disabled={saving} onclick={()=>changeStage(stage.key)}>
@@ -202,7 +207,7 @@
 </div>
 
 {#snippet icon(name:string)}
-<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{#if name==='refresh'}<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>{:else if name==='search'}<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>{:else if name==='check'}<path d="m5 12 4 4L19 6"/>{:else if name==='back'}<path d="m10 5-7 7 7 7M3 12h18"/>{:else if name==='close'}<path d="m6 6 12 12M18 6 6 18"/>{:else if name==='chevron'}<path d="m9 5 7 7-7 7"/>{:else}<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 12h5l2 3h4l2-3h5"/>{/if}</svg>
+<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{#if name==='refresh'}<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>{:else if name==='bell'}<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>{:else if name==='search'}<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>{:else if name==='check'}<path d="m5 12 4 4L19 6"/>{:else if name==='back'}<path d="m10 5-7 7 7 7M3 12h18"/>{:else if name==='close'}<path d="m6 6 12 12M18 6 6 18"/>{:else if name==='chevron'}<path d="m9 5 7 7-7 7"/>{:else}<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 12h5l2 3h4l2-3h5"/>{/if}</svg>
 {/snippet}
 
 <style>
@@ -277,5 +282,18 @@
     .actions .primary{flex-basis:100%}
   }
   @media(max-width:380px){.order-avatar{width:27px;height:27px;flex-basis:27px}.order{gap:6px}.top strong,.top b{font-size:13px}.sub small,.sub span{font-size:9px}.list-head{font-size:12px}.paid-caption{font-size:9px}}
-.order-alert-control{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.35rem 0}.order-alert-control button{min-height:44px;padding:.4rem .65rem;border:1px solid #b4c0aa;border-radius:9px;background:#f4f7f1;color:#284326}.order-alert-control small{font-size:.75rem;color:#616c5e;max-width:100%}
+  .heading>div:first-child{min-width:0}
+  .heading-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+  .heading-actions .refresh{min-height:44px}
+  .heading-actions .order-alert-control{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;min-width:44px;padding:4px 8px;border:1px solid #dce8df;border-radius:12px;background:#fff;color:#315d45;white-space:nowrap;cursor:pointer}
+  .order-alert-control svg{width:18px;height:18px;flex-shrink:0}
+  .alert-copy{display:flex;flex-direction:column;align-items:flex-start;gap:2px;line-height:1.15;text-align:left}
+  .alert-copy strong{font-size:11px;font-weight:750}
+  .alert-copy small{font-size:9px;color:#627469}
+  .alert-state{margin-left:2px;font-size:10px;border-radius:6px;padding:1px 4px;background:#edf1ed;color:#4c6552}
+  .alert-on{background:#e9f6e9;border-color:#a3cfaa}
+  .alert-on .alert-state{background:#315d45;color:#fff}
+  .alert-message{margin:0 0 8px;padding:7px 10px;border-radius:9px;background:#fff4da;color:#74541b;font-size:12px;overflow-wrap:anywhere}
+  .alert-message small{display:block;font-size:11px;margin-top:3px}
+  @media(max-width:380px){.heading{gap:6px}.heading-actions{gap:4px}.heading-actions .order-alert-control{gap:4px;padding:4px 6px}}
 </style>
