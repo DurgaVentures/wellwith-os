@@ -1,0 +1,29 @@
+name: Inventory deferred read browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/inventory/Inventory.svelte'
+      - 'tests/inventory-deferred-reads.browser.mjs'
+      - '.github/workflows/inventory-deferred-reads-validation.yml'
+permissions:
+  contents: read
+jobs:
+  inventory-read-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Actual Inventory UI initial read count and deferred evidence
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/inventory-deferred-reads.browser.mjs
