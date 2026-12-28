@@ -86,6 +86,8 @@
   let loadedModuleKey: ModuleKey | null = $state(null);
   let moduleLoadError = $state('');
   let moduleReloadKey = $state(0);
+  let moduleMotionPhase = $state(false);
+  const moduleMotionReady=$derived(sessionState==='ready'&&!!ActiveComponent&&loadedModuleKey===active&&active!=='pos'&&active!=='whatsapp'&&active!=='whatsappInbox');
 
   $effect(() => {
     const retryKey = moduleReloadKey;
@@ -101,6 +103,9 @@
       if (!cancelled) {
         ActiveComponent = component;
         loadedModuleKey = key;
+        // Alternate only after a successful module load, even if its import is cached.
+        // No timers, forced layout, extra remount or delayed navigation.
+        moduleMotionPhase = !moduleMotionPhase;
       }
     }).catch((error: unknown) => {
       if (!cancelled) {
@@ -485,7 +490,7 @@
       </div>
     </header>
 
-    <section class="page-content">
+    <section class="page-content" class:module-enter-a={moduleMotionReady&&!moduleMotionPhase} class:module-enter-b={moduleMotionReady&&moduleMotionPhase}>
       <div id="staff-release-update-slot" class="staff-release-slot"></div>
       {#if sessionState === 'ready' && currentRole && canAccessModule(currentRole,'staffAttendance')}
         <StaffPunchReminder hidden={active==='staffAttendance'} onOpen={()=>selectModule('staffAttendance')}/>
