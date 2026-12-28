@@ -1,0 +1,31 @@
+name: Super Admin Control Centre browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/administration/SuperAdmin.svelte'
+      - 'src/modules/administration/SuperAdmin.css'
+      - 'src/permissions/rbac.ts'
+      - 'tests/super-admin-control-centre.browser.mjs'
+      - '.github/workflows/super-admin-control-centre-validation.yml'
+permissions:
+  contents: read
+jobs:
+  centre-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Super Admin responsive roles and navigation
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/super-admin-control-centre.browser.mjs
