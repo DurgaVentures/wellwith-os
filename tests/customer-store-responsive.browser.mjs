@@ -12,7 +12,7 @@ const fixture={
  orders:[{id:'ord1',invoiceNo:'ONL-FIXTURE',total:700,status:'delivered',paymentStatus:'paid',createdAt:'2026-12-22T13:00:00Z',items:[{productId:'p1',name:'Sea Buckthorn Pulp',quantity:1,unitPrice:700,lineTotal:700}]}],
  recentlyPurchasedProductIds:['p1']
 };
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5188,strictPort:true},optimizeDeps:{exclude:['firebase/auth','firebase/functions']},plugins:[{
+const vite=await createServer({configFile:false,mode:'store',server:{host:'127.0.0.1',port:5188,strictPort:true},optimizeDeps:{exclude:['firebase/auth','firebase/functions']},plugins:[{
  name:'store-responsive-fixture',enforce:'pre',
  resolveId(id){if(id==='firebase/auth'||id==='firebase/functions')return '\0fixture:'+id;},
  load(id){
@@ -117,4 +117,49 @@ try{
   assert.equal(await page.getByRole('region',{name:'Store notifications'}).count(),0);const calls=await page.evaluate(()=>window.__calls.map(c=>c.name));assert.equal(calls.filter(n=>n==='fixturePushRegister').length,denied?0:1);if(!denied)assert.ok(calls.indexOf('fixturePushRegister')>calls.lastIndexOf('fixturePushPermission'));
   if(!denied){await prefs.getByRole('button',{name:'Send test to this device'}).click();await prefs.getByText('Test accepted by the notification service. Check your device alerts.').waitFor();assert.equal(await page.evaluate(()=>window.__calls.filter(c=>c.name==='fixturePushTest').length),1);}else assert.equal(await prefs.getByRole('button',{name:'Send test to this device'}).count(),0);await prefs.getByRole('checkbox',{name:/Yes, allow all communications/}).uncheck();await page.waitForFunction(()=>window.__choice&&!Object.values(window.__choice.choices).some(Boolean));assert.equal(await prefs.getByRole('checkbox',{name:/Yes, allow all communications/}).isChecked(),false);await prefs.getByRole('button',{name:'Tell us via support (optional)'}).waitFor();assert.equal(await page.evaluate(()=>window.__calls.filter(c=>c.name==='manageCustomerStoreCommunicationPreferences'&&c.args.action==='save').length),2);console.log('390px one-tap consent: '+(denied?'native permission declined':'native permission granted')+', account saved, no duplicate panel, withdrawal verified');await page.close();
  }
+ // QR entry is the real dedicated store route, without the legacy store query.
+ // Browser installation is simulated with an actual event object, never a real
+ // install or permission request. All other requests stay in synthetic fixture.
+ for(const width of [320,390,768,1280]){
+  for(const mode of ['android-accepted','android-dismissed','ios','fallback','standalone']){
+   const ios=mode==='ios',android=mode.startsWith('android')||mode==='fallback';
+   const page=await browser.newPage({viewport:{width,height:850},userAgent:ios?'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1':android?'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/134.0.0.0 Mobile Safari/537.36':undefined});
+   await page.addInitScript(m=>{window.__calls=[];window.__installPrompts=0;const match=window.matchMedia.bind(window);window.matchMedia=q=>q==='(display-mode: standalone)'&&m==='standalone'?{matches:true,media:q,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){},dispatchEvent(){return true;}}:match(q);},mode);
+   await page.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
+   await page.goto('http://127.0.0.1:5188/?install=1&source=qr&campaign=fixture');
+   await page.getByRole('heading',{name:'Get the WELLWITH app'}).waitFor();
+   const next=page.getByRole('link',{name:/Continue to WELLWITH store/});
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),width+'px install overflow '+mode);
+   assert.equal(await page.getByLabel('Mobile number').count(),0);assert.equal(await page.evaluate(()=>window.__calls.length),0);
+   assert.equal(await page.evaluate(()=>window.__installPrompts),0);
+   if(mode.startsWith('android')){
+    await page.getByRole('heading',{name:'Install on your Android phone'}).waitFor();
+    await page.evaluate(outcome=>{const event=new Event('beforeinstallprompt',{cancelable:true});event.prompt=async()=>{window.__installPrompts++;};event.userChoice=Promise.resolve({outcome,platform:'fixture'});window.dispatchEvent(event);},mode.endsWith('accepted')?'accepted':'dismissed');
+    const install=page.getByRole('button',{name:'Install WELLWITH',exact:true});await install.waitFor();const b=await install.boundingBox();assert.ok(b&&b.height>=44);assert.equal(await page.evaluate(()=>window.__installPrompts),0);
+    await install.click();assert.equal(await page.evaluate(()=>window.__installPrompts),1);
+    if(mode.endsWith('accepted')){await page.getByText('Installation requested. Complete the confirmation on your device.',{exact:true}).waitFor();assert.equal(await page.getByText('Already installed',{exact:true}).count(),0);await page.evaluate(()=>window.dispatchEvent(new Event('appinstalled')));await page.getByText('Already installed',{exact:true}).waitFor();}
+    else{await page.getByText('Installation skipped. You can still shop or install later.',{exact:true}).waitFor();await page.getByRole('heading',{name:'Install on your Android phone'}).waitFor();}
+   }else if(mode==='ios'){
+    await page.getByRole('heading',{name:'Install on your iPhone or iPad'}).waitFor();await page.getByText('Add to Home Screen',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Install WELLWITH',exact:true}).count(),0);
+   }else if(mode==='fallback'){await page.getByRole('heading',{name:'Install on your Android phone'}).waitFor();assert.ok(await page.getByText('Add to Home screen',{exact:true}).isVisible());}
+   else{await page.getByText('Already installed',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Install WELLWITH',exact:true}).count(),0);}
+   assert.equal(await page.evaluate(()=>window.__calls.length),0,'install page must not load account, write consent, register notifications or checkout');
+   const href=new URL(await next.getAttribute('href'));assert.equal(href.origin,'http://127.0.0.1:5188');assert.equal(href.searchParams.has('install'),false);assert.equal(href.searchParams.get('source'),'qr');assert.equal(href.searchParams.get('campaign'),'fixture');
+   const n=await next.boundingBox();assert.ok(n&&n.height>=44&&n.y+n.height<=850,'Continue must stay visible without scrolling '+width+'px '+mode);
+   await next.click();await page.getByLabel('Mobile number').waitFor();assert.equal(new URL(page.url()).searchParams.has('install'),false);assert.equal(await page.evaluate(()=>window.__calls.length),0);
+   await page.close();
+  }
+  console.log(width+'px: QR install Android acceptance/dismissal, iOS, no prompt, installed and normal sign-in verified');
+ }
+ // Signed-in entry stays before auth/customer reads until the person continues.
+ const signed=await browser.newPage({viewport:{width:390,height:850}});
+ await signed.addInitScript(()=>{window.__calls=[];});await signed.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
+ await signed.goto('http://127.0.0.1:5188/?install=1&signedin=1');
+ await signed.getByRole('heading',{name:'Get the WELLWITH app'}).waitFor();assert.equal(await signed.evaluate(()=>window.__calls.length),0);
+ await signed.getByRole('link',{name:/Continue to WELLWITH store/}).click();await signed.getByText('Welcome, Fixture').waitFor();
+ assert.equal(new URL(signed.url()).searchParams.has('install'),false);assert.ok(new URL(signed.url()).searchParams.has('signedin'));assert.equal(await signed.evaluate(()=>window.__calls.some(c=>c.name==='fixturePushRegister'||c.name==='createCustomerCheckoutOrder'||(c.name==='manageCustomerStoreCommunicationPreferences'&&c.args.action==='save'))),false);
+ await signed.goto('http://127.0.0.1:5188/?install=1&policy=privacy');await signed.getByRole('heading',{name:'Privacy Policy',exact:true}).waitFor();
+ await signed.goto('http://127.0.0.1:5188/?install=0');await signed.getByLabel('Mobile number').waitFor();
+ await signed.close();
+
 }finally{await browser.close();await vite.close();}
