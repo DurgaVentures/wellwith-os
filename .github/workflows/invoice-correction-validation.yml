@@ -16,6 +16,7 @@ on:
       - 'firestore.rules*'
       - '.github/workflows/deploy-role-claim-functions.yml'
       - 'functions/test/correctInvoice.*'
+      - 'functions/test/duplicateInvoiceMath.test.mjs'
       - 'src/modules/pos/PosHome.svelte'
       - 'tests/firestore/invoice-edit.rules.test.js'
       - '.github/workflows/invoice-correction-validation.yml'
@@ -40,6 +41,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run test:claims
+      - run: node --experimental-strip-types --test functions/test/duplicateInvoiceMath.test.mjs
       - name: Verify isolated authenticated invoice transport
         run: |
           if test -f functions/test/correctInvoice.browser.mjs; then

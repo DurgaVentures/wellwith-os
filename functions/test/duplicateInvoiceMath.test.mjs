@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {duplicateInvoiceCandidate} from '../src/sales/duplicateInvoiceMath.ts';
+export const line={productId:'synthetic-pulp',sku:'pulp',productName:'Synthetic pulp',saleUnit:'pack',quantity:1,stockQuantity:1,unitPrice:750,lineTotal:750,isFree:false,lineType:'sale',gstRate:5,
+ costSnapshot:{unitCost:400,lineCost:400,source:'product_master_at_sale'},gstSnapshot:{calculation:'inclusive',placeOfSupplyStateCode:'29',taxType:'cgst_sgst',taxableValue:714.29,cgst:17.86,sgst:17.85,igst:0,totalTax:35.71,grossValue:750}};
+export const sale={channel:'exhibition',transactionChannel:'exhibition',status:'completed',paymentMode:'UPI',paymentStatus:'paid',total:750,subtotal:750,paidAmount:750,balanceDue:0,customerStateCode:'29',items:[line,structuredClone(line)],
+ gstSnapshot:{version:1,calculation:'inclusive',sellerStateCode:'29',placeOfSupplyStateCode:'29',taxType:'cgst_sgst',taxableValue:1428.58,cgst:35.72,sgst:35.70,igst:0,totalTax:71.42,grossValue:750,capturedAt:'same-original'}};
+test('exact retry defect resolves one original line and preserves original cost and timing',()=>{const before=structuredClone(sale),r=duplicateInvoiceCandidate(sale);assert.ok(r);assert.equal(r.newTax,35.71);assert.equal(r.taxable,714.29);assert.equal(r.cgst,17.86);assert.equal(r.sgst,17.85);assert.equal(r.invoiceTotal,750);assert.equal(r.productCost,400);assert.equal(r.gst.capturedAt,'same-original');assert.deepEqual(r.item,line);assert.deepEqual(sale,before);});
+test('ambiguous or inconsistent duplicate forms are rejected',()=>{for(const patch of [{channel:'store'},{paidAmount:0},{paymentMode:'Cash'},{balanceDue:1},{total:1500},{items:[line]},{items:[line,{...line,productId:'another'}]},{items:[line,{...line,stockQuantity:2}]},{gstSnapshot:{...sale.gstSnapshot,totalTax:35.71}},{items:[line,{...line,costSnapshot:{...line.costSnapshot,lineCost:1}}]}]){
+ assert.equal(duplicateInvoiceCandidate({...sale,...patch}),null,JSON.stringify(patch));
+ }const pending={...line,stockFulfilment:{status:'shortage_pending',allocatedFromStock:0,pendingQuantity:1}};assert.equal(duplicateInvoiceCandidate({...sale,items:[pending,pending]}),null);});

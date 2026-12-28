@@ -350,7 +350,7 @@
     const uid=auth?.currentUser?.uid??'';
     loading=true;error='';authorized=false;
     canEditInvoices=false;canDeleteInvoices=false;canManageCustomerProfiles=false;invoiceRegisterRole='';
-    sales=[];selectedTransferIds=[];closeTransferReview();selectedSale=null;showDetails=false;showDateCorrection=false;dateReview=null;pendingDateRequest=null;renderLimit=pageSize;
+    sales=[];selectedTransferIds=[];closeTransferReview();selectedSale=null;showDetails=false;showDateCorrection=false;dateReview=null;pendingDateRequest=null;showDuplicateReview=false;duplicateReview=null;duplicateRequest=null;duplicateConfirmed=false;renderLimit=pageSize;
     registerComplete=false;registerMoreLoading=false;registerPartialError='';
     summaryEpoch++;summaryLoading=false;summaryError='';summaryByChannel=null;
     invoiceConfigReady=false;invoiceSettings={...defaultInvoiceSettings};
@@ -668,6 +668,28 @@
     } catch (e) {
       customerProfileError = e instanceof Error ? e.message : 'Unable to update the customer profile.';
     } finally { savingCustomerProfile = false; }
+  }
+  type DuplicateReview={invoiceNo:string;version:string;proof:string;periodAuditId:string;product:string;beforeQty:number;afterQty:number;total:number;paid:number;oldTax:number;newTax:number;taxable:number;cgst:number;sgst:number;cost:number;batchNo:string;stockChange:number;readOnly:boolean};
+  type DuplicateRequest={action:'duplicateSave';invoiceNo:string;saleId:string;version:string;proof:string;periodAuditId:string;reason:string;ownerAuthorized:true;neverDistributedConfirmed:true};
+  let showDuplicateReview=$state(false),duplicateBusy=$state(false),duplicateError=$state(''),duplicateReview=$state<DuplicateReview|null>(null),duplicateRequest=$state<DuplicateRequest|null>(null),duplicateConfirmed=$state(false);
+  const canReviewDuplicate=(sale:Sale)=>['owner','super_admin'].includes(invoiceRegisterRole)&&sale.invoiceNo==='EX-2026-27/000514'&&sale.status==='completed'&&sale.items.length===2;
+  async function openDuplicateReview(){
+   const sale=selectedSale,uid=auth?.currentUser?.uid;if(!sale||!uid||!functions||!canReviewDuplicate(sale)||duplicateBusy)return;
+   showDuplicateReview=true;duplicateBusy=true;duplicateError='';duplicateReview=null;duplicateConfirmed=false;duplicateRequest=null;
+   try{const r=(await httpsCallable(functions,'correctInvoice')({action:'duplicateReview',saleId:sale.id,invoiceNo:sale.invoiceNo})).data as DuplicateReview;
+    if(auth?.currentUser?.uid!==uid||selectedSale?.id!==sale.id||!showDuplicateReview)return;
+    if(r.invoiceNo!==sale.invoiceNo||!r.readOnly||r.total!==750||r.paid!==750||r.beforeQty!==2||r.afterQty!==1||r.stockChange!==0||!r.version||!r.proof||!r.periodAuditId)throw Error('Exact correction could not be verified.');duplicateReview=r;
+   }catch(e){if(auth?.currentUser?.uid===uid&&selectedSale?.id===sale.id)duplicateError=e instanceof Error?e.message:'Review failed.';}finally{duplicateBusy=false;}
+  }
+  function closeDuplicateReview(){if(duplicateBusy||duplicateRequest)return;showDuplicateReview=false;duplicateReview=null;duplicateError='';duplicateConfirmed=false;}
+  async function saveDuplicateReview(){
+   const sale=selectedSale,uid=auth?.currentUser?.uid,r=duplicateReview;if(!sale||!uid||!functions||!r||duplicateBusy||!duplicateConfirmed&&!duplicateRequest)return;
+   const payload=duplicateRequest??{action:'duplicateSave' as const,saleId:sale.id,invoiceNo:sale.invoiceNo,version:r.version,proof:r.proof,periodAuditId:r.periodAuditId,reason:'Confirmed one bottle sold and paid; duplicate row from POS transaction retry.',ownerAuthorized:true as const,neverDistributedConfirmed:true as const};
+   duplicateRequest=payload;duplicateBusy=true;duplicateError='';
+   try{const v=(await httpsCallable(functions,'correctInvoice')(payload)).data as {saved:boolean;invoiceNo:string;retainedPayment:number;retainedQuantity:number;stockChange:number};
+    if(v.saved!==true||v.invoiceNo!==payload.invoiceNo||v.retainedPayment!==750||v.retainedQuantity!==1||v.stockChange!==0)throw Error('Exact correction receipt not confirmed. Refresh before any retry.');
+    if(auth?.currentUser?.uid!==uid)return;duplicateRequest=null;showDuplicateReview=false;duplicateReview=null;duplicateConfirmed=false;dateCorrectionNotice='EX514 duplicate line repaired. Original ₹750 payment and stock deduction retained.';showDetails=false;selectedSale=null;await loadSales();
+   }catch(e){if(auth?.currentUser?.uid===uid)duplicateError=(e instanceof Error?e.message:'Correction not confirmed.')+' Retry the same request or refresh the register to inspect the saved invoice.';}finally{duplicateBusy=false;}
   }
   type DateReview={version:string;saleDate:string;issueDate:string;earliestDate:string;latestDate:string;invoiceNo:string;periodAuditId:string;deliveryProofDigest?:string;deliveryState?:'delivered'|'read'};
   type DateRequest={action:'dateSave';saleId:string;invoiceNo:string;version:string;originalSaleDate:string;saleDate:string;periodAuditId:string;reason:string;actualSaleConfirmed:true;ownerAuthorized:true;deliveredOriginalConfirmed?:true;deliveryProofDigest?:string};
@@ -991,8 +1013,9 @@
       </div>
       {#if !selectedSale.items.length}<p class="sr-empty-items">No item lines recorded.</p>{/if}
       <div class="drawer-total"><span>Total</span><strong>{money(selectedSale.total)}</strong></div>
-      {#if selectedSale.status==='completed'&&(canDeleteInvoices||canCorrectSaleDate(selectedSale))}
+      {#if selectedSale.status==='completed'&&(canDeleteInvoices||canCorrectSaleDate(selectedSale)||canReviewDuplicate(selectedSale))}
         <details class="sr-more-actions"><summary>More actions</summary>
+          {#if canReviewDuplicate(selectedSale)}<p class="drawer-note">This exact invoice has a possible duplicate retry line. Review before any correction.</p><button class="invoice-edit-button" onclick={openDuplicateReview}>Review duplicate line</button>{/if}
           {#if canCorrectSaleDate(selectedSale)}<p class="drawer-note">Wrong business sale date? Correct only the actual sale date; issue date, payment and stock stay unchanged.</p><button class="invoice-edit-button" onclick={openDateCorrection}>Correct actual sale date</button>{/if}
           {#if canReplaceStoreInvoice&&selectedSale.channel==='store'}<p class="drawer-note">Wrong sales channel? Move this sale to Exhibition.</p><button class="invoice-edit-button" onclick={()=>selectedSale&&startChannelCorrection(selectedSale)} disabled={!registerComplete}>Transfer to Exhibition</button>{/if}
           {#if canDeleteInvoices}<p class="drawer-note">Cancel a genuinely void, unpaid Credit/COD invoice. The original remains in the register. Paid or tax-locked invoices require formal adjustment.</p><button class="invoice-delete-button" onclick={openPermanentDelete}>Cancel invoice</button>{/if}
@@ -1013,6 +1036,21 @@
       <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeCustomerProfileEditor} disabled={savingCustomerProfile||!!pendingName}>Cancel</button><button class="invoice-edit-button" onclick={pendingName?submitName:saveCustomerProfile} disabled={savingCustomerProfile||nameReviewBusy||nameRecoveryBlocked}>{savingCustomerProfile ? 'Saving…' : pendingName?'Retry same name correction':'Save Customer Profile'}</button></div>
     </dialog>
   </div>
+{/if}
+
+{#if showDuplicateReview && selectedSale}
+ <div class="sr-overlay sr-delete-overlay" role="presentation">
+  <dialog class="sr-drawer sr-delete-dialog" open aria-label="Review exact duplicate invoice line">
+   <div class="drawer-head"><div><p class="eyebrow">AUDITED DUPLICATE LINE REVIEW</p><h2>{selectedSale.invoiceNo}</h2></div><button class="close-button" onclick={closeDuplicateReview} disabled={duplicateBusy||!!duplicateRequest}>Close</button></div>
+   {#if duplicateReview}
+    <p>{duplicateReview.product}: 2 recorded rows → 1 sold bottle. Original batch {duplicateReview.batchNo}; one stock deduction already recorded.</p>
+    <div class="drawer-meta"><div><span>Payment &amp; invoice total retained</span><strong>{money(duplicateReview.paid)}</strong></div><div><span>Recorded product cost after correction</span><strong>{money(duplicateReview.cost)}</strong></div><div><span>Taxable value</span><strong>{money(duplicateReview.taxable)}</strong></div><div><span>GST before → after</span><strong>{money(duplicateReview.oldTax)} → {money(duplicateReview.newTax)}</strong></div><div><span>CGST / SGST</span><strong>{money(duplicateReview.cgst)} / {money(duplicateReview.sgst)}</strong></div><div><span>Stock change</span><strong>None</strong></div></div>
+    <label><input type="checkbox" bind:checked={duplicateConfirmed} disabled={duplicateBusy||!!duplicateRequest}/> I confirm one bottle was sold, ₹750 was received, the original invoice was never printed, downloaded, shared or issued externally, and I authorize this one correction in the verified open GST/accounting period.</label>
+    <div class="invoice-edit-toolbar"><button class="close-button" onclick={closeDuplicateReview} disabled={duplicateBusy||!!duplicateRequest}>Cancel</button><button class="invoice-edit-button" onclick={saveDuplicateReview} disabled={duplicateBusy||(!duplicateConfirmed&&!duplicateRequest)}>{duplicateBusy?'Checking and saving…':duplicateRequest?'Retry exact correction':'Confirm exact correction'}</button></div>
+   {:else if duplicateBusy}<p role="status">Verifying invoice, stock, payments and period…</p>{/if}
+   {#if duplicateError}<div class="sr-message error" role="alert">{duplicateError}</div>{/if}
+  </dialog>
+ </div>
 {/if}
 
 {#if showDateCorrection && selectedSale}
