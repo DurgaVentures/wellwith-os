@@ -108,3 +108,43 @@
 @media screen{.fulfilment-module .page-heading{margin-bottom:12px;gap:9px;align-items:center}.fulfilment-module .page-heading h1{font:800 27px Manrope,sans-serif;letter-spacing:-.04em;margin:0}.fulfilment-module .page-heading .refresh{min-height:42px;white-space:nowrap;width:auto}.fulfilment-module .metrics{gap:8px;margin-bottom:12px}.fulfilment-module .metrics>div{border-radius:13px;padding:10px;min-width:0}.fulfilment-module .metrics strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.fulfilment-module .panel{border-radius:14px;min-width:0}.fulfilment-module .toolbar{gap:8px;min-width:0}.fulfilment-module .toolbar input,.fulfilment-module .toolbar select{border-radius:10px;min-height:44px;font-size:14px;min-width:0}.fulfilment-module .dispatch-mobile-card{border-radius:12px}.fulfilment-module .dispatch-mobile-card .action{min-height:42px;font-size:12px}}
 @media screen and (max-width:950px){.fulfilment-module .page-heading h1{font-size:23px}.fulfilment-module .page-heading{flex-direction:row;flex-wrap:wrap}.fulfilment-module .metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media screen and (max-width:650px){.fulfilment-module .page-heading h1{font-size:21px}.fulfilment-module .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.fulfilment-module .metrics>div{padding:9px}.fulfilment-module .toolbar input,.fulfilment-module .toolbar select{font-size:16px}.fulfilment-module .dispatch-mobile-card{padding:10px;gap:7px}.fulfilment-module .page-heading .refresh{width:auto}}
+
+/* Compact, scoped Dispatch & labels register toolbar; keep drawer/print layouts unchanged. */
+@media screen {
+  .fulfilment-module .dispatch-hub-heading{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;margin:0 0 9px;flex-wrap:wrap}
+  .fulfilment-module .dispatch-hub-heading h1{font-size:20px;line-height:1.2;margin:0;letter-spacing:-.025em;white-space:nowrap}
+  .fulfilment-module .dispatch-header-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+  .fulfilment-module .dispatch-header-actions button{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:40px;padding:6px 10px;font-size:12px;white-space:nowrap;line-height:1.25}
+  .fulfilment-module .dispatch-header-actions .dispatch-bulk-button{background:#315e46;border-color:#315e46;color:#fff}
+  .fulfilment-module .dispatch-header-actions .refresh{min-height:40px;width:auto}
+  .fulfilment-module .dispatch-status-chips{display:flex;align-items:stretch;flex-wrap:wrap;gap:5px;margin:0 0 8px;min-width:0}
+  .fulfilment-module .dispatch-status-chip{flex:1 1 auto;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border:1px solid #dce5de;border-radius:9px;min-height:34px;background:#fff;color:#56665b;font:inherit;font-size:11px;text-align:left;cursor:pointer;min-width:0}
+  .fulfilment-module .dispatch-status-chip strong{font-size:15px;line-height:1.1;color:#20382a;font-variant-numeric:tabular-nums}
+  .fulfilment-module .dispatch-status-chip.active{background:#eaf5ed;color:#285a42;border-color:#96b6a1;font-weight:700}
+  .fulfilment-module .dispatch-status-chip:focus-visible,.fulfilment-module .dispatch-header-actions button:focus-visible{outline:2px solid #315e46;outline-offset:2px}
+  .fulfilment-module .dispatch-register-panel{padding:10px;min-width:0}
+  .fulfilment-module .dispatch-register-toolbar{grid-template-columns:minmax(0,1fr) minmax(120px,200px);gap:7px;margin:0 0 5px}
+  .fulfilment-module .dispatch-register-toolbar input,.fulfilment-module .dispatch-register-toolbar select{min-height:42px;min-width:0;padding:7px 9px}
+}
+@media screen and (max-width:650px) {
+  .fulfilment-module .dispatch-hub-heading{gap:6px;margin-bottom:7px}
+  .fulfilment-module .dispatch-hub-heading h1{font-size:18px}
+  .fulfilment-module .dispatch-header-actions{gap:5px}
+  .fulfilment-module .dispatch-header-actions button,.fulfilment-module .dispatch-header-actions .refresh{min-height:44px;padding:6px 8px}
+  .fulfilment-module .dispatch-header-actions .refresh{width:44px;min-width:44px;font-size:20px}
+  .fulfilment-module .dispatch-refresh-text{display:none}
+  .fulfilment-module .dispatch-status-chips{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  .fulfilment-module .dispatch-status-chip{min-height:38px;padding:5px 6px;line-height:1.15}
+  .fulfilment-module .dispatch-status-chip span{overflow-wrap:normal}
+  .fulfilment-module .dispatch-register-panel{padding:8px}
+  .fulfilment-module .dispatch-register-toolbar{grid-template-columns:minmax(0,1fr) 114px;gap:6px}
+  .fulfilment-module .dispatch-register-toolbar input,.fulfilment-module .dispatch-register-toolbar select{font-size:16px;min-height:44px;padding:6px 7px}
+}
+@media screen and (max-width:375px){
+  .fulfilment-module .dispatch-hub-heading{align-items:center}
+  .fulfilment-module .dispatch-header-actions{margin-left:auto}
+  .fulfilment-module .dispatch-status-chip{font-size:10px;gap:3px}
+  .fulfilment-module .dispatch-status-chip strong{font-size:14px}
+  .fulfilment-module .dispatch-register-toolbar{grid-template-columns:minmax(0,1fr) 108px}
+}
+@media print{.fulfilment-module .dispatch-status-chips{display:none!important}}
