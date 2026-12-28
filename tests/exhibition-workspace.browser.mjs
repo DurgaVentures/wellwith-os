@@ -64,14 +64,14 @@ for(const route of ['exhibition','exhibitionAnalytics','exhibitionPriceGuide'])a
 assert.ok(app.includes('item.key===preferredExhibitionModule(currentRole)'));
 assert.ok(app.includes('role={currentRole} initialModule={active}'));
 await vite.listen();
-const {summarizeEventToDate}=await vite.ssrLoadModule('/src/modules/exhibition/predictorEventToDate.ts');
+const {summarizeEventToDate,rentThrough,remainingSalesForDay}=await vite.ssrLoadModule('/src/modules/exhibition/predictorEventToDate.ts');
 const {buildForecast,eventDays}=await vite.ssrLoadModule('/functions/src/exhibition/exhibitionPredictorMath.ts');
 const fullEvent={id:'44-day',startDate:'2026-12-19',endDate:'2027-01-31'};
 const planning={rentTotalPaise:13200000,rentPaidPaise:1000000,transportPaise:0,hotelPerNightPaise:0,hotelNights:44,otherFixedPaise:0,otherDailyPaise:0,desiredProfitTotalPaise:0,marginBasisPoints:0};
 const multiEvidence={complete:true,reason:'',asOf:'2026-12-27',days:eventDays(fullEvent.startDate,fullEvent.endDate).slice(0,9).map((date,i)=>({date,billCount:i<6?1:0,grossPaise:i<4?1050000:i<6?525000:0,gstPaise:i<4?50000:i<6?25000:0,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:i<4?1000000:i<6?500000:0,savedCostPaise:i<4?600000:i<6?null:0,issues:[]})),linkedExpensesPaise:100000,excludedRows:0,notesThroughAsOf:0,postEventNotes:0};
 const project=(ev=multiEvidence,plan=planning)=>summarizeEventToDate(fullEvent,ev,buildForecast(fullEvent,plan,ev,true),'2026-12-27');
 const cum=project();
-assert.equal(cum.elapsed,9);assert.equal(cum.totalDays,44);assert.equal(cum.remaining,35);assert.equal(cum.net,5000000);assert.equal(cum.gross,5250000);assert.equal(cum.allocated,2700000);assert.equal(cum.recordedProfit,null);assert.equal(cum.matchedCost,2400000);assert.equal(cum.missingDays,2);assert.equal(cum.estimatedCost,3000000);assert.equal(cum.estimatedProfit,-700000);assert.equal(cum.nextRecovery,2500000);assert.equal(cum.averageRecovery,800000);assert.equal(cum.dailyPace,625000);assert.equal(cum.completedDays,8);assert.equal(cum.atCurrentPace,-2450000);
+assert.equal(cum.elapsed,9);assert.equal(cum.totalDays,44);assert.equal(cum.remaining,35);assert.equal(cum.net,5000000);assert.equal(cum.gross,5250000);assert.equal(cum.allocated,2700000);assert.equal(cum.recordedProfit,null);assert.equal(cum.matchedCost,2400000);assert.equal(cum.missingDays,2);assert.equal(cum.estimatedCost,3000000);assert.equal(cum.estimatedProfit,-700000);assert.equal(cum.nextRecovery,2500000);assert.equal(cum.averageRecovery,800000);assert.equal(cum.totalRemainingRecovery,28000000);assert.equal(rentThrough(13200000,44,9),2700000);assert.equal(rentThrough(100,3,1),34);assert.equal(rentThrough(100,3,3),100);assert.equal(remainingSalesForDay(-400,buildForecast(fullEvent,planning,multiEvidence,true)),1000);assert.equal(remainingSalesForDay(200,null),0);assert.equal(cum.dailyPace,625000);assert.equal(cum.completedDays,8);assert.equal(cum.atCurrentPace,-2450000);
 const netMissing=structuredClone(multiEvidence);netMissing.days[4].netSalesPaise=null;assert.equal(project(netMissing).estimatedProfit,null);assert.equal(project(netMissing).nextRecovery,null);
 assert.equal(project({...multiEvidence,complete:false}).estimatedProfit,null);
 const zeroMissing=structuredClone(multiEvidence);zeroMissing.days[4].netSalesPaise=0;assert.equal(project(zeroMissing).estimatedProfit,null);
@@ -83,6 +83,7 @@ const known=structuredClone(multiEvidence);for(const d of known.days)if(d.savedC
 const masterFallback=structuredClone(multiEvidence);
 for(const d of masterFallback.days)if(d.savedCostPaise===null){d.planningCostPaise=250000;d.masterFallbackBills=1;d.masterFallbackLines=1;}
 const masterProjection=project(masterFallback);assert.equal(masterProjection.recordedProfit,null);assert.equal(masterProjection.estimatedCost,2900000);assert.equal(masterProjection.estimatedProfit,-600000);assert.equal(masterProjection.masterFallbackBills,2);assert.equal(masterProjection.missingDays,0);assert.equal(masterProjection.estimated,true);
+const partialPairs=structuredClone(multiEvidence);partialPairs.days[4].billCount=2;partialPairs.days[4].pairedPlanning={netPaise:200000,costPaise:100000,bills:1,masterBills:1,masterLines:1};const partialProjection=project(partialPairs);assert.equal(partialProjection.matchedCost,2500000);assert.equal(partialProjection.masterFallbackBills,1);assert.equal(partialProjection.estimatedCost,2976190);assert.equal(partialProjection.estimatedProfit,-676190);const unknownPartial=structuredClone(partialPairs);unknownPartial.days[4].netSalesPaise=null;assert.equal(project(unknownPartial).estimatedProfit,null);
 const surplus=project(known,{...planning,rentTotalPaise:4400000,desiredProfitTotalPaise:440000});assert.equal(surplus.recordedProfit,1100000);assert.equal(surplus.averageRecovery,Math.ceil((3500000-1100000)/0.4/35));assert.equal(surplus.averageGoal,Math.ceil((3500000+440000-1100000)/0.4/35));
 const achieved=project(known,{...planning,rentTotalPaise:0,rentPaidPaise:0,desiredProfitTotalPaise:1000000});assert.equal(achieved.averageRecovery,0);assert.equal(achieved.averageGoal,0);assert.equal(achieved.atCurrentPace,10750000);
 console.log('44-day cumulative model: elapsed/zero days, mixed actual cost, unknown source/GST, zero net/free, optional fallback, zero margin, current pace and exact recovery passed');
@@ -132,6 +133,8 @@ try{
   await tab('Daily').click();
   assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('₹10,000.00',{exact:true}).isVisible());
   assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('-₹1,000.00',{exact:true}).isVisible());
+  assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('₹3,000.00',{exact:true}).isVisible());
+  assert.ok(await predictor.locator('[aria-label="Selected day sales target"]').getByText('₹2,500.00',{exact:true}).isVisible());
   const current=predictor.locator('.recovery-grid').filter({hasText:'Remaining sales on selected day'});
   assert.ok(await current.getByText('₹15,000.00',{exact:true}).first().isVisible());
   assert.ok(await current.getByText('₹5,000.00',{exact:true}).first().isVisible());
@@ -144,7 +147,12 @@ try{
   assert.ok(await cumulative.getByText('2 of 3 days',{exact:false}).isVisible());
   assert.ok(await cumulative.getByText('₹20,000.00',{exact:true}).isVisible());
   assert.ok(await cumulative.locator('.event-profit').getByText('-₹2,000.00',{exact:true}).isVisible());
-  assert.ok(await cumulative.getByText('What to do next',{exact:true}).isVisible());
+  assert.ok(await cumulative.locator('[aria-label="Exhibition sales targets"]').isVisible());
+  const equation=cumulative.locator('[aria-label="Exhibition profit calculation"]');
+  assert.ok(await equation.getByText('₹6,000.00',{exact:true}).isVisible());
+  assert.ok(await equation.getByText('₹12,000.00',{exact:true}).isVisible());
+  assert.ok(await equation.getByText('₹8,000.00',{exact:true}).isVisible());
+  assert.ok(await cumulative.locator('[aria-label="Exhibition sales targets"]').getByText('More sales to break even overall',{exact:true}).isVisible());
   assert.ok(await cumulative.locator('.event-recovery').getByText('₹17,500.00',{exact:true}).first().isVisible());
   assert.equal(await cumulative.locator('details').getAttribute('open'),null);
   const overviewHeight=await predictor.evaluate(e=>Math.round(e.getBoundingClientRect().height));assert.ok(overviewHeight<950,'overview compact height '+width+': '+overviewHeight);

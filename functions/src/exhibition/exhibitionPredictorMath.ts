@@ -2,7 +2,7 @@
 export type Raw={id:string;data:Record<string,any>};
 export type Plan={rentTotalPaise:number;rentPaidPaise:number;transportPaise:number;hotelPerNightPaise:number;hotelNights:number;otherFixedPaise:number;otherDailyPaise:number;desiredProfitTotalPaise:number;marginBasisPoints:number};
 export type EventPeriod={id:string;startDate:string;endDate:string};
-export type DayEvidence={date:string;billCount:number;grossPaise:number|null;gstPaise:number|null;creditGrossPaise:number|null;creditTaxPaise:number|null;netSalesPaise:number|null;savedCostPaise:number|null;planningCostPaise?:number|null;masterFallbackBills?:number;masterFallbackLines?:number;issues:string[]};
+export type DayEvidence={date:string;billCount:number;grossPaise:number|null;gstPaise:number|null;creditGrossPaise:number|null;creditTaxPaise:number|null;netSalesPaise:number|null;savedCostPaise:number|null;planningCostPaise?:number|null;masterFallbackBills?:number;masterFallbackLines?:number;pairedPlanning?:{netPaise:number;costPaise:number;bills:number;masterBills:number;masterLines:number};issues:string[]};
 export type Evidence={complete:boolean;reason:string;asOf:string;days:DayEvidence[];linkedExpensesPaise:number|null;excludedRows:number;notesThroughAsOf:number;postEventNotes:number};
 const MAX_MONEY=1_000_000_000; // INR 10 million per named input.
 const MAX_AGGREGATE=10_000_000_000_000; // bound each event-wide evidence total in paise.
@@ -45,12 +45,15 @@ function masterLineCost(i:any,product:Record<string,any>|undefined):number|null{
  return Number.isSafeInteger(result)&&result>0&&result<=MAX_MONEY?result:null;
 }
 const savedLineCost=(i:any)=>{const cost=paise(i?.costSnapshot?.lineCost);return cost!==null&&cost>0&&i?.costSnapshot?.source==='product_master_at_sale'?cost:null;};
-export function needsProductMasterCost(i:any):boolean{return savedLineCost(i)===null;}
+// Completed billed quantities may be costed for a planning estimate even if stock
+// allocation is pending. Never use their saved cost as verified stock evidence.
+export function hasPendingStock(s:Record<string,any>):boolean{return s.stockFulfilmentStatus==='shortage_pending'||Boolean(s.stockShortageLines?.length)||Array.isArray(s.items)&&s.items.some((i:any)=>i?.stockFulfilment?.status==='shortage_pending');}
+export function needsProductMasterCost(i:any,s?:Record<string,any>):boolean{return savedLineCost(i)===null||Boolean(s&&hasPendingStock(s));}
 export function reconcileEvidence(event:EventPeriod,asOf:string,sales:Raw[],notes:Raw[],expenses:Raw[],products:ReadonlyMap<string,Record<string,any>>=new Map()):Evidence{
  const span=eventDays(event.startDate,event.endDate);
  if(!span.length||!isDate(asOf))return noSources(asOf,'Invalid event period');
  const byId=new Map(sales.map(r=>[r.id,r.data])),notesBySale=new Map<string,Raw[]>(),invoiceSet=new Set<string>();
- const days=span.filter(d=>d<=asOf).map(date=>({date,billCount:0,grossPaise:0,gstPaise:0,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:0,savedCostPaise:0,planningCostPaise:0,masterFallbackBills:0,masterFallbackLines:0,issues:[]} satisfies DayEvidence)) as DayEvidence[];
+ const days=span.filter(d=>d<=asOf).map(date=>({date,billCount:0,grossPaise:0,gstPaise:0,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:0,savedCostPaise:0,planningCostPaise:0,masterFallbackBills:0,masterFallbackLines:0,pairedPlanning:{netPaise:0,costPaise:0,bills:0,masterBills:0,masterLines:0},issues:[]} satisfies DayEvidence)) as DayEvidence[];
  const dayMap=new Map(days.map(d=>[d.date,d]));
  const evidence:Evidence={complete:true,reason:'',asOf,days,linkedExpensesPaise:0,excludedRows:0,notesThroughAsOf:0,postEventNotes:0};
  if(byId.size!==sales.length||new Set(notes.map(r=>r.id)).size!==notes.length||new Set(expenses.map(r=>r.id)).size!==expenses.length)return noSources(asOf,'Repeated source document identity');
@@ -68,7 +71,8 @@ export function reconcileEvidence(event:EventPeriod,asOf:string,sales:Raw[],note
   const d=dayMap.get(s.saleDate);if(!d)continue;d.billCount++;
   const g=s.gstSnapshot, gross=paise(s.total),tax=paise(g?.totalTax),base=paise(g?.taxableValue),snapshotGross=paise(g?.grossValue),cgst=paise(g?.cgst),sgst=paise(g?.sgst),igst=paise(g?.igst);
   if(gross===null){d.grossPaise=null;}else if(d.grossPaise!==null)d.grossPaise+=gross;
-  if(gross===null||tax===null||base===null||snapshotGross!==gross||base+tax!==gross||g?.calculation!=='inclusive'||cgst===null||sgst===null||igst===null||cgst+sgst+igst!==tax){d.gstPaise=null;invalidate(d,'Missing or inconsistent invoice GST');}else if(d.gstPaise!==null)d.gstPaise+=tax;
+  const validGST=gross!==null&&tax!==null&&base!==null&&snapshotGross===gross&&base+tax===gross&&g?.calculation==='inclusive'&&cgst!==null&&sgst!==null&&igst!==null&&cgst+sgst+igst===tax;
+  if(!validGST){d.gstPaise=null;invalidate(d,'Missing or inconsistent invoice GST');}else if(d.gstPaise!==null)d.gstPaise+=tax;
   const linked=notesBySale.get(id)??[];let allCredits=0,creditGross=0,creditTax=0,badCredit=false;const creditIds=new Set<string>();
   for(const {data:n} of linked){
    const ng=paise(n.totalAmount),nt=paise(n.taxAmount),nb=paise(n.taxableAmount);
@@ -80,23 +84,28 @@ export function reconcileEvidence(event:EventPeriod,asOf:string,sales:Raw[],note
   }
   // A missing or contradictory aggregate is never interpreted as missing returns.
   const recorded=s.creditNoteAmount===undefined&&linked.length===0?0:paise(s.creditNoteAmount);
-  if(badCredit||recorded===null||recorded!==allCredits||gross===null||allCredits>gross||tax===null||creditTax>tax||base===null||creditGross-creditTax>base){d.creditGrossPaise=null;d.creditTaxPaise=null;invalidate(d,'Missing or inconsistent linked credit evidence');}
+  const validCredit=!badCredit&&recorded!==null&&recorded===allCredits&&gross!==null&&allCredits<=gross&&tax!==null&&creditTax<=tax&&base!==null&&creditGross-creditTax<=base;
+  if(!validCredit){d.creditGrossPaise=null;d.creditTaxPaise=null;invalidate(d,'Missing or inconsistent linked credit evidence');}
   else{if(d.creditGrossPaise!==null)d.creditGrossPaise+=creditGross;if(d.creditTaxPaise!==null)d.creditTaxPaise+=creditTax;if(d.netSalesPaise!==null&&base!==null)d.netSalesPaise+=base-(creditGross-creditTax);}
   const items=Array.isArray(s.items)?s.items:[];let recordedCost=0,forecastCost=0,itemGross=0,fallbackLines=0;
-  let unsafe=Boolean(linked.length>0||s.adjustedStock||s.stockFulfilmentStatus==='shortage_pending'||s.stockShortageLines?.length||!items.length),missingRecorded=false,missingPlanning=false;
+  const pendingStock=hasPendingStock(s);
+  let unsafe=Boolean(linked.length>0||s.adjustedStock||!items.length),missingRecorded=false,missingPlanning=false;
   for(const i of items){
-   const line=paise(i?.lineTotal);if(line===null||i?.stockFulfilment?.status==='shortage_pending'){unsafe=true;break;}itemGross+=line;
+   const line=paise(i?.lineTotal);if(line===null){unsafe=true;break;}itemGross+=line;
    const c=savedLineCost(i);
-   if(c!==null){recordedCost+=c;forecastCost+=c;continue;}
-   missingRecorded=true;
+   if(c!==null){recordedCost+=c;if(!pendingStock){forecastCost+=c;continue;}}else missingRecorded=true;
    const fallback=typeof i?.productId==='string'?masterLineCost(i,products.get(i.productId)):null;
    if(fallback===null)missingPlanning=true;else{forecastCost+=fallback;fallbackLines++;}
   }
-  if(unsafe||itemGross!==gross||missingRecorded){d.savedCostPaise=null;d.issues=[...new Set([...d.issues,'Saved invoice cost incomplete, returned or shortage; actual lot cost unknown'])];}else if(d.savedCostPaise!==null)d.savedCostPaise+=recordedCost;
-  if(unsafe||itemGross!==gross||missingPlanning||d.netSalesPaise===null){d.planningCostPaise=null;}
+  if(unsafe||pendingStock||itemGross!==gross||missingRecorded){d.savedCostPaise=null;d.issues=[...new Set([...d.issues,'Saved invoice cost incomplete, returned or shortage; actual lot cost unknown'])];}else if(d.savedCostPaise!==null)d.savedCostPaise+=recordedCost;
+  if(unsafe||itemGross!==gross||missingPlanning||!validGST||!validCredit){d.planningCostPaise=null;}
   else{
+   // Bill-level pairs remain useful for margin even when another bill on the
+   // same day is inconsistent. A complete day P/L still requires all bills.
+   const pair=d.pairedPlanning!;
+   pair.netPaise+=base!-(creditGross-creditTax);pair.costPaise+=forecastCost;pair.bills++;
    if(d.planningCostPaise!=null)d.planningCostPaise+=forecastCost;
-   if(fallbackLines){d.masterFallbackBills=(d.masterFallbackBills??0)+1;d.masterFallbackLines=(d.masterFallbackLines??0)+fallbackLines;d.issues=[...new Set([...d.issues,'Missing invoice cost estimated using current Product Master'])];}
+   if(fallbackLines){pair.masterBills++;pair.masterLines+=fallbackLines;d.masterFallbackBills=(d.masterFallbackBills??0)+1;d.masterFallbackLines=(d.masterFallbackLines??0)+fallbackLines;d.issues=[...new Set([...d.issues,pendingStock?'Pending stock allocation: current Product Master estimate only':'Missing invoice cost estimated using current Product Master'])];}
   }
  }
  for(const {data:e} of expenses){
@@ -106,7 +115,7 @@ export function reconcileEvidence(event:EventPeriod,asOf:string,sales:Raw[],note
   const v=paise(e.totalAmount);if(v===null)evidence.linkedExpensesPaise=null;else if(evidence.linkedExpensesPaise!==null)evidence.linkedExpensesPaise+=v;
  }
  const amountKeys=['grossPaise','gstPaise','creditGrossPaise','creditTaxPaise','netSalesPaise','savedCostPaise','planningCostPaise'] as const;
- if(amountKeys.some(k=>{const values=days.map(d=>d[k]??0);const total=values.reduce((a,b)=>a+b,0);return values.some(n=>!Number.isSafeInteger(n)||n<0)||!Number.isSafeInteger(total)||total>MAX_AGGREGATE;})||evidence.linkedExpensesPaise!==null&&(!Number.isSafeInteger(evidence.linkedExpensesPaise)||evidence.linkedExpensesPaise>MAX_AGGREGATE))return noSources(asOf,'Evidence amounts exceed safe precision');
+ if(amountKeys.some(k=>{const values=days.map(d=>d[k]??0);const total=values.reduce((a,b)=>a+b,0);return values.some(n=>!Number.isSafeInteger(n)||n<0)||!Number.isSafeInteger(total)||total>MAX_AGGREGATE;})||(['netPaise','costPaise'] as const).some(k=>{const v=days.map(d=>d.pairedPlanning?.[k]??0);const n=v.reduce((a,b)=>a+b,0);return v.some(n=>!Number.isSafeInteger(n)||n<0)||!Number.isSafeInteger(n)||n>MAX_AGGREGATE;})||evidence.linkedExpensesPaise!==null&&(!Number.isSafeInteger(evidence.linkedExpensesPaise)||evidence.linkedExpensesPaise>MAX_AGGREGATE))return noSources(asOf,'Evidence amounts exceed safe precision');
  return evidence;
 }
 // Forecast ratio from paired evidence only. An old positive plan percentage is
@@ -125,6 +134,13 @@ function observedBasis(event:EventPeriod,plan:Pick<Plan,'marginBasisPoints'>,evi
    // matched sales-day coverage. Billed freebies still consume saved costs.
    const cost=planningCost(d);
    if(d.billCount===0&&d.netSalesPaise===0&&cost===0)continue;
+   const pair=d.pairedPlanning;
+   if(pair){
+    if(!valid(pair.netPaise)||!valid(pair.costPaise)||!Number.isSafeInteger(pair.bills)||pair.bills<0||pair.bills>d.billCount||!Number.isSafeInteger(pair.masterBills)||pair.masterBills<0||pair.masterBills>pair.bills||!Number.isSafeInteger(pair.masterLines)||pair.masterLines<0){unmatchedDays++;continue;}
+    if(pair.bills<d.billCount||!valid(d.netSalesPaise)||!valid(cost))unmatchedDays++;
+    if(pair.bills>0){matchedDays++;matchedBills+=pair.bills;matchedSalesPaise+=pair.netPaise;matchedCostPaise+=pair.costPaise;masterFallbackBills+=pair.masterBills;masterFallbackLines+=pair.masterLines;}
+    continue;
+   }
    if(d.billCount===0||!valid(d.netSalesPaise)||!valid(cost)){unmatchedDays++;continue;}
    matchedDays++;matchedBills+=d.billCount;matchedSalesPaise+=d.netSalesPaise;matchedCostPaise+=cost;masterFallbackBills+=d.masterFallbackBills??0;masterFallbackLines+=d.masterFallbackLines??0;
   }
