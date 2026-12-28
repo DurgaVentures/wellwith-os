@@ -202,6 +202,35 @@ try {
   const fiscal = String(year).slice(-2) + String(year + 1).slice(-2);
   await put('correctedReturnSeries/' + fiscal, { fiscal, approved: true, last: 0 });
   console.log('Owner period audit, open, close, replay and role assertions passed.');
+  if(!process.env.RETURN_TEST&&now==='2026-12'){
+    // Exact one-time historical defect, synthetic data; no actual identifiers.
+    const xId='duplicate_ex_fixture',xNo='EX-2026-27/000514',xRef='sales/'+xId;
+    const issued=Timestamp.fromMillis(Date.parse('2026-12-27T14:44:00.000Z'));
+    const tax={calculation:'inclusive',placeOfSupplyStateCode:'29',taxType:'cgst_sgst',taxableValue:714.29,cgst:17.86,sgst:17.85,igst:0,totalTax:35.71,grossValue:750};
+    const row={productId:'synthetic_pulp',sku:'pulp',productName:'Synthetic pulp',quantity:1,stockQuantity:1,saleUnit:'pack',unitPrice:750,lineTotal:750,lineType:'sale',isFree:false,gstRate:5,costSnapshot:{unitCost:400,lineCost:400,source:'product_master_at_sale'},gstSnapshot:tax};
+    const xSale={invoiceNo:xNo,invoiceSequenceId:'exhibition_2026_27',invoiceSequenceNumber:514,channel:'exhibition',transactionChannel:'exhibition',exhibitionId:'synthetic_event',status:'completed',paymentMode:'UPI',paymentStatus:'paid',total:750,subtotal:750,paidAmount:750,balanceDue:0,customerStateCode:'29',saleDate:'2026-12-27',invoiceIssueDate:'2026-12-27',createdAt:issued,invoiceIssuedAt:issued,items:[row,structuredClone(row)],gstSnapshot:{...tax,version:1,sellerStateCode:'29',taxableValue:1428.58,cgst:35.72,sgst:35.70,totalTax:71.42,capturedAt:issued}};
+    const mv={type:'sales_out',channel:'exhibition',sourceType:'pos_sale',sourceId:xId,referenceNo:xNo,sourceDocumentNo:xNo,productId:'synthetic_pulp',batchId:'synthetic_duplicate_lot',batchNo:'272',quantity:1,movementDate:'2026-12-27',createdAt:issued};
+    const lot={productId:'synthetic_pulp',batchNo:'272',warehouseId:'exhibition',warehouseType:'exhibition',remainingQty:6,status:'active',lastMovementId:'synthetic_duplicate_movement'};
+    await put(xRef,xSale);await put('inventoryMovements/synthetic_duplicate_movement',mv);for(const name of ['inventoryBatches','posStockBatches'])await put(name+'/synthetic_duplicate_lot',lot);
+    const xReview={action:'duplicateReview',saleId:xId,invoiceNo:xNo};
+    deny(await call(xReview,t),'PERMISSION_DENIED');deny(await call(xReview,c),'PERMISSION_DENIED');
+    const pre=await ok(xReview,admin);assert.ok(pre.readOnly);assert.equal(pre.newTax,35.71);assert.equal(pre.oldTax,71.42);assert.equal(pre.stockChange,0);assert.equal(pre.beforeQty,2);assert.equal(pre.afterQty,1);
+    assert.deepEqual(await get(xRef),xSale);
+    await put('inventoryMovements/other_duplicate_fixture',{...mv});deny(await call(xReview,admin),'FAILED_PRECONDITION');await db.doc('inventoryMovements/other_duplicate_fixture').delete();
+    await put('whatsappInvoiceOutbox/'+xId,{saleId:xId});deny(await call(xReview,admin),'FAILED_PRECONDITION');await db.doc('whatsappInvoiceOutbox/'+xId).delete();
+    const reviewExact=await ok(xReview,admin);
+    const xSave={...xReview,action:'duplicateSave',version:reviewExact.version,proof:reviewExact.proof,periodAuditId:reviewExact.periodAuditId,reason:'Synthetic confirmed one bottle sale',ownerAuthorized:true,neverDistributedConfirmed:true};
+    deny(await call({...xSave,neverDistributedConfirmed:false},admin),'INVALID_ARGUMENT');deny(await call({...xSave,proof:'0'.repeat(64)},admin),'FAILED_PRECONDITION');
+    const result=await Promise.all([ok(xSave,admin),ok(xSave,admin)]);assert.deepEqual(result[0],result[1]);
+    const corrected=await get(xRef);assert.equal(corrected.items.length,1);assert.equal(corrected.gstSnapshot.taxableValue,714.29);assert.equal(corrected.gstSnapshot.totalTax,35.71);
+    for(const key of ['invoiceNo','invoiceIssueDate','invoiceIssuedAt','saleDate','total','subtotal','paidAmount','paymentMode','paymentStatus','balanceDue','exhibitionId','createdAt','invoiceSequenceNumber'])assert.deepEqual(corrected[key],xSale[key]);
+    const proofAudit=await get('salesEditHistory/'+result[0].receiptId);assert.equal(proofAudit.before.items.length,2);assert.equal(proofAudit.after.items.length,1);assert.deepEqual(proofAudit.stockMovementIds,[]);assert.deepEqual(proofAudit.retainedOriginalStockMovementIds,['synthetic_duplicate_movement']);
+    assert.deepEqual(await get('inventoryMovements/synthetic_duplicate_movement'),mv);for(const name of ['inventoryBatches','posStockBatches'])assert.deepEqual(await get(name+'/synthetic_duplicate_lot'),lot);
+    deny(await call({...xSave,reason:'Different confirmation reason'},admin),'FAILED_PRECONDITION');
+    for(const path of [xRef,'inventoryMovements/synthetic_duplicate_movement','inventoryBatches/synthetic_duplicate_lot','posStockBatches/synthetic_duplicate_lot','salesEditHistory/'+result[0].receiptId,'invoiceCorrectionReceipts/'+result[0].receiptId])await db.doc(path).delete();
+    console.log('Exact duplicated paid invoice line: role, no-issuance, stock proof, GST, stale/replay and no stock/payment changes passed.');
+  }
+
   // Narrow date-only flow: paid electronic Store invoice, immutable issue/tender/stock retained.
   // On the first day of a month there is deliberately no earlier same-month date to choose.
   if (!process.env.RETURN_TEST) {

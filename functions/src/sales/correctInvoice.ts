@@ -10,6 +10,7 @@ import {
 } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {duplicateInvoiceCorrection} from './duplicateInvoiceCorrection.js';
 import {checkDeliveredDateEvidence,downloadDeliveredDatePdf,verifyArchiveBytes,type DeliveredDateEvidence} from '../whatsapp/deliveredInvoiceDateEvidence.js';
 
 const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -687,13 +688,14 @@ export const correctInvoice = onCall(
         id(d.saleId) &&
         typeof d.invoiceNo === 'string' &&
         d.invoiceNo.length <= 100 &&
-        ['review', 'save', 'status', 'dateReview', 'dateSave'].includes(d.action),
+        ['review', 'save', 'status', 'dateReview', 'dateSave','duplicateReview','duplicateSave'].includes(d.action),
     );
+    const duplicate = d.action === 'duplicateReview' || d.action === 'duplicateSave';
     const review = d.action === 'review';
     const businessDate = d.action === 'dateReview' || d.action === 'dateSave';
     exact(
       d,
-      businessDate
+      duplicate ? d.action==='duplicateReview'?'action saleId invoiceNo':'action saleId invoiceNo version proof periodAuditId reason ownerAuthorized neverDistributedConfirmed' : businessDate
         ? d.action === 'dateReview' ? 'action saleId invoiceNo' : 'action saleId invoiceNo version originalSaleDate saleDate periodAuditId reason actualSaleConfirmed ownerAuthorized'
         : review
         ? 'action saleId invoiceNo'
@@ -729,6 +731,7 @@ export const correctInvoice = onCall(
           ['store', 'b2b', 'online', 'exhibition'].includes(s.channel),
         'Reopen the original completed POS invoice.',
       );
+      if (duplicate) return duplicateInvoiceCorrection(db,tx,uid,actor,d,snap,s);
       if (businessDate) return dateCorrection(db, tx, uid, d, snap, s);
       if (review) {
         const capabilities = await checkRelease(db, tx, snap.id, s);
