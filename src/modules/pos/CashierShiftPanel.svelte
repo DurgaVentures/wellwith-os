@@ -8,6 +8,7 @@
   import StaffCounterExpenses from '../expenses/StaffCounterExpenses.svelte';
   import type { CounterClosingSummary,CounterExpenseEvidence,CounterExpenseSource } from '../../../functions/src/pos/closingPayments';
   import {counterExpenseCategories} from '../../../functions/src/expenses/counterExpenseCategories';
+  import {isAutomaticallyClosed,type AutomaticCounterReview} from '../../../functions/src/pos/automaticCounterClose';
   import { canAccessModule } from '../../permissions/rbac';
 
   let { onShiftAccessChange = () => {} }: { onShiftAccessChange?: (ready: boolean, shiftId?: string) => void } = $props();
@@ -19,6 +20,7 @@
     status: string;
     openingCash: number;
     closingCash?: number;
+    automaticCounterReview?:AutomaticCounterReview;counterExpenseCorrectionVersion?:string;
     openedAt?: any;
     openedAtClient?: string;
     handoverFromShiftId?: string | null;
@@ -62,7 +64,7 @@
   const expenseTime=(ms:number)=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(ms);
   let action=$state<'overview'|'petty'|'close'>('overview');
   const toPaise=(value:unknown)=>String(value??'').trim()!==''&&Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=10000000&&Math.abs(Number(value)*100-Math.round(Number(value)*100))<0.00001?Math.round(Number(value)*100):null;
-  const previousReady=$derived(!previousShift||previousShift.status==='reviewed'||(previousShift.status==='pending_review'&&!previousShift.lastManagerEventId&&previousShift.closedBy===previousShift.cashierUid&&!!previousShift.closedAt&&previousShift.closingReconciliation?.shiftId===previousShift.id&&previousShift.closingReconciliation.observedCashPaise===toPaise(previousShift.closingCash)&&Number.isSafeInteger(previousShift.closingReconciliation.observedUpiPaise)&&Number.isSafeInteger(previousShift.closingReconciliation.observedCardPaise)));
+  const previousReady=$derived(!previousShift||previousShift.status==='reviewed'||isAutomaticallyClosed(previousShift.id,previousShift)||(previousShift.status==='pending_review'&&!previousShift.lastManagerEventId&&previousShift.closedBy===previousShift.cashierUid&&!!previousShift.closedAt&&previousShift.closingReconciliation?.shiftId===previousShift.id&&previousShift.closingReconciliation.observedCashPaise===toPaise(previousShift.closingCash)&&Number.isSafeInteger(previousShift.closingReconciliation.observedUpiPaise)&&Number.isSafeInteger(previousShift.closingReconciliation.observedCardPaise)));
   const openingMismatch=$derived(!!previousShift&&toPaise(openingCash)!==null&&toPaise(previousShift.closingCash)!==null&&toPaise(openingCash)!==toPaise(previousShift.closingCash));
   const countVariance=$derived(closeSummary&&toPaise(closingCash)!==null?toPaise(closingCash)!-closeSummary.expectedCashPaise:null);
   const upiVariance=$derived(closeSummary&&toPaise(observedUpi)!==null?toPaise(observedUpi)!-closeSummary.shift.upi:null);
@@ -351,13 +353,13 @@
           {:else if foreignOpen}
             Another cashier has the counter open
           {:else}
-            {previousShift?.status==='pending_review'?'Closed · Finance review pending':'Ready to open'}
+            {previousShift?.status==='pending_review'?'Closed · Finance review pending':previousShift?.status==='auto_closed'?(isAutomaticallyClosed(previousShift.id,previousShift)?'Closed · Automatically balanced':'Closed · Check auto-close evidence'):'Ready to open'}
           {/if}
         </small>
       </span>
 
       <span class:open={!!active||foreignOpen} class="shift-state">
-        {active||foreignOpen ? 'OPEN' : previousShift?.status==='pending_review'?'REVIEW':'CLOSED'}
+        {active||foreignOpen ? 'OPEN' : previousShift?.status==='pending_review'||(previousShift?.status==='auto_closed'&&!isAutomaticallyClosed(previousShift.id,previousShift))?'REVIEW':'CLOSED'}
       </span>
 
       <span class="shift-chevron">{expanded ? '−' : '+'}</span>
@@ -419,7 +421,7 @@
               {:else}<p class="expense-empty">Refresh to check available details. The recorded total above is unchanged.</p>{/if}
             </section>
           {/if}
-          <div class="balance-meta"><span>{active.cashierName} · {active.openedAt?.toDate?active.openedAt.toDate().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):active.openedAtClient||'—'}</span>{#if active.handoverFromShiftId}<span>{active.handoverPriorStatus==='pending_review'?'Previous count accepted · Finance review pending':'Previous count accepted'}</span>{/if}</div>
+          <div class="balance-meta"><span>{active.cashierName} · {active.openedAt?.toDate?active.openedAt.toDate().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):active.openedAtClient||'—'}</span>{#if active.handoverFromShiftId}<span>{active.handoverPriorStatus==='pending_review'?'Previous count accepted · Finance review pending':active.handoverPriorStatus==='auto_closed'?'Previous count accepted · Automatically balanced':'Previous count accepted'}</span>{/if}</div>
         </div>
 
         {#if active.cashierUid === currentUid || canManage}
@@ -576,7 +578,7 @@
 
             <span>
               Previous shift status:
-              {previousShift.status.replaceAll('_', ' ')}
+              {previousShift.status==='auto_closed'?(isAutomaticallyClosed(previousShift.id,previousShift)?'Automatically balanced':'Auto-close evidence unavailable'):previousShift.status.replaceAll('_', ' ')}
             </span>
 
             <span>

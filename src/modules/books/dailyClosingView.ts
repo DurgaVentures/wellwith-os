@@ -7,7 +7,7 @@ export type ClosingSnapshot=CounterClosingSummary & {
   variances:{cashPaise:number;upiPaise:number;cardPaise:number};
 };
 export type ClosingShift={
-  id:string; cashierName?:string; status:string; openingCash?:unknown; closingCash?:unknown;
+  id:string; cashierName?:string; cashierUid?:string; closedBy?:string; status:string; automaticCounterReview?:unknown; counterExpenseCorrectionVersion?:unknown; lastManagerEventId?:unknown; openingCash?:unknown; closingCash?:unknown;
   openedAt?:unknown; openedAtClient?:unknown; closedAt?:unknown; closedAtClient?:unknown;
   managerCorrectionReason?:unknown; managerCorrectionOldCash?:unknown; managerCorrectionNewCash?:unknown;
   closingReconciliation?:unknown;
@@ -57,7 +57,7 @@ export function currentDrawer(data:ClosingData):{state:'open';shift:ClosingShift
  return {state:'unknown'};
 }
 export function closedRows(data:ClosingData,date:string){
- return data.shifts.filter(s=>s.status==='pending_review'||s.status==='reviewed').filter(s=>{
+ return data.shifts.filter(s=>s.status==='pending_review'||s.status==='reviewed'||s.status==='auto_closed').filter(s=>{
    const actual=closedAt(s);
    return actual!==null&&indiaDate(actual)===date;
  }).sort((a,b)=>(closedAt(b)??0)-(closedAt(a)??0));

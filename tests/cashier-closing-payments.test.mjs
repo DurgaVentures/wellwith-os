@@ -62,3 +62,28 @@ test('only audited exact direct duplicate marker removes expense from Books jour
  assert.equal(r.entries.length,1);assert.equal(r.entries[0].entryNo,retained.expenseNo);assert.equal(r.entries[0].lines.filter(l=>l.accountCode==='1000').reduce((sum,l)=>sum+l.credit,0),100);assert.equal(r.entries[0].lines.filter(l=>l.accountCode==='1000').reduce((sum,l)=>sum+l.debit,0),0);
  assert.equal(voided.totalAmount,100);assert.equal(dup2.paidAmount,100);
 });
+
+
+const autoCode=stripTypeScriptTypes(readFileSync(new URL('../functions/src/pos/automaticCounterClose.ts',import.meta.url),'utf8').replace(/import.*closingPayments[.]js';/,''));
+const {automaticCounterReview,isAutomaticallyClosed,counterReviewStatusLabel}=await import('data:text/javascript;base64,'+Buffer.from(helperCode+'\n'+autoCode).toString('base64'));
+const autoSummary={version:1,shiftId:'auto',date:'2026-12-28',shiftStartedAt:Date.parse('2026-12-28T03:00:00Z'),asOf:Date.parse('2026-12-28T04:00:00Z'),openingCashPaise:10000,expectedCashPaise:10500,pettyCashPaise:500,pettyCount:1,shift:{cash:1000,upi:2000,card:3000,bank:0},otherCashMovements:0,unresolvedPayments:0,businessDayChanged:false,reviewDigest:'a'.repeat(64),automaticCloseEvidence:{version:1,unclearSourceCount:0},expenseEvidence:{totalCount:1,totalPaidPaise:500,uncertainCount:0,bySource:{legacy_unknown:{count:0}}}};
+const zero={cashPaise:0,upiPaise:0,cardPaise:0};
+test('automatic outcome is narrow, independently checked, and not a bank or human review',()=>{
+ const outcome=automaticCounterReview(autoSummary,zero,{});
+ assert.equal(outcome.outcome,'balanced');assert.deepEqual(outcome.reasons,[]);assert.equal(outcome.bankSettlementVerified,false);
+ for(const [summary,variances,record,reason] of [
+  [autoSummary,{...zero,cashPaise:1,upiPaise:-1},{},'tender_difference'],
+  [{...autoSummary,shift:{...autoSummary.shift,bank:1}},zero,{},'bank_or_cheque_unchecked'],
+  [{...autoSummary,otherCashMovements:1},zero,{},'other_cash'],
+  [{...autoSummary,unresolvedPayments:1},zero,{},'unresolved_payment'],
+  [{...autoSummary,businessDayChanged:true},zero,{},'cross_day'],
+  [{...autoSummary,automaticCloseEvidence:undefined},zero,{},'unclear_source_evidence'],
+  [{...autoSummary,expenseEvidence:{...autoSummary.expenseEvidence,uncertainCount:1}},zero,{},'unclear_source_evidence'],
+  [autoSummary,zero,{counterExpenseCorrectionVersion:'a'.repeat(64)},'counter_correction']
+ ])assert.ok(automaticCounterReview(summary,variances,record).reasons.includes(reason));
+ const record={status:'auto_closed',openingCash:100,closingCash:105,cashierUid:'actor',closedBy:'actor',closedAt:new Date(),automaticCounterReview:outcome,closingReconciliation:{...autoSummary,observedCashPaise:10500,observedUpiPaise:2000,observedCardPaise:3000,variances:zero}};
+ assert.equal(isAutomaticallyClosed('auto',record),true);assert.equal(counterReviewStatusLabel('auto',record),'Automatically balanced');
+ for(const invalid of [{...record,closedBy:'other'},{...record,reviewedBy:'human'},{...record,closingCash:106},{...record,closingReconciliation:{...record.closingReconciliation,shiftStartedAt:Date.parse('2026-12-27T03:00:00Z')}},{...record,automaticCounterReview:undefined}]){
+  assert.equal(isAutomaticallyClosed('auto',invalid),false);assert.equal(counterReviewStatusLabel('auto',invalid),'Auto-close evidence unavailable');
+ }
+});

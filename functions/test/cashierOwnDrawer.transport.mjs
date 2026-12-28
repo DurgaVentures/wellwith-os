@@ -137,5 +137,64 @@ try{
  assert.ok((await call('closeCashierShift',newClose,t)).ok);assert.ok((await call('closeCashierShift',newClose,t)).body.result.replayed);
  assert.equal((await db.doc('cashierShifts/'+corrected).get()).data().closingCash,1010);
  console.log('PASS synthetic marked duplicate readers preserve receipts, expected 810 -> 1010, no stale/no-summary corrected close');
+ // New versioned policy; all the following records are in this demo emulator.
+ // Clear synthetic financial inputs from prior fixture scenarios to isolate each drawer.
+ async function scenario(name,seed=async()=>{},opening=100,openedAt=Timestamp.now()){
+  for(const collection of ['sales','customerReceipts','expenses','supplierPayments','journalEntries'])await db.recursiveDelete(db.collection(collection));
+  const id='auto-'+name,ref=db.doc('cashierShifts/'+id);
+  await ref.set({cashierUid:uid,status:'open',openingCash:opening,openedAt});
+  await db.doc('cashierShifts/active-control').set({status:'open',activeShiftId:id,lastClosedShiftId:corrected});
+  await seed(id);
+  const q=await call('getCashierClosingSummary',{shiftId:id},t);assert.ok(q.ok,JSON.stringify(q.body));
+  return {id,ref,summary:q.body.result,body:{shiftId:id,closingCash:q.body.result.expectedCashPaise/100,reconciliation:{reviewDigest:q.body.result.reviewDigest,observedUpi:q.body.result.shift.upi/100,observedCard:q.body.result.shift.card/100},reason:'Synthetic counter checks complete',requestId:randomUUID(),autoBalanceVersion:1}};
+ }
+ async function expectReview(context,reasonCode,body=context.body){
+  const result=await call('closeCashierShift',body,t);assert.ok(result.ok,JSON.stringify(result.body));assert.equal(result.body.result.status,'pending_review');
+  const value=(await context.ref.get()).data();assert.equal(value.automaticCounterReview.outcome,'review_required');assert.ok(value.automaticCounterReview.reasons.includes(reasonCode),JSON.stringify(value.automaticCounterReview));assert.equal(value.status,'pending_review');assert.equal(value.reviewedBy,undefined);assert.equal(value.automaticCounterReview.bankSettlementVerified,false);
+ }
+ const old=await scenario('legacy-client');
+ const {autoBalanceVersion:ignore,...legacy}=old.body;
+ assert.equal((await call('closeCashierShift',legacy,t)).body.result.status,'pending_review');
+ assert.equal((await old.ref.get()).get('automaticCounterReview'),undefined);
+ const modern=await scenario('balanced',async id=>{
+   await db.doc('sales/modern-split').set({channel:'store',status:'completed',paymentMode:'Split',paymentStatus:'paid',paidAmount:70,total:70,balanceDue:0,paymentBreakdown:[{method:'Cash',amount:30},{method:'UPI',amount:25},{method:'Card',amount:15}],createdAt:Timestamp.now()});
+   assert.ok((await call('recordCashierPettyCash',{shiftId:id,amount:10,category:'Fuel',description:'Synthetic paid fuel',requestId:randomUUID()},t)).ok);
+ });
+ assert.equal(modern.summary.expectedCashPaise,12000);assert.equal(modern.summary.automaticCloseEvidence.unclearSourceCount,0);
+ deny(await call('closeCashierShift',modern.body,c),'PERMISSION_DENIED');
+ deny(await call('closeCashierShift',{...modern.body,autoBalanceVersion:2},t),'INVALID_ARGUMENT');
+ const {reconciliation:omit,...incomplete}=modern.body;deny(await call('closeCashierShift',incomplete,t),'INVALID_ARGUMENT');
+ const [autoA,autoB]=await Promise.all([call('closeCashierShift',modern.body,t),call('closeCashierShift',modern.body,t)]);
+ assert.ok(autoA.ok&&autoB.ok,JSON.stringify([autoA.body,autoB.body]));assert.equal([autoA,autoB].filter(v=>!v.body.result.replayed).length,1);
+ assert.equal(autoA.body.result.status,'auto_closed');assert.equal(autoB.body.result.status,'auto_closed');
+ const autoRecord=(await modern.ref.get()).data();
+ assert.equal(autoRecord.status,'auto_closed');assert.equal(autoRecord.closingCash,120);assert.equal(autoRecord.openingCash,100);assert.equal(autoRecord.closedBy,uid);assert.equal(autoRecord.reviewedBy,undefined);assert.equal(autoRecord.reviewedAt,undefined);assert.equal(autoRecord.expectedCash,undefined);
+ assert.deepEqual(autoRecord.automaticCounterReview,{version:1,scope:'store_drawer_checks',outcome:'balanced',reviewDigest:modern.summary.reviewDigest,reasons:[],unclearSourceCount:0,bankSettlementVerified:false});
+ assert.deepEqual(autoRecord.closingReconciliation.variances,{cashPaise:0,upiPaise:0,cardPaise:0});assert.equal(autoRecord.closingReconciliation.automaticCloseEvidence,undefined);assert.equal(autoRecord.closingReconciliation.expenseEvidence,undefined);
+ assert.equal((await db.doc('cashierShifts/active-control').get()).get('lastClosedShiftId'),modern.id);
+ const take={openingCash:120,requestId:randomUUID(),handoverVersion:1,expectedPreviousShiftId:modern.id,mismatchReason:''};
+ const handover=await call('openCashierShift',take,staff);assert.ok(handover.ok&&handover.body.result.opened,JSON.stringify(handover.body));
+ assert.equal((await db.doc('cashierShifts/'+handover.body.result.shiftId).get()).get('handoverPriorStatus'),'auto_closed');
+ assert.ok((await call('closeCashierShift',modern.body,t)).body.result.replayed);assert.deepEqual((await modern.ref.get()).data(),autoRecord);
+ deny(await call('closeCashierShift',{...modern.body,closingCash:121},t),'ALREADY_EXISTS');
+ const mismatchAuto=await scenario('offset-tender',async()=>{await db.doc('sales/check').set({channel:'store',status:'completed',paymentMode:'UPI',paymentStatus:'paid',paidAmount:10,total:10,createdAt:Timestamp.now()});});
+ await expectReview(mismatchAuto,'tender_difference',{...mismatchAuto.body,closingCash:101,reconciliation:{...mismatchAuto.body.reconciliation,observedUpi:9}});
+ const bank=await scenario('unchecked-bank',async()=>{await db.doc('sales/bank').set({channel:'store',status:'completed',paymentMode:'Bank transfer',paymentStatus:'paid',paidAmount:5,total:5,createdAt:Timestamp.now()});});
+ await expectReview(bank,'bank_or_cheque_unchecked');
+ const unknown=await scenario('unknown-payment',async()=>{await db.doc('sales/unknown').set({channel:'store',status:'completed',paymentMode:'unknown',paymentStatus:'paid',paidAmount:5,total:5,createdAt:Timestamp.now()});});
+ await expectReview(unknown,'unresolved_payment');
+ const oldAmount=await scenario('legacy-paid-source',async()=>{await db.doc('sales/legacy').set({channel:'store',status:'completed',paymentMode:'Cash',total:5,createdAt:Timestamp.now()});});
+ assert.equal(oldAmount.summary.unresolvedPayments,0);assert.equal(oldAmount.summary.automaticCloseEvidence.unclearSourceCount,1);await expectReview(oldAmount,'unclear_source_evidence');
+ const uncertainExpense=await scenario('unclear-expense',async id=>{await db.doc('expenses/unclear').set({cashierShiftId:id,paymentMode:'Cash',totalAmount:5,paidAmount:5,createdAt:Timestamp.now(),status:'reversed',paymentStatus:'reversed',businessUnit:'store',recordedFrom:'cashier_shift',paymentSource:'store_counter',createdBy:uid,expenseNo:'PC-20261228-ABCDEF'});});
+ assert.equal(uncertainExpense.summary.expenseEvidence.uncertainCount,1);await expectReview(uncertainExpense,'unclear_source_evidence');
+ const cancelledPaid=await scenario('cancelled-payment',async()=>{await db.doc('sales/cancelled').set({channel:'store',status:'cancelled',paymentMode:'Cash',paymentStatus:'paid',paidAmount:5,total:5,createdAt:Timestamp.now()});});await expectReview(cancelledPaid,'unclear_source_evidence');
+ const malformedCash=await scenario('malformed-cash-source',async()=>{await db.doc('supplierPayments/unknown').set({paymentMode:'Cash',amount:'invalid',createdAt:Timestamp.now()});});await expectReview(malformedCash,'unclear_source_evidence');
+ const correctedAuto=await scenario('corrected',async id=>{await db.doc('cashierShifts/'+id).update({counterExpenseCorrectionVersion:'a'.repeat(64)});});
+ await expectReview(correctedAuto,'counter_correction');
+ const cross=await scenario('cross-day',async()=>{},100,Timestamp.fromMillis(Date.now()-86400000));await expectReview(cross,'cross_day');
+ const stale=await scenario('stale');await db.doc('sales/new').set({channel:'store',status:'completed',paymentMode:'Cash',paymentStatus:'paid',paidAmount:5,total:5,createdAt:Timestamp.now()});
+ deny(await call('closeCashierShift',stale.body,t),'FAILED_PRECONDITION');assert.equal((await stale.ref.get()).get('status'),'open');
+ console.log('PASS versioned exact auto-closed drawer, legacy pending, individual tender mismatch, unknown and unchecked bank, unclear expense/source, corrected and cross-day pending, authenticated replay and handover; no human review or settlement invented.');
+
  console.log('PASS own drawer, staff request/payment role separation, exact idempotent payouts and proof, split/credit/other-channel closing, stale review denial, exact closure replay, no duplicate journals');
 }finally{await db.terminate();}
