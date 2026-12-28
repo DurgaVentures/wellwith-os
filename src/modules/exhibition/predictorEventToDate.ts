@@ -44,9 +44,10 @@ export function summarizeEventToDate(event:EventPeriod,evidence:Evidence,forecas
  }
  const profit=recordedProfit??estimatedProfit,estimated=recordedProfit===null&&estimatedProfit!==null;
  const loss=profit===null?null:Math.max(0,-profit),goalGap=profit===null||goal===null?null:Math.max(0,goal-profit);
- const target=(need:number|null,divide=1)=>{if(need===null||!Number.isSafeInteger(need)||!ratio||ratio.numerator===null||ratio.denominator===null||ratio.numerator<=0||ratio.denominator<=0||divide<=0)return null;const n=BigInt(Math.max(0,need))*BigInt(ratio.denominator),d=BigInt(ratio.numerator)*BigInt(divide);const result=(n+d-1n)/d;return result>BigInt(Number.MAX_SAFE_INTEGER)?null:Number(result);};
+ const target=(need:number|null,divide=1)=>{if(need===null||!Number.isSafeInteger(need)||divide<=0)return null;if(need<=0)return 0;if(!ratio||ratio.numerator===null||ratio.denominator===null||ratio.numerator<=0||ratio.denominator<=0)return null;const n=BigInt(Math.max(0,need))*BigInt(ratio.denominator),d=BigInt(ratio.numerator)*BigInt(divide);const result=(n+d-1n)/d;return result>BigInt(Number.MAX_SAFE_INTEGER)?null:Number(result);};
  const next=forecast?.rows[elapsed.length],rest=forecast?.rows.slice(elapsed.length)??[],restCost=safeSum(rest.map(d=>d.cost)),restGoal=safeSum(rest.map(d=>d.goal));
  const nextRecovery=next&&loss!==null?target(next.cost+loss):null;
+ const totalRemainingRecovery=profit!==null&&restCost!==null&&forecast?target(restCost-profit):null;
  const averageRecovery=remaining&&restCost!==null&&profit!==null&&forecast?target(restCost-profit,remaining):null;
  const nextGoal=next&&goalGap!==null?target(next.cost+next.goal+goalGap):null;
  const averageGoal=remaining&&restCost!==null&&restGoal!==null&&goal!==null&&profit!==null&&forecast?target(restCost+goal+restGoal-profit,remaining):null;
@@ -61,5 +62,19 @@ export function summarizeEventToDate(event:EventPeriod,evidence:Evidence,forecas
   const projected=BigInt(profit)-BigInt(restCost)+contribution;if(projected<=BigInt(Number.MAX_SAFE_INTEGER)&&projected>=BigInt(Number.MIN_SAFE_INTEGER))atCurrentPace=Number(projected);
  }
  const multiplier=requiredAverage!==null&&dailyPace!==null&&dailyPace>0?requiredAverage/dailyPace:null;
- return {completedDays:completedDays.length,dailyPace,goalDelta,requiredAverage,atCurrentPace,multiplier,complete,elapsed:elapsed.length,totalDays:span.length,through:elapsed.at(-1)??null,remaining,gross,credits,net,bills,recordedCost,matchedCost:ratio&&ratio.matchedBills>0?ratio.matchedCostPaise:matched.some(d=>d!.billCount>0)?matchedCost:recordedCost===0?0:null,allocated,recordedProfit,estimatedProfit,estimatedCost,estimated,missingDays,masterFallbackBills,masterFallbackLines,profit,loss,nextDate:next?.date??null,nextRecovery,averageRecovery,nextGoal,averageGoal};
+ return {completedDays:completedDays.length,dailyPace,goalDelta,requiredAverage,atCurrentPace,multiplier,complete,elapsed:elapsed.length,totalDays:span.length,through:elapsed.at(-1)??null,remaining,gross,credits,net,bills,recordedCost,matchedCost:ratio&&ratio.matchedBills>0?ratio.matchedCostPaise:matched.some(d=>d!.billCount>0)?matchedCost:recordedCost===0?0:null,allocated,recordedProfit,estimatedProfit,estimatedCost,estimated,missingDays,masterFallbackBills,masterFallbackLines,profit,loss,nextDate:next?.date??null,nextRecovery,averageRecovery,totalRemainingRecovery,nextGoal,averageGoal};
+}
+
+// Display rent independently from other planned costs, preserving the exact
+// allocation already used for total profit. All amounts remain integer paise.
+export function rentThrough(totalRent:number,totalDays:number,days:number):number|null{
+ if(!amount(totalRent)||!Number.isSafeInteger(totalDays)||totalDays<=0||!Number.isSafeInteger(days)||days<0||days>totalDays)return null;
+ const rent=Math.floor(totalRent/totalDays)*days+Math.min(days,totalRent%totalDays);
+ return Number.isSafeInteger(rent)?rent:null;
+}
+export function remainingSalesForDay(profit:number|null|undefined,forecast:Forecast):number|null{
+ const m=forecast?.margin;
+ if(profit==null||!Number.isSafeInteger(profit))return null;if(profit>=0)return 0;if(!m||m.numerator===null||m.denominator===null||m.numerator<=0||m.denominator<=0)return null;
+ const r=(BigInt(Math.max(0,-profit))*BigInt(m.denominator)+BigInt(m.numerator)-1n)/BigInt(m.numerator);
+ return r>BigInt(Number.MAX_SAFE_INTEGER)?null:Number(r);
 }
