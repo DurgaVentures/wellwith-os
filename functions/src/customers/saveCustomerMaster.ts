@@ -27,7 +27,7 @@ const snapshot=(v:any):Form=>Object.fromEntries(fields.map(k=>[k,String(v[k]??(k
 // retain their existing narrower role checks below.
 const posRoles=new Set(['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller']);
 const posChannels=new Set(['store','exhibition','online','b2b']);
-const canQuickSave=(staff:any,channel:string)=>staff?.status==='active'&&posRoles.has(staff.role)&&(staff.role!=='telecaller'||channel==='online');
+const canQuickSave=(staff:any,channel:string)=>staff?.status==='active'&&posRoles.has(staff.role)&&(staff.role!=='telecaller'||['online','store','exhibition'].includes(channel));
 async function posQuickSave(uid:string,d:any){
  if(Object.keys(d).sort().join(',')!=='action,channel,mobile,name'||typeof d.channel!=='string'||!posChannels.has(d.channel)||typeof d.name!=='string'||!d.name.trim()||d.name.length>200||typeof d.mobile!=='string'||d.mobile.length>30||!/^\+?[0-9 ()-]+$/.test(d.mobile.trim()))throw new HttpsError('invalid-argument','Enter a customer name and valid mobile number.');
  const mobile=normalizeIndianMobile(d.mobile),name=d.name.trim(),channel=d.channel;
