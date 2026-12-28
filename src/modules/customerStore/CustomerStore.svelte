@@ -436,6 +436,7 @@
    {/if}
   </section></div>
  {:else}
+  {#snippet signedInContent()}
   <nav class="store-secondary-menu" aria-label="More store options"><button class:active={view==='health'} onclick={()=>navigateStore('health')}>Shop by concern</button><button class:active={view==='learn'} onclick={()=>navigateStore('learn')}>Learn</button><button class:active={view==='tickets'} onclick={()=>navigateStore('tickets')}>Support</button></nav>
   <nav class="main-nav" aria-label="Customer menu">
     <button class:active={view==='home'} onclick={()=>navigateStore('home')}>Home</button>
@@ -656,7 +657,8 @@
       <button class="signout-button profile-signout" onclick={logout}>Sign out</button>
     </section>
   {/if}
-  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} profile={view==='account'} inCheckout={view==='cart'} onFeedback={()=>navigateStore('tickets')}/>{/key}{/if}
+  {/snippet}
+  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} profile={view==='account'} onboarding={view==='home'} onFeedback={()=>navigateStore('tickets')}>{@render signedInContent()}</CustomerCommunicationPreferences>{/key}{:else}{@render signedInContent()}{/if}
  {/if}
  {#if customerName && !mustChangePin && cartQuantity>0 && ['home','shop','product','health'].includes(view)}<button class="sticky-cart" onclick={()=>navigateStore('cart')}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
  {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>navigateStore('home')}>⌂<small>Home</small></button><button class:active={['shop','product','health'].includes(view)} onclick={()=>navigateStore('shop')}>▦<small>Shop</small></button><button class:active={view==='cart'} onclick={()=>navigateStore('cart')}>🛒<small>Cart {#if cartQuantity>0}<b>{cartQuantity}</b>{/if}</small></button><button class:active={view==='orders'} onclick={()=>navigateStore('orders')}>▤<small>Orders</small></button><button class:active={view==='account'} onclick={()=>navigateStore('account')}>◎<small>Account</small></button></nav>{/if}

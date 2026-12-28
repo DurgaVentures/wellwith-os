@@ -1,23 +1,35 @@
 <script lang="ts">
- import {onMount} from 'svelte';
+ import {onMount,type Snippet} from 'svelte';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
  import {COMMUNICATION_WORDING,STORE_COMMUNICATION_VERSION,type StoreCommunicationChoices} from '../../../functions/src/customerStore/communicationPreferenceWording';
  import {disableStorePush,enableStorePush,readStorePush,requestStorePushPermission,registerAllowedStorePush,sendStorePushTest} from './customerPush';
- let {uid,profile=false,inCheckout=false,onFeedback}:{uid:string;profile?:boolean;inCheckout?:boolean;onFeedback?:()=>void}=$props();
+ let {uid,profile=false,onboarding=false,onFeedback,children}:{uid:string;profile?:boolean;onboarding?:boolean;onFeedback?:()=>void;children?:Snippet}=$props();
  type Saved={version:number;revision:number;recorded:boolean;choices:StoreCommunicationChoices;whatsappVerification:string};
  const empty=():StoreCommunicationChoices=>({appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});
  let saved=$state<Saved|null>(null),choices=$state<StoreCommunicationChoices>(empty()),busy=$state(false),loading=$state(true),error=$state(''),notice=$state(''),skipped=$state(false);
- let withdrew=$state(false);let dialog=$state<HTMLDialogElement|null>(null),customize=$state(false),deviceOn=$state<boolean|null>(null),deviceBusy=$state(false);let disposed=false;
+ let withdrew=$state(false),onboardingSelected=$state(false),needsReview=$state(false);let customize=$state(false),deviceOn=$state<boolean|null>(null),deviceBusy=$state(false);let disposed=false;
  const allChecked=$derived(Object.values(choices).every(Boolean));
  const someChecked=$derived(Object.values(choices).some(Boolean));
  const choicesSaved=$derived(!!saved?.recorded&&JSON.stringify(saved.choices)===JSON.stringify(choices)&&!busy&&!error);
  async function allChanged(event:Event){const checked=(event.currentTarget as HTMLInputElement).checked;if(!current()||busy)return;const permission=checked?requestStorePushPermission().catch(()=>false):undefined;choices=checked?{appOrder:true,appOffers:true,whatsappService:true,whatsappOffers:true}:empty();await save(!checked,permission);}
  function saveCustomized(){if(!current()||busy)return;const permission=choices.appOrder?requestStorePushPermission().catch(()=>false):undefined;void save(false,permission);}
  const current=()=>!disposed&&auth?.currentUser?.uid===uid;
- const visible=$derived(!profile&&!inCheckout&&!skipped&&!loading&&saved!==null&&!saved.recorded);
- $effect(()=>{if(visible&&dialog&&!dialog.open)dialog.showModal();});
- function later(event:Event){event.preventDefault();if(!busy)skipped=true;}
+ const visible=$derived(onboarding&&!profile&&!skipped&&!loading&&saved!==null&&!saved.recorded);
+ const deferKey=()=>`wellwith-store-communication-defer-v${STORE_COMMUNICATION_VERSION}:${uid}`;
+ // This is a same-tab UI deferral, never a consent record.
+ function later(){if(busy)return;skipped=true;try{sessionStorage.setItem(deferKey(),'1');}catch{}}
+ async function onboardingChanged(event:Event){
+  if(!current()||busy||!saved||saved.recorded||!(event.currentTarget as HTMLInputElement).checked)return;
+  onboardingSelected=true;
+  // App order/support updates are the required app-notification opt-in;
+  // WhatsApp invoices/service are NOT included in this onboarding choice.
+  choices={appOrder:true,appOffers:true,whatsappService:false,whatsappOffers:true};
+  const permission=requestStorePushPermission().catch(()=>false);
+  await save(false,permission);
+  if(current()&&!saved?.recorded)onboardingSelected=false;
+ }
+ function declineOnboarding(){if(current()&&!busy&&saved&&!saved.recorded)void save(true);}
  function appChanged(event:Event){if(!(event.currentTarget as HTMLInputElement).checked)choices.appOffers=false;}
  async function load(){
   if(!current())return;loading=true;error='';
@@ -57,7 +69,7 @@
      catch{if(current())notice='Choices saved. Device notifications are not registered yet; you can retry in Account.';}
     }else{deviceOn=false;notice='Choices saved. To receive app alerts, enable notifications on this device.';}
    }else if(!previouslyEnabled){deviceOn=null;}
-  }catch(e){if(current())error=e instanceof Error?e.message:'Could not save your choices.';}
+  }catch(e){if(current()){needsReview=true;error=e instanceof Error?e.message:'Could not save your choices.';}}
   finally{if(current())busy=false;}
  }
  async function refreshDevice(){if(!current())return;try{const status=await readStorePush();if(current())deviceOn=status.enabled;}catch{if(current())deviceOn=null;}}
@@ -65,7 +77,8 @@
  async function enableDevice(){if(!current()||!saved?.recorded||!saved.choices.appOrder||deviceBusy||busy)return;deviceBusy=true;error='';try{const state=await enableStorePush(saved.choices.appOffers);if(current())deviceOn=state.enabled;}catch(e){if(current())error=e instanceof Error?e.message:'Device alerts could not be enabled.';}finally{if(current())deviceBusy=false;}}
  async function testDevice(){if(!current()||deviceOn!==true||!saved?.choices.appOrder||busy||deviceBusy)return;deviceBusy=true;notice='';error='';try{await sendStorePushTest();if(current())notice='Test accepted by the notification service. Check your device alerts.';}catch(e){if(current())error=e instanceof Error?e.message:'Test delivery was not confirmed.';}finally{if(current())deviceBusy=false;}}
  async function disableDevice(){if(!current()||deviceBusy||busy)return;deviceBusy=true;error='';try{await disableStorePush();if(current())deviceOn=false;}catch{if(current())error='Could not confirm device registration removal. Please retry.';}finally{if(current())deviceBusy=false;}}
- onMount(()=>{void load();return()=>{disposed=true;};});
+ $effect(()=>{if(profile&&needsReview&&!busy&&!loading){needsReview=false;void load();}});
+ onMount(()=>{try{skipped=sessionStorage.getItem(deferKey())==='1';}catch{}void load();return()=>{disposed=true;};});
 </script>
 
 {#snippet fields()}
@@ -88,18 +101,17 @@
 {/snippet}
 
 {#if visible}
- <dialog class="communication-dialog" bind:this={dialog} aria-labelledby="communication-heading" oncancel={later}>
-  <div class="communication-inner">
-   <h2 id="communication-heading">Choose how we keep in touch</h2>
-   {@render quickChoice()}
+ <section class="communication-onboarding" aria-label="WELLWITH offers and updates">
+   <h2>Stay updated with WELLWITH</h2>
+   <label class="onboarding-choice"><input type="checkbox" checked={onboardingSelected} onchange={onboardingChanged} disabled={busy}/><span><strong>Yes, I agree to receive WELLWITH offers and updates through app notifications and WhatsApp.</strong><small>App: order, payment, delivery and support updates, offers and reorder reminders. WhatsApp: offers and reorder reminders only, subject to number verification and valid sending permission.</small></span></label>
+   <p class="choice-note">Optional. Device permission is separate. Keep shopping or change your choices in Account. <a href="?store=1&amp;policy=terms" target="_blank" rel="noopener noreferrer">Terms</a> · <a href="?store=1&amp;policy=privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a></p>
+   {#if busy}<p class="choice-note" role="status">Saving your choice…</p>{/if}
    {#if error}<p class="communication-error" role="alert">{error} <button type="button" class="text" onclick={()=>void load()} disabled={busy}>Reload choices</button></p>{/if}
-   <div class="communication-actions">{#if customize}<button type="button" class="primary" disabled={busy} onclick={saveCustomized}>{busy?'Saving…':'Save choices'}</button>{/if}<button type="button" class="decline-link" disabled={busy} onclick={()=>void save(true)}>No thanks</button>
-    {#if error}<button type="button" class="secondary" disabled={busy} onclick={later}>Continue shopping for now</button>{/if}
-   </div>
-   {#if error}<p class="choice-note">If a save was not confirmed, you can review your current choices in Account. Continuing does not submit another request.</p>{/if}
-  </div>
- </dialog>
-{:else if profile}
+   <div class="onboarding-actions"><button type="button" class="decline-link" disabled={busy} onclick={declineOnboarding}>No thanks</button>{#if error}<button type="button" class="secondary" disabled={busy} onclick={later}>Continue shopping for now</button>{/if}</div>
+ </section>
+{/if}
+{#if children}{@render children()}{/if}
+{#if profile}
  <section class="communication-card" aria-label="Communication preferences">
   <div class="communication-head"><div><h2>Communication preferences</h2></div>{#if choicesSaved}<span class="saved-badge">Saved</span>{/if}</div>
   {#if loading}<p role="status" class="lead">Loading your choices…</p>
@@ -117,9 +129,7 @@
  </section>
 {/if}
 <style>
- .communication-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 24px);margin:auto;padding:0;overflow:auto;border:1px solid #dce7df;border-radius:20px;background:white;color:#17342b;box-shadow:0 20px 70px #17342b40}
- .communication-dialog::backdrop{background:#17342b70;backdrop-filter:blur(2px)}
- .communication-inner,.communication-card{padding:clamp(16px,3vw,24px);display:grid;gap:12px}
+ .communication-card{padding:clamp(16px,3vw,24px);display:grid;gap:12px}
  .communication-card{background:white;color:#17342b;border:1px solid #dce7df;border-radius:16px;margin:14px 0;box-shadow:0 8px 25px #183c2710}
  .communication-icon{display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:#e5f2ea;color:#17634b;font-weight:800}
  .kicker{font-size:10px;color:#536f5b;font-weight:800;letter-spacing:1.1px}
@@ -136,12 +146,12 @@
  .text{border:0;background:transparent;text-decoration:underline;color:inherit;cursor:pointer;font-weight:700}
  .communication-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}.communication-head h2{margin:5px 0}.saved-badge{font-size:12px;background:#e5f2ea;color:#17634b;border-radius:999px;padding:6px 10px;white-space:nowrap;font-weight:750}
  @media(min-width:760px){.communication-card .communication-actions{grid-template-columns:max-content max-content}}
- @media(max-width:360px){.communication-inner{padding:14px;gap:8px}.choice-group label{padding:9px}.choice-group small{font-size:11px}h2{font-size:21px}}
+ @media(max-width:360px){.choice-group label{padding:9px}.choice-group small{font-size:11px}h2{font-size:21px}}
  .all-choices{display:flex;align-items:flex-start;gap:12px;border:2px solid #17634b;background:#e5f2ea;border-radius:13px;padding:12px;margin:0;cursor:pointer;box-shadow:0 3px 9px #17634b18}
  .all-choices input{width:20px;height:20px;margin:2px 0 0;flex:none;accent-color:#17634b}.all-choices strong{display:block;font-size:14px;color:#17342b}.all-choices small{display:block;font-size:12px;line-height:1.4;font-weight:400;color:#53645c;margin:4px 0 0}
  .preferences-link{justify-self:start;min-height:36px;padding:4px 0;background:transparent;border:0;color:#17634b;text-decoration:underline;font-size:12px;font-weight:650}
- .communication-inner,.communication-card{gap:8px;padding:14px}
- .communication-head h2{font-size:20px;margin:0}.communication-dialog h2{font-size:21px}
+ .communication-card{gap:8px;padding:14px}
+ .communication-head h2{font-size:20px;margin:0}
  .choice-group label{padding:8px}.communication-actions{gap:6px}
  .decline-link{justify-self:center;min-height:44px;padding:8px 14px;background:none;border:none;color:#53645c;font-size:12px;text-decoration:underline;cursor:pointer}
  .device-inline{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;padding:8px 10px;background:#f5f8f4;border:1px solid #dce7df;border-radius:9px;color:#53645c;font-size:12px}.device-inline strong{color:#17634b}.device-inline .preferences-link{margin:0}
@@ -151,4 +161,12 @@
  .communication-card .all-choices{border:1px solid #dce7df;background:#fff;box-shadow:none;padding:8px 10px;min-height:44px;gap:9px;border-radius:9px}
  .communication-card .all-choices input{width:16px;height:16px;margin-top:2px}.communication-card .all-choices strong{font-size:13px}.communication-card .all-choices small{font-size:12px;line-height:1.45}
  .communication-card .preferences-link{min-height:44px;font-size:12px}.communication-card .device-inline{padding:4px 8px;background:transparent;border:0}.communication-card .choice-note{font-size:12px}
+ .communication-onboarding{width:min(100%,620px);margin:0 auto 12px;padding:12px 14px;border:1px solid #cbded0;border-radius:14px;background:#fff;display:grid;gap:8px;color:#17342b;box-sizing:border-box}
+ .communication-onboarding h2{font-size:17px;letter-spacing:-.02em}
+ .onboarding-choice{display:flex;align-items:flex-start;gap:10px;padding:10px;border-radius:10px;background:#e5f2ea;min-height:44px;cursor:pointer}
+ .onboarding-choice input{width:20px;height:20px;flex:none;margin:2px 0 0;accent-color:#17634b}
+ .onboarding-choice strong{display:block;font-size:13px;line-height:1.4}.onboarding-choice small{display:block;margin-top:5px;font-size:12px;line-height:1.4;color:#53645c}
+ .onboarding-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}
+ .onboarding-actions .decline-link{padding:6px 10px;font-size:13px;min-height:44px}
+ @media(max-width:360px){.communication-onboarding{padding:10px}.onboarding-choice{padding:8px}}
 </style>
