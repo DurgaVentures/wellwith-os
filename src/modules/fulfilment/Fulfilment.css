@@ -168,3 +168,13 @@
   .fulfilment-module .dispatch-register-panel{padding:4px 8px 8px}
   .fulfilment-module .dispatch-register-panel .dispatch-register-toolbar{margin-bottom:2px}
 }
+
+@media screen and (min-width:651px){
+  .fulfilment-module .dispatch-hub-heading{margin-bottom:4px}
+  .fulfilment-module .dispatch-status-chips{flex-wrap:nowrap;gap:4px;margin-bottom:4px}
+  .fulfilment-module .dispatch-status-chip{flex:1 1 0;padding:6px;gap:4px}
+  .fulfilment-module .dispatch-status-chip span{min-width:0;white-space:normal;overflow-wrap:anywhere}
+  .fulfilment-module .dispatch-register-panel{padding:4px 10px 10px}
+  .fulfilment-module .dispatch-register-panel .dispatch-register-toolbar{margin-bottom:2px}
+  .fulfilment-module .dispatch-register-panel>.pager{padding:2px 0}
+}
