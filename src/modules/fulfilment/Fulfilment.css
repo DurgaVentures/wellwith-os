@@ -161,3 +161,10 @@
   .fulfilment-module .dispatch-register-panel>.pager .controls{gap:4px}
   .fulfilment-module .dispatch-register-panel>.pager .controls button{width:36px;min-height:38px}
 }
+
+@media screen and (max-width:650px){
+  .fulfilment-module .dispatch-hub-heading{margin-bottom:4px}
+  .fulfilment-module .dispatch-status-chips{gap:3px;margin-bottom:4px}
+  .fulfilment-module .dispatch-register-panel{padding:4px 8px 8px}
+  .fulfilment-module .dispatch-register-panel .dispatch-register-toolbar{margin-bottom:2px}
+}
