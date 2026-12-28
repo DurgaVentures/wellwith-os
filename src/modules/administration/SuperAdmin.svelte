@@ -4,11 +4,12 @@
   import QrCodeManager from './QrCodeManager.svelte';
   import { onAuthStateChanged, type User } from 'firebase/auth';
   import {
-    collection, doc, getDoc, getDocs,
+    collection, doc, getDocFromServer, getDocs, getDocsFromServer,
     type DocumentData, query, limit
   } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
+  import { verifiedStaffSession } from '../../services/firebase/verifiedStaffSession';
   import { canAccessModule, getRoleModules, ROLE_LABELS, ROLE_DESCRIPTIONS, type AppRole, type ModuleKey } from '../../permissions/rbac';
 
   type Role = 'owner' | 'manager' | 'cashier' | 'inventory_manager' | 'accounts' | 'dispatch' | 'hr' | 'marketing' | 'telecaller';
@@ -93,7 +94,9 @@
   const matchingActions=$derived(actions.filter(action=>!action.module||canAccessModule('super_admin',action.module)).filter(action=>!centreSearch.trim()||[action.title,action.description,action.keywords,sections.find(section=>section.id===action.section)?.title??''].join(' ').toLowerCase().includes(centreSearch.trim().toLowerCase())));
   function openTab(tab:Tab){
     if(!authorized||saving||profileRetryLocked)return;
+    if(activeTab==='audit'&&tab!=='audit'&&auditLoading)invalidateAudit();
     activeTab=tab;editing=null;centreSearch='';
+    if(tab==='audit'&&!auditLoaded&&!auditLoading)void loadAudit();
   }
   function openAction(action:CentreAction){
     if(!authorized||saving||profileRetryLocked||auth?.currentUser?.uid!==actorUid)return;
@@ -115,6 +118,7 @@
   // allowed contradictory loading and ready messages during overlapping updates.
   let viewState = $state<ViewState>('checking_profile');
   let auditLoading = $state(false);
+  let auditLoaded=$state(false),auditGeneration=0;
   let auditError = $state('');
   let saving = $state(false);
   let authorized = $state(false);
@@ -238,6 +242,30 @@
     });
   }
 
+  function invalidateAudit(){
+    auditGeneration++;audit=[];auditLoaded=false;auditLoading=false;auditError='';auditPage=1;
+  }
+  async function loadAudit(){
+    if(!db||!authorized||loading||activeTab!=='audit'||auditLoading||auditLoaded)return;
+    const uid=actorUid,profileGeneration=loadGeneration,generation=++auditGeneration;
+    const current=()=>generation===auditGeneration&&profileGeneration===loadGeneration&&authorized&&actorUid===uid&&auth?.currentUser?.uid===uid&&activeTab==='audit';
+    if(!uid||auth?.currentUser?.uid!==uid||!navigator.onLine){auditError='Connect online to read audit history.';return;}
+    auditLoading=true;auditError='';
+    try{
+      // Existing Firestore auditLogs rule reads the caller's active super_admin
+      // profile on the server. Never substitute a cached audit snapshot.
+      const snapshot=await withTimeout(getDocsFromServer(query(collection(db,'auditLogs'),limit(150))),'Reading the auditLogs collection');
+      if(!current()||!navigator.onLine)return;
+      if(snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites)throw Error('A current server audit snapshot is required.');
+      audit=snapshot.docs.map(item=>mapAudit(item.id,item.data())).sort((a,b)=>millis(b.createdAt)-millis(a.createdAt));
+      auditLoaded=true;
+    }catch(failure){
+      if(current()){audit=[];auditError=describeError(failure);}
+    }finally{
+      if(current())auditLoading=false;
+    }
+  }
+
   async function performLoad(currentUser: User | null | undefined = auth?.currentUser) {
     const generation = ++loadGeneration;
     // Keep the currently authorized register visible during a same-account refresh.
@@ -258,8 +286,7 @@
       : 'Checking the signed-in Super Admin profile…';
     error = '';
     notice = '';
-    auditError = '';
-    auditLoading = false;
+    invalidateAudit();
 
     if (!db || !auth || !currentUser) {
       if (generation === loadGeneration) {
@@ -273,11 +300,11 @@
 
     try {
       const me = await withTimeout(
-        getDoc(doc(db, 'users', currentUser.uid)),
+        getDocFromServer(doc(db, 'users', currentUser.uid)),
         'Reading your own users profile'
       );
-      if (generation !== loadGeneration) return;
-      if (!me.exists() || me.data().role !== 'super_admin' || me.data().status !== 'active') {
+      if (generation !== loadGeneration || auth?.currentUser?.uid !== currentUser.uid) return;
+      if (verifiedStaffSession(null,currentUser.uid,me.exists()?me.data():null,me.metadata,navigator.onLine)?.role !== 'super_admin') {
         throw new Error('The signed-in Firebase account does not have an active Super Admin profile in users/{uid}.');
       }
 
@@ -290,7 +317,7 @@
         getDocs(query(collection(db, 'users'), limit(250))),
         'Reading the users collection'
       );
-      if (generation !== loadGeneration) return;
+      if (generation !== loadGeneration || auth?.currentUser?.uid !== currentUser.uid || !navigator.onLine) return;
 
       users = userSnap.docs
         .map(item => mapUser(item.id, item.data()))
@@ -301,24 +328,7 @@
       authorized = true;
       viewState = 'ready';
       loading = false;
-      auditLoading = true;
-
-      try {
-        const auditSnap = await withTimeout(
-          getDocs(query(collection(db, 'auditLogs'), limit(150))),
-          'Reading the auditLogs collection'
-        );
-        if (generation !== loadGeneration) return;
-        audit = auditSnap.docs
-          .map(item => mapAudit(item.id, item.data()))
-          .sort((a, b) => millis(b.createdAt) - millis(a.createdAt));
-      } catch (auditFailure) {
-        if (generation !== loadGeneration) return;
-        audit = [];
-        auditError = describeError(auditFailure);
-      } finally {
-        if (generation === loadGeneration) auditLoading = false;
-      }
+      if(activeTab==='audit')void loadAudit();
     } catch (failure) {
       if (generation === loadGeneration) {
         authorized = false;
@@ -328,7 +338,6 @@
     } finally {
       if (generation === loadGeneration) {
         loading = false;
-        auditLoading = false;
       }
     }
   }
@@ -473,7 +482,7 @@
         observedAuthUid = user.uid;
         void load(user);
       } else {
-        observedAuthUid = null;
+        observedAuthUid = null;loadGeneration++;invalidateAudit();users=[];actorUid='';viewState='error';
         authorized = false;
         loading = false;
         error = 'No signed-in Firebase user was found. Sign in with the active Super Admin account.';
@@ -484,12 +493,15 @@
       loadGeneration += 1;
       loading = false;
       authorized = false;
-      auditLoading = false;
+      invalidateAudit();users=[];actorUid='';
       viewState = 'error';
       error = `Firebase Authentication error: ${describeError(authFailure)}`;
     });
 
+    const offline=()=>{invalidateAudit();if(activeTab==='audit')auditError='Connect online to read audit history.';};
+    window.addEventListener('offline',offline);
     return () => {
+      loadGeneration++;invalidateAudit();window.removeEventListener('offline',offline);
       window.clearTimeout(authTimer);
       unsubscribe();
     };
@@ -504,8 +516,7 @@
 {#if notice}<div class="message success">{notice}</div>{/if}
 {#if profileRetryLocked && !saving}<div class="message">The last save could not be confirmed. The reviewed form is locked; retry the same request to verify its outcome.</div>{/if}
 {#if authorized && loading}<div class="message">Refreshing user profiles… Existing profile data remains available.</div>{/if}
-{#if authorized && auditLoading}<div class="message">User profiles loaded. Loading administrative audit history…</div>{/if}
-{#if authorized && auditError}<div class="message error">User profiles loaded, but audit history could not be read: {auditError}. Check that Firestore rules allow Super Admin read access to auditLogs.</div>{/if}
+
 
 {#if !authorized}
   <section class="panel empty">
@@ -584,12 +595,13 @@
     {#key actorUid}<QrCodeManager {actorUid}/>{/key}
   {:else if activeTab === 'audit'}
     <section class="panel sa-panel">
-      <div class="sa-panel-head"><div><h2>Administrative audit log</h2><p>Append-only history of user profile creation and changes.</p></div><span class="muted">Latest {audit.length} records</span></div>
+      <div class="sa-panel-head"><div><h2>Administrative audit log</h2><p>Append-only history of user profile creation and changes.</p></div>{#if auditLoaded}<span class="muted">{audit.length} loaded records (max 150)</span>{/if}</div>
+      {#if auditLoading}<p class="muted" role="status">Loading administrative audit history…</p>{:else if !auditLoaded}<p class="muted" role="status">{auditError||"Audit history has not been loaded."}</p><button class="secondary" onclick={()=>void loadAudit()} disabled={loading}>Retry audit history</button>{:else}
       <input class="audit-search" aria-label="Search administrative audit" placeholder="Search user, actor or action…" bind:value={auditSearch} oninput={()=>auditPage=1}/><RecordPager page={currentAuditPage} {pageSize} total={filteredAudit.length} onPage={(next)=>auditPage=next} label="audit records"/><div class="sa-table-wrap"><table class="sa-table"><thead><tr><th>Date & time</th><th>Action</th><th>User</th><th>Performed by</th><th>Summary</th></tr></thead><tbody>
         {#each visibleAudit as record (record.id)}
           <tr><td>{dateLabel(record.createdAt)}</td><td><span class="role-pill">{record.action.replace(/_/g, ' ')}</span></td><td><strong>{record.entityLabel || record.entityId}</strong><small>{record.entityId}</small></td><td>{record.actorName || record.actorUid}</td><td>{record.summary}</td></tr>
         {:else}<tr><td colspan="5" class="empty-cell">No administrative audit entries yet. New user profile actions will appear here.</td></tr>{/each}
-      </tbody></table></div><RecordPager page={currentAuditPage} {pageSize} total={filteredAudit.length} onPage={(next)=>auditPage=next} label="audit records"/>
+      </tbody></table></div><RecordPager page={currentAuditPage} {pageSize} total={filteredAudit.length} onPage={(next)=>auditPage=next} label="audit records"/>{/if}
       <p class="sa-footnote">Audit records are append-only in the application. This V1 log covers user administration only; it is not yet a full audit trail of every transaction in the business.</p><div class="sa-protection"><div><b>Root Super Admin protection</b><p>The active Super Admin profile cannot be edited or deactivated here. Profiles are deactivated rather than deleted. Authentication accounts remain managed separately in Firebase Console; this screen never handles passwords.</p></div><span class="status-pill">Protected</span></div>
     </section>
   {:else if activeTab==='roles'}

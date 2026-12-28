@@ -9,8 +9,8 @@ const maps='https://www.google.com/maps/search/?api=1&query=Wellwith+Seabuckthor
 const permanent='https://store.wellwithkarnataka.in/?qr='+opaque;
 const fake=`
 export const collection=(_,...p)=>p.join('/');export const doc=(_,...p)=>p.join('/');export const query=(ref,...f)=>ref;export const limit=n=>n;
-export const getDoc=async()=>({exists:()=>true,data:()=>({status:'active',role:new URLSearchParams(location.search).get('role')||'super_admin',displayName:'Fixture'})});
-export const getDocs=async()=>({docs:[],metadata:{fromCache:false}});export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUser));return ()=>{};};
+export const getDoc=async()=>({metadata:{fromCache:false,hasPendingWrites:false},exists:()=>true,data:()=>({status:'active',role:new URLSearchParams(location.search).get('role')||'super_admin',displayName:'Fixture'})});
+export const getDocFromServer=getDoc;export const getDocs=async()=>({docs:[],metadata:{fromCache:false,hasPendingWrites:false}});export const getDocsFromServer=getDocs;export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUser));return ()=>{};};
 export const httpsCallable=(_f,name)=>async p=>{if(name!=='manageQrCodes')throw Error('Unexpected fixture callable');window.__calls.push(p);
 if(p.action==='list')return {data:{records:window.__rows,nextCursor:null}};
 if(p.action==='create'){if(window.__receipt){if(JSON.stringify(p)!==JSON.stringify(window.__receipt.p))throw Error('Request mismatch');return {data:window.__receipt.r};}const r={saved:true,id:'${opaque}',revision:1};window.__rows=[{...p,id:r.id,revision:1,direct:true}];window.__receipt={p,r};throw Error('Synthetic lost reply');}
