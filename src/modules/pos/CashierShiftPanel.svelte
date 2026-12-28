@@ -8,7 +8,7 @@
   import StaffCounterExpenses from '../expenses/StaffCounterExpenses.svelte';
   import type { CounterClosingSummary,CounterExpenseEvidence,CounterExpenseSource } from '../../../functions/src/pos/closingPayments';
   import {counterExpenseCategories} from '../../../functions/src/expenses/counterExpenseCategories';
-  import {isAutomaticallyClosed,type AutomaticCounterReview} from '../../../functions/src/pos/automaticCounterClose';
+  import {isAutomaticallyClosed,automaticCounterReview,counterReviewReasonLabels,type AutomaticCounterReview} from '../../../functions/src/pos/automaticCounterClose';
   import { canAccessModule } from '../../permissions/rbac';
 
   let { onShiftAccessChange = () => {} }: { onShiftAccessChange?: (ready: boolean, shiftId?: string) => void } = $props();
@@ -69,6 +69,7 @@
   const countVariance=$derived(closeSummary&&toPaise(closingCash)!==null?toPaise(closingCash)!-closeSummary.expectedCashPaise:null);
   const upiVariance=$derived(closeSummary&&toPaise(observedUpi)!==null?toPaise(observedUpi)!-closeSummary.shift.upi:null);
   const cardVariance=$derived(closeSummary&&toPaise(observedCard)!==null?toPaise(observedCard)!-closeSummary.shift.card:null);
+  const automaticPreview=$derived(closeSummary&&countVariance!==null&&upiVariance!==null&&cardVariance!==null&&active?automaticCounterReview(closeSummary,{cashPaise:countVariance,upiPaise:upiVariance,cardPaise:cardVariance},active):null);
   const needsNote=$derived(!!closeSummary&&([countVariance,upiVariance,cardVariance].some(value=>value!==null&&value!==0)||closeSummary.otherCashMovements>0||closeSummary.unresolvedPayments>0||closeSummary.businessDayChanged));
   function invalidateSummary(){summaryGeneration++;closeSummary=null;summaryLoading=false;summaryError='';showAllExpenses=false;}
   async function refreshClosingSummary(){
@@ -244,7 +245,7 @@
   }
 
   type OpenRequest={requestId:string;openingCash:number;handoverVersion?:1;expectedPreviousShiftId?:string|null;mismatchReason?:string};
-  type CloseRequest={requestId:string;shiftId:string;closingCash:number;reason:string;reconciliation?:{reviewDigest:string;observedUpi:number;observedCard:number}};
+  type CloseRequest={requestId:string;shiftId:string;closingCash:number;reason:string;autoBalanceVersion?:1;reconciliation?:{reviewDigest:string;observedUpi:number;observedCard:number}};
   type PettyRequest={requestId:string;shiftId:string;amount:number;category:string;description:string};
   type DrawerRecovery={kind:'open';uid:string;payload:OpenRequest}|{kind:'close';uid:string;payload:CloseRequest}|{kind:'petty';uid:string;payload:PettyRequest};
   let pendingDrawer=$state<DrawerRecovery|null>(null);
@@ -268,7 +269,7 @@
     const p=$state.snapshot(pendingDrawer);saving=true;error='';notice='';
     try{
       if(p.kind==='open'){const r=await httpsCallable<OpenRequest,{opened:boolean;shiftId?:string;handover?:boolean;mismatchRecorded?:boolean;mismatchId?:string;previousShiftId?:string;expectedCash?:number;countedCash?:number}>(functions,'openCashierShift')(p.payload);if(auth?.currentUser?.uid!==p.uid)return;if(r.data.opened===false&&r.data.mismatchRecorded===true&&r.data.mismatchId&&r.data.previousShiftId===p.payload.expectedPreviousShiftId&&r.data.countedCash===p.payload.openingCash){notice='Opening count difference recorded. Counter stays closed. Ask Accounts / Manager to review or recount.';}else{if(!r.data.opened||!r.data.shiftId)throw new Error('Drawer opening not confirmed.');notice=r.data.handover?'Counter accepted. Physical cash matches the previous count; Finance review remains separate.':'Cashier drawer opened.';}openingCash='';mismatchReason='';}
-      else if(p.kind==='close'){const r=await httpsCallable<CloseRequest,{closed:boolean;status:string}>(functions,'closeCashierShift')(p.payload);if(!r.data.closed)throw new Error('Drawer closure not confirmed.');notice='Counter closed. Cash and payment checks are saved for Accounts / Manager review.';closingCash='';closingNote='';resetClosing();}
+      else if(p.kind==='close'){const r=await httpsCallable<CloseRequest,{closed:boolean;status:string}>(functions,'closeCashierShift')(p.payload);if(!r.data.closed)throw new Error('Drawer closure not confirmed.');notice=r.data.status==='auto_closed'?'Counter closed · Automatically balanced. No manager review required for these counter checks.':r.data.status==='reviewed'?'Counter closed. Finance review already completed.':r.data.status==='pending_review'?'Counter closed · Finance review required. Cash and payment checks saved.':'Counter closure confirmed. Refresh to verify its current review status.';closingCash='';closingNote='';resetClosing();}
       else {const r=await httpsCallable<PettyRequest,{recorded:boolean;id:string;expenseNo:string}>(functions,'recordCashierPettyCash')(p.payload);if(!r.data.recorded||!r.data.id)throw new Error('Petty cash not confirmed.');notice='Petty cash of '+money(p.payload.amount)+' recorded. Counter estimate is updating.';pettyAmount='';pettyDescription='';action='overview';}
       if(auth?.currentUser?.uid!==p.uid)return;if(sessionStorage.getItem(drawerKey(p.uid))!==JSON.stringify(p))throw Error('Saved drawer attempt changed. Review the exact saved request.');sessionStorage.removeItem(drawerKey(p.uid));pendingDrawer=null;await refresh();
     }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const code=(e as {code?:string})?.code;
@@ -299,8 +300,8 @@
     const upi=toPaise(observedUpi),card=toPaise(observedCard);
     if(upi===null||card===null){error='Enter the actual UPI and card collection totals (zero is valid).';return;}
     if(needsNote&&closingNote.trim().length<5){error='Add a short note for the differences or uncertain cash movements.';return;}
-    if(!window.confirm('Close this Store counter after verifying physical cash, UPI and card collections? The shift will wait for Accounts / Manager review.'))return;
-    await beginDrawer({kind:'close',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,closingCash:Math.round(amount*100)/100,reason:closingNote.trim(),reconciliation:{reviewDigest:closeSummary.reviewDigest,observedUpi:upi/100,observedCard:card/100}}});
+    if(!window.confirm('Close this Store counter after checking actual cash, UPI and card collections? Matching checks with no unresolved evidence close automatically; differences require Finance review. This is not bank settlement confirmation.'))return;
+    await beginDrawer({kind:'close',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,closingCash:Math.round(amount*100)/100,reason:closingNote.trim(),autoBalanceVersion:1,reconciliation:{reviewDigest:closeSummary.reviewDigest,observedUpi:upi/100,observedCard:card/100}}});
   }
   let pendingManager=$state<ManagerPending|null>(null),managerRecoveryBlocked=$state(false);
   function restoreManagerAction(uid:string){pendingManager=null;managerRecoveryBlocked=false;try{pendingManager=restoreManager(uid);if(pendingManager)expanded=true;}catch{managerRecoveryBlocked=true;expanded=true;}}
@@ -544,6 +545,7 @@
               <label>Actual UPI collected (₹)<input type="number" min="0" step="0.01" inputmode="decimal" bind:value={observedUpi} placeholder="e.g. 0.00" /></label>
               <label>Actual card collected (₹)<input type="number" min="0" step="0.01" inputmode="decimal" bind:value={observedCard} placeholder="e.g. 0.00" /></label>
               {#if closeSummary}<div class="closing-variances"><span>Cash difference <b>{countVariance===null?'—':money(countVariance/100)}</b></span><span>UPI difference <b>{upiVariance===null?'—':money(upiVariance/100)}</b></span><span>Card difference <b>{cardVariance===null?'—':money(cardVariance/100)}</b></span></div>{/if}
+              {#if automaticPreview}<p class={automaticPreview.outcome==='balanced'?'closing-hint':'closing-warn'}>{automaticPreview.outcome==='balanced'?'Matching checks · ready for the automatic balance check. The server confirms the final outcome.':'Finance review may be required: '+counterReviewReasonLabels({status:'pending_review',automaticCounterReview:automaticPreview}).join(' · ')+'.'}</p>{/if}
             {/if}
             <label class="closing-note">
               Closing note <span class="shift-optional">{needsNote||active.cashierUid!==currentUid?'Required':'Optional'}</span>
