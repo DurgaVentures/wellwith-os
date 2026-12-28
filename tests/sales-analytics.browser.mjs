@@ -23,13 +23,14 @@ export const where=(field,op,value)=>({type:'where',field,op,value});export cons
 export const query=(r,...filters)=>({...r,filters:[...(r.filters||[]),...filters]});
 const docSnap=v=>({id:v.id,data:()=>v});
 export const onAuthStateChanged=(auth,fn)=>{queueMicrotask(()=>fn(auth.currentUser));window.__authChanged=fn;return()=>{};};
-export const getDocFromServer=async(r)=>{calls.push({table:r.table,id:r.id});if(r.table!=='users')throw Error('Unexpected profile read');return {exists:()=>true,data:()=>({status:'active',role})};};
+export const getDocFromServer=async(r)=>{calls.push({table:r.table,id:r.id});if(r.table!=='users')throw Error('Unexpected profile read');return {exists:()=>true,data:()=>({status:'active',role}),metadata:{fromCache:false,hasPendingWrites:false}};};
 export const getDocsFromServer=async(r)=>{
  calls.push({table:r.table,filters:r.filters?.map(f=>f.type==='cursor'?{type:'cursor',id:f.cursor.id}:f)});
  if(r.table==='products')return {docs:[docSnap({id:'p',purchaseCost:50,piecesPerPack:10})],metadata:{fromCache:false}};
  if(r.table!=='sales')throw Error('Unexpected read: '+r.table);
  const fs=r.filters,sort=fs.find(f=>f.type==='orderBy'),limit=fs.find(f=>f.type==='limit'),cursor=fs.find(f=>f.type==='cursor');
  if(sort?.field!=='saleDate'||sort?.direction!=='asc'||!limit||limit.n>250||fs.filter(f=>f.type==='where').some(f=>f.field!=='saleDate'))throw Error('Unsafe analytics query');
+ if(cursor&&window.__denySecond)throw Object.assign(Error('Synthetic denied later page'),{code:'permission-denied'});
  if(cursor&&window.__failSecond)throw Error('Synthetic later page unavailable');
  const values=rows.filter(v=>fs.filter(f=>f.type==='where').every(f=>f.op==='>='?v[f.field]>=f.value:v[f.field]<=f.value)).sort((a,b)=>a.saleDate.localeCompare(b.saleDate)||a.id.localeCompare(b.id));
  const start=cursor?values.findIndex(v=>v.id===cursor.cursor.id)+1:0;
@@ -39,13 +40,13 @@ export const getDocsFromServer=async(r)=>{
 const deny=async()=>{window.__writes=(window.__writes??0)+1;throw Error('No writes permitted')};
 export const setDoc=deny,updateDoc=deny,addDoc=deny,deleteDoc=deny,runTransaction=deny;
 `;
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'analytics-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/auth'].includes(id))return '\0analytics-fixture';},load(id){if(id==='\0analytics-fixture')return fixtures;},transform(_,id){if(id.endsWith('/src/main.ts'))return "import {mount} from 'svelte';import SalesAnalytics from './modules/sales/SalesAnalytics.svelte';import './styles/global.css';import './styles/mobile-foundation.css';document.getElementById('app').innerHTML='<div class=\\\"app-frame\\\"><main class=\\\"main-area\\\"><div class=\\\"page-content\\\" id=\\\"fixture\\\"></div></main></div>';mount(SalesAnalytics,{target:document.getElementById('fixture')});";if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},db={},functions={},app={options:{projectId:'demo-analytics'}},hasConfig=true;";}},svelte()]});
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'analytics-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/auth'].includes(id))return '\0analytics-fixture';},load(id){if(id==='\0analytics-fixture')return fixtures;},transform(_,id){if(id.endsWith('/src/main.ts'))return "import {mount} from 'svelte';import {createSubscriber} from 'svelte/reactivity';import {verifiedStaffSession} from './services/firebase/verifiedStaffSession';import {auth} from './services/firebase/client';import SalesAnalytics from './modules/sales/SalesAnalytics.svelte';import './styles/global.css';import './styles/mobile-foundation.css';document.getElementById('app').innerHTML='<div class=\\\"app-frame\\\"><main class=\\\"main-area\\\"><div class=\\\"page-content\\\" id=\\\"fixture\\\"></div></main></div>';let session=null,notify=()=>{};const subscribe=createSubscriber(update=>{notify=update;return()=>{};});const read=()=>{subscribe();return session?.uid===auth.currentUser?.uid?session:null;};window.__setVerified=(uid,role,status,metadata,online=true)=>{auth.currentUser=uid?{uid}:null;session=verifiedStaffSession(session,uid,role?{role,status}:null,metadata,online);notify();};const shared=new URLSearchParams(location.search).has('shared');if(shared)window.__setVerified('fixture',new URLSearchParams(location.search).get('role')||'owner','active',{fromCache:false,hasPendingWrites:false});mount(SalesAnalytics,{target:document.getElementById('fixture'),props:shared?{readStaffSession:read}:{}});";if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},db={},functions={},app={options:{projectId:'demo-analytics'}},hasConfig=true;";}},svelte()]});
 await vite.listen();
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
-async function pageAt(width,role='owner'){
+async function pageAt(width,role='owner',shared=false){
  const p=await browser.newPage({viewport:{width,height:940},serviceWorkers:'block'});p.setDefaultTimeout(60000);p.on('pageerror',e=>console.log('Fixture page error:',e.message));
  await p.addInitScript(()=>{const RealDate=Date;window.Date=class extends RealDate{constructor(...args){super(...(args.length?args:['2026-12-27T08:00:00Z']));}static now(){return new RealDate('2026-12-27T08:00:00Z').getTime();}};URL.createObjectURL=b=>{window.__csv=b.text();return 'blob:fixture';};HTMLAnchorElement.prototype.click=function(){window.__file=this.download;};});
- await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await p.goto('http://127.0.0.1:'+port+'/?role='+role);return p;
+ await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await p.goto('http://127.0.0.1:'+port+'/?role='+role+(shared?'&shared=1':''));return p;
 }
 const kpi=(p,key)=>p.locator('[data-kpi='+key+']');
 const value=async(p,key)=>Number((await kpi(p,key).innerText()).replace(/[^\d.]/g,''));
@@ -76,5 +77,32 @@ try{
  await p.evaluate(()=>window.__delayFirst=true);await p.getByLabel('Sales period').selectOption('thisMonth');await p.waitForFunction(()=>typeof window.__unblock==='function');assert.equal(await kpi(p,'gross').count(),0);await p.getByLabel('Sales period').selectOption('lastMonth');await complete(p);assert.equal(await value(p,'count'),625);await p.evaluate(()=>window.__unblock());await p.waitForTimeout(200);assert.equal(await value(p,'count'),625);
  await p.getByLabel('Sales period').selectOption('custom');await p.getByLabel('From date').fill('2026-11-15');await p.getByLabel('To date').fill('2026-11-15');assert.equal(await kpi(p,'gross').count(),0);await p.getByRole('button',{name:'Apply dates'}).click();await complete(p);assert.equal(await value(p,'count'),625);await p.close();
  const denied=await pageAt(390,'cashier');await denied.getByText('Your assigned role does not have access to Sales Analytics.').waitFor();assert.equal(await denied.evaluate(()=>window.__analyticsCalls.filter(c=>c.table==='sales').length),0);assert.equal(await denied.getByRole('button',{name:'Export filtered sales CSV'}).isEnabled(),false);await denied.close();
+ const shared=await pageAt(390,'owner',true);await complete(shared);
+ const profileReads=()=>shared.evaluate(()=>window.__analyticsCalls.filter(c=>c.table==='users').length);
+ assert.equal(await profileReads(),0);
+ await shared.getByLabel('Sales period').selectOption('lastMonth');await complete(shared);assert.equal(await value(shared,'count'),625);assert.equal(await profileReads(),0);
+ await shared.evaluate(()=>window.__denySecond=true);await shared.getByRole('button',{name:'Refresh Sales Analytics'}).click();await shared.getByText('Synthetic denied later page').waitFor();assert.equal(await kpi(shared,'gross').count(),0);assert.equal(await shared.getByRole('button',{name:'Export filtered sales CSV'}).isEnabled(),false);
+ await shared.evaluate(()=>window.__denySecond=false);
+ const valid={fromCache:false,hasPendingWrites:false};
+ await shared.evaluate(v=>window.__setVerified('fixture','owner','active',v),valid);
+ await shared.getByRole('button',{name:'Refresh Sales Analytics'}).click();await complete(shared);
+ await shared.evaluate(()=>window.__delayFirst=true);await shared.getByRole('button',{name:'Refresh Sales Analytics'}).click();await shared.waitForFunction(()=>typeof window.__unblock==='function');
+ // Deactivation invalidates an in-flight query before it can return.
+ await shared.evaluate(v=>window.__setVerified('fixture','owner','inactive',v),valid);await shared.getByText('Verified online Sales Analytics access is unavailable.',{exact:false}).waitFor();
+ await shared.evaluate(()=>window.__unblock());assert.equal(await kpi(shared,'gross').count(),0);
+ // Cached and pending profile snapshots never authorize a sales fetch.
+ for(const m of [{fromCache:true,hasPendingWrites:false},{fromCache:false,hasPendingWrites:true}]){
+  const before=await shared.evaluate(()=>window.__analyticsCalls.length);
+  await shared.evaluate(m=>window.__setVerified('fixture','owner','active',m),m);assert.equal(await shared.evaluate(()=>window.__analyticsCalls.length),before);
+ }
+ // Switch to an unauthorized account, then another verified authorized account.
+ await shared.evaluate(v=>window.__setVerified('other','cashier','active',v),valid);await shared.getByText('Your assigned role does not have access to Sales Analytics.').waitFor();assert.equal(await kpi(shared,'gross').count(),0);
+ await shared.evaluate(v=>window.__setVerified('third','owner','active',v),valid);await complete(shared);assert.equal(await profileReads(),0);
+ // Offline or listener error is represented by clearing the verified context.
+ await shared.evaluate(v=>window.__setVerified('third','owner','active',v,false),valid);await shared.getByText('Verified online Sales Analytics access is unavailable.',{exact:false}).waitFor();assert.equal(await kpi(shared,'gross').count(),0);
+ await shared.evaluate(v=>window.__setVerified('third','owner','active',v),valid);await complete(shared);
+ await shared.evaluate(()=>window.__setVerified('third',null,null,null));await shared.getByText('Verified online Sales Analytics access is unavailable.',{exact:false}).waitFor();assert.equal(await kpi(shared,'gross').count(),0);
+ assert.equal(await profileReads(),0);assert.equal(await shared.evaluate(()=>window.__writes??0),0);await shared.close();
+ console.log('PASS shared verified session: zero duplicate profile reads, late permission denial clears totals, account changes, cache/pending/offline/listener errors and stale query blocked');
  console.log('PASS partial failure + retry, stale response ignored, custom filter clears old results and unauthorized cashier no sales query');
 }finally{await browser.close();await vite.close();}
