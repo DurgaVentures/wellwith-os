@@ -24,6 +24,27 @@ try{
  deny(await call({...edit,profile:{...edit.profile,mobile:'0000000003'}},t),'FAILED_PRECONDITION');
  const [x,y]=await Promise.all([call(edit,t),call(edit,t)]);assert.ok(x.ok&&y.ok,JSON.stringify([x.body,y.body]));assert.equal([x,y].filter(v=>!v.body.result.replayed).length,1);
  const updated=(await ref.get()).data();assert.equal(updated.name,edit.profile.name);assert.equal(updated.mobileNormalized,'0000000001');assert.equal(updated.totalOrders,3);assert.equal(updated.storeAccess,'synthetic');
+ // Quick save is a separate least-privilege action. Exercise actual Auth + HTTP
+ // transport for cashiers while the full Customer Master create remains denied.
+ const q={action:'posQuickSave',channel:'store',name:'POS Synthetic',mobile:'+91 90000 00001'};
+ deny(await call(q),'UNAUTHENTICATED');
+ deny(await call({...q,profile:{name:'injected'}},c),'INVALID_ARGUMENT');
+ const [q1,q2]=await Promise.all([call(q,c),call({...q,mobile:'09000000001'},t)]);
+ assert.ok(q1.ok&&q2.ok,JSON.stringify([q1.body,q2.body]));
+ assert.equal(q1.body.result.customerId,'mobile_9000000001');
+ assert.equal(q2.body.result.customerId,'mobile_9000000001');
+ assert.equal([q1,q2].filter(v=>v.body.result.created).length,1);
+ const saved=db.doc('customers/mobile_9000000001'),savedBefore=(await saved.get()).data();
+ assert.equal(savedBefore.totalOrders,0);assert.equal(savedBefore.lastPurchaseChannel,'');assert.equal(savedBefore.mobileNormalized,'9000000001');
+ const again=await call({...q,name:'Attempted edit',channel:'exhibition'},c);assert.ok(again.ok);assert.equal(again.body.result.created,false);assert.deepEqual((await saved.get()).data(),savedBefore);
+ await db.doc('customers/old-format-pos').set({name:'Previous customer',mobile:'+91 90000 00002',status:'active',totalOrders:6});
+ const legacy=await call({...q,mobile:'9000000002'},c);assert.ok(legacy.ok);assert.equal(legacy.body.result.customerId,'old-format-pos');assert.equal(legacy.body.result.created,false);
+ await db.doc('customers/duplicate-pos').set({name:'Duplicate',mobile:'9000000002',status:'active'});
+ deny(await call({...q,mobile:'9000000002'},c),'FAILED_PRECONDITION');
+ await db.doc('users/'+cashier).update({status:'inactive'});
+ deny(await call({...q,mobile:'9000000003'},c),'PERMISSION_DENIED');
+ assert.equal((await db.collection('leads').get()).size,0);
+ console.log('PASS POS quick save on actual authenticated HTTP: cashier, concurrent normalized retry, existing legacy, duplicate, revoked staff, no sale or CRM lead');
  assert.equal((await db.collection('customerStoreCredentials').get()).size,0);assert.equal((await db.collection('sales').get()).size,0);
  console.log('PASS registered Customer Master: canonical create, same-identity edit, legacy duplicate denial, role and exact replay, no credential changes');
 }finally{await db.terminate();}

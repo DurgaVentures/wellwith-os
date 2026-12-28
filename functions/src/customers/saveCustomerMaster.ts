@@ -22,11 +22,46 @@ function form(v:any,strict:boolean):Form{
  return f;
 }
 const snapshot=(v:any):Form=>Object.fromEntries(fields.map(k=>[k,String(v[k]??(k==='type'?'retail':''))])) as Form;
+// POS is available to all recognized, active internal staff roles. This action
+// can only resolve/create a minimal customer identity; full-profile actions
+// retain their existing narrower role checks below.
+const posRoles=new Set(['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller']);
+const posChannels=new Set(['store','exhibition','online','b2b']);
+const canQuickSave=(staff:any,channel:string)=>staff?.status==='active'&&posRoles.has(staff.role)&&(staff.role!=='telecaller'||channel==='online');
+async function posQuickSave(uid:string,d:any){
+ if(Object.keys(d).sort().join(',')!=='action,channel,mobile,name'||typeof d.channel!=='string'||!posChannels.has(d.channel)||typeof d.name!=='string'||!d.name.trim()||d.name.length>200||typeof d.mobile!=='string'||d.mobile.length>30||!/^\+?[0-9 ()-]+$/.test(d.mobile.trim()))throw new HttpsError('invalid-argument','Enter a customer name and valid mobile number.');
+ const mobile=normalizeIndianMobile(d.mobile),name=d.name.trim(),channel=d.channel;
+ if(!/^[6-9]\d{9}$/.test(mobile))throw new HttpsError('invalid-argument','Enter a valid 10-digit Indian mobile number.');
+ const db=getFirestore(), staff=db.collection('users').doc(uid),customers=db.collection('customers'),canonical=customers.doc('mobile_'+mobile);
+ return db.runTransaction(async tx=>{
+  const profile=await tx.get(staff);
+  if(!canQuickSave(profile.data(),channel))throw new HttpsError('permission-denied','Your role cannot save customers from this POS channel.');
+  // Match the same canonical identity used by POS checkout and Customer Master.
+  // The bounded projected scan protects legacy formatted mobiles too. Never
+  // guess when the directory is too large or contains conflicting identities.
+  const [canonicalSnap,all]=await Promise.all([tx.get(canonical),tx.get(customers.select('mobile','mobileNormalized').limit(5001))]);
+  if(all.size>5000)throw new HttpsError('resource-exhausted','Customer directory requires an indexed identity review before quick save.');
+  const matches=all.docs.filter(x=>[x.data().mobile,x.data().mobileNormalized].some(v=>normalizeIndianMobile(v)===mobile));
+  if(matches.length>1)throw new HttpsError('failed-precondition','Multiple customer records match this mobile. Ask management to review the duplicate.');
+  if(canonicalSnap.exists&&(!matches.length||matches[0].id!==canonical.id))throw new HttpsError('failed-precondition','Customer mobile identity requires review.');
+  if(matches.length===1){
+   const ref=matches[0].ref,old=(ref.id===canonical.id?canonicalSnap:await tx.get(ref)).data();
+   if(!old||String(old.status??'active')!=='active'||normalizeIndianMobile(old.mobile)!==mobile||(old.mobileNormalized&&normalizeIndianMobile(old.mobileNormalized)!==mobile)||typeof old.name!=='string'||!old.name.trim())throw new HttpsError('failed-precondition','Existing customer identity is inactive or needs review.');
+   return {saved:true,customerId:ref.id,created:false};
+  }
+  const stamp=FieldValue.serverTimestamp(),type=channel==='b2b'?'b2b':channel==='online'?'online':'retail';
+  const data={name,mobile,mobileNormalized:mobile,type,email:'',gstin:'',billingAddress:'',shippingAddress:'',city:'',state:'',stateCode:'',pincode:'',notes:'',alternateMobile:'',status:'active',acquisitionChannel:channel,acquisitionSource:'pos_quick_save',lastPurchaseChannel:'',totalOrders:0,createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid};
+  tx.create(canonical,data);
+  tx.create(db.collection('customerMasterAudit').doc('pos_quick_'+mobile),{customerId:canonical.id,action:'posQuickSave',after:{name,mobile,type,acquisitionChannel:channel},createdAt:stamp,createdBy:uid});
+  return {saved:true,customerId:canonical.id,created:true};
+ });
+}
 // Customer profile management only. Never changes an existing normalized mobile,
 // store access/PIN, status, acquisition, purchase history or historical records.
 export const saveCustomerMaster=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
  const d=request.data;
+ if(d&&typeof d==='object'&&!Array.isArray(d)&&d.action==='posQuickSave')return posQuickSave(uid,d);
  if(!d||typeof d!=='object'||Array.isArray(d)||!['create','edit'].includes(d.action)||Object.keys(d).sort().join(',')!==(d.action==='create'?'action,profile,requestId':'action,before,customerId,profile,requestId')||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||(d.action==='edit'&&!idOk(d.customerId)))throw new HttpsError('invalid-argument','Invalid customer save request.');
  const edit=d.action==='edit',db=getFirestore(),staff=db.collection('users').doc(uid);
  if(!allowed((await staff.get()).data(),edit))throw new HttpsError('permission-denied','Your role cannot perform this customer master action.');
@@ -56,3 +91,4 @@ export const saveCustomerMaster=onCall({cors:callableCors,region:'asia-south1',s
  return {saved:true,customerId:ref.id,replayed:false};
  });
 });
+

@@ -28,3 +28,36 @@ test('same-identity profile edit avoids unrelated directory records and refuses 
  await db.doc('customers/duplicate-normalized').set({...actual,mobileNormalized:'0000000004',status:'active'});
  await assert.rejects(run({action:'edit',requestId:randomUUID(),customerId:ref.id,before:actual,profile:{...actual,name:'Updated synthetic'}}),{code:'already-exists'});
 });
+
+
+test('POS quick save: active cashier creates one minimal identity; concurrent and formatted retries select it without edits',async()=>{
+ const d={action:'posQuickSave',channel:'store',mobile:'+91 90000 00001',name:'POS Synthetic'};
+ const results=await Promise.all([run(d,'cashier'),run({...d,mobile:'09000000001',name:'Changed attempt'},'accounts')]);
+ assert.equal(results.filter(r=>r.created).length,1);
+ assert.deepEqual(results.map(r=>r.customerId),['mobile_9000000001','mobile_9000000001']);
+ const ref=db.doc('customers/mobile_9000000001'),before=(await ref.get()).data();
+ assert.equal(before.mobileNormalized,'9000000001');assert.equal(before.totalOrders,0);assert.equal(before.acquisitionChannel,'store');assert.equal(before.lastPurchaseChannel,'');
+ const again=await run({...d,name:'Different name',channel:'exhibition'},'cashier');
+ assert.equal(again.created,false);assert.deepEqual((await ref.get()).data(),before);
+ assert.equal((await db.collection('customerMasterAudit').where('customerId','==',ref.id).get()).size,1);
+ assert.equal((await db.collection('leads').get()).size,0);assert.equal((await db.collection('sales').get()).size,0);
+});
+test('POS quick save uses exact legacy active identity and refuses duplicates, conflicts, inactive and unauthorized calls',async()=>{
+ const d={action:'posQuickSave',channel:'store',mobile:'9000000002',name:'New name'};
+ await db.doc('customers/legacy-pos').set({name:'Legacy name',mobile:'+91 90000 00002',status:'active',totalOrders:5});
+ const before=(await db.doc('customers/legacy-pos').get()).data();
+ assert.equal((await run(d,'cashier')).customerId,'legacy-pos');assert.deepEqual((await db.doc('customers/legacy-pos').get()).data(),before);
+ await db.doc('customers/duplicate-pos').set({name:'Duplicate',mobile:'9000000002',status:'active'});
+ await assert.rejects(run(d,'cashier'),{code:'failed-precondition'});
+ await db.doc('customers/mobile_9000000003').set({name:'Conflict',mobile:'9000000009',status:'active'});
+ await assert.rejects(run({...d,mobile:'9000000003'},'cashier'),{code:'failed-precondition'});
+ await db.doc('customers/inactive-pos').set({name:'Inactive',mobile:'9000000004',status:'inactive'});
+ await assert.rejects(run({...d,mobile:'9000000004'},'cashier'),{code:'failed-precondition'});
+ for(const uid of ['inactive','missing'])await assert.rejects(run({...d,mobile:'9000000005'},uid),{code:'permission-denied'});
+ await assert.rejects(run(d,''),{code:'unauthenticated'});
+ await assert.rejects(run({...d,profile:{name:'Injected'}},'cashier'),{code:'invalid-argument'});
+ await assert.rejects(run({...d,mobile:'abc9000000002'},'cashier'),{code:'invalid-argument'});
+ await db.doc('users/telecaller-pos').set({role:'telecaller',status:'active'});
+ await assert.rejects(run({...d,mobile:'9000000005'},'telecaller-pos'),{code:'permission-denied'});
+ assert.equal((await run({...d,mobile:'9000000005',channel:'online'},'telecaller-pos')).created,true);
+});
