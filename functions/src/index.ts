@@ -116,3 +116,5 @@ export { replaceStoreInvoiceWithExhibition } from './sales/replaceStoreInvoiceWi
 export { reviewExhibitionStockCorrection } from "./sales/reviewExhibitionStockCorrection.js";
 
 export {manageStaffOrderPush,notifyStaffPaidOnlineOrder} from './customerStore/staffOrderPush.js';
+
+export {manageQrCodes,resolveQrCode} from "./qr/manageQrCodes.js";
