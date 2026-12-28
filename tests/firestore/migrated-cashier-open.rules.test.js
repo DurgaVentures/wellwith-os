@@ -69,8 +69,31 @@ describe('New cashier drawer opening callable-only, legacy closure and review pr
   stale.update(doc(db,'cashierShifts','older'),reviewData);
   stale.update(control,{lastClosedShiftId:'older',updatedAt:serverTimestamp(),updatedBy:'accounts'});
   await assertFails(stale.commit());
+  await assertFails(updateDoc(doc(db,'cashierShifts','older'),{...reviewData,reviewedExpenseCorrectionVersion:'a'.repeat(64)}));
   await assertSucceeds(updateDoc(doc(db,'cashierShifts','older'),reviewData));
   assert.equal((await getDoc(control)).data().lastClosedShiftId,'latest');
+ });
+
+ it('corrected drawer blocks old direct close and stale review, current exact guarded review retained',async()=>{
+  const version='a'.repeat(64),mark={version:1,eventId:version,shiftId:'corrected',expenseNo:'PC-20261228-AAAAAA',retainedExpenseNo:'PC-20261228-BBBBBBCCCC',paidPaise:10000};
+  await env.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore();
+   await setDoc(doc(db,'cashierShifts','corrected'),{status:'open',cashierUid:'cashier',openingCash:1110,counterExpenseCorrectionVersion:version});
+   await setDoc(doc(db,'cashierShifts','active-control'),{status:'open',activeShiftId:'corrected',lastClosedShiftId:null});
+   await setDoc(doc(db,'expenses','marked'),{cashierShiftId:'corrected',recordedFrom:'cashier_shift',reviewStatus:'awaiting_document',counterExpenseDuplicateVoid:mark});
+   await setDoc(doc(db,'expenses','unmarked'),{cashierShiftId:'corrected',recordedFrom:'cashier_shift',reviewStatus:'awaiting_document'});
+  });
+  const own=env.authenticatedContext('cashier').firestore(),finance=env.authenticatedContext('accounts').firestore();
+  for(const [db,uid] of [[own,'cashier'],[finance,'accounts']]){const batch=writeBatch(db);batch.update(doc(db,'cashierShifts','corrected'),{status:'pending_review',closingCash:1010,closedBy:uid});batch.update(doc(db,'cashierShifts','active-control'),{status:'closed',activeShiftId:null,lastClosedShiftId:'corrected',updatedAt:serverTimestamp(),updatedBy:uid});await assertFails(batch.commit());}
+  await assertFails(updateDoc(doc(finance,'cashierShifts','corrected'),{counterExpenseCorrectionVersion:'b'.repeat(64)}));
+  await assertFails(updateDoc(doc(finance,'expenses','unmarked'),{counterExpenseDuplicateVoid:mark}));
+  await assertFails(updateDoc(doc(finance,'expenses','marked'),{reviewStatus:'rejected',reviewNote:'synthetic rejection',reviewedAt:serverTimestamp(),reviewedBy:'accounts',updatedAt:serverTimestamp(),updatedBy:'accounts'}));
+  await assertFails(setDoc(doc(finance,'counterExpenseDuplicateVoidEvents',version),{synthetic:true}));
+  await env.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore();await updateDoc(doc(db,'cashierShifts','corrected'),{status:'pending_review',closingCash:1010});await setDoc(doc(db,'cashierShifts','active-control'),{status:'closed',activeShiftId:null,lastClosedShiftId:'corrected'})});
+  const review={status:'reviewed',expectedCash:1010,cashIn:0,cashOut:100,variance:0,reviewedBy:'accounts'};
+  await assertFails(updateDoc(doc(finance,'cashierShifts','corrected'),review));
+  await assertFails(updateDoc(doc(finance,'cashierShifts','corrected'),{...review,reviewedExpenseCorrectionVersion:'b'.repeat(64)}));
+  await assertSucceeds(updateDoc(doc(finance,'cashierShifts','corrected'),{...review,reviewedExpenseCorrectionVersion:version}));
+  assert.equal((await getDoc(doc(finance,'cashierShifts','active-control'))).data().lastClosedShiftId,'corrected');
  });
 
 });
