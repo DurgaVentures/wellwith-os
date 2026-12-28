@@ -615,7 +615,7 @@
         <ActiveComponent role={currentRole} initialModule={active}/>
       {:else if active === 'staffAttendance'}
         <ActiveComponent onNavigate={selectModule} />
-      {:else if active === 'posAnalytics'}
+      {:else if active === 'posAnalytics' || active === 'customerStoreMembers'}
         <ActiveComponent readStaffSession={readVerifiedStaffSession}/>
       {:else if moduleLoaders[active]}
         <ActiveComponent />
