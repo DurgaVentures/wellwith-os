@@ -4,9 +4,10 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 const helperCode=stripTypeScriptTypes(readFileSync(new URL('../functions/src/pos/closingPayments.ts',import.meta.url),'utf8'));
 const {directPaidParts}=await import('data:text/javascript;base64,'+Buffer.from(helperCode).toString('base64'));
+const duplicateCode=stripTypeScriptTypes(readFileSync(new URL('../functions/src/expenses/counterExpenseDuplicateVoid.ts',import.meta.url),'utf8').replace(/import.*closingPayments[.]js';/,''));
 const source=readFileSync(new URL('../src/modules/books/Books.svelte',import.meta.url),'utf8');
 const projection=source.slice(source.indexOf('  type AccountType'),source.indexOf('  let loading='));
-const {buildOperationalEntries,buildPaymentAudit}=await import('data:text/javascript;base64,'+Buffer.from(helperCode+'\n'+stripTypeScriptTypes(projection)+'\nexport {buildOperationalEntries,buildPaymentAudit}').toString('base64'));
+const {buildOperationalEntries,buildPaymentAudit,counterExpenseDuplicateVoid}=await import('data:text/javascript;base64,'+Buffer.from(helperCode+'\n'+duplicateCode+'\n'+stripTypeScriptTypes(projection)+'\nexport {buildOperationalEntries,buildPaymentAudit}').toString('base64'));
 const split={status:'completed',total:100,paidAmount:100,paymentMode:'Split',paymentStatus:'paid',paymentBreakdown:[{method:'Cash',amount:20},{method:'UPI',amount:50},{method:'Card',amount:30}]};
 const data=sale=>({sales:[{id:'s',data:sale}],receipts:[],creditNotes:[],purchases:[],supplierPayments:[],debitNotes:[],expenses:[],movements:[],batches:[]});
 test('valid paid split goes to cash, UPI and card once; never into bank transfer',()=>{
@@ -47,4 +48,17 @@ test('owner-corrected reporting date preserves COGS attribution but original cas
  assert.equal(stockEntry.createdAt,stockAt);
  assert.equal(stockEntry.lines.find(l=>l.accountCode==='5000').debit,20);
  assert.equal(saleEntry.lines.find(l=>l.accountCode==='1000').debit,20);
+});
+
+test('only audited exact direct duplicate marker removes expense from Books journal without inventing receipt',()=>{
+ const known={businessUnit:'store',exhibitionId:'',exhibitionName:'',allocationType:'direct',recordedFrom:'cashier_shift',paymentSource:'store_counter',cashierShiftId:'syn-shift',expenseNo:'PC-20261228-AAAAAA',paymentMode:'Cash',paymentStatus:'paid',status:'paid',totalAmount:100,amountEntered:100,taxableAmount:100,paidAmount:100,outstandingAmount:0,gstRate:0,gstAmount:0,itcAmount:0,itcEligible:false,expenseDate:'2026-12-28',category:'Fuel'};
+ const marker={version:1,eventId:'a'.repeat(64),shiftId:known.cashierShiftId,expenseNo:known.expenseNo,retainedExpenseNo:'PC-20261228-BBBBBBCCCC',paidPaise:10000};
+ const voided={...known,counterExpenseDuplicateVoid:marker};
+ assert.deepEqual(counterExpenseDuplicateVoid(voided),marker);
+ for(const wrong of [{...voided,paidAmount:99},{...voided,staffExpenseRequestId:'retained'},{...voided,businessUnit:'exhibition'},{...voided,counterExpenseDuplicateVoid:{...marker,paidPaise:9999}},{...voided,counterExpenseDuplicateVoid:{...marker,shiftId:'foreign'}},{...voided,counterExpenseDuplicateVoid:{...marker,extra:true}},{...known,reviewStatus:'rejected'}])assert.equal(counterExpenseDuplicateVoid(wrong),null);
+ const dup2={...known,expenseNo:'PC-20261228-CCCCCC',counterExpenseDuplicateVoid:{...marker,expenseNo:'PC-20261228-CCCCCC'}};
+ const retained={...known,expenseNo:marker.retainedExpenseNo,staffExpenseRequestId:'retained'};
+ const r=buildOperationalEntries({...data(null),sales:[],expenses:[{id:'retained',data:retained},{id:'void',data:voided},{id:'void2',data:dup2}]});
+ assert.equal(r.entries.length,1);assert.equal(r.entries[0].entryNo,retained.expenseNo);assert.equal(r.entries[0].lines.filter(l=>l.accountCode==='1000').reduce((sum,l)=>sum+l.credit,0),100);assert.equal(r.entries[0].lines.filter(l=>l.accountCode==='1000').reduce((sum,l)=>sum+l.debit,0),0);
+ assert.equal(voided.totalAmount,100);assert.equal(dup2.paidAmount,100);
 });

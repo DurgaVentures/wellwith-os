@@ -118,5 +118,24 @@ try{
  assert.deepEqual(bEvidence.bySource,{direct:{count:1,paidPaise:100},staff_request:{count:0,paidPaise:0},legacy_unknown:{count:31,paidPaise:3100}});
  assert.ok(bEvidence.rows.filter(r=>r.source==='legacy_unknown').every(r=>r.receiptNo===null&&r.category==='Unclassified'&&r.paymentEvidence==='status_unclear'&&Object.keys(r).sort().join(',')==='category,paidAt,paidPaise,paymentEvidence,receiptNo,source'));
 
+ // Synthetic admin-only marker, reader-first stage: no production writer.
+ const corrected='synthetic-corrected-open';await db.doc('cashierShifts/'+corrected).set({status:'open',cashierUid:uid,openingCash:1110,openedAt:Timestamp.now()});
+ await db.doc('cashierShifts/active-control').set({status:'open',activeShiftId:corrected,lastClosedShiftId:newShiftId});
+ const genuine=await call('manageStaffCounterExpenses',{action:'request',requestId:randomUUID(),amount:100,category:'Fuel',description:'Synthetic true payout',proofReference:''},staff);assert.ok(genuine.ok);
+ const payout=await call('manageStaffCounterExpenses',{action:'pay',id:genuine.body.result.id,shiftId:corrected,amountPaise:10000},t);assert.ok(payout.ok);
+ const duplicateA=await call('recordCashierPettyCash',{shiftId:corrected,amount:100,category:'Fuel',description:'Synthetic duplicate one',requestId:randomUUID()},t);
+ const duplicateB=await call('recordCashierPettyCash',{shiftId:corrected,amount:100,category:'Fuel',description:'Synthetic duplicate two',requestId:randomUUID()},t);assert.ok(duplicateA.ok&&duplicateB.ok);
+ const gross=await call('getCashierClosingSummary',{shiftId:corrected},t);assert.ok(gross.ok);assert.equal(gross.body.result.expectedCashPaise,81000);assert.equal(gross.body.result.pettyCashPaise,30000);
+ const correctionVersion='a'.repeat(64),markBatch=db.batch();
+ for(const duplicate of [duplicateA,duplicateB])markBatch.update(db.doc('expenses/'+duplicate.body.result.id),{counterExpenseDuplicateVoid:{version:1,eventId:correctionVersion,shiftId:corrected,expenseNo:duplicate.body.result.expenseNo,retainedExpenseNo:payout.body.result.expenseNo,paidPaise:10000}});
+ markBatch.update(db.doc('cashierShifts/'+corrected),{counterExpenseCorrectionVersion:correctionVersion});await markBatch.commit();
+ const net=await call('getCashierClosingSummary',{shiftId:corrected},t);assert.ok(net.ok,JSON.stringify(net.body));assert.equal(net.body.result.expectedCashPaise,101000);assert.equal(net.body.result.pettyCashPaise,10000);assert.equal(net.body.result.expenseEvidence.rows.length,1);assert.equal(net.body.result.expenseEvidence.rows[0].receiptNo,payout.body.result.expenseNo);
+ for(const duplicate of [duplicateA,duplicateB]){const record=(await db.doc('expenses/'+duplicate.body.result.id).get()).data();assert.equal(record.totalAmount,100);assert.equal(record.paidAmount,100);assert.equal(record.status,'paid');deny(await call('manageStaffCounterExpenses',{action:'addProof',expenseId:duplicate.body.result.id,requestId:randomUUID(),supplierInvoiceNo:'SYN-PROOF',paymentReference:''},c),'FAILED_PRECONDITION');}
+ deny(await call('closeCashierShift',{shiftId:corrected,closingCash:1010,reason:'Synthetic no summary',requestId:randomUUID()},t),'FAILED_PRECONDITION');
+ deny(await call('closeCashierShift',{shiftId:corrected,closingCash:1010,reason:'Synthetic stale gross summary',reconciliation:{reviewDigest:gross.body.result.reviewDigest,observedUpi:0,observedCard:0},requestId:randomUUID()},t),'FAILED_PRECONDITION');
+ const newClose={shiftId:corrected,closingCash:1010,reason:'Synthetic exact duplicate void review',reconciliation:{reviewDigest:net.body.result.reviewDigest,observedUpi:0,observedCard:0},requestId:randomUUID()};
+ assert.ok((await call('closeCashierShift',newClose,t)).ok);assert.ok((await call('closeCashierShift',newClose,t)).body.result.replayed);
+ assert.equal((await db.doc('cashierShifts/'+corrected).get()).data().closingCash,1010);
+ console.log('PASS synthetic marked duplicate readers preserve receipts, expected 810 -> 1010, no stale/no-summary corrected close');
  console.log('PASS own drawer, staff request/payment role separation, exact idempotent payouts and proof, split/credit/other-channel closing, stale review denial, exact closure replay, no duplicate journals');
 }finally{await db.terminate();}

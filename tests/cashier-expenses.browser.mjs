@@ -8,20 +8,25 @@ const chromium=pw.chromium??pw.default?.chromium;
 const port=Number(process.env.CASHIER_BROWSER_PORT||5192);
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{
  name:'cashier-expense-fixture',enforce:'pre',transform(source,id){
-  if(id.endsWith('/src/main.ts'))return `import{mount}from'svelte';import './styles/global.css';const mode=new URLSearchParams(location.search).get('mode');const target=document.getElementById('app');target.classList.add('page-content');const mod=mode==='expenses'?await import('./modules/expenses/Expenses.svelte'):mode==='staff'?await import('./modules/expenses/StaffCounterExpenses.svelte'):mode==='books'?await import('./modules/books/Books.svelte'):await import('./modules/pos/CashierShiftPanel.svelte');mount(mod.default,{target});`;
+  if(id.endsWith('/src/main.ts'))return `import{mount}from'svelte';import './styles/global.css';const mode=new URLSearchParams(location.search).get('mode');const target=document.getElementById('app');target.classList.add('page-content');const mod=['expenses','void-expenses'].includes(mode??'')?await import('./modules/expenses/Expenses.svelte'):mode==='staff'?await import('./modules/expenses/StaffCounterExpenses.svelte'):mode==='books'?await import('./modules/books/Books.svelte'):await import('./modules/pos/CashierShiftPanel.svelte');mount(mod.default,{target});`;
   if(!['CashierShiftPanel.svelte','Expenses.svelte','StaffCounterExpenses.svelte','Books.svelte'].some(f=>id.endsWith('/'+f)))return;
   const auth=`const auth={get currentUser(){return {uid:sessionStorage.getItem('fixture-uid')||'fixture',displayName:'Synthetic staff'}}},db={},functions={};`;
   const firestore=`
    const snap=(data:any)=>({id:data?.id??'fixture',exists:()=>data!==null,data:()=>data});
    const collection=(_d:any,name:string,...args:any[])=>({name,args}),doc=(_d:any,name:string,id:string)=>({name,id});
    const query=(r:any,..._args:any[])=>r,where=(...v:any[])=>v,orderBy=(...v:any[])=>v,limit=(...v:any[])=>v;
-   const mode=new URLSearchParams(location.search).get('mode');const role=['expenses','manager','books'].includes(mode??'')?'owner':mode==='rotation'?'telecaller':'cashier';
+   const mode=new URLSearchParams(location.search).get('mode');const role=['expenses','void-expenses','manager','books'].includes(mode??'')?'owner':mode==='rotation'?'telecaller':'cashier';
    const fixtureShift={id:'shift',cashierUid:['manager','books'].includes(mode??'')?'foreign-cashier':'fixture',cashierName:'Synthetic cashier',status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',openingCash:mode==='balance'?1110:100,closedAtClient:'2026-12-26T12:00:00Z',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined,closingReconciliation:sessionStorage.getItem('fixture-normal-review')?{date:'2026-12-26',expectedCashPaise:10000,observedCashPaise:10000,shift:{cash:0,upi:3300,card:1500,bank:0},observedUpiPaise:3300,observedCardPaise:1500,pettyCashPaise:0,otherCashMovements:0,unresolvedPayments:0,variances:{cashPaise:0,upiPaise:0,cardPaise:0}}:undefined,openedAtClient:'2026-12-26T08:00:00Z'};
    const getDoc=async(r:any)=>mode==='rotation'&&r.name==='cashierShifts'?(r.id==='active-control'?snap(sessionStorage.getItem('fixture-rotation-open')?{status:'open',activeShiftId:'new-shift',lastClosedShiftId:'shift'}:{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}):r.id==='shift'?snap({...fixtureShift,status:'pending_review',cashierUid:'old-cashier',closedBy:'old-cashier',closedAt:{toDate:()=>new Date()},closingCash:115,closingReconciliation:{shiftId:'shift',observedCashPaise:11500,observedUpiPaise:0,observedCardPaise:0}}):snap({...fixtureShift,id:'new-shift',cashierUid:'fixture',status:'open',openingCash:115,handoverFromShiftId:'shift',handoverPriorStatus:'pending_review'})):r.name==='users'?snap({role,status:'active',displayName:'Synthetic staff'}):r.name==='cashierShifts'&&r.id==='active-control'?snap(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'}):r.name==='cashierShifts'?snap({...fixtureShift,status:sessionStorage.getItem('fixture-closed')?'pending_review':'open'}):snap(null);
    const rows:Record<string,any[]>={
     cashierShifts:[{id:'active-control',...(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'})},fixtureShift],
     expenseCategories:[{id:'cat',businessUnit:'general',category:'Office supplies',subcategories:[]}],
     expenses:[{id:'pc',expenseNo:'PC-FIX',expenseDate:'2026-12-26',createdAt:'2026-12-26T07:00:00Z',businessUnit:'store',category:'Other',description:'Synthetic counter payout',totalAmount:15,paidAmount:15,paymentStatus:'paid',paymentMode:'Cash',cashierShiftId:'shift',recordedFrom:'cashier_shift',reviewStatus:'pending_review',supplierInvoiceNo:'PROOF'},...Array.from({length:63},(_,i)=>({id:'e'+i,expenseNo:'EXP-'+i,expenseDate:'2026-12-26',businessUnit:'general',category:'Office supplies',description:'Synthetic office expense '+i,totalAmount:5,paidAmount:5,paymentMode:'UPI',paymentStatus:'paid',reviewStatus:'approved'}))]};
+   if(mode==='void-expenses'){
+    const base={expenseDate:new Date(Date.now()+19800000).toISOString().slice(0,10),businessUnit:'store',exhibitionId:'',exhibitionName:'',allocationType:'direct',recordedFrom:'cashier_shift',paymentSource:'store_counter',cashierShiftId:'shift',category:'Fuel',paymentMode:'Cash',paymentStatus:'paid',status:'paid',totalAmount:100,paidAmount:100,amountEntered:100,taxableAmount:100,outstandingAmount:0,gstRate:0,gstAmount:0,itcAmount:0,itcEligible:false,reviewStatus:'awaiting_document'};
+    const retained='PC-20261228-BBBBBBCCCC';
+    rows.expenses=[{...base,id:'retained',expenseNo:retained,staffExpenseRequestId:'synthetic-staff-request',description:'Synthetic genuine delivery'},...['PC-20261228-AAAAAA','PC-20261228-CCCCCC'].map((expenseNo,i)=>({...base,id:'void-'+i,expenseNo,description:'Synthetic duplicate delivery',counterExpenseDuplicateVoid:{version:1,eventId:'a'.repeat(64),shiftId:'shift',expenseNo,retainedExpenseNo:retained,paidPaise:10000}}))];
+   }
    const getDocs=async(r:any)=>({docs:(r.name==='cashierShifts'?[{id:'active-control',...(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'})},{...fixtureShift,status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined}]:(rows[r.name]??[])).map(snap)});
    const unexpected=async()=>{throw Error('unexpected legacy transaction')},deleteDoc=unexpected,updateDoc=unexpected,writeBatch=unexpected,serverTimestamp=()=>null;
    const runTransaction=async(_d:any,fn:any)=>{
@@ -36,8 +41,18 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,st
     const p=payload as any;
     if(name==='getCashierClosingSummary'){
      const mode=new URLSearchParams(location.search).get('mode');
-     const live=mode==='balance',rotation=mode==='rotation',opening=live?111000:rotation?11500:10000,cash=live||rotation?0:3000,petty=live||rotation?Number(sessionStorage.getItem('fixture-petty')||'0'):1500;
-     const result={version:1,shiftId:p.shiftId,date:'2026-12-26',shiftStartedAt:1,openingCashPaise:opening,shift:{cash,upi:3300,card:1500,bank:0},today:{cash:5000,upi:4000,card:2000,bank:0},pettyCashPaise:petty,pettyCount:petty?1:0,todayPettyCashPaise:petty,expectedCashPaise:opening+cash-petty,otherCashMovements:sessionStorage.getItem('fixture-uncertain')?1:0,unresolvedPayments:0,businessDayChanged:false,reviewDigest:'a'.repeat(64),asOf:1};
+     const live=mode==='balance',rotation=mode==='rotation',opening=live?111000:rotation?11500:10000,cash=live||rotation?0:3000,evidenceMode=sessionStorage.getItem('fixture-evidence-mode'),petty=evidenceMode==='many'?3200:live||rotation?Number(sessionStorage.getItem('fixture-petty')||'0'):1500;
+     const rows:any[]=[];
+     if(live&&sessionStorage.getItem('fixture-paid'))rows.push({receiptNo:'PC-20261226-ABCDEF1234',category:'Fuel',paidPaise:10000,paidAt:1,source:'staff_request',paymentEvidence:'recorded_paid'});
+     if(petty>rows.reduce((n,r)=>n+r.paidPaise,0))rows.push({receiptNo:'PC-20261226-FEDCBA',category:'Food & staff welfare',paidPaise:petty-rows.reduce((n,r)=>n+r.paidPaise,0),paidAt:1,source:'direct',paymentEvidence:'recorded_paid'});
+     if(evidenceMode==='many'){rows.length=0;for(let i=0;i<30;i++)rows.push({receiptNo:null,category:'Unclassified',paidPaise:100,paidAt:1,source:'legacy_unknown',paymentEvidence:'status_unclear'});}
+     const bySource:any={direct:{count:0,paidPaise:0},staff_request:{count:0,paidPaise:0},legacy_unknown:{count:0,paidPaise:0}};
+     for(const row of rows){bySource[row.source].count++;bySource[row.source].paidPaise+=row.paidPaise;}
+     const omittedCount=evidenceMode==='many'?2:0,omittedPaidPaise=omittedCount*100;
+     if(omittedCount){bySource.legacy_unknown.count+=omittedCount;bySource.legacy_unknown.paidPaise+=omittedPaidPaise;}
+     const expenseEvidence={rows,totalCount:rows.length+omittedCount,totalPaidPaise:petty,omittedCount,omittedPaidPaise,bySource,uncertainCount:evidenceMode==='many'?32:0,uncertainPaidPaise:evidenceMode==='many'?3200:0};
+     if(evidenceMode==='bad')expenseEvidence.totalCount+=1;
+     const result={version:1,shiftId:p.shiftId,date:'2026-12-26',shiftStartedAt:1,openingCashPaise:opening,shift:{cash,upi:3300,card:1500,bank:0},today:{cash:5000,upi:4000,card:2000,bank:0},pettyCashPaise:petty,pettyCount:rows.length+omittedCount,todayPettyCashPaise:petty,expectedCashPaise:opening+cash-petty,otherCashMovements:sessionStorage.getItem('fixture-uncertain')?1:0,unresolvedPayments:0,businessDayChanged:false,reviewDigest:'a'.repeat(64),asOf:1,...(evidenceMode==='none'?{}:{expenseEvidence})};
      if(sessionStorage.getItem('fixture-delay-next')){sessionStorage.removeItem('fixture-delay-next');await new Promise(r=>setTimeout(r,2400));}
      if(sessionStorage.getItem('fixture-summary-error'))throw Error('Synthetic summary unavailable');
      return {data:result as Res};
@@ -86,7 +101,7 @@ try{
   const live=await open(width,'balance');
   await live.getByRole('button',{name:/Store cash counter/}).click();
   await live.locator('.balance-hero strong').filter({hasText:/1,110[.]00/}).waitFor();
-  assert.match(await live.locator('.balance-metrics').innerText(),/Opening float\n₹1,110[.]00/);
+  assert.match(await live.locator('.balance-metrics').innerText(),/Opening float\n₹1,110/);
   await live.getByRole('button',{name:/Small expenses \/ counter cash/}).click();
   // Keep an older in-flight summary while the actual confirmed payout triggers a newer summary.
   await live.evaluate(()=>sessionStorage.setItem('fixture-delay-next','yes'));
@@ -97,13 +112,24 @@ try{
   await live.getByText(/Cash payout recorded/).waitFor();
   await live.locator('.balance-hero strong').filter({hasText:/1,010[.]00/}).waitFor();
   await live.waitForTimeout(2600);assert.match(await live.locator('.balance-hero strong').innerText(),/1,010[.]00/);
-  assert.match(await live.locator('.balance-metrics').innerText(),/Opening float\n₹1,110[.]00/);
-  assert.match(await live.locator('.balance-metrics').innerText(),/Petty paid\n− ₹100[.]00/);
+  assert.match(await live.locator('.balance-metrics').innerText(),/Opening float\n₹1,110/);
+  assert.match(await live.locator('.balance-metrics').innerText(),/Recorded petty\n− ₹100/);
+  const paidList=live.getByRole('region',{name:'Recorded counter expenses'});
+  await paidList.getByText('PC-20261226-ABCDEF1234',{exact:true}).waitFor();
+  assert.equal(await paidList.locator('.paid-rows article').count(),1);
+  assert.match(await paidList.innerText(),/Staff payout.*₹100/s);
   await live.getByRole('button',{name:/Request cash expense/}).click();await live.getByLabel('Amount (₹)').fill('5');await live.getByLabel('Purpose',{exact:true}).fill('Pending snack');await live.getByRole('button',{name:'Submit request'}).click();await live.getByText('Request submitted. No cash has been deducted yet.').waitFor();
   await live.locator('.balance-hero strong').filter({hasText:/1,010[.]00/}).waitFor();
   await live.getByRole('button',{name:/Direct expense/}).click();await live.getByLabel('Expense category').selectOption('Water');await live.getByLabel('Amount (₹)').fill('10');await live.getByLabel('Purpose / description').fill('Water can');live.once('dialog',dialog=>dialog.accept());await live.getByRole('button',{name:'Record cash expense'}).click();
   await live.locator('.balance-hero strong').filter({hasText:/1,000[.]00/}).waitFor();
   assert.equal(await live.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')).filter(x=>x.name==='manageStaffCounterExpenses'&&x.payload.action==='pay').length),1);
+  await paidList.getByText('PC-20261226-FEDCBA',{exact:true}).waitFor();assert.equal(await paidList.locator('.paid-rows article').count(),2);
+  for(const mode of ['none','bad']){await live.evaluate(v=>sessionStorage.setItem('fixture-evidence-mode',v),mode);await live.getByRole('button',{name:'Refresh counter balance'}).click();await paidList.getByText(/itemized detail unavailable/).waitFor();assert.equal(await paidList.locator('.paid-rows article').count(),0);assert.match(await live.locator('.balance-hero strong').innerText(),/1,000[.]00/);}
+  await live.evaluate(()=>sessionStorage.setItem('fixture-evidence-mode','many'));await live.getByRole('button',{name:'Refresh counter balance'}).click();
+  await paidList.getByText(/32 expense record.*₹32.*unclear payment status/).waitFor();assert.equal(await paidList.locator('.paid-rows article').count(),3);await paidList.getByText(/2 older entries · ₹2 included/).waitFor();
+  await paidList.getByRole('button',{name:'Show 27 more'}).click();assert.equal(await paidList.locator('.paid-rows article').count(),30);await paidList.getByRole('button',{name:'Show fewer'}).click();assert.equal(await paidList.locator('.paid-rows article').count(),3);
+  assert.ok(await live.evaluate(()=>[...document.querySelectorAll('.balance-metrics b')].every(e=>e.scrollWidth<=e.clientWidth+1)&&document.documentElement.scrollWidth<=innerWidth+2),'compact amount overflow '+width);
+  await live.evaluate(()=>sessionStorage.removeItem('fixture-evidence-mode'));
   await live.evaluate(()=>sessionStorage.setItem('fixture-uncertain','yes'));await live.getByRole('button',{name:'Refresh counter balance'}).click();await live.getByText(/Review needed.*other cash movement/).waitFor();assert.ok(await live.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
   await live.evaluate(()=>sessionStorage.setItem('fixture-summary-error','yes'));await live.getByRole('button',{name:'Refresh counter balance'}).click();await live.getByText(/Cash estimate unavailable/).waitFor();assert.equal(await live.locator('.balance-hero strong').innerText(),'—');
   await live.evaluate(()=>{sessionStorage.removeItem('fixture-summary-error');sessionStorage.setItem('fixture-delay-next','yes')});await live.getByRole('button',{name:'Refresh counter balance'}).click();await live.evaluate(()=>{sessionStorage.setItem('fixture-uid','other-fixture');window.dispatchEvent(new Event('fixture-account-switch'))});await live.getByRole('button',{name:/Store cash counter.*Occupied/}).waitFor();await live.waitForTimeout(2600);assert.equal(await live.locator('.balance-hero strong').count(),0);await live.close();
@@ -155,6 +181,18 @@ try{
   assert.equal(await e.getByRole('button',{name:'Edit expense',exact:true}).count(),0);
   assert.equal(await e.getByRole('button',{name:/Delete legacy expense/}).count(),0);
   await e.close();
+  const v=await open(width,'void-expenses');await v.getByRole('button',{name:'Counter cash',exact:true}).click();
+  assert.match(await v.locator('.register-bottom').innerText(),/3 displayed.*₹100[.]00 effective total/);
+  assert.match(await v.locator('.stats').innerText(),/Today · recorded.*₹100[.]00/s);
+  if(width<=650){await v.locator('.expense-mobile-list .expense-card-main').filter({hasText:'PC-20261228-AAAAAA'}).click();}
+  else{await v.locator('tbody tr').filter({hasText:'PC-20261228-AAAAAA'}).getByRole('button',{name:'View',exact:true}).click();}
+  await v.getByText('Voided duplicate · effective ₹0').waitFor();await v.getByText(/Retained receipt PC-20261228-BBBBBBCCCC/).waitFor();
+  assert.equal(await v.getByRole('button',{name:'Approve expense'}).count(),0);assert.equal(await v.getByRole('button',{name:'Edit expense'}).count(),0);assert.equal(await v.getByRole('button',{name:'Delete legacy expense'}).count(),0);
+  assert.ok(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'void receipt overflow '+width);
+  await v.getByRole('button',{name:'Close expense details'}).click();
+  if(width<=650)assert.equal(await v.locator('.expense-mobile-list').getByText('Voided duplicate',{exact:true}).count(),2);
+  else assert.equal(await v.locator('tbody').getByText('Voided duplicate',{exact:true}).count(),2);
+  await v.close();
   const f=await open(width,'staff');
   await f.getByRole('button',{name:/Small expenses \/ counter cash/}).click();
   await f.getByRole('button',{name:/Request cash expense/}).click();

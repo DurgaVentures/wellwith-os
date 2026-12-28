@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {counterExpenseDuplicateVoid} from '../../../functions/src/expenses/counterExpenseDuplicateVoid';
   import RecordPager from '../shared/RecordPager.svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
@@ -414,7 +415,7 @@
       products = rows(2).map(({ id, data }) => ({ id, sku: s(data.sku), name: s(data.name), category: s(data.category || 'Uncategorised'), reorderLevel: n(data.reorderLevel), status: s(data.status || 'active') }));
       batches = rows(3).map(({ id, data }) => ({ id, productId: s(data.productId), productName: s(data.productName), sku: s(data.sku), batchNo: s(data.batchNo), expiryDate: s(data.expiryDate), remainingQty: n(data.remainingQty), unitCost: n(data.unitCost), status: s(data.status || 'active') }));
       movements = rows(4);
-      expenses = rows(5).map(({ id, data }) => ({ id, date: s(data.expenseDate) || dateFromUnknown(data.createdAt), expenseNo: s(data.expenseNo || id), category: s(data.category || 'Other'), description: s(data.description), taxableAmount: n(data.taxableAmount), gstAmount: n(data.gstAmount), totalAmount: n(data.totalAmount), itcEligible: Boolean(data.itcEligible), paymentMode: s(data.paymentMode) }));
+      expenses = rows(5).filter(r=>!counterExpenseDuplicateVoid(r.data)).map(({ id, data }) => ({ id, date: s(data.expenseDate) || dateFromUnknown(data.createdAt), expenseNo: s(data.expenseNo || id), category: s(data.category || 'Other'), description: s(data.description), taxableAmount: n(data.taxableAmount), gstAmount: n(data.gstAmount), totalAmount: n(data.totalAmount), itcEligible: Boolean(data.itcEligible), paymentMode: s(data.paymentMode) }));
       purchases = rows(6).map(({ id, data }) => {
         const balance = n(data.balanceDue);
         const ret = n(data.purchaseReturnAmount);

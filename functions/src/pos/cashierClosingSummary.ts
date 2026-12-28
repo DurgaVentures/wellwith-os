@@ -3,6 +3,7 @@ import {getFirestore,Timestamp,type Firestore,type Transaction,type QueryDocumen
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 import {canonicalTender,directPaidParts,moneyPaise,type PaidPart,type TenderMethod,type CounterClosingSummary,type CounterTenderTotals,type CounterExpenseEvidence,type CounterExpenseRow,type CounterExpenseSource} from './closingPayments.js';
+import {counterExpenseDuplicateVoid} from '../expenses/counterExpenseDuplicateVoid.js';
 import {counterExpenseCategories} from '../expenses/counterExpenseCategories.js';
 const config={cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'} as const;
 const roles=new Set(['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller']);
@@ -62,7 +63,7 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  };
  for(const doc of datedSales.docs)if(storeSale(doc.data())&&String(doc.data().status??'completed')==='completed')flagMissing(doc);
  for(const doc of datedReceipts.docs)flagMissing(doc);
- for(const doc of datedExpenses.docs)if(canonicalTender(doc.data().paymentMode)==='Cash')flagMissing(doc);
+ for(const doc of datedExpenses.docs)if(!counterExpenseDuplicateVoid(doc.data())&&canonicalTender(doc.data().paymentMode)==='Cash')flagMissing(doc);
  for(const doc of datedSuppliers.docs)if(canonicalTender(doc.data().paymentMode)==='Cash')flagMissing(doc);
  for(const doc of datedJournals.docs)if(onlyCashJournal(doc.data()))flagMissing(doc);
  const countParts=(d:QueryDocumentSnapshot,parts:PaidPart[],store:boolean)=>{
@@ -88,6 +89,7 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  for(const doc of linkedPetty.docs){
   const d=doc.data(),amt=cashPaid(d),at=millis(d.createdAt);
   revisions.push(relevant(doc));
+  if(counterExpenseDuplicateVoid(d))continue;
   if(canonicalTender(d.paymentMode)!=='Cash'||amt===null||typeof d.createdAt?.toMillis!=='function'||!Number.isFinite(at)||at<started||at>now){if(!missing.has(doc.ref.path))unresolved++;continue;}
   pettyCash+=amt;pettyCount++;
   if(includeExpenseEvidence){
@@ -106,6 +108,7 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  const linkedIds=new Set(linkedPetty.docs.map(d=>d.id));
  for(const doc of expenses.docs){
   const d=doc.data();
+  if(counterExpenseDuplicateVoid(d))continue;
   if(d.cashierShiftId&&millis(d.createdAt)>=day&&canonicalTender(d.paymentMode)==='Cash'){const paid=cashPaid(d);if(paid!==null){todayPettyCash+=paid;revisions.push(relevant(doc));}}
   if(!linkedIds.has(doc.id)&&millis(d.createdAt)>=started&&canonicalTender(d.paymentMode)==='Cash'){
    // Never subtract an expense twice or assume a general cash expense came from this drawer.

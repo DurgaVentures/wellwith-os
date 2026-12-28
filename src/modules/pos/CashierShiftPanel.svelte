@@ -6,7 +6,8 @@
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import StaffCounterExpenses from '../expenses/StaffCounterExpenses.svelte';
-  import type { CounterClosingSummary } from '../../../functions/src/pos/closingPayments';
+  import type { CounterClosingSummary,CounterExpenseEvidence,CounterExpenseSource } from '../../../functions/src/pos/closingPayments';
+  import {counterExpenseCategories} from '../../../functions/src/expenses/counterExpenseCategories';
   import { canAccessModule } from '../../permissions/rbac';
 
   let { onShiftAccessChange = () => {} }: { onShiftAccessChange?: (ready: boolean, shiftId?: string) => void } = $props();
@@ -43,7 +44,22 @@
   let closingNote = $state('');
   let observedUpi=$state<number|undefined>(),observedCard=$state<number|undefined>();
   let closeSummary=$state<CounterClosingSummary|null>(null),summaryLoading=$state(false),summaryError=$state('');
-  let summaryGeneration=0,refreshGeneration=0;
+  let summaryGeneration=0,refreshGeneration=0,showAllExpenses=$state(false);
+  const sourceLabels:Record<CounterExpenseSource,string>={direct:'Direct expense',staff_request:'Staff payout',legacy_unknown:'Legacy source unknown'};
+  const sources:CounterExpenseSource[]=['direct','staff_request','legacy_unknown'];
+  const countOrPaise=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
+  function verifiedExpenseEvidence(summary:CounterClosingSummary|null):CounterExpenseEvidence|null{
+    const e=summary?.expenseEvidence;
+    if(!summary||!e||!Array.isArray(e.rows)||e.rows.length>30||![e.totalCount,e.totalPaidPaise,e.omittedCount,e.omittedPaidPaise,e.uncertainCount,e.uncertainPaidPaise].every(countOrPaise)||e.totalCount!==summary.pettyCount||e.totalPaidPaise!==summary.pettyCashPaise||e.omittedCount!==e.totalCount-e.rows.length||e.uncertainCount>e.totalCount||e.uncertainPaidPaise>e.totalPaidPaise||e.omittedCount>0&&e.rows.length!==30)return null;
+    if(!e.rows.every(r=>r&&sources.includes(r.source)&&['recorded_paid','status_unclear'].includes(r.paymentEvidence)&&countOrPaise(r.paidPaise)&&countOrPaise(r.paidAt)&&r.paidAt>=summary.shiftStartedAt&&r.paidAt<=summary.asOf&&(r.receiptNo===null||typeof r.receiptNo==='string'&&/^PC-\d{8}-[A-F0-9]{6,10}$/.test(r.receiptNo))&&(r.category==='Unclassified'||counterExpenseCategories.some(c=>c===r.category))))return null;
+    if(e.rows.reduce((sum,r)=>sum+r.paidPaise,0)+e.omittedPaidPaise!==e.totalPaidPaise||!e.bySource||!sources.every(v=>countOrPaise(e.bySource[v]?.count)&&countOrPaise(e.bySource[v]?.paidPaise)&&e.rows.filter(r=>r.source===v).length<=e.bySource[v].count&&e.rows.filter(r=>r.source===v).reduce((sum,r)=>sum+r.paidPaise,0)<=e.bySource[v].paidPaise))return null;
+    const uncertainVisible=e.rows.filter(row=>row.paymentEvidence==='status_unclear');
+    if(uncertainVisible.length>e.uncertainCount||e.uncertainCount-uncertainVisible.length>e.omittedCount||uncertainVisible.reduce((sum,row)=>sum+row.paidPaise,0)>e.uncertainPaidPaise||e.uncertainPaidPaise-uncertainVisible.reduce((sum,row)=>sum+row.paidPaise,0)>e.omittedPaidPaise)return null;
+    if(sources.reduce((sum,v)=>sum+e.bySource[v].count,0)!==e.totalCount||sources.reduce((sum,v)=>sum+e.bySource[v].paidPaise,0)!==e.totalPaidPaise)return null;
+    return e;
+  }
+  const expenseEvidence=$derived(verifiedExpenseEvidence(closeSummary));
+  const expenseTime=(ms:number)=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(ms);
   let action=$state<'overview'|'petty'|'close'>('overview');
   const toPaise=(value:unknown)=>String(value??'').trim()!==''&&Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=10000000&&Math.abs(Number(value)*100-Math.round(Number(value)*100))<0.00001?Math.round(Number(value)*100):null;
   const previousReady=$derived(!previousShift||previousShift.status==='reviewed'||(previousShift.status==='pending_review'&&!previousShift.lastManagerEventId&&previousShift.closedBy===previousShift.cashierUid&&!!previousShift.closedAt&&previousShift.closingReconciliation?.shiftId===previousShift.id&&previousShift.closingReconciliation.observedCashPaise===toPaise(previousShift.closingCash)&&Number.isSafeInteger(previousShift.closingReconciliation.observedUpiPaise)&&Number.isSafeInteger(previousShift.closingReconciliation.observedCardPaise)));
@@ -52,7 +68,7 @@
   const upiVariance=$derived(closeSummary&&toPaise(observedUpi)!==null?toPaise(observedUpi)!-closeSummary.shift.upi:null);
   const cardVariance=$derived(closeSummary&&toPaise(observedCard)!==null?toPaise(observedCard)!-closeSummary.shift.card:null);
   const needsNote=$derived(!!closeSummary&&([countVariance,upiVariance,cardVariance].some(value=>value!==null&&value!==0)||closeSummary.otherCashMovements>0||closeSummary.unresolvedPayments>0||closeSummary.businessDayChanged));
-  function invalidateSummary(){summaryGeneration++;closeSummary=null;summaryLoading=false;summaryError='';}
+  function invalidateSummary(){summaryGeneration++;closeSummary=null;summaryLoading=false;summaryError='';showAllExpenses=false;}
   async function refreshClosingSummary(){
     if(!active||!functions||active.cashierUid!==currentUid||active.status!=='open'||auth?.currentUser?.uid!==currentUid)return;
     const shiftId=active.id,uid=currentUid,opening=toPaise(active.openingCash),generation=++summaryGeneration;
@@ -94,6 +110,7 @@
       maximumFractionDigits: 2
     }).format(Number.isFinite(n) ? n : 0);
 
+  const compactMoney=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:Number.isInteger(n)?0:2,maximumFractionDigits:2}).format(n);
   // Safely normalize values received from HTML number inputs.
   const inputText = (value: unknown) => String(value ?? '').trim();
 
@@ -356,18 +373,37 @@
             </div>
             {#if closeSummary}
               <div class="balance-metrics">
-                <div><small>Opening float</small><b>{money(active.openingCash)}</b></div>
-                <div><small>Cash received</small><b>+ {money(closeSummary.shift.cash/100)}</b></div>
-                <div><small>Petty paid</small><b>− {money(closeSummary.pettyCashPaise/100)}</b></div>
-                <div><small>UPI</small><b>{money(closeSummary.shift.upi/100)}</b></div>
-                <div><small>Card</small><b>{money(closeSummary.shift.card/100)}</b></div>
+                <div><small>Opening float</small><b>{compactMoney(active.openingCash)}</b></div>
+                <div><small>Cash received</small><b>+ {compactMoney(closeSummary.shift.cash/100)}</b></div>
+                <div><small>Recorded petty</small><b>− {compactMoney(closeSummary.pettyCashPaise/100)}</b></div>
+                <div><small>UPI</small><b>{compactMoney(closeSummary.shift.upi/100)}</b></div>
+                <div><small>Card</small><b>{compactMoney(closeSummary.shift.card/100)}</b></div>
               </div>
               {#if closeSummary.otherCashMovements||closeSummary.unresolvedPayments||closeSummary.businessDayChanged}<p class="closing-warn">Review needed · {closeSummary.otherCashMovements} other cash movement(s) · {closeSummary.unresolvedPayments} unclear payment record(s){closeSummary.businessDayChanged?' · Cross-day shift':''}. Not a verified physical count.</p>{/if}
             {:else}
-              <div class="balance-metrics"><div><small>Opening float</small><b>{money(active.openingCash)}</b></div><div><small>Cash received</small><b>—</b></div><div><small>Petty paid</small><b>—</b></div></div>
+              <div class="balance-metrics"><div><small>Opening float</small><b>{compactMoney(active.openingCash)}</b></div><div><small>Cash received</small><b>—</b></div><div><small>Recorded petty</small><b>—</b></div></div>
               {#if summaryError}<p class="closing-warn" role="alert">{summaryError}</p>{/if}
             {/if}
-          {:else}<div class="balance-metrics"><div><small>Opening float</small><b>{money(active.openingCash)}</b></div></div>{/if}
+          {:else}<div class="balance-metrics"><div><small>Opening float</small><b>{compactMoney(active.openingCash)}</b></div></div>{/if}
+          {#if closeSummary&&active.cashierUid===currentUid&&action==='overview'}
+            <section class="paid-breakdown" aria-label="Recorded counter expenses">
+              <header><div><b>Recorded expenses</b><small>{expenseEvidence?expenseEvidence.totalCount+' recorded in this counter':closeSummary.pettyCount+' counted · itemized detail unavailable'}</small></div><strong>{compactMoney(closeSummary.pettyCashPaise/100)}</strong></header>
+              {#if expenseEvidence}
+                {#if expenseEvidence.totalCount===0}<p class="expense-empty">No recorded counter expenses.</p>
+                {:else}
+                  {#if expenseEvidence.uncertainCount}<p class="closing-warn">{expenseEvidence.uncertainCount} expense record(s) · {compactMoney(expenseEvidence.uncertainPaidPaise/100)} have unclear payment status. Included in the recorded total; verify actual cash before any correction.</p>{/if}
+                  <div class="expense-source-totals">{#each sources as source}{#if expenseEvidence.bySource[source].count}<span>{sourceLabels[source]} <b>{compactMoney(expenseEvidence.bySource[source].paidPaise/100)}</b></span>{/if}{/each}</div>
+                  <div class="paid-rows">
+                  {#each (showAllExpenses?expenseEvidence.rows:expenseEvidence.rows.slice(0,3)) as row}
+                    <article><div><b>{row.category}</b><small>{sourceLabels[row.source]} · {expenseTime(row.paidAt)}</small><small>{row.receiptNo??'Receipt reference unavailable'}</small>{#if row.paymentEvidence==='status_unclear'}<small class="expense-uncertain">Payment status unclear</small>{/if}</div><strong>{compactMoney(row.paidPaise/100)}</strong></article>
+                  {/each}
+                  </div>
+                  {#if expenseEvidence.rows.length>3}<button class="expense-more" type="button" onclick={()=>showAllExpenses=!showAllExpenses}>{showAllExpenses?'Show fewer':'Show '+(expenseEvidence.rows.length-3)+' more'}</button>{/if}
+                  {#if expenseEvidence.omittedCount}<small class="expense-empty">{expenseEvidence.omittedCount} older entries · {compactMoney(expenseEvidence.omittedPaidPaise/100)} included in total but not displayed.</small>{/if}
+                {/if}
+              {:else}<p class="expense-empty">Refresh to check available details. The recorded total above is unchanged.</p>{/if}
+            </section>
+          {/if}
           <div class="balance-meta"><span>{active.cashierName} · {active.openedAt?.toDate?active.openedAt.toDate().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):active.openedAtClient||'—'}</span>{#if active.handoverFromShiftId}<span>{active.handoverPriorStatus==='pending_review'?'Previous count accepted · Finance review pending':'Previous count accepted'}</span>{/if}</div>
         </div>
 
@@ -701,9 +737,19 @@
   .balance-hero small,.balance-hero strong{display:block;overflow-wrap:anywhere}
   .balance-hero small{font-size:11px;font-weight:650}.balance-hero strong{font-size:29px;line-height:1.22;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
   .balance-refresh{border:1px solid #b3d4be;background:#fff;color:#315d45;font-size:22px;border-radius:10px;min-width:44px;height:44px;cursor:pointer;flex:none}.balance-refresh:disabled{opacity:.5}
-  .balance-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(76px,1fr));gap:5px;margin-top:6px}
+  .balance-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr));gap:5px;margin-top:6px}
   .balance-metrics>div{border:1px solid #dfe9e0;border-radius:8px;padding:7px;min-width:0;background:#f8faf8}
-  .balance-metrics small,.balance-metrics b{display:block;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.balance-metrics small{font-size:10px;color:#617767}.balance-metrics b{font-size:12px;margin-top:3px;color:#244b33}
+  .balance-metrics small,.balance-metrics b{display:block;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.balance-metrics small{font-size:10px;color:#617767}.balance-metrics b{font-size:12px;margin-top:3px;color:#244b33;white-space:nowrap;overflow-wrap:normal}
+  .paid-breakdown{border:1px solid #dce8df;border-radius:11px;padding:9px;margin-top:7px;background:#fff;min-width:0}
+  .paid-breakdown header,.paid-rows article{display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0}
+  .paid-breakdown header>div,.paid-rows article>div{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+  .paid-breakdown header b,.paid-rows article b{font-size:12px;color:#244b33}.paid-breakdown small{font-size:10px;color:#617767}.paid-breakdown .expense-uncertain{color:#80501f;font-weight:750}
+  .paid-breakdown header strong,.paid-rows article strong{font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap;color:#244b33;flex:none}
+  .expense-source-totals{display:flex;flex-wrap:wrap;gap:4px;margin:7px 0}.expense-source-totals span{background:#f0f6f1;border-radius:7px;padding:5px 7px;font-size:10px;color:#617767}.expense-source-totals b{color:#244b33;white-space:nowrap}
+  .paid-rows article{border-top:1px solid #edf1ed;padding:7px 0}.expense-empty{display:block;color:#617767;font-size:11px;line-height:1.4;margin:6px 0 0}
+  .expense-more{border:0;background:#e8f2e9;color:#315d45;font-weight:750;font-size:11px;min-height:38px;width:100%;border-radius:7px;cursor:pointer;margin-top:4px}
+  @media(max-width:900px){.balance-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  @media(max-width:440px){.balance-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
   .balance-meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;color:#718076;font-size:10px;padding:7px 1px}
   .counter-balance .closing-warn{margin:5px 0}
   .shift-heading{min-height:58px;padding:12px 14px}

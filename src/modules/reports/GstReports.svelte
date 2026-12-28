@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {counterExpenseDuplicateVoid} from '../../../functions/src/expenses/counterExpenseDuplicateVoid';
   import RecordPager from '../shared/RecordPager.svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
@@ -239,7 +240,7 @@
 
     // OPERATING EXPENSES. ITC eligibility is only the flag entered in the expense register.
     for (const docRow of input.expenses) {
-      const exp = docRow.data;
+      const exp = docRow.data;if(counterExpenseDuplicateVoid(exp))continue;
       const taxable = num(exp.taxableAmount);
       const tax = num(exp.gstAmount);
       if (taxable <= 0 && tax <= 0) continue;
