@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import {after,before,describe,it} from 'node:test';
 import fs from 'node:fs';
 import {initializeTestEnvironment,assertFails,assertSucceeds} from '@firebase/rules-unit-testing';
@@ -55,4 +56,21 @@ describe('New cashier drawer opening callable-only, legacy closure and review pr
   await assertSucceeds(review.commit());
   await assertFails(updateDoc(control,{lastClosedShiftId:'reviewed',updatedAt:serverTimestamp(),updatedBy:'accounts'}));
  });
+ it('denies stale review rewinding the latest closed pointer but permits older shift review without pointer mutation',async()=>{
+  await env.withSecurityRulesDisabled(async ctx=>{
+   const db=ctx.firestore();
+   await setDoc(doc(db,'cashierShifts','older'),{status:'pending_review',cashierUid:'cashier',closingCash:80});
+   await setDoc(doc(db,'cashierShifts','latest'),{status:'pending_review',cashierUid:'telecaller',closingCash:120});
+   await setDoc(doc(db,'cashierShifts','active-control'),{status:'closed',activeShiftId:null,lastClosedShiftId:'latest'});
+  });
+  const db=env.authenticatedContext('accounts').firestore(),control=doc(db,'cashierShifts','active-control');
+  const reviewData={status:'reviewed',expectedCash:80,cashIn:0,cashOut:0,variance:0,reviewedBy:'accounts'};
+  const stale=writeBatch(db);
+  stale.update(doc(db,'cashierShifts','older'),reviewData);
+  stale.update(control,{lastClosedShiftId:'older',updatedAt:serverTimestamp(),updatedBy:'accounts'});
+  await assertFails(stale.commit());
+  await assertSucceeds(updateDoc(doc(db,'cashierShifts','older'),reviewData));
+  assert.equal((await getDoc(control)).data().lastClosedShiftId,'latest');
+ });
+
 });

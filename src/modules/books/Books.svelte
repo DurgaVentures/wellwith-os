@@ -604,7 +604,7 @@
         const current=shiftSnap.data();
         if(current.closingCash!==shift.closingCash||(current.lastManagerEventId??null)!==(shift.lastManagerEventId??null))throw new Error('Physical closing count or manager event changed since your review. Refresh and verify the latest count and payment evidence before saving.');
         tx.update(shiftRef,{status:'reviewed',expectedCash:calc.expectedCash,cashIn:calc.cashIn,cashOut:calc.cashOut,variance:calc.variance,unmatchedCashEntries:calc.unmatched,matchedCashEntries:calc.matched,reviewedAt:serverTimestamp(),reviewedBy:reviewerUid});
-        if(latestClosed?.id===shift.id&&controlSnap.exists()&&controlSnap.data().status==='closed'&&!controlSnap.data().activeShiftId){
+        if(latestClosed?.id===shift.id&&controlSnap.exists()&&controlSnap.data().status==='closed'&&!controlSnap.data().activeShiftId&&(controlSnap.data().lastClosedShiftId===null||controlSnap.data().lastClosedShiftId===shift.id)){
           tx.update(controlRef,{lastClosedShiftId:shift.id,updatedAt:serverTimestamp(),updatedBy:reviewerUid});
         }
       });
