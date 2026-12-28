@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'src/modules/products/ProductMaster.svelte'
+      - 'src/modules/products/ProductWorkspace.svelte'
+      - 'src/modules/products/ProductCategoryMaster.svelte'
+      - 'src/app/AppShell.svelte'
+      - 'tests/product-workspace.browser.mjs'
       - 'tests/product-master.browser.mjs'
       - '.github/workflows/product-master-ui-validation.yml'
 permissions:
@@ -27,3 +31,5 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node tests/product-master.browser.mjs
+          node tests/product-workspace.browser.mjs
+

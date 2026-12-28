@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import StaffPortalNav from '../modules/hr/StaffPortalNav.svelte';
+  import {isStaffPortalModule,staffPortalSidebarVisible,staffPortalActive,staffPortalSearchAliases} from '../modules/hr/staffPortalNavigation';
   import StaffPunchReminder from '../modules/hr/StaffPunchReminder.svelte';
   import {clearStaffOrderPushBinding,disableStaffOrderPush,reconcileStaffOrderPush,staffOrderPushMatches} from '../modules/customerStore/staffOrderPush';
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
@@ -10,8 +12,8 @@
   const moduleLoaders: Partial<Record<ModuleKey, () => Promise<any>>> = {
     dashboard: () => import('../modules/dashboard/Dashboard.svelte'),
     pos: () => import('../modules/pos/PosHome.svelte'),
-    products: () => import('../modules/products/ProductMaster.svelte'),
-    productCategories: () => import('../modules/products/ProductCategoryMaster.svelte'),
+    products: () => import('../modules/products/ProductWorkspace.svelte'),
+    productCategories: () => import('../modules/products/ProductWorkspace.svelte'),
     inventory: () => import('../modules/inventory/Inventory.svelte'),
     sales: () => import('../modules/sales/SalesRegister.svelte'),
     posAnalytics: () => import('../modules/sales/SalesAnalytics.svelte'),
@@ -142,7 +144,7 @@
     { key: 'books', label: 'Books & Accounts', group: 'Finance & People' },
     { key: 'gstReports', label: 'GST Reports', group: 'Finance & People' },
     { key: 'expenses', label: 'Expenses', group: 'Finance & People' },
-    { key: 'expensesMaster', label: 'Expense Master', group: 'Finance & People' },
+    { key: 'expensesMaster', label: 'Expenses', group: 'Finance & People' },
     { key: 'hr', label: 'HR & Payroll', group: 'Finance & People' },
     { key: 'wallet', label: 'My Staff Wallet', group: 'Finance & People' },
     { key: 'payslips', label: 'My Payslips', group: 'Finance & People' },
@@ -160,11 +162,13 @@
     { key: 'admin', label: 'Super Admin', group: 'Administration' }
   ];
   const groups = ['Workspace', 'Communication', 'Sales & Customers', 'Online Store', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
-  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.map(item => currentRole==='cashier'&&item.key==='whatsapp'?{...item,key:'whatsappInbox' as ModuleKey}:item).filter(item => canAccessModule(currentRole, item.key)&&(!isExhibitionModule(item.key)||item.key===preferredExhibitionModule(currentRole))&&(item.key!=='fulfilment'||!canAccessModule(currentRole,'appOrders'))).map(item=>isExhibitionModule(item.key)?{...item,label:'Exhibition'}:item) : []);
+  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.map(item => currentRole==='cashier'&&item.key==='whatsapp'?{...item,key:'whatsappInbox' as ModuleKey}:item).filter(item => canAccessModule(currentRole, item.key)&&currentRole!==null&&staffPortalSidebarVisible(currentRole,item.key)&&!(item.key==='expensesMaster'&&canAccessModule(currentRole,'expenses'))&&!(item.key==='productCategories'&&canAccessModule(currentRole,'products'))&&(!isExhibitionModule(item.key)||item.key===preferredExhibitionModule(currentRole))&&(item.key!=='fulfilment'||!canAccessModule(currentRole,'appOrders'))).map(item=>isExhibitionModule(item.key)?{...item,label:'Exhibition'}:item) : []);
 
+  const isExpensesModule=(key:ModuleKey)=>key==='expenses'||key==='expensesMaster';
+  const isProductModule=(key:ModuleKey)=>key==='products'||key==='productCategories';
   const isOrdersModule=(key:ModuleKey)=>key==='appOrders'||key==='fulfilment';
-  const navMatches=(item:{key:ModuleKey;label:string;group:string})=>`${item.label} ${item.group}${isOrdersModule(item.key)?' dispatch fulfilment shipment labels':''}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase());
-  const isSelectedModule=(key:ModuleKey)=>active===key||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key));
+  const navMatches=(item:{key:ModuleKey;label:string;group:string})=>`${item.label} ${item.group}${isOrdersModule(item.key)?' dispatch fulfilment shipment labels':''}${isProductModule(item.key)?' product categories category master':''}${isExpensesModule(item.key)?' expense master categories settings':''} ${staffPortalSearchAliases(currentRole,item.key)}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase());
+  const isSelectedModule=(key:ModuleKey)=>staffPortalActive(currentRole,active,key)||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key))||(isProductModule(active)&&isProductModule(key))||(isExpensesModule(active)&&isExpensesModule(key));
   function selectModule(key: ModuleKey) {
     if (currentRole && canAccessModule(currentRole, key)) {
       active = key;
@@ -207,7 +211,7 @@
   }
 
   function openMobileNav() {
-    const activeItem = nav.find(item => item.key === active);
+    const activeItem = nav.find(item => item.key === (currentRole&&canAccessModule(currentRole,'staffAttendance')&&isStaffPortalModule(active)?'staffAttendance':active));
     expandedMobileGroup = activeItem && activeItem.group !== 'Workspace' && activeItem.group !== 'Sales & Customers' ? activeItem.group : (activeItem?.group === 'Sales & Customers' && active !== 'pos' ? 'Sales & Customers' : '');
     mobileNavOpen = true;
   }
@@ -470,7 +474,7 @@
         <button class="mobile-menu-button shell-nav-toggle" aria-label="Toggle navigation" aria-expanded={mobileNavOpen} onclick={toggleNavigation}><span></span><span></span><span></span></button>
       {/if}
       <div class="mobile-brand">WELLWITH OS</div>
-      <div class="breadcrumb">Workspace <span>/</span> {isExhibitionModule(active)?'Exhibition':isOrdersModule(active)?'App Orders':nav.find((item) => item.key === active)?.label}</div>
+      <div class="breadcrumb">Workspace <span>/</span> {isExhibitionModule(active)?'Exhibition':isOrdersModule(active)?'App Orders':isProductModule(active)?'Product Master':isExpensesModule(active)?'Expenses':nav.find((item) => item.key === active)?.label}</div>
       <div class="topbar-right">
         <span class="environment">DEVELOPMENT</span>
         {#if currentRole}<span class="environment">{String(getRoleLabel(currentRole) ?? 'Unassigned').toUpperCase()}</span>{/if}
@@ -490,6 +494,15 @@
           <button class:chosen={active==='appOrders'} aria-current={active==='appOrders'?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule('appOrders');dashboardReturn=back;}}>Orders</button>
           <button class:chosen={active==='fulfilment'} aria-current={active==='fulfilment'?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule('fulfilment');dashboardReturn=back;}}>Dispatch &amp; labels</button>
         </nav>
+      {/if}
+      {#if sessionState==='ready'&&currentRole&&isExpensesModule(active)&&canAccessModule(currentRole,'expenses')&&canAccessModule(currentRole,'expensesMaster')}
+        <nav class="orders-workspace-tabs" aria-label="Expenses workspace">
+          <button class:chosen={active==='expenses'} aria-current={active==='expenses'?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule('expenses');dashboardReturn=back;}}>Expenses</button>
+          <button class:chosen={active==='expensesMaster'} aria-current={active==='expensesMaster'?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule('expensesMaster');dashboardReturn=back;}}>Categories</button>
+        </nav>
+      {/if}
+      {#if sessionState === 'ready' && currentRole && active !== 'staffAttendance' && isStaffPortalModule(active) && canAccessModule(currentRole,active) && canAccessModule(currentRole,'staffAttendance')}
+        <StaffPortalNav role={currentRole} {active} onNavigate={selectModule}/>
       {/if}
       {#if sessionState === 'loading'}
         <div class="empty-panel"><h2>Verifying your WELLWITH OS access…</h2><p>Your role and account status are checked against Firestore.</p></div>
@@ -572,6 +585,8 @@
       {:else if active === 'sales' && moduleLoaders[active]}
         <ActiveComponent onEditInvoiceInPos={(sale: Record<string, any>) => { posInvoiceEdit = sale; selectModule('pos'); }} />
       {:else if isExhibitionModule(active)&&moduleLoaders[active]}
+        <ActiveComponent role={currentRole} initialModule={active}/>
+      {:else if isProductModule(active)&&moduleLoaders[active]}
         <ActiveComponent role={currentRole} initialModule={active}/>
       {:else if active === 'staffAttendance'}
         <ActiveComponent onNavigate={selectModule} />
