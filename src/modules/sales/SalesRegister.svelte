@@ -5,7 +5,7 @@
   import { indiaSaleWindow, summarizeSales, formatRegisterMoney, type RegisterMetricRow, type RegisterSummary } from './salesRegisterMetrics.mjs';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, getDoc, getDocs, getDocsFromServer, limit, startAfter, orderBy, query, where, doc, runTransaction, serverTimestamp, type QuerySnapshot, type DocumentData } from 'firebase/firestore';
+  import { collection, getDoc, getDocFromServer, getDocs, getDocsFromServer, onSnapshot, limit, startAfter, orderBy, query, where, doc, runTransaction, serverTimestamp, type QuerySnapshot, type DocumentData } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import { normalizeIndianMobile } from '../../services/customerIdentity';
@@ -30,6 +30,15 @@
   let summaryWindow=$state(indiaSaleWindow());
   let summaryByChannel=$state<Record<string,RegisterSummary>|null>(null);
   let summaryLoading=$state(false), summaryError=$state('');
+  let todayByChannel=$state<Record<string,RegisterSummary>|null>(null),todayLoading=$state(false),todayError=$state('');
+  let todayVerifiedAt=$state(''),monthVerifiedAt=$state(''),headVerifiedAt=$state('');
+  let registerFresh=$state(false), olderWanted=$state(false);
+  let verifiedUid='',verifiedRole='',verifiedHead:Sale[]=[];
+  let headSnapshot:QuerySnapshot<DocumentData>|null=null,headRevision=0;
+  let stopHead:(()=>void)|undefined,headTimer:ReturnType<typeof setTimeout>|undefined;
+  let summaryTimer:ReturnType<typeof setTimeout>|undefined,todayTimer:ReturnType<typeof setTimeout>|undefined;
+  let olderVerifiedAt=$state(''),todayRefreshPending=$state(false),monthRefreshPending=$state(false);
+  let todayEpoch=0;
   let loadEpoch=0;
   let summaryEpoch=0;
   let invoiceConfigReady=$state(false);
@@ -41,13 +50,14 @@
     });
   }
   let dateTimer: ReturnType<typeof setInterval>|undefined;
-  onDestroy(()=>{loadEpoch++;summaryEpoch++;transferEpoch++;if(dateTimer)clearInterval(dateTimer);});
+  onDestroy(()=>{loadEpoch++;summaryEpoch++;todayEpoch++;headRevision++;detailEpoch++;transferEpoch++;stopHead?.();if(headTimer)clearTimeout(headTimer);if(summaryTimer)clearTimeout(summaryTimer);if(todayTimer)clearTimeout(todayTimer);if(dateTimer)clearInterval(dateTimer);verifiedHead=[];verifiedUid='';verifiedRole='';});
   let loading = $state(true);
   let authorized = $state(false);
   let error = $state('');
   let searchText = $state('');
   let channelFilter = $state('all');
-  const currentSummary=$derived(summaryByChannel?.[channelFilter]??null);
+  const currentSummary=$derived(todayByChannel?.[channelFilter]??null);
+  const currentMonth=$derived(summaryByChannel?.[channelFilter]??null);
   const channelTabs = [
     { id: 'all', label: 'All Sales', description: 'Every channel' },
     { id: 'store', label: 'Store', description: 'Retail counter' },
@@ -60,6 +70,7 @@
   let fromDate = $state('');
   let toDate = $state('');
   let selectedSale = $state<Sale | null>(null);
+  let detailVerified=$state(false),detailLoading=$state(false),detailError=$state(''),detailEpoch=0;
   let showDetails = $state(false);
   let canManageCustomerProfiles = $state(false);
   let showCustomerProfileEditor = $state(false);
@@ -88,7 +99,7 @@
   let waInvoiceResults = $state<Record<string,{busy:boolean;message:string;state?:string;requestId?:string}>>({});
   const canResend=(state?:string)=>['sent','delivered','read'].includes(state||'');
   function canSendRegisterInvoice(sale:Sale){
-    return authorized&&!loading&&(['owner','super_admin','manager'].includes(invoiceRegisterRole)||
+    return authorized&&registerFresh&&!loading&&(!showDetails||selectedSale?.id!==sale.id||detailVerified)&&(['owner','super_admin','manager'].includes(invoiceRegisterRole)||
       (invoiceRegisterRole==='cashier'&&sale.createdBy===auth?.currentUser?.uid))&&
       sale.status==='completed'&&['store','exhibition'].includes(sale.channel)&&!!sale.customerId&&
       /^[6-9]\d{9}$/.test(normalizeIndianMobile(sale.customerMobile||''));
@@ -176,12 +187,12 @@
   function dismissTransferReview(){if(!transferringInvoices)closeTransferReview();}
   const canReplaceStoreInvoice=$derived(authorized&&invoiceRegisterRole==='super_admin');
   async function startChannelCorrection(sale:Sale){
-    if(!canReplaceStoreInvoice||!registerComplete||sale.status!=='completed'||sale.channel!=='store')return;
+    if(!canReplaceStoreInvoice||!detailVerified||!registerComplete||sale.status!=='completed'||sale.channel!=='store')return;
     selectedTransferIds=[sale.id];closeDetails();await openBulkTransfer();
   }
   async function confirmChannelCorrection(){
     const uid=auth?.currentUser?.uid,r=replacementReview;
-    if(!uid||!functions||!canReplaceStoreInvoice||transferringInvoices||!r||r.invoiceReviews.length!==1||!r.allRecordsReadyForTransfer)return;
+    if(!uid||!functions||!canReplaceStoreInvoice||!registerFresh||!registerComplete||transferringInvoices||!r||r.invoiceReviews.length!==1||!r.allRecordsReadyForTransfer)return;
     if(!pendingTransfer){
       const i=r.invoiceReviews[0];
       pendingTransfer={saleId:i.saleId,invoiceNo:i.invoiceNo,eventId:r.event.id,reviewDigest:r.reviewDigest,transferConfirmed:true};
@@ -272,11 +283,12 @@
   }));
   const visibleSales=$derived(filteredSales.slice(0,renderLimit));
   const loadedRegisterValue=$derived(filteredSales.filter(sale=>sale.status==='completed').reduce((sum,sale)=>sum+Number(sale.total??sale.subtotal??0),0));
-  $effect(()=>{void searchText;void channelFilter;void paymentFilter;void statusFilter;void fromDate;void toDate;renderLimit=pageSize;});
+  $effect(()=>{const filtered=!!(searchText.trim()||channelFilter!=='all'||paymentFilter!=='all'||statusFilter!=='all'||fromDate||toDate);renderLimit=pageSize;if(filtered)olderWanted=true;});
+  $effect(()=>{if(olderWanted&&authorized&&registerFresh&&headSnapshot&&!registerComplete&&!registerMoreLoading&&!registerPartialError){void loadRemainingSales(headSnapshot,loadEpoch,auth?.currentUser?.uid??'',headRevision);}});
   const eligibleStoreSales = $derived(filteredSales.filter(sale => sale.channel === 'store' && sale.status === 'completed'));
 
-  function decodeRegister(snapshot: QuerySnapshot<DocumentData>): Sale[]{
-    return snapshot.docs.map(d => {
+  function decodeRegister(snapshot: QuerySnapshot<DocumentData>): Sale[]{return snapshot.docs.map(decodeSale);}
+  function decodeSale(d:{id:string;data:()=>DocumentData}):Sale{
         const v = d.data();
         const items = Array.isArray(v.items) ? v.items.map((item: Record<string, unknown>) => ({
           productId: String(item.productId ?? ''), sku: String(item.sku ?? ''),
@@ -303,85 +315,128 @@
             recordedAt: v.paymentTerminal.recordedAt, recordedBy: String(v.paymentTerminal.recordedBy ?? '')
           } : undefined
         };
-      });
   }
-  async function loadRegisterSummary(epoch:number,uid:string){
-    if(!db||!authorized||!isCurrent(epoch,uid))return;
+  const verifiedTime=()=>new Date().toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  function updateSummaryWindow(){
     const window=indiaSaleWindow();
-    const attempt=++summaryEpoch;
-    const stillCurrent=()=>isCurrent(epoch,uid)&&summaryEpoch===attempt;
-    summaryWindow=window;summaryByChannel=null;summaryLoading=true;summaryError='';
-    try{
-      const rows: RegisterMetricRow[]=[];
-      // A separate complete business-date query: independent of the recent 500-invoice list.
-      const monthQuery=query(collection(db,'sales'),where('saleDate','>=',window.monthStart),where('saleDate','<=',window.today),orderBy('saleDate','asc'));
-      let page=await bounded(getDocsFromServer(query(monthQuery,limit(250))),'Monthly summary is taking longer. Refresh to retry.');
-      while(stillCurrent()){
-        for(const row of page.docs){
-          const v=row.data();
-          // Retain only reporting fields; no need to keep full invoice/customer details.
-          rows.push({status:v.status,saleDate:v.saleDate,channel:v.channel,total:v.total,subtotal:v.subtotal,paymentMode:v.paymentMode,paidAmount:v.paidAmount,netBalanceDue:v.netBalanceDue,balanceDue:v.balanceDue,creditNoteAmount:v.creditNoteAmount,paymentBreakdown:v.paymentBreakdown});
-        }
-        if(page.size<250)break;
-        page=await bounded(getDocsFromServer(query(monthQuery,startAfter(page.docs[page.docs.length-1]),limit(250))),'Monthly summary is taking longer. Refresh to retry.');
-      }
-      if(stillCurrent())summaryByChannel=summarizeSales(rows,window);
-    }catch(e){if(stillCurrent())summaryError=e instanceof Error?e.message:'Sales summary unavailable.';}
-    finally{if(stillCurrent())summaryLoading=false;}
+    if(summaryWindow.today!==window.today){todayByChannel=null;todayVerifiedAt='';}
+    if(summaryWindow.monthStart!==window.monthStart){summaryByChannel=null;monthVerifiedAt='';}
+    summaryWindow=window;
+    return window;
   }
-  async function loadRemainingSales(first: QuerySnapshot<DocumentData>,epoch:number,uid:string){
-    if(!db||!isCurrent(epoch,uid))return;
-    if(first.size<pageSize){registerComplete=!first.metadata.fromCache;registerPartialError=first.metadata.fromCache?'Cached invoices only. Reconnect and refresh for the complete register.':'';return;}
-    registerMoreLoading=true;
-    try{
-      const more=await bounded(getDocsFromServer(query(collection(db,'sales'),orderBy('createdAt','desc'),startAfter(first.docs[first.docs.length-1]),limit(registerLimit-pageSize))),'Remaining invoices are taking longer. Refresh to retry.');
-      if(!isCurrent(epoch,uid))return;
-      const merged=new Map(sales.map(s=>[s.id,s]));
-      for(const sale of decodeRegister(more))merged.set(sale.id,sale);
-      sales=[...merged.values()];
-      registerComplete=!first.metadata.fromCache;
-      if(!registerComplete)registerPartialError='Initial invoices came from cache. Refresh to verify the complete register.';
-    }catch(e){if(isCurrent(epoch,uid))registerPartialError=e instanceof Error?e.message:'Some invoices could not be loaded.';}
-    finally{if(isCurrent(epoch,uid))registerMoreLoading=false;}
-  }
-
-  async function loadSales() {
-    const epoch=++loadEpoch;
-    const uid=auth?.currentUser?.uid??'';
-    loading=true;error='';authorized=false;
-    canEditInvoices=false;canDeleteInvoices=false;canManageCustomerProfiles=false;invoiceRegisterRole='';
-    sales=[];selectedTransferIds=[];closeTransferReview();selectedSale=null;showDetails=false;showDateCorrection=false;dateReview=null;pendingDateRequest=null;showDuplicateReview=false;duplicateReview=null;duplicateRequest=null;duplicateConfirmed=false;renderLimit=pageSize;
-    registerComplete=false;registerMoreLoading=false;registerPartialError='';
-    summaryEpoch++;summaryLoading=false;summaryError='';summaryByChannel=null;
-    invoiceConfigReady=false;invoiceSettings={...defaultInvoiceSettings};
-    if(!db||!uid){
-      loading=false;error='Sign in with an active WELLWITH OS account assigned to the Sales Register.';return;
+  async function readSummaryRange(window:ReturnType<typeof indiaSaleWindow>,todayOnly:boolean,stillCurrent:()=>boolean){
+    const firestore=db;if(!firestore)return null;
+    const rows:RegisterMetricRow[]=[],seen=new Set<string>();
+    const dateQuery=query(collection(firestore,'sales'),where('saleDate','>=',todayOnly?window.today:window.monthStart),where('saleDate','<=',window.today),orderBy('saleDate','asc'));
+    let page=await bounded(getDocsFromServer(query(dateQuery,limit(250))),todayOnly?'Today’s summary is taking longer. Retry totals.':'Monthly summary is taking longer. Retry totals.');
+    while(stillCurrent()){
+      if(page.metadata.fromCache||page.metadata.hasPendingWrites)throw Error('Only confirmed server totals are shown. Reconnect and retry.');
+      for(const row of page.docs){if(seen.has(row.id))throw Error('Sales changed while reading totals. Retry to verify.');seen.add(row.id);const v=row.data();rows.push({status:v.status,saleDate:v.saleDate,channel:v.channel,total:v.total,subtotal:v.subtotal,paymentMode:v.paymentMode,paidAmount:v.paidAmount,netBalanceDue:v.netBalanceDue,balanceDue:v.balanceDue,creditNoteAmount:v.creditNoteAmount,paymentBreakdown:v.paymentBreakdown});}
+      if(page.size<250)return summarizeSales(rows,window);
+      page=await bounded(getDocsFromServer(query(dateQuery,startAfter(page.docs[page.docs.length-1]),limit(250))),todayOnly?'Today’s summary is taking longer. Retry totals.':'Monthly summary is taking longer. Retry totals.');
     }
+    return null;
+  }
+  async function loadRegisterSummary(epoch:number,uid:string,todayOnly=false){
+    if(!db||!authorized||!isCurrent(epoch,uid))return;
+    const window=updateSummaryWindow(),shared=window.monthStart===window.today;
+    const attempt=todayOnly?++todayEpoch:++summaryEpoch;
+    const stillCurrent=()=>isCurrent(epoch,uid)&&authorized&&(todayOnly?todayEpoch:summaryEpoch)===attempt&&indiaSaleWindow().today===window.today;
+    if(todayOnly||shared){todayLoading=true;todayError='';}if(!todayOnly||shared){summaryLoading=true;summaryError='';}
     try{
-      const profile=await bounded(getDoc(doc(db,'users',uid)),'Unable to load your user permissions. Check your connection and try Refresh again.');
-      if(!isCurrent(epoch,uid))return;
-      if(!profile.exists()||!canAccessModule(profile.data().role,'sales')||profile.data().status!=='active'){
-        throw new Error('Your assigned role does not have access to Sales Register.');
+      const result=await readSummaryRange(window,todayOnly,stillCurrent);
+      if(result&&stillCurrent()){
+        if(todayOnly||shared){todayByChannel=result;todayVerifiedAt=verifiedTime();}
+        if(!todayOnly||shared){summaryByChannel=result;monthVerifiedAt=verifiedTime();}
       }
-      authorized=true;
-      const role=String(profile.data().role??'').trim().toLowerCase();
-      canEditInvoices=['super_admin','owner','manager','cashier'].includes(role);
-      canManageCustomerProfiles=['super_admin','owner','manager'].includes(role);
-      canDeleteInvoices=role==='super_admin';invoiceRegisterRole=role;
-      // Invoice list first. PDF settings and complete month totals never block its display.
-      const first=await bounded(getDocs(query(collection(db,'sales'),orderBy('createdAt','desc'),limit(pageSize))),'Sales Register is taking too long to connect to Firestore. Check your connection and Refresh.');
+    }catch(e){if(stillCurrent()){if(todayOnly||shared)todayError=e instanceof Error?e.message:'Today’s totals unavailable.';if(!todayOnly||shared)summaryError=e instanceof Error?e.message:'Monthly totals unavailable.';}}
+    finally{if(stillCurrent()){if(todayOnly||shared)todayLoading=false;if(!todayOnly||shared)summaryLoading=false;}}
+  }
+  function refreshTotals(epoch:number,uid:string){const w=indiaSaleWindow();void loadRegisterSummary(epoch,uid,true);if(w.today!==w.monthStart)void loadRegisterSummary(epoch,uid);}
+  function scheduleTotals(epoch:number,uid:string){
+    // At most one scheduled full-month refresh per burst of live-head changes.
+    // This is a verified as-of summary, not a live subscription to all sales.
+    todayRefreshPending=true;monthRefreshPending=true;
+    if(!todayTimer)todayTimer=setTimeout(()=>{todayTimer=undefined;todayRefreshPending=false;if(indiaSaleWindow().today===indiaSaleWindow().monthStart)monthRefreshPending=false;if(isCurrent(epoch,uid)&&authorized)void loadRegisterSummary(epoch,uid,true);},500);
+    if(indiaSaleWindow().today!==indiaSaleWindow().monthStart&&!summaryTimer)summaryTimer=setTimeout(()=>{summaryTimer=undefined;monthRefreshPending=false;if(isCurrent(epoch,uid)&&authorized)void loadRegisterSummary(epoch,uid);},30000);
+  }
+  function requestOlder(){olderWanted=true;registerPartialError='';if(headSnapshot&&registerFresh&&!registerComplete&&!registerMoreLoading)void loadRemainingSales(headSnapshot,loadEpoch,auth?.currentUser?.uid??'',headRevision);}
+  async function loadRemainingSales(first:QuerySnapshot<DocumentData>,epoch:number,uid:string,revision:number){
+    if(!db||!isCurrent(epoch,uid)||headRevision!==revision||!registerFresh||registerMoreLoading)return;
+    if(first.size<pageSize){registerComplete=true;return;}
+    registerMoreLoading=true;registerPartialError='';
+    const current=()=>isCurrent(epoch,uid)&&headRevision===revision&&registerFresh;
+    try{
+      const more=await bounded(getDocsFromServer(query(collection(db,'sales'),orderBy('createdAt','desc'),startAfter(first.docs[first.docs.length-1]),limit(registerLimit-pageSize))),'Remaining invoices are taking longer. Retry older invoices.');
+      if(!current())return;
+      if(more.metadata.fromCache||more.metadata.hasPendingWrites)throw Error('Older invoices could not be verified from the server.');
+      const merged=new Map(verifiedHead.map(s=>[s.id,s]));
+      for(const sale of decodeRegister(more)){if(merged.has(sale.id))throw Error('The register changed while loading older invoices. Retry.');merged.set(sale.id,sale);}
+      sales=[...merged.values()];registerComplete=true;olderVerifiedAt=verifiedTime();
+    }catch(e){if(current())registerPartialError=e instanceof Error?e.message:'Some invoices could not be loaded.';}
+    finally{if(current())registerMoreLoading=false;}
+  }
+  function setRegisterFresh(value:boolean){
+    registerFresh=value;
+    canEditInvoices=value&&['super_admin','owner','manager','cashier'].includes(invoiceRegisterRole);
+    canManageCustomerProfiles=value&&['super_admin','owner','manager'].includes(invoiceRegisterRole);
+    canDeleteInvoices=value&&invoiceRegisterRole==='super_admin';
+  }
+  function clearVerifiedRegister(){
+    sales=[];verifiedHead=[];verifiedUid='';verifiedRole='';headVerifiedAt='';olderVerifiedAt='';todayByChannel=null;summaryByChannel=null;todayVerifiedAt='';monthVerifiedAt='';
+  }
+  async function loadSales() {
+    const epoch=++loadEpoch,uid=auth?.currentUser?.uid??'';
+    const retain=uid!==''&&uid===verifiedUid;
+    stopHead?.();stopHead=undefined;if(headTimer)clearTimeout(headTimer);if(summaryTimer)clearTimeout(summaryTimer);if(todayTimer)clearTimeout(todayTimer);summaryTimer=undefined;todayTimer=undefined;todayRefreshPending=false;monthRefreshPending=false;
+    headRevision++;headSnapshot=null;
+    loading=true;error='';authorized=false;setRegisterFresh(false);invoiceRegisterRole='';
+    if(!retain){clearVerifiedRegister();clearFilters();olderWanted=false;deleteNotice='';transferNotice='';dateCorrectionNotice='';customerProfileNotice='';customerProfileError='';}else sales=verifiedHead;
+    selectedTransferIds=[];closeTransferReview();closeDetails();showDateCorrection=false;dateReview=null;pendingDateRequest=null;showDuplicateReview=false;duplicateReview=null;duplicateRequest=null;duplicateConfirmed=false;renderLimit=pageSize;
+    showDeleteConfirm=false;showCustomerProfileEditor=false;
+    registerComplete=false;registerMoreLoading=false;registerPartialError='';olderVerifiedAt='';
+    summaryEpoch++;todayEpoch++;summaryLoading=false;todayLoading=false;summaryError='';todayError='';
+    invoiceConfigReady=false;invoiceSettings={...defaultInvoiceSettings};
+    if(!db||!uid){loading=false;error='Sign in with an active WELLWITH OS account assigned to the Sales Register.';return;}
+    try{
+      const profile=await bounded(getDocFromServer(doc(db,'users',uid)),'Unable to verify your role. Check your connection and try Refresh again.');
       if(!isCurrent(epoch,uid))return;
-      sales=decodeRegister(first);loading=false;
-      if(first.metadata.fromCache)registerPartialError='Cached invoices only. Reconnect and refresh for the complete register.';
-      void bounded(getDoc(doc(db,'businessSettings','invoice')),'Print settings unavailable.')
+      if(profile.metadata.fromCache||profile.metadata.hasPendingWrites||!profile.exists()||!canAccessModule(profile.data().role,'sales')||profile.data().status!=='active')throw Error('Your assigned role does not have verified access to Sales Register.');
+      const role=String(profile.data().role??'').trim().toLowerCase();
+      if(retain&&verifiedRole!==role){clearVerifiedRegister();clearFilters();olderWanted=false;}
+      authorized=true;invoiceRegisterRole=role;updateSummaryWindow();
+      // Show this account's previously verified in-memory head only after reauthorization.
+      registerPartialError=sales.length?'Refreshing from server. Showing the last verified recent invoices.':'Waiting for server-confirmed invoices.';
+      loading=sales.length===0;
+      refreshTotals(epoch,uid);
+      const firestore=db;
+      void bounded(getDoc(doc(firestore,'businessSettings','invoice')),'Print settings unavailable.')
         .then(cfg=>{if(isCurrent(epoch,uid)&&cfg.exists())invoiceSettings={...defaultInvoiceSettings,...cfg.data()} as typeof invoiceSettings;})
-        .catch(()=>{/* Preserve the existing default-print-settings fallback. */})
-        .finally(()=>{if(isCurrent(epoch,uid))invoiceConfigReady=true;});
-      void loadRemainingSales(first,epoch,uid);
-      void loadRegisterSummary(epoch,uid);
+        .catch(()=>{}).finally(()=>{if(isCurrent(epoch,uid))invoiceConfigReady=true;});
+      headTimer=setTimeout(()=>{if(isCurrent(epoch,uid)&&!registerFresh){loading=false;registerPartialError='Server confirmation is taking longer. Reconnect or Refresh.';}},15000);
+      let firstServer=true;
+      stopHead=onSnapshot(query(collection(firestore,'sales'),orderBy('createdAt','desc'),limit(pageSize)),{includeMetadataChanges:true},snapshot=>{
+        if(!isCurrent(epoch,uid))return;
+        if(snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites){
+          headRevision++;headSnapshot=null;setRegisterFresh(false);detailEpoch++;detailVerified=false;detailLoading=false;registerComplete=false;registerMoreLoading=false;olderVerifiedAt='';loading=false;
+          sales=verifiedHead;registerPartialError='Waiting for server confirmation. Only previously verified recent invoices are shown.';return;
+        }
+        if(headTimer)clearTimeout(headTimer);
+        // Rebuild the entire ordered head; removed rows never linger or append out of order.
+        headRevision++;headSnapshot=snapshot;verifiedHead=decodeRegister(snapshot);verifiedUid=uid;verifiedRole=role;headVerifiedAt=verifiedTime();
+        sales=verifiedHead;loading=false;registerMoreLoading=false;olderVerifiedAt='';registerComplete=snapshot.size<pageSize;registerPartialError='';setRegisterFresh(true);
+        if(selectedSale&&!showTransferModal&&!showDateCorrection&&!showDuplicateReview&&!showCustomerProfileEditor&&!showDeleteConfirm){const fresh=verifiedHead.find(s=>s.id===selectedSale?.id);if(fresh){detailEpoch++;selectedSale=fresh;billWhatsappMobile=normalizeIndianMobile(fresh.customerMobile||'');detailVerified=true;detailLoading=false;detailError='';}else void verifySelectedDetail(selectedSale.id);}
+        if(olderWanted&&!registerComplete)void loadRemainingSales(snapshot,epoch,uid,headRevision);
+        if(!firstServer)scheduleTotals(epoch,uid);firstServer=false;
+      },err=>{
+        if(!isCurrent(epoch,uid))return;
+        if(headTimer)clearTimeout(headTimer);headRevision++;headSnapshot=null;loading=false;setRegisterFresh(false);registerComplete=false;registerMoreLoading=false;
+        if(err.code==='permission-denied'||err.code==='unauthenticated'){clearVerifiedRegister();authorized=false;summaryEpoch++;todayEpoch++;if(summaryTimer)clearTimeout(summaryTimer);if(todayTimer)clearTimeout(todayTimer);summaryTimer=undefined;todayTimer=undefined;todayRefreshPending=false;monthRefreshPending=false;closeDetails();showCustomerProfileEditor=false;showDateCorrection=false;showDuplicateReview=false;showDeleteConfirm=false;closeTransferReview();error='Sales Register access is no longer authorized.';}
+        else registerPartialError='Live connection interrupted. Refresh to verify the register.';
+      });
     }catch(e){
-      if(isCurrent(epoch,uid)){error=e instanceof Error?e.message:'Unable to load sales records.';authorized=false;}
-    }finally{if(isCurrent(epoch,uid))loading=false;}
+      if(isCurrent(epoch,uid)){error=e instanceof Error?e.message:'Unable to load sales records.';authorized=false;clearVerifiedRegister();loading=false;}
+    }
   }
 
 
@@ -390,6 +445,7 @@
   }
   function prepareBillForWhatsApp() {
     const sale = selectedSale;
+    if(!registerFresh||!detailVerified)return;
     if (!invoiceConfigReady) { error='Invoice print settings are still loading.'; return; }
     if (!sale || sale.status !== 'completed') { error = 'Only completed sales can be shared as a bill.'; return; }
     const mobile = normalizeIndianMobile(billWhatsappMobile || sale.customerMobile || '');
@@ -584,10 +640,27 @@
     error = '';
   }
 
-  function openDetails(sale: Sale) { selectedSale = sale; billWhatsappMobile = normalizeIndianMobile(sale.customerMobile || ''); customerProfileNotice = ''; customerProfileError = ''; showDetails = true; }
+  async function verifySelectedDetail(id:string){
+    const uid=auth?.currentUser?.uid??'',epoch=loadEpoch,attempt=++detailEpoch;
+    detailVerified=false;detailError='';detailLoading=true;
+    const current=()=>isCurrent(epoch,uid)&&detailEpoch===attempt&&selectedSale?.id===id&&authorized&&registerFresh;
+    if(!db||!uid||!registerFresh){detailLoading=false;return;}
+    try{
+      const snap=await bounded(getDocFromServer(doc(db,'sales',id)),'Invoice details took too long. Close and reopen to retry.');
+      if(!current())return;
+      if(!snap.exists()||snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('This invoice could not be verified. Refresh the register.');
+      const fresh=decodeSale(snap);selectedSale=fresh;billWhatsappMobile=normalizeIndianMobile(fresh.customerMobile||'');detailVerified=true;
+    }catch(e){if(current())detailError=e instanceof Error?e.message:'Unable to verify invoice details.';}
+    finally{if(current())detailLoading=false;}
+  }
+  function openDetails(sale: Sale) {
+    detailEpoch++;selectedSale=sale;billWhatsappMobile=normalizeIndianMobile(sale.customerMobile||'');customerProfileNotice='';customerProfileError='';showDetails=true;detailError='';detailLoading=false;
+    detailVerified=registerFresh&&verifiedHead.some(r=>r.id===sale.id);
+    if(registerFresh&&!detailVerified)void verifySelectedDetail(sale.id);
+  }
   async function openCustomerProfileEditor() {
     const sale=selectedSale;
-    if(!sale||!canManageCustomerProfiles||pendingName||nameRecoveryBlocked)return;
+    if(!sale||!detailVerified||!canManageCustomerProfiles||pendingName||nameRecoveryBlocked)return;
     customerProfileName=sale.customerName||'';
     customerProfileMobile=normalizeIndianMobile(sale.customerMobile)||'';
     customerProfileError='';customerProfileNotice='';nameReview=null;showCustomerProfileEditor=true;
@@ -672,7 +745,7 @@
   type DuplicateReview={invoiceNo:string;version:string;proof:string;periodAuditId:string;product:string;beforeQty:number;afterQty:number;total:number;paid:number;oldTax:number;newTax:number;taxable:number;cgst:number;sgst:number;cost:number;batchNo:string;stockChange:number;readOnly:boolean};
   type DuplicateRequest={action:'duplicateSave';invoiceNo:string;saleId:string;version:string;proof:string;periodAuditId:string;reason:string;ownerAuthorized:true;neverDistributedConfirmed:true};
   let showDuplicateReview=$state(false),duplicateBusy=$state(false),duplicateError=$state(''),duplicateReview=$state<DuplicateReview|null>(null),duplicateRequest=$state<DuplicateRequest|null>(null),duplicateConfirmed=$state(false);
-  const canReviewDuplicate=(sale:Sale)=>['owner','super_admin'].includes(invoiceRegisterRole)&&sale.invoiceNo==='EX-2026-27/000514'&&sale.status==='completed'&&sale.items.length===2;
+  const canReviewDuplicate=(sale:Sale)=>registerFresh&&detailVerified&&['owner','super_admin'].includes(invoiceRegisterRole)&&sale.invoiceNo==='EX-2026-27/000514'&&sale.status==='completed'&&sale.items.length===2;
   async function openDuplicateReview(){
    const sale=selectedSale,uid=auth?.currentUser?.uid;if(!sale||!uid||!functions||!canReviewDuplicate(sale)||duplicateBusy)return;
    showDuplicateReview=true;duplicateBusy=true;duplicateError='';duplicateReview=null;duplicateConfirmed=false;duplicateRequest=null;
@@ -695,7 +768,7 @@
   type DateRequest={action:'dateSave';saleId:string;invoiceNo:string;version:string;originalSaleDate:string;saleDate:string;periodAuditId:string;reason:string;actualSaleConfirmed:true;ownerAuthorized:true;deliveredOriginalConfirmed?:true;deliveryProofDigest?:string};
   let showDateCorrection=$state(false), dateCorrectionBusy=$state(false), dateCorrectionError=$state(''), dateCorrectionNotice=$state('');
   let dateReview=$state<DateReview|null>(null), newSaleDate=$state(''), dateCorrectionReason=$state(''), actualSaleConfirmed=$state(false), ownerAuthorized=$state(false), deliveredOriginalConfirmed=$state(false), pendingDateRequest=$state<DateRequest|null>(null);
-  const canCorrectSaleDate=(sale:Sale)=>invoiceRegisterRole==='owner'&&sale.status==='completed'&&sale.channel==='store'&&['upi','card'].includes(sale.paymentMode.toLowerCase())&&!wasDateDifferent(sale);
+  const canCorrectSaleDate=(sale:Sale)=>registerFresh&&detailVerified&&invoiceRegisterRole==='owner'&&sale.status==='completed'&&sale.channel==='store'&&['upi','card'].includes(sale.paymentMode.toLowerCase())&&!wasDateDifferent(sale);
   async function openDateCorrection(){
     const sale=selectedSale, uid=auth?.currentUser?.uid;
     if(!sale||!uid||!functions||!canCorrectSaleDate(sale)||dateCorrectionBusy)return;
@@ -745,10 +818,10 @@
       if(auth?.currentUser?.uid===uid){dateCorrectionError=(e instanceof Error?e.message:'Not confirmed.')+' If connection was interrupted, retry this exact request or refresh the invoice before taking any further action.';}
     }finally{dateCorrectionBusy=false;}
   }
-  function closeDetails() { showDetails = false; selectedSale = null; }
-  function beginEditInvoice() { if (!selectedSale || selectedSale.status!=='completed' || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
+  function closeDetails() { detailEpoch++;detailVerified=false;detailLoading=false;detailError='';showDetails=false;selectedSale=null; }
+  function beginEditInvoice() { if (!selectedSale || !detailVerified || selectedSale.status!=='completed' || !canEditInvoices) return; const invoice = selectedSale; showDetails = false; selectedSale = null; onEditInvoiceInPos(invoice); }
   let cancellationAttested=$state(false);
-  function openPermanentDelete(){if(!selectedSale||!canDeleteInvoices)return;deleteReason='';deleteError='';cancellationAttested=false;showDeleteConfirm=true;}
+  function openPermanentDelete(){if(!selectedSale||!detailVerified||!canDeleteInvoices)return;deleteReason='';deleteError='';cancellationAttested=false;showDeleteConfirm=true;}
   function closePermanentDelete(){if(deletingInvoice)return;showDeleteConfirm=false;deleteReason='';deleteError='';cancellationAttested=false;}
   async function permanentlyDeleteInvoice(){
     const selected=selectedSale;
@@ -783,7 +856,7 @@
 
   if (auth) observeComponentAuth(auth, () => {waInvoiceResults={};const uid=auth?.currentUser?.uid;if(uid)restoreName(uid);else{pendingName=null;nameRecoveryBlocked=false;}void loadSales(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
-  dateTimer=setInterval(()=>{const uid=auth?.currentUser?.uid;if(authorized&&uid&&indiaSaleWindow().today!==summaryWindow.today)void loadRegisterSummary(loadEpoch,uid);},60000);
+  dateTimer=setInterval(()=>{const uid=auth?.currentUser?.uid;if(authorized&&uid&&indiaSaleWindow().today!==summaryWindow.today)refreshTotals(loadEpoch,uid);},60000);
 </script>
 
 {#snippet srIcon(name:string)}
@@ -833,10 +906,12 @@
     {/each}
   </nav>
   <section class="sr-kpi-strip" aria-label="Today and this month sales">
-    <div><span>TODAY</span><strong>{currentSummary?formatRegisterMoney(currentSummary.todayGross):'—'}</strong><small>{currentSummary?currentSummary.todayCount+' invoices':summaryLoading?'Loading sales…':'Unavailable'}</small></div>
-    <div><span>THIS MONTH</span><strong>{currentSummary?formatRegisterMoney(currentSummary.monthGross):'—'}</strong><small>{summaryWindow.monthLabel}</small></div>
+    <div><span>TODAY</span><strong>{currentSummary?formatRegisterMoney(currentSummary.todayGross):'—'}</strong><small>{currentSummary?currentSummary.todayCount+' invoices':todayLoading?'Loading sales…':'Unavailable'}</small></div>
+    <div><span>THIS MONTH</span><strong>{currentMonth?formatRegisterMoney(currentMonth.monthGross):'—'}</strong><small>{summaryWindow.monthLabel}{summaryLoading||monthRefreshPending?' · updating':''}</small></div>
   </section>
-  {#if summaryError}<div class="sr-summary-warning" role="status">{summaryError} <button class="subtle-button" onclick={()=>{const uid=auth?.currentUser?.uid;if(uid)void loadRegisterSummary(loadEpoch,uid);}}>Retry totals</button></div>{/if}
+  <small class="sr-tender-note">Today {todayVerifiedAt?('verified '+todayVerifiedAt):'not yet verified'}{todayLoading||todayRefreshPending?' · updating':''} · Month {monthVerifiedAt?('verified '+monthVerifiedAt):'not yet verified'}. India time. Paged totals are verified as of these read times, not a single atomic snapshot. Refresh to check corrections outside the recent list.</small>
+  {#if todayError||summaryError}<div class="sr-summary-warning" role="status">{todayError} {summaryError} <button class="subtle-button" onclick={()=>{const uid=auth?.currentUser?.uid;if(uid)refreshTotals(loadEpoch,uid);}}>Retry totals</button></div>{/if}
+  {#if currentMonth?.invalidCount}<p class="sr-summary-warning">Month: {currentMonth.invalidCount} completed invoice amounts require review.</p>{/if}
   {#if currentSummary}
     {#if currentSummary.invalidCount}<p class="sr-summary-warning">Known totals only · {currentSummary.invalidCount} completed invoice amounts require review.</p>{/if}
     <section class="sr-tender-card" aria-label="Today's payment split">
@@ -852,7 +927,7 @@
       {/if}
     </section>
   {:else}
-    <section class="sr-tender-card sr-summary-placeholder" aria-label="Today's payment split">{summaryLoading?'Loading today’s payment split…':'Payment split unavailable.'}</section>
+    <section class="sr-tender-card sr-summary-placeholder" aria-label="Today's payment split">{todayLoading?'Loading today’s payment split…':'Payment split unavailable.'}</section>
   {/if}
   <section class="sr-panel" class:sr-transfer-visible={showMobileFilters || selectedStoreSales.length > 0}>
     {#if canReviewExhibitionCorrection && eligibleStoreSales.length > 0}
@@ -883,14 +958,16 @@
     </div>
     </div>
 
-    {#if registerMoreLoading}<div class="sr-list-progress" role="status">Loading remaining invoices · {sales.length} loaded. Search and filters update as records arrive.</div>{/if}
+    {#if headVerifiedAt}<small class="sr-list-progress">{registerFresh?'Recent 50 · server verified':'Last verified recent invoices'} {headVerifiedAt} IST{olderVerifiedAt?' · older records verified '+olderVerifiedAt+' IST (refresh for changes)':''}</small>{/if}
+    {#if registerFresh&&!registerComplete&&!registerMoreLoading}<button class="sr-load-more" onclick={requestOlder}>{registerPartialError?'Retry older invoices':'Load older invoices · latest 500 search, export and transfer'}</button>{/if}
+    {#if registerMoreLoading}<div class="sr-list-progress" role="status">Loading remaining invoices · {sales.length} loaded. Search and filters are limited until verified; export and transfer paused.</div>{/if}
     {#if registerPartialError}<div class="sr-summary-warning" role="status">{registerPartialError} Search is limited to loaded invoices; export and transfer are paused.</div>{/if}
     {#if loading}
       <div class="sr-empty">Loading sales records…</div>
     {:else if !authorized}
       <div class="sr-empty">Sales Register access unavailable.</div>
     {:else if filteredSales.length === 0}
-      <div class="sr-empty"><strong>No sales found</strong><span>Try changing your filters or complete a sale in Point of Sale.</span></div>
+      <div class="sr-empty"><strong>{registerComplete?'No sales found':'No matching loaded invoices yet'}</strong><span>Try changing your filters or complete a sale in Point of Sale.</span></div>
     {:else}
       <div class="sr-table-wrap">
         <table class="sr-table">
@@ -927,7 +1004,7 @@
         {/each}
       </div>
       {#if visibleSales.length<filteredSales.length}<button class="sr-load-more" onclick={()=>renderLimit+=pageSize}>Show more invoices · {filteredSales.length-visibleSales.length} remaining</button>{/if}
-      <div class="sr-footnote">Showing {visibleSales.length} of {filteredSales.length} matching loaded invoices · register up to 500 most recent, completed value {money(loadedRegisterValue)}. Daily/monthly totals use the full business month and selected channel.</div>
+      <div class="sr-footnote">Showing {visibleSales.length} of {filteredSales.length} matching loaded invoices · {registerComplete?'up to latest 500 server-checked':'recent records only; older not verified'}, completed value {money(loadedRegisterValue)}. Daily/monthly totals use independent verified business-date queries and selected channel.</div>
     {/if}
   </section>
 {/if}
@@ -960,7 +1037,7 @@
           <section class="sr-review-card">
             <h3>Transfer to Exhibition</h3>
             <p class="muted">Cancel the original number, issue the linked EX bill, restore and deduct the reviewed batches. Payment and original sale date stay unchanged.</p>
-            <button class="invoice-edit-button" onclick={confirmChannelCorrection} disabled={transferringInvoices}>{transferringInvoices?'Transferring…':pendingTransfer?'Retry transfer':'Transfer'}</button>
+            <button class="invoice-edit-button" onclick={confirmChannelCorrection} disabled={!registerFresh||!registerComplete||transferringInvoices}>{transferringInvoices?'Transferring…':pendingTransfer?'Retry transfer':'Transfer'}</button>
           </section>
         {:else if canReplaceStoreInvoice&&replacementReview.invoiceReviews.length>1}<p class="muted">Select one invoice to confirm a correction.</p>{/if}
       {/if}
@@ -983,7 +1060,8 @@
       {#if selectedSale.replacementInvoiceNo}<div class="sr-message success">Cancelled and replaced by {selectedSale.replacementInvoiceNo}. The original invoice number remains in history.</div>{/if}
       {#if selectedSale.replacesInvoiceNo}<div class="sr-message success">Replacement for cancelled invoice {selectedSale.replacesInvoiceNo}. Existing payment retained.</div>{/if}
       {#if customerProfileNotice}<div class="sr-message success">{customerProfileNotice}</div>{/if}
-      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={!invoiceConfigReady||selectedSale.status !== 'completed'}>{@render srIcon('receipt')}<span>View bill</span></button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!!pendingName||nameRecoveryBlocked} aria-label="Edit Customer Details" title="Edit Customer Details">{@render srIcon('person')}<span>Customer</span></button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice} disabled={selectedSale.status!=='completed'}>{@render srIcon('edit')}<span>Edit in POS</span></button>{/if}</div>
+      {#if detailLoading}<p class="sr-list-progress" role="status">Checking this invoice with the server…</p>{:else if detailError||!detailVerified}<p class="sr-summary-warning" role="status">{detailError||'Invoice details are not currently verified. Reconnect or Refresh before taking action.'} {#if registerFresh}<button class="subtle-button" onclick={()=>selectedSale&&verifySelectedDetail(selectedSale.id)}>Retry details</button>{/if}</p>{/if}
+      <div class="sale-detail-actions"><button class="invoice-edit-button view-bill-button" onclick={prepareBillForWhatsApp} disabled={!registerFresh||!detailVerified||!invoiceConfigReady||selectedSale.status !== 'completed'}>{@render srIcon('receipt')}<span>View bill</span></button>{@render registerWhatsApp(selectedSale)}{#if canManageCustomerProfiles}<button class="invoice-edit-button" onclick={openCustomerProfileEditor} disabled={!detailVerified||!!pendingName||nameRecoveryBlocked} aria-label="Edit Customer Details" title="Edit Customer Details">{@render srIcon('person')}<span>Customer</span></button>{/if}{#if canEditInvoices}<button class="invoice-edit-button" onclick={beginEditInvoice} disabled={!detailVerified||selectedSale.status!=='completed'}>{@render srIcon('edit')}<span>Edit in POS</span></button>{/if}</div>
       {#if selectedSale.paymentMode.toLowerCase() === 'card'}
         <section class="terminal-detail" aria-label="Card terminal payment details">
           <div class="terminal-detail-head"><div><p class="eyebrow">CARD PAYMENT TRACE</p><h3>Terminal details</h3></div><span class="terminal-status">{selectedSale.paymentTerminal?.integrationStatus === 'manual_terminal_confirmation' ? 'Manual terminal confirmation' : selectedSale.paymentTerminal ? 'Recorded' : 'No terminal details'}</span></div>
@@ -1017,8 +1095,8 @@
         <details class="sr-more-actions"><summary>More actions</summary>
           {#if canReviewDuplicate(selectedSale)}<p class="drawer-note">This exact invoice has a possible duplicate retry line. Review before any correction.</p><button class="invoice-edit-button" onclick={openDuplicateReview}>Review duplicate line</button>{/if}
           {#if canCorrectSaleDate(selectedSale)}<p class="drawer-note">Wrong business sale date? Correct only the actual sale date; issue date, payment and stock stay unchanged.</p><button class="invoice-edit-button" onclick={openDateCorrection}>Correct actual sale date</button>{/if}
-          {#if canReplaceStoreInvoice&&selectedSale.channel==='store'}<p class="drawer-note">Wrong sales channel? Move this sale to Exhibition.</p><button class="invoice-edit-button" onclick={()=>selectedSale&&startChannelCorrection(selectedSale)} disabled={!registerComplete}>Transfer to Exhibition</button>{/if}
-          {#if canDeleteInvoices}<p class="drawer-note">Cancel a genuinely void, unpaid Credit/COD invoice. The original remains in the register. Paid or tax-locked invoices require formal adjustment.</p><button class="invoice-delete-button" onclick={openPermanentDelete}>Cancel invoice</button>{/if}
+          {#if canReplaceStoreInvoice&&selectedSale.channel==='store'}<p class="drawer-note">Wrong sales channel? Move this sale to Exhibition.</p><button class="invoice-edit-button" onclick={()=>selectedSale&&startChannelCorrection(selectedSale)} disabled={!detailVerified||!registerComplete}>Transfer to Exhibition</button>{/if}
+          {#if canDeleteInvoices}<p class="drawer-note">Cancel a genuinely void, unpaid Credit/COD invoice. The original remains in the register. Paid or tax-locked invoices require formal adjustment.</p><button class="invoice-delete-button" onclick={openPermanentDelete} disabled={!detailVerified}>Cancel invoice</button>{/if}
         </details>
       {/if}
     </dialog>
