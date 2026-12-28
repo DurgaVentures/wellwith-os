@@ -7,8 +7,14 @@ const BUILD_MANIFEST = new URL('.vite/manifest.json', APP_BASE).toString();
 
 function addManifestAssets(manifest) {
   const entries = Object.entries(manifest || {});
-  const mainEntry = entries.find(([key, value]) => key.endsWith('/src/main.ts') || key === 'src/main.ts' || value?.isEntry && /main\.[jt]s$/.test(key));
   const posEntry = entries.find(([key]) => key.endsWith('/modules/pos/PosHome.svelte') || key === 'src/modules/pos/PosHome.svelte');
+  // Only staff builds need the additional entry detection for offline POS and legacy shop.
+  // Keep the dedicated customer store's existing first-install cache behavior.
+  const mainEntry = entries.find(([key, value]) => key.endsWith('/src/main.ts') || key === 'src/main.ts' || value?.isEntry && ((posEntry && key === 'index.html') || /main\.[jt]s$/.test(key)));
+  // The legacy customer portal was previously embedded in the staff entry.
+  // Preserve first-use offline access after worker installation without
+  // putting its code back on the staff page’s critical import path.
+  const legacyStoreEntry = entries.find(([key, value]) => value?.isDynamicEntry && (key.endsWith('/modules/customerStore/CustomerStore.svelte') || key === 'src/modules/customerStore/CustomerStore.svelte'));
   const assets = new Set();
 
   function visit(key, visited = new Set()) {
@@ -28,6 +34,7 @@ function addManifestAssets(manifest) {
 
   if (mainEntry) visit(mainEntry[0]);
   if (posEntry) visit(posEntry[0]);
+  if (posEntry && legacyStoreEntry) visit(legacyStoreEntry[0]);
   return [...assets].map(file => new URL(file, APP_BASE).toString());
 }
 
