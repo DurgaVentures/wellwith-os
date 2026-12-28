@@ -30,6 +30,7 @@ try{
  const req=await call('manageStaffCounterExpenses',staffRequest,staff);assert.ok(req.ok,JSON.stringify(req.body));
  const reqId=req.body.result.id;assert.equal((await call('manageStaffCounterExpenses',staffRequest,staff)).body.result.id,reqId);
  assert.equal((await db.collection('expenses').get()).size,1);
+ const pendingSummary=await call('getCashierClosingSummary',{shiftId},t);assert.ok(pendingSummary.ok);assert.equal(pendingSummary.body.result.expenseEvidence.totalCount,1);assert.equal(pendingSummary.body.result.expenseEvidence.totalPaidPaise,1234);assert.equal(pendingSummary.body.result.expenseEvidence.bySource.staff_request.count,0);
  const staffList=await call('manageStaffCounterExpenses',{action:'list'},staff);assert.ok(staffList.ok);assert.equal(staffList.body.result.canPay,false);assert.equal(staffList.body.result.own.length,1);assert.deepEqual(staffList.body.result.pending,[]);
  const portalView=await call('manageStaffCounterExpenses',{action:'list',scope:'own'},t);
  assert.ok(portalView.ok,JSON.stringify(portalView.body));assert.deepEqual(portalView.body.result.own,[]);assert.deepEqual(portalView.body.result.pending,[]);assert.equal(portalView.body.result.canPay,false);assert.equal(portalView.body.result.mayReview,false);assert.equal(portalView.body.result.activeShiftId,null);
@@ -58,6 +59,12 @@ try{
  deny(await call('getCashierClosingSummary',{shiftId},staff),'PERMISSION_DENIED');
  const ps=await call('getCashierClosingSummary',{shiftId},t);assert.ok(ps.ok,JSON.stringify(ps.body));
  const summary=ps.body.result;assert.deepEqual(summary.shift,{cash:3000,upi:3300,card:1500,bank:0});assert.equal(summary.pettyCashPaise,1584);assert.equal(summary.expectedCashPaise,11428);assert.equal(summary.otherCashMovements,1);
+ const leaderSummary=await call('getCashierClosingSummary',{shiftId},c);assert.ok(leaderSummary.ok);assert.deepEqual(leaderSummary.body.result.expenseEvidence,summary.expenseEvidence);assert.equal(leaderSummary.body.result.reviewDigest,summary.reviewDigest);
+ const evidence=summary.expenseEvidence;
+ assert.equal(evidence.totalCount,2);assert.equal(evidence.totalPaidPaise,1584);assert.equal(evidence.omittedCount,0);assert.equal(evidence.omittedPaidPaise,0);assert.equal(evidence.uncertainCount,0);assert.equal(evidence.uncertainPaidPaise,0);
+ assert.deepEqual(evidence.bySource,{direct:{count:1,paidPaise:1234},staff_request:{count:1,paidPaise:350},legacy_unknown:{count:0,paidPaise:0}});
+ assert.deepEqual(evidence.rows.map(x=>x.source).sort(),['direct','staff_request']);
+ for(const row of evidence.rows){assert.deepEqual(Object.keys(row).sort(),['category','paidAt','paidPaise','paymentEvidence','receiptNo','source']);assert.equal(row.paymentEvidence,'recorded_paid');assert.match(row.receiptNo,/^PC-\d{8}-[A-F0-9]{6,10}$/);assert.ok(Number.isSafeInteger(row.paidAt)&&row.paidAt>0);}
  const oldCheck={shiftId,closingCash:114.28,reconciliation:{reviewDigest:summary.reviewDigest,observedUpi:33,observedCard:15},reason:'Other exhibition cash excluded',requestId:randomUUID()};
  await db.doc('sales/newcash').set({...cashSale,total:1,paidAmount:1,createdAt:Timestamp.now()});
  deny(await call('closeCashierShift',oldCheck,t),'FAILED_PRECONDITION');
@@ -70,6 +77,7 @@ try{
  const shift=db.doc('cashierShifts/'+shiftId);
  assert.equal((await shift.get()).data().status,'pending_review');assert.equal((await shift.get()).data().closeRequestId,undefined);assert.deepEqual((await shift.get()).data().closingReconciliation.variances,{cashPaise:0,upiPaise:0,cardPaise:0});
  assert.equal((await db.doc('cashierShifts/active-control').get()).data().status,'closed');
+ assert.equal(Object.hasOwn((await shift.get()).data().closingReconciliation,'expenseEvidence'),false,'transient evidence must not be persisted');
  await shift.update({closingCash:90,status:'reviewed'});await exp.update({totalAmount:13,description:'Synthetic adjustment'});
  assert.ok((await call('closeCashierShift',cls,t)).body.result.replayed);assert.ok((await call('recordCashierPettyCash',petty,t)).body.result.replayed);
  assert.equal((await shift.get()).data().closingCash,90);assert.equal((await exp.get()).data().totalAmount,13);
@@ -97,10 +105,18 @@ try{
  const rotated=await call('openCashierShift',v,staff);assert.ok(rotated.ok&&rotated.body.result.opened,JSON.stringify(rotated.body));assert.ok((await call('openCashierShift',v,staff)).body.result.replayed);
  const newShiftId=rotated.body.result.shiftId;assert.equal((await rotateRef.get()).get('status'),'pending_review');
  deny(await call('recordCashierPettyCash',{shiftId:newShiftId,amount:1,category:'Fuel',description:'Synthetic fuel',requestId:randomUUID()},t),'PERMISSION_DENIED');
- const summaryEmpty=await call('getCashierClosingSummary',{shiftId:newShiftId},staff);assert.ok(summaryEmpty.ok);assert.equal(summaryEmpty.body.result.expectedCashPaise,10000);
+ const summaryEmpty=await call('getCashierClosingSummary',{shiftId:newShiftId},staff);assert.ok(summaryEmpty.ok);assert.equal(summaryEmpty.body.result.expectedCashPaise,10000);assert.deepEqual(summaryEmpty.body.result.expenseEvidence.rows,[]);assert.equal(summaryEmpty.body.result.expenseEvidence.totalPaidPaise,0);
  const fuel=await call('recordCashierPettyCash',{shiftId:newShiftId,amount:1,category:'Fuel',description:'Synthetic fuel',requestId:randomUUID()},staff);assert.ok(fuel.ok&&fuel.body.result.recorded);
  const summaryPaid=await call('getCashierClosingSummary',{shiftId:newShiftId},staff);assert.ok(summaryPaid.ok);assert.equal(summaryPaid.body.result.expectedCashPaise,9900);
  assert.equal((await db.collection('expenses').get()).size,3);assert.equal((await db.collection('journalEntries').get()).size,0);
+ // More linked rows than the display cap, plus unsupported legacy/unrelated/unpaid request.
+ const batch=db.batch();for(let k=0;k<31;k++)batch.create(db.doc('expenses/syn-old-'+k),{cashierShiftId:newShiftId,createdAt:Timestamp.now(),expenseDate:new Date().toISOString().slice(0,10),paymentMode:'Cash',totalAmount:1,...(k===0?{status:'paid',paymentStatus:'paid'}:{paidAmount:1,...(k===1?{status:'void',paymentStatus:'paid'}:k===2?{status:'reversed',paymentStatus:'reversed'}:k===3?{status:'rejected',paymentStatus:'rejected'}:{})}),category:'Synthetic private legacy text',description:'Synthetic private text',expenseNo:'not-a-PC-reference'});
+ batch.create(db.doc('expenses/syn-unrelated'),{cashierShiftId:'other-shift',createdAt:Timestamp.now(),paymentMode:'Cash',totalAmount:99,paidAmount:99});
+ await batch.commit();
+ const bounded=await call('getCashierClosingSummary',{shiftId:newShiftId},staff);assert.ok(bounded.ok,JSON.stringify(bounded.body));const bEvidence=bounded.body.result.expenseEvidence;
+ assert.equal(bounded.body.result.pettyCashPaise,3200);assert.equal(bounded.body.result.expectedCashPaise,6800);assert.equal(bEvidence.rows.length,30);assert.equal(bEvidence.totalCount,32);assert.equal(bEvidence.totalPaidPaise,3200);assert.equal(bEvidence.omittedCount,2);assert.equal(bEvidence.omittedPaidPaise,200);assert.equal(bEvidence.uncertainCount,31);assert.equal(bEvidence.uncertainPaidPaise,3100);assert.equal(bEvidence.rows.reduce((sum,r)=>sum+r.paidPaise,0)+bEvidence.omittedPaidPaise,3200);
+ assert.deepEqual(bEvidence.bySource,{direct:{count:1,paidPaise:100},staff_request:{count:0,paidPaise:0},legacy_unknown:{count:31,paidPaise:3100}});
+ assert.ok(bEvidence.rows.filter(r=>r.source==='legacy_unknown').every(r=>r.receiptNo===null&&r.category==='Unclassified'&&r.paymentEvidence==='status_unclear'&&Object.keys(r).sort().join(',')==='category,paidAt,paidPaise,paymentEvidence,receiptNo,source'));
 
  console.log('PASS own drawer, staff request/payment role separation, exact idempotent payouts and proof, split/credit/other-channel closing, stale review denial, exact closure replay, no duplicate journals');
 }finally{await db.terminate();}

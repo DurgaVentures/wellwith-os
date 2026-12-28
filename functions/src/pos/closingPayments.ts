@@ -42,6 +42,9 @@ export function directPaidParts(sale:Record<string,any>):{parts:PaidPart[];issue
 
 // Shared DTO, intentionally free of server SDK imports.
 export type CounterTenderTotals={cash:number;upi:number;card:number;bank:number};
+export type CounterExpenseSource='direct'|'staff_request'|'legacy_unknown';
+export type CounterExpenseRow={receiptNo:string|null;category:string;paidPaise:number;paidAt:number;source:CounterExpenseSource;paymentEvidence:'recorded_paid'|'status_unclear'};
+export type CounterExpenseEvidence={rows:CounterExpenseRow[];totalCount:number;totalPaidPaise:number;omittedCount:number;omittedPaidPaise:number;uncertainCount:number;uncertainPaidPaise:number;bySource:Record<CounterExpenseSource,{count:number;paidPaise:number}>};
 export type CounterClosingSummary={version:1;shiftId:string;date:string;shiftStartedAt:number;openingCashPaise:number;
  shift:CounterTenderTotals;today:CounterTenderTotals;pettyCashPaise:number;pettyCount:number;todayPettyCashPaise:number;expectedCashPaise:number;
- otherCashMovements:number;unresolvedPayments:number;businessDayChanged:boolean;reviewDigest:string;asOf:number};
+ otherCashMovements:number;unresolvedPayments:number;businessDayChanged:boolean;reviewDigest:string;asOf:number;expenseEvidence?:CounterExpenseEvidence};
