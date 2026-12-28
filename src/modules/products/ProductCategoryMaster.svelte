@@ -7,6 +7,7 @@
   import { httpsCallable } from 'firebase/functions';
 
   type Category = { id: string; name: string; productCount: number; productIds:string[]; stored:boolean };
+  let {onEditorLock = (_locked:boolean)=>{}}:{onEditorLock?:(locked:boolean)=>void}=$props();
   let categories = $state<Category[]>([]);
   let loading = $state(true);
   let saving = $state(false);
@@ -133,6 +134,7 @@
       }else error='Deletion outcome not confirmed. Retry the same saved request.';
     }finally{saving=false;}
   }
+  $effect(()=>onEditorLock(showEditor||saving||!!pendingRename||!!pendingDelete));
   const busyRecovery = $derived(!!pendingRename || renameRecoveryBlocked || !!pendingDelete || deleteRecoveryBlocked);
   const filtered=$derived(categories.filter(c=>c.name.toLowerCase().includes(search.trim().toLowerCase())&&(categoryFilter==='all'||(categoryFilter==='used'&&c.productCount>0)||(categoryFilter==='unused'&&c.productCount===0))));
   const currentPage=$derived(Math.min(page,Math.max(1,Math.ceil(filtered.length/pageSize))));
@@ -175,3 +177,4 @@
 @media(max-width:900px){.category-layout.has-editor{grid-template-columns:minmax(0,1fr)}.category-items{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:650px){.category-header{align-items:center;flex-wrap:wrap}.category-header h1{font-size:21px}.category-header .muted{font-size:10px}.category-kpis{gap:6px}.category-kpis button{padding:9px 7px;font-size:10px}.category-kpis button b{font-size:19px}.category-editor,.category-list{padding:11px}.category-kpis button,.category-actions button{min-height:40px}.category-item{padding:8px 6px;gap:8px}.category-actions button{padding:7px}.category-symbol{width:30px;height:30px;flex-basis:30px}}
 </style>
+

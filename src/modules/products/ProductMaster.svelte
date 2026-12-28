@@ -37,6 +37,7 @@
     updatedAtVersion:string|null;
   };
 
+  let {onEditorLock = (_locked:boolean)=>{}}:{onEditorLock?:(locked:boolean)=>void}=$props();
   let products = $state<Product[]>([]);
   let managedCategories = $state<string[]>([]);
   let loading = $state(true);
@@ -73,6 +74,7 @@
   function clearProduct(uid:string){sessionStorage.removeItem(productKey(uid));pendingProduct=null;}
   let authorized = $state(false);
   let statusSaving=$state<string|null>(null);
+  $effect(()=>onEditorLock(showForm||saving||!!pendingProduct||!!statusSaving));
   let customCategory = $state('');
   let useCustomCategory = $state(false);
   const standardCategories = ['Juice & Pulp', 'Oils', 'Capsules', 'Gummies', 'Tea & Infusions', 'Foods & Spreads', 'Dried Fruits & Berries', 'Powders', 'Grains & Rice', 'Other'];
@@ -429,3 +431,4 @@
   .product-form-panel .form-actions{position:static;flex:none;margin:0;padding:8px 12px;gap:8px}
   @media(max-width:560px){.product-form-panel{height:100%;max-height:100%;width:100%}.product-form-panel>.panel-title{padding:8px 12px}.editor-nav{padding:5px 8px;gap:4px}.editor-nav button{font-size:11px;padding:3px}.editor-body{padding:8px 10px}.editor-section .product-form-grid{gap:8px}.product-form-panel .form-actions{padding:8px 10px calc(8px + env(safe-area-inset-bottom))}}
 </style>
+
