@@ -29,6 +29,8 @@ await db.doc('sales/cancelled').set({...base,invoiceNo:'CANCELLED',saleDate:w.to
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5175,strictPort:true},plugins:[{name:'sales-metrics-emulator',enforce:'pre',transform(source,id){if(id.endsWith('/AppShell.svelte'))return source.replace("$state('dashboard')","$state('sales')");if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(Shell,{target:document.getElementById('app')});`;if(id.endsWith('/modules/sales/SalesRegister.svelte'))return source.replace('getDocsFromServer, onSnapshot,','getDocsFromServer as realRegisterGetDocs, onSnapshot,').replace('  type SaleItem = {',`  async function getDocsFromServer(q:any){
     const sequence=(window as any).__registerReadSequence??0;(window as any).__registerReadSequence=sequence+1;const result=await realRegisterGetDocs(q);const calls=((window as any).__registerReads??=[]);calls.push(result.size);
     if(location.search.includes('holdMonth')&&sequence===1)await new Promise<void>(resolve=>{(window as any).__releaseMonth=resolve;});
+    if(result.size===100&&(window as any).__holdHistory){(window as any).__holdHistory=false;await new Promise<void>(resolve=>{(window as any).__releaseHistory=resolve;});}
+    if(result.size===100&&(window as any).__failHistory){(window as any).__failHistory=false;throw new Error('Synthetic history server failure');}
     if(result.size===450&&(window as any).__holdOlder){(window as any).__holdOlder=false;await new Promise<void>(resolve=>{(window as any).__releaseOlder=resolve;});}
     return result;
   }
@@ -153,6 +155,67 @@ try{
  console.log('Synthetic reads: head 50; no older query until demand; month delayed independently of today; older 450 verified; live insertion/status correction/removal; offline then reverified, refresh and unauthorized account isolated.');
  await live.close();
  assert.equal((await db.collection('sales').get()).size,508);
+ // Separate history-only fixtures have no dated/createdAt entry, so cannot be
+ // silently found by the original latest-500 query or change its financial KPIs.
+ await db.doc('sales/zz-history-legacy-1').set({...base,invoiceNo:'HISTORY/ONLY',customerName:'Undated legacy invoice'});
+ await db.doc('sales/zz-history-legacy-2').set({...base,invoiceNo:'HISTORY/ONLY',customerName:'Distinct duplicate-number record',status:'cancelled'});
+ await db.doc('sales/zz-history-legacy-broken').set({...base,invoiceNo:'HISTORY/ONLY',items:[null]});
+ try{
+  for(const [width,role] of [[320,'super_admin'],[390,'cashier'],[768,'super_admin'],[1280,'super_admin']]){
+   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(30000);
+   await p.route('**/*',r=>['localhost','127.0.0.1'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+   await p.goto('http://127.0.0.1:5175/?'+role);
+   await p.getByRole('textbox',{name:'Search sales'}).fill('HISTORY/ONLY');
+   await p.getByText('No sales found in latest 500',{exact:true}).waitFor();
+   const start=p.getByRole('button',{name:'Search full invoice history',exact:true});
+   assert.equal((await p.evaluate(()=>window.__registerReads)).includes(100),false,'no hidden history read');
+   const panel=p.locator('.sr-history-panel');
+   if(width===320){
+    await p.evaluate(()=>window.__holdHistory=true);
+    await start.click();await p.waitForFunction(()=>typeof window.__releaseHistory==='function');
+    await panel.getByRole('button',{name:'Cancel / clear'}).click();
+    await p.evaluate(()=>window.__releaseHistory());
+    await start.waitFor();
+    assert.equal(await panel.locator('.sr-history-row').count(),0);
+    await p.evaluate(()=>window.__failHistory=true);
+    await start.click();await panel.getByText(/Partial search · Synthetic history server failure/).waitFor();
+    assert.equal(await panel.getByRole('button',{name:'Continue search'}).isEnabled(),false);
+    await panel.getByRole('button',{name:'Retry page'}).click();
+   }else await start.click();
+   for(let n=100;n<=500;n+=100){
+    await panel.getByText(new RegExp('Partial search · more records available · '+n+' examined')).waitFor();
+    assert.equal(await panel.locator('.sr-history-row').count(),0);
+    await panel.getByRole('button',{name:'Continue search'}).click();
+   }
+   await panel.getByText(/Search reached the end · 511 examined · 2 matching this page/).waitFor();
+   assert.equal(await panel.locator('.sr-history-row').count(),2);
+   assert.match(await panel.innerText(),/not a single atomic snapshot/);
+   assert.match(await panel.innerText(),/1 records could not be evaluated. Results are incomplete/);
+   assert.match(await panel.innerText(),/Undated legacy invoice/);
+   assert.match(await panel.innerText(),/Distinct duplicate-number record/);
+   assert.equal(await panel.getByRole('button',{name:'Continue search'}).isEnabled(),false);
+   assert.equal(await p.locator('.export-button').isEnabled(),false,'history does not widen register CSV');
+   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'history overflow '+width);
+   await panel.locator('.sr-history-row').first().click();
+   const detail=p.getByRole('dialog',{name:'Sale details'});await detail.getByRole('button',{name:'View bill'}).waitFor();
+   await p.waitForFunction(()=>!document.querySelector('.view-bill-button')?.disabled);
+   assert.match(await detail.innerText(),/Undated legacy invoice/);
+   assert.equal(await detail.getByRole('button',{name:'Transfer to Exhibition'}).count(),0,'must not use historic row in latest-500 transfer selection');
+   await detail.getByRole('button',{name:'Close invoice details'}).click();
+   await panel.getByRole('button',{name:'Previous page'}).click();await panel.getByText(/500 examined/).waitFor();
+   assert.equal(await panel.locator('.sr-history-row').count(),0);
+   await p.getByRole('textbox',{name:'Search sales'}).fill('different filter');await start.waitFor();
+   assert.equal(await panel.locator('.sr-history-row').count(),0);
+   if(width===390){
+    await p.evaluate(()=>window.__holdHistory=true);await start.click();await p.waitForFunction(()=>typeof window.__releaseHistory==='function');
+    await p.evaluate(()=>window.__fixtureRegister.as('hr'));await p.waitForFunction(()=>!document.querySelector('.sr-history-panel'));
+    await p.evaluate(()=>window.__releaseHistory());assert.equal(await p.locator('.sr-history-row').count(),0);
+   }
+   console.log(width+'px '+role+': bounded historical pages reach undated duplicates beyond 500, live filter invalidation, preserved current CSV and exact detail.');
+   await p.close();
+  }
+ }finally{await db.doc('sales/zz-history-legacy-1').delete();await db.doc('sales/zz-history-legacy-2').delete();await db.doc('sales/zz-history-legacy-broken').delete();}
+
  if(w.monthStart!==w.today){
    const issue=Timestamp.now(),priorDay=new Date(Date.parse(w.today)-86400000).toISOString().slice(0,10);
    await db.doc('sales/date-correction-fixture').set({...base,invoiceNo:'DATE/FIXTURE',saleDate:w.today,invoiceIssueDate:w.today,createdAt:issue,invoiceIssuedAt:issue,transactionChannel:'store',paymentMode:'UPI'});
