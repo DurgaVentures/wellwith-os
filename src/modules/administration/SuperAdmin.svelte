@@ -9,11 +9,11 @@
   } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
-  import { getRoleModules } from '../../permissions/rbac';
+  import { canAccessModule, getRoleModules, ROLE_LABELS, ROLE_DESCRIPTIONS, type AppRole, type ModuleKey } from '../../permissions/rbac';
 
   type Role = 'owner' | 'manager' | 'cashier' | 'inventory_manager' | 'accounts' | 'dispatch' | 'hr' | 'marketing' | 'telecaller';
   type UserStatus = 'active' | 'inactive';
-  type Tab = 'users' | 'add' | 'audit' | 'roles' | 'qr';
+  type Tab = 'users' | 'add' | 'audit' | 'roles' | 'qr' | 'business' | 'automation' | 'integrations';
   type ViewState = 'checking_profile' | 'loading_users' | 'ready' | 'error';
 
   type UserProfile = {
@@ -56,18 +56,57 @@
     { value: 'telecaller', label: 'Telecaller', description: 'CRM lead capture and restricted online billing only; no store POS, inventory, accounts or dispatch access.' }
   ];
 
-  const accessModuleLabels: Record<string, string> = {
-    dashboard: 'Dashboard', pos: 'POS', sales: 'Sales Register', salesReturns: 'Sales Returns',
-    customers: 'Customer Master', gstInvoice: 'GST Invoice', posAnalytics: 'Sales Analytics',
-    customerLedger: 'Customer Ledger', supplierMaster: 'Supplier Master', supplierLedger: 'Supplier Ledger',
-    crm: 'CRM & Leads', products: 'Product Master', inventory: 'Inventory', purchases: 'Purchases',
-    returns: 'Purchase Returns', fulfilment: 'Fulfilment', books: 'Books & Accounts',
-    gstReports: 'GST Reports', expenses: 'Expenses', hr: 'HR & Payroll', marketing: 'Marketing',
-    reports: 'Reports & Analytics', settings: 'Settings', admin: 'Super Admin'
+  const accessModuleLabels: Record<ModuleKey, string> = {
+    dashboard:'Dashboard',whatsapp:'WhatsApp',whatsappInbox:'WhatsApp Inbox',salesRecommendations:'Offers & Promotions',customerStoreMembers:'Online Store Members',customerSupport:'Customer Support Tickets',customerReorders:'Customer Reorder Queue',appOrders:'App Orders',pos:'Point of Sale',sales:'Sales Register',exhibitionPriceGuide:'Exhibition Price Guide',exhibitionAnalytics:'Exhibition Performance',gstInvoice:'GST Invoice & Printer',customers:'Customer CRM',posAnalytics:'Sales Analytics',gstReports:'GST Reports',productCategories:'Product Category Master',customerLedger:'Customer Ledger',supplierMaster:'Supplier Master',supplierLedger:'Supplier Ledger',returns:'Purchase Returns',products:'Product Master',crm:'CRM & Leads',books:'Books & Accounts',inventory:'Inventory',fulfilment:'Fulfilment & Dispatch',purchases:'Purchases & Goods Receipt',purchaseOrders:'Purchase Orders',salesReturns:'Sales Returns & Credit Notes',expenses:'Expenses',expensesMaster:'Expense Master',hr:'HR & Payroll',marketing:'Marketing',reports:'Reports & Analytics',settings:'Settings',admin:'Super Admin',exhibition:'Exhibition Management',wallet:'Staff Wallet',staffAttendance:'Staff Portal',leaveRequests:'Leave Management',lunchAdmin:'Lunch Corrections',attendanceCorrections:'Attendance Corrections',attendancePeriodReview:'Attendance Period Review',shiftSchedules:'Shift & Weekly-off Calendar',shiftAttendanceReview:'Shift-aware Attendance Review',payslips:'Payslips',holidayCalendar:'Holiday Calendar',announcements:'Announcements'
   };
+  type Section = 'staff'|'modules'|'business'|'automation'|'integrations'|'security';
+  const sections:{id:Section;title:string;summary:string;tab:Tab;icon:string}[]=[
+    {id:'staff',title:'Staff & Access',summary:'Profiles and roles',tab:'users',icon:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 21v-2a4 4 0 0 0-3-3.9M16 3a4 4 0 0 1 0 8'},
+    {id:'modules',title:'Module Manager',summary:'Effective module access',tab:'roles',icon:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'},
+    {id:'business',title:'Business Settings',summary:'GST, invoices, operations',tab:'business',icon:'M3 21h18M5 21V5h14v16M9 9h2m2 0h2M9 13h2m2 0h2M10 21v-4h4v4'},
+    {id:'automation',title:'Automation Centre',summary:'Routing and workflows',tab:'automation',icon:'M13 2 3 14h9l-1 8 10-12h-9z'},
+    {id:'integrations',title:'Integrations',summary:'WhatsApp, push and QR',tab:'integrations',icon:'M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 11a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1'},
+    {id:'security',title:'Security & Audit',summary:'Profile audit and safeguards',tab:'audit',icon:'M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11zM9 12l2 2 4-4'},
+  ];
+  type CentreAction = {section:Section;title:string;description:string;keywords:string;tab?:Tab;module?:ModuleKey};
+  const actions:CentreAction[]=[
+    {section:'staff',title:'User management',description:'Search, review and manage linked staff profiles.',keywords:'employees active inactive staff users role',tab:'users'},
+    {section:'staff',title:'Link existing user',description:'Link an existing Firebase Authentication account.',keywords:'new employee create uid profile',tab:'add'},
+    {section:'modules',title:'Role guide',description:'Review application module access by standard role.',keywords:'permissions access matrix role access',tab:'roles'},
+    {section:'business',title:'Company, GST & billing',description:'Company identity, invoice prefixes, next bill number, thermal printer, payment defaults and lead numbering.',keywords:'settings gst company invoice prefix printer cash upi card number policy operations',module:'settings'},
+    {section:'business',title:'Warehouse settings',description:'Open Settings and select Warehouse master.',keywords:'warehouse locations store exhibition online inventory',module:'settings'},
+    {section:'business',title:'Product Master',description:'Products, categories and catalogue details.',keywords:'sku product cost price',module:'products'},
+    {section:'business',title:'Exhibition management',description:'Event setup, dates and stock workspace.',keywords:'event exhibition venues',module:'exhibition'},
+    {section:'automation',title:'WhatsApp workflows',description:'Open WhatsApp → Workflows. Activation uses its existing verified-owner checks.',keywords:'present-only round robin crm automation lead routing whatsapp workflow',module:'whatsapp'},
+    {section:'automation',title:'Default lead assignment',description:'Open CRM & Leads → Team for existing assignment controls.',keywords:'telecaller lead assignment crm default routing',module:'crm'},
+    {section:'automation',title:'Offers & promotions',description:'Open existing quantity offers and recommendations.',keywords:'marketing quantity offer promotion recommendation',module:'salesRecommendations'},
+    {section:'integrations',title:'QR Code',description:'Generate, download, print and update dynamic QR destinations.',keywords:'qr install store location scan dynamic png',tab:'qr'},
+    {section:'integrations',title:'WhatsApp configuration',description:'Existing approved templates, invoice delivery and payment connection checks.',keywords:'meta cloud api razorpay whatsapp template invoice configuration',module:'whatsapp'},
+    {section:'integrations',title:'Staff order alerts',description:'Open App Orders to manage alerts for this device.',keywords:'push staff paid order notification app orders',module:'appOrders'},
+    {section:'integrations',title:'Customer push notifications',description:'Open Offers & Promotions → Push notifications. Existing permissions still apply.',keywords:'push customer store app marketing notification',module:'salesRecommendations'},
+    {section:'security',title:'Administrative audit log',description:'Review existing append-only user profile audit entries.',keywords:'audit security change logs history',tab:'audit'},
+  ];
+  let centreSearch=$state('');
+  let selectedRole=$state<AppRole>('cashier');
+  let moduleSearch=$state('');
+  const selectedModules=$derived(getRoleModules(selectedRole).filter(key=>!moduleSearch.trim()||`${accessModuleLabels[key]} ${key}`.toLowerCase().includes(moduleSearch.trim().toLowerCase())));
+  const matchingActions=$derived(actions.filter(action=>!action.module||canAccessModule('super_admin',action.module)).filter(action=>!centreSearch.trim()||[action.title,action.description,action.keywords,sections.find(section=>section.id===action.section)?.title??''].join(' ').toLowerCase().includes(centreSearch.trim().toLowerCase())));
+  function openTab(tab:Tab){
+    if(!authorized||saving||profileRetryLocked)return;
+    activeTab=tab;editing=null;centreSearch='';
+  }
+  function openAction(action:CentreAction){
+    if(!authorized||saving||profileRetryLocked||auth?.currentUser?.uid!==actorUid)return;
+    if(action.tab){openTab(action.tab);return;}
+    if(action.module&&canAccessModule('super_admin',action.module)){
+      centreSearch='';
+      window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:action.module}}));
+    }
+  }
 
   const emptyNew = () => ({ uid: '', displayName: '', email: '', phone: '', department: '', role: 'cashier' as Role });
   let activeTab = $state<Tab>('users');
+  const currentSection=$derived<Section>(activeTab==='users'||activeTab==='add'?'staff':activeTab==='roles'?'modules':activeTab==='qr'||activeTab==='integrations'?'integrations':activeTab==='business'?'business':activeTab==='automation'?'automation':'security');
   let users = $state<UserProfile[]>([]);
   let audit = $state<AuditRecord[]>([]);
   let loading = $state(true);
@@ -459,10 +498,7 @@
 </script>
 <svelte:head><title>Super Admin · WELLWITH OS</title></svelte:head>
 <div class="super-admin-module">
-<div class="page-heading">
-  <div><p class="eyebrow">ADMINISTRATION · UI V1.6</p><h1>Super Admin</h1><p class="muted">Manage user profiles, assigned roles, account status and administrative audit history.</p></div>
-  <div class="head-actions"><button class="secondary" onclick={() => load()} disabled={loading || saving || profileRetryLocked}>↻ Refresh</button><button class="primary" onclick={() => { activeTab = 'add'; editing = null; }} disabled={!authorized || saving || profileRetryLocked}>+ Link existing user</button></div>
-</div>
+<header class="centre-header"><div class="centre-title"><span class="centre-kicker">SUPER ADMIN · CONTROL CENTRE</span><h1>Owner Control Centre</h1></div><div class="centre-header-actions"><button type="button" class="secondary centre-refresh" aria-label="Refresh" title="Refresh" onclick={() => load()} disabled={loading || saving || profileRetryLocked}>↻</button>{#if authorized}<button type="button" class="secondary" onclick={()=>openTab('qr')} disabled={saving||profileRetryLocked}>QR Code</button>{/if}</div></header>
 
 {#if error}<div class="message error">{error}</div>{/if}
 {#if notice}<div class="message success">{notice}</div>{/if}
@@ -482,25 +518,28 @@
     {/if}
   </section>
 {:else}
-  {#if activeTab !== 'qr'}
-  <div class="sa-metrics">
-    <article class="sa-metric"><span>Total profiles</span><strong>{users.length}</strong><small>Linked WELLWITH OS accounts</small></article>
-    <article class="sa-metric"><span>Active users</span><strong>{activeCount}</strong><small>Application profiles active</small></article>
-    <article class="sa-metric"><span>Inactive users</span><strong>{inactiveCount}</strong><small>Access status inactive</small></article>
-    <article class="sa-metric"><span>Active Super Admins</span><strong>{superAdminCount}</strong><small>Protected administrator profiles</small></article>
-  </div>
-
-  <div class="sa-alert"><strong>Authentication boundary</strong><span>This module manages Firestore user profiles, not Firebase Authentication accounts. Create a user's Authentication account in Firebase Console first, then paste its UID here to link the profile. No passwords are handled or stored by WELLWITH OS.</span></div>
-
-  {/if}
-  <nav class="sa-tabs" aria-label="Super Admin sections">
-    <button class:active={activeTab === 'users'} onclick={() => { activeTab = 'users'; editing = null; }} disabled={saving||profileRetryLocked}>User management <span>{users.length}</span></button>
-    <button class:active={activeTab === 'add'} onclick={() => { activeTab = 'add'; editing = null; }} disabled={saving||profileRetryLocked}>Link existing user</button>
-    <button class:active={activeTab === 'audit'} onclick={() => activeTab = 'audit'} disabled={saving||profileRetryLocked}>Audit log <span>{audit.length}</span></button>
-    <button class:active={activeTab === 'roles'} onclick={() => activeTab = 'roles'} disabled={saving||profileRetryLocked}>Role guide</button>
-    <button class:active={activeTab === 'qr'} onclick={() => {activeTab = 'qr'; editing = null;}} disabled={saving||profileRetryLocked}>QR Code</button>
+  <nav class="centre-sections" aria-label="Control Centre sections">
+    {#each sections as section (section.id)}
+      <button type="button" class:active={currentSection===section.id} aria-pressed={currentSection===section.id} onclick={()=>openTab(section.tab)} disabled={saving||profileRetryLocked}>
+        <span class="centre-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={section.icon}/></svg></span><span class="centre-section-copy"><strong>{section.title}</strong><small>{section.summary}</small></span>
+      </button>
+    {/each}
   </nav>
-
+  <div class="centre-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" aria-label="Search Control Centre" placeholder="Find settings, roles or tools…" bind:value={centreSearch} disabled={saving||profileRetryLocked}/>{#if centreSearch}<button type="button" class="centre-clear" aria-label="Clear Control Centre search" onclick={()=>centreSearch=''}>×</button>{/if}</div>
+  {#if centreSearch.trim()}
+    <section class="panel centre-search-results" aria-label="Control Centre search results"><p class="centre-label" aria-live="polite">{matchingActions.length} matches</p><div class="centre-action-grid">{#each matchingActions as action (action.title)}<button type="button" class="centre-action" onclick={()=>openAction(action)} disabled={saving||profileRetryLocked}><span><strong>{action.title}</strong><small>{action.description}</small></span><span aria-hidden="true">›</span></button>{:else}<p>No settings or tools match your search.</p>{/each}</div></section>
+  {/if}
+  {#if currentSection==='staff'}
+    <div class="sa-metrics centre-metrics">
+      <article class="sa-metric"><span>Profiles loaded</span><strong>{users.length}</strong></article>
+      <article class="sa-metric"><span>Active</span><strong>{activeCount}</strong></article>
+      <article class="sa-metric"><span>Inactive</span><strong>{inactiveCount}</strong></article>
+      <article class="sa-metric"><span>Protected admins</span><strong>{superAdminCount}</strong></article>
+    </div>
+    <nav class="sa-tabs centre-subnav" aria-label="Staff & Access tools"><button class:active={activeTab==='users'} aria-pressed={activeTab==='users'} onclick={()=>openTab('users')} disabled={saving||profileRetryLocked}>User management</button><button class:active={activeTab==='add'} aria-pressed={activeTab==='add'} onclick={()=>openTab('add')} disabled={saving||profileRetryLocked}>+ Link existing user</button></nav>
+  {:else if currentSection==='integrations'}
+    <nav class="sa-tabs centre-subnav" aria-label="Integration tools"><button class:active={activeTab==='integrations'} aria-pressed={activeTab==='integrations'} onclick={()=>openTab('integrations')} disabled={saving||profileRetryLocked}>Connections</button><button class:active={activeTab==='qr'} aria-pressed={activeTab==='qr'} onclick={()=>openTab('qr')} disabled={saving||profileRetryLocked}>QR manager</button></nav>
+  {/if}
   {#if activeTab === 'users'}
     <section class="panel sa-panel">
       <div class="sa-panel-head"><div><h2>User profiles</h2><p>Only profile records linked to a Firebase Authentication UID are shown.</p></div><span class="muted">{filteredUsers.length} shown</span></div>
@@ -510,7 +549,7 @@
         <select bind:value={statusFilter} onchange={resetUsersPage} aria-label="Filter by status"><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select>
       </div>
       <RecordPager page={currentUsersPage} {pageSize} total={filteredUsers.length} onPage={(next)=>userPage=next} label="users"/><div class="sa-profile-grid">{#each visibleUsers as user(user.uid)}<article class="sa-profile-card"><div class="sa-profile-main"><span class="sa-profile-avatar">{(user.displayName||'U').charAt(0).toUpperCase()}</span><div><strong>{user.displayName||'Unnamed user'}</strong><small>{user.email||'No email'}</small><small>{user.uid}</small></div></div><div class="sa-profile-tags"><span class="role-pill">{roleLabel(user.role)}</span><span class:inactive={user.status!=='active'} class="status-pill">{user.status}</span><small>{dateLabel(user.updatedAt??user.createdAt)}</small></div><div class="sa-profile-actions">{#if user.role==='super_admin'}<span class="protected-label">Protected</span>{:else if user.uid===actorUid}<span class="protected-label">You</span>{:else}<button class="secondary small-button" onclick={()=>{startEdit(user);void tick().then(()=>document.querySelector('.super-admin-module .sa-edit-panel')?.scrollIntoView({block:'start'}));}} disabled={saving||profileRetryLocked} aria-label={`Manage ${user.displayName||'user'}`}>Manage</button>{/if}</div></article>{:else}<div class="empty-cell">No matching user profiles.</div>{/each}</div><RecordPager page={currentUsersPage} {pageSize} total={filteredUsers.length} onPage={(next)=>userPage=next} label="users"/>
-      <p class="sa-footnote">Profiles are never deleted here. Set a profile to Inactive to suspend WELLWITH OS application access. The Firebase Authentication account itself remains intact.</p>
+      <p class="sa-footnote">Profiles are never deleted here. Set a profile to Inactive to suspend WELLWITH OS access. Authentication accounts and passwords are managed separately in Firebase Console.</p>
     </section>
 
     {#if editing}
@@ -551,18 +590,22 @@
           <tr><td>{dateLabel(record.createdAt)}</td><td><span class="role-pill">{record.action.replace(/_/g, ' ')}</span></td><td><strong>{record.entityLabel || record.entityId}</strong><small>{record.entityId}</small></td><td>{record.actorName || record.actorUid}</td><td>{record.summary}</td></tr>
         {:else}<tr><td colspan="5" class="empty-cell">No administrative audit entries yet. New user profile actions will appear here.</td></tr>{/each}
       </tbody></table></div><RecordPager page={currentAuditPage} {pageSize} total={filteredAudit.length} onPage={(next)=>auditPage=next} label="audit records"/>
-      <p class="sa-footnote">Audit records are append-only in the application. This V1 log covers user administration only; it is not yet a full audit trail of every transaction in the business.</p>
+      <p class="sa-footnote">Audit records are append-only in the application. This V1 log covers user administration only; it is not yet a full audit trail of every transaction in the business.</p><div class="sa-protection"><div><b>Root Super Admin protection</b><p>The active Super Admin profile cannot be edited or deactivated here. Profiles are deactivated rather than deleted. Authentication accounts remain managed separately in Firebase Console; this screen never handles passwords.</p></div><span class="status-pill">Protected</span></div>
+    </section>
+  {:else if activeTab==='roles'}
+    <section class="panel sa-panel centre-module-panel">
+      <div class="sa-panel-head"><div><h2>Module Manager</h2><p>Read-only application navigation access for each standard role.</p></div><span class="role-pill">Read-only</span></div>
+      <div class="centre-role-select"><label>Standard role<select bind:value={selectedRole} onchange={()=>moduleSearch=''}>{#each Object.entries(ROLE_LABELS) as [value,label]}<option value={value}>{label}</option>{/each}</select></label><label>Find module<input type="search" bind:value={moduleSearch} placeholder="Search module access" /></label></div>
+      <p class="centre-role-description">{ROLE_DESCRIPTIONS[selectedRole]}</p>
+      <p class="centre-label" aria-live="polite">{selectedModules.length} of {getRoleModules(selectedRole).length} allowed modules</p>
+      <div class="centre-module-grid">{#each selectedModules as key (key)}<span class="centre-module-access"><b aria-hidden="true">✓</b>{accessModuleLabels[key]}</span>{:else}<p>No matching allowed modules.</p>{/each}</div>
+      <p class="sa-footnote">This reflects the application's current role-based module access; some modules consolidate into a single workspace. It does not assert database permissions, action-level authority or unrestricted data access. Custom roles, module toggles and action-level permission editing are not available here.</p>
     </section>
   {:else}
-    <section class="panel sa-panel">
-      <div class="sa-panel-head"><div><h2>Role guide</h2><p>Standard role names for the WELLWITH OS team structure.</p></div></div>
-      <div class="sa-role-grid">
-        {#each roles as role}
-          <article class="sa-role-card"><span class="role-pill">{role.label}</span><p>{role.description}</p><div class="sa-access-tags">{#each getRoleModules(role.value) as moduleKey}<span>{accessModuleLabels[moduleKey] ?? moduleKey}</span>{/each}</div></article>
-        {/each}
-      </div>
-      <div class="sa-alert warning"><strong>Rollout status</strong><span>Role-based navigation and in-module access checks are now mapped in the application. Firestore Security Rules still need the matching role-specific policy merged into your complete live ruleset before staff accounts can safely read or write business data. Keep staff access disabled until that server-side rules update is tested and published.</span></div>
-      <div class="sa-protection"><div><b>Root Super Admin protection</b><p>The active Super Admin profile cannot be edited or deactivated from this screen. User profiles are deactivated rather than deleted. Firebase Authentication accounts are managed separately in Firebase Console.</p></div><span class="status-pill">Protected</span></div>
+    <section class="panel sa-panel centre-workspace">
+      <div class="sa-panel-head"><div><h2>{sections.find(section=>section.id===currentSection)?.title}</h2><p>Open the existing workspace to review or manage its settings.</p></div></div>
+      <div class="centre-action-grid">{#each actions.filter(action=>action.section===currentSection&&(!action.module||canAccessModule('super_admin',action.module))) as action (action.title)}<button type="button" class="centre-action" onclick={()=>openAction(action)} disabled={saving||profileRetryLocked}><span><strong>{action.title}</strong><small>{action.description}</small></span><span aria-hidden="true">›</span></button>{/each}</div>
+      <p class="sa-footnote">Existing workspace permissions and confirmation steps still apply. Connection status and automation activation are checked in those workspaces, not inferred here.</p>
     </section>
   {/if}
 {/if}

@@ -12,3 +12,53 @@
 /* User profile directory only; permission and protected-user policy unchanged. */
 .super-admin-module{min-width:0}.super-admin-module .page-heading{gap:9px;margin-bottom:12px;align-items:center}.super-admin-module .page-heading h1{font:800 27px Manrope,sans-serif;letter-spacing:-.04em;margin:0}.super-admin-module .page-heading button{min-height:42px;font-size:12px;white-space:nowrap}.super-admin-module .sa-panel,.super-admin-module .sa-metric{border-radius:14px;min-width:0}.super-admin-module .sa-metric strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.super-admin-module .sa-filters input,.super-admin-module .sa-filters select,.super-admin-module .audit-search{min-height:44px;border:1px solid #dfe7df;border-radius:10px;padding:10px;font:inherit;font-size:14px;min-width:0}.super-admin-module .audit-search{width:min(380px,100%);margin-bottom:6px}.super-admin-module .sa-profile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:start}.super-admin-module .sa-profile-card{border:1px solid #e0e9e0;border-radius:12px;padding:10px;display:grid;gap:8px;min-width:0}.super-admin-module .sa-profile-main{display:flex;align-items:flex-start;gap:8px;min-width:0}.super-admin-module .sa-profile-avatar{width:34px;height:34px;flex:0 0 34px;border-radius:10px;color:#315d45;background:#edf5ee;font-size:15px;font-weight:800;display:grid;place-items:center}.super-admin-module .sa-profile-main>div{display:grid;gap:4px;min-width:0}.super-admin-module .sa-profile-main strong{font-size:14px;color:#26392e;overflow-wrap:anywhere}.super-admin-module .sa-profile-main small,.super-admin-module .sa-profile-tags small{font-size:11px;color:#617268;overflow-wrap:anywhere}.super-admin-module .sa-profile-tags{display:flex;gap:5px;align-items:center;flex-wrap:wrap}.super-admin-module .sa-profile-actions{display:flex;justify-content:flex-end}.super-admin-module .sa-profile-actions button{min-height:42px;font-size:12px}.super-admin-module .sa-edit-panel{scroll-margin-top:70px}
 @media(max-width:950px){.super-admin-module .page-heading h1{font-size:23px}.super-admin-module .sa-profile-grid{grid-template-columns:minmax(0,1fr)}}@media(max-width:650px){.super-admin-module .page-heading h1{font-size:21px}.super-admin-module .sa-panel{padding:10px}.super-admin-module .sa-filters input,.super-admin-module .sa-filters select,.super-admin-module .audit-search{font-size:16px}.super-admin-module .sa-profile-card{padding:9px}}
+
+/* Owner Control Centre — scoped, compact, responsive; no shared style changes. */
+.super-admin-module .centre-header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 12px;min-width:0}
+.super-admin-module .centre-title{min-width:0}
+.super-admin-module .centre-kicker{display:block;font-size:9px;font-weight:800;letter-spacing:.07em;color:#537260;margin-bottom:3px}
+.super-admin-module .centre-title h1{font:800 clamp(19px,3vw,28px)/1.12 Manrope,sans-serif;letter-spacing:-.04em;margin:0;color:var(--ink)}
+.super-admin-module .centre-header-actions{display:flex;gap:6px;align-items:center;flex-shrink:0}
+.super-admin-module .centre-header-actions button{min-height:44px;min-width:44px;padding:8px 10px;font-size:12px;white-space:nowrap}
+.super-admin-module .centre-refresh{font-size:22px!important;padding:0!important}
+.super-admin-module .centre-sections{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 10px}
+.super-admin-module .centre-sections button{display:flex;align-items:center;text-align:left;gap:9px;min-width:0;min-height:65px;padding:10px;border:1px solid #e0e8df;border-radius:14px;background:#fff;color:var(--ink);box-shadow:0 2px 8px #172e2110}
+.super-admin-module .centre-sections button.active{border-color:#315d45;background:#ebf3ec;box-shadow:inset 0 0 0 1px #315d45}
+.super-admin-module .centre-icon{display:grid;place-items:center;flex:0 0 34px;width:34px;height:34px;border-radius:10px;background:#edf4ee;color:#315d45}
+.super-admin-module .centre-sections button.active .centre-icon{background:#315d45;color:#fff}
+.super-admin-module .centre-icon svg{width:19px;height:19px}
+.super-admin-module .centre-section-copy{min-width:0;display:grid;gap:2px}
+.super-admin-module .centre-section-copy strong{font-size:13px;line-height:1.22;overflow-wrap:anywhere}
+.super-admin-module .centre-section-copy small{font-size:11px;color:#617268;line-height:1.25}
+.super-admin-module .centre-search{display:flex;align-items:center;gap:8px;min-width:0;padding:0 12px;background:#fff;border:1px solid #dae5dc;border-radius:12px;margin:0 0 10px}
+.super-admin-module .centre-search>svg{width:18px;height:18px;color:#65806d;flex:0 0 18px}
+.super-admin-module .centre-search input{border:0;background:transparent;min-width:0;width:100%;min-height:44px;padding:0;font-size:14px;color:var(--ink)}
+.super-admin-module .centre-search input::-webkit-search-cancel-button{display:none}
+.super-admin-module .centre-clear{min-height:44px;min-width:44px;background:transparent;border:0;color:#315d45;font-size:23px}
+.super-admin-module .centre-metrics{gap:6px;margin-bottom:8px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.super-admin-module .centre-metrics .sa-metric{padding:9px 10px;min-width:0}
+.super-admin-module .centre-metrics .sa-metric strong{font-size:21px;line-height:1.15;margin:4px 0 0}
+.super-admin-module .centre-metrics .sa-metric span{font-size:10px;line-height:1.2}
+.super-admin-module .centre-subnav{display:flex;flex-wrap:wrap;margin:6px 0 10px;gap:6px}
+.super-admin-module .centre-subnav button{min-height:44px;padding:8px 13px;font-size:12px}
+.super-admin-module .centre-workspace,.super-admin-module .centre-search-results{min-width:0}
+.super-admin-module .centre-search-results{margin-bottom:10px}
+.super-admin-module .centre-action-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.super-admin-module .centre-action{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;min-height:64px;text-align:left;border:1px solid #dce7dc;border-radius:12px;background:#fff;color:var(--ink);padding:11px 12px}
+.super-admin-module .centre-action>span:first-child{display:grid;gap:4px;min-width:0}
+.super-admin-module .centre-action strong{font-size:13px;line-height:1.25}
+.super-admin-module .centre-action small{font-size:11px;color:#617268;line-height:1.35;overflow-wrap:anywhere}
+.super-admin-module .centre-action>span:last-child{font-size:22px;color:#315d45;font-weight:700}
+.super-admin-module .centre-role-select{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.super-admin-module .centre-role-select label{display:grid;gap:5px;min-width:0;font-size:12px;font-weight:700;color:#617268}
+.super-admin-module .centre-role-select input,.super-admin-module .centre-role-select select{width:100%;min-width:0;min-height:44px;border:1px solid #dfe7df;border-radius:10px;padding:8px 10px;font:inherit;font-size:14px;background:#fff;color:var(--ink)}
+.super-admin-module .centre-role-description,.super-admin-module .centre-label{font-size:12px;line-height:1.5;margin:9px 0;color:#52695a}
+.super-admin-module .centre-label{font-weight:750}
+.super-admin-module .centre-module-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.super-admin-module .centre-module-access{display:flex;align-items:center;gap:6px;min-width:0;border:1px solid #e1e9e1;border-radius:10px;padding:8px;font-size:12px;line-height:1.3;overflow-wrap:anywhere;background:#f8faf8}
+.super-admin-module .centre-module-access b{color:#315d45}
+.super-admin-module .centre-sections button:focus-visible,.super-admin-module .centre-action:focus-visible,.super-admin-module .centre-header-actions button:focus-visible,.super-admin-module .centre-subnav button:focus-visible,.super-admin-module .centre-clear:focus-visible{outline:2px solid #315d45;outline-offset:2px}
+.super-admin-module .centre-search:focus-within{outline:2px solid #729781;outline-offset:1px}
+@media(min-width:1150px){.super-admin-module .centre-sections{grid-template-columns:repeat(6,minmax(0,1fr))}.super-admin-module .centre-sections button{flex-direction:column;align-items:flex-start;gap:6px;min-height:100px}.super-admin-module .centre-section-copy small{font-size:10px}}
+@media(max-width:760px){.super-admin-module .centre-sections{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.super-admin-module .centre-sections button{min-height:53px;padding:8px;gap:6px}.super-admin-module .centre-section-copy strong{font-size:12px}.super-admin-module .centre-section-copy small{display:none}.super-admin-module .centre-icon{width:29px;height:29px;flex-basis:29px}.super-admin-module .centre-action-grid{grid-template-columns:minmax(0,1fr)}.super-admin-module .centre-module-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.super-admin-module .centre-role-select input,.super-admin-module .centre-role-select select,.super-admin-module .centre-search input{font-size:16px}}
+@media(max-width:350px){.super-admin-module .centre-header{gap:5px}.super-admin-module .centre-title h1{font-size:18px}.super-admin-module .centre-kicker{font-size:8px}.super-admin-module .centre-header-actions{gap:4px}.super-admin-module .centre-header-actions button{padding:6px;font-size:11px}.super-admin-module .centre-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.super-admin-module .centre-metrics .sa-metric{padding:6px 8px}.super-admin-module .centre-role-select{grid-template-columns:minmax(0,1fr)}}
