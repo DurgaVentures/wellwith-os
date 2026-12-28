@@ -11,7 +11,7 @@
   // Expose the existing privacy policy at a stable public URL for Meta app review.
   const isDirectPrivacyPolicy = pathname === '/privacy-policy' || pathname === '/privacy-policy.html';
   const isCustomerPolicy = isDirectPrivacyPolicy || ['privacy', 'shipping', 'returns', 'terms'].includes(requestedPolicy);
-  const isInstallPage = pathname === '/install';
+  const isInstallPage = pathname === '/install' || params?.get('install') === '1';
   // Dedicated Firebase Hosting builds select their portal at build time.
   // Keep the legacy query-string switch for the existing GitHub Pages URL.
   const isCustomerStore = import.meta.env.MODE === 'store'
