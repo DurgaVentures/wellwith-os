@@ -32,18 +32,30 @@ async function eligible(db:Firestore,targets:Target[]){
  }
  return results;
 }
-function summary(row:DocumentData){return {id:row.id,title:row.title,body:row.body,state:row.state,devices:row.devices,customers:row.customers,accepted:row.accepted??0,failed:row.failed??0,skipped:row.skipped??0,uncertain:row.uncertain??0,createdMs:row.createdMs};}
-export async function managePushCampaign(db:Firestore,uid:string,role:string,req:Record<string,unknown>,send:Send){
- if(!ID.test(uid)||!['owner','super_admin'].includes(role))throw new HttpsError('permission-denied','Owner or Super Admin required.');
- const actor=db.doc('users/'+uid),historyRef=db.doc('customerStorePushReceipts/'+hash('campaign-history:'+uid));
- if(!permitted((await actor.get()).data(),role))throw new HttpsError('permission-denied','Active Owner or Super Admin required.');
- if(req.action==='preview'){
-  const title=textValue(req.title,60),body=textValue(req.body,160);if(!title||!body)throw new HttpsError('invalid-argument','Enter a title up to 60 characters and message up to 160 characters.');
+async function eligibleAudience(db:Firestore){
   const snapshot=await db.collection('customerStorePushTokens').where('enabled','==',true).limit(MAX_SCAN+1).get();
   if(snapshot.size>MAX_SCAN)throw new HttpsError('resource-exhausted','Audience exceeds the safe scan limit. Segment the audience before sending.');
   const targets=snapshot.docs.map(candidate).filter((t):t is Target=>!!t);
   const checked=(await eligible(db,targets)).map(v=>v.target);
   if(checked.length>MAX_RECIPIENTS)throw new HttpsError('resource-exhausted','Audience exceeds the safe campaign limit. Segment the audience before sending.');
+ return checked;
+}
+function summary(row:DocumentData){return {id:row.id,title:row.title,body:row.body,state:row.state,devices:row.devices,customers:row.customers,accepted:row.accepted??0,failed:row.failed??0,skipped:row.skipped??0,uncertain:row.uncertain??0,createdMs:row.createdMs};}
+export async function managePushCampaign(db:Firestore,uid:string,role:string,req:Record<string,unknown>,send:Send){
+ if(!ID.test(uid)||!['owner','super_admin'].includes(role))throw new HttpsError('permission-denied','Owner or Super Admin required.');
+ const actor=db.doc('users/'+uid),historyRef=db.doc('customerStorePushReceipts/'+hash('campaign-history:'+uid));
+ if(!permitted((await actor.get()).data(),role))throw new HttpsError('permission-denied','Active Owner or Super Admin required.');
+ if(req.action==='eligibleMembers'){
+  const checked=await eligibleAudience(db);
+  // Disclose only exact current eligible customer IDs and device counts to a still-authorized actor.
+  if(!permitted((await actor.get()).data(),role))throw new HttpsError('permission-denied','Active Owner or Super Admin required.');
+  const grouped=new Map<string,number>();
+  for(const t of checked)grouped.set(t.customerId,(grouped.get(t.customerId)??0)+1);
+  return {state:'complete',checkedMs:Date.now(),members:[...grouped].sort(([a],[b])=>a.localeCompare(b)).map(([customerId,devices])=>({customerId,devices})),customers:grouped.size,devices:checked.length};
+ }
+ if(req.action==='preview'){
+  const title=textValue(req.title,60),body=textValue(req.body,160);if(!title||!body)throw new HttpsError('invalid-argument','Enter a title up to 60 characters and message up to 160 characters.');
+  const checked=await eligibleAudience(db);
   if(!checked.length)return {state:'empty',devices:0,customers:0};
   const id=randomUUID(),now=Date.now(),row={id,type:'store_push_campaign',actorUid:uid,title,body,state:'preview',devices:checked.length,customers:new Set(checked.map(t=>t.customerId)).size,targets:checked,createdMs:now,expiresMs:now+10*60000};
   await receipt(db,id).create({...row,createdAt:FieldValue.serverTimestamp()});return summary(row);
