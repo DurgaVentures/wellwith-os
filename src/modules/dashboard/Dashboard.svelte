@@ -98,6 +98,7 @@
   <div class="header-actions"><span class="network-pill" class:offline={!online}><i></i>{online?'Online':'Offline'}</span><button class="profile-tile" aria-label="Account and all modules" onclick={()=>go('menu')}>{currentName?currentName.charAt(0).toUpperCase():'W'}</button></div>
  </header>
  <div class="welcome-line"><div><p>COMMAND CENTRE</p><h1>{currentName?'Hello, '+currentName.split(' ')[0]:'Your workspace'}</h1></div><button class="refresh-button" disabled={refreshing} onclick={loadSummary} aria-label="Refresh dashboard">↻</button></div>
+ {#if canViewPos}<CounterHandoverExceptions {roleLabel}/><section class="cashier-compact" aria-label="Cashier shift management"><CashierShiftPanel /></section>{/if}
  <section aria-label="Quick actions" class="action-strip">
   {#each quick as action}<button class:featured={action.action==='pos'} onclick={()=>go(action.action)}><span aria-hidden="true">{action.icon}</span><b>{action.label}</b></button>{/each}
   {#if quick.length<4}<button onclick={()=>go('menu')}><span aria-hidden="true">☷</span><b>All modules</b></button>{/if}
@@ -112,7 +113,6 @@
   <div class="command-section-head"><h2>Needs attention</h2><span>{attention.length?attention.length+' work areas':'Check work queues'}</span></div>
   <div class="attention-list">{#each visibleCards.filter(c=>attention.includes(c)||['whatsappInbox','books'].includes(c.action)) as item}<button onclick={()=>go(item.action)}><span class="attention-icon">{item.icon}</span><span class="attention-copy"><b>{item.label}</b><small>{item.note}</small></span><strong>{item.value}</strong><span class="chevron" aria-hidden="true">›</span></button>{/each}</div>
  </section>{/if}
- {#if canViewPos}<CounterHandoverExceptions {roleLabel}/><section class="cashier-compact" aria-label="Cashier shift management"><CashierShiftPanel /></section>{/if}
  <section class="modules-section" aria-label="All modules"><div class="command-section-head"><h2>Workspaces</h2><button class="text-link" onclick={()=>go('menu')}>All modules ›</button></div>
   {#each groups as group}<details class="module-group"><summary>{group.title}<span>{group.items.length} <i>⌄</i></span></summary><div class="module-links">{#each group.items as item}<button onclick={()=>go(item.action)}><span>{item.icon}</span>{item.label}<i>›</i></button>{/each}</div></details>{/each}
  </section>

@@ -23,6 +23,7 @@
     handoverFromShiftId?: string | null;
     closedAt?: any;
     closingNote?: string;
+    closedBy?:string;lastManagerEventId?:string;closingReconciliation?:{shiftId:string;observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number};handoverPriorStatus?:string;
   };
 
   let ready = $state(false);
@@ -35,12 +36,17 @@
   let previousShift = $state<Shift | null>(null);
 
   let openingCash = $state('');
+  let mismatchReason=$state('');
+  type MismatchRow={id:string;actorName:string;countedCash:number;expectedCash:number;variance:number;reason:string};
+  let mismatchRows=$state<MismatchRow[]>([]),mismatchMore=$state(false);
   let closingCash = $state('');
   let closingNote = $state('');
   let observedUpi=$state<number|undefined>(),observedCard=$state<number|undefined>();
   let closeSummary=$state<CounterClosingSummary|null>(null),summaryLoading=$state(false);
   let action=$state<'overview'|'petty'|'close'>('overview');
   const toPaise=(value:unknown)=>String(value??'').trim()!==''&&Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=10000000&&Math.abs(Number(value)*100-Math.round(Number(value)*100))<0.00001?Math.round(Number(value)*100):null;
+  const previousReady=$derived(!previousShift||previousShift.status==='reviewed'||(previousShift.status==='pending_review'&&!previousShift.lastManagerEventId&&previousShift.closedBy===previousShift.cashierUid&&!!previousShift.closedAt&&previousShift.closingReconciliation?.shiftId===previousShift.id&&previousShift.closingReconciliation.observedCashPaise===toPaise(previousShift.closingCash)&&Number.isSafeInteger(previousShift.closingReconciliation.observedUpiPaise)&&Number.isSafeInteger(previousShift.closingReconciliation.observedCardPaise)));
+  const openingMismatch=$derived(!!previousShift&&toPaise(openingCash)!==null&&toPaise(previousShift.closingCash)!==null&&toPaise(openingCash)!==toPaise(previousShift.closingCash));
   const countVariance=$derived(closeSummary&&toPaise(closingCash)!==null?toPaise(closingCash)!-closeSummary.expectedCashPaise:null);
   const upiVariance=$derived(closeSummary&&toPaise(observedUpi)!==null?toPaise(observedUpi)!-closeSummary.shift.upi:null);
   const cardVariance=$derived(closeSummary&&toPaise(observedCard)!==null?toPaise(observedCard)!-closeSummary.shift.card:null);
@@ -61,7 +67,8 @@
 
   let pettyAmount = $state('');
   let pettyDescription = $state('');
-  let pettyCategory = $state('Other');
+  let pettyCategory = $state('Food');
+  const pettyOptions=[['Food','Food & staff welfare'],['Water','Food & staff welfare'],['Travel','Travel & conveyance'],['Petrol','Fuel'],['Delivery','Courier & delivery'],['Office supplies','Office supplies'],['Repairs & maintenance','Repairs & maintenance'],['Other','Other']] as const;
 
   let error = $state('');
   let notice = $state('');
@@ -126,13 +133,13 @@
       );
 
       canManage = ['super_admin', 'owner', 'manager', 'accounts'].includes(role);
-      canRecordPettyCash=role==='cashier'||canManage;
+      canRecordPettyCash=true;canPayStaffCounter=role==='cashier'||canManage;
       allowed = true;
 
       const control = await getDoc(controlRef());
       if(auth?.currentUser?.uid!==user.uid)return;
 
-      previousShift = null;foreignOpen=false;
+      previousShift = null;foreignOpen=false;mismatchRows=[];mismatchMore=false;
 
       if (
         control.exists() &&
@@ -165,6 +172,11 @@
           previousShift = previousSnap.exists()
             ? { id: previousSnap.id, ...previousSnap.data() } as Shift
             : null;
+          if(previousShift&&canManage&&functions){
+            try{const result=(await httpsCallable<{action:string},{previousShiftId:string;rows:MismatchRow[];more:boolean}>(functions,'openCashierShift')({action:'list_current_handover_mismatches'})).data;
+            if(auth?.currentUser?.uid===user.uid&&canManage&&previousShift?.id===result.previousShiftId){mismatchRows=result.rows;mismatchMore=result.more;}}
+            catch{/* Finance list unavailable; physical count validation remains server-side. */}
+          }
         }
       }
 
@@ -188,13 +200,13 @@
     }
   }
 
-  type OpenRequest={requestId:string;openingCash:number};
+  type OpenRequest={requestId:string;openingCash:number;handoverVersion?:1;expectedPreviousShiftId?:string|null;mismatchReason?:string};
   type CloseRequest={requestId:string;shiftId:string;closingCash:number;reason:string;reconciliation?:{reviewDigest:string;observedUpi:number;observedCard:number}};
   type PettyRequest={requestId:string;shiftId:string;amount:number;category:string;description:string};
   type DrawerRecovery={kind:'open';uid:string;payload:OpenRequest}|{kind:'close';uid:string;payload:CloseRequest}|{kind:'petty';uid:string;payload:PettyRequest};
   let pendingDrawer=$state<DrawerRecovery|null>(null);
   let drawerRecoveryBlocked=$state(false);
-  let canRecordPettyCash=$state(false);
+  let canRecordPettyCash=$state(false),canPayStaffCounter=$state(false);
   const drawerKey=(uid:string)=>'wellwith-cashier-drawer-v1:'+uid;
   function restoreDrawer(uid:string){
     pendingDrawer=null;drawerRecoveryBlocked=false;
@@ -212,10 +224,10 @@
     if(!functions||!allowed||saving||loading||!pendingDrawer||auth?.currentUser?.uid!==pendingDrawer.uid)return;
     const p=$state.snapshot(pendingDrawer);saving=true;error='';notice='';
     try{
-      if(p.kind==='open'){const r=await httpsCallable<OpenRequest,{opened:boolean;shiftId:string;handover:boolean}>(functions,'openCashierShift')(p.payload);if(!r.data.opened||!r.data.shiftId)throw new Error('Drawer opening not confirmed.');notice=r.data.handover?'Drawer accepted. Opening float matches the reconciled closing cash.':'Cashier drawer opened.';openingCash='';}
+      if(p.kind==='open'){const r=await httpsCallable<OpenRequest,{opened:boolean;shiftId?:string;handover?:boolean;mismatchRecorded?:boolean;mismatchId?:string;previousShiftId?:string;expectedCash?:number;countedCash?:number}>(functions,'openCashierShift')(p.payload);if(auth?.currentUser?.uid!==p.uid)return;if(r.data.opened===false&&r.data.mismatchRecorded===true&&r.data.mismatchId&&r.data.previousShiftId===p.payload.expectedPreviousShiftId&&r.data.countedCash===p.payload.openingCash){notice='Opening count difference recorded. Counter stays closed. Ask Accounts / Manager to review or recount.';}else{if(!r.data.opened||!r.data.shiftId)throw new Error('Drawer opening not confirmed.');notice=r.data.handover?'Counter accepted. Physical cash matches the previous count; Finance review remains separate.':'Cashier drawer opened.';}openingCash='';mismatchReason='';}
       else if(p.kind==='close'){const r=await httpsCallable<CloseRequest,{closed:boolean;status:string}>(functions,'closeCashierShift')(p.payload);if(!r.data.closed)throw new Error('Drawer closure not confirmed.');notice='Counter closed. Cash and payment checks are saved for Accounts / Manager review.';closingCash='';closingNote='';resetClosing();}
       else {const r=await httpsCallable<PettyRequest,{recorded:boolean;id:string;expenseNo:string}>(functions,'recordCashierPettyCash')(p.payload);if(!r.data.recorded||!r.data.id)throw new Error('Petty cash not confirmed.');notice='Petty cash of '+money(p.payload.amount)+' recorded. It will be included in shift cash-out reconciliation.';pettyAmount='';pettyDescription='';action='overview';}
-      sessionStorage.removeItem(drawerKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingDrawer=null;await refresh();
+      if(auth?.currentUser?.uid!==p.uid)return;if(sessionStorage.getItem(drawerKey(p.uid))!==JSON.stringify(p))throw Error('Saved drawer attempt changed. Review the exact saved request.');sessionStorage.removeItem(drawerKey(p.uid));pendingDrawer=null;await refresh();
     }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const code=(e as {code?:string})?.code;
       if(['functions/invalid-argument','functions/failed-precondition','functions/already-exists'].includes(code??'')){try{sessionStorage.removeItem(drawerKey(p.uid));pendingDrawer=null;await refresh();error=e instanceof Error?e.message:'Drawer action not applied.';}catch{error='Unable to clear saved request. Retry the same drawer action.';}}
       else error='Drawer action outcome not confirmed. Retry the same saved request.';
@@ -224,14 +236,15 @@
   async function openShift(){
     if(!functions||!allowed||!currentUid||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
     const amount=Number(openingCash);if(inputText(openingCash)===''||!Number.isFinite(amount)||amount<0||amount>10000000){error='Enter a valid non-negative opening cash float.';return;}
-    await beginDrawer({kind:'open',uid:currentUid,payload:{requestId:crypto.randomUUID(),openingCash:Math.round(amount*100)/100}});
+    if(!previousReady||toPaise(openingCash)===null||(openingMismatch&&mismatchReason.trim().length<12)){error='Check the previous physical count and enter a detailed reason for any difference.';return;}
+    await beginDrawer({kind:'open',uid:currentUid,payload:{requestId:crypto.randomUUID(),openingCash:Math.round(amount*100)/100,handoverVersion:1,expectedPreviousShiftId:previousShift?.id??null,mismatchReason:openingMismatch?mismatchReason.trim():''}});
   }
   async function recordPettyCash(){
     if(!functions||!allowed||!currentUid||!active||active.cashierUid!==currentUid||active.status!=='open'||!canRecordPettyCash||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
     const amount=Number(pettyAmount),description=inputText(pettyDescription);
     if(inputText(pettyAmount)===''||!Number.isFinite(amount)||amount<=0||amount>100000||Math.round(amount*100)<=0||!description){error='Enter a valid petty cash amount and purpose.';return;}
     if(!window.confirm('Record '+money(amount)+' of cash already paid directly from this Store counter? Do not also create a staff request for the same expense.'))return;
-    await beginDrawer({kind:'petty',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,amount:Math.round(amount*100)/100,category:pettyCategory,description}});
+    await beginDrawer({kind:'petty',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,amount:Math.round(amount*100)/100,category:pettyOptions.find(([label])=>label===pettyCategory)?.[1]??'Other',description:pettyCategory+': '+description}});
   }
   async function closeShift(){
     if(!functions||!allowed||!currentUid||!active||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
@@ -272,7 +285,7 @@
   }
 
   if (auth) {
-    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){active=null;previousShift=null;foreignOpen=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Other';notice='';error='';}if(uid){restoreDrawer(uid);restoreManagerAction(uid);}else{pendingDrawer=null;drawerRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;}void refresh();});
+    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){active=null;previousShift=null;foreignOpen=false;mismatchRows=[];mismatchMore=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Food';mismatchReason='';notice='';error='';}if(uid){restoreDrawer(uid);restoreManagerAction(uid);}else{pendingDrawer=null;drawerRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;}void refresh();});
   } else {
     loading = false;
   }
@@ -286,7 +299,7 @@
       aria-expanded={expanded}
     >
       <span>
-        <b>Store cash counter</b>
+        <b>Store cash counter · {active?.cashierUid===currentUid?'I am at the counter':active||foreignOpen?'Occupied':'Log into cash counter'}</b>
         <small>
           {#if loading}
             Checking shift status…
@@ -295,7 +308,7 @@
           {:else if foreignOpen}
             Another cashier has the counter open
           {:else}
-            {previousShift?.status==='pending_review'?'Closed · awaiting review':'Ready to open'}
+            {previousShift?.status==='pending_review'?'Closed · Finance review pending':'Ready to open'}
           {/if}
         </small>
       </span>
@@ -347,7 +360,7 @@
           {#if active.handoverFromShiftId}
             <div class="shift-handover-confirmed">
               <small>Drawer handover</small>
-              <b>Accepted from previous reconciled shift</b>
+              <b>{active.handoverPriorStatus==='pending_review'?'Previous physical count accepted; Finance review pending':'Accepted from previous shift'}</b>
             </div>
           {/if}
         </div>
@@ -357,10 +370,10 @@
             {#if active.cashierUid === currentUid && canRecordPettyCash}
               <button class="shift-secondary" onclick={()=>action=action==='petty'?'overview':'petty'}>−₹ Direct expense</button>
             {/if}
-            <button class="shift-primary" onclick={()=>{if(action==='close'){resetClosing();}else if(active?.cashierUid===currentUid){openClosing();}else action='close';}}>{action==='close'?'Hide close form':'✓ Close counter'}</button>
+            <button class="shift-primary" onclick={()=>{if(action==='close'){resetClosing();}else if(active?.cashierUid===currentUid){openClosing();}else action='close';}}>{action==='close'?'Hide close form':'✓ Leave / Close counter'}</button>
           </div>
         {/if}
-        {#if active.cashierUid === currentUid && canRecordPettyCash && action==='overview'}
+        {#if active.cashierUid === currentUid && canPayStaffCounter && action==='overview'}
           <div class="staff-payout-area"><StaffCounterExpenses/></div>
         {/if}
         {#if active.cashierUid === currentUid && canRecordPettyCash && action==='petty'}
@@ -376,13 +389,7 @@
             <label>
               Expense category
               <select bind:value={pettyCategory}>
-                <option>Travel & conveyance</option>
-                <option>Fuel</option>
-                <option>Office supplies</option>
-                <option>Repairs & maintenance</option>
-                <option>Courier & delivery</option>
-                <option>Food & staff welfare</option>
-                <option>Other</option>
+                {#each pettyOptions as [label]}<option value={label}>{label==='Water'?'Water (bottle / can)':label}</option>{/each}
               </select>
             </label>
 
@@ -447,7 +454,7 @@
                     <div><small>Card · shift total</small><b>{money(closeSummary.shift.card/100)}</b></div>
                   </div>
                   <details class="day-summary" open><summary>Today's Store receipts · {closeSummary.date}</summary><div>Cash {money(closeSummary.today.cash/100)} · UPI {money(closeSummary.today.upi/100)} · Card {money(closeSummary.today.card/100)} · Other {money(closeSummary.today.bank/100)} · Counter petty paid {money(closeSummary.todayPettyCashPaise/100)}</div></details>
-                  <p class="closing-hint">*Opening + recorded Store receipts − linked petty cash. Other cash movements may not belong to this drawer and are not automatically deducted. UPI/card figures are recorded collections, not bank settlements.</p>
+                  <p class="closing-hint">*Opening + recorded Store receipts − linked petty cash. A credit note is not proof of a cash refund. Other cash movements, including possible refunds without verified drawer evidence, are not automatically deducted. UPI/card figures are recorded collections, not bank settlements.</p>
                   {#if closeSummary.otherCashMovements||closeSummary.unresolvedPayments||closeSummary.businessDayChanged}
                     <p class="closing-warn">{closeSummary.otherCashMovements} other cash movement(s) · {closeSummary.unresolvedPayments} unclear payment record(s){closeSummary.businessDayChanged?' · Shift crosses India calendar days':''}. Explain before submitting. Accounts will review.</p>
                   {/if}
@@ -508,19 +515,19 @@
             </span>
 
             <span>
-              Verified closing cash:
+              Previous physical closing cash:
               {previousShift.closingCash === undefined
                 ? 'Not recorded'
                 : money(previousShift.closingCash)}
             </span>
 
-            {#if previousShift.status !== 'reviewed'}
+            {#if !previousReady}
               <strong>
                 Handover is locked until Accounts / Manager completes reconciliation.
               </strong>
             {:else}
               <strong class="handover-ready">
-                Ready for incoming cashier. Count the drawer and enter the exact amount below.
+                Count the actual cash. A matching count allows handover; Accounts review remains separate.
               </strong>
             {/if}
           </div>
@@ -545,16 +552,16 @@
           />
         </label>
 
+        {#if canManage&&mismatchRows.length}<div class="handover-card"><b>Recorded count differences</b>{#each mismatchRows as row(row.id)}<span>{row.actorName}: counted {money(row.countedCash)} · expected {money(row.expectedCash)} · difference {money(row.variance)}</span><small>{row.reason}</small>{/each}{#if mismatchMore}<small>More count discrepancy records exist; review the audit.</small>{/if}</div>{/if}
+        {#if openingMismatch&&previousReady}<p class="shift-error">Physical count differs from last closing. Recount before opening. If still different, record the reason.</p><label>Reason for cash difference<input bind:value={mismatchReason} maxlength="1000" placeholder="Explain the difference" /></label>{/if}
         <button
           class="shift-primary"
           onclick={openShift}
-          disabled={saving || !!pendingDrawer || drawerRecoveryBlocked || !!pendingManager || managerRecoveryBlocked || (!!previousShift && previousShift.status !== 'reviewed')}
+          disabled={saving || !!pendingDrawer || drawerRecoveryBlocked || !!pendingManager || managerRecoveryBlocked || !previousReady || toPaise(openingCash)===null || (openingMismatch&&mismatchReason.trim().length<12)}
         >
           {saving
             ? 'Opening…'
-            : previousShift
-              ? 'Count & open counter'
-              : 'Open counter'}
+            : openingMismatch?'Record count difference (do not open)':previousShift?'Count & log into cash counter':'Log into cash counter'}
         </button>
       {/if}
     {/if}
