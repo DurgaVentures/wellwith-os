@@ -16,17 +16,32 @@ export const openCashierShift=onCall(
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
  const db=getFirestore(),profileRef=db.collection('users').doc(uid);
  if(!allowed((await profileRef.get()).data()))throw new HttpsError('permission-denied','Active POS staff access required.');
- const d=request.data;
- if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='openingCash,requestId'||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||paise(d.openingCash)===null||Math.abs(d.openingCash*100-Math.round(d.openingCash*100))>0.00001)throw new HttpsError('invalid-argument','Enter a valid non-negative opening cash float.');
+ const d=request.data,versioned=d?.handoverVersion===1;
+ if(d?.action==='list_current_handover_mismatches'){
+  if(Object.keys(d).join(',')!=='action')throw new HttpsError('invalid-argument','Select current counter discrepancies only.');
+  return db.runTransaction(async tx=>{
+   const [profile,control]=await Promise.all([tx.get(profileRef),tx.get(db.doc('cashierShifts/active-control'))]);
+   if(!allowed(profile.data())||!['super_admin','owner','manager','accounts'].includes(String(profile.get('role'))))throw new HttpsError('permission-denied','Finance leadership required.');
+   const c=control.data(),prior=c?.lastClosedShiftId;
+   if(!idOk(prior)||c?.status!=='closed'||c.activeShiftId!==null)return {previousShiftId:null,rows:[],more:false};
+   const rows=await tx.get(db.collection('cashierHandoverMismatches').where('previousShiftId','==',prior).limit(21));
+   return {previousShiftId:prior,rows:rows.docs.slice(0,20).map(row=>({id:row.id,uid:row.get('uid'),actorName:row.get('actorName'),countedCash:row.get('countedCash'),expectedCash:row.get('expectedCash'),variance:row.get('variance'),reason:row.get('reason'),createdAt:row.get('createdAt')?.toMillis?.()??null})),more:rows.size>20};
+  });
+ }
+ if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!==(versioned?'expectedPreviousShiftId,handoverVersion,mismatchReason,openingCash,requestId':'openingCash,requestId')||(versioned&&(d.expectedPreviousShiftId!==null&&!idOk(d.expectedPreviousShiftId)||typeof d.mismatchReason!=='string'||d.mismatchReason.trim().length>1000))||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||paise(d.openingCash)===null||Math.abs(d.openingCash*100-Math.round(d.openingCash*100))>0.00001)throw new HttpsError('invalid-argument','Enter a valid non-negative opening cash float.');
  const amount=paise(d.openingCash)!;
  const shifts=db.collection('cashierShifts'),control=shifts.doc('active-control');
  const shift=shifts.doc(createHash('sha256').update(uid+':'+d.requestId.toLowerCase()).digest('hex'));
+ const reason=versioned?d.mismatchReason.trim():'';
+ const digest=versioned?createHash('sha256').update(JSON.stringify([uid,amount,d.expectedPreviousShiftId,reason])).digest('hex'):null;
+ const mismatchRef=db.doc('cashierHandoverMismatches/'+shift.id);
  return db.runTransaction(async tx=>{
-  const [profile,current,prior]=await Promise.all([tx.get(profileRef),tx.get(control),tx.get(shift)]);
+  const [profile,current,prior,mismatch]=await Promise.all([tx.get(profileRef),tx.get(control),tx.get(shift),tx.get(mismatchRef)]);
   const actor=profile.data();if(!allowed(actor))throw new HttpsError('permission-denied','Active POS staff access required.');
+  if(mismatch.exists){const r=mismatch.data()!;if(!versioned||r.uid!==uid||r.digest!==digest)throw new HttpsError('already-exists','Opening request already used with different details.');return {opened:false,mismatchRecorded:true,replayed:true,mismatchId:mismatchRef.id,previousShiftId:r.previousShiftId,expectedCash:r.expectedCash,countedCash:r.countedCash};}
   if(prior.exists){
    const record=prior.data()!;
-   if(record.cashierUid!==uid||paise(record.openingCash)!==amount)throw new HttpsError('already-exists','Opening request already used with different details.');
+   if(record.cashierUid!==uid||paise(record.openingCash)!==amount||(record.handoverRequestDigest??null)!==digest)throw new HttpsError('already-exists','Opening request already used with different details.');
    return {opened:true,shiftId:shift.id,replayed:true,handover:Boolean(record.handoverFromShiftId)};
   }
   const ctl=current.data();
@@ -34,14 +49,25 @@ export const openCashierShift=onCall(
   if(ctl&&(ctl.status!=='closed'||ctl.activeShiftId!==null))throw new HttpsError('failed-precondition','Cash drawer control needs manager review.');
   const previousId=ctl?.lastClosedShiftId??null;
   if(previousId!==null&&!idOk(previousId))throw new HttpsError('failed-precondition','Previous shift reference is invalid.');
+  if(versioned&&d.expectedPreviousShiftId!==previousId)throw new HttpsError('failed-precondition','Previous drawer changed. Refresh and count again.');
+  let priorStatus:string|null=null;
   if(previousId){
-   const previous=(await tx.get(shifts.doc(previousId))).data();
-   if(!previous||previous.status!=='reviewed')throw new HttpsError('failed-precondition','Previous cashier shift must be reconciled before opening the drawer.');
-   const expected=paise(previous.closingCash);
-   if(expected===null||expected!==amount)throw new HttpsError('failed-precondition','Opening float must match the previous verified closing cash.');
+   const previousSnap=await tx.get(shifts.doc(previousId)),previous=previousSnap.data();
+   const closing=previous?.closingReconciliation;
+   const expected=paise(previous?.closingCash);
+   const ordinaryCount=versioned&&previous?.status==='pending_review'&&!previous.lastManagerEventId&&previous.closedBy===previous.cashierUid&&previous.closedAt&&closing?.shiftId===previousId&&closing?.observedCashPaise===expected&&Number.isSafeInteger(closing.observedUpiPaise)&&closing.observedUpiPaise>=0&&Number.isSafeInteger(closing.observedCardPaise)&&closing.observedCardPaise>=0;
+   if(!previous||!(previous.status==='reviewed'||ordinaryCount))throw new HttpsError('failed-precondition','Previous drawer requires Accounts / Manager review before handover.');
+   if(expected===null)throw new HttpsError('failed-precondition','Previous physical cash count is unavailable.');
+   if(expected!==amount){
+    if(!versioned||reason.length<12)throw new HttpsError('failed-precondition','Physical opening cash differs. Recount or record a detailed mismatch reason.',{handoverMismatch:true,expectedCash:expected/100,countedCash:amount/100});
+    tx.create(mismatchRef,{uid,actorName:String(actor?.displayName??actor?.name??actor?.employeeName??'POS cashier'),digest,requestId:d.requestId,previousShiftId:previousId,previousShiftVersion:previousSnap.updateTime??null,expectedCash:expected/100,countedCash:amount/100,variance:(amount-expected)/100,reason,createdAt:FieldValue.serverTimestamp(),status:'recorded'});
+    return {opened:false,mismatchRecorded:true,replayed:false,mismatchId:mismatchRef.id,previousShiftId:previousId,expectedCash:expected/100,countedCash:amount/100};
+   }
+   priorStatus=previous.status;
   }
+  if(versioned&&reason)throw new HttpsError('invalid-argument','A mismatch reason is only for a different physical count. Clear the reason and confirm the matching count.');
   const stamp=FieldValue.serverTimestamp(),name=String(actor?.displayName??actor?.name??actor?.employeeName??'POS cashier');
-  tx.create(shift,{cashierUid:uid,cashierName:name,status:'open',openingCash:amount/100,openedAt:stamp,openedAtClient:new Date().toISOString(),createdAt:stamp,createdBy:uid,handoverFromShiftId:previousId||null,handoverConfirmed:Boolean(previousId),handoverConfirmedBy:previousId?uid:null});
+  tx.create(shift,{cashierUid:uid,cashierName:name,status:'open',openingCash:amount/100,openedAt:stamp,openedAtClient:new Date().toISOString(),createdAt:stamp,createdBy:uid,handoverFromShiftId:previousId||null,handoverConfirmed:Boolean(previousId),handoverConfirmedBy:previousId?uid:null,...(versioned?{handoverVersion:1,handoverRequestDigest:digest,handoverPriorStatus:priorStatus,handoverPhysicalCount:amount/100}: {})});
   tx.set(control,{status:'open',activeShiftId:shift.id,lastClosedShiftId:previousId||null,updatedAt:stamp,updatedBy:uid});
   return {opened:true,shiftId:shift.id,replayed:false,handover:Boolean(previousId)};
  });

@@ -88,5 +88,19 @@ try{
  const cc=await call('manageCashierShiftIntervention',{...correct,action:'commit',requestId:randomUUID(),reviewDigest:cp.body.result.reviewDigest},c);assert.ok(cc.ok,JSON.stringify(cc.body));
  assert.equal((await db.doc('cashierShifts/'+managerShift).get()).data().status,'pending_review');assert.equal((await db.doc('cashierShifts/'+managerShift).get()).data().closingCash,5);assert.equal((await db.doc('cashierShifts/'+managerShift).collection('managerEvents').get()).size,2);
  assert.equal((await db.collection('journalEntries').get()).size,0);assert.equal((await db.collection('expenses').get()).size,2);
+ const rotatePrevious='rotate-pending',rotateRef=db.doc('cashierShifts/'+rotatePrevious);
+ const priorData={cashierUid:uid,status:'pending_review',openingCash:100,closingCash:100,closedBy:uid,closedAt:Timestamp.now(),closingReconciliation:{shiftId:rotatePrevious,observedCashPaise:10000,observedUpiPaise:0,observedCardPaise:0}};
+ await rotateRef.set(priorData);await db.doc('cashierShifts/active-control').set({status:'closed',activeShiftId:null,lastClosedShiftId:rotatePrevious});
+ const v={handoverVersion:1,expectedPreviousShiftId:rotatePrevious,mismatchReason:'',openingCash:100,requestId:randomUUID()};
+ const mismatch={...v,openingCash:98,mismatchReason:'Physical recount differs by two rupees.',requestId:randomUUID()};
+ const bad=await call('openCashierShift',mismatch,staff);assert.ok(bad.ok&&bad.body.result.mismatchRecorded);assert.equal(bad.body.result.opened,false);assert.ok((await call('openCashierShift',mismatch,staff)).body.result.replayed);
+ const rotated=await call('openCashierShift',v,staff);assert.ok(rotated.ok&&rotated.body.result.opened,JSON.stringify(rotated.body));assert.ok((await call('openCashierShift',v,staff)).body.result.replayed);
+ const newShiftId=rotated.body.result.shiftId;assert.equal((await rotateRef.get()).get('status'),'pending_review');
+ deny(await call('recordCashierPettyCash',{shiftId:newShiftId,amount:1,category:'Fuel',description:'Synthetic fuel',requestId:randomUUID()},t),'PERMISSION_DENIED');
+ const summaryEmpty=await call('getCashierClosingSummary',{shiftId:newShiftId},staff);assert.ok(summaryEmpty.ok);assert.equal(summaryEmpty.body.result.expectedCashPaise,10000);
+ const fuel=await call('recordCashierPettyCash',{shiftId:newShiftId,amount:1,category:'Fuel',description:'Synthetic fuel',requestId:randomUUID()},staff);assert.ok(fuel.ok&&fuel.body.result.recorded);
+ const summaryPaid=await call('getCashierClosingSummary',{shiftId:newShiftId},staff);assert.ok(summaryPaid.ok);assert.equal(summaryPaid.body.result.expectedCashPaise,9900);
+ assert.equal((await db.collection('expenses').get()).size,3);assert.equal((await db.collection('journalEntries').get()).size,0);
+
  console.log('PASS own drawer, staff request/payment role separation, exact idempotent payouts and proof, split/credit/other-channel closing, stale review denial, exact closure replay, no duplicate journals');
 }finally{await db.terminate();}
