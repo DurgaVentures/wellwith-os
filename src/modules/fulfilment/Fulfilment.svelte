@@ -155,14 +155,19 @@
   const filtered = $derived(queued.filter(s => {
     const r = records[s.id]; const term = search.trim().toLowerCase();
     const matches = !term || [s.invoiceNo, s.customerName, s.customerMobile, s.customerAddress, s.shippingPostOffice, r?.trackingNumber ?? ''].join(' ').toLowerCase().includes(term);
-    return matches && (filter === 'all' || (filter === 'rto' ? (r?.status ?? 'pending') === 'returned' : (r?.status ?? 'pending') === filter));
+    const status=r?.status??'pending';
+    return matches && (filter === 'all' || (filter === 'rto' ? status === 'returned' : filter==='preparing'?['pending','packed'].includes(status):filter==='on_route'?['dispatched','in_transit'].includes(status):filter==='other'?!statuses.some(item=>item.value===status):status===filter));
   }));
   const currentPage=$derived(Math.min(page,Math.max(1,Math.ceil(filtered.length/pageSize))));
   const visibleOrders=$derived(filtered.slice((currentPage-1)*pageSize,currentPage*pageSize));
   const rtoCount = $derived(queued.filter(s => displayStatus(s) === 'returned').length);
-  const dispatchedCount = $derived(queued.filter(s => ['dispatched','in_transit','delivered'].includes(displayStatus(s))).length);
+  const dispatchedCount = $derived(queued.filter(s => ['dispatched','in_transit'].includes(displayStatus(s))).length);
   const pendingCount = $derived(queued.filter(s => ['pending','packed'].includes(displayStatus(s))).length);
   const deliveredCount = $derived(queued.filter(s => displayStatus(s) === 'delivered').length);
+  const cancelledCount=$derived(queued.filter(s=>displayStatus(s)==='cancelled').length);
+  const otherCount=$derived(queued.length-pendingCount-dispatchedCount-deliveredCount-rtoCount-cancelledCount);
+  const metricChips=$derived([{key:'all',label:'All orders',count:queued.length},{key:'preparing',label:'Pending / packed',count:pendingCount},{key:'on_route',label:'On route',count:dispatchedCount},{key:'delivered',label:'Delivered',count:deliveredCount},{key:'rto',label:'RTO',count:rtoCount},{key:'cancelled',label:'Cancelled',count:cancelledCount},...(otherCount>0?[{key:'other',label:'Other',count:otherCount}]:[])]);
+  function filterDispatch(key:string){filter=key;page=1;}
 
 
   async function load() {
@@ -478,25 +483,23 @@
   import './Fulfilment.css';
 </script>
 <div class="fulfilment-module">
-<div class="page-heading">
-  <div><p class="eyebrow">INVENTORY & SUPPLY</p><h1>Fulfilment & Dispatch</h1><p class="muted">{isTelecaller ? 'Read-only tracking for online orders attributed to your CRM leads. Use the latest status and tracking details to update customers.' : 'Online POS orders arrive with saved recipient and delivery address. Manage courier dispatch and tracking manually here.'}</p></div>
-  <button class="refresh" onclick={load} disabled={loading}>{loading?'Loading…':'↻ Refresh'}</button>
+<div class="page-heading dispatch-hub-heading">
+  <h1>Dispatch &amp; labels</h1>
+  <div class="dispatch-header-actions">
+    {#if authorized&&!isTelecaller}<button type="button" class="secondary dispatch-bulk-button" onclick={openBulk} disabled={loading}><span aria-hidden="true">▣</span> Bulk print labels</button>{/if}
+    <button type="button" class="refresh" onclick={load} disabled={loading} aria-label={loading?'Loading orders':'Refresh orders'} title="Refresh orders"><span aria-hidden="true">↻</span><span class="dispatch-refresh-text">{loading?'Loading…':'Refresh'}</span></button>
+  </div>
 </div>
 {#if error}<div class="message error">{error}</div>{/if}
 {#if notice}<div class="message success">{notice}</div>{/if}
 {#if authorized}
-  <div class="metrics">
-    <div><span>Online orders</span><strong>{queued.length}</strong></div>
-    <div><span>Pending / packed</span><strong>{pendingCount}</strong></div>
-    <div><span>Dispatched / in transit</span><strong>{dispatchedCount}</strong></div>
-    <div><span>Delivered</span><strong>{deliveredCount}</strong></div>
-    <div><span>RTO shipments</span><strong>{rtoCount}</strong></div>
-  </div>
-  <section class="panel">
-    <div class="toolbar"><input aria-label="Search orders" bind:value={search} oninput={()=>page=1} placeholder="Search invoice, customer, mobile or tracking number…"/><select aria-label="Dispatch status" bind:value={filter} onchange={()=>page=1}><option value="all">All statuses</option><option value="rto">RTO only</option>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></div>
-    {#if !isTelecaller}
-      <button type="button" class="secondary" onclick={openBulk} disabled={loading}>Bulk print labels</button>
-    {/if}
+  <nav class="dispatch-status-chips" aria-label="Dispatch status overview">
+    {#each metricChips as chip (chip.key)}
+      <button type="button" class="dispatch-status-chip" class:active={filter===chip.key||(chip.key==='rto'&&filter==='returned')} aria-pressed={filter===chip.key||(chip.key==='rto'&&filter==='returned')} onclick={()=>filterDispatch(chip.key)}><span>{chip.label}</span><strong>{chip.count}</strong></button>
+    {/each}
+  </nav>
+  <section class="panel dispatch-register-panel">
+    <div class="toolbar dispatch-register-toolbar"><input aria-label="Search orders" bind:value={search} oninput={()=>page=1} placeholder="Search invoice, customer or tracking…"/><select aria-label="Dispatch status" bind:value={filter} onchange={()=>page=1}><option value="all">All statuses</option><option value="preparing">Pending / packed</option><option value="on_route">Dispatched / in transit</option><option value="rto">RTO only</option>{#each statuses as status}<option value={status.value}>{status.label}</option>{/each}{#if otherCount>0||filter==='other'}<option value="other">Other statuses</option>{/if}</select></div>
     {#if loading}<div class="empty">Loading online orders…</div>
     {:else if filtered.length===0}<div class="empty"><strong>No online orders found</strong><span>Completed POS orders with the Online sales channel will appear here.</span></div>
     {:else}
