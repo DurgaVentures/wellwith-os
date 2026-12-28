@@ -198,6 +198,9 @@ jobs:
       - name: Test registered upcoming exhibition enable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-upcoming-exhibition --only auth,firestore,functions "GCLOUD_PROJECT=demo-upcoming-exhibition node functions/test/upcomingExhibitionEnable.transport.mjs"
 
+      - name: Test staff paid online-order alert (synthetic provider)
+        run: firebase emulators:exec --config firebase.json --project demo-staff-order-alert --only firestore "GCLOUD_PROJECT=demo-staff-order-alert node functions/test/staffOrderPush.emulator.mjs"
+
       - name: Authenticated current exhibition activation transport
         run: firebase emulators:exec --config firebase.json --project demo-current-exhibition --only auth,firestore,functions "GCLOUD_PROJECT=demo-current-exhibition node functions/test/currentExhibitionActivation.transport.mjs"
 
