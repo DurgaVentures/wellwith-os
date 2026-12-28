@@ -2,6 +2,7 @@ import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import {bulkWarehouseTransfer} from './bulkWarehouseTransfer.js';
+import {assignLegacyExhibitionStock} from './assignLegacyExhibitionStock.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -39,6 +40,7 @@ export const manageInventoryTransactions = onCall(
     if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
     const data = (request.data ?? {}) as Payload;
     const action = data.action;
+    if(action==='legacy_exhibition_assignment_preview'||action==='legacy_exhibition_assignment')return assignLegacyExhibitionStock(uid,request.auth?.token?.role,data);
     if(action==='warehouse_bulk_transfer_preview'||action==='warehouse_bulk_transfer')return bulkWarehouseTransfer(uid,data);
     if (action !== 'warehouse_transfer') throw new HttpsError('invalid-argument', 'Unsupported inventory transaction.');
     const sourceBatchId = requiredText(data.sourceBatchId, 'Source batch');
