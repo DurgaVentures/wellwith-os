@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import StaffPunchReminder from '../modules/hr/StaffPunchReminder.svelte';
+  import {clearStaffOrderPushBinding,disableStaffOrderPush,reconcileStaffOrderPush,staffOrderPushMatches} from '../modules/customerStore/staffOrderPush';
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
   import { doc, onSnapshot } from 'firebase/firestore';
   // Keep feature modules out of the initial application bundle. Each module is
@@ -239,6 +240,7 @@
   async function handleSignOut() {
     if (!auth) return;
     try {
+      await disableStaffOrderPush().catch(()=>{});
       await signOut(auth);
       active = 'dashboard';
     } catch (error) {
@@ -254,6 +256,11 @@
         if (!supported) return;
         stopForegroundPush = onMessage(getMessaging(app!), payload => {
           const data = payload.data ?? {};
+          if(data.type==='staff_online_order_paid'){
+            const uid=auth?.currentUser?.uid??'';
+            if(!uid||!/^[a-f0-9]{64}$/.test(String(data.alertId??''))||!currentRole||!canAccessModule(currentRole,'appOrders')||!('Notification' in window)||Notification.permission!=='granted')return;
+            void staffOrderPushMatches(data.bindingId,uid).then(ok=>{if(ok&&auth?.currentUser?.uid===uid&&currentRole&&canAccessModule(currentRole,'appOrders'))void navigator.serviceWorker.ready.then(r=>r.showNotification('WELLWITH OS',{body:'New paid online order. Open App Orders to review.',tag:'staff-paid-'+data.alertId,icon:'/icons/wellwith-icon.svg',badge:'/icons/wellwith-icon.svg',data:{url:new URL('?appOrders=1',window.location.href).toString()}}));});return;
+          }
           if (!['whatsapp_message', 'whatsapp_push_test'].includes(String(data.type ?? '')) || !('Notification' in window) || Notification.permission !== 'granted') return;
           const url = data.url || (data.conversationId ? `https://app.wellwithkarnataka.in/?whatsappConversation=${encodeURIComponent(data.conversationId)}` : 'https://app.wellwithkarnataka.in/');
           void navigator.serviceWorker.ready.then(registration => registration.showNotification(
@@ -298,6 +305,7 @@
       stopProfile = null;
       currentRole = null;
       currentName = '';
+      void reconcileStaffOrderPush(user?.uid??'').catch(()=>{});
       if (!user) {
         sessionState = 'signed_out';
         sessionError = 'Sign in with your Firebase Authentication account to continue.';
@@ -326,6 +334,8 @@
         sessionState = 'ready';
         const pushConversation = new URL(window.location.href).searchParams.get('whatsappConversation');
         if (pushConversation && canAccessModule(currentRole, 'whatsappInbox')) active = 'whatsappInbox';
+        if (new URL(window.location.href).searchParams.get('appOrders')==='1' && canAccessModule(currentRole,'appOrders')) active='appOrders';
+        if (!canAccessModule(currentRole,'appOrders')) void clearStaffOrderPushBinding().catch(()=>{});
         if (!canAccessModule(currentRole, active)) active = 'dashboard';
       }, error => {
         if (!alive) return;

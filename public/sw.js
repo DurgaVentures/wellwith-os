@@ -92,6 +92,13 @@ self.addEventListener('push', event => {
         data:{url:target.toString()}
       });return;
     }
+    if(data.type==='staff_online_order_paid'){
+      const binding=await (await caches.open('wellwith-staff-order-push-v1')).match('/__wellwith_staff_order_push_binding__');
+      const current=binding?await binding.json().catch(()=>null):null;
+      if(!current?.bindingId||current.bindingId!==data.bindingId||!/^[a-f0-9]{64}$/.test(String(data.alertId??'')))return;
+      const target=new URL(APP_SHELL);target.searchParams.set('appOrders','1');
+      await self.registration.showNotification('WELLWITH OS',{body:'New paid online order. Open App Orders to review.',tag:'staff-paid-'+data.alertId,icon:new URL('icons/wellwith-icon.svg',APP_BASE).toString(),badge:new URL('icons/wellwith-icon.svg',APP_BASE).toString(),data:{url:target.toString()}});return;
+    }
     if (data.type && !['whatsapp_message', 'whatsapp_push_test'].includes(data.type)) return;
     const title = notification.title || data.title || 'New WhatsApp message';
     const options = {

@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'src/modules/customerStore/AppOrders.svelte'
+      - 'src/modules/customerStore/staffOrderPush.ts'
+      - 'src/app/AppShell.svelte'
+      - 'public/sw.js'
+      - 'tests/customer-store-push-worker.test.mjs'
       - 'tests/app-orders-responsive.browser.mjs'
       - '.github/workflows/app-orders-validation.yml'
 permissions:
@@ -27,3 +31,4 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node tests/app-orders-responsive.browser.mjs
+          node --test tests/customer-store-push-worker.test.mjs
