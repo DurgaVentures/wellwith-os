@@ -947,6 +947,7 @@
   <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     {#if name==='refresh'}<path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/>
     {:else if name==='search'}<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>
+    {:else if name==='history'}<path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/>
     {:else if name==='filter'}<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="white"/><circle cx="16" cy="12" r="2" fill="white"/><circle cx="10" cy="17" r="2" fill="white"/>
     {:else if name==='receipt'}<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3ZM9 7h6M9 11h6M9 15h4"/>
     {:else if name==='edit'}<path d="m4 20 4-.8L20 7l-3-3L5 16l-1 4ZM15 6l3 3"/>
@@ -995,20 +996,26 @@
     {/each}
   </nav>
   <section class="sr-kpi-strip" aria-label="Today and this month sales">
-    <div class:sr-kpi-unverified={!todayVerifiedAt||todayLoading||todayRefreshPending||!!todayError||!registerFresh||!!currentSummary?.invalidCount}><span>TODAY</span><strong>{currentSummary?formatRegisterMoney(currentSummary.todayGross):'—'}</strong><small>{currentSummary?currentSummary.todayCount+' invoices':todayLoading?'Loading sales…':'Unavailable'}</small></div>
-    <div class:sr-kpi-unverified={!monthVerifiedAt||summaryLoading||monthRefreshPending||!!summaryError||!registerFresh||!!currentMonth?.invalidCount}><span>THIS MONTH</span><strong>{currentMonth?formatRegisterMoney(currentMonth.monthGross):'—'}</strong><small>{summaryWindow.monthLabel}</small></div>
-  </section>
-  <details class="sr-status-disclosure sr-totals-status">
-    <summary><span class="sr-status-sr-only">Sales totals verification details</span>
-      <span class="sr-status-badges">{@render srReadBadge('Today',todayVerifiedAt,todayLoading||todayRefreshPending,!!todayError||!registerFresh,!!currentSummary?.invalidCount)}{@render srReadBadge('Month',monthVerifiedAt,summaryLoading||monthRefreshPending,!!summaryError||!registerFresh,!!currentMonth?.invalidCount)}</span>
-      <span class="sr-status-info" aria-hidden="true">i</span>
-    </summary>
+    <details class="sr-status-disclosure sr-totals-status">
+      <summary>
+        <span class="sr-status-sr-only">Sales totals verification details</span>
+        <span class="sr-kpi-value" class:sr-kpi-unverified={!todayVerifiedAt||todayLoading||todayRefreshPending||!!todayError||!registerFresh||!!currentSummary?.invalidCount}>
+          {@render srReadBadge('Today',todayVerifiedAt,todayLoading||todayRefreshPending,!!todayError||!registerFresh,!!currentSummary?.invalidCount)}
+          <strong>{currentSummary?formatRegisterMoney(currentSummary.todayGross):'—'}</strong><small>{currentSummary?currentSummary.todayCount+' invoices':todayLoading?'Loading sales…':'Unavailable'}</small>
+        </span>
+        <span class="sr-kpi-value" class:sr-kpi-unverified={!monthVerifiedAt||summaryLoading||monthRefreshPending||!!summaryError||!registerFresh||!!currentMonth?.invalidCount}>
+          {@render srReadBadge('This month',monthVerifiedAt,summaryLoading||monthRefreshPending,!!summaryError||!registerFresh,!!currentMonth?.invalidCount)}
+          <strong>{currentMonth?formatRegisterMoney(currentMonth.monthGross):'—'}</strong><small>{summaryWindow.monthLabel}</small>
+        </span>
+        <span class="sr-status-info" aria-hidden="true">i</span>
+      </summary>
     <div class="sr-status-detail">
       <p><b>Today:</b> {todayVerifiedAt?'Last verified '+todayVerifiedAt+' IST':'Not yet verified'}{todayLoading||todayRefreshPending?' · updating':''}.</p>
       <p><b>Month:</b> {monthVerifiedAt?'Last verified '+monthVerifiedAt+' IST':'Not yet verified'}{summaryLoading||monthRefreshPending?' · updating':''}.</p>
       <p>Paged totals are verified as of these read times, not a single atomic snapshot. Refresh to check corrections outside the recent list. Updating, stale or unverified badges do not indicate current totals.</p>
     </div>
-  </details>
+    </details>
+  </section>
   {#if todayError||summaryError}<div class="sr-summary-warning" role="status">{todayError} {summaryError} <button class="subtle-button" onclick={()=>{const uid=auth?.currentUser?.uid;if(uid)refreshTotals(loadEpoch,uid);}}>Retry totals</button></div>{/if}
   {#if currentMonth?.invalidCount}<p class="sr-summary-warning">Month: {currentMonth.invalidCount} completed invoice amounts require review.</p>{/if}
   {#if currentSummary}
@@ -1044,7 +1051,12 @@
     <button class="sr-mobile-filter-toggle" aria-expanded={showMobileFilters} onclick={() => showMobileFilters = !showMobileFilters}>
       {@render srIcon('filter')} <span>Filters</span> {#if [channelFilter, paymentFilter, statusFilter].some(value => value !== 'all') || fromDate || toDate}<i class="sr-filter-active-dot"></i>{/if}
       <span class="sr-filter-chevron" aria-hidden="true">{showMobileFilters ? '−' : '+'}</span>
-    </button></div>
+    </button>
+    {#if !historyActive}
+      <button type="button" class="sr-history-trigger" aria-label="Search full invoice history" aria-describedby="sr-history-search-help" title="Search full invoice history · 100 records per request" onclick={startHistory} disabled={!registerFresh||registerMoreLoading}>{@render srIcon('history')}<span>History</span></button>
+      <span id="sr-history-search-help" class="sr-status-sr-only">Optional search including older and undated invoices. Searches 100 records per request.</span>
+    {/if}</div>
+    {#if !historyActive&&historyNotice}<p class="sr-history-notice" role="status">{historyNotice}</p>{/if}
     <div class:sr-filters-expanded={showMobileFilters} class="sr-filter-area">
     <div class="sr-toolbar">
       <select aria-label="Sales channel" bind:value={channelFilter}><option value="all">All channels</option><option value="store">Store</option><option value="b2b">B2B</option><option value="online">Online</option><option value="exhibition">Exhibition</option></select>
@@ -1060,13 +1072,9 @@
     </div>
     </div>
 
-    <div class="sr-history-panel">
-      {#if !historyActive}
-        <button class="sr-load-more" onclick={startHistory} disabled={!registerFresh||registerMoreLoading}>Search full invoice history</button>
-        <small>Optional · searches 100 records per request, including older and undated invoices.</small>{#if historyNotice}<small role="status">{historyNotice}</small>{/if}
-      {:else}
+    {#if historyActive}<div class="sr-history-panel">
         <div class="sr-history-title"><strong>Historical invoice search</strong><button class="subtle-button" onclick={()=>resetHistory('Historical search canceled. No complete result is claimed.')}>Cancel / clear</button></div>
-        <p class="sr-history-caption">Current filters · document order, not date order. Separate from recent invoice export and totals.</p>
+        <p class="sr-history-caption">Current filters · 100 records per request · document order, not date order. Separate from recent invoice export and totals.</p>
         <div role="status" class="sr-history-progress">
           {#if historyLoading}Checking the server…{:else if historyError}Partial search · {historyError}{:else if historyPageReady}
             {historyFinished?'Search reached the end':'Partial search · more records available'} · {historyExamined} examined · {historyFound.length} matching this page.
@@ -1087,8 +1095,8 @@
           {#if historyError}<button class="subtle-button" disabled={historyLoading} onclick={()=>void readHistoryPage(historyCursor,historyPageIndex)}>Retry page</button>{/if}
           <button class="subtle-button" disabled={historyLoading||!historyPageReady||historyFinished} onclick={continueHistory}>Continue search</button>
         </div>
-      {/if}
-    </div>
+    </div>{/if}
+    <div class="sr-list-controls">
     <details class="sr-status-disclosure sr-list-status">
       <summary><span class="sr-status-sr-only">Invoice list verification details</span><span class="sr-status-badges">
         {@render srReadBadge('Recent',headVerifiedAt,loading,!registerFresh)}
@@ -1100,7 +1108,8 @@
         <p>Search, filters, transfer and export use up to the latest 500 verified invoices. Older records are as of their read time, not a live feed. Load older invoices or Refresh to check changes.</p>
       </div>
     </details>
-    {#if registerFresh&&!registerComplete&&!registerMoreLoading}<button class="sr-load-more" onclick={requestOlder}>{registerPartialError?'Retry older invoices':'Load older invoices · up to 500'}</button>{/if}
+    {#if registerFresh&&!registerComplete&&!registerMoreLoading}<button class="sr-load-more sr-older-trigger" aria-label={registerPartialError?'Retry older invoices':'Load older invoices · up to 500'} title="Load up to the latest 500 records" onclick={requestOlder}>{registerPartialError?'Retry older':'Load older'}</button>{/if}
+    </div>
     {#if registerMoreLoading}<div class="sr-list-progress" role="status">Loading older invoices · {sales.length} loaded. Search limited · export/transfer paused.</div>{/if}
     {#if registerPartialError}<div class="sr-summary-warning" role="status">{registerPartialError} Search limited · export/transfer paused.</div>{/if}
     {#if loading}
@@ -1612,5 +1621,65 @@ display:flex;justify-content:flex-end;margin:10px 0}
     .sr-mobile-sale-wrap .register-wa-button{width:44px;min-width:44px;min-height:44px;padding:6px;justify-content:center}
     .sr-mobile-sale-wrap .register-wa-button span{display:none}
     .sr-mobile-sale-wrap .register-wa-status{grid-column:1/-1;min-width:0;padding:0 3px 4px;overflow-wrap:anywhere}
+  }
+
+  /* Dense register overview: each operation retains a full 44px tap target. */
+  .sr-page-heading{margin-bottom:5px}
+  .sr-page-heading h1{font-size:21px;line-height:1.15;margin:0}
+  .sr-refresh{min-width:44px;min-height:44px}
+  .sales-channel-tabs{gap:4px;margin-bottom:5px;padding:3px}
+  .sales-channel-tabs>button{min-height:44px;padding:5px 8px}
+  .sr-kpi-strip{display:block;padding:3px 6px;margin-bottom:5px;border-radius:11px}
+  .sr-kpi-strip .sr-totals-status{margin:0}
+  .sr-kpi-strip:has(.sr-totals-status[open]){position:relative;top:auto}
+  .sr-kpi-strip .sr-totals-status summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) 20px;gap:5px;min-height:44px;padding:0;align-items:center}
+  .sr-kpi-strip .sr-kpi-value{display:grid;min-width:0;gap:1px;padding:0 4px;align-content:center;letter-spacing:0}
+  .sr-kpi-strip .sr-kpi-value+.sr-kpi-value{border-left:1px solid #527a64;padding-left:8px}
+  .sr-kpi-strip .sr-kpi-value strong{font-size:clamp(16px,3.8vw,20px);line-height:1.1;min-width:0;overflow-wrap:anywhere}
+  .sr-kpi-strip .sr-kpi-value small{font-size:10px;line-height:1.15;overflow-wrap:anywhere}
+  .sr-kpi-strip .sr-read-badge{justify-self:start;max-width:100%;font-size:10px;line-height:1.05;padding:2px 5px;letter-spacing:0;gap:3px}
+  .sr-kpi-strip .sr-read-badge span{font-size:10px;line-height:1.05;letter-spacing:0;font-weight:500}
+  .sr-kpi-strip .sr-status-detail{margin:4px 0 2px}
+  .sr-tender-card{padding:6px 8px;margin-bottom:5px;border-radius:10px}
+  .sr-tender-heading{font-size:12px;line-height:1.15}
+  .sr-tender-heading>span{font-size:11px;line-height:1.15;min-width:0}
+  .sr-tender-grid{margin-top:4px}
+  .sr-tender-grid>div{gap:1px;padding:0 6px}
+  .sr-tender-grid b{font-size:clamp(12px,3.5vw,16px);line-height:1.15;overflow-wrap:anywhere}
+  .sr-tender-grid small{font-size:10px;line-height:1.15}
+  .sr-panel{padding:8px}
+  .sr-search-row{gap:5px;margin-bottom:4px;align-items:stretch}
+  .sr-search-field{min-height:44px;padding:0 7px;gap:5px}
+  .sr-search-field input{min-height:44px}
+  .sr-search-row .sr-mobile-filter-toggle,.sr-history-trigger{display:inline-flex;min-width:44px;min-height:44px;margin:0;padding:5px 8px;gap:4px;align-items:center;justify-content:center;flex:none;border:1px solid #d9e5dc;border-radius:10px;background:#f8fbf9;color:#315d45;font-size:12px;font-weight:700;white-space:nowrap}
+  .sr-history-trigger:disabled{opacity:.55;cursor:not-allowed}
+  .sr-history-trigger:focus-visible{outline:2px solid #387853;outline-offset:2px}
+  .sr-history-notice{margin:2px 0 4px;font-size:10px;line-height:1.25;color:#526858;overflow-wrap:anywhere}
+  .sr-list-controls{display:flex;align-items:center;gap:5px;margin-bottom:4px;min-width:0}
+  .sr-list-controls .sr-list-status{flex:1;min-width:0;margin:0}
+  .sr-list-controls .sr-list-status summary{min-height:44px;gap:4px}
+  .sr-list-controls .sr-status-badges{gap:3px}
+  .sr-list-controls .sr-read-badge{padding:3px 5px;gap:3px}
+  .sr-list-controls .sr-older-trigger{width:auto;min-width:84px;min-height:44px;margin:0;padding:5px 8px;flex:none;font-size:11px}
+  .sr-list-controls:has(.sr-list-status[open]){flex-wrap:wrap}
+  .sr-list-controls:has(.sr-list-status[open]) .sr-list-status{flex-basis:100%}
+  @media(max-width:1000px){
+    .sr-page-heading h1{font-size:20px}
+    .sales-channel-tabs{gap:3px;padding:0 0 2px}
+    .sales-channel-tabs>button{padding:5px 6px;min-width:44px}
+    .sales-channel-tabs strong{font-size:11px}
+    .sr-kpi-strip .sr-kpi-value strong{font-size:clamp(15px,4.6vw,19px)}
+    .sr-kpi-strip .sr-kpi-value small{font-size:9px}
+    .sr-tender-grid>div{padding:0 4px}
+    .sr-search-field input{font-size:16px;padding:5px 0}
+    .sr-search-row .sr-mobile-filter-toggle,.sr-history-trigger{padding:5px 6px;font-size:11px}
+    .sr-search-row .sr-mobile-filter-toggle svg,.sr-history-trigger svg{width:16px;height:16px;flex:none}
+  }
+  @media(max-width:360px){
+    .sr-search-row .sr-mobile-filter-toggle,.sr-history-trigger{gap:3px;padding:4px;min-width:44px}
+    .sr-search-field{padding:0 5px;gap:3px}
+    .sr-search-field svg{width:15px;flex:none}
+    .sr-list-controls .sr-older-trigger{min-width:65px;padding:4px;font-size:10px}
+    .sr-list-controls .sr-read-badge{padding:3px;font-size:9px;gap:2px}
   }
 </style>

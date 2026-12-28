@@ -47,10 +47,24 @@ try{
   const kpi=p.getByRole('region',{name:'Today and this month sales'});
   await kpi.getByText(formatRegisterMoney(165200),{exact:true}).last().waitFor();
   assert.ok((await kpi.innerText()).includes(formatRegisterMoney((firstDay?1652:1150)*100)));
+  await p.locator('.sr-totals-status .sr-read-fresh').nth(1).waitFor();
+  const density=await p.evaluate(()=>{window.scrollTo(0,0);const visible=el=>el.getClientRects().length>0;const rows=[...document.querySelectorAll('.sr-mobile-sale-wrap,.sr-table tbody tr')].filter(visible);const nav=[...document.querySelectorAll('.mobile-bottom-nav')].find(visible);const cutoff=nav?Math.min(innerHeight,nav.getBoundingClientRect().top):innerHeight;return{firstTop:Math.round(rows[0]?.getBoundingClientRect().top??0),fullRows:rows.filter(r=>{const b=r.getBoundingClientRect();return b.top>=0&&b.bottom<=cutoff}).length,cutoff:Math.round(cutoff)};});
+  const oldTop={320:690,390:698,768:719,1280:790}[width];
+  console.log('DENSITY_CANDIDATE',JSON.stringify({width,...density,oldTop}));
+  assert.ok(density.firstTop<=oldTop-110,'first invoice should gain at least 110px at '+width+': '+density.firstTop);
+  if(width===390)assert.ok(density.fullRows>=2,'at least two full invoice rows should fit before bottom navigation');
+  assert.equal(await p.locator('.sr-history-panel').count(),0,'inactive history must not take a content panel');
+  const historyTrigger=p.getByRole('button',{name:'Search full invoice history',exact:true});
+  const searchRow=p.locator('.sr-search-row'),historyBox=await historyTrigger.boundingBox(),searchBox=await searchRow.boundingBox();
+  assert.ok(historyBox&&searchBox&&historyBox.width>=44&&historyBox.height>=44&&historyBox.y>=searchBox.y-1&&historyBox.y+historyBox.height<=searchBox.y+searchBox.height+1,'History tap target and search-row alignment');
+  for(const target of [p.getByRole('button',{name:'Refresh sales register'}),p.getByRole('button',{name:/Filters/}),p.getByRole('button',{name:/Load older invoices/}),...await p.getByRole('navigation',{name:'Sales channels'}).getByRole('button').all()]){
+    const size=await target.boundingBox();assert.ok(size&&size.width>=44&&size.height>=44,'overview control must retain 44px touch target');
+  }
+  if(width<=390)assert.equal((await p.evaluate(()=>window.__registerReads)).includes(100),false,'History must remain opt-in');
   const totalsDisclosure=p.locator('.sr-totals-status'),listDisclosure=p.locator('.sr-list-status');
   await totalsDisclosure.locator('.sr-read-fresh').nth(1).waitFor();
   assert.equal(await totalsDisclosure.locator('.sr-status-detail').isVisible(),false);
-  const collapsed=await totalsDisclosure.boundingBox();assert.ok(collapsed&&collapsed.height<=55,'collapsed totals disclosure exceeds one compact touch row');
+  const collapsed=await totalsDisclosure.boundingBox();assert.ok(collapsed&&collapsed.height<=55,'collapsed totals disclosure exceeds one compact touch row: '+collapsed?.height);
   await totalsDisclosure.locator('summary').click();
   assert.match(await totalsDisclosure.locator('.sr-status-detail').innerText(),/Today: Last verified.*IST/s);
   assert.match(await totalsDisclosure.locator('.sr-status-detail').innerText(),/Month: Last verified.*not a single atomic snapshot/s);
@@ -172,7 +186,7 @@ try{
    const panel=p.locator('.sr-history-panel');
    if(width===320){
     await p.evaluate(()=>window.__holdHistory=true);
-    await start.click();await p.waitForFunction(()=>typeof window.__releaseHistory==='function');
+    await start.focus();await start.press('Enter');await p.waitForFunction(()=>typeof window.__releaseHistory==='function');
     await panel.getByRole('button',{name:'Cancel / clear'}).click();
     await p.evaluate(()=>window.__releaseHistory());
     await start.waitFor();
@@ -216,6 +230,26 @@ try{
   }
  }finally{await db.doc('sales/zz-history-legacy-1').delete();await db.doc('sales/zz-history-legacy-2').delete();await db.doc('sales/zz-history-legacy-broken').delete();}
 
+ // Long amounts, customer and invoice text must fit the compact overview without truncation.
+ const huge=db.doc('sales/dense-amount-fixture');
+ const hugeValue=123456789.99,longInvoice='INV-2026-27/12345678901234567890',longCustomer='Synthetic Customer With A Very Long Full Name That Must Wrap';
+ await huge.set({...base,invoiceNo:longInvoice,customerName:longCustomer,saleDate:w.today,createdAt:new Date(Date.now()+120000),total:hugeValue,subtotal:hugeValue,paidAmount:hugeValue});
+ try{
+  for(const width of [320,390,768,1280]){
+   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(30000);
+   await p.route('**/*',r=>['localhost','127.0.0.1'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+   await p.goto('http://127.0.0.1:5175/?super_admin');
+   await p.locator('.sr-totals-status .sr-read-fresh').nth(1).waitFor();
+   const visibleInvoice=width<=1000?p.locator('.sr-mobile-sale-main strong').filter({hasText:longInvoice}):p.locator('.sr-table td strong').filter({hasText:longInvoice});
+   await visibleInvoice.waitFor();assert.equal(await visibleInvoice.textContent(),longInvoice);
+   assert.ok(await p.getByText(longCustomer,{exact:true}).first().count()>0);
+   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'long value viewport overflow '+width);
+   for(const amount of await p.locator('.sr-kpi-value strong,.sr-tender-grid b').all()){
+    assert.ok(await amount.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'long money clipped '+width);
+   }
+   await p.close();
+  }
+ }finally{await huge.delete();}
  if(w.monthStart!==w.today){
    const issue=Timestamp.now(),priorDay=new Date(Date.parse(w.today)-86400000).toISOString().slice(0,10);
    await db.doc('sales/date-correction-fixture').set({...base,invoiceNo:'DATE/FIXTURE',saleDate:w.today,invoiceIssueDate:w.today,createdAt:issue,invoiceIssuedAt:issue,transactionChannel:'store',paymentMode:'UPI'});
