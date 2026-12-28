@@ -4,21 +4,22 @@ import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
 const port=5220;
 const fixtures=`
+const role=new URL(location.href).searchParams.get('role')==='telecaller'?'telecaller':'cashier';
 const indiaDay=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
 const products=[{id:'p',name:'Synthetic retry bottle',sku:'RETRY-01',category:'Fixture',status:'active',unit:'pcs',retailPrice:750,onlinePrice:750,b2bPrice:750,purchaseCost:400,gstRate:5}];
 const customers=[{id:'a',name:'First Fixture',mobile:'9000000001',status:'active',type:'retail',totalOrders:3}];
 const locations=Object.fromEntries(['store','exhibition','online'].map(id=>[id,{id,type:id,status:'active'}]));
 const stock=['store','exhibition','online'].map(warehouseId=>({id:'batch-'+warehouseId,productId:'p',batchNo:'SYN',remainingQty:10,status:'active',warehouseId,warehouseType:warehouseId,...(warehouseId==='exhibition'?{exhibitionId:'fixture-event'}:{})}));
-const datasets={users:[{id:'fixture',role:'cashier',status:'active'}],products,customers,posStockBatches:stock.map(x=>({...x})),inventoryBatches:stock.map(x=>({...x})),businessSettings:[{id:'invoice',paymentMethods:['Cash','UPI','Card'],defaultPaymentMode:'UPI'},{id:'warehouseLocations',channelIsolation:{version:1,status:'active',b2bWarehouse:'store'},locations},{id:'crmAssignment'}],invoiceSequences:[],leads:[],exhibitionEvents:[{id:'fixture-event',eventName:'Fixture exhibition',startDate:indiaDay,endDate:indiaDay,venue:'Fixture',city:'Mangalore',state:'Karnataka',pincode:'575001',status:'active'}],posHeldBills:[],sales:[],inventoryMovements:[]};
+const datasets={users:[{id:'fixture',role,status:'active'}],products,customers,posStockBatches:stock.map(x=>({...x})),inventoryBatches:stock.map(x=>({...x})),businessSettings:[{id:'invoice',paymentMethods:['Cash','UPI','Card'],defaultPaymentMode:'UPI'},{id:'warehouseLocations',channelIsolation:{version:1,status:'active',b2bWarehouse:'store'},locations},{id:'crmAssignment'}],invoiceSequences:[],leads:role==='telecaller'?[{id:'pos_mobile_9000000001',name:'Hidden CRM lead',mobile:'9000000001',assignedToUid:'another-user',source:'POS Exhibition',stage:'follow_up'}]:[],exhibitionEvents:[{id:'fixture-event',eventName:'Fixture exhibition',startDate:indiaDay,endDate:indiaDay,venue:'Fixture',city:'Mangalore',state:'Karnataka',pincode:'575001',status:'active'}],posHeldBills:[],sales:[],inventoryMovements:[]};
 let seq=0;const cloned=x=>JSON.parse(JSON.stringify(x));const find=r=>(datasets[r.table]??[]).find(d=>d.id===r.id);
 export const collection=(_d,table)=>({table,filters:[]});export const doc=(_d,table,id)=>_d?.table&&table===undefined?{table:_d.table,id:'generated-'+(++seq)}:{table,id};
 export const where=(field,op,value)=>({field,op,value});export const query=(r,...filters)=>({...r,filters});export const limit=(n)=>({n});
-export const getDoc=async(r)=>{const v=find(r);return{id:r.id,ref:r,exists:()=>!!v,data:()=>cloned(v??{})};};export const getDocFromServer=getDoc;
+export const getDoc=async(r)=>{const v=find(r);if(role==='telecaller'&&r.table==='leads'&&v?.assignedToUid!=='fixture')throw Error('Missing or insufficient permissions.');return{id:r.id,ref:r,exists:()=>!!v,data:()=>cloned(v??{})};};export const getDocFromServer=getDoc;
 export const getDocs=async(r)=>{const docs=(datasets[r.table]??[]).filter(d=>(r.filters??[]).every(f=>!f.field||f.op!=='=='||d[f.field]===f.value)).map(d=>({id:d.id,data:()=>cloned(d)}));return{docs,size:docs.length,empty:!docs.length};};export const getDocsFromServer=getDocs;
 export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUser));return()=>{};};
 export const serverTimestamp=()=>({seconds:1,nanoseconds:0});export const Timestamp={fromDate:v=>v,fromMillis:v=>({seconds:Math.floor(v/1000),nanoseconds:0})};export const connectFunctionsEmulator=()=>{};
 const deny=async()=>{throw Error('Unexpected direct write in fixture')};export const addDoc=deny,deleteDoc=deny,setDoc=deny,updateDoc=deny;
-const attempts=[];const commits=[];window.__retryFixture={attempts,commits,datasets};
+const attempts=[];const commits=[];const calls=[];window.__retryFixture={attempts,commits,datasets,calls};
 const runAttempt=async fn=>{const writes=[];const tx={get:getDoc,set:(ref,data,options)=>writes.push({kind:'set',ref,data:cloned(data),merge:!!options?.merge}),update:(ref,data)=>writes.push({kind:'update',ref,data:cloned(data)})};await fn(tx);return writes;};
 export const runTransaction=async(_db,fn)=>{try{
  let writes=await runAttempt(fn);
@@ -32,8 +33,20 @@ export const runTransaction=async(_db,fn)=>{try{
  for(const w of writes){const list=datasets[w.ref.table]??(datasets[w.ref.table]=[]);const index=list.findIndex(d=>d.id===w.ref.id);if(w.kind==='update'&&index<0)throw Error('Missing fixture update target '+w.ref.table);const row={...(w.kind==='update'||w.merge?list[index]??{}:{}),id:w.ref.id,...w.data};if(index<0)list.push(row);else list[index]=row;commits.push(cloned(w));}
 }catch(e){window.__retryFixture.error=e.stack;throw e;}};
 export const httpsCallable=(_f,name)=>async(payload)=>{
+ calls.push({name,payload});
+ if(name==='saveCustomerMaster'&&payload.action==='posQuickSave'){
+  if(role!=='telecaller'||payload.channel!=='exhibition'||payload.mobile!=='9000000002')throw Error('Unexpected POS quick save');
+  const id='mobile_'+payload.mobile;if(!customers.some(c=>c.id===id))customers.push({id,name:payload.name,mobile:payload.mobile,status:'active',type:'retail',totalOrders:0});
+  return{data:{saved:true,customerId:id,created:true}};
+ }
+ if(name==='saveCustomerMaster'&&payload.action==='prepareTelecallerPosCrm'){
+  if(role!=='telecaller'||!payload.saleId||!['store','exhibition'].includes(payload.channel))throw Error('Unexpected CRM prepare');
+  if(new URL(location.href).searchParams.get('prepareUnavailable'))throw Error('Synthetic prepare unavailable');
+  return{data:{prepared:true}};
+ }
  if(name==='getPreviousPurchasePrices')return{data:{prices:{},actualPrices:[],lookupStatus:'complete',message:''}};
- if(name==='manageWhatsAppInvoiceDelivery'&&payload.action==='permissionStatus')return{data:{eligible:false,enabled:false}};
+ if(name==='manageWhatsAppInvoiceDelivery'&&payload.action==='permissionStatus')return{data:{available:true,state:'unrecorded',revision:0}};
+ if(name==='manageWhatsAppInvoiceDelivery'&&payload.action==='recordInPersonInvoiceOnce')return{data:{recorded:true,revision:1,replayed:false}};
  throw Error('Unexpected callable '+name);
 };`;
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'pos-price-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/functions','firebase/auth'].includes(id))return '\0fixture-data';},load(id){if(id==='\0fixture-data')return fixtures;},transform(source,id){if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><div class="page-content" id="fixture"></div></main></div>';mount(PosHome,{target:document.getElementById('fixture')});`;if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture'}},db={},functions={},app={options:{projectId:'demo-pos-price'}},hasConfig=true;`;if(id.endsWith('/services/firebase/componentAuth.ts'))return `export function observeComponentAuth(auth,cb){queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}`;if(id.endsWith('/services/offline/connectivityMonitor.ts'))return `export const createConnectivityMonitor=({onStateChange})=>({start(){onStateChange('online')},stop(){}});`;if(id.endsWith('/services/offline/offlineOrderQueue.ts'))return `export const getOfflineOrderQueue=async()=>[],enqueueOfflineOrder=async()=>{throw Error('Fixture denies queued orders')},getOfflineSaleDocumentId=()=>'',updateOfflineOrder=enqueueOfflineOrder;`;}},svelte()]});await vite.listen();
@@ -72,4 +85,53 @@ try {
   console.log('PASS '+channel+' '+width+'px forced transaction retry: one committed invoice line, exact GST/tender, one movement and customer update');
   await p.close();
  }
+ for(const [width,newCustomer,channel,method] of [[320,false,'Exhibition','UPI'],[390,true,'Exhibition','UPI'],[1280,false,'Exhibition','Cash'],[768,false,'Store','UPI']]){
+  const p=await browser.newPage({viewport:{width,height:950},serviceWorkers:'block'});
+  p.setDefaultTimeout(60000);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:'+port+'/?role=telecaller');
+  await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).waitFor();
+  await p.locator('.channel-switch button').filter({hasText:channel}).click();
+  if(newCustomer){
+   await p.getByRole('button',{name:'＋ Add details'}).click();await p.getByLabel('Customer name',{exact:true}).fill('New synthetic');await p.getByLabel('Customer mobile',{exact:true}).fill('9000000002');
+   await p.getByRole('button',{name:'＋ Save customer'}).click();await p.locator('.selected-customer').getByText('New synthetic',{exact:true}).waitFor();
+  }else{
+   await p.getByPlaceholder('Search name or mobile…').fill('First Fixture');await p.getByRole('button',{name:/First Fixture 9000000001/}).click();
+  }
+  await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).click();
+  if(width<768)await p.locator('.mobile-checkout-button').click();
+  const cart=width<768?p.locator('.mobile-cart-drawer'):p.locator('.cart-panel');
+  await cart.getByRole('button',{name:method,exact:true}).click();
+  if(width>=768)await p.getByRole('button',{name:'Review bill & payment'}).click();
+  const review=width<768?cart:p.locator('.checkout-sheet');
+  await review.locator('.payment-confirm-check input').check();
+  await review.locator('.invoice-consent-option input').check();
+  await review.getByRole('button',{name:/Confirm & complete sale/}).click();
+  try{await p.waitForFunction(()=>window.__retryFixture.datasets.sales.length===1&&window.__retryFixture.calls.some(x=>x.payload.action==='recordInPersonInvoiceOnce'),{},{timeout:15000});}catch{throw Error((await p.locator('body').innerText()).slice(-3000)+' '+await p.evaluate(()=>window.__retryFixture.error));}
+  const {attempts,commits,datasets,calls}=await p.evaluate(()=>window.__retryFixture),sale=datasets.sales[0];
+  assert.equal(attempts.length,2);assert.equal(sale.crmFollowUpMaterialization,'telecaller_server_v1');assert.equal(sale.paymentMode,method);assert.equal(sale.channel,channel.toLowerCase());assert.equal(sale.total,750);
+  assert.equal(calls.filter(x=>x.payload.action==='prepareTelecallerPosCrm').length,1);const prep=calls.find(x=>x.payload.action==='prepareTelecallerPosCrm').payload;assert.equal(prep.saleId,sale.id);assert.equal(prep.customerId,sale.customerId);
+  assert.equal(calls.filter(x=>x.payload.action==='recordInPersonInvoiceOnce').length,1);
+  assert.equal(calls.find(x=>x.payload.action==='recordInPersonInvoiceOnce').payload.input.saleId,sale.id);
+  assert.equal(commits.filter(w=>w.ref.table==='leads').length,0);assert.equal(datasets.leads[0].assignedToUid,'another-user');
+  assert.equal(datasets.inventoryMovements.length,1);assert.equal(commits.filter(w=>w.ref.table==='customers').length,1);
+  assert.equal(datasets.customers.find(c=>c.id===sale.customerId).totalOrders,newCustomer?1:4);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  console.log('PASS telecaller '+channel+' '+method+' '+(newCustomer?'new customer quick save':'repeat selected customer')+' consent and retry '+width);
+  await p.close();
+ }
+ // If Hosting releases before the updated prepare route, no sequence, sale or inventory write may begin.
+ const blocked=await browser.newPage({viewport:{width:390,height:950},serviceWorkers:'block'});blocked.setDefaultTimeout(60000);
+ await blocked.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await blocked.goto('http://127.0.0.1:'+port+'/?role=telecaller&prepareUnavailable=1');
+ await blocked.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).waitFor();
+ await blocked.locator('.channel-switch button').filter({hasText:'Exhibition'}).click();
+ await blocked.getByPlaceholder('Search name or mobile…').fill('First Fixture');await blocked.getByRole('button',{name:/First Fixture 9000000001/}).click();
+ await blocked.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).click();await blocked.locator('.mobile-checkout-button').click();
+ const blockedCart=blocked.locator('.mobile-cart-drawer');await blockedCart.getByRole('button',{name:'UPI',exact:true}).click();await blockedCart.locator('.payment-confirm-check input').check();await blockedCart.getByRole('button',{name:/Confirm & complete sale/}).click();
+ await blocked.getByText(/Synthetic prepare unavailable/).first().waitFor();
+ const noWrite=await blocked.evaluate(()=>window.__retryFixture);
+ assert.ok(noWrite.calls.some(x=>x.payload.action==='prepareTelecallerPosCrm'));assert.equal(noWrite.attempts.length,0);assert.equal(noWrite.datasets.sales.length,0);assert.equal(noWrite.datasets.invoiceSequences.length,0);assert.equal(noWrite.datasets.inventoryMovements.length,0);assert.equal(noWrite.commits.filter(w=>['sales','invoiceSequences','inventoryMovements','inventoryBatches','posStockBatches','customers','leads'].includes(w.ref.table)).length,0);
+ console.log('PASS marked telecaller prepare unavailable: no invoice sequence, sale, inventory or CRM write');
+ await blocked.close();
 }finally{await browser.close();await vite.close();}

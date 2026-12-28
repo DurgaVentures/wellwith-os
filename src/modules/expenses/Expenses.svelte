@@ -1,5 +1,6 @@
 <script lang="ts">
-import {counterExpenseDuplicateVoid,type CounterExpenseDuplicateVoid} from '../../../functions/src/expenses/counterExpenseDuplicateVoid';
+import {counterExpenseDuplicateVoid,isEligibleDirectCounterExpense,type CounterExpenseDuplicateVoid} from '../../../functions/src/expenses/counterExpenseDuplicateVoid';
+import CounterDuplicateCorrection from './CounterDuplicateCorrection.svelte';
 import StaffCounterExpenses from './StaffCounterExpenses.svelte';
 import { httpsCallable } from 'firebase/functions';
 import { legacyExpenseReviewSnapshot, isLegacyExpenseReviewDigest } from '../../../functions/src/expenses/legacyExpenseReviewSnapshot';
@@ -10,12 +11,13 @@ import { auth, db, functions } from '../../services/firebase/client';
 type Unit='store'|'online'|'exhibition'|'administration'|'general';
 type Cat={id:string;businessUnit:Unit;category:string;subcategories:string[]};
 type EventOption={id:string;eventName:string;venue:string;city:string;startDate:string;endDate:string;status:string};
-type Entry={duplicateVoid:CounterExpenseDuplicateVoid|null;id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string;reviewVersion:ReviewVersion|null;reviewLegacySnapshot:string|null;cashierShiftId:string;paymentMode:string;paymentStatus:string;paidAmount:number;outstandingAmount:number;requesterName:string;recordedFrom:string};
+type Entry={directCorrectionCandidate:boolean;duplicateVoid:CounterExpenseDuplicateVoid|null;id:string;expenseNo:string;expenseDate:string;businessUnit:string;category:string;subcategory:string;description:string;totalAmount:number;exhibitionId:string;exhibitionName:string;reviewStatus:string;reviewNote:string;supplierInvoiceNo:string;paymentReference:string;attachmentUrl:string;vendorName:string;createdByName:string;reviewVersion:ReviewVersion|null;reviewLegacySnapshot:string|null;cashierShiftId:string;paymentMode:string;paymentStatus:string;paidAmount:number;outstandingAmount:number;requesterName:string;recordedFrom:string};
 type ReviewEvent={id:string;action:string;reason:string;previousStatus:string;newStatus:string;createdByName:string;createdAt:any};
 const units:{value:Unit;label:string}[]=[{value:'store',label:'Store'},{value:'online',label:'Online'},{value:'exhibition',label:'Exhibition'},{value:'administration',label:'Administration'},{value:'general',label:'General / shared'}];
 const today=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
 const money=(n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n||0);
 let cats=$state<Cat[]>([]),entries=$state<Entry[]>([]),events=$state<EventOption[]>([]),loading=$state(true),authorized=$state(false),canManage=$state(false),saving=$state(false),showForm=$state(false),editingId=$state(''),error=$state(''),notice=$state(''),search=$state(''),dateFrom=$state(''),dateTo=$state(''),filterUnit=$state(''),filterCategory=$state(''),filterExhibition=$state(''),selectedEntry=$state<Entry|null>(null),reviewHistory=$state<ReviewEvent[]>([]),reviewNote=$state(''),reviewing=$state(false),canReview=$state(false);
+let canCorrectDuplicates=$state(false),correctionBusy=$state(false),correctionCandidate=$state<{shiftId:string;expenseNo:string}|null>(null);
 let paymentMode=$state(''),proofInvoice=$state(''),proofPayment=$state(''),viewUid=$state('');
 let registerTab=$state<'all'|'review'|'counter'>('all'),advancedFilters=$state(false),visibleCount=$state(50);
 let form=$state({date:today(),unit:'general' as Unit,categoryId:'',subcategory:'',exhibitionId:'',description:'',amount:'',supplierInvoiceNo:'',paymentReference:''});
@@ -56,13 +58,13 @@ type CounterProofRequest={action:'addProof';expenseId:string;requestId:string;su
 type ExpenseRecovery={kind:'create';uid:string;payload:ExpenseCreateRequest}|{kind:'review';uid:string;payload:ExpenseReviewRequest}|{kind:'metadata';uid:string;payload:ExpenseMetadataRequest}|{kind:'proof';uid:string;payload:CounterProofRequest};
 let pendingExpense=$state<ExpenseRecovery|null>(null),expenseRecoveryBlocked=$state(false);
 const expenseKey=(uid:string)=>'wellwith-expense-recovery-v1:'+uid;
-function restoreExpense(uid:string){if(viewUid!==uid){reset();entries=[];cats=[];events=[];proofInvoice='';proofPayment='';viewUid=uid;}pendingExpense=null;expenseRecoveryBlocked=false;selectedEntry=null;showForm=false;editingId='';
+function restoreExpense(uid:string){if(viewUid!==uid){canCorrectDuplicates=false;correctionBusy=false;correctionCandidate=null;reset();entries=[];cats=[];events=[];proofInvoice='';proofPayment='';viewUid=uid;}pendingExpense=null;expenseRecoveryBlocked=false;selectedEntry=null;showForm=false;editingId='';
  try{const raw=sessionStorage.getItem(expenseKey(uid));if(!raw)return;const p=JSON.parse(raw) as ExpenseRecovery;
   if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid recovery marker');
   if(p.kind==='create'&&p.payload.mode==='create'&&p.payload.form&&typeof p.payload.form.amount==='number'||p.kind==='review'&&typeof p.payload.expenseId==='string'&&['approved','rejected'].includes(p.payload.action)&&(!!versionOf(p.payload.expectedVersion)||isLegacyExpenseReviewDigest(p.payload.expectedVersion))||p.kind==='metadata'&&typeof p.payload.expenseId==='string'&&!!versionOf(p.payload.expectedVersion)&&p.payload.form&&typeof p.payload.form.amount==='number')pendingExpense=p;else if(p.kind==='proof'&&p.payload.action==='addProof'&&typeof p.payload.expenseId==='string'&&typeof p.payload.supplierInvoiceNo==='string'&&typeof p.payload.paymentReference==='string')pendingExpense=p;else throw new Error('Invalid recovery payload');
  }catch{expenseRecoveryBlocked=true;}
 }
-const mutationBlocked=()=>!!pendingExpense||expenseRecoveryBlocked||saving||reviewing;
+const mutationBlocked=()=>!!pendingExpense||expenseRecoveryBlocked||saving||reviewing||correctionBusy;
 async function beginExpense(p:ExpenseRecovery){
  try{sessionStorage.setItem(expenseKey(p.uid),JSON.stringify(p));}
  catch{expenseRecoveryBlocked=true;error='Expense action not sent: recovery storage unavailable.';return;}
@@ -125,7 +127,7 @@ async function load(){
   const profile=await getDoc(doc(db,'users',uid));
   if(auth?.currentUser?.uid!==uid)return;
   if(!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'expenses'))throw new Error('Your role does not have Expenses access.');
-  authorized=true;canManage=canAccessModule(profile.data().role,'expensesMaster');canReview=['accounts','manager','owner','super_admin'].includes(String(profile.data().role));
+  authorized=true;canCorrectDuplicates=['owner','super_admin'].includes(String(profile.data().role));canManage=canAccessModule(profile.data().role,'expensesMaster');canReview=['accounts','manager','owner','super_admin'].includes(String(profile.data().role));
   const [cs,es,ev,settings]=await Promise.all([getDocs(collection(db,'expenseCategories')),getDocs(query(collection(db,'expenses'),orderBy('expenseDate','desc'),limit(1000))),getDocs(collection(db,'exhibitionEvents')),getDoc(doc(db,'businessSettings','invoice'))]);
   if(auth?.currentUser?.uid!==uid)return;
   events=ev.docs.map(d=>({id:d.id,...d.data()} as EventOption));
@@ -136,7 +138,7 @@ async function load(){
   }
   events=events.sort((a,b)=>b.startDate.localeCompare(a.startDate));
   cats=cs.docs.map(d=>({id:d.id,businessUnit:String(d.data().businessUnit??'general') as Unit,category:String(d.data().category??''),subcategories:Array.isArray(d.data().subcategories)?d.data().subcategories.map(String):[]})).filter(c=>c.category);
-  entries=es.docs.map(d=>{const v=d.data();return{duplicateVoid:counterExpenseDuplicateVoid(v),id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??''),reviewVersion:versionOf(v.updatedAt??v.createdAt),reviewLegacySnapshot:legacyExpenseReviewSnapshot(v),cashierShiftId:String(v.cashierShiftId??''),paymentMode:String(v.paymentMode??''),paymentStatus:String(v.paymentStatus??(v.status==='paid'?'paid':'unknown')),paidAmount:Number(v.paidAmount??(v.status==='paid'?v.totalAmount:0)),outstandingAmount:Number(v.outstandingAmount??0),requesterName:String(v.requesterName??''),recordedFrom:String(v.recordedFrom??'')};});
+  entries=es.docs.map(d=>{const v=d.data();return{directCorrectionCandidate:isEligibleDirectCounterExpense(v)&&v.counterExpenseDuplicateVoid==null,duplicateVoid:counterExpenseDuplicateVoid(v),id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??''),reviewVersion:versionOf(v.updatedAt??v.createdAt),reviewLegacySnapshot:legacyExpenseReviewSnapshot(v),cashierShiftId:String(v.cashierShiftId??''),paymentMode:String(v.paymentMode??''),paymentStatus:String(v.paymentStatus??(v.status==='paid'?'paid':'unknown')),paidAmount:Number(v.paidAmount??(v.status==='paid'?v.totalAmount:0)),outstandingAmount:Number(v.outstandingAmount??0),requesterName:String(v.requesterName??''),recordedFrom:String(v.recordedFrom??'')};});
  }catch(e){if(auth?.currentUser?.uid===uid){authorized=false;error=e instanceof Error?e.message:'Unable to load expenses.';}}finally{if(auth?.currentUser?.uid===uid)loading=false;}
 }
 async function save(){
@@ -181,13 +183,14 @@ async function addCounterProof(){
  if(!proofInvoice.trim()&&!proofPayment.trim()){error='Enter supporting proof.';return;}
  await beginExpense({kind:'proof',uid:user.uid,payload:{action:'addProof',expenseId:item.id,requestId:crypto.randomUUID(),supplierInvoiceNo:proofInvoice.trim(),paymentReference:proofPayment.trim()}});
 }
-if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreExpense(uid);else{viewUid='';entries=[];cats=[];events=[];reset();selectedEntry=null;proofInvoice='';proofPayment='';pendingExpense=null;expenseRecoveryBlocked=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
+if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreExpense(uid);else{viewUid='';canCorrectDuplicates=false;correctionBusy=false;correctionCandidate=null;entries=[];cats=[];events=[];reset();selectedEntry=null;proofInvoice='';proofPayment='';pendingExpense=null;expenseRecoveryBlocked=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
 <svelte:head><title>Expenses · WELLWITH OS</title></svelte:head>
 <div class="page-heading"><div><p class="eyebrow">FINANCE</p><h1>Expenses</h1><p class="muted">Payments, approvals and Store counter expenses.</p></div><button class="primary" onclick={()=>{if(mutationBlocked())return;error='';notice='';showForm=true;}} disabled={!!pendingExpense||expenseRecoveryBlocked||saving||reviewing||!authorized}>＋ Expense</button></div>
 {#if pendingExpense}<div class="message error">Expense action awaiting confirmation. <button class="primary" onclick={submitExpense} disabled={saving||reviewing||loading||!authorized}>Retry same expense action</button></div>{/if}
 {#if expenseRecoveryBlocked}<div class="message error">Expense recovery storage unavailable. No changes can be sent from this tab.</div>{/if}
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
+{#if authorized&&canCorrectDuplicates&&viewUid}{#key viewUid}<CounterDuplicateCorrection uid={viewUid} candidate={correctionCandidate} onClose={()=>correctionCandidate=null} onDone={load} onBusy={value=>correctionBusy=value}/>{/key}{/if}
 {#if loading}<div class="panel empty">Loading expenses…</div>{:else if !authorized}<div class="panel empty">Expense access unavailable.</div>{:else}
 <div class="stats"><div class="stat"><span>Today · recorded</span><strong>{money(dailyTotal)}</strong></div><div class="stat"><span>Month · recorded</span><strong>{money(monthTotal)}</strong></div><div class="stat"><span>Counter today · paid</span><strong>{money(counterToday)}</strong></div><div class="stat"><span>Pending review · {pendingReviews.length}</span><strong>{money(pendingReviewTotal)}</strong></div></div>
 <StaffCounterExpenses />
@@ -266,7 +269,7 @@ if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)r
     <div class="review-history"><h4>Review history</h4>{#each reviewHistory as item (item.id)}<div class="review-history-item"><div><strong>{item.action}</strong><span>{item.createdByName||'Authorised reviewer'}</span></div><small>{item.reason}</small></div>{:else}<p>No review history yet.</p>{/each}</div>
    </section>
   {/if}
-  <footer class="expense-detail-footer">{#if canManage&&!detail.cashierShiftId&&detail.recordedFrom!=='cashier_shift'}<button type="button" class="secondary" onclick={()=>{const entry=detail;selectedEntry=null;editEntry(entry);}}>Edit expense</button><button type="button" class="secondary delete-button" onclick={()=>{selectedEntry=null;void deleteEntry(detail);}}>Delete legacy expense</button>{/if}<button type="button" class="primary" onclick={()=>selectedEntry=null}>Close</button></footer>
+  <footer class="expense-detail-footer">{#if canCorrectDuplicates&&detail.directCorrectionCandidate&&!detail.duplicateVoid}<button type="button" class="secondary" disabled={mutationBlocked()} onclick={()=>{correctionCandidate={shiftId:detail.cashierShiftId,expenseNo:detail.expenseNo};selectedEntry=null;}}>Correct duplicate receipt</button>{/if}{#if canManage&&!detail.cashierShiftId&&detail.recordedFrom!=='cashier_shift'}<button type="button" class="secondary" onclick={()=>{const entry=detail;selectedEntry=null;editEntry(entry);}}>Edit expense</button><button type="button" class="secondary delete-button" onclick={()=>{selectedEntry=null;void deleteEntry(detail);}}>Delete legacy expense</button>{/if}<button type="button" class="primary" onclick={()=>selectedEntry=null}>Close</button></footer>
  </section>
 </div>
 {/if}
