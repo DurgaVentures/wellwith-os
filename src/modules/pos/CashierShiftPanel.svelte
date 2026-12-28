@@ -42,7 +42,8 @@
   let closingCash = $state('');
   let closingNote = $state('');
   let observedUpi=$state<number|undefined>(),observedCard=$state<number|undefined>();
-  let closeSummary=$state<CounterClosingSummary|null>(null),summaryLoading=$state(false);
+  let closeSummary=$state<CounterClosingSummary|null>(null),summaryLoading=$state(false),summaryError=$state('');
+  let summaryGeneration=0,refreshGeneration=0;
   let action=$state<'overview'|'petty'|'close'>('overview');
   const toPaise=(value:unknown)=>String(value??'').trim()!==''&&Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=10000000&&Math.abs(Number(value)*100-Math.round(Number(value)*100))<0.00001?Math.round(Number(value)*100):null;
   const previousReady=$derived(!previousShift||previousShift.status==='reviewed'||(previousShift.status==='pending_review'&&!previousShift.lastManagerEventId&&previousShift.closedBy===previousShift.cashierUid&&!!previousShift.closedAt&&previousShift.closingReconciliation?.shiftId===previousShift.id&&previousShift.closingReconciliation.observedCashPaise===toPaise(previousShift.closingCash)&&Number.isSafeInteger(previousShift.closingReconciliation.observedUpiPaise)&&Number.isSafeInteger(previousShift.closingReconciliation.observedCardPaise)));
@@ -51,18 +52,26 @@
   const upiVariance=$derived(closeSummary&&toPaise(observedUpi)!==null?toPaise(observedUpi)!-closeSummary.shift.upi:null);
   const cardVariance=$derived(closeSummary&&toPaise(observedCard)!==null?toPaise(observedCard)!-closeSummary.shift.card:null);
   const needsNote=$derived(!!closeSummary&&([countVariance,upiVariance,cardVariance].some(value=>value!==null&&value!==0)||closeSummary.otherCashMovements>0||closeSummary.unresolvedPayments>0||closeSummary.businessDayChanged));
+  function invalidateSummary(){summaryGeneration++;closeSummary=null;summaryLoading=false;summaryError='';}
   async function refreshClosingSummary(){
-    if(!active||!functions||active.cashierUid!==currentUid||summaryLoading)return;
-    const shiftId=active.id,uid=currentUid;
-    summaryLoading=true;closeSummary=null;error='';
+    if(!active||!functions||active.cashierUid!==currentUid||active.status!=='open'||auth?.currentUser?.uid!==currentUid)return;
+    const shiftId=active.id,uid=currentUid,opening=toPaise(active.openingCash),generation=++summaryGeneration;
+    summaryLoading=true;closeSummary=null;summaryError='';
+    const current=()=>generation===summaryGeneration&&currentUid===uid&&auth?.currentUser?.uid===uid&&active?.id===shiftId&&active?.cashierUid===uid&&active?.status==='open';
     try{
       const r=await httpsCallable<{shiftId:string},CounterClosingSummary>(functions,'getCashierClosingSummary')({shiftId});
-      if(currentUid===uid&&active?.id===shiftId&&r.data.shiftId===shiftId)closeSummary=r.data;
-    }catch(e){if(currentUid===uid)error=e instanceof Error?e.message:'Counter summary is unavailable.';}
-    finally{summaryLoading=false;}
+      if(!current())return;
+      const d=r.data;
+      if(d.version!==1||d.shiftId!==shiftId||d.openingCashPaise!==opening||!Number.isSafeInteger(d.expectedCashPaise)||![d.shift?.cash,d.shift?.upi,d.shift?.card,d.today?.cash,d.today?.upi,d.today?.card,d.today?.bank,d.todayPettyCashPaise,d.pettyCashPaise,d.pettyCount,d.otherCashMovements,d.unresolvedPayments].every(n=>Number.isSafeInteger(n)&&n>=0)||d.expectedCashPaise!==d.openingCashPaise+d.shift.cash-d.pettyCashPaise||!Number.isFinite(d.asOf)||typeof d.businessDayChanged!=='boolean'||!/^[a-f0-9]{64}$/.test(d.reviewDigest))throw Error('Counter payment summary could not be verified.');
+      closeSummary=d;
+    }catch{if(current())summaryError='Cash estimate unavailable. Refresh counter; no new amount confirmed.';}
+    finally{if(current())summaryLoading=false;}
   }
   function openClosing(){action='close';expanded=true;void refreshClosingSummary();}
-  function resetClosing(){closeSummary=null;observedUpi=undefined;observedCard=undefined;action='overview';}
+  function resetClosing(){invalidateSummary();observedUpi=undefined;observedCard=undefined;action='overview';}
+  function toggleExpanded(){expanded=!expanded;if(expanded)void refresh();}
+  function expenseChanged(){void refreshClosingSummary();}
+
 
 
   let pettyAmount = $state('');
@@ -91,7 +100,9 @@
   const controlRef = () => doc(db!, 'cashierShifts', 'active-control');
 
   async function refresh() {
-    const user = auth?.currentUser;
+    const user = auth?.currentUser,generation=++refreshGeneration;
+    const current=()=>generation===refreshGeneration&&auth?.currentUser?.uid===user?.uid;
+    invalidateSummary();
 
     if (!db || !user) {
       allowed = false;
@@ -102,12 +113,11 @@
     }
 
     loading = true;
-    closeSummary=null;
     error = '';
 
     try {
       const profile = await getDoc(doc(db!, 'users', user.uid));
-      if(auth?.currentUser?.uid!==user.uid)return;
+      if(!current())return;
 
       if (
         !profile.exists() ||
@@ -137,7 +147,7 @@
       allowed = true;
 
       const control = await getDoc(controlRef());
-      if(auth?.currentUser?.uid!==user.uid)return;
+      if(!current())return;
 
       previousShift = null;foreignOpen=false;mismatchRows=[];mismatchMore=false;
 
@@ -148,11 +158,11 @@
       ) {
         try{
           const shiftSnap=await getDoc(doc(db!, 'cashierShifts', String(control.data().activeShiftId)));
-          if(auth?.currentUser?.uid!==user.uid)return;
+          if(!current())return;
           active=shiftSnap.exists()?{id:shiftSnap.id,...shiftSnap.data()} as Shift:null;
           if(!active){foreignOpen=true;error='Active counter record unavailable. Ask Accounts to review.';}
         }catch(e){
-          if(auth?.currentUser?.uid!==user.uid)return;
+          if(!current())return;
           if((e as {code?:string})?.code!=='permission-denied')throw e;
           active=null;foreignOpen=true;
         }
@@ -168,13 +178,13 @@
             doc(db!, 'cashierShifts', previousId)
           );
 
-          if(auth?.currentUser?.uid!==user.uid)return;
+          if(!current())return;
           previousShift = previousSnap.exists()
             ? { id: previousSnap.id, ...previousSnap.data() } as Shift
             : null;
           if(previousShift&&canManage&&functions){
             try{const result=(await httpsCallable<{action:string},{previousShiftId:string;rows:MismatchRow[];more:boolean}>(functions,'openCashierShift')({action:'list_current_handover_mismatches'})).data;
-            if(auth?.currentUser?.uid===user.uid&&canManage&&previousShift?.id===result.previousShiftId){mismatchRows=result.rows;mismatchMore=result.more;}}
+            if(current()&&canManage&&previousShift?.id===result.previousShiftId){mismatchRows=result.rows;mismatchMore=result.more;}}
             catch{/* Finance list unavailable; physical count validation remains server-side. */}
           }
         }
@@ -188,7 +198,8 @@
       );
 
     } catch (e) {
-      if(auth?.currentUser?.uid!==user.uid)return;
+      if(!current())return;
+      active=null;foreignOpen=false;previousShift=null;
       error = e instanceof Error
         ? e.message
         : 'Unable to load cashier shift.';
@@ -196,7 +207,7 @@
       onShiftAccessChange(false);
 
     } finally {
-      if(auth?.currentUser?.uid===user.uid){loading=false;ready=true;}
+      if(current()){loading=false;ready=true;if(active?.cashierUid===currentUid&&active?.status==='open')void refreshClosingSummary();}
     }
   }
 
@@ -226,7 +237,7 @@
     try{
       if(p.kind==='open'){const r=await httpsCallable<OpenRequest,{opened:boolean;shiftId?:string;handover?:boolean;mismatchRecorded?:boolean;mismatchId?:string;previousShiftId?:string;expectedCash?:number;countedCash?:number}>(functions,'openCashierShift')(p.payload);if(auth?.currentUser?.uid!==p.uid)return;if(r.data.opened===false&&r.data.mismatchRecorded===true&&r.data.mismatchId&&r.data.previousShiftId===p.payload.expectedPreviousShiftId&&r.data.countedCash===p.payload.openingCash){notice='Opening count difference recorded. Counter stays closed. Ask Accounts / Manager to review or recount.';}else{if(!r.data.opened||!r.data.shiftId)throw new Error('Drawer opening not confirmed.');notice=r.data.handover?'Counter accepted. Physical cash matches the previous count; Finance review remains separate.':'Cashier drawer opened.';}openingCash='';mismatchReason='';}
       else if(p.kind==='close'){const r=await httpsCallable<CloseRequest,{closed:boolean;status:string}>(functions,'closeCashierShift')(p.payload);if(!r.data.closed)throw new Error('Drawer closure not confirmed.');notice='Counter closed. Cash and payment checks are saved for Accounts / Manager review.';closingCash='';closingNote='';resetClosing();}
-      else {const r=await httpsCallable<PettyRequest,{recorded:boolean;id:string;expenseNo:string}>(functions,'recordCashierPettyCash')(p.payload);if(!r.data.recorded||!r.data.id)throw new Error('Petty cash not confirmed.');notice='Petty cash of '+money(p.payload.amount)+' recorded. It will be included in shift cash-out reconciliation.';pettyAmount='';pettyDescription='';action='overview';}
+      else {const r=await httpsCallable<PettyRequest,{recorded:boolean;id:string;expenseNo:string}>(functions,'recordCashierPettyCash')(p.payload);if(!r.data.recorded||!r.data.id)throw new Error('Petty cash not confirmed.');notice='Petty cash of '+money(p.payload.amount)+' recorded. Counter estimate is updating.';pettyAmount='';pettyDescription='';action='overview';}
       if(auth?.currentUser?.uid!==p.uid)return;if(sessionStorage.getItem(drawerKey(p.uid))!==JSON.stringify(p))throw Error('Saved drawer attempt changed. Review the exact saved request.');sessionStorage.removeItem(drawerKey(p.uid));pendingDrawer=null;await refresh();
     }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const code=(e as {code?:string})?.code;
       if(['functions/invalid-argument','functions/failed-precondition','functions/already-exists'].includes(code??'')){try{sessionStorage.removeItem(drawerKey(p.uid));pendingDrawer=null;await refresh();error=e instanceof Error?e.message:'Drawer action not applied.';}catch{error='Unable to clear saved request. Retry the same drawer action.';}}
@@ -295,7 +306,7 @@
   <section class="shift-panel">
     <button
       class="shift-heading"
-      onclick={() => expanded = !expanded}
+      onclick={toggleExpanded}
       aria-expanded={expanded}
     >
       <span>
@@ -304,7 +315,7 @@
           {#if loading}
             Checking shift status…
           {:else if active}
-            {active.cashierUid===currentUid?'Your counter is open':'Open · '+active.cashierName}
+            {active.cashierUid===currentUid?!expanded?'Recorded expected cash · '+(closeSummary?money(closeSummary.expectedCashPaise/100):'—'):'Your counter is open':'Open · '+active.cashierName}
           {:else if foreignOpen}
             Another cashier has the counter open
           {:else}
@@ -337,32 +348,27 @@
         <p class="shift-muted">Loading current shift…</p>
 
       {:else if active}
-        <div class="shift-summary">
-          <div>
-            <small>Opened by</small>
-            <b>{active.cashierName}</b>
-          </div>
-
-          <div>
-            <small>Opening float</small>
-            <b>{money(active.openingCash)}</b>
-          </div>
-
-          <div>
-            <small>Started</small>
-            <b>
-              {active.openedAt?.toDate
-                ? active.openedAt.toDate().toLocaleString('en-IN')
-                : active.openedAtClient || '—'}
-            </b>
-          </div>
-
-          {#if active.handoverFromShiftId}
-            <div class="shift-handover-confirmed">
-              <small>Drawer handover</small>
-              <b>{active.handoverPriorStatus==='pending_review'?'Previous physical count accepted; Finance review pending':'Accepted from previous shift'}</b>
+        <div class="counter-balance">
+          {#if active.cashierUid===currentUid}
+            <div class="balance-hero">
+              <div><small>Recorded expected cash</small><strong aria-live="polite">{closeSummary?money(closeSummary.expectedCashPaise/100):'—'}</strong><small>{summaryLoading?'Updating…':closeSummary?'Updated '+new Date(closeSummary.asOf).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})+' · Not a physical cash count':'Not confirmed'}</small></div>
+              <button type="button" class="balance-refresh" aria-label="Refresh counter balance" onclick={refresh} disabled={loading||summaryLoading||saving}>↻</button>
             </div>
-          {/if}
+            {#if closeSummary}
+              <div class="balance-metrics">
+                <div><small>Opening float</small><b>{money(active.openingCash)}</b></div>
+                <div><small>Cash received</small><b>+ {money(closeSummary.shift.cash/100)}</b></div>
+                <div><small>Petty paid</small><b>− {money(closeSummary.pettyCashPaise/100)}</b></div>
+                <div><small>UPI</small><b>{money(closeSummary.shift.upi/100)}</b></div>
+                <div><small>Card</small><b>{money(closeSummary.shift.card/100)}</b></div>
+              </div>
+              {#if closeSummary.otherCashMovements||closeSummary.unresolvedPayments||closeSummary.businessDayChanged}<p class="closing-warn">Review needed · {closeSummary.otherCashMovements} other cash movement(s) · {closeSummary.unresolvedPayments} unclear payment record(s){closeSummary.businessDayChanged?' · Cross-day shift':''}. Not a verified physical count.</p>{/if}
+            {:else}
+              <div class="balance-metrics"><div><small>Opening float</small><b>{money(active.openingCash)}</b></div><div><small>Cash received</small><b>—</b></div><div><small>Petty paid</small><b>—</b></div></div>
+              {#if summaryError}<p class="closing-warn" role="alert">{summaryError}</p>{/if}
+            {/if}
+          {:else}<div class="balance-metrics"><div><small>Opening float</small><b>{money(active.openingCash)}</b></div></div>{/if}
+          <div class="balance-meta"><span>{active.cashierName} · {active.openedAt?.toDate?active.openedAt.toDate().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):active.openedAtClient||'—'}</span>{#if active.handoverFromShiftId}<span>{active.handoverPriorStatus==='pending_review'?'Previous count accepted · Finance review pending':'Previous count accepted'}</span>{/if}</div>
         </div>
 
         {#if active.cashierUid === currentUid || canManage}
@@ -370,11 +376,11 @@
             {#if active.cashierUid === currentUid && canRecordPettyCash}
               <button class="shift-secondary" onclick={()=>action=action==='petty'?'overview':'petty'}>−₹ Direct expense</button>
             {/if}
-            <button class="shift-primary" onclick={()=>{if(action==='close'){resetClosing();}else if(active?.cashierUid===currentUid){openClosing();}else action='close';}}>{action==='close'?'Hide close form':'✓ Leave / Close counter'}</button>
+            <button class="shift-primary" onclick={()=>{if(action==='close'){resetClosing();void refreshClosingSummary();}else if(active?.cashierUid===currentUid){openClosing();}else action='close';}}>{action==='close'?'Hide close form':'✓ Leave / Close counter'}</button>
           </div>
         {/if}
         {#if active.cashierUid === currentUid && canPayStaffCounter && action==='overview'}
-          <div class="staff-payout-area"><StaffCounterExpenses/></div>
+          <div class="staff-payout-area"><StaffCounterExpenses onChanged={expenseChanged}/></div>
         {/if}
         {#if active.cashierUid === currentUid && canRecordPettyCash && action==='petty'}
           <div class="petty-cash-box">
@@ -606,17 +612,6 @@
   .shift-state.open { background: #e5f4e9; color: #267044; }
   .shift-chevron { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: #edf3ee; color: #315d45; font-size: 20px; }
 
-  .shift-summary {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    padding: 20px 20px 16px;
-  }
-  .shift-summary > div { min-width: 0; padding: 14px 15px; border: 1px solid #edf1ed; border-radius: 12px; background: #f8faf8; }
-  .shift-summary small, .shift-summary b { display: block; }
-  .shift-summary small { color: #78867c; font-size: 11px; font-weight: 600; }
-  .shift-summary b { margin-top: 7px; color: #2b3e31; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
-  .shift-summary .shift-handover-confirmed { grid-column: 1 / -1; background: #eff8f1; border-color: #dcefe0; }
 
   .petty-cash-box, .shift-close-box {
     margin: 4px 20px 18px;
@@ -692,8 +687,6 @@
 
   @media (max-width: 700px) {
     .shift-heading { min-height: 68px; padding: 13px 15px; }
-    .shift-summary { grid-template-columns: 1fr 1fr; padding: 14px; gap: 9px; }
-    .shift-summary > div:last-child { grid-column: 1 / -1; }
     .petty-cash-box, .shift-close-box { margin: 4px 14px 14px; padding: 14px; gap: 12px; }
     .shift-error, .shift-notice { margin: 12px 14px 0; }
     .shift-primary { margin: 0 14px 14px; }
@@ -701,13 +694,19 @@
   @media (max-width: 440px) {
     .petty-cash-box, .shift-close-box { grid-template-columns: 1fr; }
     .petty-cash-box label:nth-of-type(3), .shift-section-heading, .petty-cash-box > small, .shift-close-box .shift-primary { grid-column: 1; }
-    .shift-summary { grid-template-columns: 1fr 1fr; }
-    .shift-summary b { font-size: 12px; }
   }
 
+  .counter-balance{padding:10px 14px 3px;min-width:0}
+  .balance-hero{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 14px;background:#e6f3e9;border:1px solid #cfe7d5;border-radius:13px;color:#244b33}
+  .balance-hero small,.balance-hero strong{display:block;overflow-wrap:anywhere}
+  .balance-hero small{font-size:11px;font-weight:650}.balance-hero strong{font-size:29px;line-height:1.22;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+  .balance-refresh{border:1px solid #b3d4be;background:#fff;color:#315d45;font-size:22px;border-radius:10px;min-width:44px;height:44px;cursor:pointer;flex:none}.balance-refresh:disabled{opacity:.5}
+  .balance-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(76px,1fr));gap:5px;margin-top:6px}
+  .balance-metrics>div{border:1px solid #dfe9e0;border-radius:8px;padding:7px;min-width:0;background:#f8faf8}
+  .balance-metrics small,.balance-metrics b{display:block;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.balance-metrics small{font-size:10px;color:#617767}.balance-metrics b{font-size:12px;margin-top:3px;color:#244b33}
+  .balance-meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;color:#718076;font-size:10px;padding:7px 1px}
+  .counter-balance .closing-warn{margin:5px 0}
   .shift-heading{min-height:58px;padding:12px 14px}
-  .shift-summary{padding:12px 14px 8px;gap:7px}
-  .shift-summary>div{padding:9px 10px}
   .shift-actions{display:flex;gap:8px;padding:6px 14px 12px;flex-wrap:wrap}
   .shift-actions .shift-primary,.shift-actions .shift-secondary{margin:0;flex:1;min-width:130px}
   .staff-payout-area{margin:0 14px}
@@ -724,5 +723,5 @@
   .closing-warn{background:#fff1d9;padding:8px;border-radius:8px;color:#80501f;font-size:12px;line-height:1.45}
   .closing-variances{display:flex;gap:6px;flex-wrap:wrap;font-size:11px;padding:7px;background:#e7efe9;border-radius:8px}
   .closing-variances span{flex:1;min-width:90px}.closing-variances b{display:block;margin:4px 0;font-size:13px}
-  @media(max-width:440px){.shift-heading{min-height:56px}.shift-summary{padding:10px}.closing-metrics b{font-size:14px}.shift-actions{padding-inline:10px}.staff-payout-area{margin-inline:10px}}
+  @media(max-width:440px){.shift-heading{min-height:56px}.counter-balance{padding:8px 10px 3px}.closing-metrics b{font-size:14px}.shift-actions{padding-inline:10px}.staff-payout-area{margin-inline:10px}}
 </style>

@@ -10,13 +10,13 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,st
  name:'cashier-expense-fixture',enforce:'pre',transform(source,id){
   if(id.endsWith('/src/main.ts'))return `import{mount}from'svelte';import './styles/global.css';const mode=new URLSearchParams(location.search).get('mode');const target=document.getElementById('app');target.classList.add('page-content');const mod=mode==='expenses'?await import('./modules/expenses/Expenses.svelte'):mode==='staff'?await import('./modules/expenses/StaffCounterExpenses.svelte'):mode==='books'?await import('./modules/books/Books.svelte'):await import('./modules/pos/CashierShiftPanel.svelte');mount(mod.default,{target});`;
   if(!['CashierShiftPanel.svelte','Expenses.svelte','StaffCounterExpenses.svelte','Books.svelte'].some(f=>id.endsWith('/'+f)))return;
-  const auth=`const auth={currentUser:{uid:'fixture',displayName:'Synthetic staff'}},db={},functions={};`;
+  const auth=`const auth={get currentUser(){return {uid:sessionStorage.getItem('fixture-uid')||'fixture',displayName:'Synthetic staff'}}},db={},functions={};`;
   const firestore=`
    const snap=(data:any)=>({id:data?.id??'fixture',exists:()=>data!==null,data:()=>data});
    const collection=(_d:any,name:string,...args:any[])=>({name,args}),doc=(_d:any,name:string,id:string)=>({name,id});
    const query=(r:any,..._args:any[])=>r,where=(...v:any[])=>v,orderBy=(...v:any[])=>v,limit=(...v:any[])=>v;
    const mode=new URLSearchParams(location.search).get('mode');const role=['expenses','manager','books'].includes(mode??'')?'owner':mode==='rotation'?'telecaller':'cashier';
-   const fixtureShift={id:'shift',cashierUid:['manager','books'].includes(mode??'')?'foreign-cashier':'fixture',cashierName:'Synthetic cashier',status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',openingCash:100,closedAtClient:'2026-12-26T12:00:00Z',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined,closingReconciliation:sessionStorage.getItem('fixture-normal-review')?{date:'2026-12-26',expectedCashPaise:10000,observedCashPaise:10000,shift:{cash:0,upi:3300,card:1500,bank:0},observedUpiPaise:3300,observedCardPaise:1500,pettyCashPaise:0,otherCashMovements:0,unresolvedPayments:0,variances:{cashPaise:0,upiPaise:0,cardPaise:0}}:undefined,openedAtClient:'2026-12-26T08:00:00Z'};
+   const fixtureShift={id:'shift',cashierUid:['manager','books'].includes(mode??'')?'foreign-cashier':'fixture',cashierName:'Synthetic cashier',status:sessionStorage.getItem('fixture-closed')?'pending_review':'open',openingCash:mode==='balance'?1110:100,closedAtClient:'2026-12-26T12:00:00Z',closingCash:Number(sessionStorage.getItem('fixture-manager-count')??115),lastManagerEventId:sessionStorage.getItem('fixture-manager-event')??undefined,closingReconciliation:sessionStorage.getItem('fixture-normal-review')?{date:'2026-12-26',expectedCashPaise:10000,observedCashPaise:10000,shift:{cash:0,upi:3300,card:1500,bank:0},observedUpiPaise:3300,observedCardPaise:1500,pettyCashPaise:0,otherCashMovements:0,unresolvedPayments:0,variances:{cashPaise:0,upiPaise:0,cardPaise:0}}:undefined,openedAtClient:'2026-12-26T08:00:00Z'};
    const getDoc=async(r:any)=>mode==='rotation'&&r.name==='cashierShifts'?(r.id==='active-control'?snap(sessionStorage.getItem('fixture-rotation-open')?{status:'open',activeShiftId:'new-shift',lastClosedShiftId:'shift'}:{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}):r.id==='shift'?snap({...fixtureShift,status:'pending_review',cashierUid:'old-cashier',closedBy:'old-cashier',closedAt:{toDate:()=>new Date()},closingCash:115,closingReconciliation:{shiftId:'shift',observedCashPaise:11500,observedUpiPaise:0,observedCardPaise:0}}):snap({...fixtureShift,id:'new-shift',cashierUid:'fixture',status:'open',openingCash:115,handoverFromShiftId:'shift',handoverPriorStatus:'pending_review'})):r.name==='users'?snap({role,status:'active',displayName:'Synthetic staff'}):r.name==='cashierShifts'&&r.id==='active-control'?snap(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'}):r.name==='cashierShifts'?snap({...fixtureShift,status:sessionStorage.getItem('fixture-closed')?'pending_review':'open'}):snap(null);
    const rows:Record<string,any[]>={
     cashierShifts:[{id:'active-control',...(sessionStorage.getItem('fixture-closed')?{status:'closed',activeShiftId:null,lastClosedShiftId:'shift'}:{status:'open',activeShiftId:'shift'})},fixtureShift],
@@ -34,14 +34,26 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,st
   const calls=`
    const httpsCallable=<Req,Res>(_f:any,name:string)=>async(payload:Req):Promise<{data:Res}>=>{
     const p=payload as any;
-    if(name==='getCashierClosingSummary')return {data:{version:1,shiftId:'shift',date:'2026-12-26',shiftStartedAt:1,openingCashPaise:10000,shift:{cash:3000,upi:3300,card:1500,bank:0},today:{cash:5000,upi:4000,card:2000,bank:0},pettyCashPaise:1500,pettyCount:1,todayPettyCashPaise:1500,expectedCashPaise:11500,otherCashMovements:0,unresolvedPayments:0,businessDayChanged:false,reviewDigest:'a'.repeat(64),asOf:1} as Res};
+    if(name==='getCashierClosingSummary'){
+     const mode=new URLSearchParams(location.search).get('mode');
+     const live=mode==='balance',rotation=mode==='rotation',opening=live?111000:rotation?11500:10000,cash=live||rotation?0:3000,petty=live||rotation?Number(sessionStorage.getItem('fixture-petty')||'0'):1500;
+     const result={version:1,shiftId:p.shiftId,date:'2026-12-26',shiftStartedAt:1,openingCashPaise:opening,shift:{cash,upi:3300,card:1500,bank:0},today:{cash:5000,upi:4000,card:2000,bank:0},pettyCashPaise:petty,pettyCount:petty?1:0,todayPettyCashPaise:petty,expectedCashPaise:opening+cash-petty,otherCashMovements:sessionStorage.getItem('fixture-uncertain')?1:0,unresolvedPayments:0,businessDayChanged:false,reviewDigest:'a'.repeat(64),asOf:1};
+     if(sessionStorage.getItem('fixture-delay-next')){sessionStorage.removeItem('fixture-delay-next');await new Promise(r=>setTimeout(r,2400));}
+     if(sessionStorage.getItem('fixture-summary-error'))throw Error('Synthetic summary unavailable');
+     return {data:result as Res};
+    }
     if(name==='openCashierShift'&&p.action==='list_current_handover_mismatches')return {data:{previousShiftId:'shift',rows:[],more:false} as Res};
     const recorded=JSON.parse(sessionStorage.getItem('fixture-calls')||'[]');
-    if(name==='manageStaffCounterExpenses'&&p.action==='list')return {data:{own:JSON.parse(sessionStorage.getItem('fixture-requests')||'[]'),pending:[],canPay:false,activeShiftId:null,mayReview:false,payoutsEnabled:false,more:false} as Res};
+    if(name==='manageStaffCounterExpenses'&&p.action==='list'){const live=new URLSearchParams(location.search).get('mode')==='balance',pending=live&&!sessionStorage.getItem('fixture-paid')?[{id:'staff-payout',requesterUid:'staff',requesterName:'Synthetic staff',amountPaise:10000,category:'Fuel',description:'Delivery',proofReference:'',status:'pending',expenseNo:'',resolutionNote:'',createdAt:1}]:[];return {data:{own:JSON.parse(sessionStorage.getItem('fixture-requests')||'[]'),pending,canPay:live,activeShiftId:live?'shift':null,mayReview:live,payoutsEnabled:live,more:false} as Res};}
     recorded.push({name,payload:p});sessionStorage.setItem('fixture-calls',JSON.stringify(recorded));
     if(name==='manageStaffCounterExpenses'&&p.action==='request'){
      sessionStorage.setItem('fixture-requests',JSON.stringify([{id:'syn',requesterUid:'fixture',requesterName:'Synthetic staff',amountPaise:p.amount*100,category:p.category,description:p.description,proofReference:p.proofReference,status:'pending',expenseNo:'',resolutionNote:'',createdAt:1}]));
      return {data:{saved:true,status:'pending',id:'syn'} as Res};
+    }
+    if(name==='manageStaffCounterExpenses'&&p.action==='pay'){
+     if(p.id!=='staff-payout'||p.shiftId!=='shift'||p.amountPaise!==10000)throw Error('Unexpected payout');
+     if(!sessionStorage.getItem('fixture-paid')){sessionStorage.setItem('fixture-paid','yes');sessionStorage.setItem('fixture-petty',String(Number(sessionStorage.getItem('fixture-petty')||0)+p.amountPaise));}
+     return {data:{saved:true,status:'paid',expenseNo:'PC-SYNTHETIC'} as Res};
     }
     if(name==='manageCashierShiftIntervention'){
      if(p.action==='preview')return {data:{ready:true,shiftId:p.shiftId,kind:p.kind,closingCash:p.closingCash,previousClosingCash:sessionStorage.getItem('fixture-manager-count')===null?null:Number(sessionStorage.getItem('fixture-manager-count')),openingCash:100,reviewDigest:'b'.repeat(64),financeReviewOutstanding:true,electronicReviewRequired:true} as Res};
@@ -51,13 +63,13 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,st
      return {data:{saved:true,shiftId:p.shiftId,eventId:'synthetic-manager-event',status:'pending_review',financeReviewOutstanding:true,electronicReviewRequired:true} as Res};
     }
     if(name==='openCashierShift'&&mode==='rotation'){if(p.openingCash!==115)return{data:{opened:false,mismatchRecorded:true,mismatchId:'m1',previousShiftId:'shift',expectedCash:115,countedCash:p.openingCash} as Res};sessionStorage.setItem('fixture-rotation-open','yes');return{data:{opened:true,shiftId:'new-shift',handover:true} as Res};}
-    if(name==='recordCashierPettyCash'&&mode==='rotation')return{data:{recorded:true,id:'p1',expenseNo:'PC-1'} as Res};
+    if(name==='recordCashierPettyCash'&&['rotation','balance'].includes(mode??'')){sessionStorage.setItem('fixture-petty',String(Number(sessionStorage.getItem('fixture-petty')||0)+p.amount*100));return{data:{recorded:true,id:'p1',expenseNo:'PC-1'} as Res};}
     if(name==='closeCashierShift'){sessionStorage.setItem('fixture-closed','yes');return {data:{closed:true,status:'pending_review'} as Res};}
     if(name==='saveExpenseEntry')return {data:{id:'new',expenseNo:'EXP-NEW'} as Res};
     throw Error('Unexpected synthetic call '+name);
    };
   `;
-  let result=source.replace(/import\s*\{\s*observeComponentAuth\s*\}\s*from\s*'[^']+';/,`const observeComponentAuth=(_auth:any,cb:(user:any)=>void)=>cb({uid:'fixture'});`)
+  let result=source.replace(/import\s*\{\s*observeComponentAuth\s*\}\s*from\s*'[^']+';/,`const observeComponentAuth=(_auth:any,cb:(user:any)=>void)=>{cb(_auth.currentUser);window.addEventListener('fixture-account-switch',()=>cb(_auth.currentUser));};`)
    .replace(/import\s*\{\s*auth,[^}]*\}\s*from\s*'[^']+';/,auth)
    .replace(/import\s*\{[^}]*\}\s*from\s*'firebase\/firestore';/,firestore)
    .replace(/import\s*\{\s*httpsCallable\s*\}\s*from\s*'firebase\/functions';/,calls);
@@ -71,6 +83,30 @@ try{
  for(const width of [320,390,768,1280]){
   const rotate=await open(width,'rotation');await rotate.getByRole('button',{name:/Store cash counter.*Log into cash counter/}).click();await rotate.getByText('Previous counter closing',{exact:true}).waitFor();const opening=rotate.getByLabel('Opening cash float');await opening.fill('114');assert.equal(await rotate.getByRole('button',{name:/Record count difference/}).isEnabled(),false);await rotate.getByLabel('Reason for cash difference').fill('Physical recount differs by one rupee');await rotate.getByRole('button',{name:/Record count difference/}).click();await rotate.getByText(/Opening count difference recorded/).waitFor();assert.equal(await rotate.evaluate(()=>sessionStorage.getItem('fixture-rotation-open')),null);
   await opening.fill('115');await rotate.getByRole('button',{name:/Count & log into cash counter/}).click();await rotate.getByText(/Counter accepted. Physical cash matches/).waitFor();await rotate.getByRole('button',{name:/Direct expense/}).click();await rotate.getByLabel('Expense category').selectOption('Water');await rotate.getByLabel('Amount (₹)').fill('10');await rotate.getByLabel('Purpose / description').fill('Water can');rotate.once('dialog',dialog=>dialog.accept());await rotate.getByRole('button',{name:'Record cash expense'}).click();await rotate.getByText(/Petty cash of/).waitFor();const rotationCalls=await rotate.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));assert.equal(rotationCalls[0].payload.expectedPreviousShiftId,'shift');assert.equal(rotationCalls[0].payload.openingCash,114);assert.equal(rotationCalls[1].payload.openingCash,115);assert.equal(rotationCalls[1].payload.mismatchReason,'');assert.equal(rotationCalls[2].payload.category,'Food & staff welfare');assert.equal(rotationCalls[2].payload.description,'Water: Water can');assert.equal(rotationCalls[2].payload.shiftId,'new-shift');assert.ok(await rotate.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));await rotate.close();
+  const live=await open(width,'balance');
+  await live.getByRole('button',{name:/Store cash counter/}).click();
+  await live.locator('.balance-hero strong').filter({hasText:/1,110[.]00/}).waitFor();
+  assert.match(await live.locator('.balance-metrics').innerText(),/Opening float\n₹1,110[.]00/);
+  await live.getByRole('button',{name:/Small expenses \/ counter cash/}).click();
+  // Keep an older in-flight summary while the actual confirmed payout triggers a newer summary.
+  await live.evaluate(()=>sessionStorage.setItem('fixture-delay-next','yes'));
+  await live.getByRole('button',{name:'Refresh counter balance'}).click();
+  // Refresh loads the exact current drawer and remounts the compact expense panel.
+  await live.getByRole('button',{name:/Small expenses \/ counter cash/}).click();
+  live.once('dialog',dialog=>dialog.accept());await live.getByRole('button',{name:'Confirm paid'}).click();
+  await live.getByText(/Cash payout recorded/).waitFor();
+  await live.locator('.balance-hero strong').filter({hasText:/1,010[.]00/}).waitFor();
+  await live.waitForTimeout(2600);assert.match(await live.locator('.balance-hero strong').innerText(),/1,010[.]00/);
+  assert.match(await live.locator('.balance-metrics').innerText(),/Opening float\n₹1,110[.]00/);
+  assert.match(await live.locator('.balance-metrics').innerText(),/Petty paid\n− ₹100[.]00/);
+  await live.getByRole('button',{name:/Request cash expense/}).click();await live.getByLabel('Amount (₹)').fill('5');await live.getByLabel('Purpose',{exact:true}).fill('Pending snack');await live.getByRole('button',{name:'Submit request'}).click();await live.getByText('Request submitted. No cash has been deducted yet.').waitFor();
+  await live.locator('.balance-hero strong').filter({hasText:/1,010[.]00/}).waitFor();
+  await live.getByRole('button',{name:/Direct expense/}).click();await live.getByLabel('Expense category').selectOption('Water');await live.getByLabel('Amount (₹)').fill('10');await live.getByLabel('Purpose / description').fill('Water can');live.once('dialog',dialog=>dialog.accept());await live.getByRole('button',{name:'Record cash expense'}).click();
+  await live.locator('.balance-hero strong').filter({hasText:/1,000[.]00/}).waitFor();
+  assert.equal(await live.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')).filter(x=>x.name==='manageStaffCounterExpenses'&&x.payload.action==='pay').length),1);
+  await live.evaluate(()=>sessionStorage.setItem('fixture-uncertain','yes'));await live.getByRole('button',{name:'Refresh counter balance'}).click();await live.getByText(/Review needed.*other cash movement/).waitFor();assert.ok(await live.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  await live.evaluate(()=>sessionStorage.setItem('fixture-summary-error','yes'));await live.getByRole('button',{name:'Refresh counter balance'}).click();await live.getByText(/Cash estimate unavailable/).waitFor();assert.equal(await live.locator('.balance-hero strong').innerText(),'—');
+  await live.evaluate(()=>{sessionStorage.removeItem('fixture-summary-error');sessionStorage.setItem('fixture-delay-next','yes')});await live.getByRole('button',{name:'Refresh counter balance'}).click();await live.evaluate(()=>{sessionStorage.setItem('fixture-uid','other-fixture');window.dispatchEvent(new Event('fixture-account-switch'))});await live.getByRole('button',{name:/Store cash counter.*Occupied/}).waitFor();await live.waitForTimeout(2600);assert.equal(await live.locator('.balance-hero strong').count(),0);await live.close();
   const p=await open(width);
   await p.getByRole('button',{name:/Store cash counter/}).click();
   await p.getByRole('button',{name:/Close counter/}).click();
