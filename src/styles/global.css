@@ -638,3 +638,16 @@ html,body{background:var(--ww-canvas);color:var(--ww-ink)}
    DOM notice and reveal on the next ordinary workspace, without covering chat. */
 .app-frame.whatsapp-focus .staff-release-slot{display:none!important}
 @media print{.staff-release-slot{display:none!important}}
+
+/* A lightweight opacity-only page entrance: no transform on the shell, so
+   fixed drawers keep their viewport geometry. No delay or animation retention. */
+@keyframes ww-module-enter-a{from{opacity:.88}to{opacity:1}}
+@keyframes ww-module-enter-b{from{opacity:.88}to{opacity:1}}
+.page-content.module-enter-a{animation:ww-module-enter-a 150ms ease-out}
+.page-content.module-enter-b{animation:ww-module-enter-b 150ms ease-out}
+.app-frame :is(.nav-item,.mobile-direct-link,.mobile-sub-link,.mobile-bottom-nav button,.orders-workspace-tabs button,.product-workspace-tabs button,.staff-workspace-nav button){transition:transform 120ms ease-out}
+.app-frame :is(.nav-item,.mobile-direct-link,.mobile-sub-link,.mobile-bottom-nav button,.orders-workspace-tabs button,.product-workspace-tabs button,.staff-workspace-nav button):not(:disabled):active{transform:scale(.98)}
+@media (prefers-reduced-motion:reduce), print{
+  .page-content.module-enter-a,.page-content.module-enter-b{animation:none!important}
+  .app-frame :is(.nav-item,.mobile-direct-link,.mobile-sub-link,.mobile-bottom-nav button,.orders-workspace-tabs button,.product-workspace-tabs button,.staff-workspace-nav button){transition:none!important;transform:none!important}
+}

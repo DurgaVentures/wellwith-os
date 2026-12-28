@@ -5,7 +5,7 @@ import {chromium} from 'playwright-core';
 
 const shell=readFileSync('src/app/AppShell.svelte','utf8');
 const main=readFileSync('src/main.ts','utf8');
-assert.ok(shell.includes('<section class="page-content">\n      <div id="staff-release-update-slot" class="staff-release-slot"></div>'));
+assert.match(shell,/<section class="page-content"[^>]*>\s*<div id="staff-release-update-slot" class="staff-release-slot"><\/div>/);
 assert.ok(main.includes("import.meta.env.MODE !== 'store'")&&main.includes("!new URLSearchParams(window.location.search).has('store')")&&main.includes("!new URLSearchParams(window.location.search).has('policy')"));
 const source=readFileSync('src/app/appUpdate.ts','utf8');
 const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
