@@ -76,10 +76,10 @@ try{
    await modal.getByText('Synthetic Exhibition',{exact:true}).waitFor();
    assert.match(await modal.innerText(),new RegExp(reviewInvoice.replace('/','\/')));
    assert.match(await modal.innerText(),/5 → 6/);assert.match(await modal.innerText(),/2 → 1/);assert.match(await modal.innerText(),/Verified prior transfer/);
-   assert.match(await modal.innerText(),/Independent opening lot · not eligible/);assert.match(await modal.innerText(),/Independent opening receipt not verified/);assert.match(await modal.innerText(),/Inventory has only its initial movement; POS references that same movement/);assert.match(await modal.innerText(),/No recorded transfer ancestry for this lot/);assert.match(await modal.innerText(),/3 available/);assert.match(await modal.innerText(),/Not reserved/);assert.match(await modal.innerText(),/No changes are made/);assert.match(await modal.innerText(),/Confirm separately/);
+   assert.match(await modal.innerText(),/Independent opening lot · not eligible/);assert.match(await modal.innerText(),/Independent opening receipt not verified/);assert.match(await modal.innerText(),/Inventory has only its initial movement; POS references that same movement/);assert.match(await modal.innerText(),/No recorded transfer ancestry for this lot/);assert.match(await modal.innerText(),/3 available/);assert.match(await modal.innerText(),/Not reserved/);assert.match(await modal.innerText(),/No changes are made/);assert.match(await modal.innerText(),/Original INV will remain in history/);
    if(role==='super_admin'){
-     const confirm=modal.getByRole('button',{name:'Confirm channel correction',exact:true});
-     assert.equal(await confirm.count(),1);assert.equal(await confirm.isDisabled(),true);
+     const confirm=modal.getByRole('button',{name:'Transfer',exact:true});
+     assert.equal(await confirm.count(),1);assert.equal(await confirm.isEnabled(),true);
    }else assert.equal(await modal.getByRole('button',{name:/confirm|post|save|cancel invoice/i}).count(),0);
    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'replacement preview overflow '+width);
    await modal.getByRole('button',{name:'Close review'}).click();
@@ -116,14 +116,9 @@ try{
  await page.getByRole('textbox',{name:'Search sales'}).fill(reviewInvoice);
  await page.getByRole('row').filter({hasText:reviewInvoice}).getByRole('button',{name:'View',exact:true}).click();
  await page.getByText('More actions',{exact:true}).click();
- await page.getByRole('button',{name:'Change Sales Channel',exact:true}).click();
+ await page.getByRole('button',{name:'Transfer to Exhibition',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'Review Exhibition invoice replacement'});
- const confirm=dialog.getByRole('button',{name:'Confirm channel correction',exact:true});await confirm.waitFor();assert.equal(await confirm.isDisabled(),true);
- await dialog.getByLabel('Correction reason').fill('Store selected instead of Exhibition');
- await dialog.getByLabel(/I confirm the original bill was never/).check();
- assert.equal(await confirm.isDisabled(),true);
- await dialog.getByLabel(/I verified the actual products/).check();
- assert.equal(await confirm.isEnabled(),true);
+ const confirm=dialog.getByRole('button',{name:'Transfer',exact:true});await confirm.waitFor();assert.equal(await confirm.isEnabled(),true);
  await confirm.click();
  await page.getByRole('status').filter({hasText:'cancelled and replaced by EX-'}).waitFor();
  const cancelled=(await db.doc('sales/review-replacement').get()).data();assert.equal(cancelled.status,'cancelled');

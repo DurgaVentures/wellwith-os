@@ -21,14 +21,14 @@ const money=(v:unknown):number|null=>typeof v==='number'&&Number.isFinite(v)&&v>
 const gstOk=(v:any,total:unknown)=>{const g=v?.gstSnapshot,amount=money(total),base=money(g?.taxableValue),tax=money(g?.totalTax),cgst=money(g?.cgst),sgst=money(g?.sgst),igst=money(g?.igst);return amount!==null&&base!==null&&tax!==null&&cgst!==null&&sgst!==null&&igst===0&&money(g?.grossValue)===amount&&base+tax===amount&&cgst+sgst===tax&&g?.version===1&&g?.calculation==='inclusive'&&g?.sellerStateCode==='29'&&g?.placeOfSupplyStateCode==='29'&&v?.customerStateCode==='29';};
 const locked=(s:any)=>['locked','isLocked','gstFiledAt','taxFiledAt','gstFiled','gstLocked','taxLocked','periodClosed','accountingLocked','eInvoiceId','irnNumber','irn','eInvoiceIrn','ewayBillNo','eWayBillNo','ewayBillNumber','cancelledAt','cancellationId','saleDateCorrectionId','offlineQueueId','openingStockHistoricalReconciliationId'].some(k=>Boolean(s[k]))||Boolean(s.eInvoice?.irn)||Boolean(s.eWayBill?.number);
 const validCost=(c:unknown):c is number=>typeof c==='number'&&Number.isFinite(c)&&c>0&&c<=10000000;
-const lotOk=(b:any,p:any,warehouse:string)=>{
+const lotOk=(b:any,p:any,warehouse:string,verifiedOpening=false)=>{
  const qty=scaled(b?.remainingQty),cap=scaled(b?.quantityReceived);
  return !!b&&!!p&&key(b.productId)&&b.productId===p.productId&&typeof b.batchNo==='string'&&!!b.batchNo&&b.batchNo===p.batchNo
  &&b.warehouseId===warehouse&&b.warehouseType===warehouse&&p.warehouseId===warehouse&&p.warehouseType===warehouse
  &&qty!==null&&qty===scaled(p.remainingQty)&&cap!==null&&qty<=cap&&b.status===(qty===0?'depleted':'active')&&p.status===b.status
  &&b.expiryDate===p.expiryDate&&b.receivedDate===p.receivedDate&&isDate(b.expiryDate)&&b.expiryDate>=day()&&isDate(b.receivedDate)&&b.receivedDate<=day()
  &&!Object.hasOwn(b,'openingStockClosedId')&&!Object.hasOwn(p,'openingStockClosedId')&&!b.openingStockClosed&&!p.openingStockClosed
- &&!b.locked&&!p.locked&&!b.reservedQty&&!p.reservedQty&&!b.exhibitionId&&!p.exhibitionId&&key(b.lastMovementId)&&b.lastMovementId===p.lastMovementId
+ &&!b.locked&&!p.locked&&!b.reservedQty&&!p.reservedQty&&!b.exhibitionId&&!p.exhibitionId&&(key(b.lastMovementId)&&b.lastMovementId===p.lastMovementId||verifiedOpening&&!b.lastMovementId&&key(b.initialMovementId)&&b.initialMovementId===p.lastMovementId)
  &&validCost(b.unitCost);
 };
 async function ancestry(db:Firestore,tx:Transaction,lot:DocumentSnapshot,sourceId:string,saleDate:string,saleCreatedAt:Timestamp){
@@ -77,7 +77,8 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
   for(const identity of d.invoices as {saleId:string;invoiceNo:string}[]){
    const sale=await tx.get(db.doc('sales/'+identity.saleId)),s=sale.data(),label=identity.invoiceNo+': ';
    if(!s||s.channel!=='store'||s.transactionChannel!=='store'||s.invoiceNo!==identity.invoiceNo||s.status!=='completed'||s.exhibitionId||s.reportingAttribution!==undefined||s.adjustedStock||s.stockShortageLines?.length||s.stockDeficitId||s.stockFulfilmentStatus==='shortage_pending'||s.lastSalesReturnId||s.lastCreditNoteId||(s.creditNoteAmount!==undefined&&s.creditNoteAmount!==0)||s.lastEditHistoryId||s.sourceOrderId||s.appOrderId||s.orderId||s.lastReceiptId||!isDate(s.saleDate)||s.saleDate<e!.startDate||s.saleDate>e!.endDate||s.saleDate>today||!(s.createdAt instanceof Timestamp)||!Array.isArray(s.items)||!s.items.length||s.items.length>20)fail(label+'Invoice requires manual review.');
-   if(s!.paymentMode!=='UPI'||s!.paymentStatus!=='paid'||typeof s!.total!=='number'||s!.total<=0||s!.paidAmount!==s!.total||s!.balanceDue!==0||s!.netBalanceDue!=null&&s!.netBalanceDue!==0||s!.paymentBreakdown)fail(label+'Only fully paid standalone UPI invoices are supported by this narrow review.');
+   // Payments are carried over verbatim; the transfer never collects or refunds money.
+   const legacyPaymentEligible=s!.paymentMode==='UPI'&&s!.paymentStatus==='paid'&&typeof s!.total==='number'&&s!.total>0&&s!.paidAmount===s!.total&&s!.balanceDue===0&&(s!.netBalanceDue==null||s!.netBalanceDue===0)&&!s!.paymentBreakdown;
    const [exactSale,movements,returns,notes,progress,reservation,outbox,attempts,linkedOutbox,dispatch,cancelAudit,deletionAudit,archive,...financialLinks]=await Promise.all([
     tx.get(db.collection('sales').where('invoiceNo','==',identity.invoiceNo).limit(2)),
     tx.get(db.collection('inventoryMovements').where('sourceId','==',identity.saleId).limit(61)),
@@ -103,11 +104,11 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
    const blockers:string[]=[];
    if(!periodOpen)blockers.push('Current accounting and GST month requires verified owner approval.');
    if(locked(s))blockers.push('Locked, e-invoiced, filed, previously corrected or cancelled record.');
-   if(s!.saleDate!==today||s!.invoiceIssueDate!==today||!(s!.invoiceIssuedAt instanceof Timestamp)||!s!.createdAt.isEqual(s!.invoiceIssuedAt))blockers.push('Only current business-day original issue/sale dates supported by this replacement review.');
+   if(s!.saleDate.slice(0,7)!==today.slice(0,7)||!isDate(s!.invoiceIssueDate)||s!.invoiceIssueDate.slice(0,7)!==today.slice(0,7)||s!.invoiceIssueDate>today||s!.saleDate>s!.invoiceIssueDate||!(s!.invoiceIssuedAt instanceof Timestamp)||!s!.createdAt.isEqual(s!.invoiceIssuedAt))blockers.push('Original sale and issue dates must be within the current open month.');
    if(!gstOk(s,s!.total))blockers.push('Original GST snapshot is missing or cannot be preserved for a Karnataka Exhibition replacement.');
    if(s!.invoiceSequenceId!=='store_'+fy.replace('-','_')||!Number.isSafeInteger(s!.invoiceSequenceNumber)||s!.invoiceSequenceNumber<1||s!.invoiceNo!==prefixes[0]+fy+'/'+String(s!.invoiceSequenceNumber).padStart(6,'0'))blockers.push('Original Store numbering metadata requires finance review.');
-   if(reservation.exists||outbox.exists||!attempts.empty||!linkedOutbox.empty||archive.exists)blockers.push('Original WhatsApp reservation, outbox, send attempt or archive evidence exists. Do not replace automatically.');
-   if(dispatch.exists||cancelAudit.exists||deletionAudit.exists||financialLinks.some(x=>!x.empty)||s!.sourceLeadId||s!.sourceLeadCampaignId||s!.sourcePaymentId||s!.paymentTerminal||s!.crmFollowUp)blockers.push('Linked financial, CRM, payment-terminal, dispatch or cancellation evidence requires finance review.');
+   const hasDeliveryHistory=reservation.exists||outbox.exists||!attempts.empty||!linkedOutbox.empty||archive.exists;
+   if(dispatch.exists||cancelAudit.exists||deletionAudit.exists||financialLinks.some(x=>!x.empty)||s!.sourceLeadId||s!.sourceLeadCampaignId||s!.sourcePaymentId||s!.crmFollowUp)blockers.push('Linked financial, CRM, dispatch or cancellation records require reconciliation.');
    if(s!.cashierShiftId)blockers.push('Linked cashier shift must be reconciled separately.');
    const delivery=await invoiceDeliveryEvidence(db,tx,sale.id,identity.invoiceNo,outbox,reservation.exists||!attempts.empty||!linkedOutbox.empty||archive.exists);
    let issuedPdfEvidence:{state:string;metadataProofDigest?:string;downloadVerified:false}={state:'not-applicable-or-unresolved',downloadVerified:false};
@@ -122,7 +123,14 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
      issuedPdfEvidence={state:'exact-original-pdf-evidence-needs-review',downloadVerified:false};
     }
    }
-   invoiceReviews.push({delivery,issuedPdfEvidence,saleId:sale.id,invoiceNo:s!.invoiceNo,invoiceVersion:version(sale),status:s!.status,issueDate:s!.invoiceIssueDate,saleDate:s!.saleDate,total:s!.total,paidAmount:s!.paidAmount,paymentMode:s!.paymentMode,gstPreserved:gstOk(s,s!.total),recordedWhatsAppEvidence:reservation.exists||outbox.exists||!attempts.empty||!linkedOutbox.empty||archive.exists,manualNeverDeliveredConfirmationRequired:true,blockers});
+   // A completed send is historical evidence, not a reason to prevent a channel correction.
+   // Pending/uncertain or multiple sends are not safe to race against cancellation.
+   const deliveredTransferEligible=!archive.exists&&issuedPdfEvidence.state==='original-pdf-metadata-verified';
+   const transferBlockers=[...blockers,...(hasDeliveryHistory&&!deliveredTransferEligible?['Original delivery is pending, uncertain or has conflicting records. Refresh after it resolves.']:[])];
+   if(hasDeliveryHistory)blockers.push('Original WhatsApp reservation, outbox, send attempt or archive evidence exists. Do not replace automatically.');
+   if(!legacyPaymentEligible||s!.paymentTerminal)blockers.push('Use the Transfer to Exhibition action to retain the original payment.');
+   if(s!.saleDate!==today||s!.invoiceIssueDate!==today)blockers.push('Use the Transfer to Exhibition action for earlier sales in the open month.');
+   invoiceReviews.push({transferBlockers,delivery,issuedPdfEvidence,saleId:sale.id,invoiceNo:s!.invoiceNo,invoiceVersion:version(sale),status:s!.status,issueDate:s!.invoiceIssueDate,saleDate:s!.saleDate,total:s!.total,paidAmount:s!.paidAmount,paymentMode:s!.paymentMode,gstPreserved:gstOk(s,s!.total),recordedWhatsAppEvidence:reservation.exists||outbox.exists||!attempts.empty||!linkedOutbox.empty||archive.exists,manualNeverDeliveredConfirmationRequired:true,blockers});
    const expected=new Map<string,number>(),actual=new Map<string,number>();
    for(const i of s!.items){const q=scaled(i.stockQuantity??(i.saleUnit==='piece'?null:i.quantity));if(!key(i.productId)||q===null||q<=0||expected.has(i.productId))fail(label+'Unsupported or ambiguous stock quantity.');expected.set(i.productId,q!);}
    for(const m of movements.docs){
@@ -143,12 +151,15 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
      const v=dest.data();
      if(v.warehouseId!=='exhibition'||v.warehouseType!=='exhibition'||v.batchNo!==b!.batchNo||v.expiryDate!==b!.expiryDate||v.mfgDate!==b!.mfgDate)continue;
      const dm=await tx.get(db.doc('posStockBatches/'+dest.id));
-     const ready=lotOk(v,dm.data(),'exhibition'),available=scaled(v.remainingQty),hasBalance=available!==null&&available>=q!;
+     const available=scaled(v.remainingQty),hasBalance=available!==null&&available>=q!;
      const origin=await ancestry(db,tx,dest,source.id,s!.saleDate,s!.createdAt);
      const lotIssues=lotIssueCodes(v,dm.data(),'exhibition',today);
      const independentOpeningEvidence=origin.kind==='independent-lot'?await independentOpeningLotEvidence(db,tx,dest,dm,master.get('channelIsolation.openingStockId'),b!.unitCost,s!.createdAt,s!.saleDate):null;
-     targets.push({lotIssues,independentOpeningEvidence,mfgDate:v.mfgDate,expiryDate:v.expiryDate,receivedDate:v.receivedDate,batchId:dest.id,batchNo:v.batchNo,before:available===null?null:available/1e8,after:hasBalance?(available!-q!)/1e8:null,unitCost:validCost(v.unitCost)?v.unitCost:null,costDifference:validCost(v.unitCost)?(v.unitCost-b!.unitCost)*q!/1e8:null,mirrorMatches:ready,hasBalance,eligibleTransfer:ready&&hasBalance&&origin.kind==='linked-source-transfer',origin:origin.kind,originReason:origin.reason,transferIds:origin.chain,version:version(dest),mirrorVersion:version(dm),ancestryVersions:origin.versions});
+     const provenOpening=independentOpeningEvidence?.state==='verified-independent-opening-lot';
+     const ready=lotOk(v,dm.data(),'exhibition',provenOpening);
+     targets.push({lotIssues,independentOpeningEvidence,mfgDate:v.mfgDate,expiryDate:v.expiryDate,receivedDate:v.receivedDate,batchId:dest.id,batchNo:v.batchNo,before:available===null?null:available/1e8,after:hasBalance?(available!-q!)/1e8:null,unitCost:validCost(v.unitCost)?v.unitCost:null,costDifference:validCost(v.unitCost)?(v.unitCost-b!.unitCost)*q!/1e8:null,mirrorMatches:ready,hasBalance,eligibleTransfer:ready&&hasBalance&&v.unitCost===b!.unitCost&&origin.kind==='linked-source-transfer',eligibleOpening:ready&&hasBalance&&v.unitCost===b!.unitCost&&provenOpening,origin:origin.kind,originReason:origin.reason,transferIds:origin.chain,version:version(dest),mirrorVersion:version(dm),ancestryVersions:origin.versions});
     }
+    if(!targets.some(t=>t.eligibleTransfer))for(const target of targets)if(target.eligibleOpening)target.eligibleTransfer=true;
     const eligible=targets.filter(t=>t.eligibleTransfer);if(eligible.length===1)destDemand.set(eligible[0].batchId,(destDemand.get(eligible[0].batchId)??0)+q!);
     rows.push({saleId:sale.id,invoiceNo:s!.invoiceNo,saleDate:s!.saleDate,total:s!.total,paidAmount:s!.paidAmount,paymentMode:s!.paymentMode,invoiceVersion:version(sale),movementId:m.id,movementVersion:version(m),productId:a.productId,productName:a.productName,batchNo:b!.batchNo,expiryDate:b!.expiryDate,quantity:q!/1e8,source:{mfgDate:b!.mfgDate,expiryDate:b!.expiryDate,receivedDate:b!.receivedDate,batchId:source.id,lastMovementId:b!.lastMovementId,quantityReceived:b!.quantityReceived,before:b!.remainingQty,after:(before+q!)/1e8,unitCost:b!.unitCost,version:version(source),mirrorVersion:version(mirror)},targets});
    }
@@ -157,7 +168,7 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
   const normalized=rows.map(r=>({...r,source:{...r.source,after:r.source.before+sourceTotal.get(r.source.batchId)!/1e8},targets:r.targets.map(t=>({...t,combinedAvailable:t.eligibleTransfer&&t.before!==null&&scaled(t.before)!>=(destDemand.get(t.batchId)??0),combinedAfter:t.eligibleTransfer&&t.before!==null?(scaled(t.before)!-(destDemand.get(t.batchId)??0))/1e8:null}))}));
   const allRowsHaveUniqueTransferredCandidate=normalized.every(r=>r.targets.filter(t=>t.eligibleTransfer&&t.combinedAvailable).length===1);
   const numbering={series:series,sequenceId,sequenceVersion:version(sequence),settingsVersion:version(settings),currentNumber:counter!.lastNumber,nextCandidate:candidate,numberReserved:false};
-  return {event:{id:event.id,name:e!.eventName,version:version(event)},warehouseVersion:version(master),numbering,periodOpen,invoiceReviews,rows:normalized,requiresPhysicalBatchConfirmation:true,readOnly:true,allRowsHaveUniqueTransferredCandidate,allRecordsReadyForSeparateApproval:periodOpen&&allRowsHaveUniqueTransferredCandidate&&invoiceReviews.every(i=>i.blockers.length===0),reviewDigest:hash([uid,version(event),version(master),numbering,version(period),invoiceReviews,normalized])};
+  return {today,event:{id:event.id,name:e!.eventName,version:version(event)},warehouseVersion:version(master),numbering,periodOpen,invoiceReviews,rows:normalized,requiresPhysicalBatchConfirmation:true,readOnly:true,allRowsHaveUniqueTransferredCandidate,allRecordsReadyForTransfer:periodOpen&&allRowsHaveUniqueTransferredCandidate&&invoiceReviews.every(i=>i.transferBlockers.length===0),allRecordsReadyForSeparateApproval:periodOpen&&allRowsHaveUniqueTransferredCandidate&&normalized.every(r=>r.targets.some(t=>t.eligibleTransfer&&t.combinedAvailable&&t.origin==='linked-source-transfer'))&&invoiceReviews.every(i=>i.blockers.length===0),reviewDigest:hash([uid,today,version(event),version(master),numbering,version(period),invoiceReviews,normalized])};
 }
 export const reviewExhibitionStockCorrection=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async req=>{
  const uid=req.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');

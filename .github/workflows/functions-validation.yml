@@ -175,7 +175,11 @@ jobs:
         run: firebase emulators:exec --config firebase.json --project demo-crm-metadata --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-metadata node functions/test/crmLeadMetadata.transport.mjs"
 
       - name: Verify read-only Exhibition stock correction preview over authenticated callable transport
-        run: firebase emulators:exec --config firebase.json --project demo-exhibition-stock-preview --only auth,firestore,functions "GCLOUD_PROJECT=demo-exhibition-stock-preview node functions/test/exhibitionStockCorrection.transport.mjs"
+        run: |
+          # Synthetic secret values deliberately cannot match the fixture provider line.
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' > functions/.secret.local
+          trap 'rm -f functions/.secret.local' EXIT
+          firebase emulators:exec --config firebase.json --project demo-exhibition-stock-preview --only auth,firestore,functions "GCLOUD_PROJECT=demo-exhibition-stock-preview node functions/test/exhibitionStockCorrection.transport.mjs"
 
       - name: Verify exhibition predictor exact math and evidence
         run: node --experimental-strip-types --test functions/test/exhibitionPredictorMath.test.mjs
