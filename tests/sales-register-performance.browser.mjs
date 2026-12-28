@@ -24,7 +24,7 @@ const w=indiaSaleWindow();
 const base={channel:'store',status:'completed',paymentMode:'Cash',paymentStatus:'paid',paidAmount:1,balanceDue:0,customerId:'fixture',customerName:'Synthetic customer',customerMobile:'9876543210',createdBy:'cashier',items:[{productId:'fixture',productName:'Fixture product',sku:'FIXTURE',quantity:1,unit:'pcs',unitPrice:1,lineTotal:1}],subtotal:1,total:1,currency:'INR'};
 for(let start=0;start<502;start+=250){const batch=db.batch();for(let i=start;i<Math.min(502,start+250);i++)batch.set(db.doc('sales/old'+i),{...base,invoiceNo:'OLD/'+i,saleDate:w.monthStart,createdAt:new Date(Date.now()-86400000-i*1000)});await batch.commit();}
 const day=[['store',100,'Cash',100,0],['exhibition',200,'UPI',200,0],['online',300,'Split',300,0],['exhibition',500,'COD',0,500],['b2b',50,'Bank transfer',50,0]];
-for(const [i,[channel,total,paymentMode,paidAmount,balanceDue]] of day.entries()){await db.doc('sales/today'+i).set({...base,invoiceNo:'CURRENT/'+i,saleDate:w.today,createdAt:new Date(Date.now()-i*1000),channel,total,subtotal:total,paymentMode,paidAmount,balanceDue,paymentStatus:paidAmount===0?'unpaid':'paid',...(paymentMode==='Split'?{paymentBreakdown:[{method:'Cash',amount:100},{method:'Card',amount:200}]}:{})});}
+for(const [i,[channel,total,paymentMode,paidAmount,balanceDue]] of day.entries()){await db.doc('sales/today'+i).set({...base,invoiceNo:i===0?'INV-2026-27/000999':'CURRENT/'+i,saleDate:w.today,createdAt:new Date(Date.now()-i*1000),channel,total,subtotal:total,paymentMode,paidAmount,balanceDue,paymentStatus:paidAmount===0?'unpaid':'paid',...(paymentMode==='Split'?{paymentBreakdown:[{method:'Cash',amount:100},{method:'Card',amount:200}]}:{})});}
 await db.doc('sales/cancelled').set({...base,invoiceNo:'CANCELLED',saleDate:w.today,createdAt:new Date(),status:'cancelled',total:888});
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5175,strictPort:true},plugins:[{name:'sales-metrics-emulator',enforce:'pre',transform(source,id){if(id.endsWith('/AppShell.svelte'))return source.replace("$state('dashboard')","$state('sales')");if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(Shell,{target:document.getElementById('app')});`;if(id.endsWith('/modules/sales/SalesRegister.svelte'))return source.replace('getDocsFromServer, onSnapshot,','getDocsFromServer as realRegisterGetDocs, onSnapshot,').replace('  type SaleItem = {',`  async function getDocsFromServer(q:any){
     const sequence=(window as any).__registerReadSequence??0;(window as any).__registerReadSequence=sequence+1;const result=await realRegisterGetDocs(q);const calls=((window as any).__registerReads??=[]);calls.push(result.size);
@@ -45,11 +45,39 @@ try{
   const kpi=p.getByRole('region',{name:'Today and this month sales'});
   await kpi.getByText(formatRegisterMoney(165200),{exact:true}).last().waitFor();
   assert.ok((await kpi.innerText()).includes(formatRegisterMoney((firstDay?1652:1150)*100)));
+  const totalsDisclosure=p.locator('.sr-totals-status'),listDisclosure=p.locator('.sr-list-status');
+  await totalsDisclosure.locator('.sr-read-fresh').nth(1).waitFor();
+  assert.equal(await totalsDisclosure.locator('.sr-status-detail').isVisible(),false);
+  const collapsed=await totalsDisclosure.boundingBox();assert.ok(collapsed&&collapsed.height<=55,'collapsed totals disclosure exceeds one compact touch row');
+  await totalsDisclosure.locator('summary').click();
+  assert.match(await totalsDisclosure.locator('.sr-status-detail').innerText(),/Today: Last verified.*IST/s);
+  assert.match(await totalsDisclosure.locator('.sr-status-detail').innerText(),/Month: Last verified.*not a single atomic snapshot/s);
+  await totalsDisclosure.locator('summary').click();
+  assert.equal(await listDisclosure.locator('.sr-status-detail').isVisible(),false);
+  await listDisclosure.locator('summary').click();assert.match(await listDisclosure.locator('.sr-status-detail').innerText(),/latest 500 verified invoices/);
+  await listDisclosure.locator('summary').click();
+  if(width<=1000){
+    const invoice=p.locator('.sr-mobile-sale-main strong').filter({hasText:'INV-2026-27/000999'});
+    assert.equal(await invoice.textContent(),'INV-2026-27/000999');
+    assert.ok(await invoice.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'full invoice number clipped');
+    const wa=p.getByRole('button',{name:'WhatsApp invoice INV-2026-27/000999',exact:true});const wb=await wa.boundingBox();
+    assert.ok(wb&&wb.width>=44&&wb.height>=44,'WhatsApp tap target');
+    const rowBox=await invoice.locator('../..').boundingBox(); console.log(width+'px compact disclosure '+Math.round(collapsed.height)+'px, invoice row '+Math.round(rowBox?.height??0)+'px');
+    if(role==='super_admin')assert.equal(await p.locator('.sr-mobile-select').first().isVisible(),false);
+  }
   await p.getByText(/Showing 50 of 50 matching loaded invoices/).waitFor();
   assert.equal(await p.locator('.export-button').isEnabled(),false);if(role==='super_admin')assert.equal(await rows.first().locator('..').locator('input[type=checkbox]').count()>0?await rows.first().locator('..').locator('input[type=checkbox]').first().isEnabled():false,false);
   await p.getByRole('button',{name:/Load older invoices/}).click();
   await p.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
   assert.equal(await rows.count(),50);
+  if(width<=1000&&role==='super_admin'){
+    await p.getByRole('button',{name:/Filters/}).click();
+    const select=p.locator('.sr-mobile-select').first();assert.equal(await select.isVisible(),true);
+    const sb=await select.boundingBox();assert.ok(sb&&sb.width>=44&&sb.height>=44,'transfer checkbox tap target');
+    await select.click();assert.equal(await select.locator('input').isChecked(),true);
+    await p.getByRole('button',{name:/Filters/}).click();assert.equal(await select.isVisible(),true,'selected invoice remains reachable');
+    await select.click();assert.equal(await select.isVisible(),false,'unselected review control hides after closing Filters');
+  }
   const controls=p.getByRole('navigation',{name:'Sales channels'});
   await controls.getByRole('button',{name:'Exhibition',exact:true}).click();
   assert.equal(await rows.count(),2);
@@ -78,6 +106,8 @@ try{
  const liveRows=live.locator('.sr-mobile-sale-row'),liveKpi=live.getByRole('region',{name:'Today and this month sales'});
  await liveRows.first().waitFor();await liveKpi.getByText(formatRegisterMoney((firstDay?1652:1150)*100),{exact:true}).first().waitFor();
  assert.equal(await liveRows.count(),50);if(!firstDay){assert.ok((await liveKpi.innerText()).includes('—'));
+ assert.match(await live.locator('.sr-totals-status .sr-read-badge').nth(1).innerText(),/Loading/);
+ assert.equal(await live.locator('.sr-totals-status .sr-read-badge').nth(1).evaluate(el=>el.classList.contains('sr-read-fresh')),false);
  await live.waitForFunction(()=>typeof window.__releaseMonth==='function');
  assert.equal((await live.evaluate(()=>window.__registerReads)).includes(450),false,'older read must not start before demand');
  await live.evaluate(()=>window.__releaseMonth());}
@@ -105,10 +135,17 @@ try{
  await live.getByRole('textbox',{name:'Search sales'}).fill('');
  await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
  await live.getByRole('button',{name:/^LIVE\/INSERT /}).waitFor();await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
+ await newRef.update({paymentMode:'COD',paidAmount:1,balanceDue:0,paymentStatus:'paid'});
+ const unclassified=live.locator('.sr-unclassified');await unclassified.locator('summary').getByText('₹1',{exact:true}).waitFor();
+ assert.equal(await unclassified.locator('p').isVisible(),false);await unclassified.locator('summary').click();
+ assert.match(await unclassified.locator('p').innerText(),/Unclassified collections ₹1.*deferred receipt methods are not inferred/);
+ await unclassified.locator('summary').click();
  await newRef.update({status:'cancelled'});await live.getByRole('button',{name:/^LIVE\/INSERT /}).filter({hasText:'cancelled'}).waitFor();
  await newRef.delete();await live.getByRole('button',{name:/^LIVE\/INSERT /}).waitFor({state:'detached'});await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
  await live.evaluate(()=>window.__fixtureRegister.offline());await live.getByText(/Waiting for server confirmation/).first().waitFor();
  assert.equal(await live.locator('.export-button').isEnabled(),false);assert.equal(await liveRows.count(),50);
+ assert.match(await live.locator('.sr-list-status .sr-read-badge').first().innerText(),/Stale/);
+ assert.equal(await live.locator('.sr-totals-status .sr-read-fresh').count(),0);
  await live.evaluate(()=>window.__fixtureRegister.online());await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
  await live.getByRole('button',{name:'Refresh sales register'}).click();await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();assert.equal(await liveRows.count(),50);
  await live.evaluate(()=>window.__fixtureRegister.as('hr'));await live.waitForFunction(()=>!document.querySelector('.sr-mobile-sale-row'));
