@@ -44,6 +44,16 @@ try{
  deny(await call({...load,eventId:'__pos_active_exhibition__'},owner),'INVALID_ARGUMENT');deny(await call({...load,asOf:'2099-01-01'},owner),'INVALID_ARGUMENT');
  deny(await call({...save,plan:{...plan,marginBasisPoints:-1}},owner),'INVALID_ARGUMENT');deny(await call({...save,plan:{...plan,extra:1}},owner),'INVALID_ARGUMENT');
  const view=good(await call(load,manager));assert.equal(view.saved,null);assert.equal(view.evidence.days[0].grossPaise,1050000);assert.equal(view.evidence.days[0].netSalesPaise,900000);assert.equal(view.evidence.days[0].savedCostPaise,null);assert.equal(view.evidence.days[1].netSalesPaise,0);assert.equal(view.evidence.linkedExpensesPaise,100000);assert.ok(!JSON.stringify(view).includes('9999999999')&&!JSON.stringify(view).includes('Do not return this customer'));
+ // Legacy uncredited bill with exact Product Master identity and pack quantity.
+ const legacyCostSale={...sale,invoiceNo:'EX-master-fixture',saleDate:'2026-01-02',creditNoteAmount:0,items:[{productId:'master-cost-product',quantity:2,saleUnit:'pack',stockQuantity:2,lineTotal:10500}]};
+ const masterCost={purchaseCost:2500,piecesPerPack:10,internalNote:'not returned'};
+ await db.doc('products/master-cost-product').set(masterCost);await db.doc('sales/master-cost-sale').set(legacyCostSale);
+ const estimated=good(await call(load,manager));const day=estimated.evidence.days[1];
+ assert.equal(day.savedCostPaise,null);assert.equal(day.planningCostPaise,500000);assert.equal(day.masterFallbackBills,1);assert.equal(day.masterFallbackLines,1);
+ assert.equal(estimated.evidence.days[0].planningCostPaise,null);assert.ok(!JSON.stringify(estimated).includes('not returned')&&!JSON.stringify(estimated).includes('master-cost-product'));
+ assert.deepEqual((await db.doc('sales/master-cost-sale').get()).data(),legacyCostSale);assert.deepEqual((await db.doc('products/master-cost-product').get()).data(),masterCost);
+ await db.doc('products/master-cost-product').update({purchaseCost:0});assert.equal(good(await call(load,manager)).evidence.days[1].planningCostPaise,null);
+ await db.doc('sales/master-cost-sale').delete();await db.doc('products/master-cost-product').delete();
  const results=await Promise.all([call(save,owner),call(save,owner)]);assert.deepEqual(good(results[0]),good(results[1]));assert.equal(good(results[0]).version,1);
  const refs=db.collection('exhibitionPredictorPlans').doc('expo');assert.equal((await refs.collection('revisions').get()).size,1);assert.equal((await refs.collection('requests').get()).size,1);
  deny(await call({...save,plan:{...plan,rentPaidPaise:2}},owner),'ALREADY_EXISTS');

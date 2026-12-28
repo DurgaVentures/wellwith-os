@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldPath,FieldValue,getFirestore,type Query,type QueryDocumentSnapshot,type Transaction} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
-import {eventDays,isDate,isPlan,noSources,reconcileEvidence,type Raw,type Plan} from './exhibitionPredictorMath.js';
+import {eventDays,isDate,isPlan,noSources,reconcileEvidence,needsProductMasterCost,type Raw,type Plan} from './exhibitionPredictorMath.js';
 const roles=new Set(['owner','super_admin','manager']);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
@@ -12,7 +12,7 @@ const planKeys=['rentTotalPaise','rentPaidPaise','transportPaise','hotelPerNight
 const canonicalPlan=(p:Plan):Plan=>Object.fromEntries(planKeys.map(k=>[k,p[k]])) as Plan;
 const exactKeys=(p:any,keys:string)=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).sort().join(',')===keys;
 class SourceCap extends Error{}
-const PAGE=200,SALE_CAP=3000,CREDIT_CAP=3000,EXPENSE_CAP=3000;
+const PAGE=200,SALE_CAP=3000,CREDIT_CAP=3000,EXPENSE_CAP=3000,PRODUCT_CAP=500;
 async function allRows(tx:Transaction,input:Query,max:number):Promise<Raw[]>{
  const query=input.orderBy(FieldPath.documentId()),rows:Raw[]=[];let cursor:QueryDocumentSnapshot|undefined;
  for(;;){
@@ -61,7 +61,22 @@ export const manageExhibitionPredictor=onCall(
      const notes:Raw[]=[];
      for(let i=0;i<saleIds.length;i+=30)notes.push(...await allRows(tx,db.collection('customerCreditNotes').where('saleId','in',saleIds.slice(i,i+30)),CREDIT_CAP-notes.length));
      const expenses=await allRows(tx,db.collection('expenses').where('exhibitionId','==',event.id),EXPENSE_CAP);
-     evidence=reconcileEvidence(event,d.asOf,sales,notes,expenses);
+     // Read only exact Product Master IDs referenced by eligible missing-cost lines.
+     // These are forecast inputs, never written back to an invoice or inventory.
+     const productIds=new Set<string>();
+     for(const {data:s} of sales){
+      if(s.exhibitionId!==event.id||s.channel!=='exhibition'||s.status!=='completed'||!isDate(s.saleDate)||s.saleDate<event.startDate||s.saleDate>event.endDate||s.saleDate>d.asOf||!Array.isArray(s.items))continue;
+      for(const item of s.items)if(validId(item?.productId)&&needsProductMasterCost(item))productIds.add(item.productId);
+     }
+     const products=new Map<string,Record<string,any>>();
+     if(productIds.size<=PRODUCT_CAP){
+      const ids=[...productIds].sort();
+      for(let i=0;i<ids.length;i+=100){
+       const refs=ids.slice(i,i+100).map(id=>db.collection('products').doc(id));
+       for(const product of await tx.getAll(...refs))if(product.exists){const v=product.data()!;products.set(product.id,{purchaseCost:v.purchaseCost,piecesPerPack:v.piecesPerPack});}
+      }
+     }
+     evidence=reconcileEvidence(event,d.asOf,sales,notes,expenses,products);
     }catch(e){evidence=noSources(d.asOf,e instanceof SourceCap?'Source limit reached. No partial sales/profit totals calculated.':'Event source evidence unavailable. Retry before using recovery targets.');}
     return {event,saved,evidence,planPeriodMatches:!saved||saved.eventStartDate===event.startDate&&saved.eventEndDate===event.endDate};
    },{readOnly:true});

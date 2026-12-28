@@ -1,5 +1,5 @@
 // Read-only UI projection over the Predictor's already-authorized exact event evidence.
-import {eventDays,type EventPeriod,type Evidence,type buildForecast} from '../../../functions/src/exhibition/exhibitionPredictorMath';
+import {eventDays,planningCost,type EventPeriod,type Evidence,type buildForecast} from '../../../functions/src/exhibition/exhibitionPredictorMath';
 type Forecast=ReturnType<typeof buildForecast>;
 const amount=(v:unknown):v is number=>Number.isSafeInteger(v)&&typeof v==='number'&&v>=0;
 const safeSum=(values:number[])=>{const total=values.reduce((a,b)=>a+b,0);return Number.isSafeInteger(total)?total:null;};
@@ -13,14 +13,18 @@ export function summarizeEventToDate(event:EventPeriod,evidence:Evidence,forecas
  const allocated=forecast?safeSum(forecast.rows.slice(0,elapsed.length).map(d=>d.cost)):null;
  const goal=forecast?safeSum(forecast.rows.slice(0,elapsed.length).map(d=>d.goal)):null;
  const recordedProfit=elapsed.length&&recordedCost!==null&&net!==null&&allocated!==null?net-recordedCost-allocated:null;
- const matched=complete?days.filter(d=>amount(d?.netSalesPaise)&&amount(d?.savedCostPaise)):[],unmatched=complete?days.filter(d=>!amount(d?.savedCostPaise)):[],missingDays=complete?unmatched.length:null;
- const matchedCost=complete?safeSum(matched.map(d=>d!.savedCostPaise!)):null;
+ const cost=(d:typeof days[number])=>d?planningCost(d):null;
+ const matched=complete?days.filter(d=>amount(d?.netSalesPaise)&&amount(cost(d))):[],unmatched=complete?days.filter(d=>!amount(cost(d))):[],missingDays=complete?unmatched.length:null;
+ const matchedCost=complete?safeSum(matched.map(d=>cost(d)!)):null;
+ const masterFallbackBills=complete?matched.reduce((sum,d)=>sum+(d?.masterFallbackBills??0),0):0;
+ const masterFallbackLines=complete?matched.reduce((sum,d)=>sum+(d?.masterFallbackLines??0),0):0;
+ const allPlanningCost=complete&&days.every(d=>amount(cost(d)))?safeSum(days.map(d=>cost(d)!)):null;
  const ratio=forecast?.margin;
  // No extrapolation from unknown GST/credit/source evidence or a zero-net
  // billed day with missing cost (free/fully returned goods may still cost us).
  // Match known costs exactly; estimate only the unmatched positive net sales.
  const canEstimate=Boolean(complete&&elapsed.length&&missingDays&&net!==null&&allocated!==null&&matchedCost!==null&&ratio?.numerator!=null&&ratio.denominator!=null&&ratio.denominator>0&&unmatched.every(d=>amount(d?.netSalesPaise)&&d!.netSalesPaise!>0));
- let estimatedCost:number|null=null, estimatedProfit:number|null=null;
+ let estimatedCost:number|null=allPlanningCost!==null&&masterFallbackBills>0?allPlanningCost:null, estimatedProfit:number|null=estimatedCost!==null&&net!==null&&allocated!==null&&elapsed.length?net-estimatedCost-allocated:null;
  if(canEstimate&&ratio?.numerator!=null&&ratio.denominator!=null&&matchedCost!==null&&net!==null&&allocated!==null){
   const unmatchedNet=safeSum(unmatched.map(d=>d!.netSalesPaise!));
   if(unmatchedNet!==null){
@@ -51,5 +55,5 @@ export function summarizeEventToDate(event:EventPeriod,evidence:Evidence,forecas
   const projected=BigInt(profit)-BigInt(restCost)+contribution;if(projected<=BigInt(Number.MAX_SAFE_INTEGER)&&projected>=BigInt(Number.MIN_SAFE_INTEGER))atCurrentPace=Number(projected);
  }
  const multiplier=requiredAverage!==null&&dailyPace!==null&&dailyPace>0?requiredAverage/dailyPace:null;
- return {completedDays:completedDays.length,dailyPace,goalDelta,requiredAverage,atCurrentPace,multiplier,complete,elapsed:elapsed.length,totalDays:span.length,through:elapsed.at(-1)??null,remaining,gross,credits,net,bills,recordedCost,matchedCost:matched.some(d=>d!.billCount>0)?matchedCost:recordedCost===0?0:null,allocated,recordedProfit,estimatedProfit,estimatedCost,estimated,missingDays,profit,loss,nextDate:next?.date??null,nextRecovery,averageRecovery,nextGoal,averageGoal};
+ return {completedDays:completedDays.length,dailyPace,goalDelta,requiredAverage,atCurrentPace,multiplier,complete,elapsed:elapsed.length,totalDays:span.length,through:elapsed.at(-1)??null,remaining,gross,credits,net,bills,recordedCost,matchedCost:matched.some(d=>d!.billCount>0)?matchedCost:recordedCost===0?0:null,allocated,recordedProfit,estimatedProfit,estimatedCost,estimated,missingDays,masterFallbackBills,masterFallbackLines,profit,loss,nextDate:next?.date??null,nextRecovery,averageRecovery,nextGoal,averageGoal};
 }
