@@ -93,8 +93,8 @@ self.addEventListener('push', event => {
       if((data.type==='store_order_update'||data.type==='store_support_reply')&&typeof data.recordId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(data.recordId))target.searchParams.set('recordId',data.recordId);
       await self.registration.showNotification(data.type==='store_push_campaign'&&typeof data.title==='string'?data.title.slice(0,60):'WELLWITH Store',{
         body:typeof data.body==='string'?data.body.slice(0,160):'Open WELLWITH Store for your update.',
-        icon:new URL('icons/wellwith-icon.svg',APP_BASE).toString(),
-        badge:new URL('icons/wellwith-icon.svg',APP_BASE).toString(),
+        icon:new URL('icons/wellwith-store-192-v1.png',APP_BASE).toString(),
+        badge:new URL('icons/wellwith-store-badge-96-v1.png',APP_BASE).toString(),
         tag:'store-'+data.type+'-'+String(data.recordId??'').slice(0,128),
         data:{url:target.toString()}
       });return;
