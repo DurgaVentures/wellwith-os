@@ -12,12 +12,21 @@ const fixture={
  orders:[{id:'ord1',invoiceNo:'ONL-FIXTURE',total:700,status:'delivered',paymentStatus:'paid',createdAt:'2026-12-22T13:00:00Z',items:[{productId:'p1',name:'Sea Buckthorn Pulp',quantity:1,unitPrice:700,lineTotal:700}]}],
  recentlyPurchasedProductIds:['p1']
 };
+// Synthetic 37-product catalogue, including long names/prices and an active quantity offer.
+const fixtureImage='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="180" height="240"><rect width="180" height="240" rx="18" fill="#e4efdf"/><rect x="54" y="32" width="72" height="176" rx="14" fill="#6e957b"/><rect x="62" y="90" width="56" height="72" rx="5" fill="#fff"/></svg>');
+fixture.products[0].imageUrl=fixtureImage;
+fixture.products.push(
+ {id:'density-offer',sku:'DENSITY-OFFER',name:'Synthetic quantity offer bottle',category:'Fixture offers',description:'Synthetic quantity offer description.',imageUrl:fixtureImage,unit:'bottle',price:1000,minimumOnlinePrice:700,retailPrice:1200,mrp:1200,isCustomerPrice:true,quantityOffer:{productId:'density-offer',active:true,tiers:[{minQuantity:2,unitPricePaise:90000}],startsAt:'',endsAt:'',version:1}},
+ {id:'density-rec',sku:'DENSITY-REC',name:'Synthetic recommendation product',category:'Fixture offers',description:'Synthetic recommendation description.',imageUrl:fixtureImage,unit:'pack',price:500,minimumOnlinePrice:450,retailPrice:650,mrp:650},
+ ...Array.from({length:33},(_,i)=>({id:'density-'+i,sku:'DENSITY-'+i,name:'Synthetic catalogue product '+(i+1)+(i===32?' with a particularly long catalogue name that must be readable':''),category:['Fixture care','Fixture nutrition','Fixture wellness','Fixture category with a longer name'][i%4],description:i===32?'':'Synthetic catalogue item description.',imageUrl:i%2===0?fixtureImage:'',unit:'pack',price:i===32?999999.99:250+i,minimumOnlinePrice:i===32?999999.99:200,retailPrice:i===32?999999.99:300+i}))
+);
+assert.equal(fixture.products.length,37);
 const vite=await createServer({configFile:false,cacheDir:'.fixture-store-responsive-vite-cache',mode:'store',server:{host:'127.0.0.1',port:5188,strictPort:true},optimizeDeps:{exclude:['firebase/auth','firebase/functions']},plugins:[{
  name:'store-responsive-fixture',enforce:'pre',
  resolveId(id){if(id==='firebase/auth'||id==='firebase/functions')return '\0fixture:'+id;},
  load(id){
   if(id==='\0fixture:firebase/auth')return `export function onAuthStateChanged(auth,cb){queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}export async function signInWithCustomToken(auth){auth.currentUser={uid:'fixture'};}export async function signOut(auth){auth.currentUser=null;}`;
-  if(id==='\0fixture:firebase/functions')return `const fixture=${JSON.stringify(fixture)};export const httpsCallable=(_,name)=>async(args)=>{window.__calls.push({name,args});if(name==='checkCustomerStoreMobile')return {data:{registered:window.__fixtureAccountMode!=='new',pinConfigured:!['new','create'].includes(window.__fixtureAccountMode)}};if(['customerStoreLogin','createCustomerStorePin','registerCustomerStoreAccount'].includes(name))return {data:{customToken:'fixture',mustChangePin:false}};if(name==='getCustomerStoreData')return {data:fixture};if(name==='manageCustomerStoreCommunicationPreferences'){const empty={appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false};if(args.action==='save'){if(window.__preferenceSaveFailure==='before')throw new Error('Fixture connection interrupted');window.__choice={version:1,revision:(window.__choice?.revision??0)+1,recorded:true,choices:args.choices,whatsappVerification:'separate_verification_required'};if(window.__preferenceSaveFailure==='after')throw new Error('Fixture response lost');}return {data:window.__choice??{version:1,revision:0,recorded:false,choices:empty,whatsappVerification:'separate_verification_required'}};}if(name==='getCustomerStoreRecommendation')return {data:{recommendation:null}};if(name==='createCustomerCheckoutOrder')return {data:{internalOrderId:'fixture',razorpayOrderId:'order_fixture',amount:70000,currency:'INR',keyId:'fixture',customerName:'Fixture Shopper',customerMobile:'9999990000'}};return {data:{tickets:[]}};};`;
+  if(id==='\0fixture:firebase/functions')return `const fixture=${JSON.stringify(fixture)};export const httpsCallable=(_,name)=>async(args)=>{window.__calls.push({name,args});if(name==='checkCustomerStoreMobile')return {data:{registered:window.__fixtureAccountMode!=='new',pinConfigured:!['new','create'].includes(window.__fixtureAccountMode)}};if(['customerStoreLogin','createCustomerStorePin','registerCustomerStoreAccount'].includes(name))return {data:{customToken:'fixture',mustChangePin:false}};if(name==='getCustomerStoreData')return {data:fixture};if(name==='manageCustomerStoreCommunicationPreferences'){const empty={appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false};if(args.action==='save'){if(window.__preferenceSaveFailure==='before')throw new Error('Fixture connection interrupted');window.__choice={version:1,revision:(window.__choice?.revision??0)+1,recorded:true,choices:args.choices,whatsappVerification:'separate_verification_required'};if(window.__preferenceSaveFailure==='after')throw new Error('Fixture response lost');}return {data:window.__choice??{version:1,revision:0,recorded:false,choices:empty,whatsappVerification:'separate_verification_required'}};}if(name==='getCustomerStoreRecommendation')return {data:{recommendation:args.triggerProductId==='density-rec'?{campaignId:'fixture-combo',type:'cross_sell',headline:'Fixture combo',message:'Synthetic cross-sell fixture',ctaLabel:'Add fixture combo',triggerProductId:'density-rec',recommendedProductId:'p2'}:null}};if(name==='createCustomerCheckoutOrder')return {data:{internalOrderId:'fixture',razorpayOrderId:'order_fixture',amount:70000,currency:'INR',keyId:'fixture',customerName:'Fixture Shopper',customerMobile:'9999990000'}};return {data:{tickets:[]}};};`;
  },
  transform(_,id){
   if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import App from './app/App.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(App,{target:document.getElementById('app')});`;
@@ -29,8 +38,8 @@ const vite=await createServer({configFile:false,cacheDir:'.fixture-store-respons
 await vite.listen();
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
- for(const width of [320,390,768,1024,1440]){
-  const page=await browser.newPage({viewport:{width,height:850}});
+ for(const width of [320,390,500,768,1024,1440]){
+  const page=await browser.newPage({viewport:{width,height:width===500?846:850}});
   page.setDefaultTimeout(20000);
   await page.addInitScript(()=>{window.__calls=[];window.Razorpay=class{constructor(options){window.__checkout=options;}on(){}open(){window.__opened=true;}};});
   await page.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
@@ -45,10 +54,32 @@ try{
   await preferences.getByRole('button',{name:'No thanks',exact:true}).click();await preferences.waitFor({state:'detached'});assert.deepEqual(await page.evaluate(()=>window.__choice.choices),{appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});assert.equal(await page.evaluate(()=>window.__calls.some(c=>c.name==='fixturePushPermission'||c.name==='fixturePushRegister')),false);
   const earlyNav=page.getByRole('navigation',{name:width<=760?'Mobile menu':'Customer menu'});await earlyNav.getByRole('button',{name:/Cart/}).click();await page.getByRole('heading',{name:'Your cart is empty'}).waitFor();await fit('compact empty cart');if(width<=760)assert.ok(await page.locator('.cart-empty-editorial').evaluate(e=>e.getBoundingClientRect().height<=280),'empty cart too tall');await earlyNav.getByRole('button',{name:'Home'}).click();
   await page.getByRole('button',{name:'Search for a product'}).click();
+  const shop=page.locator('.catalog'),category=page.getByRole('combobox',{name:'Filter by category'}),sort=page.getByRole('combobox',{name:'Sort products'});
+  await shop.locator('.product-card').first().waitFor();assert.equal(await shop.locator('.product-card').count(),37);
+  const beforeDataCalls=await page.evaluate(()=>window.__calls.filter(c=>c.name==='getCustomerStoreData').length);
+  const purchaseGeometry=await page.evaluate(()=>{window.scrollTo(0,0);const box=q=>{const r=document.querySelector(q)?.getBoundingClientRect();return r?{top:Math.round(r.top),bottom:Math.round(r.bottom),height:Math.round(r.height)}:null;};const nav=document.querySelector('.mobile-nav'),cutoff=nav&&nav.getClientRects().length?nav.getBoundingClientRect().top:innerHeight;return{width:innerWidth,scrollHeight:document.documentElement.scrollHeight,cutoff:Math.round(cutoff),firstCard:box('.catalog .product-card'),firstPrice:box('.catalog .product-price-row'),firstAction:box('.catalog .quick-add'),visibleCards:[...document.querySelectorAll('.catalog .product-card')].filter(e=>e.getBoundingClientRect().bottom<=cutoff).length};});
+  assert.ok(purchaseGeometry.firstAction.bottom<=purchaseGeometry.cutoff,'first Add CTA must be visible before bottom navigation at '+width);
+  if(width===500)assert.ok(purchaseGeometry.visibleCards>=2&&purchaseGeometry.scrollHeight<6500,'37-product catalogue must fit a denser list: '+JSON.stringify(purchaseGeometry));
+  for(const control of [page.getByRole('textbox',{name:'Search products'}),category,sort,shop.locator('.product-title-link').first(),shop.locator('.quick-add').first()]){const box=await control.boundingBox();assert.ok(box&&box.width>=44&&box.height>=44,'catalogue control loses 44px touch target');}
+  await category.focus();await category.selectOption('Fixture offers');assert.equal(await shop.locator('.product-card').count(),2);
+  await sort.selectOption('price-low');assert.match(await shop.locator('.product-title-link').first().innerText(),/recommendation/);
+  await sort.selectOption('price-high');assert.match(await shop.locator('.product-title-link').first().innerText(),/quantity offer/);
+  await category.selectOption('All');await sort.selectOption('popular');assert.equal(await shop.locator('.product-card').count(),37);
+  assert.equal(await page.evaluate(()=>window.__calls.filter(c=>c.name==='getCustomerStoreData').length),beforeDataCalls,'search/filter/sort must not fetch another catalogue');
+
   await page.getByRole('textbox',{name:'Search products'}).fill('hair oil');await page.getByRole('button',{name:'Hair Oil',exact:true}).waitFor();assert.equal(await page.locator('.product-price-row del').count(),0,'unknown MRP must not use retail price');
   await page.getByRole('textbox',{name:'Search products'}).fill('pulp sea');
   await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Hair Oil',exact:true}).count(),0);
   assert.match(await page.locator('.product-price-row del').innerText(),/MRP.*900/);await fit('catalogue');await page.getByRole('button',{name:'Sea Buckthorn Pulp',exact:true}).click();await fit('product');assert.match(await page.locator('.product-detail-price del').innerText(),/MRP.*900/);
+  const detailGeometry=await page.evaluate(()=>{window.scrollTo(0,0);const box=q=>{const r=document.querySelector(q)?.getBoundingClientRect();return r?{top:Math.round(r.top),bottom:Math.round(r.bottom),height:Math.round(r.height)}:null;};const nav=document.querySelector('.mobile-nav'),cutoff=nav&&nav.getClientRects().length?nav.getBoundingClientRect().top:innerHeight;return{image:box('.product-detail-image'),price:box('.product-detail-price'),action:box('.product-detail-actions'),cutoff:Math.round(cutoff)};});
+  console.log('STOREFRONT_CANDIDATE',JSON.stringify({...purchaseGeometry,detail:detailGeometry}));
+  assert.ok(detailGeometry.price.bottom<=detailGeometry.cutoff&&detailGeometry.action.bottom<=detailGeometry.cutoff,'first price and Add must be visible without scrolling at '+width);
+  await page.locator('.product-detail-image img').evaluate(img=>img.decode());
+  assert.ok(await page.locator('.product-detail-image img').evaluate(img=>{const a=img.getBoundingClientRect(),b=img.parentElement.getBoundingClientRect();return img.naturalWidth>0&&getComputedStyle(img).objectFit==='contain'&&a.top>=b.top-1&&a.left>=b.left-1&&a.bottom<=b.bottom+1&&a.right<=b.right+1;}),'product photo must be fully contained in its frame');
+  assert.equal(await page.locator('.product-detail-description').innerText(),'Fixture product description.');
+  assert.match(await page.locator('.product-detail-price').innerText(),/Your price/);assert.match(await page.locator('.product-detail-price').innerText(),/700/);
+  assert.equal(await page.evaluate(()=>window.__calls.filter(c=>c.name==='getCustomerStoreData').length),beforeDataCalls,'product detail must not fetch another catalogue');
+
   await page.getByRole('button',{name:'Add to cart'}).click();
   await page.getByRole('button',{name:/View cart/}).click();
   await page.getByRole('heading',{name:'Order summary'}).waitFor();await fit('checkout');
@@ -76,6 +107,39 @@ try{
   await page.close();
  }
 
+ // Actual Shop/detail selection, long values, quantity tiers and recommendation acceptance.
+ for(const width of [320,390,500,768,1280]){
+  const page=await browser.newPage({viewport:{width,height:width===500?846:850}});
+  page.setDefaultTimeout(20000);
+  await page.addInitScript(()=>{window.__calls=[];});
+  await page.route('**/*',route=>['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname)?route.continue():route.abort());
+  await page.goto('http://127.0.0.1:5188/?store=1&signedin=1');
+  const dialog=page.getByRole('region',{name:'WELLWITH offers and updates'});await dialog.waitFor();await dialog.getByRole('button',{name:'No thanks',exact:true}).click();await dialog.waitFor({state:'detached'});
+  await page.getByRole('button',{name:'Search for a product'}).click();
+  const nav=page.getByRole('navigation',{name:width<=760?'Mobile menu':'Customer menu'}),search=page.getByRole('textbox',{name:'Search products'});
+  await search.fill('particularly long catalogue name');const long=page.locator('.catalog .compact-product');await long.waitFor();
+  const title=long.locator('.product-title-link');assert.match(await title.innerText(),/particularly long catalogue name that must be readable/);
+  assert.ok(await title.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'long catalogue title must not be clipped');
+  assert.ok(await long.locator('.product-price-row').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'long INR price clipped');
+  await title.click();await page.locator('.product-detail-information').waitFor();assert.equal(await page.locator('.product-detail-description').innerText(),'No product description is currently listed.');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'long detail overflow');
+  await page.getByRole('button',{name:/Back to shop/}).click();await search.fill('synthetic quantity offer bottle');
+  await page.getByRole('button',{name:'Synthetic quantity offer bottle',exact:true}).click();await page.getByRole('region',{name:'Quantity offers'}).waitFor();
+  await page.getByRole('button',{name:'Add to cart'}).click();await page.getByRole('button',{name:'Increase quantity'}).click();
+  assert.match(await page.locator('.product-detail-price').innerText(),/900/);await page.getByText('Quantity offer applied to your selected quantity.',{exact:true}).waitFor();
+  for(const control of [page.getByRole('button',{name:'Increase quantity'}),page.getByRole('button',{name:'Decrease quantity'})]){const box=await control.boundingBox();assert.ok(box&&box.height>=44&&box.width>=44);}
+  await page.getByRole('button',{name:/View cart/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();assert.match(await page.locator('.payable').innerText(),/1,800/);
+  await nav.getByRole('button',{name:/\bShop$/}).click();await search.fill('synthetic quantity offer bottle');
+  const qtyCard=page.locator('.catalog .compact-product');await qtyCard.getByRole('button',{name:'Decrease quantity'}).click();await qtyCard.getByRole('button',{name:'Decrease quantity'}).click();
+  await search.fill('synthetic recommendation product');await page.locator('.catalog .quick-add').click();
+  const rec=page.getByRole('dialog',{name:'Fixture combo'});await rec.waitFor();await rec.getByRole('button',{name:'Add fixture combo'}).click();await rec.waitFor({state:'detached'});
+  await page.getByRole('button',{name:/View cart/}).click();await page.getByRole('heading',{name:'Order summary'}).waitFor();assert.match(await page.locator('.payable').innerText(),/800/);
+  assert.ok(await page.evaluate(()=>window.__calls.some(c=>c.name==='recordCustomerStoreRecommendationEvent'&&c.args.eventType==='accepted')));
+  assert.equal(await page.evaluate(()=>window.__calls.some(c=>['createCustomerCheckoutOrder','verifyCustomerCheckoutPayment'].includes(c.name))),false,'layout fixture must not create an order or payment');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'combo cart overflow');
+  console.log(width+'px: long name/INR, truthful missing description, quantity tier, recommendation combo and no checkout mutation passed');
+  await page.close();
+ }
  // Mobile touch recovery after a failed save or lost response. Neither exit
  // assumes that an uncertain server request did or did not commit.
  for(const failure of ['before','after']){

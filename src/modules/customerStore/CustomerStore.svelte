@@ -493,9 +493,12 @@
     </section>
   {:else if view==='shop'}
     <section class="shop-toolbar">
-      <div class="shop-toolbar-top"><div><h1>Shop</h1><p>{filtered.length} products to explore</p></div><select aria-label="Sort products" bind:value={sortOrder}><option value="popular">Recommended</option><option value="price-low">Price: Low to high</option><option value="price-high">Price: High to low</option></select></div>
-      <div class="store-search-row"><input class="shop-search" aria-label="Search products" bind:value={query} placeholder="Search products by name…"/>{#if query}<button class="clear-search" aria-label="Clear search" onclick={()=>query=''}>×</button>{/if}</div>
-      <div class="category-chips" aria-label="Filter by category">{#each categories as category}<button class:active={selectedCategory===category} onclick={()=>selectedCategory=category}>{category}</button>{/each}</div>
+      <div class="shop-toolbar-top"><h1>Shop</h1><p>{filtered.length} products</p></div>
+      <div class="shop-controls">
+        <div class="store-search-row"><input class="shop-search" aria-label="Search products" bind:value={query} placeholder="Search products by name…"/>{#if query}<button type="button" class="clear-search" aria-label="Clear search" onclick={()=>query=''}>×</button>{/if}</div>
+        <label><span>Category</span><select aria-label="Filter by category" bind:value={selectedCategory}>{#each categories as category}<option value={category}>{category}</option>{/each}</select></label>
+        <label><span>Sort</span><select aria-label="Sort products" bind:value={sortOrder}><option value="popular">Recommended</option><option value="price-low">Price: Low to high</option><option value="price-high">Price: High to low</option></select></label>
+      </div>
     </section>
     <section class="catalog">
       {#if filtered.length===0}<div class="shop-empty"><strong>No products found</strong><span>Try another search or category.</span><button onclick={()=>{query='';selectedCategory='All';}}>Clear filters</button></div>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card compact-product">
@@ -517,11 +520,13 @@
         <div class="product-detail-copy">
           <small class="product-detail-category">{selectedProduct.category}</small>
           <h1>{selectedProduct.name}</h1>
-          <p class="product-detail-description">{selectedProduct.description || 'Discover this WELLWITH product.'}</p>
           <div class="product-detail-price">{#if selectedProduct.mrp!=null && selectedProduct.mrp > displayUnitPrice(selectedProduct)}<del>MRP {fmt(selectedProduct.mrp)}</del>{/if}<strong>{fmt(displayUnitPrice(selectedProduct))} <small>/ {selectedProduct.unit}</small></strong><span>{isComboProduct(selectedProduct.id) ? 'Combo price' : selectedProduct.isCustomerPrice ? 'Your price' : 'Selling price'}</span></div>
-          {#if eligibleOffer(selectedProduct)?.tiers.some(t=>t.unitPricePaise<toPaise(selectedProduct!.price))}<section class="quantity-offer-detail" aria-label="Quantity offers"><strong>Buy more, save more</strong>{#each eligibleOffer(selectedProduct)?.tiers??[] as tier (tier.minQuantity)}{#if tier.unitPricePaise<toPaise(selectedProduct.price)}<div><span>{tier.minQuantity}+ units</span><b>{fmt(tier.unitPricePaise/100)} each</b></div>{/if}{/each}{#if quantityQuote(selectedProduct).promotion}<small>Quantity offer applied to your selected quantity.</small>{/if}</section>{/if}
           <div class="product-detail-actions">{#if (cart[selectedProduct.id]??0)>0}<div class="quantity"><button onclick={()=>changeQty(selectedProduct.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[selectedProduct.id]}</b><button onclick={()=>changeQty(selectedProduct.id,1)} aria-label="Increase quantity">+</button></div>{:else}<button class="primary" onclick={()=>addProductToCart(selectedProduct.id)}>＋ Add to cart</button>{/if}</div>
+          {#if eligibleOffer(selectedProduct)?.tiers.some(t=>t.unitPricePaise<toPaise(selectedProduct!.price))}<section class="quantity-offer-detail" aria-label="Quantity offers"><strong>Buy more, save more</strong>{#each eligibleOffer(selectedProduct)?.tiers??[] as tier (tier.minQuantity)}{#if tier.unitPricePaise<toPaise(selectedProduct.price)}<div><span>{tier.minQuantity}+ units</span><b>{fmt(tier.unitPricePaise/100)} each</b></div>{/if}{/each}{#if quantityQuote(selectedProduct).promotion}<small>Quantity offer applied to your selected quantity.</small>{/if}</section>{/if}
         </div>
+        <section class="product-detail-information" aria-label="Product information">
+          <h2>Product information</h2><p class="product-detail-description">{selectedProduct.description || 'No product description is currently listed.'}</p>
+        </section>
       </section>
     {:else}<section class="empty-state"><h2>Product not found</h2><button class="primary" onclick={backToProducts}>Back to shop</button></section>{/if}
   {:else if view==='orders'}
@@ -1232,5 +1237,71 @@
   .cart-empty-editorial{padding:18px 12px}
   .cart-editorial-layout{gap:10px}.cart-editorial-items,.cart-summary-editorial{padding:13px}.cart-product-editorial{padding:9px 0}.cart-product-art{width:66px;height:78px;flex-basis:66px}
  }
+
+ /* Store purchase views only. Keep the catalogue and cart logic unchanged. */
+ .shop-toolbar{margin:9px 0 10px;padding:0;min-width:0}
+ .shop-toolbar-top{align-items:baseline;margin:0 0 7px;gap:8px}
+ .shop-toolbar-top h1{font-size:clamp(24px,3vw,30px);line-height:1.16;margin:0}
+ .shop-toolbar-top p{font-size:12px;margin:0;text-align:right}
+ .shop-controls{display:grid;grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr));gap:8px;align-items:end;min-width:0}
+ .shop-controls .store-search-row{margin:0;min-width:0}
+ .shop-controls .shop-search{min-height:44px;padding:8px 54px 8px 12px;font-size:16px}
+ .shop-controls .clear-search{width:44px;height:44px;right:2px}
+ .shop-controls label{display:grid;gap:3px;min-width:0;margin:0;font-size:11px;line-height:1.2;color:var(--store-muted)}
+ .shop-controls select{display:block;min-width:0;width:100%;min-height:44px;margin:0;padding:7px 8px;font-size:14px;line-height:1.2;background:white;border:1px solid var(--store-border);border-radius:10px;color:var(--store-ink);text-overflow:ellipsis}
+ .catalog .product-grid{gap:9px}
+ .catalog .compact-product{padding:9px;border-radius:12px;box-shadow:none;gap:2px}
+ .catalog .product-visual-link{min-width:0;min-height:44px}
+ .catalog .compact-product img,.catalog .compact-product .product-placeholder{width:100%;height:clamp(115px,12vw,155px);max-height:none;aspect-ratio:auto;object-fit:contain;border-radius:9px}
+ .catalog .compact-product>small{margin:3px 0 0;font-size:10px;line-height:1.15;overflow-wrap:anywhere}
+ .catalog .product-title-link{min-height:44px;margin:0;line-height:1.2;font-size:14px;overflow-wrap:anywhere}
+ .catalog .product-price-row{gap:3px 6px;justify-content:flex-start;min-width:0}
+ .catalog .product-price-row>strong{min-width:0;flex:1;font-size:16px;line-height:1.2;overflow-wrap:anywhere}
+ .catalog .product-price-row>strong span,.catalog .product-price-row>strong small,.catalog .product-price-row del{font-size:11px;line-height:1.2;overflow-wrap:anywhere}
+ .catalog .quick-add{min-height:44px;margin-top:4px;padding:6px 8px}
+ .catalog .compact-quantity{min-height:44px;margin-top:4px;padding:0;gap:6px;justify-content:space-between}
+ .catalog .compact-quantity button,.product-detail-page .quantity button{flex:none;width:44px;height:44px}
+ .catalog .quantity-offer-badge{margin:2px 0;padding:3px 5px;line-height:1.2;font-size:11px;overflow-wrap:anywhere}
+ .product-detail-page{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 24px;margin:8px auto 24px;min-width:0}
+ .product-detail-page>.product-back{min-height:44px;margin:0;padding:5px 0}
+ .product-detail-image{width:100%;height:clamp(180px,30vw,360px);max-height:none;aspect-ratio:auto;border-radius:13px;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+ .product-detail-image img{display:block;width:100%;height:100%;min-width:0;min-height:0;max-width:100%;max-height:100%;object-fit:contain}
+ .product-detail-image .product-placeholder{min-width:0;min-height:0;max-height:100%}
+ .product-detail-copy{min-width:0;padding:0}
+ .product-detail-copy h1{font-size:clamp(23px,3vw,33px);line-height:1.15;margin:4px 0 8px;overflow-wrap:anywhere}
+ .product-detail-category{font-size:11px;line-height:1.2;overflow-wrap:anywhere}
+ .product-detail-price{gap:4px 8px;padding:8px 0;min-width:0;line-height:1.2}
+ .product-detail-price strong{font-size:clamp(19px,2.8vw,25px);overflow-wrap:anywhere;min-width:0}
+ .product-detail-price strong small,.product-detail-price span,.product-detail-price del{font-size:12px;overflow-wrap:anywhere}
+ .product-detail-actions{margin-top:8px;gap:6px;min-width:0}
+ .product-detail-actions>.primary{min-height:44px;margin:0;padding:8px 11px;font-size:14px}
+ .product-detail-actions .quantity{margin:0;gap:8px;padding:0;min-height:44px}
+ .product-detail-copy .quantity-offer-detail{margin:8px 0 0;padding:7px 8px;gap:4px;overflow-wrap:anywhere}
+ .product-detail-copy .quantity-offer-detail>div{flex-wrap:wrap;gap:2px 6px;font-size:12px}
+ .product-detail-information{grid-column:1/-1;padding:12px 14px;border:1px solid var(--store-border);border-radius:12px;background:white;min-width:0}
+ .product-detail-information h2{font-size:16px;margin:0 0 6px;color:var(--store-ink)}
+ .product-detail-information .product-detail-description{font-size:14px;line-height:1.55;margin:0;white-space:pre-line;overflow-wrap:anywhere}
+ @media(max-width:760px){
+  .shop-toolbar{margin:5px 0 7px}
+  .shop-toolbar-top{margin-bottom:5px}
+  .shop-controls{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+  .shop-controls .store-search-row{grid-column:1/-1}
+  .shop-controls select{font-size:16px;padding:6px 7px}
+  .catalog .product-grid{gap:7px}
+  .catalog .compact-product{padding:7px;gap:1px}
+  .catalog .compact-product img,.catalog .compact-product .product-placeholder{height:clamp(84px,22vw,118px)}
+  .catalog .product-title-link{font-size:13px;margin:0;min-height:44px}
+  .catalog .product-price-row>strong{font-size:15px}
+  .product-detail-page{display:grid;grid-template-columns:minmax(0,0.75fr) minmax(0,1.25fr);gap:8px 10px;margin:4px 0 18px;align-items:start}
+  .product-detail-image{height:clamp(112px,32vw,180px);border-radius:10px}
+  .product-detail-copy h1{font-size:clamp(18px,4.5vw,23px);margin:3px 0 6px}
+  .product-detail-price{display:grid;gap:3px;padding:6px 0}
+  .product-detail-price strong{font-size:19px}
+  .product-detail-price strong small,.product-detail-price span,.product-detail-price del{font-size:11px}
+  .product-detail-actions{margin-top:6px}
+  .product-detail-actions .quantity{gap:6px;justify-content:space-between}
+  .product-detail-information{padding:10px 12px}
+ }
+ @media(max-width:360px){.catalog .compact-product{padding:6px}.catalog .product-price-row>strong{font-size:14px}.shop-controls select{padding-left:4px;padding-right:4px}.product-detail-actions>.primary{font-size:13px;padding:6px}.product-detail-copy .quantity-offer-detail>div{font-size:11px}}
 </style>
 
