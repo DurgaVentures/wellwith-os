@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import RecordPager from '../shared/RecordPager.svelte';
+  import QrCodeManager from './QrCodeManager.svelte';
   import { onAuthStateChanged, type User } from 'firebase/auth';
   import {
     collection, doc, getDoc, getDocs,
@@ -12,7 +13,7 @@
 
   type Role = 'owner' | 'manager' | 'cashier' | 'inventory_manager' | 'accounts' | 'dispatch' | 'hr' | 'marketing' | 'telecaller';
   type UserStatus = 'active' | 'inactive';
-  type Tab = 'users' | 'add' | 'audit' | 'roles';
+  type Tab = 'users' | 'add' | 'audit' | 'roles' | 'qr';
   type ViewState = 'checking_profile' | 'loading_users' | 'ready' | 'error';
 
   type UserProfile = {
@@ -481,6 +482,7 @@
     {/if}
   </section>
 {:else}
+  {#if activeTab !== 'qr'}
   <div class="sa-metrics">
     <article class="sa-metric"><span>Total profiles</span><strong>{users.length}</strong><small>Linked WELLWITH OS accounts</small></article>
     <article class="sa-metric"><span>Active users</span><strong>{activeCount}</strong><small>Application profiles active</small></article>
@@ -490,11 +492,13 @@
 
   <div class="sa-alert"><strong>Authentication boundary</strong><span>This module manages Firestore user profiles, not Firebase Authentication accounts. Create a user's Authentication account in Firebase Console first, then paste its UID here to link the profile. No passwords are handled or stored by WELLWITH OS.</span></div>
 
+  {/if}
   <nav class="sa-tabs" aria-label="Super Admin sections">
     <button class:active={activeTab === 'users'} onclick={() => { activeTab = 'users'; editing = null; }} disabled={saving||profileRetryLocked}>User management <span>{users.length}</span></button>
     <button class:active={activeTab === 'add'} onclick={() => { activeTab = 'add'; editing = null; }} disabled={saving||profileRetryLocked}>Link existing user</button>
     <button class:active={activeTab === 'audit'} onclick={() => activeTab = 'audit'} disabled={saving||profileRetryLocked}>Audit log <span>{audit.length}</span></button>
     <button class:active={activeTab === 'roles'} onclick={() => activeTab = 'roles'} disabled={saving||profileRetryLocked}>Role guide</button>
+    <button class:active={activeTab === 'qr'} onclick={() => {activeTab = 'qr'; editing = null;}} disabled={saving||profileRetryLocked}>QR Code</button>
   </nav>
 
   {#if activeTab === 'users'}
@@ -537,6 +541,8 @@
       </div>
       <div class="sa-edit-actions"><button class="secondary" onclick={() => newUser = emptyNew()} disabled={saving||profileRetryLocked}>Clear form</button><button class="primary" onclick={createProfile} disabled={saving}>{saving ? 'Creating profile…' : profileRetryLocked ? 'Retry exact profile link' : 'Create user profile'}</button></div>
     </section>
+  {:else if activeTab === 'qr'}
+    {#key actorUid}<QrCodeManager {actorUid}/>{/key}
   {:else if activeTab === 'audit'}
     <section class="panel sa-panel">
       <div class="sa-panel-head"><div><h2>Administrative audit log</h2><p>Append-only history of user profile creation and changes.</p></div><span class="muted">Latest {audit.length} records</span></div>

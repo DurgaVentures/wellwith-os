@@ -1,0 +1,34 @@
+name: Dynamic QR Code manager browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/app/App.svelte'
+      - 'src/modules/administration/SuperAdmin.svelte'
+      - 'src/modules/administration/QrCodeManager.svelte'
+      - 'src/modules/administration/qrImage.ts'
+      - 'src/modules/customerStore/QrRedirect.svelte'
+      - 'functions/src/qr/destination.ts'
+      - 'tests/dynamic-qr.browser.mjs'
+      - '.github/workflows/dynamic-qr-ui-validation.yml'
+permissions:
+  contents: read
+jobs:
+  qr-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: QR Manager and public resolver synthetic browser and actual PNG scan
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/dynamic-qr.browser.mjs
