@@ -54,7 +54,7 @@ try{
  await pair('empty',{...target,sourceTransferId:'transfer2',remainingQty:0,status:'depleted',lastMovementId:'after'});
  const transfer={status:'completed',sourceBatchId:'s',destinationBatchId:'x',productId:'caps',batchNo:'MFG1',quantity:2,fromWarehouse:'store',toWarehouse:'exhibition',movementDate:day,createdAt:earlier,sourceMovementId:'out',destinationMovementId:'in'};
  await put('warehouseTransfers/transfer',transfer);
- const m={sourceType:'warehouse_transfer',sourceId:'transfer',productId:'caps',quantity:2,movementDate:day,createdAt:earlier};
+ const m={sourceType:'warehouse_transfer',sourceId:'transfer',productId:'caps',batchNo:'MFG1',quantity:2,movementDate:day,createdAt:earlier};
  await put('inventoryMovements/out',{...m,type:'warehouse_transfer_out',batchId:'s',relatedBatchId:'x'});
  await put('inventoryMovements/in',{...m,type:'warehouse_transfer_in',batchId:'x',relatedBatchId:'s'});
  const t2={...transfer,destinationBatchId:'empty',sourceMovementId:'out2',destinationMovementId:'in2',createdAt:later};
@@ -78,7 +78,23 @@ try{
  assert.deepEqual(altered.lotIssues,['last-movement-mirror-mismatch']);assert.equal(altered.eligibleTransfer,false);
  await db.doc('posStockBatches/x').set(target);
  const untouched={...target,initialMovementId:'in'};delete untouched.lastMovementId;await db.doc('inventoryBatches/x').set(untouched);
- const noLast=pass(await call(req,admin)).rows[0].targets.find(t=>t.batchId==='x');assert.deepEqual(noLast.lotIssues,['inventory-last-movement-missing-initial-matches-mirror']);assert.equal(noLast.eligibleTransfer,false);await db.doc('inventoryBatches/x').set(target);
+ const reviewTarget=async()=>pass(await call(req,admin)).rows[0].targets.find(t=>t.batchId==='x');
+ const noLast=await reviewTarget();assert.deepEqual(noLast.lotIssues,[]);assert.equal(noLast.initialTransferVerified,true);assert.equal(noLast.eligibleTransfer,true);assert.equal(noLast.combinedAfter,1);
+ const rejectInitial=async()=>{const checked=await reviewTarget();assert.equal(checked.initialTransferVerified,false);assert.equal(checked.eligibleTransfer,false);};
+ // A forged but matching initial ID cannot masquerade as the paired receipt.
+ await db.doc('inventoryBatches/x').set({...untouched,initialMovementId:'fake'});await db.doc('posStockBatches/x').set({...target,lastMovementId:'fake'});await rejectInitial();
+ await db.doc('inventoryBatches/x').set(untouched);await db.doc('posStockBatches/x').set(target);
+ // Even a net-zero subsequent history or discrepant totals blocks this exception.
+ await db.doc('inventoryMovements/later-x').set({...m,batchId:'x',type:'sales_out',createdAt:later});await rejectInitial();await db.doc('inventoryMovements/later-x').delete();
+ await db.doc('inventoryBatches/x').set({...untouched,remainingQty:1});await db.doc('posStockBatches/x').set({...target,remainingQty:1});await rejectInitial();
+ await db.doc('inventoryBatches/x').set({...untouched,quantityReceived:3});await db.doc('posStockBatches/x').set(target);await rejectInitial();
+ await db.doc('inventoryBatches/x').set(untouched);
+ await db.doc('inventoryMovements/in').update({batchNo:'WRONG'});await rejectInitial();await db.doc('inventoryMovements/in').update({batchNo:'MFG1'});
+ await db.doc('inventoryMovements/in').delete();await rejectInitial();await db.doc('inventoryMovements/in').set({...m,type:'warehouse_transfer_in',batchId:'x',relatedBatchId:'s'});
+ await db.doc('warehouseTransfers/transfer').update({createdAt:later});await rejectInitial();await db.doc('warehouseTransfers/transfer').set(transfer);
+ assert.equal((await reviewTarget()).initialTransferVerified,true);
+ await db.doc('inventoryBatches/x').set(target);
+ console.log('PASS pristine canonical transfer initial-movement proof; forged initial ID, extra history, mismatched balance or receipt, wrong batch, missing paired movement and late transfer all denied');
  const openingId='opening';await db.doc('businessSettings/warehouseLocations').update({'channelIsolation.openingStockId':openingId});
  await db.doc('openingStockBalances/'+openingId).set({recorded:true});
  const openingLot={...target,sourceTransferId:'',sourceBatchId:'',sourceType:'opening_stock_balance',sourceId:openingId,openingStockId:openingId,initialMovementId:'initial',lastMovementId:'initial'};
@@ -169,7 +185,10 @@ try{
  await db.doc(providerPath).set({attemptId});
  await db.doc('whatsappConversations/'+conversationId).set({waId,phoneNumberId});
  await db.doc('whatsappConversations/'+conversationId+'/messages/'+messageId).set({wamid:providerMessageId,direction:'outbound',type:'template',content:{type:'template',name:'invoice',language:'en',documentName:'original.pdf'},invoiceOutboxId:'a',status:'read',statusAt,waId,phoneNumberId,messageAt:sendingAt});
+ // Exercise the exact deployed canonical lot layout in the issued transfer.
+ await db.doc('inventoryBatches/x').set(untouched);
  const simpleReview=pass(await call(req,admin));assert.equal(simpleReview.allRecordsReadyForTransfer,true);
+ assert.equal(simpleReview.rows[0].targets.find(t=>t.batchId==='x').initialTransferVerified,true);
  const final={eventId:'event',saleId:'a',invoiceNo:invoice,reviewDigest:simpleReview.reviewDigest,transferConfirmed:true};
  deny(await call(final,owner,true),'PERMISSION_DENIED');
  deny(await call({...final,transferConfirmed:false},admin,true),'INVALID_ARGUMENT');
@@ -178,6 +197,12 @@ try{
  // provider GET (never contact a real provider in CI).
  const {replaceStoreInvoice}=await import('../lib/sales/replaceStoreInvoiceWithExhibition.js');
  const never=async()=>{throw Error('Unexpected external provider access');};
+ // Recheck the entire movement history at write time; stale preview cannot post.
+ await db.doc('inventoryMovements/later-x').set({...m,batchId:'x',type:'sales_out',createdAt:later});
+ await assert.rejects(replaceStoreInvoice(db,'admin',final,phoneNumberId,'synthetic',never),/changed|Unresolved/);
+ await db.doc('inventoryMovements/later-x').delete();
+ assert.equal((await db.doc('sales/a').get()).get('status'),'completed');
+ assert.equal((await db.doc('inventoryBatches/x').get()).get('remainingQty'),2);
  if(!local)deny(await call(final,admin,true),'FAILED_PRECONDITION');
  await assert.rejects(replaceStoreInvoice(db,'admin',final,'999','synthetic',never),/provider line is unavailable/);
  assert.equal((await db.doc('sales/a').get()).get('status'),'completed');

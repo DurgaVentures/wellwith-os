@@ -21,14 +21,14 @@ const money=(v:unknown):number|null=>typeof v==='number'&&Number.isFinite(v)&&v>
 const gstOk=(v:any,total:unknown)=>{const g=v?.gstSnapshot,amount=money(total),base=money(g?.taxableValue),tax=money(g?.totalTax),cgst=money(g?.cgst),sgst=money(g?.sgst),igst=money(g?.igst);return amount!==null&&base!==null&&tax!==null&&cgst!==null&&sgst!==null&&igst===0&&money(g?.grossValue)===amount&&base+tax===amount&&cgst+sgst===tax&&g?.version===1&&g?.calculation==='inclusive'&&g?.sellerStateCode==='29'&&g?.placeOfSupplyStateCode==='29'&&v?.customerStateCode==='29';};
 const locked=(s:any)=>['locked','isLocked','gstFiledAt','taxFiledAt','gstFiled','gstLocked','taxLocked','periodClosed','accountingLocked','eInvoiceId','irnNumber','irn','eInvoiceIrn','ewayBillNo','eWayBillNo','ewayBillNumber','cancelledAt','cancellationId','saleDateCorrectionId','offlineQueueId','openingStockHistoricalReconciliationId'].some(k=>Boolean(s[k]))||Boolean(s.eInvoice?.irn)||Boolean(s.eWayBill?.number);
 const validCost=(c:unknown):c is number=>typeof c==='number'&&Number.isFinite(c)&&c>0&&c<=10000000;
-const lotOk=(b:any,p:any,warehouse:string,verifiedOpening=false)=>{
+const lotOk=(b:any,p:any,warehouse:string,verifiedInitialMovement=false)=>{
  const qty=scaled(b?.remainingQty),cap=scaled(b?.quantityReceived);
  return !!b&&!!p&&key(b.productId)&&b.productId===p.productId&&typeof b.batchNo==='string'&&!!b.batchNo&&b.batchNo===p.batchNo
  &&b.warehouseId===warehouse&&b.warehouseType===warehouse&&p.warehouseId===warehouse&&p.warehouseType===warehouse
  &&qty!==null&&qty===scaled(p.remainingQty)&&cap!==null&&qty<=cap&&b.status===(qty===0?'depleted':'active')&&p.status===b.status
  &&b.expiryDate===p.expiryDate&&b.receivedDate===p.receivedDate&&isDate(b.expiryDate)&&b.expiryDate>=day()&&isDate(b.receivedDate)&&b.receivedDate<=day()
  &&!Object.hasOwn(b,'openingStockClosedId')&&!Object.hasOwn(p,'openingStockClosedId')&&!b.openingStockClosed&&!p.openingStockClosed
- &&!b.locked&&!p.locked&&!b.reservedQty&&!p.reservedQty&&!b.exhibitionId&&!p.exhibitionId&&(key(b.lastMovementId)&&b.lastMovementId===p.lastMovementId||verifiedOpening&&!b.lastMovementId&&key(b.initialMovementId)&&b.initialMovementId===p.lastMovementId)
+ &&!b.locked&&!p.locked&&!b.reservedQty&&!p.reservedQty&&!b.exhibitionId&&!p.exhibitionId&&(key(b.lastMovementId)&&b.lastMovementId===p.lastMovementId||verifiedInitialMovement&&!b.lastMovementId&&key(b.initialMovementId)&&b.initialMovementId===p.lastMovementId)
  &&validCost(b.unitCost);
 };
 async function ancestry(db:Firestore,tx:Transaction,lot:DocumentSnapshot,sourceId:string,saleDate:string,saleCreatedAt:Timestamp){
@@ -49,6 +49,26 @@ async function ancestry(db:Firestore,tx:Transaction,lot:DocumentSnapshot,sourceI
   current=parent;
  }
  return {kind:'invalid',chain,versions,reason:'transfer-depth-limit'};
+}
+// Both canonical warehouse-transfer writers initialize inventory with
+// initialMovementId and the POS projection with lastMovementId. Do not assume
+// this is a pristine lot: prove the exact paired receipt and its entire
+// (bounded) movement history inside the same transaction used for posting.
+async function verifiedInitialTransfer(db:Firestore,tx:Transaction,lot:DocumentSnapshot,mirror:DocumentSnapshot,origin:{kind:string;chain:string[]}){
+ const b=lot.data(),p=mirror.data();
+ if(origin.kind!=='linked-source-transfer'||!b||!p||Object.hasOwn(b,'lastMovementId')||!key(b.initialMovementId)
+  ||b.initialMovementId!==p.lastMovementId||!key(b.sourceTransferId)||origin.chain[0]!==b.sourceTransferId
+  ||scaled(b.remainingQty)===null||scaled(b.remainingQty)===0||b.remainingQty!==b.quantityReceived||b.remainingQty!==p.remainingQty)return false;
+ const [transfer,movements]=await Promise.all([
+  tx.get(db.doc('warehouseTransfers/'+b.sourceTransferId)),
+  tx.get(db.collection('inventoryMovements').where('batchId','==',lot.id).limit(2))
+ ]);
+ const t=transfer.data(),m=movements.docs[0]?.data();
+ return !!t&&movements.size===1&&movements.docs[0].id===b.initialMovementId
+  &&t.destinationMovementId===b.initialMovementId&&t.destinationBatchId===lot.id&&t.quantity===b.quantityReceived
+  &&!!m&&m.type==='warehouse_transfer_in'&&m.sourceType==='warehouse_transfer'&&m.sourceId===transfer.id
+  &&m.batchId===lot.id&&m.relatedBatchId===b.sourceBatchId&&m.productId===b.productId&&m.batchNo===b.batchNo
+  &&m.quantity===b.quantityReceived&&m.movementDate===t.movementDate;
 }
 export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Transaction,uid:string,d:{eventId:string;invoices:{saleId:string;invoiceNo:string}[]}){
  const actor=db.doc('users/'+uid);
@@ -153,11 +173,12 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
      const dm=await tx.get(db.doc('posStockBatches/'+dest.id));
      const available=scaled(v.remainingQty),hasBalance=available!==null&&available>=q!;
      const origin=await ancestry(db,tx,dest,source.id,s!.saleDate,s!.createdAt);
-     const lotIssues=lotIssueCodes(v,dm.data(),'exhibition',today);
+     const initialTransferVerified=await verifiedInitialTransfer(db,tx,dest,dm,origin);
+     const lotIssues=lotIssueCodes(v,dm.data(),'exhibition',today).filter(code=>!initialTransferVerified||code!=='inventory-last-movement-missing-initial-matches-mirror');
      const independentOpeningEvidence=origin.kind==='independent-lot'?await independentOpeningLotEvidence(db,tx,dest,dm,master.get('channelIsolation.openingStockId'),b!.unitCost,s!.createdAt,s!.saleDate):null;
      const provenOpening=independentOpeningEvidence?.state==='verified-independent-opening-lot';
-     const ready=lotOk(v,dm.data(),'exhibition',provenOpening);
-     targets.push({lotIssues,independentOpeningEvidence,mfgDate:v.mfgDate,expiryDate:v.expiryDate,receivedDate:v.receivedDate,batchId:dest.id,batchNo:v.batchNo,before:available===null?null:available/1e8,after:hasBalance?(available!-q!)/1e8:null,unitCost:validCost(v.unitCost)?v.unitCost:null,costDifference:validCost(v.unitCost)?(v.unitCost-b!.unitCost)*q!/1e8:null,mirrorMatches:ready,hasBalance,eligibleTransfer:ready&&hasBalance&&v.unitCost===b!.unitCost&&origin.kind==='linked-source-transfer',eligibleOpening:ready&&hasBalance&&v.unitCost===b!.unitCost&&provenOpening,origin:origin.kind,originReason:origin.reason,transferIds:origin.chain,version:version(dest),mirrorVersion:version(dm),ancestryVersions:origin.versions});
+     const ready=lotOk(v,dm.data(),'exhibition',provenOpening||initialTransferVerified);
+     targets.push({lotIssues,initialTransferVerified,independentOpeningEvidence,mfgDate:v.mfgDate,expiryDate:v.expiryDate,receivedDate:v.receivedDate,batchId:dest.id,batchNo:v.batchNo,before:available===null?null:available/1e8,after:hasBalance?(available!-q!)/1e8:null,unitCost:validCost(v.unitCost)?v.unitCost:null,costDifference:validCost(v.unitCost)?(v.unitCost-b!.unitCost)*q!/1e8:null,mirrorMatches:ready,hasBalance,eligibleTransfer:ready&&hasBalance&&v.unitCost===b!.unitCost&&origin.kind==='linked-source-transfer',eligibleOpening:ready&&hasBalance&&v.unitCost===b!.unitCost&&provenOpening,origin:origin.kind,originReason:origin.reason,transferIds:origin.chain,version:version(dest),mirrorVersion:version(dm),ancestryVersions:origin.versions});
     }
     if(!targets.some(t=>t.eligibleTransfer))for(const target of targets)if(target.eligibleOpening)target.eligibleTransfer=true;
     const eligible=targets.filter(t=>t.eligibleTransfer);if(eligible.length===1)destDemand.set(eligible[0].batchId,(destDemand.get(eligible[0].batchId)??0)+q!);
