@@ -183,7 +183,7 @@ try{
   await e.close();
   const v=await open(width,'void-expenses');await v.getByRole('button',{name:'Counter cash',exact:true}).click();
   assert.match(await v.locator('.register-bottom').innerText(),/3 displayed.*₹100[.]00 effective total/);
-  assert.match(await v.locator('.stats').innerText(),/Today · recorded.*₹100[.]00/s);
+  assert.match(await v.locator('.stats').innerText(),/Today · recorded.*₹100[.]00/is);
   if(width<=650){await v.locator('.expense-mobile-list .expense-card-main').filter({hasText:'PC-20261228-AAAAAA'}).click();}
   else{await v.locator('tbody tr').filter({hasText:'PC-20261228-AAAAAA'}).getByRole('button',{name:'View',exact:true}).click();}
   await v.getByText('Voided duplicate · effective ₹0').waitFor();await v.getByText(/Retained receipt PC-20261228-BBBBBBCCCC/).waitFor();
