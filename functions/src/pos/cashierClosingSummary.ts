@@ -50,7 +50,7 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  for(const snap of extra)if(snap.exists)storeBySale.set(snap.id,snap.data()!);
  const shiftTotals=blank(),todayTotals=blank(),revisions:any[]=[];
  let otherCash=0,unresolved=0,pettyCash=0,pettyCount=0,todayPettyCash=0;
- const itemized:Array<{id:string;row:CounterExpenseRow}>=[];
+ const itemized:Array<{id:string;row:CounterExpenseRow}>=[];let uncertainCount=0,uncertainPaidPaise=0;
  const bySource:CounterExpenseEvidence['bySource']={direct:{count:0,paidPaise:0},staff_request:{count:0,paidPaise:0},legacy_unknown:{count:0,paidPaise:0}};
  // Legacy records with business dates but without payment timestamps cannot
  // safely become real counter cash. Surface them for manual review.
@@ -97,7 +97,9 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
    const source:CounterExpenseSource=known&&typeof d.staffExpenseRequestId==='string'&&validShiftId(d.staffExpenseRequestId)?'staff_request':known&&d.staffExpenseRequestId==null?'direct':'legacy_unknown';
    const category=counterExpenseCategories.find(v=>v===d.category)??'Unclassified';
    const receiptNo=typeof d.expenseNo==='string'&&/^PC-\d{8}-[A-F0-9]{6,10}$/.test(d.expenseNo)?d.expenseNo:null;
-   itemized.push({id:doc.id,row:{receiptNo,category,paidPaise:amt,paidAt:at,source}});
+   const paymentEvidence:CounterExpenseRow['paymentEvidence']=d.status==='paid'&&d.paymentStatus==='paid'&&moneyPaise(d.paidAmount)===amt&&amt>0?'recorded_paid':'status_unclear';
+   if(paymentEvidence==='status_unclear'){uncertainCount++;uncertainPaidPaise+=amt;}
+   itemized.push({id:doc.id,row:{receiptNo,category,paidPaise:amt,paidAt:at,source,paymentEvidence}});
    bySource[source].count++;bySource[source].paidPaise+=amt;
   }
  }
@@ -122,7 +124,7 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  const original={...summary,reviewDigest:hash({summary,revisions}),asOf:now};
  if(!includeExpenseEvidence)return original;
  const rows=itemized.sort((a,b)=>b.row.paidAt-a.row.paidAt||a.id.localeCompare(b.id)).slice(0,expenseDisplayLimit).map(v=>v.row);
- const expenseEvidence:CounterExpenseEvidence={rows,totalCount:pettyCount,totalPaidPaise:pettyCash,omittedCount:pettyCount-rows.length,omittedPaidPaise:pettyCash-rows.reduce((sum,r)=>sum+r.paidPaise,0),bySource};
+ const expenseEvidence:CounterExpenseEvidence={rows,totalCount:pettyCount,totalPaidPaise:pettyCash,omittedCount:pettyCount-rows.length,omittedPaidPaise:pettyCash-rows.reduce((sum,r)=>sum+r.paidPaise,0),uncertainCount,uncertainPaidPaise,bySource};
  return {...original,expenseEvidence};
 }
 export const getCashierClosingSummary=onCall(config,async request=>{
