@@ -73,6 +73,29 @@
   const channelLabel = (channel:string) => { const value=String(channel||'store').toLowerCase(); return value.includes('exhib')?'Exhibition':value.includes('online')||value.includes('customer_store')?'Online':value.includes('b2b')?'B2B':value==='store'||value.includes('pos')?'Store':channel||'Store'; };
   const cartItems = $derived(products.filter(p => (cart[p.id] ?? 0) > 0));
   const recentlyPurchasedProducts = $derived(recentlyPurchasedProductIds.map(id => products.find(p => p.id === id)).filter((p): p is Product => Boolean(p)).slice(0,4));
+  let homeRail=$state<HTMLDivElement|null>(null),homeRailCanBack=$state(false),homeRailCanNext=$state(false);
+  function syncHomeRail(){
+    const rail=homeRail;
+    homeRailCanBack=!!rail&&rail.scrollLeft>2;
+    homeRailCanNext=!!rail&&rail.scrollLeft+rail.clientWidth<rail.scrollWidth-2;
+  }
+  function moveHomeRail(direction:-1|1){
+    const rail=homeRail,card=rail?.querySelector<HTMLElement>('.home-product-card');
+    if(!rail||!card)return;
+    const gap=parseFloat(getComputedStyle(rail).columnGap)||0;
+    rail.scrollBy({left:direction*(card.getBoundingClientRect().width+gap),behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  }
+  $effect(()=>{
+    const rail=homeRail;
+    if(!rail||!recentlyPurchasedProducts.length){homeRailCanBack=false;homeRailCanNext=false;return;}
+    const update=()=>{if(homeRail===rail)syncHomeRail();};
+    void tick().then(update);
+    if(typeof ResizeObserver!=='undefined'){
+      const observer=new ResizeObserver(update);observer.observe(rail);
+      return ()=>observer.disconnect();
+    }
+    window.addEventListener('resize',update);return ()=>window.removeEventListener('resize',update);
+  });
   const isComboProduct = (productId: string) => Boolean(selectedCombo && [selectedCombo.triggerProductId, selectedCombo.recommendedProductId].includes(productId) && (cart[productId] ?? 0) > 0);
   const eligibleOffer=(p:Product)=>!isComboProduct(p.id)?activeOffer(p.quantityOffer,indiaOfferDate(),toPaise(p.minimumOnlinePrice)):null;
   const quantityQuote=(p:Product,qty=cart[p.id]??1)=>quantityPrice(toPaise(p.price),toPaise(p.minimumOnlinePrice),Math.max(1,qty),eligibleOffer(p));
@@ -391,7 +414,7 @@
 
 <svelte:head><title>WELLWITH · Online Store</title><meta name="description" content="Shop WELLWITH products online with secure checkout."/></svelte:head>
 <div class="store-shell" class:store-signed-in={!!customerName}>
- <header><div class="brand"><span>W</span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<div class="header-actions"><button class="quiet" aria-label="Account" onclick={()=>navigateStore('account')}>Account</button><button class="header-signout" onclick={logout}>Sign out</button></div>{/if}</header>
+ <header><div class="brand"><span><img src="./icons/wellwith-store-mark-v1.svg" alt="" width="44" height="44" decoding="async"/></span><div><strong>WELLWITH</strong><small>Online store</small></div></div>{#if customerName}<div class="header-actions"><button class="quiet" aria-label="Account" onclick={()=>navigateStore('account')}>Account</button><button class="header-signout" onclick={logout}>Sign out</button></div>{/if}</header>
  {#if error && (view!=='cart' || cartItems.length===0)}<div class="alert error" role="alert">{error}</div>{/if}{#if notice}<div class="alert success" role="status">{notice}</div>{/if}
  {#if recommendation}
   <div class="recommendation-overlay" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)dismissRecommendation();}}>
@@ -453,12 +476,12 @@
     <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
     {#if recentlyPurchasedProducts.length>0}
     <section class="home-section home-recent-section">
-      <div class="home-section-heading"><div><h2>Buy again</h2><p>Your recent purchases</p></div></div>
-        <div class="home-product-rail">{#each recentlyPurchasedProducts as p}<article class="home-product-card">
+      <div class="home-section-heading"><div><h2>Buy again</h2><p>Your recent purchases</p></div>{#if homeRailCanBack||homeRailCanNext}<div class="home-rail-actions"><button type="button" aria-label="Previous recent products" aria-controls="home-buy-again-rail" disabled={!homeRailCanBack} onclick={()=>moveHomeRail(-1)}>‹</button><button type="button" aria-label="Next recent products" aria-controls="home-buy-again-rail" disabled={!homeRailCanNext} onclick={()=>moveHomeRail(1)}>›</button></div>{/if}</div>
+        <div class="home-product-rail" id="home-buy-again-rail" role="region" aria-label="Recently purchased products" bind:this={homeRail} onscroll={syncHomeRail}>{#each recentlyPurchasedProducts as p}<article class="home-product-card">
           <button class="home-product-image" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<span class="home-product-placeholder">W</span>{/if}</button>
-          <div class="home-product-details"><small>{p.category}</small><button class="home-product-name" onclick={()=>openProduct(p)}>{p.name}</button>
-            <div class="home-product-price">{#if p.mrp!=null && p.mrp > displayUnitPrice(p)}<del>{fmt(p.mrp)}</del>{/if}<strong>{fmt(displayUnitPrice(p))}</strong><span>/ {p.unit}</span></div>
-            {#if (cart[p.id]??0)>0}<div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div>{:else}<button class="home-add-button" onclick={()=>addProductToCart(p.id)}>＋ Add</button>{/if}
+          <div class="home-product-details"><small title={p.category}>{p.category}</small><button class="home-product-name" title={p.name} onclick={()=>openProduct(p)}>{p.name}</button>
+            <div class="home-product-price"><strong>{fmt(displayUnitPrice(p))}</strong><span>/ {p.unit}</span>{#if p.mrp!=null && p.mrp > displayUnitPrice(p)}<del>MRP {fmt(p.mrp)}</del>{/if}</div>
+            {#if (cart[p.id]??0)>0}<div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div>{:else}<button class="home-add-button" aria-label={"Add "+p.name+" to cart"} onclick={()=>addProductToCart(p.id)}>＋ Add</button>{/if}
           </div>
         </article>{/each}</div>
     </section>
@@ -1365,5 +1388,40 @@
   .cart-product-subtotal{grid-column:2;justify-self:end;padding:0;margin:0}
  }
  @media(max-width:360px){.cart-summary-editorial .checkout-fields .location-fields{grid-template-columns:minmax(0,1fr)}}
+ /* Compact Home reorders only: preserve the same product and price functions. */
+ .brand>span{overflow:hidden}
+ .brand>span img{display:block;width:100%;height:100%;object-fit:contain;border-radius:inherit}
+ .home-greeting-bar{padding:clamp(10px,1.5vw,18px);margin:10px 0 8px;border-radius:15px}
+ .home-greeting-bar strong{font-size:clamp(20px,2.5vw,30px);line-height:1.15;margin:4px 0 2px}
+ .home-greeting-bar .primary{min-height:44px}
+ .home-search-shortcut{min-height:44px;padding:8px 12px;margin-bottom:10px}
+ .home-recent-section{margin-bottom:18px}
+ .home-recent-section .home-section-heading{min-height:44px;align-items:center;gap:8px;margin-bottom:6px}
+ .home-recent-section .home-section-heading h2{font-size:clamp(20px,2.6vw,26px);line-height:1.2;margin:0}
+ .home-recent-section .home-section-heading p{font-size:12px;line-height:1.3}
+ .home-rail-actions{display:flex;align-items:center;gap:4px;flex:none}
+ .home-rail-actions button{width:44px;height:44px;padding:0;border:1px solid var(--store-border);border-radius:10px;background:#fff;color:var(--store-primary);font-size:25px;line-height:1;display:grid;place-items:center}
+ .home-rail-actions button:disabled{opacity:.4;cursor:default}
+ .home-product-rail{grid-auto-columns:minmax(238px,300px);grid-template-rows:auto;align-items:start;gap:8px;margin-right:0;padding:2px 2px 8px;scroll-padding:2px;min-width:0}
+ .home-product-card{grid-template-columns:76px minmax(0,1fr);gap:8px;padding:9px;align-self:start;border-radius:12px;box-shadow:none}
+ .home-product-image{width:76px;height:88px;border-radius:9px}
+ .home-product-placeholder{font-size:35px}
+ .home-product-details{padding:0;gap:3px;width:100%;min-width:0}
+ .home-product-details>small{display:block;max-width:100%;font-size:10px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:.2px}
+ .home-product-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;max-width:100%;width:100%;min-width:0;min-height:34px;max-height:37px;margin:0;padding:0;text-align:left;font-size:14px;line-height:1.25;white-space:normal;border:0}
+ .home-product-price{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 5px;min-width:0;width:100%;margin:0;line-height:1.2}
+ .home-product-price strong{font-size:17px;line-height:1.2;overflow-wrap:anywhere;min-width:0}
+ .home-product-price>span,.home-product-price del{font-size:11px;line-height:1.2;overflow-wrap:anywhere}
+ .home-product-price del{flex-basis:100%}
+ .home-add-button{min-height:44px;margin:3px 0 0;padding:6px 8px;font-size:13px;border-radius:9px}
+ .home-product-details .compact-quantity{width:100%;min-height:44px;display:flex;justify-content:space-between;gap:5px;margin:3px 0 0;padding:0;box-sizing:border-box}
+ .home-product-details .compact-quantity button{width:44px;height:44px;flex:none}
+ @media(max-width:760px){
+  .home-greeting-bar{padding:10px 12px;margin:6px 0 8px;gap:8px}
+  .home-greeting-bar strong{font-size:20px}
+  .home-product-rail{grid-auto-columns:clamp(232px,76vw,290px);gap:8px;margin-right:0;padding-right:2px}
+  .home-product-card{grid-template-columns:72px minmax(0,1fr);padding:8px;gap:7px}
+  .home-product-image{width:72px;height:84px}
+ }
 </style>
 
