@@ -2,13 +2,14 @@ import {createHash} from 'node:crypto';
 import {getFirestore,Timestamp,type Firestore,type Transaction,type QueryDocumentSnapshot} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
-import {canonicalTender,directPaidParts,moneyPaise,type PaidPart,type TenderMethod,type CounterClosingSummary,type CounterTenderTotals} from './closingPayments.js';
+import {canonicalTender,directPaidParts,moneyPaise,type PaidPart,type TenderMethod,type CounterClosingSummary,type CounterTenderTotals,type CounterExpenseEvidence,type CounterExpenseRow,type CounterExpenseSource} from './closingPayments.js';
+import {counterExpenseCategories} from '../expenses/counterExpenseCategories.js';
 const config={cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'} as const;
 const roles=new Set(['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller']);
 export const activeStaff=(p:any)=>p?.status==='active'&&roles.has(p.role);
 export const validShiftId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v)&&v!=='active-control';
 const leadership=new Set(['super_admin','owner','manager','accounts']);
-const maxRecords=1200;
+const maxRecords=1200,expenseDisplayLimit=30;
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 function dateInIndia(ms:number){return new Date(ms+19800000).toISOString().slice(0,10);}
 export const indiaDayStart=(ms:number)=>Date.parse(dateInIndia(ms)+'T00:00:00+05:30');
@@ -27,7 +28,7 @@ function storeSale(s:any){return String(s?.channel??s?.transactionChannel??'').t
 function relevant(d:QueryDocumentSnapshot){return [d.ref.path,d.updateTime.seconds,d.updateTime.nanoseconds];}
 // Snapshot of the currently open shared Store counter. All tender figures are in paise.
 // Bank/UPI/Card receipts are not cash revenue or bank settlement; petty is counted once.
-export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shiftId:string,shift:Record<string,any>,now:number):Promise<CounterClosingSummary>{
+export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shiftId:string,shift:Record<string,any>,now:number,includeExpenseEvidence=false):Promise<CounterClosingSummary>{
  const started=millis(shift.openedAt??shift.openedAtClient),opening=moneyPaise(shift.openingCash);
  if(!Number.isFinite(started)||started>now||opening===null)throw new HttpsError('failed-precondition','Drawer opening data is incomplete. Contact Accounts.');
  const day=indiaDayStart(now),since=Timestamp.fromMillis(Math.min(started,day)),to=Timestamp.fromMillis(now);
@@ -49,6 +50,8 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  for(const snap of extra)if(snap.exists)storeBySale.set(snap.id,snap.data()!);
  const shiftTotals=blank(),todayTotals=blank(),revisions:any[]=[];
  let otherCash=0,unresolved=0,pettyCash=0,pettyCount=0,todayPettyCash=0;
+ const itemized:Array<{id:string;row:CounterExpenseRow}>=[];
+ const bySource:CounterExpenseEvidence['bySource']={direct:{count:0,paidPaise:0},staff_request:{count:0,paidPaise:0},legacy_unknown:{count:0,paidPaise:0}};
  // Legacy records with business dates but without payment timestamps cannot
  // safely become real counter cash. Surface them for manual review.
  const missing=new Set<string>();
@@ -87,6 +90,16 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
   revisions.push(relevant(doc));
   if(canonicalTender(d.paymentMode)!=='Cash'||amt===null||typeof d.createdAt?.toMillis!=='function'||!Number.isFinite(at)||at<started||at>now){if(!missing.has(doc.ref.path))unresolved++;continue;}
   pettyCash+=amt;pettyCount++;
+  if(includeExpenseEvidence){
+   // Exactly the same valid linked rows used by the existing aggregate. No new query,
+   // pending request, private description, staff identity, proof, or document ID returned.
+   const known=d.recordedFrom==='cashier_shift'&&d.paymentSource==='store_counter';
+   const source:CounterExpenseSource=known&&typeof d.staffExpenseRequestId==='string'&&validShiftId(d.staffExpenseRequestId)?'staff_request':known&&d.staffExpenseRequestId==null?'direct':'legacy_unknown';
+   const category=counterExpenseCategories.find(v=>v===d.category)??'Unclassified';
+   const receiptNo=typeof d.expenseNo==='string'&&/^PC-\d{8}-[A-F0-9]{6,10}$/.test(d.expenseNo)?d.expenseNo:null;
+   itemized.push({id:doc.id,row:{receiptNo,category,paidPaise:amt,paidAt:at,source}});
+   bySource[source].count++;bySource[source].paidPaise+=amt;
+  }
  }
  const linkedIds=new Set(linkedPetty.docs.map(d=>d.id));
  for(const doc of expenses.docs){
@@ -104,7 +117,13 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
  const summary={version:1 as const,shiftId,date:dateInIndia(now),shiftStartedAt:started,openingCashPaise:opening,shift:shiftTotals,today:todayTotals,pettyCashPaise:pettyCash,pettyCount,todayPettyCashPaise:todayPettyCash,
   expectedCashPaise:opening+shiftTotals.cash-pettyCash,otherCashMovements:otherCash,unresolvedPayments:unresolved,businessDayChanged:started<day};
  revisions.sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
- return {...summary,reviewDigest:hash({summary,revisions}),asOf:now};
+ // Keep reconciliation hash and stored closing snapshot byte-for-byte compatible.
+ // The close callable does not request this transient view.
+ const original={...summary,reviewDigest:hash({summary,revisions}),asOf:now};
+ if(!includeExpenseEvidence)return original;
+ const rows=itemized.sort((a,b)=>b.row.paidAt-a.row.paidAt||a.id.localeCompare(b.id)).slice(0,expenseDisplayLimit).map(v=>v.row);
+ const expenseEvidence:CounterExpenseEvidence={rows,totalCount:pettyCount,totalPaidPaise:pettyCash,omittedCount:pettyCount-rows.length,omittedPaidPaise:pettyCash-rows.reduce((sum,r)=>sum+r.paidPaise,0),bySource};
+ return {...original,expenseEvidence};
 }
 export const getCashierClosingSummary=onCall(config,async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
@@ -115,6 +134,6 @@ export const getCashierClosingSummary=onCall(config,async request=>{
   const actor=profile.data(),shift=snap.data(),state=control.data();
   if(!activeStaff(actor)||!shift||!(shift.cashierUid===uid||leadership.has(actor?.role)))throw new HttpsError('permission-denied','Current cashier or finance leadership required.');
   if(shift.status!=='open'||state?.status!=='open'||state?.activeShiftId!==data.shiftId)throw new HttpsError('failed-precondition','Refresh the current Store drawer.');
-  return buildCounterClosingSummary(db,tx,data.shiftId,shift,Date.now());
+  return buildCounterClosingSummary(db,tx,data.shiftId,shift,Date.now(),true);
  });
 });
