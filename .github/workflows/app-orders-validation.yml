@@ -9,6 +9,8 @@ on:
       - 'public/sw.js'
       - 'tests/customer-store-push-worker.test.mjs'
       - 'tests/app-orders-responsive.browser.mjs'
+      - 'tests/app-orders-workspace.browser.mjs'
+      - 'src/modules/dashboard/Dashboard.svelte'
       - '.github/workflows/app-orders-validation.yml'
 permissions:
   contents: read
@@ -31,4 +33,5 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node tests/app-orders-responsive.browser.mjs
+          node tests/app-orders-workspace.browser.mjs
           node --test tests/customer-store-push-worker.test.mjs
