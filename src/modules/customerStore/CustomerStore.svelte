@@ -622,21 +622,26 @@
     {#if cartItems.length===0}
       <section class="cart-empty-editorial"><div class="empty-orbit" aria-hidden="true"><span>W</span></div><h2>Your cart is empty</h2><p>Add your favourite products to get started.</p><button class="cart-primary" onclick={()=>navigateStore('shop')}>Browse products <span>→</span></button></section>
     {:else}
-      <div class="cart-count-line"><span><b>{cartQuantity}</b> {cartQuantity===1?'item':'items'} in your bag</span><span>Prices shown in INR</span></div>
+      <div class="cart-count-line"><span>Prices shown in INR</span></div>
       <div class="checkout-layout cart-editorial-layout"><section class="cart-items cart-editorial-items">
-        <div class="cart-section-heading"><div><span class="cart-eyebrow">THE GOOD STUFF</span><h2>Selected for you</h2></div><span>{cartItems.length} {cartItems.length===1?'product':'products'}</span></div>
+        <div class="cart-section-heading"><h2>Items</h2><span>{cartItems.length} {cartItems.length===1?'product':'products'}</span></div>
         {#each cartItems as p}
           <article class="cart-product cart-product-editorial"><div class="cart-product-art">{#if p.imageUrl}<img src={p.imageUrl} alt={p.name}/>{:else}<div class="product-placeholder">W</div>{/if}</div><div class="cart-product-info"><span class="cart-product-category">{p.category || 'WELLWITH COLLECTION'}</span><strong>{p.name}</strong><small>{isComboProduct(p.id) ? 'Special combo price · ' : quantityQuote(p).promotion?'Quantity offer · ':''}{fmt(cartUnitPrice(p))} / {p.unit}</small><div class="cart-product-controls"><div class="quantity cart-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div><button class="cart-remove" onclick={()=>changeQty(p.id,-(cart[p.id]??0))}>Remove</button></div></div><b class="cart-product-subtotal">{fmt(cartUnitPrice(p)*cart[p.id])}</b></article>
         {/each}
         <button class="cart-back-shop" onclick={()=>navigateStore('shop')}>＋ Add more products</button>
       </section>
-      <aside class="cart checkout-card cart-summary-editorial"><span class="cart-eyebrow">ALMOST YOURS</span><h2>Order summary</h2>
-        {#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}
-        <div class="cart-total"><span>Subtotal · {cartQuantity} items</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
-        <div class="cart-secure-note"><span>✓</span><div><b>Secure checkout</b><small>Payments protected by Razorpay</small></div></div>
+      <aside class="cart checkout-card cart-summary-editorial"><h2>Order summary</h2>
+        <section class="checkout-delivery" aria-label="Delivery address">
         <div class="delivery-heading"><h3>Delivery address</h3>{#if deliveryComplete && !editingDelivery}<button class="cart-continue" onclick={()=>editingDelivery=true}>Edit</button>{:else if deliveryComplete}<button class="cart-continue" onclick={()=>editingDelivery=false}>Done</button>{/if}</div>{#if deliveryComplete && !editingDelivery}<div class="saved-delivery-card"><strong>{deliveryName}</strong><p>{address}</p><p>{city}, {stateName} {pinCode}</p></div>{:else}<div class="checkout-fields"><label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label><label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label><label>PIN code<input bind:value={pinCode} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="Enter 6-digit PIN code"/></label><div class="location-fields"><label>City<input bind:value={city} autocomplete="address-level2" maxlength="100" placeholder="Type your city"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div></div>{/if}
+        </section>
+        <section class="checkout-totals" aria-label="Order amounts">
+        {#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}
+        <div class="cart-total"><span>Subtotal · {cartQuantity} {cartQuantity===1?'item':'items'}</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
+        </section>
+        <div class="cart-secure-note"><span>✓</span><div><b>Secure checkout</b><small>Payments protected by Razorpay</small></div></div>
         <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
-        <div class="checkout-action">{#if error}<p class="checkout-error" role="alert">{error}</p>{/if}<button class="cart-primary cart-pay-button" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay '+fmt(total)} <span>→</span></button><small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small></div>
+        <small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
+        <div class="checkout-action">{#if error}<p class="checkout-error" role="alert">{error}</p>{/if}<button class="cart-primary cart-pay-button" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay '+fmt(total)} <span>→</span></button></div>
       </aside></div>
     {/if}
     {:else if view==='tickets'}
@@ -1303,5 +1308,62 @@
   .product-detail-information{padding:10px 12px}
  }
  @media(max-width:360px){.catalog .compact-product{padding:6px}.catalog .product-price-row>strong{font-size:14px}.shop-controls select{padding-left:4px;padding-right:4px}.product-detail-actions>.primary{font-size:13px;padding:6px}.product-detail-copy .quantity-offer-detail>div{font-size:11px}}
+
+ /* Checkout only: delivery first, amounts next, no overlaid Pay action. */
+ .cart-intro{margin:7px 0 6px;padding-bottom:5px}
+ .cart-intro .cart-continue,.cart-back-shop{min-height:44px}
+ .cart-count-line{justify-content:flex-end;margin:0 0 5px;font-size:11px}
+ .cart-editorial-layout{gap:10px}
+ .cart-editorial-items,.cart-summary-editorial{padding:12px;border-radius:12px;box-shadow:none}
+ .cart-section-heading{align-items:center;padding:0 0 5px}
+ .cart-section-heading h2{font:750 19px/1.2 Inter,ui-sans-serif,system-ui,sans-serif;margin:0}
+ .cart-product-editorial{padding:8px 0;gap:9px;align-items:flex-start}
+ .cart-product-art{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+ .cart-product-art img{min-width:0;min-height:0;max-width:100%;max-height:100%;object-fit:contain}
+ .cart-product-editorial .cart-product-info{padding:0;min-width:0}
+ .cart-product-editorial .cart-product-info strong{font:700 15px/1.2 Inter,ui-sans-serif,system-ui,sans-serif;margin-top:3px;overflow-wrap:anywhere}
+ .cart-product-editorial .cart-product-info>small{margin-top:3px;line-height:1.3;overflow-wrap:anywhere}
+ .cart-product-controls{flex-wrap:wrap;gap:6px;padding-top:5px}
+ .cart-quantity button{width:44px;height:44px;min-width:44px}
+ .cart-remove{min-height:44px;min-width:44px;padding:4px 5px}
+ .cart-product-subtotal{min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:right}
+ .cart-back-shop{padding:4px 7px;margin-top:3px}
+ .cart-summary-editorial>h2{font:750 21px/1.2 Inter,ui-sans-serif,system-ui,sans-serif;margin:0 0 6px}
+ .checkout-delivery,.checkout-totals{min-width:0;display:grid;gap:5px}
+ .checkout-delivery{padding:0 0 8px;border-bottom:1px solid var(--store-border)}
+ .checkout-delivery .delivery-heading{margin:0;gap:6px;min-height:28px}
+ .checkout-delivery .delivery-heading h3{font-size:15px;line-height:1.2}
+ .checkout-delivery .cart-continue{min-width:44px;min-height:44px;padding:4px 9px;font-size:12px}
+ .checkout-delivery .saved-delivery-card{padding:8px 10px;line-height:1.35;font-size:13px;overflow-wrap:anywhere}
+ .checkout-delivery .saved-delivery-card p{margin:2px 0}
+ .cart-summary-editorial .checkout-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:0;min-width:0}
+ .cart-summary-editorial .checkout-fields label{display:grid;gap:3px;margin:0;min-width:0;font-size:12px;line-height:1.2}
+ .cart-summary-editorial .checkout-fields input,.cart-summary-editorial .checkout-fields select{display:block;width:100%;min-width:0;min-height:44px;margin:0;padding:7px 9px;font-size:16px;line-height:1.2;border-radius:9px}
+ .cart-summary-editorial .checkout-fields .location-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;min-width:0}
+ .checkout-totals{gap:0;margin-top:6px}
+ .checkout-totals .cart-total,.checkout-totals .cart-line{padding:5px 0;margin:0;gap:6px;line-height:1.25;flex-wrap:wrap}
+ .checkout-totals .cart-total strong,.checkout-totals .cart-line b{min-width:0;overflow-wrap:anywhere}
+ .checkout-totals .cart-total strong{font-size:16px}
+ .checkout-totals .payable{padding:7px 0;margin-top:2px}
+ .checkout-totals .payable strong{font-size:21px}
+ .cart-summary-editorial .cart-secure-note{margin:4px 0 6px;padding:7px 9px;gap:6px;border-radius:8px}
+ .cart-summary-editorial .checkout-legal-note{margin:6px 0;font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+ .cart-summary-editorial .cart-fulfilment-note{display:block;margin:7px 0 6px;font-size:11px;line-height:1.35;color:var(--store-muted)}
+ .cart-summary-editorial .checkout-action{position:static;bottom:auto;z-index:auto;margin:0;padding:0;border:0;border-radius:0;box-shadow:none;background:transparent}
+ .cart-summary-editorial .checkout-action .cart-pay-button{margin:0;min-height:48px;font-size:15px}
+ @media(max-width:760px){
+  .cart-editorial-layout{gap:8px}
+  .cart-editorial-items,.cart-summary-editorial{padding:10px}
+  .cart-product-editorial{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:7px}
+  .cart-product-art{width:64px;height:76px}
+  .cart-product-editorial .cart-product-info strong{font-size:14px}
+  .cart-product-subtotal{font-size:12px}
+ }
+ @media(max-width:390px){
+  .cart-product-editorial{grid-template-columns:60px minmax(0,1fr)}
+  .cart-product-art{width:60px;height:72px}
+  .cart-product-subtotal{grid-column:2;justify-self:end;padding:0;margin:0}
+ }
+ @media(max-width:360px){.cart-summary-editorial .checkout-fields .location-fields{grid-template-columns:minmax(0,1fr)}}
 </style>
 
