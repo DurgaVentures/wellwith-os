@@ -31,8 +31,8 @@ test('atomic single paid petty expense, proof awaiting and zero GST',async()=>{
  await assert.rejects(run(input()),{code:'failed-precondition'});
  assert.equal((await db.collection('expenses').get()).size,1);
 });
-test('legacy nonfinance active staff cannot record even on own shift; finance owner can',async()=>{
+test('active rotating nonfinance staff may record only on their own open shift; finance owner can',async()=>{
  await shift.set({...drawer,cashierUid:'marketing'});await control.set({status:'open',activeShiftId:'s1'});
- await assert.rejects(run(input(),'marketing'),{code:'permission-denied'});
+ const m=await run(input({category:'Fuel'}),'marketing');assert.equal(m.recorded,true);assert.equal((await db.doc('expenses/'+m.id).get()).data().createdBy,'marketing');await assert.rejects(run(input(),'cashier'),{code:'permission-denied'});
  await shift.set({...drawer,cashierUid:'owner'});const r=await run(input(),'owner');assert.equal(r.recorded,true);assert.equal((await db.doc('expenses/'+r.id).get()).data().createdBy,'owner');
 });

@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
-const roles=new Set(['super_admin','owner','manager','accounts','cashier']);
+const roles=new Set(['super_admin','owner','manager','accounts','cashier','inventory_manager','dispatch','hr','marketing','telecaller']);
 import {counterExpenseCategories} from '../expenses/counterExpenseCategories.js';
 const categories=new Set<string>(counterExpenseCategories);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
@@ -15,7 +15,7 @@ export const recordCashierPettyCash=onCall(
  async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
  const db=getFirestore(),profileRef=db.collection('users').doc(uid);
- if(!allowed((await profileRef.get()).data()))throw new HttpsError('permission-denied','Cashier or finance leadership access required.');
+ if(!allowed((await profileRef.get()).data()))throw new HttpsError('permission-denied','Active Store counter operator access required.');
  const d=request.data;
  if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='amount,category,description,requestId,shiftId'||!validId(d.shiftId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||paise(d.amount)===null||!categories.has(d.category)||typeof d.description!=='string'||!d.description.trim()||d.description.trim().length>1500)throw new HttpsError('invalid-argument','Check petty cash amount, category and purpose.');
  const value=paise(d.amount)!/100,description=d.description.trim(),date=today(),id=createHash('sha256').update(uid+':'+d.requestId.toLowerCase()).digest('hex');
