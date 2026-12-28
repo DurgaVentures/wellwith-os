@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, onDestroy } from 'svelte';
+  import { tick, onDestroy, untrack } from 'svelte';
   import { INDIA_POST_LABEL_CONFIG, normalizeArticle, isIndiaPostCourier, findDuplicateArticle, labelReady, createLabelModel, combineA4Labels, buildLabelPdf, labelPrintDocument, buildBulkLabelModels, buildBulkLabelPdf, bulkLabelPrintDocument, labelSvg } from './indiaPostLabel.mjs';
   import { takeLabelTarget } from './dispatchLabelNavigation.mjs';
   import RecordPager from '../shared/RecordPager.svelte';
@@ -33,6 +33,8 @@
   ];
   type DispatchEvent = { id:string; type:'status'|'communication'; status?:string; previousStatus?:string|null; message?:string; actorName:string; createdAt?:unknown; channel?:string; courier?:string; trackingNumber?:string };
   let eventHistory = $state<Record<string, DispatchEvent[]>>({});
+  let historyLoaded=$state<Record<string,boolean>>({}),historyLoading=$state<Record<string,boolean>>({}),historyErrors=$state<Record<string,string>>({});
+  let listGeneration=$state(0);let destroyed=false;
   let sales = $state<Sale[]>([]);
   let records = $state<Record<string, DispatchRecord>>({});
   let loading = $state(true); let saving = $state(false); let authorized = $state(false);
@@ -127,8 +129,8 @@
   }
   const displayStatus = (s: Sale) => records[s.id]?.status ?? 'pending';
   async function recordWhatsAppPrepared(sale: Sale) {
-    if (!functions || !currentUid || !isTelecaller || activePreparations.has(sale.id)) return;
-    const operator=currentUid,message=customerUpdateMessage(sale);
+    if (!functions || !currentUid || !authorized || loading || auth?.currentUser?.uid!==currentUid || !isTelecaller || activePreparations.has(sale.id)) return;
+    const operator=currentUid,message=customerUpdateMessage(sale),generation=listGeneration;
     let pending=pendingPreparations.get(sale.id);
     if(pending && pending.uid!==operator){pendingPreparations.delete(sale.id);pending=undefined;}
     if(pending && pending.message!==message){error='An earlier preparation may have been recorded. Refresh the order history before preparing changed text.';return;}
@@ -139,7 +141,7 @@
       const receipt=result.data as {id?:string;prepared?:boolean};
       if(!receipt?.id||!receipt.prepared)throw new Error('Preparation could not be confirmed.');
       pendingPreparations.delete(sale.id);
-      if(currentUid!==operator)return;
+      if(!isCurrentList(generation,operator)||!isTelecaller)return;
       const history=eventHistory[sale.id]??[];
       if(!history.some(item=>item.id===receipt.id))eventHistory={...eventHistory,[sale.id]:[
         {id:receipt.id,type:'communication',channel:'whatsapp',message:'WhatsApp update prepared · '+statusLabel(sale),actorName:auth?.currentUser?.displayName||'Telecaller'},
@@ -148,7 +150,7 @@
     } catch(e) {
       const code=String((e as {code?:string})?.code??'');
       if(/invalid-argument|permission-denied|unauthenticated|failed-precondition|not-found/.test(code))pendingPreparations.delete(sale.id);
-      error=e instanceof Error?'Unable to record customer update: '+e.message:'Unable to record customer update.';
+      if(isCurrentList(generation,operator)&&isTelecaller)error=e instanceof Error?'Unable to record customer update: '+e.message:'Unable to record customer update.';
     } finally {activePreparations.delete(sale.id);}
   }
   const queued = $derived(sales.filter(s => s.status === 'completed'));
@@ -170,25 +172,71 @@
   function filterDispatch(key:string){filter=key;page=1;}
 
 
+  function isCurrentList(generation:number,uid:string){
+    return !destroyed&&generation===listGeneration&&auth?.currentUser?.uid===uid;
+  }
+  // Only the telecaller activity list consumes event history. Keep the existing
+  // status/actor-scoped full history query for each visible order, but do not
+  // put it on the list's critical path or read unused histories for other roles.
+  async function loadVisibleHistory(saleId:string){
+    const uid=currentUid,generation=listGeneration,firestore=db;
+    if(!firestore||!uid||!authorized||!isTelecaller||loading||!isCurrentList(generation,uid)||!visibleOrders.some(s=>s.id===saleId)||historyLoading[saleId]||historyLoaded[saleId])return;
+    historyLoading={...historyLoading,[saleId]:true};historyErrors={...historyErrors,[saleId]:''};
+    try{
+      const [historySnap,communicationSnap]=await Promise.all([
+        getDocs(collection(firestore,'dispatchOrders',saleId,'statusHistory')),
+        getDocs(query(collection(firestore,'dispatchOrders',saleId,'communicationLog'),where('actorUid','==',uid)))
+      ]);
+      if(!isCurrentList(generation,uid)||!authorized||!isTelecaller)return;
+      const history:DispatchEvent[]=[
+        ...historySnap.docs.map(d=>({id:d.id,...(d.data() as Omit<DispatchEvent,'id'>),type:'status' as const})),
+        ...communicationSnap.docs.map(d=>({id:d.id,...(d.data() as Omit<DispatchEvent,'id'>),type:'communication' as const}))
+      ].sort((a,b)=>((b.createdAt as {seconds?:number}|undefined)?.seconds??0)-((a.createdAt as {seconds?:number}|undefined)?.seconds??0));
+      // A WhatsApp preparation may finish while these reads are in flight.
+      // Keep its existing optimistic row until a persisted matching event is read.
+      const optimistic=(eventHistory[saleId]??[]).filter(e=>!history.some(h=>h.id===e.id));
+      eventHistory={...eventHistory,[saleId]:[...optimistic,...history]};
+      historyLoaded={...historyLoaded,[saleId]:true};
+    }catch{
+      if(isCurrentList(generation,uid)&&authorized&&isTelecaller)historyErrors={...historyErrors,[saleId]:'History unavailable. Retry.'};
+    }finally{
+      if(isCurrentList(generation,uid)&&authorized&&isTelecaller)historyLoading={...historyLoading,[saleId]:false};
+    }
+  }
+  $effect(()=>{
+    if(!authorized||loading||!isTelecaller)return;
+    const visibleIds=visibleOrders.map(s=>s.id);
+    untrack(()=>{for(const id of visibleIds)void loadVisibleHistory(id);});
+  });
+
   async function load() {
+    const generation=++listGeneration;
     loading = true; error = ''; notice = '';
+    eventHistory={};historyLoaded={};historyLoading={};historyErrors={};
     const firestore = db; const user = auth?.currentUser;
-    if (!firestore || !user) { authorized = false; loading = false; error = 'Sign in with an active Dispatch, Manager, Owner or Super Admin account.'; return; }
+    if (!firestore || !user) { authorized = false; currentUid='';currentRole=null;sales=[];records={};loading = false; error = 'Sign in with an active Dispatch, Manager, Owner or Super Admin account.'; return; }
+    const uid=user.uid;
+    if(currentUid!==uid){authorized=false;currentRole=null;sales=[];records={};}
     try {
       const profile = await getDoc(doc(firestore, 'users', user.uid));
+      if(!isCurrentList(generation,uid))return;
       if (!profile.exists() || profile.data().status !== 'active' || !canAccessModule(profile.data().role as AppRole, 'fulfilment')) throw new Error('Your role does not have access to Fulfilment & Dispatch.');
-      authorized = true; currentUid = user.uid; currentRole = profile.data().role as AppRole;
-      const labelTarget=!isTelecaller?takeLabelTarget(user.uid):null;
+      const nextRole=profile.data().role as AppRole,telecaller=nextRole==='telecaller';
+      // Role changes invalidate previously visible data and selections even if uid is unchanged.
+      if(currentRole!==nextRole){authorized=false;sales=[];records={};stopCameraScan();selected=null;draft=null;confirmedTracking='';bulkOpen=false;bulkSelected={};bulkReview=false;}
+      const labelTarget=!telecaller?takeLabelTarget(user.uid):null;
       // Telecallers receive a narrowly scoped, read-only queue: only completed
       // online sales attributed to their Firebase UID. Managers/dispatch retain
       // the existing operational queue and editing workflow.
-      const salesQuery = isTelecaller
+      const salesQuery = telecaller
         ? query(collection(firestore, 'sales'), where('channel', '==', 'online'), where('status', '==', 'completed'), where('sourceLeadAssignedToUid', '==', user.uid), limit(500))
         : query(collection(firestore, 'sales'), limit(500));
       const salesSnap = await getDocs(salesQuery);
+      if(!isCurrentList(generation,uid))return;
       const targetSale=labelTarget&&!salesSnap.docs.some(d=>d.id===labelTarget)?await getDoc(doc(firestore,'sales',labelTarget)):null;
+      if(!isCurrentList(generation,uid))return;
       const salesDocs=[...salesSnap.docs,...(targetSale?.exists()?[targetSale]:[])];
-      sales = salesDocs.map(d => { const v=d.data()!; return {
+      const nextSales = salesDocs.map(d => { const v=d.data()!; return {
         id:d.id, invoiceNo:String(v.invoiceNo??d.id), channel:String(v.channel??'store'), status:String(v.status??''),
         paymentMode:String(v.paymentMode??''), customerName:String(v.customerName??''), customerMobile:String(v.customerMobile??''), customerAlternateMobile:String(v.customerAlternateMobile??''),
         customerAddress:String(v.customerAddress??''),
@@ -200,10 +248,11 @@
         total:Number(v.total??0), saleDate:String(v.saleDate??''), createdAt:v.createdAt
       }; }).filter(s => s.channel === 'online' && s.status === 'completed').sort((a,b)=>b.saleDate.localeCompare(a.saleDate));
       const next: Record<string, DispatchRecord> = {};
-      if (isTelecaller) {
+      if (telecaller) {
         // Firestore rules authorize each document read only when its linked
         // online sale belongs to this telecaller's assigned CRM lead.
-        const dispatchDocs = await Promise.all(sales.map(s => getDoc(doc(firestore, 'dispatchOrders', s.id))));
+        const dispatchDocs = await Promise.all(nextSales.map(s => getDoc(doc(firestore, 'dispatchOrders', s.id))));
+        if(!isCurrentList(generation,uid))return;
         for (const d of dispatchDocs) if (d.exists()) {
           const v=d.data(); next[d.id] = {
             id:d.id, saleId:String(v.saleId??d.id), invoiceNo:String(v.invoiceNo??''),
@@ -220,7 +269,9 @@
         }
       } else {
         const dispatchSnap = await getDocs(query(collection(firestore, 'dispatchOrders'), limit(500)));
+        if(!isCurrentList(generation,uid))return;
         const targetDispatch=labelTarget&&!dispatchSnap.docs.some(d=>d.id===labelTarget)?await getDoc(doc(firestore,'dispatchOrders',labelTarget)):null;
+        if(!isCurrentList(generation,uid))return;
         const dispatchDocs=[...dispatchSnap.docs,...(targetDispatch?.exists()?[targetDispatch]:[])];
         for (const d of dispatchDocs) { const v=d.data()!; next[d.id] = {
           id:d.id, saleId:String(v.saleId??d.id), invoiceNo:String(v.invoiceNo??''), recipientName:String(v.recipientName??''),
@@ -233,29 +284,17 @@
           notes:String(v.notes??''), rtoReason:String(v.rtoReason??''), rtoStatus:String(v.rtoStatus??'not_started'), rtoTrackingNumber:String(v.rtoTrackingNumber??''), rtoReceivedCondition:String(v.rtoReceivedCondition??''), rtoStockDisposition:String(v.rtoStockDisposition??''), rtoRemarks:String(v.rtoRemarks??''), rtoUpdatedAt:v.rtoUpdatedAt, createdAt:v.createdAt, updatedAt:v.updatedAt
         }; }
       }
-      records = next;
-      const histories: Record<string, DispatchEvent[]> = {};
-      await Promise.all(sales.map(async sale => {
-        const historySnap = await getDocs(collection(firestore, 'dispatchOrders', sale.id, 'statusHistory'));
-        const communicationSnap = isTelecaller
-          ? await getDocs(query(collection(firestore, 'dispatchOrders', sale.id, 'communicationLog'), where('actorUid', '==', user.uid)))
-          : await getDocs(collection(firestore, 'dispatchOrders', sale.id, 'communicationLog'));
-        histories[sale.id] = [
-          ...historySnap.docs.map(d => ({ id:d.id, ...(d.data() as Omit<DispatchEvent,'id'>), type:'status' as const })),
-          ...communicationSnap.docs.map(d => ({ id:d.id, ...(d.data() as Omit<DispatchEvent,'id'>), type:'communication' as const }))
-        ].sort((a,b) => {
-          const av = (a.createdAt as {seconds?:number}|undefined)?.seconds ?? 0;
-          const bv = (b.createdAt as {seconds?:number}|undefined)?.seconds ?? 0;
-          return bv-av;
-        });
-      }));
-      eventHistory = histories;
-      if(labelTarget&&auth?.currentUser?.uid===user.uid&&!isTelecaller){const target=sales.find(row=>row.id===labelTarget);if(target){openOrder(target);notice='Scan or enter the physical India Post sticker before generating the label.';}else error='This online invoice is not available in the authorised dispatch queue.';}
-    } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load dispatch orders.'; }
-    finally { loading = false; }
+      if(!isCurrentList(generation,uid))return;
+      sales=nextSales;records=next;currentUid=uid;currentRole=nextRole;authorized=true;
+      if(labelTarget&&!telecaller){const target=sales.find(row=>row.id===labelTarget);if(target){openOrder(target);notice='Scan or enter the physical India Post sticker before generating the label.';}else error='This online invoice is not available in the authorised dispatch queue.';}
+    } catch (e) {
+      if(isCurrentList(generation,uid)){authorized=false;currentUid='';currentRole=null;sales=[];records={};stopCameraScan();selected=null;draft=null;confirmedTracking='';bulkOpen=false;bulkSelected={};bulkReview=false;error=e instanceof Error ? e.message : 'Unable to load dispatch orders.';}
+    }
+    finally {if(isCurrentList(generation,uid))loading=false;}
   }
 
   function openOrder(sale: Sale) {
+    if(!authorized||isTelecaller||auth?.currentUser?.uid!==currentUid||!sales.some(row=>row.id===sale.id))return;
     stopCameraScan(); confirmedTracking=''; secondSaleId='';secondConfirmed='';cameraError='';
     selected = sale;
     const existing = records[sale.id];
@@ -385,7 +424,7 @@
   function closeOrder() { if(saving)return; stopCameraScan(); selected = null; draft = null; confirmedTracking=''; }
 
   async function saveDispatch() {
-    if (isTelecaller || !db || !draft || !selected || !currentUid || saving) return;
+    if (isTelecaller || !authorized || loading || auth?.currentUser?.uid!==currentUid || !db || !draft || !selected || !currentUid || saving) return;
     error=''; notice='';
     if (!draft.recipientName.trim() || !draft.recipientMobile.trim() || !draft.addressLine.trim() || !draft.city.trim() || !draft.state.trim() || !/^\d{6}$/.test(draft.pincode.trim())) {
       error='Complete recipient name, mobile, address, city, state and 6-digit PIN code.'; return;
@@ -472,13 +511,13 @@
       const completedNotice=notice;
       saving=false;closeOrder();await load();
       if(reopenArticle&&auth?.currentUser?.uid===saveUid&&records[reopenSaleId]?.trackingNumber===reopenArticle){const sale=sales.find(row=>row.id===reopenSaleId);if(sale){openOrder(sale);confirmedTracking=reopenArticle;}}
-      notice=completedNotice;
+      if(auth?.currentUser?.uid===saveUid&&authorized&&!isTelecaller)notice=completedNotice;
     } catch(e) { error=e instanceof Error?e.message:'Unable to save dispatch details.'; }
     finally { saving=false; }
   }
 
-  onDestroy(()=>stopCameraScan());
-  if (auth) observeComponentAuth(auth, () => { stopCameraScan();confirmedTracking='';selected=null;draft=null;bulkOpen=false;bulkSelected={};bulkReview=false; void load(); });
+  onDestroy(()=>{destroyed=true;listGeneration++;stopCameraScan();});
+  if (auth) observeComponentAuth(auth, () => { stopCameraScan();confirmedTracking='';selected=null;draft=null;bulkOpen=false;bulkSelected={};bulkReview=false; authorized=false;currentUid='';currentRole=null;sales=[];records={}; void load(); });
   else { loading=false; error='Firebase Authentication is not configured.'; }
   import './Fulfilment.css';
 </script>
@@ -533,8 +572,9 @@
       <div class="activity-list">
         <h3>Recent customer updates on this page</h3>
         {#each visibleOrders as sale (sale.id)}
-          {#if (eventHistory[sale.id] ?? []).length}
+          {#if historyLoading[sale.id]||historyErrors[sale.id]||(eventHistory[sale.id] ?? []).length}
             <div class="activity-order"><strong>{sale.invoiceNo} · {sale.customerName}</strong>
+              {#if historyLoading[sale.id]}<p class="muted" role="status">Loading recent updates…</p>{:else if historyErrors[sale.id]}<p class="muted">{historyErrors[sale.id]} <button type="button" class="secondary" onclick={()=>loadVisibleHistory(sale.id)}>Retry history</button></p>{/if}
               {#each (eventHistory[sale.id] ?? []).slice(0,4) as event (event.id)}
                 <div class="activity-event"><span>{event.type === 'status' ? (event.message ?? `Status: ${event.previousStatus ? `${event.previousStatus.replace('_',' ')} → ${event.status ?? 'updated'}` : (event.status ?? 'updated')}${event.trackingNumber ? ` · ${event.courier || 'Courier'}: ${event.trackingNumber}` : ''}`) : (event.message ?? 'Customer update prepared')}</span><small>{eventDate(event.createdAt)} · {event.actorName || 'Team'} · {event.type === 'communication' ? 'WhatsApp prepared' : 'Dispatch history'}</small></div>
               {/each}
@@ -570,7 +610,7 @@
   </div>
 {/if}
 
-{#if !isTelecaller && selected && draft}
+{#if authorized && !isTelecaller && selected && draft}
   <div class="overlay" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)closeOrder();}}>
     <dialog open class="drawer" aria-label="Dispatch order details">
       <div class="drawer-head"><div><p class="eyebrow">SHIPMENT WORKSPACE</p><h2>{selected.invoiceNo}</h2><p class="muted">{selected.customerName} · {money(selected.total)}</p></div><button class="close" onclick={closeOrder}>Close</button></div>
