@@ -1,5 +1,6 @@
 // Synthetic only. Run via the dedicated GitHub PR check, never against production.
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {createServer} from 'vite';
 import {svelte} from '@sveltejs/vite-plugin-svelte';
@@ -14,7 +15,7 @@ assert.equal(process.env.GCLOUD_PROJECT,'demo-sales-kpi');
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');
 assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');
 const app=initializeApp({projectId:'demo-sales-kpi'}),db=getFirestore(app),auth=getAuth(app);
-for(const role of ['super_admin','cashier','owner']){
+for(const role of ['super_admin','cashier','owner','hr']){
   await auth.createUser({uid:role,email:role+'@example.test',password:'synthetic-password'});
   await db.doc('users/'+role).set({role,status:'active',name:'Synthetic '+role});
 }
@@ -25,7 +26,13 @@ for(let start=0;start<502;start+=250){const batch=db.batch();for(let i=start;i<M
 const day=[['store',100,'Cash',100,0],['exhibition',200,'UPI',200,0],['online',300,'Split',300,0],['exhibition',500,'COD',0,500],['b2b',50,'Bank transfer',50,0]];
 for(const [i,[channel,total,paymentMode,paidAmount,balanceDue]] of day.entries()){await db.doc('sales/today'+i).set({...base,invoiceNo:'CURRENT/'+i,saleDate:w.today,createdAt:new Date(Date.now()-i*1000),channel,total,subtotal:total,paymentMode,paidAmount,balanceDue,paymentStatus:paidAmount===0?'unpaid':'paid',...(paymentMode==='Split'?{paymentBreakdown:[{method:'Cash',amount:100},{method:'Card',amount:200}]}:{})});}
 await db.doc('sales/cancelled').set({...base,invoiceNo:'CANCELLED',saleDate:w.today,createdAt:new Date(),status:'cancelled',total:888});
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5175,strictPort:true},plugins:[{name:'sales-metrics-emulator',enforce:'pre',transform(source,id){if(id.endsWith('/AppShell.svelte'))return source.replace("$state('dashboard')","$state('sales')");if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(Shell,{target:document.getElementById('app')});`;if(id.endsWith('/services/firebase/client.ts'))return `import {initializeApp} from 'firebase/app';import {getAuth,connectAuthEmulator,signInWithEmailAndPassword} from 'firebase/auth';import {getFirestore,connectFirestoreEmulator} from 'firebase/firestore';import {getFunctions,connectFunctionsEmulator} from 'firebase/functions';export const app=initializeApp({projectId:'demo-sales-kpi',apiKey:'demo-key'}),db=getFirestore(app),auth=getAuth(app),functions=getFunctions(app,'asia-south1'),hasConfig=true;connectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});connectFirestoreEmulator(db,'127.0.0.1',8080);connectFunctionsEmulator(functions,'127.0.0.1',5001);await signInWithEmailAndPassword(auth,(location.search.includes('cashier')?'cashier':location.search.includes('owner')?'owner':'super_admin')+'@example.test','synthetic-password');`; }},svelte()]});
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5175,strictPort:true},plugins:[{name:'sales-metrics-emulator',enforce:'pre',transform(source,id){if(id.endsWith('/AppShell.svelte'))return source.replace("$state('dashboard')","$state('sales')");if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(Shell,{target:document.getElementById('app')});`;if(id.endsWith('/modules/sales/SalesRegister.svelte'))return source.replace('getDocsFromServer, onSnapshot,','getDocsFromServer as realRegisterGetDocs, onSnapshot,').replace('  type SaleItem = {',`  async function getDocsFromServer(q:any){
+    const sequence=(window as any).__registerReadSequence??0;(window as any).__registerReadSequence=sequence+1;const result=await realRegisterGetDocs(q);const calls=((window as any).__registerReads??=[]);calls.push(result.size);
+    if(location.search.includes('holdMonth')&&sequence===1)await new Promise<void>(resolve=>{(window as any).__releaseMonth=resolve;});
+    if(result.size===450&&(window as any).__holdOlder){(window as any).__holdOlder=false;await new Promise<void>(resolve=>{(window as any).__releaseOlder=resolve;});}
+    return result;
+  }
+  type SaleItem = {`);if(id.endsWith('/services/firebase/client.ts'))return `import {initializeApp} from 'firebase/app';import {getAuth,connectAuthEmulator,signInWithEmailAndPassword} from 'firebase/auth';import {getFirestore,connectFirestoreEmulator,disableNetwork,enableNetwork} from 'firebase/firestore';import {getFunctions,connectFunctionsEmulator} from 'firebase/functions';export const app=initializeApp({projectId:'demo-sales-kpi',apiKey:'demo-key'}),db=getFirestore(app),auth=getAuth(app),functions=getFunctions(app,'asia-south1'),hasConfig=true;connectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});connectFirestoreEmulator(db,'127.0.0.1',8080);connectFunctionsEmulator(functions,'127.0.0.1',5001);(window).__fixtureRegister={offline:()=>disableNetwork(db),online:()=>enableNetwork(db),as:(role)=>signInWithEmailAndPassword(auth,role+'@example.test','synthetic-password')};await signInWithEmailAndPassword(auth,(location.search.includes('cashier')?'cashier':location.search.includes('owner')?'owner':'super_admin')+'@example.test','synthetic-password');`; }},svelte()]});
 await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
  const firstDay=w.monthStart===w.today;
@@ -38,6 +45,9 @@ try{
   const kpi=p.getByRole('region',{name:'Today and this month sales'});
   await kpi.getByText(formatRegisterMoney(165200),{exact:true}).last().waitFor();
   assert.ok((await kpi.innerText()).includes(formatRegisterMoney((firstDay?1652:1150)*100)));
+  await p.getByText(/Showing 50 of 50 matching loaded invoices/).waitFor();
+  assert.equal(await p.locator('.export-button').isEnabled(),false);if(role==='super_admin')assert.equal(await rows.first().locator('..').locator('input[type=checkbox]').count()>0?await rows.first().locator('..').locator('input[type=checkbox]').first().isEnabled():false,false);
+  await p.getByRole('button',{name:/Load older invoices/}).click();
   await p.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
   assert.equal(await rows.count(),50);
   const controls=p.getByRole('navigation',{name:'Sales channels'});
@@ -61,6 +71,50 @@ try{
   console.log(width+'px '+role+': complete month >500, 50-row initial rendering, split tender and responsive channel filter passed.');
   await p.close();
  }
+ // Prove latest-head changes, independent day totals, deferred older reads, cache verification and role isolation.
+ const live=await browser.newPage({viewport:{width:390,height:844}});live.setDefaultTimeout(30000);
+ await live.route('**/*',r=>['localhost','127.0.0.1'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await live.goto('http://127.0.0.1:5175/?super_admin'+(firstDay?'':'&holdMonth'));
+ const liveRows=live.locator('.sr-mobile-sale-row'),liveKpi=live.getByRole('region',{name:'Today and this month sales'});
+ await liveRows.first().waitFor();await liveKpi.getByText(formatRegisterMoney((firstDay?1652:1150)*100),{exact:true}).first().waitFor();
+ assert.equal(await liveRows.count(),50);if(!firstDay){assert.ok((await liveKpi.innerText()).includes('—'));
+ await live.waitForFunction(()=>typeof window.__releaseMonth==='function');
+ assert.equal((await live.evaluate(()=>window.__registerReads)).includes(450),false,'older read must not start before demand');
+ await live.evaluate(()=>window.__releaseMonth());}
+ await liveKpi.getByText(formatRegisterMoney(165200),{exact:true}).last().waitFor();
+ assert.equal((await live.evaluate(()=>window.__registerReads)).includes(450),false);
+ await live.evaluate(()=>window.__holdOlder=true);
+ await live.getByRole('textbox',{name:'Search sales'}).fill('OLD/100');
+ await live.waitForFunction(()=>typeof window.__releaseOlder==='function');
+ assert.equal(await live.locator('.export-button').isEnabled(),false);
+ const newRef=db.doc('sales/live-insert');await newRef.set({...base,invoiceNo:'LIVE/INSERT',saleDate:w.today,createdAt:new Date(Date.now()+60000)});
+ // A new head must invalidate the held cursor and issue a fresh older-page query.
+ await live.waitForFunction(()=>window.__registerReads.filter(n=>n===450).length>=2);
+ await live.getByRole('button',{name:/^OLD\/100 /}).first().waitFor();
+ assert.equal(await liveRows.count(),1);
+ await live.evaluate(()=>window.__releaseOlder());
+ await live.getByRole('button',{name:/^OLD\/100 /}).click();
+ const oldDetail=live.getByRole('dialog',{name:'Sale details'});
+ await oldDetail.getByRole('button',{name:'View bill'}).waitFor();
+ await live.waitForFunction(()=>!document.querySelector('.view-bill-button')?.disabled);
+ await oldDetail.getByRole('button',{name:'Close invoice details'}).click();
+ await live.getByRole('button',{name:/Filters/}).click();
+ const exportButton=live.getByRole('button',{name:'Export CSV'});assert.equal(await exportButton.isEnabled(),true);
+ const dl=live.waitForEvent('download');await exportButton.click();const downloaded=await dl;
+ const csv=readFileSync(await downloaded.path(),'utf8');assert.match(csv,/OLD\/100/);assert.doesNotMatch(csv,/OLD\/101/);
+ await live.getByRole('textbox',{name:'Search sales'}).fill('');
+ await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
+ await live.getByRole('button',{name:/^LIVE\/INSERT /}).waitFor();await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
+ await newRef.update({status:'cancelled'});await live.getByRole('button',{name:/^LIVE\/INSERT /}).filter({hasText:'cancelled'}).waitFor();
+ await newRef.delete();await live.getByRole('button',{name:/^LIVE\/INSERT /}).waitFor({state:'detached'});await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
+ await live.evaluate(()=>window.__fixtureRegister.offline());await live.getByText(/Waiting for server confirmation/).first().waitFor();
+ assert.equal(await live.locator('.export-button').isEnabled(),false);assert.equal(await liveRows.count(),50);
+ await live.evaluate(()=>window.__fixtureRegister.online());await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();
+ await live.getByRole('button',{name:'Refresh sales register'}).click();await live.getByText(/Showing 50 of 500 matching loaded invoices/).waitFor();assert.equal(await liveRows.count(),50);
+ await live.evaluate(()=>window.__fixtureRegister.as('hr'));await live.waitForFunction(()=>!document.querySelector('.sr-mobile-sale-row'));
+ assert.equal(await liveRows.count(),0);assert.equal(await live.getByRole('region',{name:'Today and this month sales'}).count(),0);
+ console.log('Synthetic reads: head 50; no older query until demand; month delayed independently of today; older 450 verified; live insertion/status correction/removal; offline then reverified, refresh and unauthorized account isolated.');
+ await live.close();
  assert.equal((await db.collection('sales').get()).size,508);
  if(w.monthStart!==w.today){
    const issue=Timestamp.now(),priorDay=new Date(Date.parse(w.today)-86400000).toISOString().slice(0,10);

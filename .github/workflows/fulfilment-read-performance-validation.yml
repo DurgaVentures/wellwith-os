@@ -1,0 +1,38 @@
+name: Fulfilment read performance validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/fulfilment/Fulfilment.svelte'
+      - 'tests/fulfilment-read-performance.browser.mjs'
+      - '.github/workflows/fulfilment-read-performance-validation.yml'
+permissions:
+  contents: read
+jobs:
+  fulfilment-read-performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .comparison-base
+          sparse-checkout: src/modules/fulfilment/Fulfilment.svelte
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Compare exact baseline and candidate synthetic read-call counts
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          export BASELINE_FILE="$PWD/.comparison-base/src/modules/fulfilment/Fulfilment.svelte"
+          test -x "$CHROMIUM_PATH"
+          test -s "$BASELINE_FILE"
+          node tests/fulfilment-read-performance.browser.mjs
