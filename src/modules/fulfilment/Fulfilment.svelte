@@ -1,10 +1,10 @@
 <script lang="ts">
   import { tick, onDestroy } from 'svelte';
-  import { INDIA_POST_LABEL_CONFIG, normalizeArticle, isIndiaPostCourier, findDuplicateArticle, labelReady, createLabelModel, combineA4Labels, buildLabelPdf, labelPrintDocument } from './indiaPostLabel.mjs';
+  import { INDIA_POST_LABEL_CONFIG, normalizeArticle, isIndiaPostCourier, findDuplicateArticle, labelReady, createLabelModel, combineA4Labels, buildLabelPdf, labelPrintDocument, buildBulkLabelModels, buildBulkLabelPdf, bulkLabelPrintDocument, labelSvg } from './indiaPostLabel.mjs';
   import { takeLabelTarget } from './dispatchLabelNavigation.mjs';
   import RecordPager from '../shared/RecordPager.svelte';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
@@ -41,6 +41,42 @@
   let selected = $state<Sale | null>(null); let draft = $state<DispatchRecord | null>(null);
   let cameraOpen = $state(false); let cameraError = $state(''); let videoElement = $state<HTMLVideoElement>(); let cameraStream: MediaStream | null = null; let scanEpoch=0; let scannerControls: {stop:()=>void}|null=null; let confirmedTracking=$state(''); let scanOpening=$state(false);
   let labelPlacement=$state<'left'|'right'|'two'|'a5'>('left');let secondSaleId=$state('');let secondConfirmed=$state('');
+  let bulkOpen=$state(false),bulkSearch=$state(''),bulkSelected=$state<Record<string,string>>({}),oddSide=$state<'left'|'right'>('left'),bulkError=$state(''),bulkReview=$state(false),bulkBusy=$state(false),bulkReviewAt=0,previewPage=$state(0);
+  const bulkEligible=$derived(sales.filter(s=>{const r=records[s.id];return !!r&&s.status==='completed'&&s.channel==='online'&&isIndiaPostCourier(r.courier)&&!!normalizeArticle(r.trackingNumber).value&&!['returned','cancelled'].includes(r.status)&&!findDuplicateArticle(records,s.id,r.trackingNumber);}));
+  const bulkVisible=$derived(bulkEligible.filter(s=>[s.invoiceNo,s.customerName,records[s.id].trackingNumber].join(' ').toLowerCase().includes(bulkSearch.trim().toLowerCase())));
+  const bulkCount=$derived(Object.keys(bulkSelected).length);
+  const bulkFingerprint=(r:Partial<DispatchRecord>)=>JSON.stringify([r.trackingNumber,r.invoiceNo,r.saleId,r.recipientName,r.recipientMobile,r.addressLine,r.city,r.state,r.pincode,r.postOffice,r.courier].map(v=>String(v??'')).concat([String(Number(r.codAmount??0)),String(r.status??'pending')]));
+  function openBulk(){bulkOpen=true;bulkSearch='';bulkSelected={};bulkError='';bulkReview=false;previewPage=0;}
+  function toggleBulk(s:Sale,checked:boolean){bulkReview=false;bulkError='';const next={...bulkSelected};if(!checked)delete next[s.id];else if(Object.keys(next).length>=50){bulkError='Print at most 50 stickers per PDF.';return;}else next[s.id]=bulkFingerprint(records[s.id]);bulkSelected=next;}
+  function bulkModels(){
+    if(isTelecaller||!authorized||auth?.currentUser?.uid!==currentUid)throw Error('Sign in with an authorized dispatch account.');
+    const selectedRows=Object.keys(bulkSelected).map(id=>{const sale=bulkEligible.find(s=>s.id===id),saved=records[id];if(!sale||!saved||bulkSelected[id]!==bulkFingerprint(saved))throw Error('A selected dispatch record changed. Reselect and reconfirm the sticker.');return {saved,sale,confirmed:normalizeArticle(saved.trackingNumber).value};});
+    return buildBulkLabelModels(selectedRows,oddSide);
+  }
+  const bulkPreview=$derived.by(()=>{if(!bulkReview)return '';try{return labelSvg(bulkModels()[previewPage]);}catch{return '';}});
+  async function reviewBulk(){
+    if(bulkBusy||!db||!currentUid)return;
+    bulkError='';bulkReview=false;bulkBusy=true;const uid=currentUid,selection=JSON.stringify(bulkSelected),ids=Object.keys(bulkSelected),reviewOddSide=oddSide;
+    try{
+      bulkModels();
+      const firestore=db;
+      for(let offset=0;offset<ids.length;offset+=5){
+        await Promise.all(ids.slice(offset,offset+5).map(async id=>{
+          const article=normalizeArticle(records[id]?.trackingNumber).value,sale=sales.find(row=>row.id===id);
+          if(!article||!sale)throw Error('A selected article is no longer valid.');
+          const [dispatchDoc,saleDoc,articleDocs]=await Promise.all([getDocFromServer(doc(firestore,'dispatchOrders',id)),getDocFromServer(doc(firestore,'sales',id)),getDocsFromServer(query(collection(firestore,'dispatchOrders'),where('trackingNumber','==',article)))]);
+          if(!dispatchDoc.exists()||!saleDoc.exists()||bulkSelected[id]!==bulkFingerprint(dispatchDoc.data())||saleDoc.data().status!=='completed'||saleDoc.data().channel!=='online'||saleDoc.data().invoiceNo!==records[id]?.invoiceNo||String(saleDoc.data().paymentMode??'')!==sale.paymentMode||Number(saleDoc.data().total??0)!==sale.total||articleDocs.docs.length!==1||articleDocs.docs[0].id!==id)throw Error('A selected order or saved article changed or is duplicated on the server. Refresh and compare the original sticker again.');
+        }));
+      }
+      if(!bulkOpen||currentUid!==uid||auth?.currentUser?.uid!==uid||selection!==JSON.stringify(bulkSelected)||reviewOddSide!==oddSide)throw Error('Selection changed. Review the labels again.');
+      bulkModels();previewPage=0;bulkReviewAt=Date.now();bulkReview=true;
+    }catch(e){bulkError=e instanceof Error?e.message:'Unable to review labels.';}finally{bulkBusy=false;}
+  }
+  function bulkReviewFresh(){if(!bulkReview)return false;if(Date.now()-bulkReviewAt>120000){bulkReview=false;bulkError='Review the selected stickers again to refresh the saved details.';return false;}return true;}
+  function printBulk(){bulkError='';if(!bulkReviewFresh())return;try{const models=bulkModels(),preview=window.open('','_blank');if(!preview)throw Error('Allow pop-ups or download the PDF.');preview.document.open();preview.document.write(bulkLabelPrintDocument(models));preview.document.close();}catch(e){bulkError=e instanceof Error?e.message:'Unable to print labels.';}}
+  function downloadBulk(){bulkError='';if(!bulkReviewFresh())return;try{const models=bulkModels();let bytes:Uint8Array;try{bytes=buildBulkLabelPdf(models);}catch(e){if(e instanceof Error&&e.message==='Unicode print rendering required.'){printBulk();return;}throw e;}
+    const file=new File([new Uint8Array(bytes)],'India-Post-'+bulkCount+'-labels.pdf',{type:'application/pdf'}),url=URL.createObjectURL(file),link=document.createElement('a');link.href=url;link.download=file.name;document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),30000);
+  }catch(e){bulkError=e instanceof Error?e.message:'Unable to download labels.';}}
   const pendingPreparations=new Map<string,{requestId:string;message:string;uid:string}>();
   const activePreparations=new Set<string>();
   let currentUid = ''; let currentRole = $state<AppRole | null>(null);
@@ -437,7 +473,7 @@
   }
 
   onDestroy(()=>stopCameraScan());
-  if (auth) observeComponentAuth(auth, () => { stopCameraScan();confirmedTracking='';selected=null;draft=null; void load(); });
+  if (auth) observeComponentAuth(auth, () => { stopCameraScan();confirmedTracking='';selected=null;draft=null;bulkOpen=false;bulkSelected={};bulkReview=false; void load(); });
   else { loading=false; error='Firebase Authentication is not configured.'; }
   import './Fulfilment.css';
 </script>
@@ -458,6 +494,9 @@
   </div>
   <section class="panel">
     <div class="toolbar"><input aria-label="Search orders" bind:value={search} oninput={()=>page=1} placeholder="Search invoice, customer, mobile or tracking number…"/><select aria-label="Dispatch status" bind:value={filter} onchange={()=>page=1}><option value="all">All statuses</option><option value="rto">RTO only</option>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></div>
+    {#if !isTelecaller}
+      <button type="button" class="secondary" onclick={openBulk} disabled={loading}>Bulk print labels</button>
+    {/if}
     {#if loading}<div class="empty">Loading online orders…</div>
     {:else if filtered.length===0}<div class="empty"><strong>No online orders found</strong><span>Completed POS orders with the Online sales channel will appear here.</span></div>
     {:else}
@@ -503,6 +542,29 @@
     {/if}
     <p class="footnote">{isTelecaller ? 'Showing only completed online orders attributed to your assigned CRM leads. Shipment tracking is updated manually; use Copy tracking number on the courier website. WhatsApp actions are logged as prepared, not confirmed delivered.' : 'Only completed online-channel sales are shown. Store and B2B invoices are not included in this dispatch queue.'}</p>
   </section>
+{/if}
+
+{#if !isTelecaller && authorized && bulkOpen}
+  <div class="overlay" role="presentation">
+    <dialog open class="drawer" aria-label="Bulk India Post labels">
+      <div class="drawer-head"><div><p class="eyebrow">A4 LANDSCAPE · 2 A5 STICKERS</p><h2>Bulk print labels</h2><p class="muted">Tick each order only after matching the original physical sticker.</p></div><button class="close" onclick={()=>{bulkOpen=false;bulkSelected={};bulkReview=false;}}>Close</button></div>
+      <input aria-label="Find saved sticker" bind:value={bulkSearch} placeholder="Search invoice, customer or article"/>
+      <div style="max-height:40vh;overflow:auto;padding:.5rem">
+        {#each bulkVisible as s (s.id)}
+          <label style="display:flex;align-items:flex-start;gap:.6rem;padding:.55rem;border-bottom:1px solid #ddd">
+            <input type="checkbox" style="width:auto" checked={!!bulkSelected[s.id]} onchange={e=>toggleBulk(s,e.currentTarget.checked)}/>
+            <span><strong>{s.invoiceNo} · {s.customerName}</strong><br/>{records[s.id].trackingNumber}</span>
+          </label>
+        {:else}<p>No eligible saved sticker numbers. Scan or enter and save them first.</p>{/each}
+      </div>
+      <p>{bulkCount} selected · {Math.ceil(bulkCount/2)} A4 sheets</p>
+      {#if bulkCount%2===1}<label>Final sheet sticker<select bind:value={oddSide} onchange={()=>bulkReview=false}><option value="left">Left</option><option value="right">Right</option></select></label>{/if}
+      <p class="field-help">Print at actual size (100%). Re-feed partially used label sheets only if your laser printer and label manufacturer permit it.</p>
+      {#if bulkError}<p class="message error" role="alert">{bulkError}</p>{/if}
+      {#if bulkPreview}<nav class="scan-actions" aria-label="Label sheet preview"><button type="button" class="secondary" disabled={previewPage===0} onclick={()=>previewPage--}>Previous sheet</button><span>Sheet {previewPage+1} of {Math.ceil(bulkCount/2)}</span><button type="button" class="secondary" disabled={previewPage+1>=Math.ceil(bulkCount/2)} onclick={()=>previewPage++}>Next sheet</button></nav><div style="max-height:240px;overflow:auto;border:1px solid #ddd">{@html bulkPreview}</div>{/if}
+      <div class="scan-actions"><button type="button" class="secondary" onclick={reviewBulk} disabled={!bulkCount||bulkBusy}>{bulkBusy?'Verifying saved records…':'Review selected stickers'}</button><button type="button" class="secondary" onclick={downloadBulk} disabled={!bulkReview||bulkBusy}>Download bulk PDF</button><button type="button" class="secondary" onclick={printBulk} disabled={!bulkReview||bulkBusy}>Print bulk labels</button></div>
+    </dialog>
+  </div>
 {/if}
 
 {#if !isTelecaller && selected && draft}

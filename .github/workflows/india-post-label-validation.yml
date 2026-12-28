@@ -35,3 +35,4 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node tests/india-post-scan.browser.mjs
+          node tests/india-post-bulk.browser.mjs
