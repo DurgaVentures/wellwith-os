@@ -1,0 +1,33 @@
+name: Android printer draft validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android-printer/**'
+      - '.github/workflows/android-printer-draft-validation.yml'
+permissions:
+  contents: read
+jobs:
+  android-compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+      - name: Pure Java receipt validation
+        run: bash android-printer/tests/check-raster.sh
+      - name: Verify preinstalled Android SDK
+        run: test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+      - name: Compile experimental debug app (no upload or distribution)
+        working-directory: android-printer
+        run: gradle --no-daemon --console=plain :app:assembleDebug
