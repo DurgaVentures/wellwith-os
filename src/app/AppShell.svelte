@@ -138,7 +138,7 @@
     { key: 'purchases', label: 'Purchases & Goods Receipt', group: 'Inventory & Supply' },
     { key: 'supplierMaster', label: 'Supplier Master', group: 'Inventory & Supply' },
     { key: 'returns', label: 'Purchase Returns', group: 'Inventory & Supply' },
-    { key: 'fulfilment', label: 'Fulfilment & Dispatch', group: 'Inventory & Supply' },
+    { key: 'fulfilment', label: 'App Orders', group: 'Online Store' },
     { key: 'books', label: 'Books & Accounts', group: 'Finance & People' },
     { key: 'gstReports', label: 'GST Reports', group: 'Finance & People' },
     { key: 'expenses', label: 'Expenses', group: 'Finance & People' },
@@ -160,8 +160,11 @@
     { key: 'admin', label: 'Super Admin', group: 'Administration' }
   ];
   const groups = ['Workspace', 'Communication', 'Sales & Customers', 'Online Store', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
-  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.map(item => currentRole==='cashier'&&item.key==='whatsapp'?{...item,key:'whatsappInbox' as ModuleKey}:item).filter(item => canAccessModule(currentRole, item.key)&&(!isExhibitionModule(item.key)||item.key===preferredExhibitionModule(currentRole))).map(item=>isExhibitionModule(item.key)?{...item,label:'Exhibition'}:item) : []);
+  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.map(item => currentRole==='cashier'&&item.key==='whatsapp'?{...item,key:'whatsappInbox' as ModuleKey}:item).filter(item => canAccessModule(currentRole, item.key)&&(!isExhibitionModule(item.key)||item.key===preferredExhibitionModule(currentRole))&&(item.key!=='fulfilment'||!canAccessModule(currentRole,'appOrders'))).map(item=>isExhibitionModule(item.key)?{...item,label:'Exhibition'}:item) : []);
 
+  const isOrdersModule=(key:ModuleKey)=>key==='appOrders'||key==='fulfilment';
+  const navMatches=(item:{key:ModuleKey;label:string;group:string})=>`${item.label} ${item.group}${isOrdersModule(item.key)?' dispatch fulfilment shipment labels':''}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase());
+  const isSelectedModule=(key:ModuleKey)=>active===key||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key));
   function selectModule(key: ModuleKey) {
     if (currentRole && canAccessModule(currentRole, key)) {
       active = key;
@@ -377,7 +380,7 @@
       </div>
       <div class="mobile-menu-result-count" aria-live="polite">
         {#if mobileMenuSearch.trim()}
-          {allowedNav.filter(item => `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase())).length} matching modules
+          {allowedNav.filter(item => navMatches(item)).length} matching modules
         {:else}
           {allowedNav.length} available modules
         {/if}
@@ -388,15 +391,15 @@
             <span class="mobile-nav-icon" aria-hidden="true">◉</span><span>WhatsApp Inbox</span><span class="mobile-quick-tag">Messages</span>
           </button>
         {/if}
-        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'staffAttendance' || item.key === 'pos') && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase()))) as item}
-          <button class:active={active === item.key || (isExhibitionModule(active)&&isExhibitionModule(item.key))} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
+        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'staffAttendance' || item.key === 'pos') && (!mobileMenuSearch.trim() || navMatches(item))) as item}
+          <button class:active={isSelectedModule(item.key)} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
             <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : item.key === 'staffAttendance' ? '◷' : '🛒'}</span>
             <span>{item.label}</span>
             {#if item.key === 'pos'}<span class="mobile-quick-tag">Quick Access</span>{/if}
           </button>
         {/each}
         {#each groups.filter(group => group !== 'Workspace') as group}
-          {@const groupItems = allowedNav.filter(item => item.group === group && item.key !== 'pos' && (!mobileMenuSearch.trim() || `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase())))}
+          {@const groupItems = allowedNav.filter(item => item.group === group && item.key !== 'pos' && (!mobileMenuSearch.trim() || navMatches(item)))}
           {#if groupItems.length}
             <section class="mobile-nav-group">
               {#if !mobileMenuSearch.trim()}
@@ -408,14 +411,14 @@
               {#if mobileMenuSearch.trim() || expandedMobileGroup === group}
                 <div class="mobile-group-items">
                   {#each groupItems as item}
-                    <button class:active={active === item.key || (isExhibitionModule(active)&&isExhibitionModule(item.key))} class="mobile-sub-link" onclick={() => selectModule(item.key)}>{item.label}</button>
+                    <button class:active={isSelectedModule(item.key)} class="mobile-sub-link" onclick={() => selectModule(item.key)}>{item.label}</button>
                   {/each}
                 </div>
               {/if}
             </section>
           {/if}
         {/each}
-        {#if mobileMenuSearch.trim() && allowedNav.filter(item => `${item.label} ${item.group}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase())).length === 0}
+        {#if mobileMenuSearch.trim() && allowedNav.filter(item => navMatches(item)).length === 0}
           <div class="mobile-menu-empty"><strong>No matching modules</strong><span>Try a module name such as Inventory, Sales, CRM or HR.</span></div>
         {/if}
       </div>
@@ -441,7 +444,7 @@
             <div class="nav-group">
               <div class="nav-heading">{group}</div>
               {#each groupItems as item}
-                <button class:active={active === item.key || (isExhibitionModule(active)&&isExhibitionModule(item.key))} class="nav-item" title={item.label} data-short={item.label.slice(0, 1).toUpperCase()} onclick={() => selectModule(item.key)}>
+                <button class:active={isSelectedModule(item.key)} class="nav-item" title={item.label} data-short={item.label.slice(0, 1).toUpperCase()} onclick={() => selectModule(item.key)}>
                   <span class="nav-dot"></span><span class="nav-label">{item.label}</span>
                 </button>
               {/each}
@@ -467,7 +470,7 @@
         <button class="mobile-menu-button shell-nav-toggle" aria-label="Toggle navigation" aria-expanded={mobileNavOpen} onclick={toggleNavigation}><span></span><span></span><span></span></button>
       {/if}
       <div class="mobile-brand">WELLWITH OS</div>
-      <div class="breadcrumb">Workspace <span>/</span> {isExhibitionModule(active)?'Exhibition':nav.find((item) => item.key === active)?.label}</div>
+      <div class="breadcrumb">Workspace <span>/</span> {isExhibitionModule(active)?'Exhibition':isOrdersModule(active)?'App Orders':nav.find((item) => item.key === active)?.label}</div>
       <div class="topbar-right">
         <span class="environment">DEVELOPMENT</span>
         {#if currentRole}<span class="environment">{String(getRoleLabel(currentRole) ?? 'Unassigned').toUpperCase()}</span>{/if}
@@ -481,6 +484,12 @@
     <section class="page-content">
       {#if sessionState === 'ready' && currentRole && canAccessModule(currentRole,'staffAttendance')}
         <StaffPunchReminder hidden={active==='staffAttendance'} onOpen={()=>selectModule('staffAttendance')}/>
+      {/if}
+      {#if sessionState==='ready'&&currentRole&&isOrdersModule(active)&&canAccessModule(currentRole,'appOrders')&&canAccessModule(currentRole,'fulfilment')}
+        <nav class="orders-workspace-tabs" aria-label="App Orders workspace">
+          <button class:chosen={active==='appOrders'} aria-current={active==='appOrders'?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule('appOrders');dashboardReturn=back;}}>Orders</button>
+          <button class:chosen={active==='fulfilment'} aria-current={active==='fulfilment'?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule('fulfilment');dashboardReturn=back;}}>Dispatch &amp; labels</button>
+        </nav>
       {/if}
       {#if sessionState === 'loading'}
         <div class="empty-panel"><h2>Verifying your WELLWITH OS access…</h2><p>Your role and account status are checked against Firestore.</p></div>
@@ -535,6 +544,7 @@
           canViewSupplierLedger={canAccessModule(currentRole, 'supplierLedger')}
           canViewExpenses={canAccessModule(currentRole, 'expenses')}
           canViewAppOrders={canAccessModule(currentRole, 'appOrders')}
+          canViewDispatchWorkspace={canAccessModule(currentRole,'fulfilment')}
           canViewSettings={canAccessModule(currentRole, 'settings')}
           canViewSales={canAccessModule(currentRole, 'sales')}
           canViewCrm={canAccessModule(currentRole, 'crm')}
@@ -602,3 +612,8 @@
   {/if}
 </div>
 
+
+<style>
+.orders-workspace-tabs{display:flex;gap:6px;margin:0 0 10px;padding:4px;border:1px solid #e2e9e3;border-radius:12px;background:#fff;width:fit-content;max-width:100%;box-sizing:border-box}.orders-workspace-tabs button{border:0;border-radius:8px;padding:8px 14px;min-height:40px;background:transparent;font-size:13px;font-weight:650;color:#476254;cursor:pointer}.orders-workspace-tabs button.chosen{background:#1b6545;color:white}.orders-workspace-tabs button:focus-visible{outline:2px solid #317a54;outline-offset:2px}@media(max-width:650px){.orders-workspace-tabs{width:100%}.orders-workspace-tabs button{flex:1;min-width:0;padding:6px 8px}}
+@media print{.orders-workspace-tabs{display:none!important}}
+</style>
