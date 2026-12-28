@@ -68,6 +68,7 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,st
     if(name==='manageStaffCounterExpenses'&&p.action==='pay'){
      if(p.id!=='staff-payout'||p.shiftId!=='shift'||p.amountPaise!==10000)throw Error('Unexpected payout');
      if(!sessionStorage.getItem('fixture-paid')){sessionStorage.setItem('fixture-paid','yes');sessionStorage.setItem('fixture-petty',String(Number(sessionStorage.getItem('fixture-petty')||0)+p.amountPaise));}
+     if(sessionStorage.getItem('fixture-lose-payout')){sessionStorage.removeItem('fixture-lose-payout');throw Error('Synthetic payout confirmation lost');}
      return {data:{saved:true,status:'paid',expenseNo:'PC-SYNTHETIC'} as Res};
     }
     if(name==='voidDuplicateCounterExpenses'){
@@ -146,6 +147,41 @@ try{
   await live.evaluate(()=>sessionStorage.setItem('fixture-uncertain','yes'));await live.getByRole('button',{name:'Refresh counter balance'}).click();await live.getByText(/Review needed.*other cash movement/).waitFor();assert.ok(await live.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
   await live.evaluate(()=>sessionStorage.setItem('fixture-summary-error','yes'));await live.getByRole('button',{name:'Refresh counter balance'}).click();await live.getByText(/Cash estimate unavailable/).waitFor();assert.equal(await live.locator('.balance-hero strong').innerText(),'—');
   await live.evaluate(()=>{sessionStorage.removeItem('fixture-summary-error');sessionStorage.setItem('fixture-delay-next','yes')});await live.getByRole('button',{name:'Refresh counter balance'}).click();await live.evaluate(()=>{sessionStorage.setItem('fixture-uid','other-fixture');window.dispatchEvent(new Event('fixture-account-switch'))});await live.getByRole('button',{name:/Store cash counter.*Occupied/}).waitFor();await live.waitForTimeout(2600);assert.equal(await live.locator('.balance-hero strong').count(),0);await live.close();
+  const recoveryPage=await open(width,'balance');
+  await recoveryPage.getByRole('button',{name:/Store cash counter/}).click();
+  await recoveryPage.getByRole('button',{name:/Add Expense/}).click();
+  await recoveryPage.evaluate(()=>sessionStorage.setItem('fixture-lose-payout','yes'));
+  recoveryPage.once('dialog',dialog=>dialog.accept());
+  await recoveryPage.getByRole('button',{name:'Confirm paid',exact:true}).click();
+  await recoveryPage.getByText(/Outcome not confirmed/).waitFor();
+  await recoveryPage.getByRole('button',{name:/Leave \/ Close counter/}).click();
+  await recoveryPage.getByText(/Resolve the saved staff expense in Add Expense before closing/).waitFor();
+  assert.equal(await recoveryPage.getByText('Close the Store counter',{exact:true}).count(),0);
+  assert.equal(await recoveryPage.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').filter(x=>x.name==='closeCashierShift').length),0);
+  await recoveryPage.reload();
+  await recoveryPage.getByRole('region',{name:'Add counter expense'}).getByRole('button',{name:'Retry saved action'}).waitFor();
+  await recoveryPage.getByRole('button',{name:'Retry saved action'}).click();
+  await recoveryPage.getByText(/Cash payout recorded/).waitFor();
+  await recoveryPage.locator('.balance-hero strong').filter({hasText:/1,010[.]00/}).waitFor();
+  const recordedRecovery=await recoveryPage.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').filter(x=>x.name==='manageStaffCounterExpenses'&&x.payload.action==='pay'));
+  assert.equal(recordedRecovery.length,2);assert.deepEqual(recordedRecovery[0].payload,recordedRecovery[1].payload);
+  await recoveryPage.getByRole('button',{name:/Leave \/ Close counter/}).click();
+  await recoveryPage.getByText('Close the Store counter',{exact:true}).waitFor();
+  assert.equal(await recoveryPage.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').filter(x=>x.name==='closeCashierShift').length),0);
+  await recoveryPage.close();
+  if(width===390){
+    const blockedStorage=await open(width,'balance');
+    await blockedStorage.getByRole('button',{name:/Store cash counter/}).waitFor();
+    await blockedStorage.evaluate(()=>{const real=Storage.prototype.getItem;Storage.prototype.getItem=function(k){if(k==='wellwith-staff-counter-expense-v1:fixture')throw Error('synthetic storage blocked');return real.call(this,k);};});
+    await blockedStorage.getByRole('button',{name:/Store cash counter/}).click();
+    await blockedStorage.getByText(/Resolve the saved staff expense in Add Expense/).waitFor();
+    await blockedStorage.getByText(/Recovery storage unavailable. No new action will be sent/).waitFor();
+    assert.equal(await blockedStorage.getByRole('button',{name:'Record cash expense'}).isEnabled(),false);
+    await blockedStorage.getByRole('button',{name:/Leave \/ Close counter/}).click();
+    assert.equal(await blockedStorage.getByText('Close the Store counter',{exact:true}).count(),0);
+    assert.equal(await blockedStorage.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').length),0);
+    await blockedStorage.close();
+  }
   const p=await open(width);
   await p.getByRole('button',{name:/Store cash counter/}).click();
   await p.getByRole('button',{name:/Close counter/}).click();
@@ -162,7 +198,7 @@ try{
   const calls=await p.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));
   assert.equal(calls.length,1);assert.equal(calls[0].name,'closeCashierShift');assert.deepEqual(calls[0].payload.reconciliation,{reviewDigest:'a'.repeat(64),observedUpi:33,observedCard:15});assert.equal(calls[0].payload.closingCash,115);
   await p.close();
-  const m=await open(width,'manager');await m.getByRole('button',{name:/Store cash counter/}).click();await m.getByRole('button',{name:/Close counter/}).click();await m.getByLabel('Physical cash counted at close').fill('0');await m.getByLabel(/Closing note/).fill('Synthetic detailed emergency count reason');assert.equal(await m.getByLabel('Actual UPI collected (₹)').count(),0);await m.getByText(/Electronic checks outstanding/i).waitFor();assert.ok(await m.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  const m=await open(width,'manager');await m.evaluate(()=>sessionStorage.setItem('wellwith-staff-counter-expense-v1:fixture',JSON.stringify({uid:'fixture',action:{action:'pay',id:'unrelated-saved-payment',shiftId:'historical-other-shift',amountPaise:100}})));await m.getByRole('button',{name:/Store cash counter/}).click();await m.getByRole('button',{name:/Close counter/}).click();await m.getByLabel('Physical cash counted at close').fill('0');await m.getByLabel(/Closing note/).fill('Synthetic detailed emergency count reason');assert.equal(await m.getByLabel('Actual UPI collected (₹)').count(),0);await m.getByText(/Electronic checks outstanding/i).waitFor();assert.ok(await m.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
   m.once('dialog',dialog=>dialog.accept());await m.getByRole('button',{name:'Emergency close counter',exact:true}).click();await m.getByText(/Manager action not confirmed/).waitFor();await m.reload();await m.getByRole('button',{name:'Retry same manager action'}).click();await m.getByText(/Emergency physical cash count recorded/).waitFor();const callsM=await m.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));assert.equal(callsM.length,3);assert.deepEqual(callsM[1].payload,callsM[2].payload);assert.equal(callsM[1].payload.closingCash,0);assert.equal(Object.hasOwn(callsM[1].payload,'observedUpi'),false);await m.close();
   const b=await open(width,'books');await b.getByRole('button',{name:'Cash Control',exact:true}).click();await b.getByRole('button',{name:'Manager action',exact:true}).click();await b.getByLabel('Physical cash count (₹)').fill('0');await b.getByLabel('Mandatory reason').fill('Synthetic manager emergency closure');b.once('dialog',dialog=>dialog.accept());await b.getByRole('button',{name:'Emergency close & submit for review'}).click();await b.getByText(/Emergency physical cash count recorded/).waitFor();await b.getByRole('button',{name:'Manager action',exact:true}).click();await b.getByLabel('Physical cash count (₹)').fill('5');await b.getByLabel('Mandatory reason').fill('Synthetic pending cash count correction');b.once('dialog',dialog=>dialog.accept());await b.getByRole('button',{name:'Save audited cash-count correction'}).click();await b.getByText(/Audited physical count correction saved/).waitFor();const callsB=await b.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));assert.deepEqual(callsB.map(x=>x.payload.action),['preview','commit','preview','commit']);assert.equal(callsB[3].payload.kind,'cash_count_correction');assert.equal(callsB[3].payload.closingCash,5);assert.ok(await b.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Books overflow '+width);
   await b.getByText(/No cashier-submitted UPI\/card evidence/).waitFor();

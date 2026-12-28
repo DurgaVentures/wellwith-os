@@ -83,7 +83,17 @@
     }catch{if(current())summaryError='Cash estimate unavailable. Refresh counter; no new amount confirmed.';}
     finally{if(current())summaryLoading=false;}
   }
-  function openClosing(){action='close';expanded=true;void refreshClosingSummary();}
+  function staffExpenseRecoveryUnresolved():boolean{
+    if(!currentUid)return false;
+    try{return sessionStorage.getItem('wellwith-staff-counter-expense-v1:'+currentUid)!==null;}
+    catch{return true;}
+  }
+  function showStaffExpenseRecovery(){
+    expanded=true;
+    if(canPayStaffCounter)action='petty';
+    error=canPayStaffCounter?'Resolve the saved staff expense in Add Expense before closing this counter. If recovery storage is unavailable, no new drawer action will be sent.':'Resolve the saved staff expense in Staff Portal before closing this counter. No new close was sent.';
+  }
+  function openClosing(){if(active?.cashierUid===currentUid&&staffExpenseRecoveryUnresolved()){showStaffExpenseRecovery();return;}action='close';expanded=true;void refreshClosingSummary();}
   function resetClosing(){invalidateSummary();observedUpi=undefined;observedCard=undefined;action='overview';}
   function toggleExpanded(){expanded=!expanded;if(expanded)void refresh();}
   function expenseChanged(){void refreshClosingSummary();}
@@ -224,7 +234,10 @@
       onShiftAccessChange(false);
 
     } finally {
-      if(current()){loading=false;ready=true;if(active?.cashierUid===currentUid&&active?.status==='open')void refreshClosingSummary();}
+      if(current()){loading=false;ready=true;if(active?.cashierUid===currentUid&&active?.status==='open'){
+        if(!pendingDrawer&&!pendingManager&&staffExpenseRecoveryUnresolved())showStaffExpenseRecovery();
+        void refreshClosingSummary();
+      }}
     }
   }
 
@@ -278,6 +291,7 @@
   async function closeShift(){
     if(!functions||!allowed||!currentUid||!active||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
     if(active.cashierUid!==currentUid){await managerEmergencyClose();return;}
+    if(staffExpenseRecoveryUnresolved()){showStaffExpenseRecovery();return;}
     const amount=Number(closingCash);if(inputText(closingCash)===''||!Number.isFinite(amount)||amount<0||amount>10000000){error='Enter a valid physical closing cash count.';return;}
     if(!closeSummary||closeSummary.shiftId!==active.id){error='Refresh the closing summary before submitting.';return;}
     const upi=toPaise(observedUpi),card=toPaise(observedCard);
