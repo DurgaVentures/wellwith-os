@@ -1,0 +1,30 @@
+{
+  "id": "./",
+  "name": "Wellwith Store",
+  "short_name": "Wellwith",
+  "description": "The Original Sea Buckthorn Co. — Wellwith customer store.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#fff8ef",
+  "theme_color": "#fff8ef",
+  "categories": [
+    "shopping",
+    "health"
+  ],
+  "icons": [
+    {
+      "src": "./icons/wellwith-store-192-v1.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/wellwith-store-512-v1.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
