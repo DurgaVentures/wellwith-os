@@ -267,8 +267,9 @@
     if(!previousReady||toPaise(openingCash)===null||(openingMismatch&&mismatchReason.trim().length<12)){error='Check the previous physical count and enter a detailed reason for any difference.';return;}
     await beginDrawer({kind:'open',uid:currentUid,payload:{requestId:crypto.randomUUID(),openingCash:Math.round(amount*100)/100,handoverVersion:1,expectedPreviousShiftId:previousShift?.id??null,mismatchReason:openingMismatch?mismatchReason.trim():''}});
   }
-  async function recordPettyCash(){
-    if(!functions||!allowed||!currentUid||!active||active.cashierUid!==currentUid||active.status!=='open'||!canRecordPettyCash||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+  async function recordPettyCash(confirmedList:boolean){
+    if(!confirmedList||!functions||!allowed||!currentUid||!active||active.cashierUid!==currentUid||active.status!=='open'||!canRecordPettyCash||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+    try{if(sessionStorage.getItem('wellwith-staff-counter-expense-v1:'+currentUid)){error='An earlier staff expense action must be resolved before recording new cash.';return;}}catch{error='Expense recovery storage unavailable. No action was sent.';return;}
     const amount=Number(pettyAmount),description=inputText(pettyDescription);
     if(inputText(pettyAmount)===''||!Number.isFinite(amount)||amount<=0||amount>100000||Math.round(amount*100)<=0||!description){error='Enter a valid petty cash amount and purpose.';return;}
     if(!window.confirm('Record '+money(amount)+' of cash already paid directly from this Store counter? Do not also create a staff request for the same expense.'))return;
@@ -385,7 +386,7 @@
               {#if summaryError}<p class="closing-warn" role="alert">{summaryError}</p>{/if}
             {/if}
           {:else}<div class="balance-metrics"><div><small>Opening float</small><b>{compactMoney(active.openingCash)}</b></div></div>{/if}
-          {#if closeSummary&&active.cashierUid===currentUid&&action==='overview'}
+          {#if closeSummary&&active.cashierUid===currentUid&&action!=='close'}
             <section class="paid-breakdown" aria-label="Recorded counter expenses">
               <header><div><b>Recorded expenses</b><small>{expenseEvidence?expenseEvidence.totalCount+' recorded in this counter':closeSummary.pettyCount+' counted · itemized detail unavailable'}</small></div><strong>{compactMoney(closeSummary.pettyCashPaise/100)}</strong></header>
               {#if expenseEvidence}
@@ -410,21 +411,18 @@
         {#if active.cashierUid === currentUid || canManage}
           <div class="shift-actions">
             {#if active.cashierUid === currentUid && canRecordPettyCash}
-              <button class="shift-secondary" onclick={()=>action=action==='petty'?'overview':'petty'}>−₹ Direct expense</button>
+              <button class="shift-secondary" onclick={()=>action=action==='petty'?'overview':'petty'}>{action==='petty'?'Hide expenses':'＋ Add Expense'}</button>
             {/if}
             <button class="shift-primary" onclick={()=>{if(action==='close'){resetClosing();void refreshClosingSummary();}else if(active?.cashierUid===currentUid){openClosing();}else action='close';}}>{action==='close'?'Hide close form':'✓ Leave / Close counter'}</button>
           </div>
         {/if}
-        {#if active.cashierUid === currentUid && canPayStaffCounter && action==='overview'}
-          <div class="staff-payout-area"><StaffCounterExpenses onChanged={expenseChanged}/></div>
-        {/if}
-        {#if active.cashierUid === currentUid && canRecordPettyCash && action==='petty'}
+        {#snippet directExpenseForm(confirmedList:boolean)}
           <div class="petty-cash-box">
             <div class="shift-section-heading">
               <span class="shift-section-icon">−₹</span>
               <span>
-                <b>Record a direct counter expense</b>
-                <small>For cash already paid directly, not a staff request. Pending staff expenses must be confirmed from their request card to avoid a duplicate.</small>
+                <b>New cash expense</b>
+                <small>Only for a separate expense already paid from this counter.</small>
               </span>
             </div>
 
@@ -458,11 +456,22 @@
 
             <button
               class="shift-secondary"
-              onclick={recordPettyCash}
-              disabled={saving||!!pendingDrawer||drawerRecoveryBlocked||!!pendingManager||managerRecoveryBlocked}
+              onclick={()=>recordPettyCash(confirmedList)}
+              disabled={!confirmedList||saving||!!pendingDrawer||drawerRecoveryBlocked||!!pendingManager||managerRecoveryBlocked}
             >
               {saving ? 'Saving…' : 'Record cash expense'}
             </button>
+          </div>
+        {/snippet}
+        {#if active.cashierUid === currentUid && canRecordPettyCash && action==='petty'}
+          <div class="staff-payout-area">
+            {#if canPayStaffCounter}
+              {#key currentUid+'|'+active.id}
+                <StaffCounterExpenses drawerShiftId={active.id} directForm={directExpenseForm} parentBlocked={saving||!!pendingDrawer||drawerRecoveryBlocked||!!pendingManager||managerRecoveryBlocked} onChanged={expenseChanged}/>
+              {/key}
+            {:else}
+              {@render directExpenseForm(true)}
+            {/if}
           </div>
         {/if}
 
@@ -605,6 +614,11 @@
             ? 'Opening…'
             : openingMismatch?'Record count difference (do not open)':previousShift?'Count & log into cash counter':'Log into cash counter'}
         </button>
+      {/if}
+      {#if !loading&&currentUid&&active?.cashierUid!==currentUid&&action!=='close'}
+        {#key currentUid}
+          <StaffCounterExpenses ownOnly={true}/>
+        {/key}
       {/if}
     {/if}
   </section>
