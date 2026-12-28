@@ -12,7 +12,7 @@ export const doc=(_db,...p)=>p.join('/'),collection=doc,query=(name,...filters)=
 export const where=(field,op,value)=>({field,op,value}),limit=n=>({limit:n}),orderBy=()=>({});
 export const getDoc=async ref=>ref.startsWith('users/')?row('fixture',{role:role(),status:'active',name:'Fixture'}):sales.find(s=>ref==='sales/'+s.id)||{exists:()=>false,id:ref};
 export const getDocs=async ref=>{const name=typeof ref==='string'?ref:ref.name;let docs=name==='expenseCategories'?[row('category',{businessUnit:'general',category:'Synthetic category',subcategories:[]})]:[];for(const f of ref.filters??[])if(f.field)docs=docs.filter(row=>row.data()[f.field]===f.value);window.__reads.push(ref);return {docs,size:docs.length};};
-export const onSnapshot=(ref,cb)=>{getDoc(ref).then(cb);return()=>{}},getDocFromServer=getDoc,getDocsFromServer=getDocs;
+export const onSnapshot=(ref,optionsOrCb,maybeCb)=>{const cb=typeof optionsOrCb==='function'?optionsOrCb:maybeCb;getDoc(ref).then(snapshot=>cb({...snapshot,metadata:{fromCache:false,hasPendingWrites:false}}));return()=>{}},getDocFromServer=getDoc,getDocsFromServer=getDocs;
 export const serverTimestamp=()=>{throw Error('Unexpected write')},Timestamp={},deleteDoc=()=>{throw Error('Unexpected delete')},updateDoc=()=>{throw Error('Unexpected update')},writeBatch=()=>{throw Error('Unexpected batch')},runTransaction=()=>{throw Error('Unexpected transaction')};
 `;
 const functions=`export const httpsCallable=(_f,name)=>async payload=>{window.__calls.push({name,payload});if(name==='manageStaffCounterExpenses'&&payload.action==='list')return {data:{own:[],pending:[],canPay:false,mayReview:true,payoutsEnabled:true,activeShiftId:null,more:false}};throw Error('Unexpected mutation');};`;

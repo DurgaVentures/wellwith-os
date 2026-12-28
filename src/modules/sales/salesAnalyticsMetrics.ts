@@ -39,7 +39,7 @@ export async function readPagedSales<T extends {id:string}>(fetchPage:(cursor:T|
  while(isCurrent()){
   const size=Math.min(pageSize,maxRows-docs.length+1);
   let page:Page<T>;
-  try{page=await fetchPage(cursor,size);}catch(err){if(!isCurrent())return null;if(!docs.length)throw err;return partial('Later page unavailable. Reconnect and refresh for the full period.');}
+  try{page=await fetchPage(cursor,size);}catch(err){if(!isCurrent())return null;if(!docs.length||['permission-denied','firestore/permission-denied','unauthenticated','firestore/unauthenticated'].includes(String((err as {code?:unknown}|null)?.code??'')))throw err;return partial('Later page unavailable. Reconnect and refresh for the full period.');}
   if(!isCurrent())return null;
   if(page.metadata?.fromCache)return partial('Server coverage could not be verified. Refresh online.');
   if(!Array.isArray(page.docs)||page.docs.length>size)return partial('Unexpected page response. Refresh to verify coverage.');

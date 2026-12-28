@@ -1,7 +1,9 @@
 <script lang="ts">
  import RecordPager from '../shared/RecordPager.svelte';
  import { onAuthStateChanged } from 'firebase/auth';
- import { onMount } from 'svelte';
+ import { onMount,untrack } from 'svelte';
+ import {verifiedStaffSession,permissionDenied,type StaffSessionReader} from '../../services/firebase/verifiedStaffSession';
+ let {readStaffSession}:{readStaffSession?:StaffSessionReader}=$props();
  import { collection,doc,getDocFromServer,getDocsFromServer,limit,orderBy,query,startAfter,where,type DocumentData,type QueryDocumentSnapshot } from 'firebase/firestore';
  import { canAccessModule } from '../../permissions/rbac';
  import { auth,db } from '../../services/firebase/client';
@@ -47,37 +49,44 @@
  function setChannel(next:string){channel=next;selectedInvoiceId='';billPage=1;trendPage=1;}
  function setTrend(next:'day'|'month'){trendGranularity=next;trendPage=1;}
  async function loadSales(){
-  resetView();needsApply=false;loading=true;authorized=false;const request=epoch,uid=auth?.currentUser?.uid;
-  const current=()=>epoch===request&&auth?.currentUser?.uid===uid,range={from:fromDate,to:toDate};
+  resetView();needsApply=false;loading=true;authorized=false;const request=epoch,uid=auth?.currentUser?.uid,shared=readStaffSession?.();
+  const current=()=>epoch===request&&auth?.currentUser?.uid===uid&&(!readStaffSession||readStaffSession()===shared),range={from:fromDate,to:toDate};
   if(!db||!uid){loading=false;error='Sign in with an active WELLWITH OS account.';return;}
   try{
-   const firestore=db,profile=await bounded(getDocFromServer(doc(firestore,'users',uid)),'Profile verification timed out. Refresh online.');
+   const firestore=db;
+   let access=shared??null;
+   if(!readStaffSession){
+    const profile=await bounded(getDocFromServer(doc(firestore,'users',uid)),'Profile verification timed out. Refresh online.');
+    access=verifiedStaffSession(null,uid,profile.exists()?profile.data():null,profile.metadata,navigator.onLine);
+   }
    if(!current())return;
-   if(!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'posAnalytics'))throw Error('Your assigned role does not have access to Sales Analytics.');
+   if(!access||access.uid!==uid)throw Error('Verified online Sales Analytics access is unavailable. Reconnect or sign in again.');
+   if(!canAccessModule(access.role,'posAnalytics'))throw Error('Your assigned role does not have access to Sales Analytics.');
    authorized=true;
    if(!validRange(range)||(periodPreset!=='all'&&!range.from&&!range.to)){needsApply=true;error='Choose a valid From and To date (From must not be after To).';return;}
    // Match the existing Sales Register business-date query. No cached or newest-500 results.
    const saleCollection=collection(firestore,'sales');
    const base=range.from?query(saleCollection,where('saleDate','>=',range.from),where('saleDate','<=',range.to),orderBy('saleDate','asc')):query(saleCollection,orderBy('saleDate','asc'));
-   const costsTask=bounded(getDocsFromServer(collection(firestore,'products')),'Product cost estimates unavailable.').then(p=>({snapshot:p,warning:''}),()=>({snapshot:null,warning:'Current Product Master costs could not load. Verified saved costs remain visible.'}));
+   const costsTask=bounded(getDocsFromServer(collection(firestore,'products')),'Product cost estimates unavailable.').then(p=>({snapshot:p,warning:''}),e=>({snapshot:null,warning:'Current Product Master costs could not load. Verified saved costs remain visible.',denied:permissionDenied(e)}));
    const response=await readPagedSales<QueryDocumentSnapshot<DocumentData>>((cursor,size)=>bounded(getDocsFromServer(cursor?query(base,startAfter(cursor),limit(size)):query(base,limit(size))),'Sales data is taking too long. Refresh online.'),{isCurrent:current,onProgress:count=>{if(current())scanned=count;}});
    if(!current()||!response)return;
-   const costResult=await costsTask;if(!current())return;
+   const costResult=await costsTask;if(!current())return;if('denied' in costResult&&costResult.denied)throw Object.assign(Error('Server denied Sales Analytics access.'),{code:'permission-denied'});
    if(costResult.snapshot&&!costResult.snapshot.metadata.fromCache)currentProductCosts=Object.fromEntries(costResult.snapshot.docs.map(d=>{const p=d.data();return [d.id,{purchaseCost:typeof p.purchaseCost==='number'?p.purchaseCost:NaN,piecesPerPack:typeof p.piecesPerPack==='number'?p.piecesPerPack:NaN}];}));
    else costWarning=costResult.warning||'Current Product Master costs could not be verified online.';
    sales=response.docs.map(d=>normalizeSale(d.id,d.data()));coverage=response.complete?'complete':'partial';coverageReason=response.reason;scanned=sales.length;
    lastLoadedAt=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'}).format(new Date());
-  }catch(e){if(current()){coverage='failed';error=e instanceof Error?e.message:'Unable to load sales analytics.';}}
+  }catch(e){if(current()){if(permissionDenied(e)){sales=[];currentProductCosts={};selectedInvoiceId='';scanned=0;authorized=false;}coverage='failed';error=e instanceof Error?e.message:'Unable to load sales analytics.';}}
   finally{if(current())loading=false;}
  }
  function exportCsv(){
-  if(!authorized||loading||needsApply||coverage!=='complete'||!report.rows.length)return;
+  if(!authorized||loading||needsApply||coverage!=='complete'||!report.rows.length||(readStaffSession&&(!readStaffSession()||readStaffSession()?.uid!==auth?.currentUser?.uid||!canAccessModule(readStaffSession()?.role,'posAnalytics'))))return;
   const rows:unknown[][]=[['Invoice','Date (actual sale date)','Channel','Payment mode','Payment allocations (saved)','Customer','Status','Units (billed quantity)','Gross invoiced (incl GST)','Product cost basis (provisional)','Provisional spread (incl GST, before credits)','Provisional margin %','Recorded paid to date','Outstanding to date','Payment-proportional estimate','Cost status','Credit notes attached to invoice to date','Invoice value after credits incl GST','GST-exclusive uncredited invoice value (verified subset)']];
   for(const sale of report.rows){const allocations=sale.paymentBreakdown.map(p=>p.method+': '+money(p.amount)+(p.reference?' ['+p.reference+']':'')).join(' | ');rows.push([sale.invoiceNo,sale.date,sale.channel,sale.paymentMode,allocations,sale.customerName,sale.status,sale.units,sale.total,sale.cost,sale.profit,sale.margin===null?null:Math.round(sale.margin*100)/100,sale.paid,sale.balance,sale.realisedProfit,sale.costStatus,sale.credit,sale.afterCredit,sale.taxExclusive]);}
   const blob=new Blob(['\uFEFF'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8;'}),url=URL.createObjectURL(blob),link=document.createElement('a');
   link.href=url;link.download='wellwith-sales-analytics-'+channel+'-'+(fromDate||'all')+'-through-'+(toDate||'all')+'.csv';document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);
  }
- onMount(()=>{if(!auth){loading=false;error='Firebase Authentication is not configured.';return;}const unsubscribe=onAuthStateChanged(auth,()=>{void loadSales();});return ()=>{epoch++;unsubscribe();};});
+ $effect(()=>{if(readStaffSession){const access=readStaffSession();untrack(()=>{if(access)void loadSales();else{resetView();authorized=false;loading=false;needsApply=false;error='Verified online Sales Analytics access is unavailable. Reconnect or sign in again.';}});}});
+ onMount(()=>{if(readStaffSession)return ()=>{epoch++;};if(!auth){loading=false;error='Firebase Authentication is not configured.';return;}const unsubscribe=onAuthStateChanged(auth,()=>{void loadSales();});return ()=>{epoch++;unsubscribe();};});
 </script>
 <svelte:head><title>Sales Analytics | WELLWITH OS</title></svelte:head>
 <div class="sa-page">

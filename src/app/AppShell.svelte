@@ -5,7 +5,8 @@
   import StaffPunchReminder from '../modules/hr/StaffPunchReminder.svelte';
   import {clearStaffOrderPushBinding,disableStaffOrderPush,reconcileStaffOrderPush,staffOrderPushMatches} from '../modules/customerStore/staffOrderPush';
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-  import { doc, onSnapshot } from 'firebase/firestore';
+  import { doc, onSnapshot, getDocFromServer } from 'firebase/firestore';
+  import {verifiedStaffSession,type VerifiedStaffSession} from '../services/firebase/verifiedStaffSession';
   // Keep feature modules out of the initial application bundle. Each module is
   // downloaded only when an authorised user opens it.
   import {isExhibitionModule,preferredExhibitionModule} from '../modules/exhibition/exhibitionWorkspace';
@@ -70,6 +71,8 @@
   let posInvoiceEdit: Record<string, any> | null = $state(null);
   let sessionState = $state<'loading' | 'ready' | 'signed_out' | 'inactive' | 'error' | 'unconfigured'>('loading');
   let currentRole = $state<AppRole | null>(null);
+  let verifiedSession = $state.raw<VerifiedStaffSession|null>(null);
+  const readVerifiedStaffSession=()=>verifiedSession?.uid===auth?.currentUser?.uid&&navigator.onLine?verifiedSession:null;
   let currentName = $state('');
   let sessionError = $state('');
   let loginEmail = $state('');
@@ -312,7 +315,13 @@
     let stopProfile: (() => void) | null = null;
     let alive = true;
 
+    let authGeneration=0,profileRevision=0;
+    const clearVerified=()=>{verifiedSession=null;};
+    const reconnect=()=>{const uid=auth?.currentUser?.uid, generation=authGeneration,revision=profileRevision;if(!uid||sessionState!=='ready')return;void getDocFromServer(doc(firestore,'users',uid)).then(snapshot=>{if(!alive||generation!==authGeneration||revision!==profileRevision||auth?.currentUser?.uid!==uid||sessionState!=='ready')return;const candidate=verifiedStaffSession(verifiedSession,uid,snapshot.exists()?snapshot.data():null,snapshot.metadata,navigator.onLine);verifiedSession=candidate?.role===currentRole?candidate:null;},()=>{if(alive&&generation===authGeneration&&revision===profileRevision)clearVerified();});};
+    window.addEventListener('offline',clearVerified);
+    window.addEventListener('online',reconnect);
     const stopAuth = onAuthStateChanged(auth, user => {
+      const generation=++authGeneration;profileRevision++;clearVerified();
       stopProfile?.();
       stopProfile = null;
       currentRole = null;
@@ -326,8 +335,15 @@
 
       sessionState = 'loading';
       sessionError = '';
-      stopProfile = onSnapshot(doc(firestore, 'users', user.uid), snapshot => {
-        if (!alive) return;
+      let lastRelevant:string|null=null;
+      stopProfile = onSnapshot(doc(firestore, 'users', user.uid), {includeMetadataChanges:true}, snapshot => {
+        if (!alive||generation!==authGeneration||auth?.currentUser?.uid!==user.uid) return;
+        profileRevision++;
+        const data=snapshot.exists()?snapshot.data():null;
+        verifiedSession=verifiedStaffSession(verifiedSession,user.uid,data,snapshot.metadata,navigator.onLine);
+        const relevant=JSON.stringify(data?[data.status,data.role,data.displayName??data.name??user.email??'Team member']:null);
+        if(relevant===lastRelevant)return;
+        lastRelevant=relevant;
         if (!snapshot.exists() || snapshot.data().status !== 'active') {
           currentRole = null;
           sessionState = 'inactive';
@@ -350,18 +366,21 @@
         if (!canAccessModule(currentRole,'appOrders')) void clearStaffOrderPushBinding().catch(()=>{});
         if (!canAccessModule(currentRole, active)) active = 'dashboard';
       }, error => {
-        if (!alive) return;
+        if (!alive||generation!==authGeneration||auth?.currentUser?.uid!==user.uid) return;
+        profileRevision++;clearVerified();
         currentRole = null;
         sessionState = 'error';
         sessionError = `Unable to verify your user profile (${error.code ?? 'Firebase error'}): ${error.message}`;
       });
     }, error => {
+      authGeneration++;profileRevision++;clearVerified();
       sessionState = 'error';
       sessionError = `Authentication error: ${error.message}`;
     });
 
     return () => {
       alive = false;
+      clearVerified();window.removeEventListener('offline',clearVerified);window.removeEventListener('online',reconnect);
       stopProfile?.();
       stopAuth();
       window.removeEventListener('wellwith:navigate-module', handleModuleNavigation);
@@ -596,6 +615,8 @@
         <ActiveComponent role={currentRole} initialModule={active}/>
       {:else if active === 'staffAttendance'}
         <ActiveComponent onNavigate={selectModule} />
+      {:else if active === 'posAnalytics'}
+        <ActiveComponent readStaffSession={readVerifiedStaffSession}/>
       {:else if moduleLoaders[active]}
         <ActiveComponent />
       {:else}

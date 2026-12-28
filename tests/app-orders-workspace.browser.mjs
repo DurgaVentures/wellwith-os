@@ -12,7 +12,7 @@ export const doc=(_db,...p)=>p.join('/'),collection=doc,query=(name,...filters)=
 export const where=(field,op,value)=>({field,op,value}),limit=n=>({limit:n}),orderBy=()=>({});
 export const getDoc=async ref=>ref.startsWith('users/')?row('fixture',{role:role(),status:'active',name:'Fixture'}):sales.find(s=>ref==='sales/'+s.id)||{exists:()=>false,id:ref};
 export const getDocs=async ref=>{const name=typeof ref==='string'?ref:ref.name;let docs=name==='sales'?sales:[];for(const f of ref.filters??[])if(f.field)docs=docs.filter(row=>row.data()[f.field]===f.value);window.__reads.push(ref);return {docs,size:docs.length};};
-export const onSnapshot=(ref,cb)=>{getDoc(ref).then(cb);return()=>{}},getDocFromServer=getDoc,getDocsFromServer=getDocs;
+export const onSnapshot=(ref,optionsOrCb,maybeCb,maybeError)=>{const cb=typeof optionsOrCb==='function'?optionsOrCb:maybeCb;getDoc(ref).then(snapshot=>cb({...snapshot,metadata:{fromCache:false,hasPendingWrites:false}}));if(ref.startsWith('users/')){window.__profileMetadata=async fromCache=>{const snapshot=await getDoc(ref);cb({...snapshot,metadata:{fromCache,hasPendingWrites:false}});};window.__profileError=()=>maybeError({code:'permission-denied',message:'Synthetic listener denied'});}return()=>{}},getDocFromServer=getDoc,getDocsFromServer=getDocs;
 export const serverTimestamp=()=>{throw Error('Unexpected write')},Timestamp={},runTransaction=()=>{throw Error('Unexpected transaction')};
 `;
 const functions=`export const httpsCallable=(_f,name)=>async payload=>{window.__calls.push({name,payload});if(name==='manageOnlineOrders'&&payload.action==='list')return {data:{orders:[{id:'app-order',customerName:'Synthetic app order',customerMobile:'9000000000',items:[],total:100,deliveryAddress:'Fixture',status:'delivered',paymentStatus:'captured',orderType:'paid_online_order',saleId:'app-sale',invoiceNo:'ONL-APP-FIXTURE',createdAt:'2026-12-28T01:00:00Z',staffNote:''}]}};throw Error('Unexpected call');};`;
@@ -41,6 +41,7 @@ if(dispatchOnly)await p.evaluate(()=>window.dispatchEvent(new CustomEvent('wellw
 if(both){const tabs=p.getByRole('navigation',{name:'App Orders workspace'});await tabs.getByRole('button',{name:'Dispatch & labels'}).click();}
 if(allowed){
 await p.getByRole('heading',{name:'Dispatch & labels',exact:true}).waitFor();
+if(both&&width===390){await p.evaluate(async()=>{await window.__profileMetadata(true);await window.__profileMetadata(false);});assert.equal(await p.getByRole('heading',{name:'Dispatch & labels',exact:true}).count(),1,'metadata-only profile event must not replay appOrders deep link');}
 await p.waitForFunction(()=>document.body.textContent.includes('ONL-APP-FIXTURE'));
 assert.equal(await p.getByRole('button',{name:'Bulk print labels'}).count(),Number(role!=='telecaller'));
 assert.equal(await p.locator('.fulfilment-module').getByText('ONL-MANUAL-FIXTURE',{exact:true}).count()>0,role!=='telecaller');
@@ -49,6 +50,7 @@ if(both){await p.getByRole('navigation',{name:'App Orders workspace'}).getByRole
 else {assert.equal(await p.getByRole('navigation',{name:'App Orders workspace'}).count(),0);await p.evaluate(()=>window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}})));assert.equal(await p.getByRole('heading',{name:'Dispatch & labels',exact:true}).count(),1);assert.equal(await p.evaluate(()=>window.__calls.length),0);}
 }else{await p.evaluate(()=>{for(const key of ['appOrders','fulfilment'])window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key}}));});assert.equal(await p.evaluate(()=>window.__calls.length),0);assert.equal(await p.getByRole('navigation',{name:'App Orders workspace'}).count(),0);}
 assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),role+' overflow '+width);
+if(role==='owner'&&width===390){await p.evaluate(()=>window.__profileError());await p.getByText('Unable to verify your user profile (permission-denied): Synthetic listener denied',{exact:true}).waitFor();assert.equal(await p.getByRole('navigation',{name:'App Orders workspace'}).count(),0);}
 console.log(role,width+'px passed');await p.close();}
 console.log('40 role/viewport cases: single navigation, exact legacy capabilities, invoice-only dispatch, telecaller assigned-only, denied routes, existing scan handoff, no writes.');
 }finally{await browser.close();await vite.close();}

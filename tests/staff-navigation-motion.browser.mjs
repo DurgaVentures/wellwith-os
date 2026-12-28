@@ -14,9 +14,9 @@ const moduleFixtures={
  'WhatsAppInbox.svelte':'Inbox'
 };
 const data=`
-const row={id:'fixture',exists:()=>true,data:()=>({role:'owner',status:'active',name:'Fixture'})};
-export const doc=(_db,...p)=>p.join('/'),collection=doc,getDoc=async()=>row,getDocs=async()=>({docs:[]});
-export const onSnapshot=(_r,cb)=>{queueMicrotask(()=>cb(row));return()=>{}};
+const row={id:'fixture',exists:()=>true,data:()=>({role:'owner',status:'active',name:'Fixture'}),metadata:{fromCache:false,hasPendingWrites:false}};
+export const doc=(_db,...p)=>p.join('/'),collection=doc,getDoc=async()=>row,getDocs=async()=>({docs:[]}),getDocFromServer=getDoc;
+export const onSnapshot=(_r,optionsOrCb,maybeCb)=>{const cb=typeof optionsOrCb==='function'?optionsOrCb:maybeCb;queueMicrotask(()=>cb(row));return()=>{}};
 export const serverTimestamp=()=>{throw Error('Unexpected write')},writeBatch=()=>{throw Error('Unexpected write')},runTransaction=()=>{throw Error('Unexpected write')};
 `;
 const vite=await createServer({configFile:false,optimizeDeps:{exclude:['firebase/auth','firebase/firestore','firebase/functions','firebase/messaging']},server:{host:'127.0.0.1',port:5218,strictPort:true},plugins:[{name:'staff-motion-fixture',enforce:'pre',resolveId(id){if(id==='firebase/firestore')return '\0motion-data';if(id==='firebase/functions')return '\0motion-functions';if(id==='firebase/auth')return '\0motion-auth';if(id==='firebase/messaging')return '\0motion-message';},load(id){
