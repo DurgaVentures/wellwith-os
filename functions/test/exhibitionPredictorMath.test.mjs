@@ -57,3 +57,24 @@ test('targets use exact weighted ratio not displayed rounded percent',()=>{
 });
 
 test('legacy default remains compatible until new hosting UI; zero manual plan saves but old forecast unavailable',()=>{const e=run([sale('a','2026-12-01',10000,{items:[{lineTotal:10500,costSnapshot:{lineCost:4000,source:'product_master_at_sale'}}]})]);const old=buildForecast(event,plan,e);assert.equal(old.margin.source,'manual');assert.equal(old.rows[0].marginProfit,-100000);assert.equal(old.rows[0].savedCostProfit,100000);assert.equal(buildForecast(event,{...plan,marginBasisPoints:0},e),null);const modern=buildForecast(event,{...plan,marginBasisPoints:0},e,true);assert.equal(modern.margin.percent,60);assert.equal(modern.rows[0].savedCostProfit,100000);});
+
+test('Product Master fills missing costs per exact product/stock unit without altering saved evidence',()=>{
+ const p=new Map([['p',{purchaseCost:1500,piecesPerPack:10}],['historic',{purchaseCost:9999,piecesPerPack:0}]]);
+ const first=sale('old','2026-12-01',10000,{items:[{productId:'p',quantity:3,saleUnit:'pack',stockQuantity:3,lineTotal:7000},{productId:'p',quantity:5,saleUnit:'piece',piecesPerPack:10,stockQuantity:.5,lineTotal:3500}]});
+ const second=sale('known','2026-12-02',10000,{items:[{productId:'historic',quantity:1,saleUnit:'pack',lineTotal:10500,costSnapshot:{lineCost:6000,source:'product_master_at_sale'}}]});
+ const e=reconcileEvidence(event,'2026-12-02',[first,second],[],[],p);
+ assert.equal(e.days[0].savedCostPaise,null);assert.equal(e.days[0].planningCostPaise,525000);assert.equal(e.days[0].masterFallbackBills,1);assert.equal(e.days[0].masterFallbackLines,2);
+ assert.equal(e.days[1].savedCostPaise,600000);assert.equal(e.days[1].planningCostPaise,600000);assert.equal(e.days[1].masterFallbackBills,0);
+ const r=buildForecast(event,plan,e,true);assert.equal(r.margin.percent,43.75);assert.equal(r.margin.matchedBills,2);assert.equal(r.margin.masterFallbackBills,1);
+ assert.equal(r.rows[0].savedCostProfit,null);assert.equal(r.rows[0].planningProfit,-25000);assert.equal(r.savedCostEstimatedProfit,null);assert.equal(r.estimatedProfit,-125000);assert.ok(r.nextRecoveryTarget>0);
+});
+test('Master estimate rejects missing cost/identity, invalid or ambiguous unit factors, GST, line total, credit and shortage evidence',()=>{
+ const p=new Map([['p',{purchaseCost:1500,piecesPerPack:10}],['zero',{purchaseCost:0,piecesPerPack:0}]]);
+ const base={productId:'p',quantity:1,saleUnit:'pack',stockQuantity:1,lineTotal:10500};
+ for(const item of [{...base,productId:'unknown'},{...base,productId:'zero'},{...base,stockQuantity:.5},{...base,saleUnit:'piece',piecesPerPack:0},{...base,saleUnit:undefined,stockQuantity:undefined},{...base,quantity:-1},{...base,lineTotal:9000},{...base,stockFulfilment:{status:'shortage_pending'}}]){
+  const e=reconcileEvidence(event,'2026-12-01',[sale('bad','2026-12-01',10000,{items:[item]})],[],[],p);assert.equal(e.days[0].planningCostPaise,null,JSON.stringify(item));assert.equal(e.days[0].savedCostPaise,null);
+ }
+ for(const patch of [{gstSnapshot:null},{creditNoteAmount:100},{stockFulfilmentStatus:'shortage_pending'},{adjustedStock:true}]){
+  const e=reconcileEvidence(event,'2026-12-01',[sale('bad','2026-12-01',10000,{items:[base],...patch})],[],[],p);assert.equal(e.days[0].planningCostPaise,null);
+ }
+});

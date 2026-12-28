@@ -42,7 +42,7 @@ export const httpsCallable=(_f,name)=>async data=>{
  const record=JSON.parse(localStorage.getItem(key)||'null');
  if(data.action==='load'){
   window.__predictorLoads=(window.__predictorLoads||0)+1;
-  const days=[];for(let ms=Date.parse(event.startDate);ms<=Date.parse(event.endDate)&&ms<=Date.parse(data.asOf);ms+=86400000){days.push({date:new Date(ms).toISOString().slice(0,10),billCount:1,grossPaise:1050000,gstPaise:50000,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:1000000,savedCostPaise:(window.__predictorPartial&&days.length===1||window.__predictorPartialFirst&&days.length===0)?null:window.__predictorCostOverride??600000,issues:(window.__predictorPartial&&days.length===1||window.__predictorPartialFirst&&days.length===0)?['Missing cost']:[]});}
+  const days=[];for(let ms=Date.parse(event.startDate);ms<=Date.parse(event.endDate)&&ms<=Date.parse(data.asOf);ms+=86400000){days.push({date:new Date(ms).toISOString().slice(0,10),billCount:1,grossPaise:1050000,gstPaise:50000,creditGrossPaise:0,creditTaxPaise:0,netSalesPaise:1000000,savedCostPaise:(window.__predictorPartial&&days.length===1||window.__predictorPartialFirst&&days.length===0||window.__predictorMasterFallback&&days.length===1)?null:window.__predictorCostOverride??600000,...(window.__predictorMasterFallback&&days.length===1?{planningCostPaise:500000,masterFallbackBills:1,masterFallbackLines:1}:{}),issues:(window.__predictorPartial&&days.length===1||window.__predictorPartialFirst&&days.length===0)?['Missing cost']:[]});}
   return {data:{event,saved:record?.saved??null,evidence:{complete:true,reason:'',asOf:data.asOf,days,linkedExpensesPaise:100000,excludedRows:0,notesThroughAsOf:0,postEventNotes:0},planPeriodMatches:true}};
  }
  window.__predictorRequests=[...(window.__predictorRequests||[]),data];
@@ -80,6 +80,9 @@ assert.equal(project(noCost).estimatedProfit,null);assert.equal(project(noCost).
 const zeroMargin=structuredClone(multiEvidence);for(const d of zeroMargin.days)if(d.savedCostPaise>0)d.savedCostPaise=d.netSalesPaise;assert.equal(project(zeroMargin).estimatedProfit,-2700000);assert.equal(project(zeroMargin).nextRecovery,null);
 const duplicate=structuredClone(multiEvidence);duplicate.days[1]=duplicate.days[0];assert.equal(project(duplicate).net,null);
 const known=structuredClone(multiEvidence);for(const d of known.days)if(d.savedCostPaise===null)d.savedCostPaise=300000;assert.equal(project(known).recordedProfit,-700000);assert.equal(project(known).estimatedProfit,null);
+const masterFallback=structuredClone(multiEvidence);
+for(const d of masterFallback.days)if(d.savedCostPaise===null){d.planningCostPaise=250000;d.masterFallbackBills=1;d.masterFallbackLines=1;}
+const masterProjection=project(masterFallback);assert.equal(masterProjection.recordedProfit,null);assert.equal(masterProjection.estimatedCost,2900000);assert.equal(masterProjection.estimatedProfit,-600000);assert.equal(masterProjection.masterFallbackBills,2);assert.equal(masterProjection.missingDays,0);assert.equal(masterProjection.estimated,true);
 const surplus=project(known,{...planning,rentTotalPaise:4400000,desiredProfitTotalPaise:440000});assert.equal(surplus.recordedProfit,1100000);assert.equal(surplus.averageRecovery,Math.ceil((3500000-1100000)/0.4/35));assert.equal(surplus.averageGoal,Math.ceil((3500000+440000-1100000)/0.4/35));
 const achieved=project(known,{...planning,rentTotalPaise:0,rentPaidPaise:0,desiredProfitTotalPaise:1000000});assert.equal(achieved.averageRecovery,0);assert.equal(achieved.averageGoal,0);assert.equal(achieved.atCurrentPace,10750000);
 console.log('44-day cumulative model: elapsed/zero days, mixed actual cost, unknown source/GST, zero net/free, optional fallback, zero margin, current pace and exact recovery passed');
@@ -152,8 +155,14 @@ try{
   assert.ok(await cumulative.getByText(/Recorded-cost P\/L: Unknown/).isVisible());
   assert.ok(await cumulative.getByText('₹17,500.00',{exact:true}).first().isVisible());
   await tab('Daily').click();assert.equal(await predictor.locator('.recovery-grid').count(),1); // prior day known; today's own cost unavailable
-  await p.evaluate(()=>{window.__predictorPartial=false;window.__predictorPartialFirst=true;});await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.getByText(/Recorded-only recovery unavailable/).waitFor();assert.equal(await predictor.locator('.recovery-grid').count(),0);assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('-₹1,000.00',{exact:true}).isVisible());
-  await p.evaluate(()=>window.__predictorPartialFirst=false);
+  await p.evaluate(()=>{window.__predictorPartial=false;window.__predictorPartialFirst=true;});await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();await predictor.getByText(/Recovery unavailable: earlier GST or product cost evidence/).waitFor();assert.equal(await predictor.locator('.recovery-grid').count(),0);assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('-₹1,000.00',{exact:true}).isVisible());
+  await p.evaluate(()=>{window.__predictorPartialFirst=false;window.__predictorMasterFallback=true;});
+  await tab('Overview').click();await predictor.getByRole('button',{name:'↻ Refresh',exact:true}).click();
+  await cumulative.getByText(/Current Product Master cost estimated for 1 bill/).waitFor();
+  assert.ok(await cumulative.getByText('Estimated cumulative profit / loss',{exact:true}).isVisible());
+  assert.ok(await cumulative.locator('.event-profit').getByText('-₹1,000.00',{exact:true}).isVisible());
+  await tab('Daily').click();assert.ok(await predictor.locator('[aria-label="Selected day results"]').getByText('Estimated profit / loss',{exact:true}).isVisible());
+  await p.evaluate(()=>window.__predictorMasterFallback=false);
   await tab('Plan').click();
   assert.equal(await predictor.getByLabel('Agreed stall rent (₹)',{exact:true}).inputValue(),'9000');
   assert.equal(await predictor.getByLabel('Rent already paid (₹)',{exact:true}).inputValue(),'1000');
